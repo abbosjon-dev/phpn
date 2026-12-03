@@ -11,7 +11,7 @@
 
 ## Store
 
-Bir necha sahifa bo'lishadigan holat. Flutter'dagi `ChangeNotifier` + `Provider` kabi.
+Bir necha sahifa bo'lishadigan holat — oddiy PHP klass.
 
 ```php
 // stores/SavatStore.phpn

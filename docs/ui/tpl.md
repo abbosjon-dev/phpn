@@ -1,7 +1,7 @@
 # Shablonlar (.tpl)
 
-UI, server va HTML `.tpl` fayllarda Smarty'ga o'xshash sintaksisda yoziladi. Arxitektura Flutter kabi: har hodisadan
-keyin daraxt holatdan qayta quriladi, vidjetlar joyi (yoki `key`) bo'yicha qayta ishlatiladi — fokus, aylantirish va
+`.tpl` — UI, server marshrutlari va HTML sahifalar uchun belgilash (markup) fayli. Mantiq `{script}` ichida PHP'da
+yoziladi. Har hodisadan keyin daraxt holatdan qayta quriladi, vidjetlar joyi (yoki `key`) bo'yicha qayta ishlatiladi — fokus, aylantirish va
 animatsiya saqlanadi. Natijani ko'rish: `phpn emit-php fayl.tpl`.
 
 ## Ilova kirishi
@@ -61,7 +61,7 @@ Chaqirish: `{VazifaKarta v=$v}…{/VazifaKarta}`.
 
 ## Modifikatorlar
 
-Smarty to'plami: `escape upper lower capitalize truncate default date_format nl2br strip_tags replace cat
+Standart: `escape upper lower capitalize truncate default date_format nl2br strip_tags replace cat
 string_format number_format json trim count length join raw first last round spacify wordwrap indent
 regex_replace count_words`.
 

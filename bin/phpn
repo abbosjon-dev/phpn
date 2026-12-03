@@ -22,7 +22,7 @@ Foydalanish:
   phpn emit-php <fayl.tpl|.phpn> .tpl/.phpn fayl qanday PHP'ga o'girilishini ko'rsatish
   phpn dev [main.tpl]           Ishga tushirish va fayl o'zgarsa — qayta yig'ib, qayta ishga tushirish
 
-Loyiha (.tpl/.phpn) — Smarty sintaksisi, Flutter arxitekturasi:
+Loyiha (.tpl — UI/server belgilash, .phpn/.php — kod):
   phpn run main.tpl             ilova (main.tpl: {app}{route ...}{/app})
   phpn run server.tpl           server (server.tpl: {server port=8080}{get "/x" do=Api::x}{/server})
   phpn apk main.tpl             Android ilovasi
