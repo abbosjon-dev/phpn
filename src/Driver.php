@@ -32,10 +32,12 @@ final class Driver
         'http' => ['title' => 'HTTP server', 'detect' => '/Phpn\\\\Http\\b/', 'lib' => ['lib/Http.php'], 'requires' => ['net', 'url']],
         'curl' => ['title' => 'curl (libcurl)', 'detect' => '/\\bcurl_\\w+\\s*\\(/', 'lib' => ['lib/curl.php'], 'c' => ['mod_curl.c'],
             'libs' => ['-lcurl'], 'native_only' => true],
-        'pdo' => ['title' => 'PDO', 'detect' => '/\\bPDO(Statement|Exception)?\\b/', 'lib' => ['lib/pdo.php'], 'native_only' => true],
+        'pdo' => ['title' => 'PDO', 'detect' => '/\\bPDO(Statement|Exception)?\\b/', 'lib' => ['lib/pdo.php']],
         // PDO drayverlari: DSN prefiksi bo'yicha; PDO ishlatilib, drayver topilmasa — sqlite
         'pdo_sqlite' => ['title' => 'PDO SQLite', 'detect' => '/[\'"]sqlite:/', 'lib' => ['lib/pdo_sqlite.php'], 'c' => ['mod_sqlite.c'], 'libs' => ['-lsqlite3'],
-            'requires' => ['pdo'], 'native_only' => true],
+            'requires' => ['pdo'], 'native_only' => true,
+            // Android: NDK bilan yig'ilgan statik kutubxona (tools/build-sqlite-android.sh)
+            'android' => ['dir' => 'sqlite', 'a' => 'libsqlite3.a', 'script' => 'tools/build-sqlite-android.sh <sqlite-amalgamation>']],
         'pdo_pgsql' => ['title' => 'PDO PostgreSQL', 'detect' => '/[\'"]pgsql:/', 'lib' => ['lib/pdo_pgsql.php'], 'c' => ['mod_pgsql.c'],
             'libs' => ['-lpq'], 'cflags' => ['-I/usr/include/postgresql'], 'requires' => ['pdo'], 'native_only' => true],
         'pdo_mysql' => ['title' => 'PDO MySQL', 'detect' => '/[\'"]mysql:/', 'lib' => ['lib/pdo_mysql.php'], 'c' => ['mod_mysql.c'],
@@ -68,14 +70,34 @@ final class Driver
 
     private function moduleLibs(string $m): array
     {
-        return $m === 'ui' ? $this->uiParts()[1] : (self::MODULES[$m]['libs'] ?? []);
+        if ($m === 'ui') {
+            return $this->uiParts()[1];
+        }
+        if ($this->target !== 'native' && ($dir = $this->androidModuleDir($m)) !== null) {
+            return ["$dir/" . self::MODULES[$m]['android']['a']];
+        }
+        return self::MODULES[$m]['libs'] ?? [];
+    }
+
+    /** Android uchun oldindan yig'ilgan modul kutubxonasi papkasi (yo'q bo'lsa null) */
+    private function androidModuleDir(string $m): ?string
+    {
+        $a = self::MODULES[$m]['android'] ?? null;
+        if ($a === null) {
+            return null;
+        }
+        $d = $this->cacheDir() . '/' . $this->target . '/' . $a['dir'];
+        return is_file("$d/{$a['a']}") ? $d : null;
     }
 
     /** modul C fayliga xos qo'shimcha flaglar (masalan, -I/usr/include/postgresql) */
     private function srcCflags(string $src): array
     {
-        foreach (self::MODULES as $m) {
+        foreach (self::MODULES as $name => $m) {
             if (in_array(basename($src), $m['c'] ?? [], true)) {
+                if ($this->target !== 'native' && ($dir = $this->androidModuleDir($name)) !== null) {
+                    return ['-I', "$dir/include"];
+                }
                 return $m['cflags'] ?? [];
             }
         }
@@ -167,8 +189,9 @@ final class Driver
         $this->useUi = isset($this->modules['ui']);
         foreach (array_keys($this->modules) as $name) {
             $m = self::MODULES[$name];
-            if (!empty($m['native_only']) && $this->target !== 'native') {
-                throw new CompileError("'$name' moduli ({$m['title']}) hozircha {$this->target} uchun mavjud emas");
+            if (!empty($m['native_only']) && $this->target !== 'native' && $this->androidModuleDir($name) === null) {
+                $hint = isset($m['android']) ? " — avval yig'ing: {$m['android']['script']}" : '';
+                throw new CompileError("'$name' moduli ({$m['title']}) hozircha {$this->target} uchun mavjud emas$hint");
             }
             foreach ($m['lib'] ?? [] as $lib) {
                 $prelude = array_merge($prelude, $exp->load($this->root . '/' . $lib));
@@ -335,8 +358,18 @@ final class Driver
     /**
      * Android ilovasi (.apk): PHP kodi -> libphpnapp.so (ARM64) + Java Activity, imzolangan.
      */
-    public function buildApk(string $file, string $output, string $appName, string $package = 'uz.phpn.app'): void
+    /**
+     * Android ilovasi: .apk (o'rnatishga tayyor) yoki .aab (Google Play uchun App Bundle).
+     * $opt: package, icon (PNG), versionCode, versionName, permissions (string[]),
+     *       keystore, alias (release imzo; parollar PHPN_KS_PASS / PHPN_KEY_PASS muhit o'zgaruvchilarida)
+     */
+    public function buildApk(string $file, string $output, string $appName, array $opt = []): void
     {
+        $package = $opt['package'] ?? 'uz.phpn.app';
+        if (!preg_match('/^[a-zA-Z][\w]*(\.[a-zA-Z][\w]*)+$/', $package)) {
+            throw new CompileError("noto'g'ri paket nomi: $package (masalan, uz.mening.ilovam)");
+        }
+        $aab = str_ends_with(strtolower($output), '.aab');
         $this->setTarget('android-arm64');
         $this->shared = true;
         $sdk = $this->sdk();
@@ -346,23 +379,43 @@ final class Driver
         $plat = glob("$sdk/platforms/android-*/android.jar");
         rsort($plat);
         $androidJar = $plat[0] ?? throw new CompileError("Android SDK platformasi topilmadi ($sdk)");
+        $icon = $opt['icon'] ?? $this->root . '/runtime/android/icon.png';
+        if (!is_file($icon) || @getimagesize($icon)[2] !== IMAGETYPE_PNG) {
+            throw new CompileError("ikonka PNG fayl bo'lishi kerak: $icon");
+        }
 
         $work = $this->cacheDir() . '/apk-' . md5($file . microtime());
         @mkdir("$work/lib/arm64-v8a", 0777, true);
         @mkdir("$work/classes", 0777, true);
         @mkdir("$work/java", 0777, true);
+        @mkdir("$work/res/mipmap-xxxhdpi", 0777, true);
+        @mkdir("$work/flat", 0777, true);
         try {
             $this->build($file, "$work/lib/arm64-v8a/libphpnapp.so");
 
             $tpl = $this->root . '/runtime/android';
             // UI ilovasi: Java kodsiz NativeActivity (ui_android.c); aks holda konsol uchun Java Activity + JNI
             $native = isset($this->modules['ui']) && $this->uiBackendName() === 'android';
-            $manifest = str_replace(['{{PACKAGE}}', '{{LABEL}}'], [$package, htmlspecialchars($appName, ENT_QUOTES)],
+            // ruxsatlar: tarmoq modullari ishlatilsa INTERNET avtomatik qo'shiladi
+            $perms = $opt['permissions'] ?? [];
+            if (array_intersect(array_keys($this->modules), ['net', 'http', 'curl', 'pdo_pgsql', 'pdo_mysql'])) {
+                array_push($perms, 'INTERNET', 'ACCESS_NETWORK_STATE');
+            }
+            $permXml = '';
+            foreach (array_unique($perms) as $perm) {
+                $perm = str_contains($perm, '.') ? $perm : "android.permission.$perm";
+                $permXml .= '    <uses-permission android:name="' . htmlspecialchars($perm, ENT_QUOTES) . "\" />\n";
+            }
+            $manifest = str_replace(['{{PACKAGE}}', '{{LABEL}}', '{{VCODE}}', '{{VNAME}}', "{{PERMS}}\n"],
+                [$package, htmlspecialchars($appName, ENT_QUOTES), (string)(int)($opt['versionCode'] ?? 1),
+                    htmlspecialchars((string)($opt['versionName'] ?? '1.0'), ENT_QUOTES), $permXml],
                 file_get_contents($native ? "$tpl/AndroidManifest-native.xml" : "$tpl/AndroidManifest.xml"));
             file_put_contents("$work/AndroidManifest.xml", $manifest);
-            $this->run(["$bt/aapt2", 'link', '-o', "$work/base.apk", '-I', $androidJar, '--manifest', "$work/AndroidManifest.xml",
-                '--min-sdk-version', '24', '--target-sdk-version', '34'], 'aapt2 link failed');
-            $files = 'lib/arm64-v8a/libphpnapp.so';
+            copy($icon, "$work/res/mipmap-xxxhdpi/ic_launcher.png");
+            $this->run(["$bt/aapt2", 'compile', '-o', "$work/flat", "$work/res/mipmap-xxxhdpi/ic_launcher.png"], 'aapt2 compile failed');
+            $this->run(array_merge(["$bt/aapt2", 'link', '-o', "$work/base.apk", '-I', $androidJar, '--manifest', "$work/AndroidManifest.xml",
+                '--min-sdk-version', '24', '--target-sdk-version', '34'], $aab ? ['--proto-format'] : [], glob("$work/flat/*.flat")),
+                'aapt2 link failed');
             if (!$native) {
                 $javaDir = "$work/java/" . str_replace('.', '/', $package);
                 @mkdir($javaDir, 0777, true);
@@ -371,17 +424,35 @@ final class Driver
                     'javac failed');
                 $classes = glob("$work/classes/" . str_replace('.', '/', $package) . '/*.class');
                 $this->run(array_merge(["$bt/d8", '--min-api', '24', '--lib', $androidJar, '--output', $work], $classes), 'd8 failed');
+            }
+            [$ks, $alias, $ksPass, $keyPass] = $this->signingKey($opt);
+            if ($aab) {
+                // App Bundle moduli: manifest/, dex/, lib/, res/, resources.pb
+                $mod = "$work/module";
+                @mkdir("$mod/manifest", 0777, true);
+                $this->run(['unzip', '-q', '-o', "$work/base.apk", '-d', $mod], 'unzip failed');
+                rename("$mod/AndroidManifest.xml", "$mod/manifest/AndroidManifest.xml");
+                if (!$native) {
+                    @mkdir("$mod/dex");
+                    rename("$work/classes.dex", "$mod/dex/classes.dex");
+                }
+                @mkdir("$mod/lib/arm64-v8a", 0777, true);
+                copy("$work/lib/arm64-v8a/libphpnapp.so", "$mod/lib/arm64-v8a/libphpnapp.so");
+                $this->run(['bash', '-c', 'cd ' . escapeshellarg($mod) . ' && zip -q -r ../base.zip .'], 'zip failed');
+                @unlink($output);
+                $this->run(['java', '-jar', $this->bundletool(), 'build-bundle', '--modules=' . "$work/base.zip", '--output=' . $output],
+                    'bundletool build-bundle failed');
+                $this->run(['jarsigner', '-keystore', $ks, '-storepass:env', 'PHPN_KS_PASS', '-keypass:env', 'PHPN_KEY_PASS',
+                    '-sigalg', 'SHA256withRSA', '-digestalg', 'SHA-256', $output, $alias], 'jarsigner failed', $ksPass, $keyPass);
+                return;
+            }
+            if (!$native) {
                 $this->run(['bash', '-c', 'cd ' . escapeshellarg($work) . ' && zip -q base.apk classes.dex'], 'zip failed');
             }
-            $this->run(['bash', '-c', 'cd ' . escapeshellarg($work) . ' && zip -q -0 base.apk ' . $files], 'zip failed');
+            $this->run(['bash', '-c', 'cd ' . escapeshellarg($work) . ' && zip -q -0 base.apk lib/arm64-v8a/libphpnapp.so'], 'zip failed');
             $this->run(["$bt/zipalign", '-f', '-p', '4', "$work/base.apk", "$work/aligned.apk"], 'zipalign failed');
-            $ks = $this->cacheDir() . '/debug.keystore';
-            if (!is_file($ks)) {
-                $this->run(['keytool', '-genkeypair', '-keystore', $ks, '-storepass', 'android', '-keypass', 'android', '-alias', 'phpn',
-                    '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000', '-dname', 'CN=phpn debug'], 'keytool failed');
-            }
-            $this->run(["$bt/apksigner", 'sign', '--ks', $ks, '--ks-pass', 'pass:android', '--key-pass', 'pass:android',
-                '--out', $output, "$work/aligned.apk"], 'apksigner failed');
+            $this->run(["$bt/apksigner", 'sign', '--ks', $ks, '--ks-key-alias', $alias, '--ks-pass', 'env:PHPN_KS_PASS',
+                '--key-pass', 'env:PHPN_KEY_PASS', '--out', $output, "$work/aligned.apk"], 'apksigner failed', $ksPass, $keyPass);
         } finally {
             if (!getenv('PHPN_KEEP_C')) {
                 exec('rm -rf ' . escapeshellarg($work));
@@ -389,11 +460,47 @@ final class Driver
         }
     }
 
-    private function run(array $cmd, string $errorMsg): void
+    /** @return array{0: string, 1: string, 2: string, 3: string} keystore, alias, keystore paroli, kalit paroli */
+    private function signingKey(array $opt): array
+    {
+        if (isset($opt['keystore'])) {
+            if (!is_file($opt['keystore'])) {
+                throw new CompileError("keystore topilmadi: {$opt['keystore']}");
+            }
+            $pass = getenv('PHPN_KS_PASS');
+            if ($pass === false || $pass === '') {
+                throw new CompileError('release imzo uchun PHPN_KS_PASS (va kerak bo\'lsa PHPN_KEY_PASS) muhit o\'zgaruvchisini o\'rnating');
+            }
+            return [$opt['keystore'], $opt['alias'] ?? 'release', $pass, getenv('PHPN_KEY_PASS') ?: $pass];
+        }
+        $ks = $this->cacheDir() . '/debug.keystore';
+        if (!is_file($ks)) {
+            $this->run(['keytool', '-genkeypair', '-keystore', $ks, '-storepass', 'android', '-keypass', 'android', '-alias', 'phpn',
+                '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000', '-dname', 'CN=phpn debug'], 'keytool failed');
+        }
+        return [$ks, 'phpn', 'android', 'android'];
+    }
+
+    private function bundletool(): string
+    {
+        foreach ([getenv('PHPN_BUNDLETOOL') ?: '', $this->cacheDir() . '/bundletool.jar', $this->sdk() . '/bundletool.jar'] as $j) {
+            if ($j !== '' && is_file($j)) {
+                return $j;
+            }
+        }
+        throw new CompileError("bundletool topilmadi. Yuklab oling: https://github.com/google/bundletool/releases va\n"
+            . '  ' . $this->cacheDir() . '/bundletool.jar ga qo\'ying (yoki PHPN_BUNDLETOOL=... o\'rnating)');
+    }
+
+    /** $ksPass/$keyPass — imzo parollari buyruq qatorida ko'rinmasligi uchun muhit orqali uzatiladi */
+    private function run(array $cmd, string $errorMsg, ?string $ksPass = null, ?string $keyPass = null): void
     {
         $line = implode(' ', array_map('escapeshellarg', $cmd));
         if ($this->verbose) {
             fwrite(STDERR, "+ $line\n");
+        }
+        if ($ksPass !== null) {
+            $line = 'PHPN_KS_PASS=' . escapeshellarg($ksPass) . ' PHPN_KEY_PASS=' . escapeshellarg($keyPass ?? $ksPass) . ' ' . $line;
         }
         exec($line . ' 2>&1', $out, $code);
         if ($code !== 0) {

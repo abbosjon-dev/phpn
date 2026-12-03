@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="{{PACKAGE}}" android:versionCode="1" android:versionName="1.0">
-    <application android:label="{{LABEL}}" android:extractNativeLibs="true" android:hasCode="true">
+    package="{{PACKAGE}}" android:versionCode="{{VCODE}}" android:versionName="{{VNAME}}">
+{{PERMS}}
+    <application android:label="{{LABEL}}" android:icon="@mipmap/ic_launcher" android:extractNativeLibs="true" android:hasCode="true">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

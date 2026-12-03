@@ -1,5 +1,5 @@
 <?php
-// phpn-test: native-only (Android uchun libsqlite3 hali yig'ilmagan)
+// SQLite: Android uchun tools/build-sqlite-android.sh bilan yig'ilgan statik kutubxona kerak
 $db = new PDO('sqlite::memory:');
 $db->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
 $db->exec('CREATE TABLE mahsulot (id INTEGER PRIMARY KEY AUTOINCREMENT, nom TEXT NOT NULL, tur TEXT, narx INTEGER, vazn REAL, izoh TEXT)');

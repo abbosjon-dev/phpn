@@ -15,6 +15,9 @@ Foydalanish:
   phpn build <fayl.php> [-o chiqish] [-O0|-O1|-O2|-O3] [--target native|android-arm64] [--ui x11|headless] [--cc kompilyator] [-v]
   phpn run [--target android-arm64] <fayl.php> [argumentlar...]   (android: qemu-aarch64 orqali)
   phpn apk <fayl.php> [-o ilova.apk] [--name "Ilova nomi"]      Android ilovasi (ARM64, imzolangan)
+  phpn aab <fayl.php> [-o ilova.aab] ...                        Google Play uchun App Bundle
+     apk/aab parametrlari: --package uz.men.ilova  --icon ikonka.png  --version-code 2  --version-name 1.1
+       --permission CAMERA (bir necha marta)  --keystore release.jks --alias kalit  (parol: PHPN_KS_PASS, PHPN_KEY_PASS)
   phpn emit-c <fayl.php>        Generatsiya qilingan C kodni chiqarish
   phpn check <fayl.php> [--format=json]   Faqat tekshirish (json: muharrirlar uchun)
   phpn init [nom]               Joriy papkada phpn.json yaratish
@@ -93,6 +96,8 @@ try {
             exit($code);
 
         case 'apk':
+        case 'aab':
+            $opt = [];
             $file = null;
             $out = null;
             $name = null;
@@ -102,6 +107,11 @@ try {
                     $out = array_shift($args) ?? fail('-o requires a value');
                 } elseif ($a === '--name') {
                     $name = array_shift($args) ?? fail('--name requires a value');
+                } elseif (in_array($a, ['--package', '--icon', '--version-code', '--version-name', '--keystore', '--alias'], true)) {
+                    $key = lcfirst(str_replace('-', '', ucwords(substr($a, 2), '-')));
+                    $opt[$key] = array_shift($args) ?? fail("$a requires a value");
+                } elseif ($a === '--permission') {
+                    $opt['permissions'][] = array_shift($args) ?? fail('--permission requires a value');
                 } elseif ($a === '-v') {
                     $driver->verbose = true;
                 } else {
@@ -110,8 +120,9 @@ try {
             }
             $file ?? fail(USAGE);
             $base = preg_replace('/\.php$/', '', basename($file));
-            $driver->buildApk($file, $out ?? "$base.apk", $name ?? ucfirst($base));
-            echo 'APK: ', $out ?? "$base.apk", "\n";
+            $out ??= "$base.$cmd";
+            $driver->buildApk($file, $out, $name ?? ucfirst($base), $opt);
+            echo strtoupper(pathinfo($out, PATHINFO_EXTENSION)), ': ', $out, "\n";
             break;
 
         case 'emit-c':

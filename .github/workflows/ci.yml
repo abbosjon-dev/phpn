@@ -61,6 +61,12 @@ jobs:
         run: |
           curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz
           bash tools/build-pcre2-android.sh pcre2-10.44
+      - name: SQLite (Android)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          curl -sSLO https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && unzip -q sqlite-amalgamation-3460100.zip
+          bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
       - name: Testlar
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
