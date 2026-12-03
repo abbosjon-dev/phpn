@@ -78,9 +78,9 @@ static bool parse_addr(Value a, char *host, size_t hn, char *port, size_t pn) {
     return true;
 }
 
-/* __sock_server("tcp://0.0.0.0:8080", backlog) */
+/* __sock_server("tcp://0.0.0.0:8080", backlog, reuseport) — reuseport: ko'p jarayonli serverda har bir ishchiga alohida navbat */
 PHPN_BUILTIN(__sock_server) {
-    (void)self_; (void)argc;
+    (void)self_;
     init_net();
     char host[256], port[32];
     if (!parse_addr(ARG(0), host, sizeof host, port, sizeof port)) return phpn_bool(false);
@@ -96,6 +96,9 @@ PHPN_BUILTIN(__sock_server) {
         if (fd < 0) continue;
         int one = 1;
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+#ifdef SO_REUSEPORT
+        if (argc > 2 && phpn_truthy(ARG(2))) setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
+#endif
         if (bind(fd, ai->ai_addr, ai->ai_addrlen) == 0 && listen(fd, (int)phpn_to_int(ARG(1))) == 0) break;
         set_err(errno, NULL);
         close(fd);

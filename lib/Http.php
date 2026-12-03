@@ -1,5 +1,5 @@
 <?php
-// phpn: PHP'da yozilgan kichik HTTP/1.1 server (socketlar ustida, bitta oqimda).
+// phpn: PHP'da yozilgan HTTP/1.1 + WebSocket server (socketlar ustida, hodisalar sikli, ixtiyoriy ko'p jarayon).
 // Foydalanish:
 //   $app = new Phpn\Http\Server();
 //   $app->get('/salom/{ism}', fn (Request $r) => ['salom' => $r->params['ism']]);
@@ -90,11 +90,11 @@ final class Response
         return $this;
     }
 
-    public function toHttp(): string
+    public function toHttp(bool $keepAlive = false): string
     {
         $reason = self::REASONS[$this->status] ?? 'Status';
         $h = "HTTP/1.1 {$this->status} $reason\r\n";
-        $headers = $this->headers + ['Content-Length' => (string)strlen($this->body), 'Connection' => 'close', 'Server' => 'phpn'];
+        $headers = $this->headers + ['Content-Length' => (string)strlen($this->body), 'Connection' => $keepAlive ? 'keep-alive' : 'close', 'Server' => 'phpn'];
         foreach ($headers as $k => $v) {
             $h .= "$k: $v\r\n";
         }
@@ -203,79 +203,416 @@ final class Server
         return Response::html((string)$r);
     }
 
+    /** @var array<string, array{0: ?callable, 1: ?callable, 2: ?callable}> WebSocket yo'llari */
+    private array $wsRoutes = [];
+    /** @var array<int, Conn> ochiq ulanishlar */
+    private array $conns = [];
+    /** @var list<array{0: float, 1: float, 2: callable}> davriy vazifalar: [keyingi vaqt, oraliq, fn] */
+    private array $timers = [];
+    /** ko'p jarayonli rejimda shu ishchining raqami (1..n), aks holda 0 */
+    public int $worker = 0;
+    /** bitta keep-alive ulanishda eng ko'p so'rov va kutish vaqti (soniya) */
+    public int $keepAliveMax = 1000;
+    public int $idleTimeout = 15;
+
     /**
-     * Tinglash. $maxRequests — shuncha so'rovdan keyin to'xtash (null — cheksiz).
-     * $onReady($address) — tayyor bo'lganda (masalan, port 0 bo'lsa haqiqiy manzilni bilish uchun).
+     * WebSocket yo'li: $onMessage(WebSocket $ws, string $xabar), $onOpen(WebSocket $ws), $onClose(WebSocket $ws, int $kod)
      */
-    public function listen(string $host = '127.0.0.1', int $port = 8080, ?int $maxRequests = null, ?callable $onReady = null): void
+    public function ws(string $path, ?callable $onMessage = null, ?callable $onOpen = null, ?callable $onClose = null): static
     {
-        $server = stream_socket_server("tcp://$host:$port", $errno, $errstr);
+        $this->wsRoutes[$path] = [$onOpen, $onMessage, $onClose];
+        return $this;
+    }
+
+    /** @return list<WebSocket> shu ishchidagi ochiq WebSocket ulanishlar (yo'l bo'yicha filtr) */
+    public function clients(?string $path = null): array
+    {
+        $out = [];
+        foreach ($this->conns as $c) {
+            if ($c->ws !== null && $c->ws->open && ($path === null || $c->ws->request->path === $path)) {
+                $out[] = $c->ws;
+            }
+        }
+        return $out;
+    }
+
+    /** Hammaga yuborish (shu ishchi ichida) */
+    public function broadcast(string $path, string $message, ?WebSocket $except = null): int
+    {
+        $n = 0;
+        foreach ($this->clients($path) as $ws) {
+            if ($ws !== $except && $ws->send($message)) {
+                $n++;
+            }
+        }
+        return $n;
+    }
+
+    /** Davriy vazifa: har $seconds soniyada $fn() */
+    public function every(float $seconds, callable $fn): static
+    {
+        $this->timers[] = [microtime(true) + $seconds, $seconds, $fn];
+        return $this;
+    }
+
+    /**
+     * Tinglash (hodisalar sikli: keep-alive, bir vaqtda ko'p ulanish, WebSocket).
+     * $maxRequests — shuncha HTTP so'rovdan keyin to'xtash (null — cheksiz; ko'p jarayonda — har bir ishchi uchun).
+     * $onReady($address) — tayyor bo'lganda. $workers > 1 — shuncha jarayon bitta portni birga tinglaydi
+     * (asosiy jarayon nazoratchi: qulagan ishchini qayta ishga tushiradi, Ctrl+C da hammasini to'xtatadi).
+     */
+    public function listen(string $host = '127.0.0.1', int $port = 8080, ?int $maxRequests = null, ?callable $onReady = null, int $workers = 1): void
+    {
+        $multi = $workers > 1 && function_exists('__prefork');
+        $server = $multi ? __sock_server("tcp://$host:$port", 511, true) : stream_socket_server("tcp://$host:$port", $errno, $errstr);
         if ($server === false) {
-            throw new \RuntimeException("Tinglab bo'lmadi $host:$port — $errstr");
+            throw new \RuntimeException("Tinglab bo'lmadi $host:$port" . ($multi ? '' : " — $errstr"));
         }
         $addr = stream_socket_get_name($server, false);
         if ($onReady !== null) {
             $onReady($addr);
         } elseif ($this->log) {
-            fwrite(STDERR, "phpn http: http://$addr da tinglanmoqda\n");
+            fwrite(STDERR, "phpn http: http://$addr da tinglanmoqda" . ($workers > 1 ? " ($workers ta jarayon)" : '') . "\n");
         }
+        if ($multi) {
+            // har bir ishchi o'z SO_REUSEPORT socketini ochadi: yadro ulanishlarni teng taqsimlaydi
+            // ("thundering herd" yo'q); nazoratchi o'zinikini ishchilar ishga tushgach yopadi
+            $real = (int)substr($addr, strrpos($addr, ':') + 1);
+            $bindHost = str_contains($host, ':') && !str_starts_with($host, '[') ? "[$host]" : $host;
+            $this->worker = __prefork($workers, fn () => fclose($server));
+            if ($this->worker === 0) {
+                return; // nazoratchi: ishchilar tugadi
+            }
+            if (is_resource($server)) {
+                fclose($server); // qayta tug'ilgan ishchida u allaqachon yopiq
+            }
+            $server = __sock_server("tcp://$bindHost:$real", 511, true);
+            if ($server === false) {
+                [, $msg] = __sock_error();
+                throw new \RuntimeException("Ishchi {$this->worker}: tinglab bo'lmadi — $msg");
+            }
+        }
+        stream_set_blocking($server, false);
+        $nextId = 1;
         while ($maxRequests === null || $this->served < $maxRequests) {
-            $conn = @stream_socket_accept($server, -1.0, $peer);
-            if ($conn === false) {
-                continue;
+            $read = ['srv' => $server];
+            foreach ($this->conns as $id => $c) {
+                $read[$id] = $c->sock;
             }
-            $t0 = hrtime(true);
-            stream_set_timeout($conn, 10);
-            $req = self::readRequest($conn, (string)$peer);
-            $res = $req === null ? Response::text("Bad Request\n", 400) : $this->handle($req);
-            $out = $res->toHttp();
-            if ($req !== null && $req->method === 'HEAD') {
-                $out = substr($out, 0, strpos($out, "\r\n\r\n") + 4);
+            $w = $e = null;
+            $wait = 1.0;
+            foreach ($this->timers as [$at]) {
+                $wait = min($wait, max(0.0, $at - microtime(true)));
             }
-            @fwrite($conn, $out);
-            fclose($conn);
-            $this->served++;
-            if ($this->log) {
-                $ms = number_format((hrtime(true) - $t0) / 1e6, 2);
-                fwrite(STDERR, sprintf("%s %s %d %sms\n", $req?->method ?? '-', $req?->path ?? '-', $res->status, $ms));
+            stream_select($read, $w, $e, 0, (int)($wait * 1e6));
+            foreach ($read as $id => $sock) {
+                if ($id === 'srv') {
+                    $c = @stream_socket_accept($server, 0, $peer);
+                    if ($c !== false) {
+                        $this->conns[$nextId] = new Conn($nextId, $c, (string)$peer);
+                        $nextId++;
+                    }
+                    continue;
+                }
+                $conn = $this->conns[$id] ?? null;
+                if ($conn === null) {
+                    continue;
+                }
+                $data = fread($sock, 65536);
+                if ($data === false || $data === '') {
+                    $this->drop($conn, 1006);
+                    continue;
+                }
+                $conn->buf .= $data;
+                $conn->last = time();
+                $conn->ws === null ? $this->processHttp($conn) : $this->processWs($conn);
+                if ($maxRequests !== null && $this->served >= $maxRequests) {
+                    break;
+                }
             }
+            $now = microtime(true);
+            foreach ($this->timers as $i => [$at, $every, $fn]) {
+                if ($at <= $now) {
+                    $this->timers[$i][0] = $now + $every;
+                    $fn();
+                }
+            }
+            $t = time();
+            foreach ($this->conns as $c) {
+                if ($c->ws === null && $t - $c->last > $this->idleTimeout) {
+                    $this->drop($c, 1001);
+                }
+            }
+        }
+        foreach ($this->conns as $c) {
+            $this->drop($c, 1001);
         }
         fclose($server);
     }
 
-    private static function readRequest($conn, string $peer): ?Request
+    private function drop(Conn $c, int $code): void
     {
-        $line = fgets($conn);
-        if ($line === false || !preg_match('#^([A-Z]+) (\S+) HTTP/1\.[01]\r?\n$#', $line, $m)) {
-            return null;
+        if (!isset($this->conns[$c->id])) {
+            return;
         }
-        $headers = [];
-        while (($h = fgets($conn)) !== false) {
-            $h = rtrim($h, "\r\n");
-            if ($h === '') {
+        unset($this->conns[$c->id]);
+        if ($c->ws !== null) {
+            $c->ws->open = false;
+            $cb = $this->wsRoutes[$c->ws->request->path][2] ?? null;
+            if ($cb !== null) {
+                $this->guard(fn () => $cb($c->ws, $c->ws->closeCode ?? $code));
+            }
+        }
+        @fclose($c->sock);
+    }
+
+    /** foydalanuvchi kodidagi xato butun serverni yiqitmasin */
+    private function guard(callable $fn): void
+    {
+        try {
+            $fn();
+        } catch (\Throwable $e) {
+            fwrite(STDERR, get_class($e) . ': ' . $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
+        }
+    }
+
+    private function processHttp(Conn $c): void
+    {
+        while (($end = strpos($c->buf, "\r\n\r\n")) !== false) {
+            $head = substr($c->buf, 0, $end);
+            $lines = explode("\r\n", $head);
+            if (!preg_match('#^([A-Z]+) (\S+) HTTP/1\.([01])$#', $lines[0], $m)) {
+                @fwrite($c->sock, Response::text("Bad Request\n", 400)->toHttp(false));
+                $this->drop($c, 1002);
+                return;
+            }
+            $headers = [];
+            for ($i = 1; $i < count($lines); $i++) {
+                $p = strpos($lines[$i], ':');
+                if ($p !== false) {
+                    $headers[strtolower(trim(substr($lines[$i], 0, $p)))] = trim(substr($lines[$i], $p + 1));
+                }
+            }
+            $len = (int)($headers['content-length'] ?? 0);
+            if (strlen($c->buf) < $end + 4 + $len) {
+                return; // tana hali to'liq kelmadi
+            }
+            $body = substr($c->buf, $end + 4, $len);
+            $c->buf = (string)substr($c->buf, $end + 4 + $len);
+            $t0 = hrtime(true);
+            $target = $m[2];
+            $q = strpos($target, '?');
+            $path = rawurldecode($q === false ? $target : substr($target, 0, $q));
+            $query = [];
+            if ($q !== false) {
+                parse_str(substr($target, $q + 1), $query);
+            }
+            $req = new Request($m[1], $path, $query, $headers, $body, $c->peer);
+            $conn = strtolower($headers['connection'] ?? '');
+            if (str_contains($conn, 'upgrade') && strtolower($headers['upgrade'] ?? '') === 'websocket' && isset($this->wsRoutes[$path])) {
+                $this->upgrade($c, $req);
+                return;
+            }
+            $res = $this->handle($req);
+            $c->requests++;
+            $keep = ($m[3] === '1' ? $conn !== 'close' : $conn === 'keep-alive') && $c->requests < $this->keepAliveMax;
+            $out = $res->toHttp($keep);
+            if ($req->method === 'HEAD') {
+                $out = substr($out, 0, strpos($out, "\r\n\r\n") + 4);
+            }
+            @fwrite($c->sock, $out);
+            $this->served++;
+            if ($this->log) {
+                $ms = number_format((hrtime(true) - $t0) / 1e6, 2);
+                fwrite(STDERR, sprintf("%s%s %s %d %sms\n", $this->worker ? "[{$this->worker}] " : '', $req->method, $req->path, $res->status, $ms));
+            }
+            if (!$keep) {
+                $this->drop($c, 1000);
+                return;
+            }
+        }
+        if (strlen($c->buf) > 65536) {
+            @fwrite($c->sock, Response::text("Request Header Fields Too Large\n", 431)->toHttp(false));
+            $this->drop($c, 1009);
+        }
+    }
+
+    private function upgrade(Conn $c, Request $req): void
+    {
+        $key = $req->header('sec-websocket-key', '');
+        if ($key === '' || $req->header('sec-websocket-version') !== '13') {
+            @fwrite($c->sock, Response::text("Bad WebSocket handshake\n", 400)->toHttp(false));
+            $this->drop($c, 1002);
+            return;
+        }
+        $accept = base64_encode(sha1($key . '258EAFA5-E914-47DA-95CA-C5AB0DC85B11', true));
+        @fwrite($c->sock, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n");
+        $c->ws = new WebSocket($c->id, $req, $c->sock);
+        if ($this->log) {
+            fwrite(STDERR, ($this->worker ? "[{$this->worker}] " : '') . "WS {$req->path} ochildi ({$c->peer})\n");
+        }
+        $cb = $this->wsRoutes[$req->path][0] ?? null;
+        if ($cb !== null) {
+            $this->guard(fn () => $cb($c->ws));
+        }
+        if ($c->buf !== '') {
+            $this->processWs($c);
+        }
+    }
+
+    private function processWs(Conn $c): void
+    {
+        $ws = $c->ws;
+        while ($ws->open) {
+            $b = $c->buf;
+            $n = strlen($b);
+            if ($n < 2) {
+                return;
+            }
+            $b0 = ord($b[0]);
+            $b1 = ord($b[1]);
+            $len = $b1 & 0x7F;
+            $off = 2;
+            if ($len === 126) {
+                if ($n < 4) {
+                    return;
+                }
+                $len = (ord($b[2]) << 8) | ord($b[3]);
+                $off = 4;
+            } elseif ($len === 127) {
+                if ($n < 10) {
+                    return;
+                }
+                $len = 0;
+                for ($i = 2; $i < 10; $i++) {
+                    $len = ($len << 8) | ord($b[$i]);
+                }
+                $off = 10;
+            }
+            if ($len > WebSocket::MAX_MESSAGE || $len < 0) {
+                $ws->close(1009, 'Message too big');
                 break;
             }
-            $p = strpos($h, ':');
-            if ($p !== false) {
-                $headers[strtolower(trim(substr($h, 0, $p)))] = trim(substr($h, $p + 1));
+            $mask = '';
+            if ($b1 & 0x80) {
+                if ($n < $off + 4) {
+                    return;
+                }
+                $mask = substr($b, $off, 4);
+                $off += 4;
             }
-        }
-        $body = '';
-        $len = (int)($headers['content-length'] ?? 0);
-        while (strlen($body) < $len) {
-            $chunk = fread($conn, $len - strlen($body));
-            if ($chunk === false || $chunk === '') {
+            if ($n < $off + $len) {
+                return;
+            }
+            $payload = substr($b, $off, $len);
+            if ($mask !== '') {
+                $payload = __ws_unmask($payload, $mask);
+            }
+            $c->buf = (string)substr($b, $off + $len);
+            $fin = ($b0 & 0x80) !== 0;
+            $op = $b0 & 0x0F;
+            if ($op === 0x8) { // yopish
+                $code = strlen($payload) >= 2 ? (ord($payload[0]) << 8) | ord($payload[1]) : 1005;
+                $ws->closeCode = $code;
+                $ws->close($code === 1005 ? 1000 : $code);
                 break;
             }
-            $body .= $chunk;
+            if ($op === 0x9) { // ping -> pong
+                $ws->raw(WebSocket::frame(0xA, $payload));
+                continue;
+            }
+            if ($op === 0xA) {
+                continue;
+            }
+            if ($op === 0x0) {
+                $ws->fragment .= $payload;
+            } else {
+                $ws->fragment = $payload;
+                $ws->binary = $op === 0x2;
+            }
+            if (strlen($ws->fragment) > WebSocket::MAX_MESSAGE) {
+                $ws->close(1009, 'Message too big');
+                break;
+            }
+            if ($fin) {
+                $msg = $ws->fragment;
+                $ws->fragment = '';
+                $cb = $this->wsRoutes[$ws->request->path][1] ?? null;
+                if ($cb !== null) {
+                    $this->guard(fn () => $cb($ws, $msg));
+                }
+            }
         }
-        $target = $m[2];
-        $q = strpos($target, '?');
-        $path = rawurldecode($q === false ? $target : substr($target, 0, $q));
-        $query = [];
-        if ($q !== false) {
-            parse_str(substr($target, $q + 1), $query);
+        if (!$ws->open) {
+            $this->drop($c, $ws->closeCode ?? 1000);
         }
-        return new Request($m[1], $path, $query, $headers, $body, $peer);
+    }
+}
+
+/** @internal bitta TCP ulanish holati */
+final class Conn
+{
+    public string $buf = '';
+    public int $last;
+    public int $requests = 0;
+    public ?WebSocket $ws = null;
+
+    public function __construct(public int $id, public mixed $sock, public string $peer)
+    {
+        $this->last = time();
+    }
+}
+
+/** WebSocket ulanishi (RFC 6455, server tomoni) */
+final class WebSocket
+{
+    public const MAX_MESSAGE = 16777216;
+    /** foydalanuvchi ma'lumotlari (masalan, ism) */
+    public array $data = [];
+    public bool $open = true;
+    public ?int $closeCode = null;
+    /** @internal */ public string $fragment = '';
+    /** @internal */ public bool $binary = false;
+
+    public function __construct(public int $id, public Request $request, private mixed $sock)
+    {
+    }
+
+    public function send(string $message, bool $binary = false): bool
+    {
+        return $this->open && $this->raw(self::frame($binary ? 0x2 : 0x1, $message));
+    }
+
+    public function close(int $code = 1000, string $reason = ''): void
+    {
+        if ($this->open) {
+            $this->raw(self::frame(0x8, chr($code >> 8) . chr($code & 0xFF) . $reason));
+            $this->open = false;
+            $this->closeCode ??= $code;
+        }
+    }
+
+    /** @internal */
+    public function raw(string $bytes): bool
+    {
+        return @fwrite($this->sock, $bytes) === strlen($bytes);
+    }
+
+    /** server kadri (niqobsiz) */
+    public static function frame(int $op, string $payload): string
+    {
+        $len = strlen($payload);
+        $h = chr(0x80 | $op);
+        if ($len < 126) {
+            $h .= chr($len);
+        } elseif ($len < 65536) {
+            $h .= chr(126) . chr($len >> 8) . chr($len & 0xFF);
+        } else {
+            $h .= chr(127);
+            for ($i = 7; $i >= 0; $i--) {
+                $h .= chr(($len >> (8 * $i)) & 0xFF);
+            }
+        }
+        return $h . $payload;
     }
 }

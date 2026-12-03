@@ -53,7 +53,11 @@ final class Builtins
         'stream_get_contents' => [1, 3],
         // socketlar (runtime/net.c; PHP qismi lib/net.php)
         'getmypid' => [0, 0], 'ctype_digit' => [1, 1], 'ctype_alpha' => [1, 1], 'ctype_alnum' => [1, 1], 'ctype_space' => [1, 1], 'ctype_upper' => [1, 1], 'ctype_lower' => [1, 1], 'ctype_xdigit' => [1, 1], 'ctype_punct' => [1, 1], 'ctype_cntrl' => [1, 1], 'ctype_print' => [1, 1], 'ctype_graph' => [1, 1], 'is_resource' => [1, 1], 'get_resource_type' => [1, 1], 'trigger_error' => [1, 2], 'user_error' => [1, 2], '__warn_caller' => [1, 1],
-        '__sock_server' => [2, 2], '__sock_accept' => [2, 2], '__sock_client' => [2, 2], '__sock_error' => [0, 0],
+        // jarayonlar (runtime/proc.c; pcntl_waitpid — lib/prelude)
+        'pcntl_fork' => [0, 0], '__waitpid' => [2, 2], 'pcntl_wifexited' => [1, 1], 'pcntl_wexitstatus' => [1, 1],
+        'pcntl_wifsignaled' => [1, 1], 'pcntl_wtermsig' => [1, 1], 'posix_kill' => [2, 2], 'posix_getpid' => [0, 0],
+        'posix_getppid' => [0, 0], '__prefork' => [1, 2], '__ws_unmask' => [2, 2],
+        '__sock_server' => [2, 3], '__sock_accept' => [2, 2], '__sock_client' => [2, 2], '__sock_error' => [0, 0],
         '__sock_poll' => [3, 3], 'stream_socket_get_name' => [2, 2], 'stream_set_timeout' => [2, 3],
         'stream_set_blocking' => [2, 2], 'stream_socket_shutdown' => [2, 2], 'readline' => [0, 1], 'file_get_contents' => [1, 5], 'file_put_contents' => [2, 4],
         'file' => [1, 3], 'file_exists' => [1, 1], 'is_file' => [1, 1], 'is_dir' => [1, 1], 'is_readable' => [1, 1],
@@ -106,11 +110,19 @@ final class Builtins
     public const MODULE_FUNCS = [
         'ui' => self::UI_FUNCS,
         'curl' => ['__curl_perform' => [1, 1], 'curl_version' => [0, 0]],
-        'pdo' => [
+        'pdo_sqlite' => [
             '__sqlite_open' => [2, 2], '__sqlite_close' => [1, 1], '__sqlite_exec' => [2, 2], '__sqlite_prepare' => [2, 2],
             '__sqlite_bind' => [3, 3], '__sqlite_step' => [1, 1], '__sqlite_row' => [1, 1], '__sqlite_columns' => [1, 1],
             '__sqlite_reset' => [1, 1], '__sqlite_finalize' => [1, 1], '__sqlite_error' => [1, 1], '__sqlite_last_id' => [1, 1],
             '__sqlite_changes' => [1, 1], '__sqlite_version' => [0, 0],
+        ],
+        'pdo_pgsql' => [
+            '__pg_connect' => [1, 1], '__pg_close' => [1, 1], '__pg_query' => [2, 3], '__pg_error' => [1, 1],
+            '__pg_escape' => [2, 2], '__pg_version' => [1, 1], '__pg_client_version' => [0, 0],
+        ],
+        'pdo_mysql' => [
+            '__my_connect' => [7, 7], '__my_close' => [1, 1], '__my_query' => [2, 2], '__my_error' => [1, 1],
+            '__my_escape' => [2, 2], '__my_version' => [1, 1], '__my_client_version' => [0, 0],
         ],
     ];
 
@@ -131,6 +143,7 @@ final class Builtins
     /** Doimiylar: nom => C ifoda (yoki ['str', qiymat]) */
     public const CONSTANTS = [
         'PHP_EOL' => ['str', "\n"],
+        'PHP_SAPI' => ['str', 'cli'],
         'PHP_INT_MAX' => 'phpn_int(INT64_MAX)',
         'PHP_INT_MIN' => 'phpn_int(INT64_MIN)',
         'PHP_INT_SIZE' => 'phpn_int(8)',
@@ -161,6 +174,8 @@ final class Builtins
         'E_ALL' => 'phpn_int(32767)', 'E_ERROR' => 'phpn_int(1)', 'E_WARNING' => 'phpn_int(2)', 'E_NOTICE' => 'phpn_int(8)',
         'E_DEPRECATED' => 'phpn_int(8192)', 'E_USER_ERROR' => 'phpn_int(256)', 'E_USER_WARNING' => 'phpn_int(512)',
         'E_USER_NOTICE' => 'phpn_int(1024)', 'E_USER_DEPRECATED' => 'phpn_int(16384)',
+        'WNOHANG' => 'phpn_int(1)', 'WUNTRACED' => 'phpn_int(2)', 'SIGHUP' => 'phpn_int(1)', 'SIGINT' => 'phpn_int(2)',
+        'SIGKILL' => 'phpn_int(9)', 'SIGUSR1' => 'phpn_int(10)', 'SIGUSR2' => 'phpn_int(12)', 'SIGTERM' => 'phpn_int(15)',
         'STDIN' => 'phpn_res_stdin()',
         'STDOUT' => 'phpn_res_stdout()',
         'STDERR' => 'phpn_res_stderr()',

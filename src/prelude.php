@@ -138,3 +138,15 @@ function __phpn_exception_string(Throwable $e): string
     }
     return $s;
 }
+
+function pcntl_waitpid(int $process_id, &$status, int $flags = 0, &$resource_usage = []): int
+{
+    [$r, $status] = __waitpid($process_id, $flags);
+    return $r;
+}
+
+function pcntl_wait(&$status, int $flags = 0, &$resource_usage = []): int
+{
+    [$r, $status] = __waitpid(-1, $flags);
+    return $r;
+}

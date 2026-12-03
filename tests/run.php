@@ -36,7 +36,13 @@ foreach ($files as $file) {
         $skip++;
         continue;
     }
-    exec('php -d xdebug.mode=off -d display_errors=stderr '. escapeshellarg($file) . ' 2>/dev/null', $expected, $expCode);
+    if (is_file(__DIR__ . "/cases/$name.expected")) {
+        // phpn'ga xos API (masalan, Phpn\Http) — kutilgan natija faylda
+        $expected = file(__DIR__ . "/cases/$name.expected", FILE_IGNORE_NEW_LINES);
+        $expCode = 0;
+    } else {
+        exec('php -d xdebug.mode=off -d display_errors=stderr '. escapeshellarg($file) . ' 2>/dev/null', $expected, $expCode);
+    }
     $bin = "$tmp/$name";
     exec(PHP_BINARY . ' ' . escapeshellarg("$root/bin/phpn") . ' build ' . escapeshellarg($file) . $targetFlag . ' -o ' . escapeshellarg($bin) . ' 2>&1', $buildOut, $buildCode);
     if ($buildCode !== 0) {

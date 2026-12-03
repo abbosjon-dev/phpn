@@ -32,8 +32,14 @@ final class Driver
         'http' => ['title' => 'HTTP server', 'detect' => '/Phpn\\\\Http\\b/', 'lib' => ['lib/Http.php'], 'requires' => ['net', 'url']],
         'curl' => ['title' => 'curl (libcurl)', 'detect' => '/\\bcurl_\\w+\\s*\\(/', 'lib' => ['lib/curl.php'], 'c' => ['mod_curl.c'],
             'libs' => ['-lcurl'], 'native_only' => true],
-        'pdo' => ['title' => 'PDO (SQLite)', 'detect' => '/\\bPDO(Statement|Exception)?\\b/', 'lib' => ['lib/pdo.php'], 'c' => ['mod_sqlite.c'],
-            'libs' => ['-lsqlite3'], 'native_only' => true],
+        'pdo' => ['title' => 'PDO', 'detect' => '/\\bPDO(Statement|Exception)?\\b/', 'lib' => ['lib/pdo.php'], 'native_only' => true],
+        // PDO drayverlari: DSN prefiksi bo'yicha; PDO ishlatilib, drayver topilmasa — sqlite
+        'pdo_sqlite' => ['title' => 'PDO SQLite', 'detect' => '/[\'"]sqlite:/', 'lib' => ['lib/pdo_sqlite.php'], 'c' => ['mod_sqlite.c'], 'libs' => ['-lsqlite3'],
+            'requires' => ['pdo'], 'native_only' => true],
+        'pdo_pgsql' => ['title' => 'PDO PostgreSQL', 'detect' => '/[\'"]pgsql:/', 'lib' => ['lib/pdo_pgsql.php'], 'c' => ['mod_pgsql.c'],
+            'libs' => ['-lpq'], 'cflags' => ['-I/usr/include/postgresql'], 'requires' => ['pdo'], 'native_only' => true],
+        'pdo_mysql' => ['title' => 'PDO MySQL', 'detect' => '/[\'"]mysql:/', 'lib' => ['lib/pdo_mysql.php'], 'c' => ['mod_mysql.c'],
+            'libs' => ['-lmariadb'], 'cflags' => ['-I/usr/include/mariadb'], 'requires' => ['pdo'], 'native_only' => true],
     ];
 
     /** UI backend: x11 (desktop, cairo), headless (dasturiy renderer + PNG), android (NativeActivity) */
@@ -63,6 +69,17 @@ final class Driver
     private function moduleLibs(string $m): array
     {
         return $m === 'ui' ? $this->uiParts()[1] : (self::MODULES[$m]['libs'] ?? []);
+    }
+
+    /** modul C fayliga xos qo'shimcha flaglar (masalan, -I/usr/include/postgresql) */
+    private function srcCflags(string $src): array
+    {
+        foreach (self::MODULES as $m) {
+            if (in_array(basename($src), $m['c'] ?? [], true)) {
+                return $m['cflags'] ?? [];
+            }
+        }
+        return [];
     }
 
     private function enableModule(string $name): void
@@ -143,6 +160,9 @@ final class Driver
             if (preg_match($m['detect'], $text)) {
                 $this->enableModule($name);
             }
+        }
+        if (isset($this->modules['pdo']) && !isset($this->modules['pdo_pgsql']) && !isset($this->modules['pdo_mysql'])) {
+            $this->enableModule('pdo_sqlite'); // DSN o'zgaruvchida bo'lsa ham eski xatti-harakat saqlanadi
         }
         $this->useUi = isset($this->modules['ui']);
         foreach (array_keys($this->modules) as $name) {
@@ -305,7 +325,7 @@ final class Driver
             }
             @mkdir($dir, 0777, true);
             $tmp = $obj . '.' . getmypid() . '.tmp';
-            $this->run(array_merge([$this->cc], $this->baseFlags(), ['-Wall', '-I', $this->root . '/runtime', '-c', $src, '-o', $tmp]),
+            $this->run(array_merge([$this->cc], $this->baseFlags(), $this->srcCflags($src), ['-Wall', '-I', $this->root . '/runtime', '-c', $src, '-o', $tmp]),
                 'runtime compilation failed');
             rename($tmp, $obj);
         }

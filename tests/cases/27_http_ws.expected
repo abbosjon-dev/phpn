@@ -1,0 +1,22 @@
+HTTP/1.1 200 OK | keep-alive | {"salom":"Ali","q":{"x":"1"}}
+
+HTTP/1.1 200 OK | keep-alive | {"salom":"Vali","q":[]}
+
+HTTP/1.1 200 OK | {"yigindi":6.5}
+
+HTTP/1.1 200 OK | len=23 | tana=''
+HTTP/1.1 404 Not Found | {"xato":"Topilmadi","yol":"/yoq"}
+
+HTTP/1.1 101 Switching Protocols | accept=s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+HTTP/1.1 101 Switching Protocols | accept=s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+A <- 1 siz #2 ta mijozdan birisiz
+B <- 1 [mijoz2] salom hammaga
+A <- 1 ok: salom hammaga
+B <- 1 304
+A <- pong=10 ping!
+A <- close=8 kod=1000
+HTTP/1.1 200 OK | close | {"salom":"oxirgi","q":[]}
+
+server chiqdi: 0
+200 javoblar: 40/40, server pid emas: true
+nazoratchi chiqdi: 3
