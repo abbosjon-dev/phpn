@@ -1,0 +1,1404 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Phpn\Compiler;
+
+use Phpn\Ast as A;
+
+/**
+ * Klasslar, obyektlar va exception'lar uchun kod generatsiyasi.
+ * CodeGen ichida ishlatiladi.
+ */
+trait ClassGen
+{
+    /** @var array<string, ClassInfo> kichik harfli nom => info */
+    private array $classes = [];
+    /** @var string[] klass strukturalari va jadvallari */
+    private array $classDefs = [];
+    /** @var string[] global inline-kesh e'lonlari */
+    private array $cacheDecls = [];
+    private int $cacheN = 0;
+    /** @var string[] dastur boshida ishlaydigan kod (static xossalar) */
+    private array $classInit = [];
+    /** @var array<array{pop: string, finally: ?array, loops: int}> */
+    private array $tryStack = [];
+
+    /* ======================= klass modeli ======================= */
+
+    private function registerClass(A\ClassDecl $d): void
+    {
+        $lc = strtolower($d->name);
+        if (in_array($lc, ['self', 'static', 'parent', 'closure'], true)) {
+            $this->error("Cannot use '{$d->name}' as class name as it is reserved", $d);
+        }
+        if (isset($this->classes[$lc])) {
+            $this->error("Cannot declare class {$d->name}, because the name is already in use", $d);
+        }
+        $this->classes[$lc] = new ClassInfo($d);
+    }
+
+    private function buildAllClasses(): void
+    {
+        foreach ($this->classes as $c) {
+            $this->buildClass($c, []);
+        }
+    }
+
+    private function buildClass(ClassInfo $c, array $stack): void
+    {
+        if ($c->built) {
+            return;
+        }
+        $d = $c->decl;
+        if (isset($stack[$c->lc()])) {
+            $this->error("Class {$d->name} cannot extend itself (circular inheritance)", $d);
+        }
+        $stack[$c->lc()] = true;
+        if ($d->flags & A\ClassDecl::ENUM) {
+            $this->prepareEnum($c);
+        }
+
+        if ($d->parent !== null) {
+            $p = $this->classes[strtolower($d->parent)] ?? $this->error("Class \"{$d->parent}\" not found", $d);
+            if ($p->isInterface()) {
+                $this->error("Class {$d->name} cannot extend interface {$p->name()}", $d);
+            }
+            if ($p->decl->flags & A\ClassDecl::FINAL) {
+                $this->error("Class {$d->name} cannot extend final class {$p->name()}", $d);
+            }
+            $this->buildClass($p, $stack);
+            $c->parent = $p;
+            $c->props = $p->props;
+            $c->statics = $p->statics;
+            $c->methods = $p->methods;
+            $c->consts = $p->consts;
+            $c->allIfaces = $p->allIfaces;
+        }
+
+        foreach ($d->interfaces as $iname) {
+            $i = $this->classes[strtolower($iname)] ?? $this->error("Interface \"$iname\" not found", $d);
+            if (!$i->isInterface()) {
+                $this->error("{$d->name} cannot implement {$i->name()} - it is not an interface", $d);
+            }
+            $this->buildClass($i, $stack);
+            $c->directIfaces[] = $i;
+            $c->allIfaces[$i->lc()] = $i;
+            foreach ($i->allIfaces as $k => $v) {
+                $c->allIfaces[$k] = $v;
+            }
+            foreach ($i->consts as $n => $ci) {
+                $c->consts[$n] ??= $ci;
+            }
+            foreach ($i->methods as $lc => $m) {
+                $c->methods[$lc] ??= $m;
+            }
+        }
+
+        if ($d->traits) {
+            $this->applyTraits($c, $stack);
+        }
+
+        $own = [];
+        foreach ($d->consts as $k) {
+            if (isset($own['c:' . $k->name])) {
+                $this->error("Cannot redefine class constant {$d->name}::{$k->name}", $k);
+            }
+            $own['c:' . $k->name] = true;
+            $c->consts[$k->name] = ['decl' => $c, 'node' => $k, 'vis' => $k->vis,
+                'getter' => 'cc_' . self::mangle($d->name) . '_' . self::mangle($k->name)];
+        }
+
+        $props = $d->props;
+        foreach ($d->methods as $m) {
+            if (strtolower($m->name) === '__construct') {
+                foreach ($m->params as $p) {
+                    if ($p->promote) {
+                        if ($m->abstract || $c->isInterface()) {
+                            $this->error('Cannot declare promoted property in an abstract constructor', $p);
+                        }
+                        $pd = new A\PropDecl($p->name, null, $p->promote, false, $p->promoteReadonly, $p->type);
+                        $pd->line = $p->line;
+                        $props[] = $pd;
+                    }
+                }
+            }
+        }
+        foreach ($props as $p) {
+            if ($c->isInterface()) {
+                $this->error('Interfaces may not include properties', $p);
+            }
+            if (isset($own['p:' . $p->name])) {
+                $this->error("Cannot redeclare {$d->name}::\${$p->name}", $p);
+            }
+            $own['p:' . $p->name] = true;
+            if ($p->readonly && $p->type === null) {
+                $this->error("Readonly property {$d->name}::\${$p->name} must have type", $p);
+            }
+            if ($p->static) {
+                $c->statics[$p->name] = ['name' => $p->name, 'vis' => $p->vis, 'decl' => $c, 'default' => $p->default,
+                    'cvar' => 'sp_' . self::mangle($d->name) . '_' . self::mangle($p->name)];
+                continue;
+            }
+            $info = ['name' => $p->name, 'vis' => $p->vis, 'decl' => $c, 'default' => $p->default,
+                'type' => $p->type, 'readonly' => $p->readonly];
+            $slot = null;
+            foreach ($c->props as $i => $ex) {
+                if ($ex['name'] === $p->name && $ex['vis'] !== A\Vis::PRIVATE) {
+                    if ($p->vis > $ex['vis']) {
+                        $this->error("Access level to {$d->name}::\${$p->name} must be " . A\Vis::name($ex['vis'])
+                            . " (as in class {$ex['decl']->name()})" . ($ex['vis'] === A\Vis::PROTECTED ? ' or weaker' : ''), $p);
+                    }
+                    $slot = $i;
+                }
+            }
+            if ($slot === null) {
+                $c->props[] = $info;
+            } else {
+                $c->props[$slot] = $info;
+            }
+        }
+
+        foreach ($d->methods as $m) {
+            $lc = strtolower($m->name);
+            if (isset($own['m:' . $lc])) {
+                $this->error("Cannot redeclare {$d->name}::{$m->name}()", $m);
+            }
+            $own['m:' . $lc] = true;
+            $ex = $c->methods[$lc] ?? null;
+            if ($ex !== null && $ex['decl'] !== $c && !($ex['vis'] === A\Vis::PRIVATE && !$ex['decl']->isInterface())) {
+                if ($ex['final']) {
+                    $this->error("Cannot override final method {$ex['decl']->name()}::{$ex['name']}()", $m);
+                }
+                if ($ex['static'] && !$m->static) {
+                    $this->error("Cannot make static method {$ex['decl']->name()}::{$ex['name']}() non static in class {$d->name}", $m);
+                }
+                if (!$ex['static'] && $m->static) {
+                    $this->error("Cannot make non static method {$ex['decl']->name()}::{$ex['name']}() static in class {$d->name}", $m);
+                }
+                if ($m->vis > $ex['vis']) {
+                    $this->error("Access level to {$d->name}::{$m->name}() must be " . A\Vis::name($ex['vis'])
+                        . " (as in class {$ex['decl']->name()})" . ($ex['vis'] === A\Vis::PROTECTED ? ' or weaker' : ''), $m);
+                }
+            }
+            if ($m->abstract && !$c->isInterface() && !$c->isAbstract()) {
+                $this->error("Class {$d->name} contains abstract method ({$m->name}) and must therefore be declared abstract", $m);
+            }
+            if ($m->abstract && $m->vis === A\Vis::PRIVATE) {
+                $this->error("Abstract function {$d->name}::{$m->name}() cannot be declared private", $m);
+            }
+            foreach ($m->params as $p) {
+                if ($p->promote && $lc !== '__construct') {
+                    $this->error('Cannot declare promoted property outside a constructor', $p);
+                }
+            }
+            $c->methods[$lc] = ['name' => $m->name, 'vis' => $m->vis, 'decl' => $c, 'static' => $m->static,
+                'abstract' => $m->abstract, 'final' => $m->final, 'node' => $m,
+                'cfn' => $m->abstract ? 'NULL' : 'm_' . self::mangle($d->name) . '_' . self::mangle($lc)];
+        }
+
+        // __toString bo'lgan klass avtomatik Stringable (PHP 8)
+        if (isset($c->methods['__tostring']) && isset($this->classes['stringable']) && $c->lc() !== 'stringable') {
+            $str = $this->classes['stringable'];
+            $c->allIfaces['stringable'] = $str;
+        }
+        if (!$c->isAbstract() && !$c->isInterface()) {
+            $missing = [];
+            foreach ($c->methods as $m) {
+                if ($m['abstract']) {
+                    $missing[] = $m['decl']->name() . '::' . $m['name'];
+                }
+            }
+            if ($missing) {
+                $n = count($missing);
+                $this->error("Class {$d->name} contains $n abstract method" . ($n > 1 ? 's' : '') .
+                    ' and must therefore be declared abstract or implement the remaining methods (' . implode(', ', $missing) . ')', $d);
+            }
+        }
+        $c->built = true;
+    }
+
+    /** self/static/parent yoki nomni klassga aylantirish (static -> null: runtime) */
+    private function resolveClassName(string $name, A\Node $node, bool $allowStatic = true): ?ClassInfo
+    {
+        $lc = strtolower(ltrim($name, '\\'));
+        $cls = $this->scope->cls;
+        if ($lc === 'self') {
+            return $cls ?? $this->error('Cannot use "self" when no class scope is active', $node);
+        }
+        if ($lc === 'parent') {
+            if (!$cls) {
+                $this->error('Cannot use "parent" when no class scope is active', $node);
+            }
+            return $cls->parent ?? $this->error('Cannot use "parent" when current class scope has no parent', $node);
+        }
+        if ($lc === 'static') {
+            if (!$cls || !$allowStatic) {
+                $this->error('Cannot use "static" when no class scope is active', $node);
+            }
+            return null;
+        }
+        return $this->classes[$lc] ?? $this->error("Class \"$name\" not found", $node,
+            $this->suggest(ltrim(strrchr('\\' . $name, '\\'), '\\'), array_map(fn ($c) => $c->name(), array_values($this->classes)), ''));
+    }
+
+    private function scopeC(): string
+    {
+        return $this->scope->cls ? '&' . $this->scope->cls->cname : 'NULL';
+    }
+
+    private function calledC(A\Node $node): string
+    {
+        return $this->scope->calledC ?? $this->error('Cannot use "static" when no class scope is active', $node);
+    }
+
+    private function thisOrNull(): string
+    {
+        return $this->scope->thisC ?? 'PHPN_NULL';
+    }
+
+    private function newCache(string $type): string
+    {
+        $n = 'ic' . (++$this->cacheN);
+        $this->cacheDecls[] = "static $type $n;";
+        return "&$n";
+    }
+
+    /* ======================= klass kodi ======================= */
+
+    private function genAllClasses(): void
+    {
+        foreach ($this->classes as $c) {
+            $this->classDefs[] = "PClass {$c->cname};";
+        }
+        foreach ($this->classes as $c) {
+            $this->genClass($c);
+        }
+    }
+
+    private function withClassScope(ClassInfo $c, callable $fn): mixed
+    {
+        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack];
+        $this->scope = new Scope('classinit', $c->name());
+        $this->scope->cls = $c;
+        $this->loops = [];
+        $this->tryStack = [];
+        try {
+            return $fn();
+        } finally {
+            [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack] = $saved;
+        }
+    }
+
+    private function genClass(ClassInfo $c): void
+    {
+        $d = $c->decl;
+        $m = self::mangle($d->name);
+        if ($d->flags & A\ClassDecl::TRAIT) {
+            // trait'ning o'zi uchun kod yo'q — metodlari ishlatuvchi klasslarga ko'chiriladi
+            $this->classDefs[] = "PClass {$c->cname} = {" . $this->cStr($d->name) . ', NULL, NULL, 0, NULL, 0, NULL, NULL, 0, NULL, 0, NULL, 0, NULL, NULL, NULL, CLS_TRAIT | CLS_ABSTRACT, NULL};';
+            return;
+        }
+        if ($d->flags & A\ClassDecl::ENUM) {
+            $this->genEnumMethods($c);
+        }
+        foreach ($d->methods as $md) {
+            if ($md->body !== null) {
+                $this->genMethod($c, $md);
+            }
+        }
+
+        // konstantalar (lazy getter'lar)
+        foreach ($c->consts as $name => $k) {
+            if ($k['decl'] !== $c) {
+                continue;
+            }
+            $g = $k['getter'];
+            if (isset($k['case'])) {
+                $this->genEnumCaseGetter($c, $g, $k['case']);
+                continue;
+            }
+            $val = $this->withClassScope($c, fn () => $this->constExpr($k['node']->value));
+            $this->protos[] = "static Value $g(void);";
+            $this->staticDecls["{$g}_v"] = "static Value {$g}_v;\nstatic bool {$g}_i;";
+            $this->gcRoots[] = "{$g}_v";
+            $this->defs[] = "static Value $g(void) {\n"
+                . "    if (!{$g}_i) { {$g}_i = true; {$g}_v = $val; }\n    return {$g}_v;\n}\n";
+        }
+
+        // static xossalar
+        foreach ($c->statics as $s) {
+            if ($s['decl'] !== $c) {
+                continue;
+            }
+            $this->staticDecls[$s['cvar']] = "static Value {$s['cvar']};";
+            $this->gcRoots[] = $s['cvar'];
+            $val = $s['default'] ? $this->withClassScope($c, fn () => $this->constExpr($s['default'])) : 'PHPN_NULL';
+            $this->classInit[] = "    {$s['cvar']} = $val;";
+        }
+
+        // xossalar va standart qiymatlar
+        $propRows = [];
+        $init = [];
+        foreach ($c->props as $slot => $p) {
+            $type = $p['type'] !== null ? $this->cStr($p['type']) : 'NULL';
+            $tyC = $p['type'] !== null ? $this->withClassScope($p['decl'], fn () => $this->typeC($p['type'])) : 'NULL';
+            $strictP = isset($this->strictFiles[$p['decl']->decl->fileIdx]) ? 'true' : 'false';
+            $propRows[] = '{' . $this->cStr($p['name']) . ', ' . strlen($p['name']) . ", {$p['vis']}, &{$p['decl']->cname}, "
+                . ($p['readonly'] ? 'true' : 'false') . ", $type, $tyC, $strictP}";
+            if ($p['default'] !== null) {
+                $decl = $p['decl'];
+                $val = $this->withClassScope($decl, fn () => $this->constExpr($p['default']));
+            } else {
+                $val = $p['type'] !== null ? '(Value){.t = T_UNDEF}' : 'PHPN_NULL';
+            }
+            $init[] = "    p[$slot] = $val;";
+        }
+        $initFn = 'NULL';
+        if ($init) {
+            $initFn = "init_$m";
+            $this->protos[] = "static void $initFn(Value *p);";
+            $this->defs[] = "static void $initFn(Value *p) {\n" . implode("\n", $init) . "\n}\n";
+        }
+
+        $methodRows = [];
+        foreach ($c->methods as $mi) {
+            $methodRows[] = '{' . $this->cStr($mi['name']) . ", {$mi['cfn']}, {$mi['vis']}, &{$mi['decl']->cname}, "
+                . ($mi['static'] ? 'true' : 'false') . ', ' . ($mi['abstract'] ? 'true' : 'false') . '}';
+        }
+        $staticRows = [];
+        foreach ($c->statics as $name => $s) {
+            $staticRows[] = '{' . $this->cStr((string)$name) . ", &{$s['cvar']}, {$s['vis']}, &{$s['decl']->cname}}";
+        }
+        $constRows = [];
+        foreach ($c->consts as $name => $k) {
+            $constRows[] = '{' . $this->cStr((string)$name) . ", {$k['getter']}, {$k['vis']}, &{$k['decl']->cname}}";
+        }
+        $ifaceRows = array_map(fn (ClassInfo $i) => '&' . $i->cname, array_values($c->allIfaces));
+
+        $table = function (string $type, string $name, array $rows): string {
+            if (!$rows) {
+                return 'NULL';
+            }
+            $this->classDefs[] = "static $type {$name}[] = {\n    " . implode(",\n    ", $rows) . "\n};";
+            return $name;
+        };
+        $props = $table('const PPropInfo', "props_$m", $propRows);
+        $methods = $table('const PMethodInfo', "methods_$m", $methodRows);
+        $statics = $table('const PStaticInfo', "statics_$m", $staticRows);
+        $consts = $table('const PConstInfo', "consts_$m", $constRows);
+        $ifaces = $table('PClass *', "ifaces_$m", $ifaceRows);
+
+        $fnOf = function (string $lc) use ($c): string {
+            $mi = $c->methods[$lc] ?? null;
+            return $mi && !$mi['abstract'] ? $mi['cfn'] : 'NULL';
+        };
+        $flags = [];
+        if ($c->isAbstract()) {
+            $flags[] = 'CLS_ABSTRACT';
+        }
+        if ($c->isInterface()) {
+            $flags[] = 'CLS_INTERFACE';
+        }
+        if ($d->flags & A\ClassDecl::FINAL) {
+            $flags[] = 'CLS_FINAL';
+        }
+        if ($d->flags & A\ClassDecl::ENUM) {
+            $flags[] = 'CLS_ENUM';
+        }
+        $this->classDefs[] = "PClass {$c->cname} = {" . $this->cStr($d->name) . ', '
+            . ($c->parent ? '&' . $c->parent->cname : 'NULL') . ", $ifaces, " . count($ifaceRows) . ", $props, " . count($propRows)
+            . ", $initFn, $methods, " . count($methodRows) . ", $statics, " . count($staticRows) . ", $consts, " . count($constRows)
+            . ', ' . $fnOf('__construct') . ', ' . $fnOf('__tostring') . ', ' . $fnOf('__clone') . ', '
+            . ($flags ? implode(' | ', $flags) : '0') . ', ' . $fnOf('__destruct') . '};';
+    }
+
+    private function genMethod(ClassInfo $c, A\MethodDecl $m): void
+    {
+        $info = $c->methods[strtolower($m->name)];
+        $fn = $info['cfn'];
+        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack];
+        $this->scope = new Scope('method', $m->name);
+        $this->scope->cls = $c;
+        $this->scope->calledC = 'called_';
+        $this->scope->thisC = $m->static ? null : 'this_';
+        $this->loops = [];
+        $this->tryStack = [];
+        $this->out = [];
+        $this->indent = 1;
+        $this->emit('(void)this_; (void)called_;');
+        $this->emitFrame($m->name, $c->name(), $m->static ? '::' : '->');
+        [$checks, $args] = $this->dynamicParams($c->name() . '::' . $m->name, $m->params, false);
+        foreach (explode("\n", rtrim($checks)) as $line) {
+            $this->out[] = $line;
+        }
+        $names = [];
+        foreach ($m->params as $i => $p) {
+            if ($p->name === 'this') {
+                $this->error('Cannot use $this as parameter', $p);
+            }
+            $names[] = $p->name;
+            if ($p->byRef) {
+                $this->emit('Value *' . $this->bindRefParam($p->name) . " = {$args[$i]};");
+            } else {
+                $this->emit('Value ' . $this->bindLocal($p->name) . " = {$args[$i]};");
+            }
+        }
+        $display = $c->name() . '::' . $m->name;
+        $this->emitParamChecks($m->params, $display, $m);
+        $this->setReturnType($m->returnType, $display, $m);
+        if (self::containsYield($m->body)) {
+            $gb = 'gb_' . self::mangle($d = $c->name()) . '_' . self::mangle(strtolower($m->name));
+            $vals = array_map(fn ($p) => $this->var($p->name), $m->params);
+            $this->emit("return phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', '
+                . ($m->static ? 'PHPN_NULL' : 'this_') . ', called_, NULL);');
+            $sig = "static Value $fn(Value this_, PClass *called_, int argc, Value *argv)";
+            $this->protos[] = "$sig;";
+            $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
+            [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack] = $saved;
+            $this->genGeneratorBody($gb, $m->params, $m->body, $c, !$m->static, true, [], $display);
+            return;
+        }
+        // konstruktor parametrlarini xossaga aylantirish
+        foreach ($m->params as $p) {
+            if ($p->promote) {
+                [$slot] = $c->findProp($p->name, $c);
+                $this->emit("this_.o->props[$slot] = phpn_copy(" . $this->var($p->name) . ');');
+            }
+        }
+        $locals = $this->bindFunctionScope($m->body, $c->name() . '::' . $m->name, $names);
+        foreach ($locals as $l) {
+            $this->emit($this->declLine($l));
+        }
+        $this->escapeIfTry($m->body, $names);
+        $this->stmts($m->body);
+        $this->emit($this->implicitReturn());
+        $sig = "static Value $fn(Value this_, PClass *called_, int argc, Value *argv)";
+        $this->protos[] = "$sig;";
+        $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
+        [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack] = $saved;
+    }
+
+    /** try/catch bo'lgan funksiyada lokal o'zgaruvchilar xotirada bo'lishi shart (setjmp/longjmp) */
+    private function escapeIfTry(array $body, array $params): void
+    {
+        $has = false;
+        $walk = function (mixed $n) use (&$walk, &$has): void {
+            if ($has) {
+                return;
+            }
+            if (is_array($n)) {
+                array_walk($n, $walk);
+                return;
+            }
+            if ($n instanceof A\Try_) {
+                $has = true;
+                return;
+            }
+            if ($n instanceof A\Node && !($n instanceof A\Closure) && !($n instanceof A\FunctionDecl) && !($n instanceof A\ClassDecl)) {
+                foreach (get_object_vars($n) as $k => $v) {
+                    if ($k !== 'line') {
+                        $walk($v);
+                    }
+                }
+            }
+        };
+        $walk($body);
+        if (!$has) {
+            return;
+        }
+        foreach ($this->scope->vars as $name => $v) {
+            if ($v['local']) {
+                $this->emit("phpn_escape({$v['ptr']});");
+            }
+        }
+    }
+
+    /* ======================= ifodalar ======================= */
+
+    /**
+     * Chaqiruv argumentlari: chapdan o'ngga hisoblanadi, `...$arr` yoyish qo'llab-quvvatlanadi.
+     * @param A\Arg[] $args
+     * @param A\Expr[] $leading argumentlardan oldin hisoblanadigan ifodalar (masalan, obyekt)
+     * @return array{pre: string, lead: string[], argc: string, argv: string, n: ?int}
+     */
+    private function callArgs(array $args, array $leading = [], array $refPos = []): array
+    {
+        $spread = false;
+        foreach ($args as $a) {
+            $spread = $spread || $a->unpack;
+            if ($a->name !== null) {
+                $this->error('Named arguments are not supported for this call (target is not known at compile time)', $a);
+            }
+        }
+        // havola (&) parametriga yoziladigan argument: T_REF orqali chaqiruvchi xotirasini uzatamiz
+        $argC = function (int $i, A\Expr $x) use ($refPos): string {
+            if (isset($refPos[$i]) && self::isWritable($x)) {
+                return 'phpn_mkref(' . $this->lvalPtr($x) . ')';
+            }
+            return $this->expr($x);
+        };
+        if (!$spread) {
+            $exprs = $leading;
+            $cs = array_map(fn ($x) => $this->expr($x), $leading);
+            foreach ($args as $i => $a) {
+                $exprs[] = $a->value;
+                $cs[] = $argC($i, $a->value);
+            }
+            [$pre, $c] = $this->ordered($exprs, $cs);
+            $lead = array_splice($c, 0, count($leading));
+            return ['pre' => $pre, 'lead' => $lead, 'argc' => (string)count($c), 'argv' => $this->valueArray($c), 'n' => count($c)];
+        }
+        $pre = '';
+        $lead = [];
+        foreach ($leading as $l) {
+            $t = $this->tmp();
+            $pre .= "Value $t = " . $this->expr($l) . '; ';
+            $lead[] = $t;
+        }
+        $arr = $this->tmp();
+        $pre .= "Value $arr = phpn_arr(8); ";
+        foreach ($args as $a) {
+            $pre .= ($a->unpack ? "phpn_args_spread(&$arr, " : "phpn_lit_push(&$arr, ") . $this->expr($a->value) . '); ';
+        }
+        return ['pre' => $pre, 'lead' => $lead, 'argc' => "(int)$arr.a->count", 'argv' => "phpn_args_buf($arr)", 'n' => null];
+    }
+
+    /** Metod nomi bo'yicha (barcha klasslarda) havola parametrlari pozitsiyalari */
+    private function methodRefPos(string $lc): array
+    {
+        $pos = [];
+        foreach ($this->classes as $c) {
+            $m = $c->methods[$lc] ?? null;
+            if ($m === null) {
+                continue;
+            }
+            foreach ($m['node']->params as $i => $p) {
+                if ($p->byRef) {
+                    $pos[$i] = true;
+                }
+            }
+        }
+        return $pos;
+    }
+
+    private static function paramRefPos(array $params): array
+    {
+        $pos = [];
+        foreach ($params as $i => $p) {
+            if ($p->byRef) {
+                $pos[$i] = true;
+            }
+        }
+        return $pos;
+    }
+
+    /**
+     * Named arguments'ni pozitsion tartibga keltirish.
+     * Bo'shliqlar: $direct (C parametrli funksiya) bo'lsa standart qiymat ifodasi, aks holda DefaultArg (T_UNDEF).
+     * @param A\Arg[] $args
+     * @param A\Param[] $params
+     * @return A\Arg[]
+     */
+    private function bindNamedArgs(array $args, array $params, string $display, A\Node $node, bool $direct): array
+    {
+        $hasNamed = false;
+        foreach ($args as $a) {
+            $hasNamed = $hasNamed || $a->name !== null;
+        }
+        if (!$hasNamed) {
+            return $args;
+        }
+        $positional = [];
+        $named = [];
+        foreach ($args as $a) {
+            if ($a->name === null) {
+                if ($named) {
+                    $this->error('Cannot use positional argument after named argument', $a);
+                }
+                $positional[] = $a;
+            } else {
+                if (isset($named[$a->name])) {
+                    $this->error("Named parameter \${$a->name} overwrites previous argument", $a);
+                }
+                $named[$a->name] = $a;
+            }
+        }
+        $out = $positional;
+        $last = count($positional) - 1;
+        for ($i = count($positional); $i < count($params); $i++) {
+            $p = $params[$i];
+            if ($p->variadic) {
+                if ($named) {
+                    $this->error('Named arguments for variadic parameters are not supported yet', $node);
+                }
+                break;
+            }
+            if (isset($named[$p->name])) {
+                $out[$i] = new A\Arg($named[$p->name]->value);
+                unset($named[$p->name]);
+                $last = $i;
+            } else {
+                $out[$i] = null;
+            }
+        }
+        foreach ($named as $n => $a) {
+            if (isset(array_column(array_map(fn ($p) => ['n' => $p->name], $params), 'n', 'n')[$n])) {
+                $this->error("Named parameter \$$n overwrites previous argument", $a);
+            }
+            $this->error("Unknown named parameter \$$n", $a);
+        }
+        $out = array_slice($out, 0, $last + 1);
+        foreach ($out as $i => $a) {
+            if ($a !== null) {
+                continue;
+            }
+            $p = $params[$i];
+            if ($p->default === null) {
+                $this->error("$display(): Argument #" . ($i + 1) . " (\${$p->name}) not passed", $node);
+            }
+            $out[$i] = new A\Arg($direct ? $p->default : new A\DefaultArg());
+        }
+        return array_values($out);
+    }
+
+    private function checkMethodArgs(array $mi, int $n, A\Node $node, string $display): void
+    {
+        $required = 0;
+        foreach ($mi['node']->params as $i => $p) {
+            if ($p->default === null && !$p->variadic) {
+                $required = $i + 1;
+            }
+        }
+        if ($n < $required) {
+            $total = count($mi['node']->params);
+            $this->error("Too few arguments to function $display(), $n passed and " .
+                ($required === $total ? 'exactly' : 'at least') . " $required expected", $node);
+        }
+    }
+
+    private function checkMethodAccess(array $mi, ClassInfo $target, A\Node $node): void
+    {
+        if (!ClassInfo::canAccess($mi['vis'], $mi['decl'], $this->scope->cls)) {
+            $where = $this->scope->cls ? 'scope ' . $this->scope->cls->name() : 'global scope';
+            $this->error('Call to ' . A\Vis::name($mi['vis']) . " method {$target->name()}::{$mi['name']}() from $where", $node);
+        }
+    }
+
+    private function newExpr(A\New_ $e): string
+    {
+        $o = $this->tmp();
+        $line = 'phpn_line = ' . (($e->fileIdx << 24) | $e->line) . ';';
+        if (is_string($e->class)) {
+            $info = $this->resolveClassName($e->class, $e);
+            if ($info !== null) {
+                if ($info->isInterface()) {
+                    $this->error("Cannot instantiate interface {$info->name()}", $e);
+                }
+                if ($info->decl->flags & A\ClassDecl::ENUM) {
+                    $this->error("Cannot instantiate enum {$info->name()}", $e);
+                }
+                if ($info->decl->flags & A\ClassDecl::TRAIT) {
+                    $this->error("Cannot instantiate trait {$info->name()}", $e);
+                }
+                if ($info->isAbstract()) {
+                    $this->error("Cannot instantiate abstract class {$info->name()}", $e);
+                }
+                $ctor = $info->methods['__construct'] ?? null;
+                $call = '';
+                if ($ctor !== null) {
+                    if (!ClassInfo::canAccess($ctor['vis'], $ctor['decl'], $this->scope->cls)) {
+                        $where = $this->scope->cls ? 'scope ' . $this->scope->cls->name() : 'global scope';
+                        $this->error('Call to ' . A\Vis::name($ctor['vis']) . " {$info->name()}::__construct() from $where", $e);
+                    }
+                    $params = $ctor['node']->params;
+                    $cargs = $this->bindNamedArgs($e->args, $params, $info->name() . '::__construct', $e, false);
+                    $a = $this->callArgs($cargs, [], self::paramRefPos($params));
+                    if ($a['n'] !== null) {
+                        $this->checkMethodArgs($ctor, $a['n'], $e, $info->name() . '::__construct');
+                    }
+                    $call = "{$a['pre']}{$ctor['cfn']}($o, &{$info->cname}, {$a['argc']}, {$a['argv']}); ";
+                }
+                return "({ $line Value $o = phpn_new(&{$info->cname}); $call$o; })";
+            }
+            $clsExpr = $this->calledC($e);
+        } else {
+            $clsExpr = 'phpn_class_of_value(' . $this->expr($e->class) . ')';
+        }
+        $k = $this->tmp();
+        $a = $this->callArgs($e->args, [], $this->methodRefPos('__construct'));
+        return "({ $line PClass *$k = $clsExpr; Value $o = phpn_new($k); {$a['pre']}"
+            . "if ({$k}->ctor) {$k}->ctor($o, $k, {$a['argc']}, {$a['argv']}); $o; })";
+    }
+
+    private function isThis(A\Expr $e): bool
+    {
+        return $e instanceof A\Variable && $e->name === 'this';
+    }
+
+    /** $this->x uchun kompilyatsiya paytida ma'lum slot (yoki null) */
+    private function thisSlot(A\PropFetch $e, bool $forWrite): ?int
+    {
+        if (!$this->isThis($e->obj) || !is_string($e->name) || $e->nullsafe || !$this->scope->cls || $this->scope->thisC === null) {
+            return null;
+        }
+        $f = $this->scope->cls->findProp($e->name, $this->scope->cls);
+        if ($f === null) {
+            return null;
+        }
+        [$slot, $p] = $f;
+        if (!ClassInfo::canAccess($p['vis'], $p['decl'], $this->scope->cls)) {
+            return null;
+        }
+        if ($forWrite && $p['readonly']) {
+            return null;
+        }
+        return $slot;
+    }
+
+    private function propName(string|A\Expr $name): array
+    {
+        if (is_string($name)) {
+            return ['', $this->cStr($name), (string)strlen($name)];
+        }
+        $t = $this->tmp();
+        return ["Value $t = phpn_to_str(" . $this->expr($name) . '); ', "$t.s->data", "$t.len"];
+    }
+
+    private function propFetch(A\PropFetch $e, bool $quiet = false): string
+    {
+        $slot = $this->thisSlot($e, false);
+        if ($slot !== null) {
+            return ($quiet ? 'phpn_slot_get_quiet(' : 'phpn_slot_get(') . $this->scope->thisC . ", $slot)";
+        }
+        [$pre, $n, $len] = $this->propName($e->name);
+        $cache = is_string($e->name) ? $this->newCache('PPropCache') : 'NULL';
+        $fn = $quiet ? 'phpn_prop_get_quiet' : 'phpn_prop_get';
+        $o = $this->tmp();
+        $obj = $quiet ? $this->quiet($e->obj) : $this->expr($e->obj);
+        $call = "$fn($o, $n, $len, $cache, " . $this->scopeC() . ')';
+        if ($e->nullsafe) {
+            return "({ Value $o = $obj; $o.t == T_NULL ? PHPN_NULL : ({ $pre$call; }); })";
+        }
+        return "({ Value $o = $obj; $pre$call; })";
+    }
+
+    private function propPtr(A\PropFetch $e): string
+    {
+        if ($e->nullsafe) {
+            $this->error("Can't use nullsafe operator in write context", $e);
+        }
+        $slot = $this->thisSlot($e, true);
+        if ($slot !== null) {
+            return '&' . $this->scope->thisC . ".o->props[$slot]";
+        }
+        [$pre, $n, $len] = $this->propName($e->name);
+        $cache = is_string($e->name) ? $this->newCache('PPropCache') : 'NULL';
+        $o = $this->tmp();
+        return "({ Value $o = " . $this->expr($e->obj) . "; {$pre}phpn_prop_w($o, $n, $len, $cache, " . $this->scopeC() . '); })';
+    }
+
+    /** $obj->x = v (__set qo'llab-quvvatlanadi) */
+    private function propAssign(A\PropFetch $e, string $cval): string
+    {
+        if ($e->nullsafe) {
+            $this->error("Can't use nullsafe operator in write context", $e);
+        }
+        $v = $this->tmp();
+        $o = $this->tmp();
+        [$pre, $n, $len] = $this->propName($e->name);
+        $cache = is_string($e->name) ? $this->newCache('PPropCache') : 'NULL';
+        return "({ Value $v = $cval; Value $o = " . $this->expr($e->obj) . "; {$pre}phpn_prop_assign($o, $n, $len, $cache, "
+            . $this->scopeC() . ", $v); })";
+    }
+
+    /** Metod chaqiruvi uchun parametrlar ro'yxati (named args uchun) — kompilyatsiya paytida aniq bo'lsa */
+    private function methodSignature(A\MethodCall $e): ?array
+    {
+        if (!is_string($e->name)) {
+            return null;
+        }
+        $lc = strtolower($e->name);
+        if ($this->isThis($e->obj) && $this->scope->cls && isset($this->scope->cls->methods[$lc])) {
+            return $this->scope->cls->methods[$lc]['node']->params;
+        }
+        $sig = null;
+        foreach ($this->classes as $c) {
+            $m = $c->methods[$lc] ?? null;
+            if ($m === null) {
+                continue;
+            }
+            $names = array_map(fn ($p) => $p->name, $m['node']->params);
+            if ($sig !== null && array_map(fn ($p) => $p->name, $sig) !== $names) {
+                return null; // turli klasslarda turli parametr nomlari
+            }
+            $sig = $m['node']->params;
+        }
+        return $sig;
+    }
+
+    private function methodCall(A\MethodCall $e): string
+    {
+        $args = $e->args;
+        foreach ($args as $arg) {
+            if ($arg->name !== null) {
+                $sig = $this->methodSignature($e) ?? $this->error('Named arguments: method signature could not be determined at compile time', $e);
+                $args = $this->bindNamedArgs($args, $sig, (string)$e->name, $e, false);
+                break;
+            }
+        }
+        $a = $this->callArgs($args, [$e->obj], is_string($e->name) ? $this->methodRefPos(strtolower($e->name)) : []);
+        $obj = $a['lead'][0];
+        $o = $this->tmp();
+        [$npre, $n, $len] = $this->propName($e->name);
+        $cache = is_string($e->name) ? $this->newCache('PMethodCache') : 'NULL';
+        $call = "phpn_method_call($o, $n, $len, $cache, " . $this->scopeC() . ", {$a['argc']}, {$a['argv']})";
+        if ($e->nullsafe) {
+            return "({ {$a['pre']}Value $o = $obj; $o.t == T_NULL ? PHPN_NULL : ({ $npre$call; }); })";
+        }
+        return "({ {$a['pre']}Value $o = $obj; $npre$call; })";
+    }
+
+    private function staticCall(A\StaticCall $e): string
+    {
+        // Closure::fromCallable($x)
+        if (is_string($e->class) && strtolower(ltrim($e->class, '\\')) === 'closure' && strtolower($e->name) === 'fromcallable') {
+            return 'phpn_closure_from_callable(' . $this->expr($e->args[0]->value) . ')';
+        }
+        $args = $e->args;
+        $refPos = $this->methodRefPos(strtolower($e->name));
+        if (is_string($e->class) && strtolower($e->class) !== 'static') {
+            $ri = $this->resolveClassName($e->class, $e);
+            $rm = $ri?->methods[strtolower($e->name)] ?? null;
+            if ($rm !== null) {
+                $args = $this->bindNamedArgs($args, $rm['node']->params, $ri->name() . '::' . $rm['name'], $e, false);
+                $refPos = self::paramRefPos($rm['node']->params);
+            }
+        }
+        $a = $this->callArgs($args, [], $refPos);
+        $pre = $a['pre'];
+        $argc = $a['argc'];
+        $argv = $a['argv'];
+        $name = $e->name;
+        if (is_string($e->class)) {
+            $lc = strtolower($e->class);
+            $info = $this->resolveClassName($e->class, $e);
+            if ($info !== null) {
+                $mi = $info->methods[strtolower($name)] ?? null;
+                if ($mi === null) {
+                    if (isset($info->methods['__callstatic']) || isset($info->methods['__call'])) {
+                        return self::wrap($pre, "phpn_static_call(&{$info->cname}, " . $this->cStr($name) . ', ' . strlen($name)
+                            . ', ' . $this->scopeC() . ', ' . $this->thisOrNull() . ", $argc, $argv)");
+                    }
+                    $this->error("Call to undefined method {$info->name()}::$name()", $e);
+                }
+                $this->checkMethodAccess($mi, $info, $e);
+                if ($mi['abstract']) {
+                    $this->error("Cannot call abstract method {$mi['decl']->name()}::{$mi['name']}()", $e);
+                }
+                if ($a['n'] !== null) {
+                    $this->checkMethodArgs($mi, $a['n'], $e, "{$info->name()}::{$mi['name']}");
+                }
+                // self::/parent:: static:: ma'lumotini uzatadi; Nom:: esa yangi "called" klass
+                $forward = in_array($lc, ['self', 'parent'], true) && $this->scope->calledC !== null;
+                $called = $forward ? $this->scope->calledC : '&' . $info->cname;
+                if ($mi['static']) {
+                    return self::wrap($pre, "{$mi['cfn']}(PHPN_NULL, $called, $argc, $argv)");
+                }
+                if ($this->scope->thisC === null) {
+                    $this->error("Non-static method {$mi['decl']->name()}::{$mi['name']}() cannot be called statically", $e);
+                }
+                if ($this->scope->cls && $this->scope->cls->isSubclassOf($info)) {
+                    $called = $this->scope->thisC . '.o->cls';
+                    return self::wrap($pre, "{$mi['cfn']}({$this->scope->thisC}, $called, $argc, $argv)");
+                }
+                return self::wrap($pre, "phpn_static_call(&{$info->cname}, " . $this->cStr($name) . ', ' . strlen($name) . ', '
+                    . $this->scopeC() . ", {$this->scope->thisC}, $argc, $argv)");
+            }
+            $cls = $this->calledC($e);
+        } else {
+            $cls = 'phpn_class_of_value(' . $this->expr($e->class) . ')';
+        }
+        return self::wrap($pre, "phpn_static_call($cls, " . $this->cStr($name) . ', ' . strlen($name) . ', ' . $this->scopeC()
+            . ', ' . $this->thisOrNull() . ", $argc, $argv)");
+    }
+
+    /** Static xossaga ko'rsatkich (Value*) */
+    private function staticPropPtr(A\StaticPropFetch $e): string
+    {
+        if (is_string($e->class)) {
+            $info = $this->resolveClassName($e->class, $e);
+            if ($info !== null) {
+                $s = $info->statics[$e->name] ?? $this->error("Access to undeclared static property {$info->name()}::\${$e->name}", $e);
+                if (!ClassInfo::canAccess($s['vis'], $s['decl'], $this->scope->cls)) {
+                    $this->error('Cannot access ' . A\Vis::name($s['vis']) . " property {$info->name()}::\${$e->name}", $e);
+                }
+                return '&' . $s['cvar'];
+            }
+            $cls = $this->calledC($e);
+        } else {
+            $cls = 'phpn_class_of_value(' . $this->expr($e->class) . ')';
+        }
+        return "phpn_static_prop($cls, " . $this->cStr($e->name) . ', ' . $this->scopeC() . ')';
+    }
+
+    private function classConstFetch(A\ClassConstFetch $e): string
+    {
+        $isClass = strtolower($e->name) === 'class';
+        if (is_string($e->class)) {
+            $info = $this->resolveClassName($e->class, $e);
+            if ($info === null) {
+                $called = $this->calledC($e);
+                return $isClass ? "phpn_class_name($called)" : "phpn_class_const($called, " . $this->cStr($e->name) . ')';
+            }
+            if ($isClass) {
+                return $this->strConst($info->name());
+            }
+            $k = $info->consts[$e->name] ?? $this->error("Undefined constant {$info->name()}::{$e->name}", $e);
+            if (!ClassInfo::canAccess($k['vis'], $k['decl'], $this->scope->cls)) {
+                $this->error('Cannot access ' . A\Vis::name($k['vis']) . " constant {$info->name()}::{$e->name}", $e);
+            }
+            return $k['getter'] . '()';
+        }
+        $v = $this->expr($e->class);
+        if ($isClass) {
+            return "phpn_class_name(phpn_class_of_value($v))";
+        }
+        return "phpn_class_const(phpn_class_of_value($v), " . $this->cStr($e->name) . ')';
+    }
+
+    /** instanceof uchun C mantiqiy ifoda */
+    private function instanceofCond(A\Instanceof_ $e): string
+    {
+        $v = $this->expr($e->expr);
+        if (is_string($e->class)) {
+            $lc = strtolower(ltrim($e->class, '\\'));
+            if (in_array($lc, ['self', 'static', 'parent'], true)) {
+                $info = $this->resolveClassName($e->class, $e);
+                $cls = $info ? '&' . $info->cname : $this->calledC($e);
+                return "phpn_instanceof($v, $cls)";
+            }
+            if (!isset($this->classes[$lc])) {
+                return "((void)$v, false)"; // noma'lum klass: PHP xato bermaydi, false
+            }
+            return "phpn_instanceof($v, &{$this->classes[$lc]->cname})";
+        }
+        $t = $this->tmp();
+        $k = $this->tmp();
+        return "({ Value $t = $v; Value $k = " . $this->expr($e->class) . "; $t.t == T_OBJECT && phpn_instanceof_cls($t.o->cls, phpn_class_of_value($k)); })";
+    }
+
+    private function magicConst(A\MagicConst $e): string
+    {
+        $cls = $this->scope->cls?->name() ?? '';
+        $fn = match ($this->scope->kind) {
+            'closure' => '{closure}',
+            'main', 'classinit' => '',
+            default => $this->scope->display,
+        };
+        return match ($e->name) {
+            '__class__' => $this->strConst($cls),
+            '__function__' => $this->strConst($fn),
+            '__method__' => $this->strConst($cls !== '' && $this->scope->kind === 'method' ? "$cls::$fn" : $fn),
+        };
+    }
+
+    /* ======================= try / catch / finally ======================= */
+
+    private function genTry(A\Try_ $t): void
+    {
+        $n = ++$this->tmpN;
+        $tr = "tr$n";
+        $ex = "ex$n";
+        $this->emit('{');
+        $this->indent++;
+        $this->emit("PTry $tr; PHPN_TRY($tr);");
+        $this->emit("if (_setjmp($tr.jb) == 0) {");
+        $this->tryStack[] = ['pop' => "phpn_try_top = $tr.prev;", 'finally' => $t->finally, 'loops' => count($this->loops)];
+        $this->body($t->body);
+        array_pop($this->tryStack);
+        $this->emit("    phpn_try_top = $tr.prev;");
+        $this->emit('} else {');
+        $this->indent++;
+        $this->emit("phpn_try_top = $tr.prev;");
+        $this->emit("Value $ex = phpn_exception;");
+        $first = true;
+        foreach ($t->catches as $i => $catch) {
+            $conds = [];
+            foreach ($catch->types as $type) {
+                $lc = strtolower(ltrim($type, '\\'));
+                if (isset($this->classes[$lc])) {
+                    $conds[] = "phpn_instanceof($ex, &{$this->classes[$lc]->cname})";
+                }
+            }
+            $cond = $conds ? implode(' || ', $conds) : 'false';
+            $this->emit(($first ? 'if (' : '} else if (') . "$cond) {");
+            $first = false;
+            $this->indent++;
+            if ($catch->var !== null) {
+                $this->emit($this->assignTo(new A\Variable($catch->var), $ex) . ';');
+            }
+            if ($t->finally !== null) {
+                $tr2 = "tr{$n}_$i";
+                $ex2 = "ex{$n}_$i";
+                $this->emit("PTry $tr2; PHPN_TRY($tr2);");
+                $this->emit("if (_setjmp($tr2.jb) == 0) {");
+                $this->tryStack[] = ['pop' => "phpn_try_top = $tr2.prev;", 'finally' => $t->finally, 'loops' => count($this->loops)];
+                $this->body($catch->body);
+                array_pop($this->tryStack);
+                $this->emit("    phpn_try_top = $tr2.prev;");
+                $this->emit('} else {');
+                $this->emit("    phpn_try_top = $tr2.prev;");
+                $this->emit("    Value $ex2 = phpn_exception;");
+                $this->body($t->finally);
+                $this->emit("    phpn_throw($ex2);");
+                $this->emit('}');
+            } else {
+                $this->stmts($catch->body);
+            }
+            $this->indent--;
+        }
+        $this->emit($first ? '{' : '} else {');
+        if ($t->finally !== null) {
+            $this->body($t->finally);
+        }
+        $this->emit("    phpn_throw($ex);");
+        $this->emit('}');
+        $this->indent--;
+        $this->emit('}');
+        if ($t->finally !== null) {
+            $this->stmts($t->finally);
+        }
+        $this->indent--;
+        $this->emit('}');
+    }
+
+    /** return/break/continue try bloklaridan chiqishda: handler'ni olib tashlash va finally'ni bajarish */
+    private function unwindTry(int $toLoops = -1): void
+    {
+        $stack = $this->tryStack;
+        for ($i = count($stack) - 1; $i >= 0; $i--) {
+            $entry = $stack[$i];
+            if ($toLoops >= 0 && $entry['loops'] <= $toLoops) {
+                break;
+            }
+            $this->emit($entry['pop']);
+            if ($entry['finally'] !== null) {
+                $this->tryStack = array_slice($stack, 0, $i);
+                $this->stmts($entry['finally']);
+            }
+        }
+        $this->tryStack = $stack;
+    }
+
+    /* ======================= trait'lar ======================= */
+
+    /** Trait a'zolarini (ichki trait'lar bilan) yig'ish */
+    private function traitMembers(ClassInfo $t, array $stack): array
+    {
+        if (!($t->decl->flags & A\ClassDecl::TRAIT)) {
+            $this->error("{$t->name()} cannot be used as a trait - it is not a trait", $t->decl);
+        }
+        $methods = [];
+        $props = [];
+        $consts = [];
+        foreach ($t->decl->traits as $inner) {
+            $it = $this->classes[strtolower($inner)] ?? $this->error("Trait \"$inner\" not found", $t->decl);
+            $m = $this->traitMembers($it, $stack);
+            $methods += $m['methods'];
+            $props = array_merge($props, $m['props']);
+            $consts = array_merge($consts, $m['consts']);
+        }
+        foreach ($t->decl->methods as $md) {
+            $methods[strtolower($md->name)] = $md;
+        }
+        foreach ($t->decl->props as $p) {
+            $props[] = $p;
+        }
+        foreach ($t->decl->consts as $k) {
+            $consts[] = $k;
+        }
+        return ['methods' => $methods, 'props' => $props, 'consts' => $consts];
+    }
+
+    private function applyTraits(ClassInfo $c, array $stack): void
+    {
+        $d = $c->decl;
+        $excluded = [];
+        foreach ($d->traitRules as $r) {
+            if ($r[0] === 'insteadof') {
+                foreach ($r[3] as $ex) {
+                    $excluded[strtolower($ex) . '|' . strtolower($r[2])] = true;
+                }
+            }
+        }
+        $ownMethods = [];
+        foreach ($d->methods as $md) {
+            $ownMethods[strtolower($md->name)] = true;
+        }
+        $ownProps = [];
+        foreach ($d->props as $p) {
+            $ownProps[$p->name] = true;
+        }
+        $collected = []; // lc => [MethodDecl, trait lc]
+        $perTrait = [];
+        foreach ($d->traits as $tn) {
+            $t = $this->classes[strtolower($tn)] ?? $this->error("Trait \"$tn\" not found", $d);
+            $mem = $this->traitMembers($t, $stack);
+            $perTrait[$t->lc()] = $mem;
+            foreach ($mem['methods'] as $lc => $md) {
+                if (isset($excluded[$t->lc() . '|' . $lc])) {
+                    continue;
+                }
+                if (isset($collected[$lc]) && !isset($ownMethods[$lc]) && !$md->abstract && !$collected[$lc][0]->abstract) {
+                    $this->error("Trait method {$t->name()}::{$md->name} has not been applied as {$d->name}::{$md->name}, because of collision with "
+                        . $this->classes[$collected[$lc][1]]->name() . "::{$md->name}", $d);
+                }
+                if (!isset($collected[$lc]) || $collected[$lc][0]->abstract) {
+                    $collected[$lc] = [$md, $t->lc()];
+                }
+            }
+            foreach ($mem['props'] as $p) {
+                if (!isset($ownProps[$p->name])) {
+                    $ownProps[$p->name] = true;
+                    $d->props[] = clone $p;
+                }
+            }
+            foreach ($mem['consts'] as $k) {
+                $d->consts[] = clone $k;
+            }
+        }
+        foreach ($d->traitRules as $r) {
+            if ($r[0] !== 'as') {
+                continue;
+            }
+            [, $trait, $method, $alias, $vis] = $r;
+            $lc = strtolower($method);
+            $src = null;
+            foreach ($perTrait as $tlc => $mem) {
+                if (($trait === null || strtolower($trait) === $tlc) && isset($mem['methods'][$lc])) {
+                    $src = $mem['methods'][$lc];
+                    break;
+                }
+            }
+            if ($src === null) {
+                $this->error("An alias was defined for $method but this method does not exist", $d);
+            }
+            $copy = clone $src;
+            if ($vis !== null) {
+                $copy->vis = $vis;
+            }
+            if ($alias !== null) {
+                $copy->name = $alias;
+                $collected[strtolower($alias)] = [$copy, ''];
+            } elseif (isset($collected[$lc])) {
+                $collected[$lc] = [$copy, $collected[$lc][1]];
+            }
+        }
+        foreach ($collected as $lc => [$md, $_]) {
+            if (isset($ownMethods[$lc])) {
+                continue;
+            }
+            // abstract trait metodi ota-klassdagi tayyor metodni yopmasin
+            if ($md->abstract && isset($c->methods[$lc]) && !$c->methods[$lc]['abstract']) {
+                continue;
+            }
+            $copy = clone $md;
+            $copy->fileIdx = $md->fileIdx;
+            $d->methods[] = $copy;
+        }
+    }
+
+    /* ======================= enum'lar ======================= */
+
+    private function prepareEnum(ClassInfo $c): void
+    {
+        $d = $c->decl;
+        if ($d->props) {
+            $this->error("Enum {$d->name} cannot include properties", $d->props[0]);
+        }
+        $d->interfaces[] = 'UnitEnum';
+        if ($d->enumType !== null) {
+            $d->interfaces[] = 'BackedEnum';
+        }
+        $name = new A\PropDecl('name', null, A\Vis::PUBLIC, false, true, 'string');
+        $d->props[] = $name;
+        if ($d->enumType !== null) {
+            $d->props[] = new A\PropDecl('value', null, A\Vis::PUBLIC, false, true, $d->enumType);
+        }
+        $seen = [];
+        foreach ($d->cases as [$cname, $cval, $line]) {
+            if ($d->enumType !== null && $cval === null) {
+                $this->error("Case $cname of backed enum {$d->name} must have a value", $d);
+            }
+            if ($d->enumType === null && $cval !== null) {
+                $this->error("Case $cname of non-backed enum {$d->name} must not have a value", $d);
+            }
+            if ($cval instanceof A\IntLit || $cval instanceof A\StrLit) {
+                if ($d->enumType === 'int' && !($cval instanceof A\IntLit)) {
+                    $this->error("Enum case type string does not match enum backing type int", $d);
+                }
+                if ($d->enumType === 'string' && !($cval instanceof A\StrLit)) {
+                    $this->error("Enum case type int does not match enum backing type string", $d);
+                }
+                $key = var_export($cval->value, true);
+                if (isset($seen[$key])) {
+                    $this->error("Duplicate value in enum {$d->name} for cases {$seen[$key]} and $cname", $d);
+                }
+                $seen[$key] = $cname;
+            }
+            $node = new A\ClassConst($cname, $cval ?? new A\NullLit(), A\Vis::PUBLIC);
+            $node->line = $line;
+            $c->consts[$cname] = ['decl' => $c, 'node' => $node, 'vis' => A\Vis::PUBLIC, 'case' => [$cname, $cval],
+                'getter' => 'cc_' . self::mangle($d->name) . '_' . self::mangle($cname)];
+        }
+        // avtomatik static metodlar
+        $mk = function (string $mname, array $params) use ($c, $d): void {
+            $md = new A\MethodDecl($mname, $params, [], A\Vis::PUBLIC, true, false, false);
+            $c->methods[strtolower($mname)] = ['name' => $mname, 'vis' => A\Vis::PUBLIC, 'decl' => $c, 'static' => true,
+                'abstract' => false, 'final' => false, 'node' => $md,
+                'cfn' => 'me_' . self::mangle($d->name) . '_' . strtolower($mname)];
+        };
+        $mk('cases', []);
+        if ($d->enumType !== null) {
+            $mk('from', [new A\Param('value')]);
+            $mk('tryFrom', [new A\Param('value')]);
+        }
+    }
+
+    private function genEnumCaseGetter(ClassInfo $c, string $g, array $case): void
+    {
+        [$cname, $cval] = $case;
+        $val = $cval !== null ? $this->withClassScope($c, fn () => $this->constExpr($cval)) : null;
+        $this->protos[] = "static Value $g(void);";
+        $this->staticDecls["{$g}_v"] = "static Value {$g}_v;\nstatic bool {$g}_i;";
+        $this->gcRoots[] = "{$g}_v";
+        $set = "{$g}_v.o->props[0] = " . $this->strConst($cname) . ';';
+        if ($val !== null) {
+            $set .= " {$g}_v.o->props[1] = $val;";
+        }
+        $this->defs[] = "static Value $g(void) {\n    if (!{$g}_i) { {$g}_i = true; {$g}_v = phpn_enum_case_new(&{$c->cname}); $set }\n"
+            . "    return {$g}_v;\n}\n";
+    }
+
+    private function genEnumMethods(ClassInfo $c): void
+    {
+        $d = $c->decl;
+        $m = self::mangle($d->name);
+        $getters = [];
+        foreach ($c->consts as $k) {
+            if (isset($k['case']) && $k['decl'] === $c) {
+                $getters[] = $k['getter'];
+            }
+        }
+        $sig = fn ($n) => "static Value me_{$m}_$n(Value this_, PClass *called_, int argc, Value *argv)";
+        $this->protos[] = $sig('cases') . ';';
+        $body = "    (void)this_; (void)called_; (void)argc; (void)argv;\n    Value r = phpn_arr(" . max(1, count($getters)) . ");\n";
+        foreach ($getters as $g) {
+            $body .= "    phpn_arr_push(r.a, $g());\n";
+        }
+        $this->defs[] = $sig('cases') . " {\n$body    return r;\n}\n";
+        if ($d->enumType === null) {
+            return;
+        }
+        $isInt = $d->enumType === 'int' ? 'true' : 'false';
+        foreach (['from' => false, 'tryfrom' => true] as $n => $try) {
+            $this->protos[] = $sig($n) . ';';
+            $b = "    (void)this_; (void)called_;\n    phpn_argc_check(" . $this->cStr($d->name . '::' . ($try ? 'tryFrom' : 'from')) . ", argc, 1, 1);\n"
+                . "    Value v = phpn_enum_arg(argv[0], $isInt, " . $this->cStr($d->name . '::' . ($try ? 'tryFrom' : 'from')) . ");\n";
+            foreach ($getters as $g) {
+                $b .= "    if (phpn_strict_eq(v, $g().o->props[1])) return $g();\n";
+            }
+            $b .= $try ? "    return PHPN_NULL;\n" : "    phpn_enum_from_fail(v, " . $this->cStr($d->name) . ");\n";
+            $this->defs[] = $sig($n) . " {\n$b}\n";
+        }
+    }
+
+    /* ======================= generatorlar ======================= */
+
+    private static function containsYield(mixed $node): bool
+    {
+        if (is_array($node)) {
+            foreach ($node as $n) {
+                if (self::containsYield($n)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if ($node instanceof A\Yield_ || $node instanceof A\YieldFrom) {
+            return true;
+        }
+        if (!$node instanceof A\Node || $node instanceof A\Closure || $node instanceof A\FunctionDecl || $node instanceof A\ClassDecl) {
+            return false;
+        }
+        foreach (get_object_vars($node) as $k => $v) {
+            if ((is_array($v) || $v instanceof A\Node) && self::containsYield($v)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Generator tanasi: alohida C funksiya, o'z stekida ishlaydi.
+     * @param A\Param[] $params
+     */
+    private function genGeneratorBody(string $gbName, array $params, array $body, ?ClassInfo $cls, bool $hasThis, bool $hasCalled,
+                                      array $captures, string $display): void
+    {
+        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack];
+        $this->scope = new Scope('func', $display);
+        $this->scope->cls = $cls;
+        $this->scope->thisC = $hasThis ? 'g_->this_' : null;
+        $this->scope->calledC = $hasCalled ? 'g_->called' : null;
+        $this->scope->isGenerator = true;
+        $this->loops = [];
+        $this->tryStack = [];
+        $this->out = [];
+        $this->indent = 1;
+        $names = [];
+        foreach ($params as $i => $p) {
+            if ($p->byRef) {
+                $this->error('By-reference parameters in generators are not supported yet', $p);
+            }
+            $names[] = $p->name;
+            $this->emit('Value ' . $this->bindLocal($p->name) . " = g_->argv[$i];");
+        }
+        foreach ($captures as $i => $n) {
+            $names[] = $n;
+            if (isset($this->closureByRef[$n])) {
+                $this->emit('Value *' . $this->bindRefParam($n) . " = (Value *)(intptr_t)g_->closure->cap[$i].i;");
+            } else {
+                $this->emit('Value ' . $this->bindLocal($n) . " = phpn_copy(g_->closure->cap[$i]);");
+            }
+        }
+        $locals = $this->bindFunctionScope($body, $display . '#gen', $names);
+        foreach ($locals as $l) {
+            $this->emit($this->declLine($l));
+        }
+        $this->escapeIfTry($body, []);
+        $this->stmts($body);
+        $this->emit('return PHPN_NULL;');
+        $sig = "static Value $gbName(PGen *g_)";
+        $this->protos[] = "$sig;";
+        $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
+        [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack] = $saved;
+    }
+
+    private function yieldExpr(A\Expr $e): string
+    {
+        if (!$this->scope->isGenerator) {
+            $this->error('The "yield" expression can only be used inside a function', $e);
+        }
+        if ($e instanceof A\YieldFrom) {
+            return 'phpn_gen_yield_from(g_, ' . $this->expr($e->expr) . ')';
+        }
+        $val = $e->value !== null ? $this->copyExpr($e->value) : 'PHPN_NULL';
+        if ($e->key !== null) {
+            $k = $this->tmp();
+            return "({ Value $k = " . $this->expr($e->key) . "; phpn_gen_yield(g_, $k, $val); })";
+        }
+        return "phpn_gen_yield_auto(g_, $val)";
+    }
+}

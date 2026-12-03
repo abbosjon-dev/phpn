@@ -1,0 +1,1672 @@
+/* phpn standart kutubxonasi (2-qism): fayllar, oqimlar, json_decode, sana/vaqt, UTF-8 (mb_*),
+ * qo'shimcha satr/massiv/matematika funksiyalari, xeshlar (md5, sha1, sha256, crc32). */
+#define _GNU_SOURCE
+#include "phpn.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#if !defined(__ANDROID__) || __ANDROID_API__ >= 28
+#include <glob.h>
+#endif
+#include <limits.h>
+#include <locale.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+#include <wctype.h>
+
+#define ARG(i) (argv[i])
+#define HAS(i) (argc > (i) && argv[i].t != T_NULL)
+#define S(v) ((v).t == T_STRING ? (v) : phpn_to_str(v))
+#define FALSE_V phpn_bool(false)
+#define FOREACH(A_, E_) for (PEntry *E_ = (A_)->e, *E_##_end = (A_)->e + (A_)->used; E_ < E_##_end; E_++) if ((E_->key.t != T_UNDEF))
+
+/* satrni C satriga (NUL bilan) aylantirish */
+static char *cstr(Value v) {
+    v = S(v);
+    char *p = phpn_alloc_atomic(v.len + 1);
+    memcpy(p, v.s->data, v.len);
+    p[v.len] = 0;
+    return p;
+}
+
+static Value arr_arg(Value v, const char *fn, int n) {
+    if (v.t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #%d must be of type array, %s given", fn, n, phpn_type_name(v));
+    return v;
+}
+
+/* ===================== resurslar ===================== */
+
+static uint32_t next_res_id = 1;
+static Value res_in, res_out, res_err;
+
+Value phpn_res_new(FILE *fp, bool is_std) {
+    PRes *r = phpn_alloc(sizeof(PRes));
+    r->id = next_res_id++;
+    r->kind = RES_STREAM;
+    r->fp = fp;
+    r->closed = false;
+    r->is_std = is_std;
+    Value v;
+    v.t = T_RESOURCE;
+    v.len = 0;
+    v.r = r;
+    return v;
+}
+
+static void init_std(void) {
+    if (res_in.t == T_RESOURCE) return;
+    res_in = phpn_res_new(stdin, true);
+    res_out = phpn_res_new(stdout, true);
+    res_err = phpn_res_new(stderr, true);
+    phpn_gc_add_root(&res_in, sizeof(Value));
+    phpn_gc_add_root(&res_out, sizeof(Value));
+    phpn_gc_add_root(&res_err, sizeof(Value));
+}
+Value phpn_res_stdin(void) { init_std(); return res_in; }
+Value phpn_res_stdout(void) { init_std(); return res_out; }
+Value phpn_res_stderr(void) { init_std(); return res_err; }
+
+static FILE *stream_arg(Value v, const char *fn) {
+    if (v.t != T_RESOURCE) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($stream) must be of type resource, %s given", fn, phpn_type_name(v));
+    if (v.r->closed) phpn_throwf(&cls_TypeError, "%s(): supplied resource is not a valid stream resource", fn);
+    if (v.r->fp == stdin) fflush(stdout); /* interaktiv so'rovdan oldin chiqishni ko'rsatish */
+    if (!v.r->fp) phpn_throwf(&cls_TypeError, "%s(): supplied resource is not a valid stream resource", fn);
+    return v.r->fp;
+}
+/* yozish uchun: socketlarda alohida (buferlanmagan) FILE */
+static FILE *stream_warg(Value v, const char *fn) {
+    FILE *fp = stream_arg(v, fn);
+    return v.r->wfp ? v.r->wfp : fp;
+}
+
+PHPN_BUILTIN(fopen) {
+    (void)self_; (void)argc;
+    char *path = cstr(ARG(0)), *mode = cstr(ARG(1));
+    FILE *fp;
+    if (strcmp(path, "php://stdin") == 0) return phpn_res_stdin();
+    if (strcmp(path, "php://stdout") == 0 || strcmp(path, "php://output") == 0) return phpn_res_stdout();
+    if (strcmp(path, "php://stderr") == 0) return phpn_res_stderr();
+    if (strcmp(path, "php://memory") == 0 || strcmp(path, "php://temp") == 0) fp = tmpfile();
+    else fp = fopen(path, mode);
+    if (!fp) {
+        phpn_warn("fopen(%s): Failed to open stream: %s", path, strerror(errno));
+        return FALSE_V;
+    }
+    return phpn_res_new(fp, false);
+}
+
+PHPN_BUILTIN(fclose) {
+    (void)self_; (void)argc;
+    if (ARG(0).t == T_RESOURCE && ARG(0).r->kind == RES_SERVER && !ARG(0).r->closed) {
+        close(ARG(0).r->fd);
+        ARG(0).r->closed = true;
+        return phpn_bool(true);
+    }
+    FILE *fp = stream_arg(ARG(0), "fclose");
+    if (ARG(0).r->wfp) fclose(ARG(0).r->wfp);
+    if (!ARG(0).r->is_std) fclose(fp);
+    ARG(0).r->closed = true;
+    return phpn_bool(true);
+}
+
+PHPN_BUILTIN(fgets) {
+    (void)self_;
+    FILE *fp = stream_arg(ARG(0), "fgets");
+    int64_t max = HAS(1) ? phpn_to_int(ARG(1)) - 1 : -1;
+    Value out = phpn_str("", 0);
+    char buf[4096];
+    for (;;) {
+        size_t want = sizeof buf;
+        if (max >= 0) { int64_t left = max - (int64_t)out.len; if (left <= 0) break; if ((size_t)left + 1 < want) want = (size_t)left + 1; }
+        if (!fgets(buf, (int)want, fp)) break;
+        size_t n = strlen(buf);
+        phpn_concat_assign(&out, phpn_str(buf, n));
+        if (n && buf[n - 1] == '\n') break;
+    }
+    if (out.len == 0) return FALSE_V;
+    return out;
+}
+
+PHPN_BUILTIN(fgetc) {
+    (void)self_; (void)argc;
+    int c = fgetc(stream_arg(ARG(0), "fgetc"));
+    if (c == EOF) return FALSE_V;
+    char ch = (char)c;
+    return phpn_str(&ch, 1);
+}
+
+PHPN_BUILTIN(fread) {
+    (void)self_; (void)argc;
+    FILE *fp = stream_arg(ARG(0), "fread");
+    int64_t n = phpn_to_int(ARG(1));
+    if (n <= 0) phpn_throwf(&cls_ValueError, "fread(): Argument #2 ($length) must be greater than 0");
+    char *d;
+    Value r = phpn_str_alloc((size_t)n, &d);
+    size_t got = ARG(0).r->kind == RES_SOCKET ? phpn_sock_read(ARG(0).r, d, (size_t)n) : fread(d, 1, (size_t)n, fp);
+    return phpn_str(d, got);
+}
+
+PHPN_BUILTIN(fwrite) {
+    (void)self_;
+    FILE *fp = stream_warg(ARG(0), "fwrite");
+    Value s = S(ARG(1));
+    size_t n = s.len;
+    if (HAS(2)) { int64_t l = phpn_to_int(ARG(2)); if (l >= 0 && (size_t)l < n) n = (size_t)l; }
+    size_t w = fwrite(s.s->data, 1, n, fp);
+    if (fp == stderr) fflush(stderr);
+    return phpn_int((int64_t)w);
+}
+
+PHPN_BUILTIN(feof) {
+    (void)self_; (void)argc;
+    FILE *fp = stream_arg(ARG(0), "feof");
+    if (ARG(0).r->kind == RES_SOCKET) return phpn_bool(feof(fp)); /* socketda kutib qolmaslik */
+    int c = fgetc(fp);
+    if (c == EOF) return phpn_bool(true);
+    ungetc(c, fp);
+    return phpn_bool(false);
+}
+
+PHPN_BUILTIN(fflush) { (void)self_; (void)argc; return phpn_bool(fflush(stream_warg(ARG(0), "fflush")) == 0); }
+PHPN_BUILTIN(rewind) { (void)self_; (void)argc; rewind(stream_arg(ARG(0), "rewind")); return phpn_bool(true); }
+PHPN_BUILTIN(ftell) { (void)self_; (void)argc; return phpn_int(ftell(stream_arg(ARG(0), "ftell"))); }
+PHPN_BUILTIN(fseek) {
+    (void)self_;
+    int whence = HAS(2) ? (int)phpn_to_int(ARG(2)) : SEEK_SET;
+    return phpn_int(fseek(stream_arg(ARG(0), "fseek"), (long)phpn_to_int(ARG(1)), whence) == 0 ? 0 : -1);
+}
+
+PHPN_BUILTIN(stream_get_contents) {
+    (void)self_; (void)argc;
+    FILE *fp = stream_arg(ARG(0), "stream_get_contents");
+    Value out = phpn_str("", 0);
+    char buf[8192];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, fp)) > 0) phpn_concat_assign(&out, phpn_str(buf, n));
+    return out;
+}
+
+PHPN_BUILTIN(readline) {
+    (void)self_;
+    if (HAS(0)) { phpn_echo(ARG(0)); }
+    fflush(stdout);
+    char buf[8192];
+    if (!fgets(buf, sizeof buf, stdin)) return FALSE_V;
+    size_t n = strlen(buf);
+    if (n && buf[n - 1] == '\n') n--;
+    return phpn_str(buf, n);
+}
+
+/* ===================== fayllar ===================== */
+
+PHPN_BUILTIN(file_get_contents) {
+    (void)self_; (void)argc;
+    char *path = cstr(ARG(0));
+    FILE *fp = strcmp(path, "php://stdin") == 0 ? stdin : fopen(path, "rb");
+    if (!fp) {
+        phpn_warn("file_get_contents(%s): Failed to open stream: %s", path, strerror(errno));
+        return FALSE_V;
+    }
+    Value out = phpn_str("", 0);
+    char buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, fp)) > 0) phpn_concat_assign(&out, phpn_str(buf, n));
+    if (fp != stdin) fclose(fp);
+    return out;
+}
+
+PHPN_BUILTIN(file_put_contents) {
+    (void)self_;
+    char *path = cstr(ARG(0));
+    int64_t flags = HAS(2) ? phpn_to_int(ARG(2)) : 0;
+    FILE *fp = fopen(path, (flags & 8) ? "ab" : "wb");
+    if (!fp) {
+        phpn_warn("file_put_contents(%s): Failed to open stream: %s", path, strerror(errno));
+        return FALSE_V;
+    }
+    Value data = ARG(1);
+    size_t total = 0;
+    if (data.t == T_ARRAY) {
+        FOREACH(data.a, e) { Value s = S(e->val); total += fwrite(s.s->data, 1, s.len, fp); }
+    } else {
+        Value s = S(data);
+        total = fwrite(s.s->data, 1, s.len, fp);
+    }
+    fclose(fp);
+    return phpn_int((int64_t)total);
+}
+
+PHPN_BUILTIN(file) {
+    (void)self_;
+    int64_t flags = HAS(1) ? phpn_to_int(ARG(1)) : 0; /* 2 = IGNORE_NEW_LINES, 4 = SKIP_EMPTY_LINES */
+    Value c = phpn_b_file_get_contents(NULL, 1, argv);
+    if (c.t != T_STRING) return c;
+    Value r = phpn_arr(8);
+    uint32_t start = 0;
+    while (start < c.len) {
+        uint32_t i = start;
+        while (i < c.len && c.s->data[i] != '\n') i++;
+        uint32_t textEnd = i;                                  /* \n siz */
+        uint32_t end = (i < c.len && !(flags & 2)) ? i + 1 : i;  /* \n bilan */
+        if (!((flags & 4) && textEnd == start)) phpn_arr_push(r.a, phpn_str(c.s->data + start, end - start));
+        start = i + 1;
+    }
+    return r;
+}
+
+static bool stat_of(Value p, struct stat *st) { char *path = cstr(p); return stat(path, st) == 0; }
+
+PHPN_BUILTIN(file_exists) { (void)self_; (void)argc; struct stat st; return phpn_bool(stat_of(ARG(0), &st)); }
+PHPN_BUILTIN(is_file) { (void)self_; (void)argc; struct stat st; return phpn_bool(stat_of(ARG(0), &st) && S_ISREG(st.st_mode)); }
+PHPN_BUILTIN(is_dir) { (void)self_; (void)argc; struct stat st; return phpn_bool(stat_of(ARG(0), &st) && S_ISDIR(st.st_mode)); }
+PHPN_BUILTIN(is_readable) { (void)self_; (void)argc; return phpn_bool(access(cstr(ARG(0)), R_OK) == 0); }
+PHPN_BUILTIN(is_writable) { (void)self_; (void)argc; return phpn_bool(access(cstr(ARG(0)), W_OK) == 0); }
+PHPN_BUILTIN(filesize) {
+    (void)self_; (void)argc;
+    struct stat st;
+    if (!stat_of(ARG(0), &st)) { phpn_warn("filesize(): stat failed"); return FALSE_V; }
+    return phpn_int((int64_t)st.st_size);
+}
+PHPN_BUILTIN(filemtime) { (void)self_; (void)argc; struct stat st; return stat_of(ARG(0), &st) ? phpn_int((int64_t)st.st_mtime) : FALSE_V; }
+
+static int mkdir_p(char *path, mode_t mode) {
+    for (char *p = path + 1; *p; p++) {
+        if (*p == '/') { *p = 0; mkdir(path, mode); *p = '/'; }
+    }
+    return mkdir(path, mode);
+}
+
+PHPN_BUILTIN(mkdir) {
+    (void)self_;
+    char *path = cstr(ARG(0));
+    mode_t mode = HAS(1) ? (mode_t)phpn_to_int(ARG(1)) : 0777;
+    bool rec = HAS(2) && phpn_truthy(ARG(2));
+    int r = rec ? mkdir_p(path, mode) : mkdir(path, mode);
+    if (r != 0) { phpn_warn("mkdir(): %s", strerror(errno)); return FALSE_V; }
+    return phpn_bool(true);
+}
+PHPN_BUILTIN(rmdir) { (void)self_; (void)argc; return phpn_bool(rmdir(cstr(ARG(0))) == 0); }
+PHPN_BUILTIN(unlink) {
+    (void)self_; (void)argc;
+    char *p = cstr(ARG(0));
+    if (unlink(p) != 0) { phpn_warn("unlink(%s): %s", p, strerror(errno)); return FALSE_V; }
+    return phpn_bool(true);
+}
+PHPN_BUILTIN(rename) { (void)self_; (void)argc; return phpn_bool(rename(cstr(ARG(0)), cstr(ARG(1))) == 0); }
+PHPN_BUILTIN(copy) {
+    (void)self_; (void)argc;
+    Value c = phpn_b_file_get_contents(NULL, 1, argv);
+    if (c.t != T_STRING) return FALSE_V;
+    Value a[2] = {ARG(1), c};
+    return phpn_bool(phpn_b_file_put_contents(NULL, 2, a).t == T_INT);
+}
+PHPN_BUILTIN(touch) {
+    (void)self_; (void)argc;
+    FILE *f = fopen(cstr(ARG(0)), "ab");
+    if (!f) return FALSE_V;
+    fclose(f);
+    return phpn_bool(true);
+}
+
+static int cmpstr(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+PHPN_BUILTIN(scandir) {
+    (void)self_;
+    char *path = cstr(ARG(0));
+    DIR *d = opendir(path);
+    if (!d) { phpn_warn("scandir(%s): Failed to open directory: %s", path, strerror(errno)); return FALSE_V; }
+    char **names = NULL;
+    size_t n = 0, cap = 0;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        if (n == cap) { cap = cap ? cap * 2 : 32; names = realloc(names, cap * sizeof(char *)); }
+        names[n++] = strdup(de->d_name);
+    }
+    closedir(d);
+    qsort(names, n, sizeof(char *), cmpstr);
+    bool desc = HAS(1) && phpn_to_int(ARG(1)) == 1;
+    Value r = phpn_arr((uint32_t)n);
+    for (size_t i = 0; i < n; i++) {
+        char *nm = names[desc ? n - 1 - i : i];
+        phpn_arr_push(r.a, phpn_str_cstr(nm));
+    }
+    for (size_t i = 0; i < n; i++) free(names[i]);
+    free(names);
+    return r;
+}
+
+#if defined(__ANDROID__) && __ANDROID_API__ < 28
+/* Android API < 28 da glob() yo'q: oxirgi yo'l qismi bo'yicha fnmatch */
+#include <fnmatch.h>
+PHPN_BUILTIN(glob) {
+    (void)self_; (void)argc;
+    char *pat = cstr(ARG(0));
+    char *slash = strrchr(pat, '/');
+    const char *dir = ".", *mask = pat;
+    if (slash) { *slash = 0; dir = *pat ? pat : "/"; mask = slash + 1; }
+    Value r = phpn_arr(8);
+    DIR *d = opendir(dir);
+    if (!d) return r;
+    char **names = NULL;
+    size_t n = 0, cap = 0;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        if (de->d_name[0] == '.' && mask[0] != '.') continue;
+        if (fnmatch(mask, de->d_name, 0) != 0) continue;
+        if (n == cap) { cap = cap ? cap * 2 : 16; names = realloc(names, cap * sizeof(char *)); }
+        names[n++] = strdup(de->d_name);
+    }
+    closedir(d);
+    qsort(names, n, sizeof(char *), cmpstr);
+    for (size_t i = 0; i < n; i++) {
+        char buf[PATH_MAX];
+        snprintf(buf, sizeof buf, "%s/%s", slash ? dir : ".", names[i]);
+        phpn_arr_push(r.a, phpn_str_cstr(slash ? buf : names[i]));
+        free(names[i]);
+    }
+    free(names);
+    return r;
+}
+#else
+PHPN_BUILTIN(glob) {
+    (void)self_; (void)argc;
+    glob_t g;
+    Value r = phpn_arr(8);
+    if (glob(cstr(ARG(0)), 0, NULL, &g) == 0) {
+        for (size_t i = 0; i < g.gl_pathc; i++) phpn_arr_push(r.a, phpn_str_cstr(g.gl_pathv[i]));
+        globfree(&g);
+    }
+    return r;
+}
+#endif
+
+PHPN_BUILTIN(realpath) {
+    (void)self_; (void)argc;
+    char buf[PATH_MAX];
+    if (!realpath(cstr(ARG(0)), buf)) return FALSE_V;
+    return phpn_str_cstr(buf);
+}
+PHPN_BUILTIN(getcwd) { (void)self_; (void)argc; (void)argv; char buf[PATH_MAX]; return getcwd(buf, sizeof buf) ? phpn_str_cstr(buf) : FALSE_V; }
+PHPN_BUILTIN(chdir) { (void)self_; (void)argc; return phpn_bool(chdir(cstr(ARG(0))) == 0); }
+PHPN_BUILTIN(sys_get_temp_dir) { (void)self_; (void)argc; (void)argv; const char *t = getenv("TMPDIR"); return phpn_str_cstr(t ? t : "/tmp"); }
+PHPN_BUILTIN(tempnam) {
+    (void)self_; (void)argc;
+    Value dir = S(ARG(0)), pre = S(ARG(1));
+    char tmpl[PATH_MAX];
+    snprintf(tmpl, sizeof tmpl, "%.*s/%.*sXXXXXX", (int)dir.len, dir.s->data, (int)pre.len, pre.s->data);
+    int fd = mkstemp(tmpl);
+    if (fd < 0) return FALSE_V;
+    close(fd);
+    return phpn_str_cstr(tmpl);
+}
+
+PHPN_BUILTIN(pathinfo) {
+    (void)self_; (void)argc;
+    Value p = S(ARG(0));
+    const char *d = p.s->data;
+    int64_t n = p.len;
+    Value r = phpn_arr(4);
+    int64_t slash = n - 1;
+    while (slash >= 0 && d[slash] != '/') slash--;
+    if (slash >= 0) phpn_arr_set(r.a, phpn_str_cstr("dirname"), slash == 0 ? phpn_str("/", 1) : phpn_str(d, (size_t)slash));
+    else phpn_arr_set(r.a, phpn_str_cstr("dirname"), phpn_str(".", 1));
+    Value base = phpn_str(d + slash + 1, (size_t)(n - slash - 1));
+    phpn_arr_set(r.a, phpn_str_cstr("basename"), base);
+    int64_t dot = base.len - 1;
+    while (dot >= 0 && base.s->data[dot] != '.') dot--;
+    if (dot >= 0) phpn_arr_set(r.a, phpn_str_cstr("extension"), phpn_str(base.s->data + dot + 1, base.len - (size_t)dot - 1));
+    phpn_arr_set(r.a, phpn_str_cstr("filename"), dot >= 0 ? phpn_str(base.s->data, (size_t)dot) : base);
+    return r;
+}
+
+PHPN_BUILTIN(getenv) {
+    (void)self_;
+    if (!HAS(0)) {
+        extern char **environ;
+        Value r = phpn_arr(32);
+        for (char **e = environ; *e; e++) {
+            char *eq = strchr(*e, '=');
+            if (eq) phpn_arr_set(r.a, phpn_str(*e, (size_t)(eq - *e)), phpn_str_cstr(eq + 1));
+        }
+        return r;
+    }
+    const char *v = getenv(cstr(ARG(0)));
+    return v ? phpn_str_cstr(v) : FALSE_V;
+}
+
+PHPN_BUILTIN(sleep) { (void)self_; (void)argc; sleep((unsigned)phpn_to_int(ARG(0))); return phpn_int(0); }
+
+/* ===================== qo'shimcha satr funksiyalari ===================== */
+
+static int64_t find_bytes(const char *h, size_t hn, const char *n, size_t nn, size_t from, bool ci) {
+    if (nn == 0 || nn > hn) return -1;
+    for (size_t i = from; i + nn <= hn; i++) {
+        if (ci ? strncasecmp(h + i, n, nn) == 0 : memcmp(h + i, n, nn) == 0) return (int64_t)i;
+    }
+    return -1;
+}
+
+PHPN_BUILTIN(substr_count) {
+    (void)self_; (void)argc;
+    Value h = S(ARG(0)), n = S(ARG(1));
+    if (n.len == 0) phpn_throwf(&cls_ValueError, "substr_count(): Argument #2 ($needle) cannot be empty");
+    int64_t c = 0, p = 0;
+    while ((p = find_bytes(h.s->data, h.len, n.s->data, n.len, (size_t)p, false)) >= 0) { c++; p += n.len; }
+    return phpn_int(c);
+}
+
+static Value strstr_impl(int argc, Value *argv, bool ci) {
+    Value h = S(ARG(0)), n = S(ARG(1));
+    int64_t p = find_bytes(h.s->data, h.len, n.s->data, n.len, 0, ci);
+    if (p < 0) return FALSE_V;
+    if (HAS(2) && phpn_truthy(ARG(2))) return phpn_str(h.s->data, (size_t)p);
+    return phpn_str(h.s->data + p, h.len - (size_t)p);
+}
+PHPN_BUILTIN(strstr) { (void)self_; return strstr_impl(argc, argv, false); }
+PHPN_BUILTIN(stristr) { (void)self_; return strstr_impl(argc, argv, true); }
+PHPN_BUILTIN(strrchr) {
+    (void)self_; (void)argc;
+    Value h = S(ARG(0)), n = S(ARG(1));
+    if (!n.len) return FALSE_V;
+    for (int64_t i = (int64_t)h.len - 1; i >= 0; i--)
+        if (h.s->data[i] == n.s->data[0]) return phpn_str(h.s->data + i, h.len - (size_t)i);
+    return FALSE_V;
+}
+
+PHPN_BUILTIN(strtr) {
+    (void)self_;
+    Value s = S(ARG(0));
+    if (argc == 3) {
+        Value from = S(ARG(1)), to = S(ARG(2));
+        size_t n = from.len < to.len ? from.len : to.len;
+        unsigned char map[256];
+        for (int i = 0; i < 256; i++) map[i] = (unsigned char)i;
+        for (size_t i = 0; i < n; i++) map[(unsigned char)from.s->data[i]] = (unsigned char)to.s->data[i];
+        char *d;
+        Value r = phpn_str_alloc(s.len, &d);
+        for (uint32_t i = 0; i < s.len; i++) d[i] = (char)map[(unsigned char)s.s->data[i]];
+        return r;
+    }
+    PArr *pairs = arr_arg(ARG(1), "strtr", 2).a;
+    Value out = phpn_str("", 0);
+    uint32_t i = 0;
+    while (i < s.len) {
+        size_t best = 0;
+        Value rep = PHPN_NULL;
+        FOREACH(pairs, e) {
+            Value k = S(e->key);
+            if (k.len > best && k.len <= s.len - i && memcmp(s.s->data + i, k.s->data, k.len) == 0) { best = k.len; rep = e->val; }
+        }
+        if (best) { phpn_concat_assign(&out, S(rep)); i += (uint32_t)best; }
+        else { phpn_concat_assign(&out, phpn_str(s.s->data + i, 1)); i++; }
+    }
+    return out;
+}
+
+PHPN_BUILTIN(str_ireplace) {
+    (void)self_; (void)argc;
+    Value search = S(ARG(0)), rep = S(ARG(1)), subj = S(ARG(2));
+    if (!search.len) return subj;
+    Value out = phpn_str("", 0);
+    size_t pos = 0;
+    int64_t p;
+    while ((p = find_bytes(subj.s->data, subj.len, search.s->data, search.len, pos, true)) >= 0) {
+        phpn_concat_assign(&out, phpn_str(subj.s->data + pos, (size_t)p - pos));
+        phpn_concat_assign(&out, rep);
+        pos = (size_t)p + search.len;
+    }
+    phpn_concat_assign(&out, phpn_str(subj.s->data + pos, subj.len - pos));
+    return out;
+}
+
+PHPN_BUILTIN(wordwrap) {
+    (void)self_;
+    Value s = S(ARG(0));
+    int64_t width = HAS(1) ? phpn_to_int(ARG(1)) : 75;
+    Value brk = HAS(2) ? S(ARG(2)) : phpn_str("\n", 1);
+    bool cut = HAS(3) && phpn_truthy(ARG(3));
+    Value out = phpn_str("", 0);
+    int64_t linelen = 0, i = 0, n = s.len;
+    const char *d = s.s->data;
+    while (i < n) {
+        int64_t j = i;
+        while (j < n && d[j] != ' ' && d[j] != '\n') j++;
+        int64_t wl = j - i;
+        if (linelen > 0 && linelen + 1 + wl > width) { phpn_concat_assign(&out, brk); linelen = 0; }
+        else if (linelen > 0) { phpn_concat_assign(&out, phpn_str(" ", 1)); linelen++; }
+        while (cut && wl > width) {
+            phpn_concat_assign(&out, phpn_str(d + i, (size_t)width));
+            phpn_concat_assign(&out, brk);
+            i += width; wl -= width;
+        }
+        phpn_concat_assign(&out, phpn_str(d + i, (size_t)wl));
+        linelen += wl;
+        i = j;
+        if (i < n && d[i] == '\n') { phpn_concat_assign(&out, phpn_str("\n", 1)); linelen = 0; i++; }
+        else if (i < n) i++;
+    }
+    return out;
+}
+
+PHPN_BUILTIN(nl2br) {
+    (void)self_; (void)argc;
+    Value s = S(ARG(0)), out = phpn_str("", 0);
+    for (uint32_t i = 0; i < s.len; i++) {
+        if (s.s->data[i] == '\n') phpn_concat_assign(&out, phpn_str("<br />\n", 7));
+        else phpn_concat_assign(&out, phpn_str(s.s->data + i, 1));
+    }
+    return out;
+}
+
+PHPN_BUILTIN(htmlspecialchars) {
+    (void)self_; (void)argc;
+    Value s = S(ARG(0)), out = phpn_str("", 0);
+    for (uint32_t i = 0; i < s.len; i++) {
+        switch (s.s->data[i]) {
+        case '&': phpn_concat_assign(&out, phpn_str("&amp;", 5)); break;
+        case '<': phpn_concat_assign(&out, phpn_str("&lt;", 4)); break;
+        case '>': phpn_concat_assign(&out, phpn_str("&gt;", 4)); break;
+        case '"': phpn_concat_assign(&out, phpn_str("&quot;", 6)); break;
+        case '\'': phpn_concat_assign(&out, phpn_str("&#039;", 6)); break;
+        default: phpn_concat_assign(&out, phpn_str(s.s->data + i, 1));
+        }
+    }
+    return out;
+}
+
+PHPN_BUILTIN(strip_tags) {
+    (void)self_; (void)argc;
+    Value s = S(ARG(0)), out = phpn_str("", 0);
+    bool in = false;
+    for (uint32_t i = 0; i < s.len; i++) {
+        char c = s.s->data[i];
+        if (c == '<') in = true;
+        else if (c == '>' && in) in = false;
+        else if (!in) phpn_concat_assign(&out, phpn_str(&c, 1));
+    }
+    return out;
+}
+
+PHPN_BUILTIN(addslashes) {
+    (void)self_; (void)argc;
+    Value s = S(ARG(0)), out = phpn_str("", 0);
+    for (uint32_t i = 0; i < s.len; i++) {
+        char c = s.s->data[i];
+        if (c == '\'' || c == '"' || c == '\\') phpn_concat_assign(&out, phpn_str("\\", 1));
+        if (c == 0) { phpn_concat_assign(&out, phpn_str("\\0", 2)); continue; }
+        phpn_concat_assign(&out, phpn_str(&c, 1));
+    }
+    return out;
+}
+
+Value phpn_sprintf(int argc, Value *argv);
+PHPN_BUILTIN(vsprintf) {
+    (void)self_; (void)argc;
+    PArr *a = arr_arg(ARG(1), "vsprintf", 2).a;
+    Value *args = phpn_alloc(sizeof(Value) * (a->count + 1));
+    int n = 0;
+    args[n++] = ARG(0);
+    FOREACH(a, e) args[n++] = e->val;
+    return phpn_sprintf(n, args);
+}
+
+static int str_cmp_ci(Value a, Value b, int64_t n) {
+    size_t la = a.len, lb = b.len;
+    if (n >= 0) { if ((size_t)n < la) la = (size_t)n; if ((size_t)n < lb) lb = (size_t)n; }
+    size_t m = la < lb ? la : lb;
+    for (size_t i = 0; i < m; i++) {
+        int x = tolower((unsigned char)a.s->data[i]), y = tolower((unsigned char)b.s->data[i]);
+        if (x != y) return x < y ? -1 : 1;
+    }
+    return la == lb ? 0 : (la < lb ? -1 : 1);
+}
+PHPN_BUILTIN(strcasecmp) { (void)self_; (void)argc; return phpn_int(str_cmp_ci(S(ARG(0)), S(ARG(1)), -1)); }
+PHPN_BUILTIN(strncasecmp) { (void)self_; (void)argc; return phpn_int(str_cmp_ci(S(ARG(0)), S(ARG(1)), phpn_to_int(ARG(2)))); }
+PHPN_BUILTIN(strncmp) {
+    (void)self_; (void)argc;
+    Value a = S(ARG(0)), b = S(ARG(1));
+    size_t n = (size_t)phpn_to_int(ARG(2));
+    size_t la = a.len < n ? a.len : n, lb = b.len < n ? b.len : n;
+    int r = memcmp(a.s->data, b.s->data, la < lb ? la : lb);
+    if (r) return phpn_int(r < 0 ? -1 : 1);
+    return phpn_int(la == lb ? 0 : (la < lb ? -1 : 1));
+}
+
+/* "natural order" taqqoslash: "img12" > "img2" */
+static int natcmp(Value a, Value b, bool ci) {
+    size_t i = 0, j = 0;
+    const unsigned char *x = (const unsigned char *)a.s->data, *y = (const unsigned char *)b.s->data;
+    while (i < a.len && j < b.len) {
+        if (isdigit(x[i]) && isdigit(y[j])) {
+            while (i < a.len && x[i] == '0') i++;
+            while (j < b.len && y[j] == '0') j++;
+            size_t si = i, sj = j;
+            while (i < a.len && isdigit(x[i])) i++;
+            while (j < b.len && isdigit(y[j])) j++;
+            size_t li = i - si, lj = j - sj;
+            if (li != lj) return li < lj ? -1 : 1;
+            int r = memcmp(x + si, y + sj, li);
+            if (r) return r < 0 ? -1 : 1;
+            continue;
+        }
+        int cx = ci ? tolower(x[i]) : x[i], cy = ci ? tolower(y[j]) : y[j];
+        if (cx != cy) return cx < cy ? -1 : 1;
+        i++; j++;
+    }
+    if (i < a.len) return 1;
+    if (j < b.len) return -1;
+    return 0;
+}
+PHPN_BUILTIN(strnatcmp) { (void)self_; (void)argc; return phpn_int(natcmp(S(ARG(0)), S(ARG(1)), false)); }
+PHPN_BUILTIN(strnatcasecmp) { (void)self_; (void)argc; return phpn_int(natcmp(S(ARG(0)), S(ARG(1)), true)); }
+
+PHPN_BUILTIN(str_word_count) {
+    (void)self_;
+    Value s = S(ARG(0));
+    int64_t fmt = HAS(1) ? phpn_to_int(ARG(1)) : 0;
+    Value r = phpn_arr(8);
+    int64_t cnt = 0;
+    uint32_t i = 0;
+    while (i < s.len) {
+        while (i < s.len && !(isalpha((unsigned char)s.s->data[i]) || s.s->data[i] == '\'' || s.s->data[i] == '-')) i++;
+        uint32_t st = i;
+        while (i < s.len && (isalpha((unsigned char)s.s->data[i]) || s.s->data[i] == '\'' || s.s->data[i] == '-')) i++;
+        if (i > st) { cnt++; if (fmt == 1) phpn_arr_push(r.a, phpn_str(s.s->data + st, i - st)); else if (fmt == 2) phpn_arr_set(r.a, phpn_int(st), phpn_str(s.s->data + st, i - st)); }
+    }
+    return fmt ? r : phpn_int(cnt);
+}
+
+PHPN_BUILTIN(levenshtein) {
+    (void)self_; (void)argc;
+    Value a = S(ARG(0)), b = S(ARG(1));
+    int64_t *prev = phpn_alloc_atomic(sizeof(int64_t) * (b.len + 1)), *cur = phpn_alloc_atomic(sizeof(int64_t) * (b.len + 1));
+    for (uint32_t j = 0; j <= b.len; j++) prev[j] = j;
+    for (uint32_t i = 1; i <= a.len; i++) {
+        cur[0] = i;
+        for (uint32_t j = 1; j <= b.len; j++) {
+            int64_t c = prev[j - 1] + (a.s->data[i - 1] != b.s->data[j - 1]);
+            if (prev[j] + 1 < c) c = prev[j] + 1;
+            if (cur[j - 1] + 1 < c) c = cur[j - 1] + 1;
+            cur[j] = c;
+        }
+        int64_t *t = prev; prev = cur; cur = t;
+    }
+    return phpn_int(prev[b.len]);
+}
+
+static size_t sim(const char *a, size_t la, const char *b, size_t lb) {
+    size_t max = 0, pa = 0, pb = 0;
+    for (size_t i = 0; i < la; i++)
+        for (size_t j = 0; j < lb; j++) {
+            size_t k = 0;
+            while (i + k < la && j + k < lb && a[i + k] == b[j + k]) k++;
+            if (k > max) { max = k; pa = i; pb = j; }
+        }
+    if (!max) return 0;
+    return max + sim(a, pa, b, pb) + sim(a + pa + max, la - pa - max, b + pb + max, lb - pb - max);
+}
+PHPN_BUILTIN(similar_text) { (void)self_; (void)argc; Value a = S(ARG(0)), b = S(ARG(1)); return phpn_int((int64_t)sim(a.s->data, a.len, b.s->data, b.len)); }
+
+/* ---------- kodlash ---------- */
+
+static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+PHPN_BUILTIN(base64_encode) {
+    (void)self_; (void)argc;
+    Value s = S(ARG(0));
+    size_t n = s.len, olen = (n + 2) / 3 * 4;
+    char *d;
+    Value r = phpn_str_alloc(olen, &d);
+    const unsigned char *p = (const unsigned char *)s.s->data;
+    size_t o = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        uint32_t v = (uint32_t)p[i] << 16 | (i + 1 < n ? (uint32_t)p[i + 1] << 8 : 0) | (i + 2 < n ? p[i + 2] : 0);
+        d[o++] = B64[v >> 18 & 63];
+        d[o++] = B64[v >> 12 & 63];
+        d[o++] = i + 1 < n ? B64[v >> 6 & 63] : '=';
+        d[o++] = i + 2 < n ? B64[v & 63] : '=';
+    }
+    return r;
+}
+
+PHPN_BUILTIN(base64_decode) {
+    (void)self_; (void)argc;
+    Value s = S(ARG(0));
+    char *d;
+    Value r = phpn_str_alloc(s.len, &d);
+    uint32_t acc = 0;
+    int bits = 0;
+    size_t o = 0;
+    for (uint32_t i = 0; i < s.len; i++) {
+        char c = s.s->data[i];
+        const char *pos = c ? strchr(B64, c) : NULL;
+        if (c == '-' ) pos = B64 + 62;
+        if (c == '_') pos = B64 + 63;
+        if (!pos) continue;
+        acc = acc << 6 | (uint32_t)(pos - B64);
+        bits += 6;
+        if (bits >= 8) { bits -= 8; d[o++] = (char)(acc >> bits & 0xFF); }
+    }
+    (void)r;
+    return phpn_str(d, o);
+}
+
+PHPN_BUILTIN(bin2hex) {
+    (void)self_; (void)argc;
+    Value s = S(ARG(0));
+    char *d;
+    Value r = phpn_str_alloc((size_t)s.len * 2, &d);
+    for (uint32_t i = 0; i < s.len; i++) sprintf(d + i * 2, "%02x", (unsigned char)s.s->data[i]);
+    return r;
+}
+
+PHPN_BUILTIN(hex2bin) {
+    (void)self_; (void)argc;
+    Value s = S(ARG(0));
+    if (s.len % 2) { phpn_warn("hex2bin(): Hexadecimal input string must have an even length"); return FALSE_V; }
+    char *d;
+    Value r = phpn_str_alloc(s.len / 2, &d);
+    for (uint32_t i = 0; i < s.len / 2; i++) {
+        unsigned v;
+        if (sscanf(s.s->data + i * 2, "%2x", &v) != 1) return FALSE_V;
+        d[i] = (char)v;
+    }
+    return r;
+}
+
+static Value urlenc(Value s, bool raw) {
+    s = S(s);
+    Value out = phpn_str("", 0);
+    char buf[4];
+    for (uint32_t i = 0; i < s.len; i++) {
+        unsigned char c = (unsigned char)s.s->data[i];
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || (raw && c == '~')) phpn_concat_assign(&out, phpn_str((char *)&c, 1));
+        else if (c == ' ' && !raw) phpn_concat_assign(&out, phpn_str("+", 1));
+        else { snprintf(buf, sizeof buf, "%%%02X", c); phpn_concat_assign(&out, phpn_str(buf, 3)); }
+    }
+    return out;
+}
+PHPN_BUILTIN(urlencode) { (void)self_; (void)argc; return urlenc(ARG(0), false); }
+PHPN_BUILTIN(rawurlencode) { (void)self_; (void)argc; return urlenc(ARG(0), true); }
+PHPN_BUILTIN(urldecode) {
+    (void)self_; (void)argc;
+    Value s = S(ARG(0));
+    char *d;
+    Value r = phpn_str_alloc(s.len, &d);
+    size_t o = 0;
+    for (uint32_t i = 0; i < s.len; i++) {
+        char c = s.s->data[i];
+        unsigned v;
+        if (c == '+') d[o++] = ' ';
+        else if (c == '%' && i + 2 < s.len && sscanf(s.s->data + i + 1, "%2x", &v) == 1) { d[o++] = (char)v; i += 2; }
+        else d[o++] = c;
+    }
+    (void)r;
+    return phpn_str(d, o);
+}
+PHPN_BUILTIN(http_build_query) {
+    (void)self_; (void)argc;
+    PArr *a = arr_arg(ARG(0), "http_build_query", 1).a;
+    Value out = phpn_str("", 0);
+    bool first = true;
+    FOREACH(a, e) {
+        if (!first) phpn_concat_assign(&out, phpn_str("&", 1));
+        first = false;
+        phpn_concat_assign(&out, urlenc(e->key, false));
+        phpn_concat_assign(&out, phpn_str("=", 1));
+        phpn_concat_assign(&out, urlenc(e->val, false));
+    }
+    return out;
+}
+
+/* ---------- xeshlar ---------- */
+
+typedef struct { uint32_t s[4]; uint64_t len; unsigned char buf[64]; size_t blen; } Md5;
+#define ROL(x, c) (((x) << (c)) | ((x) >> (32 - (c))))
+static void md5_block(uint32_t *s, const unsigned char *p) {
+    static const uint32_t K[64] = {
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501, 0x698098d8, 0x8b44f7af,
+        0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa,
+        0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8, 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8,
+        0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665, 0xf4292244, 0x432aff97,
+        0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1, 0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
+        0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391};
+    static const int R[64] = {7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+                              4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21};
+    uint32_t w[16];
+    for (int i = 0; i < 16; i++) w[i] = (uint32_t)p[i * 4] | (uint32_t)p[i * 4 + 1] << 8 | (uint32_t)p[i * 4 + 2] << 16 | (uint32_t)p[i * 4 + 3] << 24;
+    uint32_t a = s[0], b = s[1], c = s[2], d = s[3];
+    for (int i = 0; i < 64; i++) {
+        uint32_t f; int g;
+        if (i < 16) { f = (b & c) | (~b & d); g = i; }
+        else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) % 16; }
+        else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) % 16; }
+        else { f = c ^ (b | ~d); g = (7 * i) % 16; }
+        uint32_t t = d; d = c; c = b;
+        b = b + ROL(a + f + K[i] + w[g], R[i]);
+        a = t;
+    }
+    s[0] += a; s[1] += b; s[2] += c; s[3] += d;
+}
+static void md5(const unsigned char *p, size_t n, unsigned char out[16]) {
+    uint32_t s[4] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
+    size_t i = 0;
+    for (; i + 64 <= n; i += 64) md5_block(s, p + i);
+    unsigned char tail[128] = {0};
+    size_t r = n - i;
+    memcpy(tail, p + i, r);
+    tail[r] = 0x80;
+    size_t tl = r + 1 + 8 <= 64 ? 64 : 128;
+    uint64_t bits = (uint64_t)n * 8;
+    for (int k = 0; k < 8; k++) tail[tl - 8 + k] = (unsigned char)(bits >> (8 * k));
+    md5_block(s, tail);
+    if (tl == 128) md5_block(s, tail + 64);
+    for (int k = 0; k < 4; k++) for (int j = 0; j < 4; j++) out[k * 4 + j] = (unsigned char)(s[k] >> (8 * j));
+}
+
+static void sha1(const unsigned char *p, size_t n, unsigned char out[20]) {
+    uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+    size_t total = ((n + 8) / 64 + 1) * 64;
+    unsigned char *m = calloc(1, total);
+    memcpy(m, p, n);
+    m[n] = 0x80;
+    uint64_t bits = (uint64_t)n * 8;
+    for (int k = 0; k < 8; k++) m[total - 1 - k] = (unsigned char)(bits >> (8 * k));
+    for (size_t off = 0; off < total; off += 64) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; i++) w[i] = (uint32_t)m[off + i * 4] << 24 | (uint32_t)m[off + i * 4 + 1] << 16 | (uint32_t)m[off + i * 4 + 2] << 8 | m[off + i * 4 + 3];
+        for (int i = 16; i < 80; i++) w[i] = ROL(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+        for (int i = 0; i < 80; i++) {
+            uint32_t f, k;
+            if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999; }
+            else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
+            else { f = b ^ c ^ d; k = 0xCA62C1D6; }
+            uint32_t t = ROL(a, 5) + f + e + k + w[i];
+            e = d; d = c; c = ROL(b, 30); b = a; a = t;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+    }
+    free(m);
+    for (int i = 0; i < 5; i++) for (int j = 0; j < 4; j++) out[i * 4 + j] = (unsigned char)(h[i] >> (24 - 8 * j));
+}
+
+#define ROR(x, c) (((x) >> (c)) | ((x) << (32 - (c))))
+static void sha256(const unsigned char *p, size_t n, unsigned char out[32]) {
+    static const uint32_t K[64] = {
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be,
+        0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa,
+        0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85,
+        0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+        0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f,
+        0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+    uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    size_t total = ((n + 8) / 64 + 1) * 64;
+    unsigned char *m = calloc(1, total);
+    memcpy(m, p, n);
+    m[n] = 0x80;
+    uint64_t bits = (uint64_t)n * 8;
+    for (int k = 0; k < 8; k++) m[total - 1 - k] = (unsigned char)(bits >> (8 * k));
+    for (size_t off = 0; off < total; off += 64) {
+        uint32_t w[64];
+        for (int i = 0; i < 16; i++) w[i] = (uint32_t)m[off + i * 4] << 24 | (uint32_t)m[off + i * 4 + 1] << 16 | (uint32_t)m[off + i * 4 + 2] << 8 | m[off + i * 4 + 3];
+        for (int i = 16; i < 64; i++) {
+            uint32_t s0 = ROR(w[i - 15], 7) ^ ROR(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            uint32_t s1 = ROR(w[i - 2], 17) ^ ROR(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (int i = 0; i < 64; i++) {
+            uint32_t S1 = ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25), ch = (e & f) ^ (~e & g);
+            uint32_t t1 = hh + S1 + ch + K[i] + w[i];
+            uint32_t S0 = ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22), mj = (a & b) ^ (a & c) ^ (b & c);
+            uint32_t t2 = S0 + mj;
+            hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    }
+    free(m);
+    for (int i = 0; i < 8; i++) for (int j = 0; j < 4; j++) out[i * 4 + j] = (unsigned char)(h[i] >> (24 - 8 * j));
+}
+
+static uint32_t crc32_calc(const unsigned char *p, size_t n) {
+    static uint32_t table[256];
+    static bool init = false;
+    if (!init) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        init = true;
+    }
+    uint32_t c = 0xFFFFFFFF;
+    for (size_t i = 0; i < n; i++) c = table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+    return c ^ 0xFFFFFFFF;
+}
+
+static Value hexout(const unsigned char *d, size_t n, bool raw) {
+    if (raw) return phpn_str((const char *)d, n);
+    char *o;
+    Value r = phpn_str_alloc(n * 2, &o);
+    for (size_t i = 0; i < n; i++) sprintf(o + i * 2, "%02x", d[i]);
+    return r;
+}
+
+PHPN_BUILTIN(md5) { (void)self_; Value s = S(ARG(0)); unsigned char d[16]; md5((const unsigned char *)s.s->data, s.len, d); return hexout(d, 16, HAS(1) && phpn_truthy(ARG(1))); }
+PHPN_BUILTIN(sha1) { (void)self_; Value s = S(ARG(0)); unsigned char d[20]; sha1((const unsigned char *)s.s->data, s.len, d); return hexout(d, 20, HAS(1) && phpn_truthy(ARG(1))); }
+PHPN_BUILTIN(crc32) { (void)self_; (void)argc; Value s = S(ARG(0)); return phpn_int(crc32_calc((const unsigned char *)s.s->data, s.len)); }
+PHPN_BUILTIN(hash) {
+    (void)self_;
+    Value algo = S(ARG(0)), s = S(ARG(1));
+    bool raw = HAS(2) && phpn_truthy(ARG(2));
+    const unsigned char *p = (const unsigned char *)s.s->data;
+    unsigned char d[32];
+    if (strcasecmp(algo.s->data, "md5") == 0) { md5(p, s.len, d); return hexout(d, 16, raw); }
+    if (strcasecmp(algo.s->data, "sha1") == 0) { sha1(p, s.len, d); return hexout(d, 20, raw); }
+    if (strcasecmp(algo.s->data, "sha256") == 0) { sha256(p, s.len, d); return hexout(d, 32, raw); }
+    if (strcasecmp(algo.s->data, "crc32b") == 0) {
+        uint32_t c = crc32_calc(p, s.len);
+        unsigned char b[4] = {(unsigned char)(c >> 24), (unsigned char)(c >> 16), (unsigned char)(c >> 8), (unsigned char)c};
+        return hexout(b, 4, raw);
+    }
+    phpn_throwf(&cls_ValueError, "hash(): Argument #1 ($algo) must be a valid hashing algorithm");
+}
+
+PHPN_BUILTIN(random_bytes) {
+    (void)self_; (void)argc;
+    int64_t n = phpn_to_int(ARG(0));
+    if (n < 1) phpn_throwf(&cls_ValueError, "random_bytes(): Argument #1 ($length) must be greater than 0");
+    char *d;
+    Value r = phpn_str_alloc((size_t)n, &d);
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f || fread(d, 1, (size_t)n, f) != (size_t)n) for (int64_t i = 0; i < n; i++) d[i] = (char)random();
+    if (f) fclose(f);
+    return r;
+}
+
+PHPN_BUILTIN(uniqid) {
+    (void)self_;
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    Value pre = HAS(0) ? S(ARG(0)) : phpn_str("", 0);
+    char buf[64];
+    int n = snprintf(buf, sizeof buf, "%08lx%05lx", (long)tv.tv_sec, (long)tv.tv_usec);
+    return phpn_concat(pre, phpn_str(buf, (size_t)n));
+}
+
+/* ===================== massivlar ===================== */
+
+static bool in_arrays(Value v, int argc, Value *argv, bool by_key, bool want_all) {
+    for (int i = 1; i < argc; i++) {
+        PArr *a = arr_arg(argv[i], by_key ? "array_diff_key" : "array_diff", i + 1).a;
+        bool found = false;
+        if (by_key) found = phpn_arr_lookup(a, v) != NULL;
+        else {
+            Value sv = S(v);
+            FOREACH(a, e) { Value se = S(e->val); if (se.len == sv.len && memcmp(se.s->data, sv.s->data, sv.len) == 0) { found = true; break; } }
+        }
+        if (want_all && !found) return false;
+        if (!want_all && found) return true;
+    }
+    return want_all;
+}
+
+static Value diff_impl(int argc, Value *argv, bool by_key, bool intersect) {
+    PArr *a = arr_arg(argv[0], intersect ? "array_intersect" : "array_diff", 1).a;
+    Value r = phpn_arr(a->count);
+    FOREACH(a, e) {
+        bool hit = in_arrays(by_key ? e->key : e->val, argc, argv, by_key, intersect);
+        if (intersect ? hit : !hit) phpn_arr_set(r.a, e->key, phpn_copy(e->val));
+    }
+    return r;
+}
+PHPN_BUILTIN(array_diff) { (void)self_; return diff_impl(argc, argv, false, false); }
+PHPN_BUILTIN(array_diff_key) { (void)self_; return diff_impl(argc, argv, true, false); }
+PHPN_BUILTIN(array_intersect) { (void)self_; return diff_impl(argc, argv, false, true); }
+PHPN_BUILTIN(array_intersect_key) { (void)self_; return diff_impl(argc, argv, true, true); }
+
+PHPN_BUILTIN(array_pad) {
+    (void)self_; (void)argc;
+    PArr *a = arr_arg(ARG(0), "array_pad", 1).a;
+    int64_t size = phpn_to_int(ARG(1));
+    int64_t n = a->count, need = (size < 0 ? -size : size) - n;
+    Value r = phpn_arr((uint32_t)(n + (need > 0 ? need : 0)));
+    if (size < 0) for (int64_t i = 0; i < need; i++) phpn_arr_push(r.a, phpn_copy(ARG(2)));
+    FOREACH(a, e) { if (e->key.t == T_INT) phpn_arr_push(r.a, phpn_copy(e->val)); else phpn_arr_set(r.a, e->key, phpn_copy(e->val)); }
+    if (size > 0) for (int64_t i = 0; i < need; i++) phpn_arr_push(r.a, phpn_copy(ARG(2)));
+    return r;
+}
+
+PHPN_BUILTIN(array_count_values) {
+    (void)self_; (void)argc;
+    PArr *a = arr_arg(ARG(0), "array_count_values", 1).a;
+    Value r = phpn_arr(a->count);
+    FOREACH(a, e) {
+        if (e->val.t != T_INT && e->val.t != T_STRING) { phpn_warn("array_count_values(): Can only count string and integer values, entry skipped"); continue; }
+        Value *slot = phpn_arr_slot(r.a, phpn_key_norm(e->val));
+        *slot = phpn_int(slot->t == T_INT ? slot->i + 1 : 1);
+    }
+    return r;
+}
+
+PHPN_BUILTIN(array_rand) {
+    (void)self_;
+    PArr *a = arr_arg(ARG(0), "array_rand", 1).a;
+    int64_t n = HAS(1) ? phpn_to_int(ARG(1)) : 1;
+    if (a->count == 0 || n < 1 || n > a->count) phpn_throwf(&cls_ValueError, "array_rand(): Argument #2 ($num) must be between 1 and the number of elements in argument #1 ($array)");
+    Value keys = phpn_arr(a->count);
+    FOREACH(a, e) phpn_arr_push(keys.a, e->key);
+    if (n == 1) return keys.a->e[random() % keys.a->count].key;
+    /* tartibni saqlab n ta tanlash */
+    Value r = phpn_arr((uint32_t)n);
+    int64_t left = n, total = keys.a->count;
+    for (int64_t i = 0; i < total && left; i++) {
+        if (random() % (total - i) < left) { phpn_arr_push(r.a, keys.a->e[i].val); left--; }
+    }
+    return r;
+}
+
+PHPN_BUILTIN_REF(array_splice) {
+    if (ref->t != T_ARRAY) phpn_throwf(&cls_TypeError, "array_splice(): Argument #1 ($array) must be of type array");
+    phpn_sep(ref);
+    PArr *a = ref->a;
+    int64_t n = a->count, off = phpn_to_int(argv[0]);
+    if (off < 0) { off += n; if (off < 0) off = 0; }
+    if (off > n) off = n;
+    int64_t len = argc > 1 && argv[1].t != T_NULL ? phpn_to_int(argv[1]) : n - off;
+    if (len < 0) { len = n - off + len; if (len < 0) len = 0; }
+    if (off + len > n) len = n - off;
+    Value removed = phpn_arr((uint32_t)(len > 0 ? len : 1));
+    PArr *r = phpn_arr_new(a->count);
+    int64_t i = 0;
+    FOREACH(a, e) {
+        if (i == off && argc > 2) {
+            Value rep = argv[2];
+            if (rep.t == T_ARRAY) { FOREACH(rep.a, re) phpn_arr_push(r, phpn_copy(re->val)); }
+            else phpn_arr_push(r, phpn_copy(rep));
+        }
+        if (i >= off && i < off + len) phpn_arr_push(removed.a, e->val);
+        else if (e->key.t == T_INT) phpn_arr_push(r, e->val);
+        else phpn_arr_set(r, e->key, e->val);
+        i++;
+    }
+    if (off >= n && argc > 2) {
+        Value rep = argv[2];
+        if (rep.t == T_ARRAY) { FOREACH(rep.a, re) phpn_arr_push(r, phpn_copy(re->val)); }
+        else phpn_arr_push(r, phpn_copy(rep));
+    }
+    *ref = phpn_arr_value(r);
+    return removed;
+}
+
+PHPN_BUILTIN_REF(array_walk) {
+    if (ref->t != T_ARRAY) phpn_throwf(&cls_TypeError, "array_walk(): Argument #1 ($array) must be of type array");
+    phpn_sep(ref);
+    PCallable cb = phpn_resolve_callable(argv[0]);
+    PArr *a = ref->a;
+    for (uint32_t i = 0; i < a->used; i++) {
+        if ((a->e[i].key.t == T_UNDEF)) continue;
+        Value args[3] = {phpn_copy(a->e[i].val), a->e[i].key, argc > 1 ? argv[1] : PHPN_NULL};
+        phpn_invoke(cb, argc > 1 ? 3 : 2, args);
+    }
+    return phpn_bool(true);
+}
+
+/* ===================== matematika ===================== */
+
+PHPN_BUILTIN(atan) { (void)self_; (void)argc; return phpn_float(atan(phpn_to_float(ARG(0)))); }
+PHPN_BUILTIN(atan2) { (void)self_; (void)argc; return phpn_float(atan2(phpn_to_float(ARG(0)), phpn_to_float(ARG(1)))); }
+PHPN_BUILTIN(asin) { (void)self_; (void)argc; return phpn_float(asin(phpn_to_float(ARG(0)))); }
+PHPN_BUILTIN(acos) { (void)self_; (void)argc; return phpn_float(acos(phpn_to_float(ARG(0)))); }
+PHPN_BUILTIN(log10) { (void)self_; (void)argc; return phpn_float(log10(phpn_to_float(ARG(0)))); }
+PHPN_BUILTIN(log2) { (void)self_; (void)argc; return phpn_float(log2(phpn_to_float(ARG(0)))); }
+PHPN_BUILTIN(hypot) { (void)self_; (void)argc; return phpn_float(hypot(phpn_to_float(ARG(0)), phpn_to_float(ARG(1)))); }
+PHPN_BUILTIN(deg2rad) { (void)self_; (void)argc; return phpn_float(phpn_to_float(ARG(0)) * M_PI / 180.0); }
+PHPN_BUILTIN(rad2deg) { (void)self_; (void)argc; return phpn_float(phpn_to_float(ARG(0)) * 180.0 / M_PI); }
+PHPN_BUILTIN(mt_srand) { (void)self_; srandom(HAS(0) ? (unsigned)phpn_to_int(ARG(0)) : (unsigned)time(NULL)); return PHPN_NULL; }
+PHPN_BUILTIN(mt_getrandmax) { (void)self_; (void)argc; (void)argv; return phpn_int(2147483647); }
+
+static Value base_to_str(uint64_t v, int base) {
+    char buf[70];
+    int i = 69;
+    buf[i] = 0;
+    do { int d = (int)(v % (uint64_t)base); buf[--i] = (char)(d < 10 ? '0' + d : 'a' + d - 10); v /= (uint64_t)base; } while (v);
+    return phpn_str_cstr(buf + i);
+}
+static Value str_to_base(Value s, int base) {
+    s = S(s);
+    double acc = 0;
+    int64_t iacc = 0;
+    bool overflow = false;
+    for (uint32_t i = 0; i < s.len; i++) {
+        int c = tolower((unsigned char)s.s->data[i]), d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'z') d = c - 'a' + 10;
+        else continue;
+        if (d >= base) continue;
+        if (!overflow && (__builtin_mul_overflow(iacc, base, &iacc) || __builtin_add_overflow(iacc, d, &iacc))) overflow = true;
+        acc = acc * base + d;
+    }
+    return overflow ? phpn_float(acc) : phpn_int(iacc);
+}
+PHPN_BUILTIN(bindec) { (void)self_; (void)argc; return str_to_base(ARG(0), 2); }
+PHPN_BUILTIN(hexdec) { (void)self_; (void)argc; return str_to_base(ARG(0), 16); }
+PHPN_BUILTIN(octdec) { (void)self_; (void)argc; return str_to_base(ARG(0), 8); }
+PHPN_BUILTIN(decbin) { (void)self_; (void)argc; return base_to_str((uint64_t)phpn_to_int(ARG(0)), 2); }
+PHPN_BUILTIN(dechex) { (void)self_; (void)argc; return base_to_str((uint64_t)phpn_to_int(ARG(0)), 16); }
+PHPN_BUILTIN(decoct) { (void)self_; (void)argc; return base_to_str((uint64_t)phpn_to_int(ARG(0)), 8); }
+PHPN_BUILTIN(base_convert) {
+    (void)self_; (void)argc;
+    Value v = str_to_base(ARG(0), (int)phpn_to_int(ARG(1)));
+    return base_to_str(v.t == T_INT ? (uint64_t)v.i : (uint64_t)v.f, (int)phpn_to_int(ARG(2)));
+}
+
+/* ===================== JSON dekodlash ===================== */
+
+static int json_err = 0;
+typedef struct { const char *p, *end; int depth, max_depth; bool assoc; bool err; } JP;
+
+static void jws(JP *j) { while (j->p < j->end && (*j->p == ' ' || *j->p == '\t' || *j->p == '\n' || *j->p == '\r')) j->p++; }
+static Value jval(JP *j);
+
+static void utf8_put(Value *out, uint32_t cp) {
+    char b[4];
+    int n;
+    if (cp < 0x80) { b[0] = (char)cp; n = 1; }
+    else if (cp < 0x800) { b[0] = (char)(0xC0 | cp >> 6); b[1] = (char)(0x80 | (cp & 63)); n = 2; }
+    else if (cp < 0x10000) { b[0] = (char)(0xE0 | cp >> 12); b[1] = (char)(0x80 | (cp >> 6 & 63)); b[2] = (char)(0x80 | (cp & 63)); n = 3; }
+    else { b[0] = (char)(0xF0 | cp >> 18); b[1] = (char)(0x80 | (cp >> 12 & 63)); b[2] = (char)(0x80 | (cp >> 6 & 63)); b[3] = (char)(0x80 | (cp & 63)); n = 4; }
+    phpn_concat_assign(out, phpn_str(b, (size_t)n));
+}
+
+static Value jstr(JP *j) {
+    j->p++; /* " */
+    Value out = phpn_str("", 0);
+    const char *run = j->p;
+    while (j->p < j->end && *j->p != '"') {
+        unsigned char c = (unsigned char)*j->p;
+        if (c < 0x20) { j->err = true; return PHPN_NULL; }
+        if (c != '\\') { j->p++; continue; }
+        phpn_concat_assign(&out, phpn_str(run, (size_t)(j->p - run)));
+        j->p++;
+        if (j->p >= j->end) { j->err = true; return PHPN_NULL; }
+        char e = *j->p++;
+        switch (e) {
+        case '"': phpn_concat_assign(&out, phpn_str("\"", 1)); break;
+        case '\\': phpn_concat_assign(&out, phpn_str("\\", 1)); break;
+        case '/': phpn_concat_assign(&out, phpn_str("/", 1)); break;
+        case 'b': phpn_concat_assign(&out, phpn_str("\b", 1)); break;
+        case 'f': phpn_concat_assign(&out, phpn_str("\f", 1)); break;
+        case 'n': phpn_concat_assign(&out, phpn_str("\n", 1)); break;
+        case 'r': phpn_concat_assign(&out, phpn_str("\r", 1)); break;
+        case 't': phpn_concat_assign(&out, phpn_str("\t", 1)); break;
+        case 'u': {
+            unsigned cp;
+            if (j->end - j->p < 4 || sscanf(j->p, "%4x", &cp) != 1) { j->err = true; return PHPN_NULL; }
+            j->p += 4;
+            if (cp >= 0xD800 && cp < 0xDC00 && j->end - j->p >= 6 && j->p[0] == '\\' && j->p[1] == 'u') {
+                unsigned lo;
+                if (sscanf(j->p + 2, "%4x", &lo) == 1 && lo >= 0xDC00 && lo < 0xE000) { cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00); j->p += 6; }
+            }
+            utf8_put(&out, cp);
+            break;
+        }
+        default: j->err = true; return PHPN_NULL;
+        }
+        run = j->p;
+    }
+    if (j->p >= j->end) { j->err = true; return PHPN_NULL; }
+    phpn_concat_assign(&out, phpn_str(run, (size_t)(j->p - run)));
+    j->p++;
+    return out;
+}
+
+static Value jnum(JP *j) {
+    const char *s = j->p;
+    if (*j->p == '-') j->p++;
+    if (j->p >= j->end || !isdigit((unsigned char)*j->p)) { j->err = true; return PHPN_NULL; }
+    if (*j->p == '0' && j->p + 1 < j->end && isdigit((unsigned char)j->p[1])) { j->err = true; return PHPN_NULL; }
+    while (j->p < j->end && isdigit((unsigned char)*j->p)) j->p++;
+    bool flt = false;
+    if (j->p < j->end && *j->p == '.') {
+        flt = true; j->p++;
+        if (j->p >= j->end || !isdigit((unsigned char)*j->p)) { j->err = true; return PHPN_NULL; }
+        while (j->p < j->end && isdigit((unsigned char)*j->p)) j->p++;
+    }
+    if (j->p < j->end && (*j->p == 'e' || *j->p == 'E')) {
+        flt = true; j->p++;
+        if (j->p < j->end && (*j->p == '+' || *j->p == '-')) j->p++;
+        if (j->p >= j->end || !isdigit((unsigned char)*j->p)) { j->err = true; return PHPN_NULL; }
+        while (j->p < j->end && isdigit((unsigned char)*j->p)) j->p++;
+    }
+    char buf[128];
+    size_t n = (size_t)(j->p - s);
+    if (n >= sizeof buf) n = sizeof buf - 1;
+    memcpy(buf, s, n);
+    buf[n] = 0;
+    if (!flt) {
+        errno = 0;
+        long long v = strtoll(buf, NULL, 10);
+        if (errno != ERANGE) return phpn_int(v);
+    }
+    return phpn_float(strtod(buf, NULL));
+}
+
+static Value jval(JP *j) {
+    jws(j);
+    if (j->p >= j->end) { j->err = true; return PHPN_NULL; }
+    char c = *j->p;
+    if (c == '"') return jstr(j);
+    if (c == '-' || isdigit((unsigned char)c)) return jnum(j);
+    if (j->end - j->p >= 4 && memcmp(j->p, "true", 4) == 0) { j->p += 4; return phpn_bool(true); }
+    if (j->end - j->p >= 5 && memcmp(j->p, "false", 5) == 0) { j->p += 5; return phpn_bool(false); }
+    if (j->end - j->p >= 4 && memcmp(j->p, "null", 4) == 0) { j->p += 4; return PHPN_NULL; }
+    if (c == '[' || c == '{') {
+        if (++j->depth > j->max_depth) { json_err = 1; j->err = true; return PHPN_NULL; }
+        bool obj = c == '{';
+        j->p++;
+        Value r = obj && !j->assoc ? phpn_new(&cls_stdClass) : phpn_arr(8);
+        jws(j);
+        char close = obj ? '}' : ']';
+        if (j->p < j->end && *j->p == close) { j->p++; j->depth--; return r; }
+        for (;;) {
+            jws(j);
+            Value key = PHPN_NULL;
+            if (obj) {
+                if (j->p >= j->end || *j->p != '"') { j->err = true; return PHPN_NULL; }
+                key = jstr(j);
+                if (j->err) return PHPN_NULL;
+                jws(j);
+                if (j->p >= j->end || *j->p != ':') { j->err = true; return PHPN_NULL; }
+                j->p++;
+            }
+            Value v = jval(j);
+            if (j->err) return PHPN_NULL;
+            if (!obj) phpn_arr_push(r.a, v);
+            else if (j->assoc) phpn_arr_set(r.a, key, v);
+            else *phpn_prop_w(r, key.s->data, key.len, NULL, NULL) = v;
+            jws(j);
+            if (j->p < j->end && *j->p == ',') { j->p++; continue; }
+            if (j->p < j->end && *j->p == close) { j->p++; break; }
+            j->err = true;
+            return PHPN_NULL;
+        }
+        j->depth--;
+        return r;
+    }
+    j->err = true;
+    return PHPN_NULL;
+}
+
+PHPN_BUILTIN(json_decode) {
+    (void)self_;
+    Value s = S(ARG(0));
+    int64_t flags = argc > 3 ? phpn_to_int(ARG(3)) : 0;
+    bool assoc = (HAS(1) && phpn_truthy(ARG(1))) || (flags & 1);
+    JP j = {s.s->data, s.s->data + s.len, 0, HAS(2) ? (int)phpn_to_int(ARG(2)) : 512, assoc, false};
+    json_err = 0;
+    Value v = jval(&j);
+    if (!j.err) { jws(&j); if (j.p != j.end) j.err = true; }
+    if (s.len == 0) j.err = true;
+    if (j.err) {
+        if (!json_err) json_err = 4;
+        if (flags & 4194304) phpn_throwf(&cls_JsonException, json_err == 1 ? "Maximum stack depth exceeded" : "Syntax error");
+        return PHPN_NULL;
+    }
+    return v;
+}
+PHPN_BUILTIN(json_last_error) { (void)self_; (void)argc; (void)argv; return phpn_int(json_err); }
+PHPN_BUILTIN(json_last_error_msg) {
+    (void)self_; (void)argc; (void)argv;
+    return phpn_str_cstr(json_err == 0 ? "No error" : json_err == 1 ? "Maximum stack depth exceeded" : "Syntax error");
+}
+
+/* ===================== sana va vaqt ===================== */
+
+static char cur_tz[64] = "UTC";
+static void tz_init(void) {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    setenv("TZ", cur_tz, 1);
+    tzset();
+}
+
+PHPN_BUILTIN(date_default_timezone_set) {
+    (void)self_; (void)argc;
+    Value t = S(ARG(0));
+    snprintf(cur_tz, sizeof cur_tz, "%.*s", (int)t.len, t.s->data);
+    setenv("TZ", cur_tz, 1);
+    tzset();
+    return phpn_bool(true);
+}
+PHPN_BUILTIN(date_default_timezone_get) { (void)self_; (void)argc; (void)argv; tz_init(); return phpn_str_cstr(cur_tz); }
+
+static const char *DAYS[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+static const char *MONTHS[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
+
+static Value format_date(Value fmt, time_t t, bool gmt) {
+    tz_init();
+    struct tm tm;
+    if (gmt) gmtime_r(&t, &tm); else localtime_r(&t, &tm);
+    Value out = phpn_str("", 0);
+    char b[64];
+    fmt = S(fmt);
+    for (uint32_t i = 0; i < fmt.len; i++) {
+        char c = fmt.s->data[i];
+        int n = 0;
+        long off = gmt ? 0 : tm.tm_gmtoff;
+        switch (c) {
+        case 'd': n = snprintf(b, sizeof b, "%02d", tm.tm_mday); break;
+        case 'D': n = snprintf(b, sizeof b, "%.3s", DAYS[tm.tm_wday]); break;
+        case 'j': n = snprintf(b, sizeof b, "%d", tm.tm_mday); break;
+        case 'l': n = snprintf(b, sizeof b, "%s", DAYS[tm.tm_wday]); break;
+        case 'N': n = snprintf(b, sizeof b, "%d", tm.tm_wday ? tm.tm_wday : 7); break;
+        case 'S': { int d = tm.tm_mday; const char *s = (d % 10 == 1 && d != 11) ? "st" : (d % 10 == 2 && d != 12) ? "nd" : (d % 10 == 3 && d != 13) ? "rd" : "th"; n = snprintf(b, sizeof b, "%s", s); break; }
+        case 'w': n = snprintf(b, sizeof b, "%d", tm.tm_wday); break;
+        case 'z': n = snprintf(b, sizeof b, "%d", tm.tm_yday); break;
+        case 'W': n = (int)strftime(b, sizeof b, "%V", &tm); break;
+        case 'F': n = snprintf(b, sizeof b, "%s", MONTHS[tm.tm_mon]); break;
+        case 'm': n = snprintf(b, sizeof b, "%02d", tm.tm_mon + 1); break;
+        case 'M': n = snprintf(b, sizeof b, "%.3s", MONTHS[tm.tm_mon]); break;
+        case 'n': n = snprintf(b, sizeof b, "%d", tm.tm_mon + 1); break;
+        case 't': { static const int md[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}; int y = tm.tm_year + 1900; int d = md[tm.tm_mon] + (tm.tm_mon == 1 && ((y % 4 == 0 && y % 100) || y % 400 == 0)); n = snprintf(b, sizeof b, "%d", d); break; }
+        case 'L': { int y = tm.tm_year + 1900; n = snprintf(b, sizeof b, "%d", (y % 4 == 0 && y % 100) || y % 400 == 0); break; }
+        case 'o': n = (int)strftime(b, sizeof b, "%G", &tm); break;
+        case 'Y': n = snprintf(b, sizeof b, "%d", tm.tm_year + 1900); break;
+        case 'y': n = snprintf(b, sizeof b, "%02d", (tm.tm_year + 1900) % 100); break;
+        case 'a': n = snprintf(b, sizeof b, "%s", tm.tm_hour < 12 ? "am" : "pm"); break;
+        case 'A': n = snprintf(b, sizeof b, "%s", tm.tm_hour < 12 ? "AM" : "PM"); break;
+        case 'g': n = snprintf(b, sizeof b, "%d", tm.tm_hour % 12 ? tm.tm_hour % 12 : 12); break;
+        case 'G': n = snprintf(b, sizeof b, "%d", tm.tm_hour); break;
+        case 'h': n = snprintf(b, sizeof b, "%02d", tm.tm_hour % 12 ? tm.tm_hour % 12 : 12); break;
+        case 'H': n = snprintf(b, sizeof b, "%02d", tm.tm_hour); break;
+        case 'i': n = snprintf(b, sizeof b, "%02d", tm.tm_min); break;
+        case 's': n = snprintf(b, sizeof b, "%02d", tm.tm_sec); break;
+        case 'u': n = snprintf(b, sizeof b, "000000"); break;
+        case 'v': n = snprintf(b, sizeof b, "000"); break;
+        case 'e': n = snprintf(b, sizeof b, "%s", gmt ? "UTC" : cur_tz); break;
+        case 'I': n = snprintf(b, sizeof b, "%d", tm.tm_isdst > 0); break;
+        case 'O': case 'P': case 'p': {
+            if (c == 'p' && off == 0) { n = snprintf(b, sizeof b, "Z"); break; }
+            long a = off < 0 ? -off : off;
+            n = snprintf(b, sizeof b, c == 'O' ? "%c%02ld%02ld" : "%c%02ld:%02ld", off < 0 ? '-' : '+', a / 3600, a % 3600 / 60);
+            break;
+        }
+        case 'T': n = snprintf(b, sizeof b, "%s", gmt ? "GMT" : tm.tm_zone); break;
+        case 'Z': n = snprintf(b, sizeof b, "%ld", off); break;
+        case 'c': {
+            long a = off < 0 ? -off : off;
+            n = snprintf(b, sizeof b, "%04d-%02d-%02dT%02d:%02d:%02d%c%02ld:%02ld", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, off < 0 ? '-' : '+', a / 3600, a % 3600 / 60);
+            break;
+        }
+        case 'r': {
+            long a = off < 0 ? -off : off;
+            n = snprintf(b, sizeof b, "%.3s, %02d %.3s %04d %02d:%02d:%02d %c%02ld%02ld", DAYS[tm.tm_wday], tm.tm_mday, MONTHS[tm.tm_mon], tm.tm_year + 1900, tm.tm_hour, tm.tm_min, tm.tm_sec, off < 0 ? '-' : '+', a / 3600, a % 3600 / 60);
+            break;
+        }
+        case 'U': n = snprintf(b, sizeof b, "%lld", (long long)t); break;
+        case '\\': if (i + 1 < fmt.len) { i++; b[0] = fmt.s->data[i]; n = 1; } break;
+        default: b[0] = c; n = 1;
+        }
+        if (n > 0) phpn_concat_assign(&out, phpn_str(b, (size_t)n));
+    }
+    return out;
+}
+
+PHPN_BUILTIN(date) { (void)self_; return format_date(ARG(0), HAS(1) ? (time_t)phpn_to_int(ARG(1)) : time(NULL), strcmp(cur_tz, "UTC") == 0); }
+PHPN_BUILTIN(gmdate) { (void)self_; return format_date(ARG(0), HAS(1) ? (time_t)phpn_to_int(ARG(1)) : time(NULL), true); }
+
+PHPN_BUILTIN(mktime) {
+    (void)self_;
+    tz_init();
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    if (HAS(0)) tm.tm_hour = (int)phpn_to_int(ARG(0));
+    if (HAS(1)) tm.tm_min = (int)phpn_to_int(ARG(1));
+    if (HAS(2)) tm.tm_sec = (int)phpn_to_int(ARG(2));
+    if (HAS(3)) tm.tm_mon = (int)phpn_to_int(ARG(3)) - 1;
+    if (HAS(4)) tm.tm_mday = (int)phpn_to_int(ARG(4));
+    if (HAS(5)) tm.tm_year = (int)phpn_to_int(ARG(5)) - 1900;
+    tm.tm_isdst = -1;
+    return phpn_int((int64_t)mktime(&tm));
+}
+
+PHPN_BUILTIN(checkdate) {
+    (void)self_; (void)argc;
+    int64_t m = phpn_to_int(ARG(0)), d = phpn_to_int(ARG(1)), y = phpn_to_int(ARG(2));
+    static const int md[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (m < 1 || m > 12 || d < 1 || y < 1) return phpn_bool(false);
+    int max = md[m - 1] + (m == 2 && ((y % 4 == 0 && y % 100) || y % 400 == 0));
+    return phpn_bool(d <= max);
+}
+
+/* strtotime: ISO sanalar, @timestamp, now/today/tomorrow/yesterday/midnight va "+N birlik" */
+PHPN_BUILTIN(strtotime) {
+    (void)self_;
+    tz_init();
+    char *s = cstr(ARG(0));
+    time_t base = HAS(1) ? (time_t)phpn_to_int(ARG(1)) : time(NULL);
+    struct tm tm;
+    localtime_r(&base, &tm);
+    char *p = s;
+    bool any = false;
+    while (*p) {
+        while (*p == ' ' || *p == ',') p++;
+        if (!*p) break;
+        int y, mo, d, h, mi, sec, n;
+        if (*p == '@') { long long ts = strtoll(p + 1, &p, 10); time_t t = (time_t)ts; localtime_r(&t, &tm); any = true; continue; }
+        if (sscanf(p, "%4d-%2d-%2d%n", &y, &mo, &d, &n) == 3 || sscanf(p, "%4d/%2d/%2d%n", &y, &mo, &d, &n) == 3) {
+            tm.tm_year = y - 1900; tm.tm_mon = mo - 1; tm.tm_mday = d; tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
+            p += n; any = true;
+            if (*p == 'T' || *p == ' ') {
+                int n2 = 0;
+                sec = 0;
+                if (sscanf(p + 1, "%2d:%2d:%2d%n", &h, &mi, &sec, &n2) >= 2 || sscanf(p + 1, "%2d:%2d%n", &h, &mi, &n2) == 2) {
+                    tm.tm_hour = h; tm.tm_min = mi; tm.tm_sec = sec; p += 1 + n2;
+                }
+            }
+            continue;
+        }
+        if (sscanf(p, "%2d:%2d:%2d%n", &h, &mi, &sec, &n) == 3 || (sec = 0, sscanf(p, "%2d:%2d%n", &h, &mi, &n) == 2)) {
+            tm.tm_hour = h; tm.tm_min = mi; tm.tm_sec = sec; p += n; any = true; continue;
+        }
+        if (strncasecmp(p, "now", 3) == 0) { p += 3; any = true; continue; }
+        if (strncasecmp(p, "today", 5) == 0 || strncasecmp(p, "midnight", 8) == 0) { p += tolower(*p) == 't' ? 5 : 8; tm.tm_hour = tm.tm_min = tm.tm_sec = 0; any = true; continue; }
+        if (strncasecmp(p, "tomorrow", 8) == 0) { p += 8; tm.tm_mday++; tm.tm_hour = tm.tm_min = tm.tm_sec = 0; any = true; continue; }
+        if (strncasecmp(p, "yesterday", 9) == 0) { p += 9; tm.tm_mday--; tm.tm_hour = tm.tm_min = tm.tm_sec = 0; any = true; continue; }
+        int sign = 1;
+        if (*p == '+' || *p == '-') { sign = *p == '-' ? -1 : 1; p++; }
+        else if (strncasecmp(p, "next ", 5) == 0) { p += 5; n = 0; }
+        long amount = 1;
+        if (isdigit((unsigned char)*p)) amount = strtol(p, &p, 10);
+        while (*p == ' ') p++;
+        amount *= sign;
+        const char *u = p;
+        while (*p && isalpha((unsigned char)*p)) p++;
+        size_t ul = (size_t)(p - u);
+        if (ul == 0) { free(NULL); return phpn_bool(false); }
+        if (strncasecmp(u, "sec", 3) == 0) tm.tm_sec += (int)amount;
+        else if (strncasecmp(u, "min", 3) == 0) tm.tm_min += (int)amount;
+        else if (strncasecmp(u, "hour", 4) == 0) tm.tm_hour += (int)amount;
+        else if (strncasecmp(u, "day", 3) == 0) tm.tm_mday += (int)amount;
+        else if (strncasecmp(u, "week", 4) == 0 && !(ul > 4 && strncasecmp(u, "weekday", 7) == 0)) tm.tm_mday += (int)amount * 7;
+        else if (strncasecmp(u, "fortnight", 9) == 0) tm.tm_mday += (int)amount * 14;
+        else if (strncasecmp(u, "month", 5) == 0) tm.tm_mon += (int)amount;
+        else if (strncasecmp(u, "year", 4) == 0) tm.tm_year += (int)amount;
+        else return phpn_bool(false);
+        any = true;
+        if (strncasecmp(p, " ago", 4) == 0) { p += 4; /* "ago" — teskari ishora (soddalashtirilgan) */ }
+    }
+    if (!any) return phpn_bool(false);
+    tm.tm_isdst = -1;
+    return phpn_int((int64_t)mktime(&tm));
+}
+
+/* ===================== UTF-8 (mb_*) ===================== */
+
+static int utf8_decode(const unsigned char *s, size_t n, size_t *i, uint32_t *cp) {
+    unsigned char c = s[*i];
+    int len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
+    if (*i + (size_t)len > n) len = 1;
+    uint32_t v = len == 1 ? c : len == 2 ? (c & 31) : len == 3 ? (c & 15) : (c & 7);
+    for (int k = 1; k < len; k++) {
+        if ((s[*i + k] & 0xC0) != 0x80) { len = 1; v = c; break; }
+        v = v << 6 | (s[*i + k] & 63);
+    }
+    *cp = v;
+    *i += (size_t)len;
+    return len;
+}
+
+/* kodlar nuqtalari bo'yicha boshlang'ich bayt pozitsiyalari */
+static size_t *char_offsets(Value s, size_t *count) {
+    size_t *offs = phpn_alloc_atomic(sizeof(size_t) * (s.len + 1));
+    size_t i = 0, n = 0;
+    uint32_t cp;
+    while (i < s.len) { offs[n++] = i; utf8_decode((const unsigned char *)s.s->data, s.len, &i, &cp); }
+    offs[n] = s.len;
+    *count = n;
+    return offs;
+}
+
+PHPN_BUILTIN(mb_strlen) { (void)self_; (void)argc; size_t n; char_offsets(S(ARG(0)), &n); return phpn_int((int64_t)n); }
+
+PHPN_BUILTIN(mb_substr) {
+    (void)self_;
+    Value s = S(ARG(0));
+    size_t n;
+    size_t *o = char_offsets(s, &n);
+    int64_t len = (int64_t)n, start = phpn_to_int(ARG(1));
+    if (start < 0) { start += len; if (start < 0) start = 0; }
+    if (start > len) return phpn_str("", 0);
+    int64_t cnt = len - start;
+    if (HAS(2)) { int64_t l = phpn_to_int(ARG(2)); if (l < 0) { cnt = len - start + l; if (cnt < 0) cnt = 0; } else if (l < cnt) cnt = l; }
+    return phpn_str(s.s->data + o[start], o[start + cnt] - o[start]);
+}
+
+PHPN_BUILTIN(mb_str_split) {
+    (void)self_;
+    Value s = S(ARG(0));
+    int64_t k = HAS(1) ? phpn_to_int(ARG(1)) : 1;
+    if (k < 1) phpn_throwf(&cls_ValueError, "mb_str_split(): Argument #2 ($length) must be greater than 0");
+    size_t n;
+    size_t *o = char_offsets(s, &n);
+    Value r = phpn_arr((uint32_t)n);
+    for (size_t i = 0; i < n; i += (size_t)k) {
+        size_t e = i + (size_t)k < n ? i + (size_t)k : n;
+        phpn_arr_push(r.a, phpn_str(s.s->data + o[i], o[e] - o[i]));
+    }
+    return r;
+}
+
+/* Unicode katta/kichik harf jadvali (Latin-1, Latin Extended-A, yunon, kirill — o'zbekcha harflar bilan).
+ * Platformaning towupper'iga bog'liq emas (Android statik binary'da ICU yo'q). */
+static uint32_t case_map(uint32_t c, bool upper) {
+    if (c < 0x80) return upper ? (uint32_t)toupper((int)c) : (uint32_t)tolower((int)c);
+    if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return upper ? c : c + 0x20;
+    if (c >= 0xE0 && c <= 0xFE && c != 0xF7) return upper ? c - 0x20 : c;
+    if (c == 0xFF) return upper ? 0x178 : c;
+    if (c == 0x178) return upper ? c : 0xFF;
+    if ((c >= 0x100 && c <= 0x12F) || (c >= 0x132 && c <= 0x137) || (c >= 0x14A && c <= 0x177))
+        return upper ? (c & ~1u) : (c | 1u);
+    if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E))
+        return upper ? ((c & 1u) ? c : c - 1) : ((c & 1u) ? c + 1 : c);
+    if ((c >= 0x391 && c <= 0x3A1) || (c >= 0x3A3 && c <= 0x3AB)) return upper ? c : c + 0x20;
+    if ((c >= 0x3B1 && c <= 0x3C1) || (c >= 0x3C3 && c <= 0x3CB)) return upper ? c - 0x20 : c;
+    if (c == 0x3C2) return upper ? 0x3A3 : c;
+    if (c >= 0x400 && c <= 0x40F) return upper ? c : c + 0x50;
+    if (c >= 0x450 && c <= 0x45F) return upper ? c - 0x50 : c;
+    if (c >= 0x410 && c <= 0x42F) return upper ? c : c + 0x20;
+    if (c >= 0x430 && c <= 0x44F) return upper ? c - 0x20 : c;
+    if ((c >= 0x460 && c <= 0x481) || (c >= 0x48A && c <= 0x4BF) || (c >= 0x4D0 && c <= 0x52F))
+        return upper ? (c & ~1u) : (c | 1u);
+    if (c >= 0x4C1 && c <= 0x4CE) return upper ? ((c & 1u) ? c : c - 1) : ((c & 1u) ? c + 1 : c);
+    return upper ? (uint32_t)towupper((wint_t)c) : (uint32_t)towlower((wint_t)c);
+}
+
+static Value mb_case(Value s, int mode) {
+    s = S(s);
+    Value out = phpn_str("", 0);
+    size_t i = 0;
+    uint32_t cp;
+    bool word_start = true;
+    while (i < s.len) {
+        utf8_decode((const unsigned char *)s.s->data, s.len, &i, &cp);
+        uint32_t r = cp;
+        if (mode == 0) r = case_map(cp, true);
+        else if (mode == 1) r = case_map(cp, false);
+        else r = case_map(cp, word_start);
+        word_start = iswspace((wint_t)cp) || cp == '-';
+        utf8_put(&out, r);
+    }
+    return out;
+}
+PHPN_BUILTIN(mb_strtoupper) { (void)self_; (void)argc; return mb_case(ARG(0), 0); }
+PHPN_BUILTIN(mb_strtolower) { (void)self_; (void)argc; return mb_case(ARG(0), 1); }
+PHPN_BUILTIN(mb_convert_case) { (void)self_; (void)argc; return mb_case(ARG(0), (int)phpn_to_int(ARG(1))); }
+
+PHPN_BUILTIN(mb_strpos) {
+    (void)self_;
+    Value h = S(ARG(0)), n = S(ARG(1));
+    size_t cnt;
+    size_t *o = char_offsets(h, &cnt);
+    int64_t off = HAS(2) ? phpn_to_int(ARG(2)) : 0;
+    if (off < 0) off += (int64_t)cnt;
+    if (off < 0 || off > (int64_t)cnt) phpn_throwf(&cls_ValueError, "mb_strpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)");
+    int64_t p = find_bytes(h.s->data, h.len, n.s->data, n.len, o[off], false);
+    if (p < 0) return FALSE_V;
+    for (size_t i = 0; i <= cnt; i++) if ((int64_t)o[i] == p) return phpn_int((int64_t)i);
+    return FALSE_V;
+}
+
+PHPN_BUILTIN(mb_substr_count) {
+    (void)self_; (void)argc;
+    return phpn_b_substr_count(NULL, 2, argv);
+}
+
+PHPN_BUILTIN(mb_str_pad) {
+    (void)self_;
+    Value s = S(ARG(0));
+    int64_t len = phpn_to_int(ARG(1));
+    Value pad = HAS(2) ? S(ARG(2)) : phpn_str(" ", 1);
+    int64_t type = HAS(3) ? phpn_to_int(ARG(3)) : 1;
+    size_t sn, pn;
+    char_offsets(s, &sn);
+    size_t *po = char_offsets(pad, &pn);
+    if ((int64_t)sn >= len || pn == 0) return s;
+    int64_t total = len - (int64_t)sn, left = type == 0 ? total : type == 2 ? total / 2 : 0, right = total - left;
+    Value out = phpn_str("", 0);
+    for (int64_t i = 0; i < left; i++) { size_t k = (size_t)i % pn; phpn_concat_assign(&out, phpn_str(pad.s->data + po[k], po[k + 1] - po[k])); }
+    phpn_concat_assign(&out, s);
+    for (int64_t i = 0; i < right; i++) { size_t k = (size_t)i % pn; phpn_concat_assign(&out, phpn_str(pad.s->data + po[k], po[k + 1] - po[k])); }
+    return out;
+}
+
+PHPN_BUILTIN(mb_internal_encoding) { (void)self_; return argc > 0 ? phpn_bool(true) : phpn_str("UTF-8", 5); }
+
+PHPN_BUILTIN(mb_strrev) {
+    (void)self_; (void)argc;
+    Value s = S(ARG(0));
+    size_t n;
+    size_t *o = char_offsets(s, &n);
+    Value out = phpn_str("", 0);
+    for (size_t i = n; i > 0; i--) phpn_concat_assign(&out, phpn_str(s.s->data + o[i - 1], o[i] - o[i - 1]));
+    return out;
+}
+
+/* runtime ishga tushganda chaqiriladi */
+void phpn_stdlib_init(void) {
+    if (!setlocale(LC_CTYPE, "C.UTF-8")) setlocale(LC_CTYPE, "en_US.UTF-8");
+}

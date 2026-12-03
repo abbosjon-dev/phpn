@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  native:
+    name: Testlar (Linux x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bog'liqliklar
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-sqlite3 php8.3-curl libpcre2-dev libsqlite3-dev libcurl4-openssl-dev gcc
+      - name: Testlar
+        run: php tests/run.php
+      - name: Testlar (GC stress)
+        run: PHPN_GC_STRESS=5 php tests/run.php
+      - name: Misollar kompilyatsiyasi
+        run: |
+          for f in examples/*.php; do
+            case "$f" in *gui*) continue;; esac
+            php bin/phpn check "$f"
+          done
+          (cd examples/loyiha && php ../../bin/phpn install && php ../../bin/phpn run main.php)
+      - name: VS Code kengaytmasi
+        run: node --check editors/vscode/extension.js
+
+  android:
+    name: Testlar (Android ARM64, qemu)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bog'liqliklar
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-mbstring qemu-user-static
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+      - name: PCRE2 (Android)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz
+          bash tools/build-pcre2-android.sh pcre2-10.44
+      - name: Testlar
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: php tests/run.php --target android-arm64

@@ -1,0 +1,20 @@
+<?php
+
+declare(strict_types=1);
+
+if (PHP_VERSION_ID < 80100) {
+    fwrite(STDERR, "phpn requires PHP 8.1+ to run the compiler\n");
+    exit(1);
+}
+
+require_once __DIR__ . '/Lexer.php';
+require_once __DIR__ . '/Ast.php';
+require_once __DIR__ . '/Parser.php';
+require_once __DIR__ . '/Resolver.php';
+require_once __DIR__ . '/Compiler/Builtins.php';
+require_once __DIR__ . '/Compiler/ClassInfo.php';
+require_once __DIR__ . '/Compiler/ClassGen.php';
+require_once __DIR__ . '/Compiler/TypeGen.php';
+require_once __DIR__ . '/Compiler/CodeGen.php';
+require_once __DIR__ . '/Packages.php';
+require_once __DIR__ . '/Driver.php';

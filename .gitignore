@@ -1,0 +1,6 @@
+/examples/bench
+/examples/salom
+*.o
+/dist/
+vendor/
+node_modules/

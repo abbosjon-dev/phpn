@@ -1,0 +1,638 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Phpn;
+
+final class Token
+{
+    public function __construct(
+        public readonly string $type,   // ident, var, int, float, string, interp, op, inline_html, eof
+        public readonly mixed $value,
+        public readonly int $line,
+        public readonly int $col = 0,
+    ) {
+    }
+
+    public function describe(): string
+    {
+        return match ($this->type) {
+            'eof' => 'end of file',
+            'var' => '"$' . $this->value . '"',
+            'interp' => 'string',
+            default => '"' . (is_scalar($this->value) ? (string)$this->value : $this->type) . '"',
+        };
+    }
+}
+
+final class CompileError extends \RuntimeException
+{
+    public function __construct(
+        string $message,
+        public readonly string $srcFile = '',
+        public readonly int $srcLine = 0,
+        public readonly int $srcCol = 0,
+        public readonly string $hint = '',
+    ) {
+        parent::__construct($message);
+    }
+
+    /** Xato matni + manba qatori va ^ ko'rsatkichi (rustc/clang uslubida) */
+    public function pretty(bool $color = false): string
+    {
+        [$red, $blue, $bold, $cyan, $off] = $color ? ["\e[31m", "\e[34m", "\e[1m", "\e[36m", "\e[0m"] : ['', '', '', '', ''];
+        $out = "{$bold}{$red}xato{$off}{$bold}: {$this->getMessage()}{$off}\n";
+        if ($this->srcFile === '') {
+            return rtrim($out);
+        }
+        $out .= "  {$blue}-->{$off} {$this->srcFile}" . ($this->srcLine ? ":{$this->srcLine}" . ($this->srcCol ? ":{$this->srcCol}" : '') : '') . "\n";
+        $lines = $this->srcLine > 0 && is_file($this->srcFile) ? file($this->srcFile, FILE_IGNORE_NEW_LINES) : false;
+        if ($lines !== false && isset($lines[$this->srcLine - 1])) {
+            $w = strlen((string)$this->srcLine);
+            $pad = str_repeat(' ', $w);
+            $text = str_replace("\t", '    ', $lines[$this->srcLine - 1]);
+            [$from, $len] = $this->span($text);
+            $out .= "{$blue}{$pad} |{$off}\n";
+            if ($this->srcLine > 1 && trim($lines[$this->srcLine - 2]) !== '') {
+                $out .= $blue . str_pad((string)($this->srcLine - 1), $w, ' ', STR_PAD_LEFT) . " |{$off} " . str_replace("\t", '    ', $lines[$this->srcLine - 2]) . "\n";
+            }
+            $out .= "{$blue}{$this->srcLine} |{$off} $text\n";
+            $out .= "{$blue}{$pad} |{$off} " . str_repeat(' ', $from) . $red . $bold . '^' . str_repeat('~', max(0, $len - 1)) . $off . "\n";
+        }
+        if ($this->hint !== '') {
+            $out .= "{$blue}{$pad} ={$off} {$cyan}yordam{$off}: {$this->hint}\n";
+        }
+        return rtrim($out);
+    }
+
+    /** @return array{0: int, 1: int} 1 dan boshlanuvchi [ustun, uzunlik] (muharrirlar uchun) */
+    public function columnSpan(): array
+    {
+        $lines = $this->srcLine > 0 && is_file($this->srcFile) ? file($this->srcFile, FILE_IGNORE_NEW_LINES) : false;
+        if ($lines === false || !isset($lines[$this->srcLine - 1])) {
+            return [$this->srcCol, 1];
+        }
+        [$from, $len] = $this->span($lines[$this->srcLine - 1]);
+        return [$from + 1, $len];
+    }
+
+    /** Qatorning qaysi qismini belgilash: ustun ma'lum bo'lsa — o'sha token, aks holda xabardagi nom */
+    private function span(string $text): array
+    {
+        if ($this->srcCol > 0) {
+            $from = $this->srcCol - 1;
+            preg_match('/^(\$?[A-Za-z_\\\\][\w\\\\]*|\S)/', substr($text, $from), $m);
+            return [$from, strlen($m[1] ?? 'x')];
+        }
+        if (preg_match_all('/"([^"]+)"|\b([A-Za-z_][\w\\\\]*)\(\)|(\$\w+)/', $this->getMessage(), $mm, PREG_SET_ORDER)) {
+            foreach ($mm as $m) {
+                $name = $m[3] ?? '' ?: ($m[2] ?? '' ?: $m[1]);
+                $short = ltrim(strrchr('\\' . $name, '\\'), '\\');
+                foreach ([$name, $short] as $n) {
+                    if ($n !== '' && preg_match('/(?<![\w$])' . preg_quote($n, '/') . '(?!\w)/i', $text, $pm, PREG_OFFSET_CAPTURE)) {
+                        return [$pm[0][1], strlen($n)];
+                    }
+                }
+            }
+        }
+        $trim = ltrim($text);
+        return [strlen($text) - strlen($trim), max(1, strlen(rtrim($trim)))];
+    }
+}
+
+/**
+ * PHP manba kodini tokenlarga ajratadi.
+ * Qo'llab-quvvatlanadi: <?php / <?= / ?>, izohlar, raqamlar (hex/oct/bin, _),
+ * '...' va "..." satrlar (interpolatsiya bilan), heredoc/nowdoc.
+ */
+final class Lexer
+{
+    private const OPS3 = ['<<=', '>>=', '**=', '...', '<=>', '===', '!==', '??=', '?->'];
+    private const OPS2 = ['==', '!=', '<>', '<=', '>=', '&&', '||', '++', '--', '+=', '-=', '*=', '/=', '.=', '%=',
+        '&=', '|=', '^=', '->', '=>', '::', '??', '**', '<<', '>>'];
+    private const OPS1 = '+-*/%.=<>!()[]{},;?:&|^~@';
+
+    private int $pos = 0;
+    private int $line;
+    private int $len;
+    /** @var Token[] */
+    private array $tokens = [];
+
+    public function __construct(
+        private readonly string $src,
+        private readonly string $file,
+        private readonly bool $startInCode = false,
+        int $line = 1,
+    ) {
+        $this->len = strlen($src);
+        $this->line = $line;
+    }
+
+    /** @return Token[] */
+    public function tokenize(): array
+    {
+        if (!$this->startInCode) {
+            $this->lexHtml();
+        }
+        while ($this->pos < $this->len) {
+            $this->lexCode();
+        }
+        $this->tokens[] = new Token('eof', null, $this->line);
+        return $this->tokens;
+    }
+
+    private int $tokStart = 0;
+
+    private function error(string $msg): never
+    {
+        throw new CompileError($msg, $this->file, $this->line, $this->colOf($this->pos));
+    }
+
+    private function colOf(int $pos): int
+    {
+        $nl = $pos > 0 ? strrpos($this->src, "\n", $pos - $this->len - 1) : false;
+        return $nl === false ? $pos + 1 : $pos - $nl;
+    }
+
+    private function push(string $type, mixed $value, ?int $line = null): void
+    {
+        $this->tokens[] = new Token($type, $value, $line ?? $this->line, $line === null || $line === $this->line ? $this->colOf($this->tokStart) : 0);
+    }
+
+    /** HTML rejimi: <?php gacha bo'lgan matn inline_html bo'ladi */
+    private function lexHtml(): void
+    {
+        $start = $this->pos;
+        $p = stripos($this->src, '<?', $this->pos);
+        while ($p !== false) {
+            if (strncasecmp(substr($this->src, $p, 5), '<?php', 5) === 0 || substr($this->src, $p, 3) === '<?=') {
+                break;
+            }
+            $p = stripos($this->src, '<?', $p + 2);
+        }
+        $end = $p === false ? $this->len : $p;
+        if ($end > $start) {
+            $text = substr($this->src, $start, $end - $start);
+            $this->push('inline_html', $text);
+            $this->line += substr_count($text, "\n");
+        }
+        if ($p === false) {
+            $this->pos = $this->len;
+            return;
+        }
+        if (substr($this->src, $p, 3) === '<?=') {
+            $this->pos = $p + 3;
+            $this->push('ident', 'echo');
+        } else {
+            $this->pos = $p + 5;
+        }
+    }
+
+    private function lexCode(): void
+    {
+        $s = $this->src;
+        $c = $s[$this->pos];
+        $this->tokStart = $this->pos;
+
+        // bo'sh joylar
+        if ($c === "\n") {
+            $this->line++;
+            $this->pos++;
+            return;
+        }
+        if ($c === ' ' || $c === "\t" || $c === "\r") {
+            $this->pos++;
+            return;
+        }
+
+        // izohlar
+        if ($c === '#' || ($c === '/' && ($s[$this->pos + 1] ?? '') === '/')) {
+            if ($c === '#' && ($s[$this->pos + 1] ?? '') === '[') {
+                $this->skipAttribute();
+                return;
+            }
+            while ($this->pos < $this->len && $s[$this->pos] !== "\n") {
+                if ($s[$this->pos] === '?' && ($s[$this->pos + 1] ?? '') === '>') {
+                    return; // yopuvchi teg bir qatorli izohni tugatadi
+                }
+                $this->pos++;
+            }
+            return;
+        }
+        if ($c === '/' && ($s[$this->pos + 1] ?? '') === '*') {
+            $end = strpos($s, '*/', $this->pos + 2);
+            if ($end === false) {
+                $this->error('Unterminated comment');
+            }
+            $this->line += substr_count($s, "\n", $this->pos, $end - $this->pos);
+            $this->pos = $end + 2;
+            return;
+        }
+
+        // yopuvchi teg
+        if ($c === '?' && ($s[$this->pos + 1] ?? '') === '>') {
+            $this->push('op', ';');
+            $this->pos += 2;
+            if (($s[$this->pos] ?? '') === "\n") {
+                $this->pos++;
+                $this->line++;
+            } elseif (substr($s, $this->pos, 2) === "\r\n") {
+                $this->pos += 2;
+                $this->line++;
+            }
+            $this->lexHtml();
+            return;
+        }
+
+        // o'zgaruvchi
+        if ($c === '$' && $this->isIdentStart($s[$this->pos + 1] ?? '')) {
+            $this->pos++;
+            $this->push('var', $this->readIdent());
+            return;
+        }
+
+        // identifikator / kalit so'z (namespace prefikslari bilan)
+        if ($this->isIdentStart($c) || ($c === '\\' && $this->isIdentStart($s[$this->pos + 1] ?? ''))) {
+            $name = '';
+            if ($c === '\\') { // to'liq nom (\Foo\Bar) — boshidagi \ saqlanadi
+                $this->pos++;
+                $name = '\\';
+            }
+            $name .= $this->readIdent();
+            while (($s[$this->pos] ?? '') === '\\' && $this->isIdentStart($s[$this->pos + 1] ?? '')) {
+                $this->pos++;
+                $name .= '\\' . $this->readIdent();
+            }
+            $this->push('ident', $name);
+            return;
+        }
+
+        // raqamlar
+        if (ctype_digit($c) || ($c === '.' && ctype_digit($s[$this->pos + 1] ?? ''))) {
+            $this->lexNumber();
+            return;
+        }
+
+        if ($c === "'") {
+            $this->lexSingleQuoted();
+            return;
+        }
+        if ($c === '"') {
+            $this->lexDoubleQuoted();
+            return;
+        }
+        if ($c === '<' && substr($s, $this->pos, 3) === '<<<') {
+            $this->lexHeredoc();
+            return;
+        }
+        if ($c === '`') {
+            $this->error('Backtick (shell) operator is not supported');
+        }
+
+        // operatorlar
+        foreach ([self::OPS3, self::OPS2] as $ops) {
+            $n = strlen($ops[0]);
+            $chunk = substr($s, $this->pos, $n);
+            if (in_array($chunk, $ops, true)) {
+                $this->push('op', $chunk);
+                $this->pos += $n;
+                return;
+            }
+        }
+        if (str_contains(self::OPS1, $c)) {
+            $this->push('op', $c);
+            $this->pos++;
+            return;
+        }
+        if ($c === '\\') { // guruhli use: use A\{B, C};
+            $this->push('op', '\\');
+            $this->pos++;
+            return;
+        }
+        if ($c === '$') {
+            $this->push('op', '$');
+            $this->pos++;
+            return;
+        }
+        $this->error(sprintf('Unexpected character "%s"', ctype_print($c) ? $c : '\\x' . bin2hex($c)));
+    }
+
+    private function skipAttribute(): void
+    {
+        $depth = 0;
+        while ($this->pos < $this->len) {
+            $ch = $this->src[$this->pos++];
+            if ($ch === '[') {
+                $depth++;
+            } elseif ($ch === ']') {
+                if (--$depth === 0) {
+                    return;
+                }
+            } elseif ($ch === "\n") {
+                $this->line++;
+            }
+        }
+    }
+
+    private function isIdentStart(string $c): bool
+    {
+        return $c !== '' && (ctype_alpha($c) || $c === '_' || ord($c) >= 0x80);
+    }
+
+    private function readIdent(): string
+    {
+        $start = $this->pos;
+        while ($this->pos < $this->len) {
+            $c = $this->src[$this->pos];
+            if (ctype_alnum($c) || $c === '_' || ord($c) >= 0x80) {
+                $this->pos++;
+            } else {
+                break;
+            }
+        }
+        return substr($this->src, $start, $this->pos - $start);
+    }
+
+    private function lexNumber(): void
+    {
+        $s = $this->src;
+        if (preg_match('/\G0[xX][0-9a-fA-F_]+/', $s, $m, 0, $this->pos)) {
+            $this->pos += strlen($m[0]);
+            $v = hexdec(str_replace('_', '', substr($m[0], 2)));
+            $this->push(is_int($v) ? 'int' : 'float', $v);
+            return;
+        }
+        if (preg_match('/\G0[bB][01_]+/', $s, $m, 0, $this->pos)) {
+            $this->pos += strlen($m[0]);
+            $v = bindec(str_replace('_', '', substr($m[0], 2)));
+            $this->push(is_int($v) ? 'int' : 'float', $v);
+            return;
+        }
+        if (preg_match('/\G0[oO]?[0-7_]+(?![0-9.eE])/', $s, $m, 0, $this->pos)) {
+            $this->pos += strlen($m[0]);
+            $digits = ltrim(str_replace('_', '', $m[0]), '0oO');
+            $v = octdec($digits === '' ? '0' : $digits);
+            $this->push(is_int($v) ? 'int' : 'float', $v);
+            return;
+        }
+        if (!preg_match('/\G(?:[0-9][0-9_]*)?(?:\.[0-9][0-9_]*|\.(?![0-9.]))?(?:[eE][+-]?[0-9][0-9_]*)?/', $s, $m, 0, $this->pos)
+            || $m[0] === '') {
+            $this->error('Invalid numeric literal');
+        }
+        $this->pos += strlen($m[0]);
+        $txt = str_replace('_', '', $m[0]);
+        $num = $txt + 0; // PHP o'zi int yoki float (to'lib ketsa) qaytaradi
+        if (preg_match('/[.eE]/', $txt)) {
+            $num = (float)$txt;
+        }
+        $this->push(is_int($num) ? 'int' : 'float', $num);
+    }
+
+    private function lexSingleQuoted(): void
+    {
+        $line = $this->line;
+        $this->pos++;
+        $out = '';
+        while (true) {
+            if ($this->pos >= $this->len) {
+                $this->error('Unterminated string');
+            }
+            $c = $this->src[$this->pos];
+            if ($c === '\\' && in_array($this->src[$this->pos + 1] ?? '', ["'", '\\'], true)) {
+                $out .= $this->src[$this->pos + 1];
+                $this->pos += 2;
+                continue;
+            }
+            if ($c === "'") {
+                $this->pos++;
+                break;
+            }
+            if ($c === "\n") {
+                $this->line++;
+            }
+            $out .= $c;
+            $this->pos++;
+        }
+        $this->push('string', $out, $line);
+    }
+
+    /** "..." oxirini topadi; {$...} ichidagi qo'shtirnoqlarni ham hisobga oladi */
+    private function lexDoubleQuoted(): void
+    {
+        $line = $this->line;
+        $s = $this->src;
+        $i = $this->pos + 1;
+        while (true) {
+            if ($i >= $this->len) {
+                $this->error('Unterminated string');
+            }
+            $c = $s[$i];
+            if ($c === '\\') {
+                $i += 2;
+                continue;
+            }
+            if ($c === '"') {
+                break;
+            }
+            if ($c === '{' && ($s[$i + 1] ?? '') === '$') {
+                $i = $this->skipBraced($i);
+                continue;
+            }
+            $i++;
+        }
+        $raw = substr($s, $this->pos + 1, $i - $this->pos - 1);
+        $this->line += substr_count($raw, "\n");
+        $this->pos = $i + 1;
+        $this->pushInterpolated($raw, $line, false);
+    }
+
+    /** {$ ... } blokini o'tkazib yuboradi, $i '{' da turibdi; '}' dan keyingi pozitsiyani qaytaradi */
+    private function skipBraced(int $i): int
+    {
+        $s = $this->src;
+        $depth = 0;
+        while ($i < $this->len) {
+            $c = $s[$i];
+            if ($c === '{') {
+                $depth++;
+            } elseif ($c === '}') {
+                if (--$depth === 0) {
+                    return $i + 1;
+                }
+            } elseif ($c === "'" || $c === '"') {
+                $i++;
+                while ($i < $this->len && $s[$i] !== $c) {
+                    if ($s[$i] === '\\') {
+                        $i++;
+                    }
+                    $i++;
+                }
+            }
+            $i++;
+        }
+        $this->error('Unterminated {$ expression in string');
+    }
+
+    private function lexHeredoc(): void
+    {
+        $line = $this->line;
+        if (!preg_match('/\G<<<[ \t]*(["\']?)([A-Za-z_][A-Za-z0-9_]*)\1\r?\n/', $this->src, $m, 0, $this->pos)) {
+            $this->error('Invalid heredoc start');
+        }
+        $nowdoc = $m[1] === "'";
+        $label = $m[2];
+        $bodyStart = $this->pos + strlen($m[0]);
+        if (!preg_match('/^([ \t]*)' . $label . '\b/m', $this->src, $em, PREG_OFFSET_CAPTURE, $bodyStart)) {
+            $this->error("Missing heredoc terminator \"$label\"");
+        }
+        $closeLineStart = $em[0][1];
+        $indent = $em[1][0];
+        $body = substr($this->src, $bodyStart, max(0, $closeLineStart - $bodyStart));
+        $body = preg_replace('/\r?\n$/', '', $body);
+        if ($indent !== '') {
+            $lines = explode("\n", $body);
+            foreach ($lines as &$l) {
+                if (str_starts_with($l, $indent)) {
+                    $l = substr($l, strlen($indent));
+                } elseif (trim($l) !== '') {
+                    $this->error('Invalid body indentation level in heredoc');
+                }
+            }
+            unset($l);
+            $body = implode("\n", $lines);
+        }
+        $this->line += substr_count($this->src, "\n", $this->pos, $closeLineStart - $this->pos);
+        $this->pos = $closeLineStart + strlen($em[0][0]);
+        if ($nowdoc) {
+            $this->push('string', $body, $line);
+        } else {
+            $this->pushInterpolated($body, $line, true);
+        }
+    }
+
+    /**
+     * Qo'shtirnoqli satrni qismlarga ajratadi: ['s', matn] yoki ['e', php-kod, qator].
+     */
+    private function pushInterpolated(string $raw, int $line, bool $heredoc): void
+    {
+        $parts = [];
+        $buf = '';
+        $n = strlen($raw);
+        $i = 0;
+        $curLine = $line;
+        while ($i < $n) {
+            $c = $raw[$i];
+            if ($c === '\\' && $i + 1 < $n) {
+                $d = $raw[$i + 1];
+                switch ($d) {
+                    case 'n': $buf .= "\n"; $i += 2; continue 2;
+                    case 't': $buf .= "\t"; $i += 2; continue 2;
+                    case 'r': $buf .= "\r"; $i += 2; continue 2;
+                    case 'v': $buf .= "\v"; $i += 2; continue 2;
+                    case 'e': $buf .= "\e"; $i += 2; continue 2;
+                    case 'f': $buf .= "\f"; $i += 2; continue 2;
+                    case '\\': $buf .= '\\'; $i += 2; continue 2;
+                    case '$': $buf .= '$'; $i += 2; continue 2;
+                    case '"':
+                        $buf .= $heredoc ? '\\"' : '"';
+                        $i += 2;
+                        continue 2;
+                    case 'u':
+                        if (preg_match('/\G\\\\u\{([0-9a-fA-F]+)\}/', $raw, $m, 0, $i)) {
+                            $buf .= mb_chr((int)hexdec($m[1]), 'UTF-8');
+                            $i += strlen($m[0]);
+                            continue 2;
+                        }
+                        break;
+                    case 'x':
+                        if (preg_match('/\G\\\\x([0-9a-fA-F]{1,2})/', $raw, $m, 0, $i)) {
+                            $buf .= chr((int)hexdec($m[1]));
+                            $i += strlen($m[0]);
+                            continue 2;
+                        }
+                        break;
+                    default:
+                        if ($d >= '0' && $d <= '7' && preg_match('/\G\\\\([0-7]{1,3})/', $raw, $m, 0, $i)) {
+                            $buf .= chr(octdec($m[1]) & 0xFF);
+                            $i += strlen($m[0]);
+                            continue 2;
+                        }
+                }
+                $buf .= '\\';
+                $i++;
+                continue;
+            }
+            if ($c === '$' && $i + 1 < $n && $this->isIdentStart($raw[$i + 1])) {
+                $j = $i + 1;
+                while ($j < $n && (ctype_alnum($raw[$j]) || $raw[$j] === '_' || ord($raw[$j]) >= 0x80)) {
+                    $j++;
+                }
+                $code = substr($raw, $i, $j - $i);
+                // "$a[0]", "$a[key]", "$a[$k]" ko'rinishlari
+                if ($j < $n && $raw[$j] === '[' && preg_match('/\G\[(-?[0-9]+|[A-Za-z_][A-Za-z0-9_]*|\$[A-Za-z_][A-Za-z0-9_]*)\]/', $raw, $m, 0, $j)) {
+                    $k = $m[1];
+                    if ($k[0] !== '$' && !preg_match('/^-?[0-9]+$/', $k)) {
+                        $k = var_export($k, true);
+                    }
+                    $code .= '[' . $k . ']';
+                    $j += strlen($m[0]);
+                }
+                // "$obj->xossa" va "$obj?->xossa" ko'rinishlari (bir daraja)
+                elseif ($j < $n && preg_match('/\G(\??->)([A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*)/', $raw, $m, 0, $j)) {
+                    $code .= $m[1] . $m[2];
+                    $j += strlen($m[0]);
+                }
+                if ($buf !== '') {
+                    $parts[] = ['s', $buf];
+                    $buf = '';
+                }
+                $parts[] = ['e', $code, $curLine];
+                $i = $j;
+                continue;
+            }
+            if ($c === '{' && ($raw[$i + 1] ?? '') === '$') {
+                $depth = 0;
+                $j = $i;
+                while ($j < $n) {
+                    $ch = $raw[$j];
+                    if ($ch === '{') {
+                        $depth++;
+                    } elseif ($ch === '}') {
+                        if (--$depth === 0) {
+                            break;
+                        }
+                    } elseif ($ch === "'" || $ch === '"') {
+                        $j++;
+                        while ($j < $n && $raw[$j] !== $ch) {
+                            if ($raw[$j] === '\\') {
+                                $j++;
+                            }
+                            $j++;
+                        }
+                    }
+                    $j++;
+                }
+                if ($buf !== '') {
+                    $parts[] = ['s', $buf];
+                    $buf = '';
+                }
+                $parts[] = ['e', substr($raw, $i + 1, $j - $i - 1), $curLine];
+                $i = $j + 1;
+                continue;
+            }
+            if ($c === "\n") {
+                $curLine++;
+            }
+            $buf .= $c;
+            $i++;
+        }
+        if ($buf !== '' || $parts === []) {
+            $parts[] = ['s', $buf];
+        }
+        if (count($parts) === 1 && $parts[0][0] === 's') {
+            $this->push('string', $parts[0][1], $line);
+        } else {
+            $this->push('interp', $parts, $line);
+        }
+    }
+}

@@ -1,0 +1,2097 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Phpn\Compiler;
+
+use Phpn\Ast as A;
+use Phpn\CompileError;
+
+/** O'zgaruvchilar ko'rinish sohasi: PHP nomi => C ifodalari */
+final class Scope
+{
+    /** @var array<string, array{lv: string, ptr: string, local: bool}> */
+    public array $vars = [];
+    /** joriy klass (metod yoki klass ichidagi closure) */
+    public ?ClassInfo $cls = null;
+    /** $this uchun C ifoda (null = obyekt konteksti yo'q) */
+    public ?string $thisC = null;
+    /** static:: uchun C ifoda (PClass*) */
+    public ?string $calledC = null;
+    /** __FUNCTION__ uchun nom */
+    public string $display;
+    /** return turi (PType C ifodasi) va boshqa ma'lumotlar */
+    public ?string $retType = null;
+    public string $retDisplay = '';
+    public bool $retStrict = false;
+    public bool $retVoid = false;
+    public bool $retNever = false;
+    public bool $isGenerator = false;
+
+    public function __construct(public readonly string $kind, public readonly string $fnName)
+    {
+        $this->display = $fnName;
+    }
+}
+
+/**
+ * AST'ni C kodiga aylantiradi. Har bir PHP qiymati C'da `Value` (runtime/phpn.h).
+ * GCC/Clang "statement expression" ({ ... }) kengaytmasidan foydalaniladi.
+ */
+final class CodeGen
+{
+    use ClassGen;
+    use TypeGen;
+
+    private const ARITH = ['+' => 'phpn_add', '-' => 'phpn_sub', '*' => 'phpn_mul', '/' => 'phpn_div', '%' => 'phpn_mod',
+        '**' => 'phpn_pow', '&' => 'phpn_band', '|' => 'phpn_bor', '^' => 'phpn_bxor', '<<' => 'phpn_shl', '>>' => 'phpn_shr'];
+    private const COND_OPS = ['==', '!=', '<>', '===', '!==', '<', '<=', '>', '>=', '&&', '||', 'and', 'or', 'xor'];
+    private const CAST_TYPES = ['int' => 'T_INT', 'float' => 'T_FLOAT', 'string' => 'T_STRING', 'bool' => 'T_BOOL', 'array' => 'T_ARRAY', 'object' => 'T_OBJECT'];
+
+    /** @var array<string, A\FunctionDecl> kichik harfli nom => e'lon */
+    private array $functions = [];
+    /** @var array<string, string> doimiy nomi => C global */
+    private array $userConsts = [];
+    /** @var array<string, int> */
+    private array $strConsts = [];
+    /** @var array<string, true> */
+    private array $globals = [];
+    /** @var string[] */
+    private array $staticDecls = [];
+    /** @var string[] */
+    private array $protos = [];
+    /** @var string[] */
+    private array $defs = [];
+    /** @var string[] joriy funksiya tanasi qatorlari */
+    private array $out = [];
+    private int $indent = 1;
+    private int $tmpN = 0;
+    private int $labelN = 0;
+    private int $closureN = 0;
+    private Scope $scope;
+    /** @var array<array{brk: string, cont: string}> */
+    private array $loops = [];
+    private int $curLine = 0;
+
+    /** UI moduli (Phpn\Ui) ishlatilganmi — X11/cairo bilan bog'lanadi */
+    /** @var string[] yoqilgan modullar (ui, net, curl, pdo ...) */
+    public array $modules = [];
+
+    private function builtinMeta(string $name): ?array
+    {
+        if (isset(Builtins::FUNCS[$name])) {
+            return Builtins::FUNCS[$name];
+        }
+        foreach ($this->modules as $m) {
+            if (isset(Builtins::MODULE_FUNCS[$m][$name])) {
+                return Builtins::MODULE_FUNCS[$m][$name];
+            }
+        }
+        return null;
+    }
+
+    private function allBuiltins(): array
+    {
+        $all = Builtins::FUNCS;
+        foreach ($this->modules as $m) {
+            $all += Builtins::MODULE_FUNCS[$m] ?? [];
+        }
+        return $all;
+    }
+
+    /** @var string[] GC ildizlari: global Value o'zgaruvchilar */
+    private array $gcRoots = [];
+
+    /** @var string[] fayl indeksi => yo'l (exception'lardagi file/line uchun) */
+    public array $files = [];
+
+    public function __construct(private readonly string $file)
+    {
+    }
+
+    /** @param A\Stmt[] $program */
+    /**
+     * @param A\Stmt[] $program
+     * @param A\Stmt[] $prelude standart klasslar (Exception va h.k.)
+     */
+    public function generate(array $program, array $prelude = []): string
+    {
+        $this->hoist($prelude);
+        $this->hoist($program);
+        $this->buildAllClasses();
+
+        $this->prepassRefs($program);
+        foreach ($this->classes as $ci) {
+            $this->prepassRefs($ci->decl->methods);
+        }
+        // asosiy (global) soha
+        $this->scope = new Scope('main', 'main');
+        $info = $this->collectScope($program);
+        foreach ($info['vars'] as $name => $_) {
+            $this->bindGlobal($name);
+        }
+        foreach ($info['statics'] as $name => $_) {
+            $this->bindStatic($name, 'main');
+        }
+        $this->out = [];
+        $this->indent = 1;
+        foreach ($this->boxedGlobals as $n => $_) {
+            $this->globals[$n] = true;
+            $this->emit('g_' . self::mangle((string)$n) . ' = phpn_box();');
+        }
+        if (isset($info['vars']['argv'])) {
+            $this->emit('g_' . self::mangle('argv') . ' = phpn_argv_value();');
+        }
+        if (isset($info['vars']['argc'])) {
+            $this->emit('g_' . self::mangle('argc') . ' = phpn_int(phpn_argv_value().a->count);');
+        }
+        $this->stmts($program);
+        $mainBody = $this->out;
+
+        foreach ($this->functions as $lc => $fn) {
+            $this->genFunction($lc, $fn);
+        }
+        $this->genAllClasses();
+
+        return $this->assemble($mainBody);
+    }
+
+    /* ======================= tayyorgarlik ======================= */
+
+    private function error(string $msg, ?A\Node $node = null, string $hint = ''): never
+    {
+        $file = $node !== null && isset($this->files[$node->fileIdx]) ? $this->files[$node->fileIdx] : $this->file;
+        throw new CompileError($msg, $file, $node?->line ?: $this->curLine, 0, $hint);
+    }
+
+    /** "Balki ... demoqchimisiz?" — eng yaqin nom (levenshtein) */
+    private function suggest(string $name, array $candidates, string $suffix = '()'): string
+    {
+        $best = null;
+        $bestD = PHP_INT_MAX;
+        $lc = strtolower($name);
+        foreach ($candidates as $c) {
+            if (str_starts_with((string)$c, '__phpn')) {
+                continue;
+            }
+            $d = levenshtein($lc, strtolower((string)$c));
+            if ($d < $bestD) {
+                [$best, $bestD] = [$c, $d];
+            }
+        }
+        return $best !== null && $bestD <= max(2, intdiv(strlen($name), 3)) ? "balki `$best$suffix` demoqchisiz?" : '';
+    }
+
+    private function undefinedFunction(string $name, A\Node $n): never
+    {
+        $names = array_merge(array_map(fn ($f) => $f->name, array_values($this->functions)), array_keys($this->allBuiltins()));
+        $short = ltrim(strrchr('\\' . $name, '\\'), '\\');
+        $this->error("Call to undefined function $name()", $n, $this->suggest($short, $names));
+    }
+
+    /** Funksiya va doimiy e'lonlarini oldindan yig'ish (PHP'dagi kabi hoisting) */
+    /** @var array<int, true> include orqali bir necha marta uchragan e'lonlar */
+    private array $hoisted = [];
+
+    private function hoist(array $program): void
+    {
+        $walk = function (mixed $node) use (&$walk): void {
+            if (is_array($node)) {
+                foreach ($node as $n) {
+                    $walk($n);
+                }
+                return;
+            }
+            if (!$node instanceof A\Node) {
+                return;
+            }
+            $isDecl = $node instanceof A\FunctionDecl || $node instanceof A\ClassDecl || $node instanceof A\ConstDecl
+                || $node instanceof A\IncludeBlock;
+            if ($isDecl) {
+                $id = spl_object_id($node);
+                if (isset($this->hoisted[$id])) {
+                    return;
+                }
+                $this->hoisted[$id] = true;
+            }
+            if ($node instanceof A\FunctionDecl) {
+                $lc = strtolower($node->name);
+                if (isset($this->functions[$lc])) {
+                    $this->error("Cannot redeclare function {$node->name}()", $node);
+                }
+                if (isset(Builtins::FUNCS[$lc]) || isset(Builtins::REF_FUNCS[$lc]) || isset(Builtins::ALIASES[$lc])
+                    || in_array($lc, ['define', 'isset', 'empty', 'exit', 'die', 'print', 'echo'], true)) {
+                    $this->error("Cannot redeclare function {$node->name}() (built-in)", $node);
+                }
+                if ($node->byRefReturn) {
+                    $this->error('Return by reference is not supported yet', $node);
+                }
+                $this->functions[$lc] = $node;
+                $walk($node->body);
+                return;
+            }
+            if ($node instanceof A\ClassDecl) {
+                $this->registerClass($node);
+                return;
+            }
+            if ($node instanceof A\ConstDecl) {
+                foreach ($node->consts as [$name, $_]) {
+                    $this->declareConst($name, $node);
+                }
+            }
+            if ($node instanceof A\Call && (strtolower(ltrim($node->name, '\\')) === 'define' || $node->fallback === 'define')) {
+                if (count($node->args) < 2 || !($node->args[0]->value instanceof A\StrLit)) {
+                    $this->error('define() requires a string literal name and a value', $node);
+                }
+                $node->name = 'define';
+                $node->fallback = null;
+                $this->declareConst($node->args[0]->value->value, $node);
+            }
+            foreach (get_object_vars($node) as $k => $v) {
+                if (is_array($v) || $v instanceof A\Node) {
+                    $walk($v);
+                }
+            }
+        };
+        $walk($program);
+    }
+
+    private function declareConst(string $name, A\Node $node): void
+    {
+        if (isset($this->userConsts[$name]) || isset(Builtins::CONSTANTS[$name])) {
+            $this->error("Constant $name already defined", $node);
+        }
+        $this->userConsts[$name] = 'c_' . self::mangle($name);
+    }
+
+    /**
+     * Sohadagi o'zgaruvchilarni yig'adi (ichki funksiyalarga kirmaydi).
+     * @return array{vars: array<string,true>, globals: array<string,true>, statics: array<string,true>}
+     */
+    private function collectScope(mixed $root): array
+    {
+        $vars = $globals = $statics = $refs = [];
+        $walk = function (mixed $node) use (&$walk, &$vars, &$globals, &$statics, &$refs): void {
+            if (is_array($node)) {
+                foreach ($node as $n) {
+                    $walk($n);
+                }
+                return;
+            }
+            if (!$node instanceof A\Node || $node instanceof A\FunctionDecl || $node instanceof A\ClassDecl) {
+                return;
+            }
+            if ($node instanceof A\Closure) {
+                foreach ($this->closureCaptures($node) as $name) {
+                    $vars[$name] = true;
+                }
+                foreach ($node->uses as $u) {
+                    if ($u->byRef) {
+                        $refs[$u->name] = true;
+                    }
+                }
+                return;
+            }
+            if ($node instanceof A\AssignRef) {
+                foreach ([$node->target, $node->source] as $side) {
+                    if ($side instanceof A\Variable) {
+                        $refs[$side->name] = true;
+                    }
+                }
+            }
+            if ($node instanceof A\Foreach_ && $node->byRef && $node->valueVar instanceof A\Variable) {
+                $refs[$node->valueVar->name] = true;
+            }
+            if ($node instanceof A\CatchClause && $node->var !== null) {
+                $vars[$node->var] = true;
+            }
+            if ($node instanceof A\Variable) {
+                $vars[$node->name] = true;
+            } elseif ($node instanceof A\Global_) {
+                foreach ($node->names as $n) {
+                    $globals[$n] = true;
+                }
+            } elseif ($node instanceof A\StaticVar) {
+                foreach ($node->vars as [$n, $_]) {
+                    $statics[$n] = true;
+                }
+            }
+            foreach (get_object_vars($node) as $k => $v) {
+                if ($k !== 'line') {
+                    $walk($v);
+                }
+            }
+        };
+        $walk($root);
+        unset($vars['this'], $refs['this']); // $this alohida bog'lanadi (Scope::$thisC)
+        return ['vars' => $vars, 'globals' => $globals, 'statics' => $statics, 'refs' => $refs];
+    }
+
+    /** @return string[] closure tashqi sohadan oladigan o'zgaruvchilar */
+    private function closureCaptures(A\Closure $c): array
+    {
+        if (!$c->isArrow) {
+            return array_map(fn (A\ClosureUse $u) => $u->name, $c->uses);
+        }
+        $inner = $this->collectScope($c->arrowExpr)['vars'];
+        foreach ($c->params as $p) {
+            unset($inner[$p->name]);
+        }
+        unset($inner['this']);
+        return array_keys($inner);
+    }
+
+    public static function mangle(string $name): string
+    {
+        $out = '';
+        $n = strlen($name);
+        for ($i = 0; $i < $n; $i++) {
+            $c = $name[$i];
+            if ($c === '_') {
+                $out .= '__';
+            } elseif (ctype_alnum($c)) {
+                $out .= $c;
+            } else {
+                $out .= sprintf('_x%02x', ord($c));
+            }
+        }
+        return $out;
+    }
+
+    /** @var array<string, true> havola (&) bilan ishlatiladigan global o'zgaruvchilar — heap qutida */
+    private array $boxedGlobals = [];
+
+    private function bindGlobal(string $name): void
+    {
+        $c = 'g_' . self::mangle($name);
+        $this->globals[$name] = true;
+        if (isset($this->boxedGlobals[$name])) {
+            $this->scope->vars[$name] = ['lv' => "(*$c)", 'ptr' => $c, 'local' => false, 'boxed' => true];
+            return;
+        }
+        $this->scope->vars[$name] = ['lv' => $c, 'ptr' => "&$c", 'local' => false];
+    }
+
+    /** Havola uchun qutidagi lokal o'zgaruvchi: Value *v_x = phpn_box() */
+    private function bindBoxed(string $name): string
+    {
+        $c = 'v_' . self::mangle($name);
+        $this->scope->vars[$name] = ['lv' => "(*$c)", 'ptr' => $c, 'local' => false, 'boxed' => true];
+        return $c;
+    }
+
+    /** bindFunctionScope qaytargan nom uchun e'lon qatori */
+    private function declLine(string $c): string
+    {
+        foreach ($this->scope->vars as $v) {
+            if (($v['boxed'] ?? false) && $v['ptr'] === $c) {
+                return "Value *$c = phpn_box();";
+            }
+        }
+        return "Value $c = PHPN_NULL;";
+    }
+
+    /** Havolali o'zgaruvchilar (barcha funksiya/metod/closure'lar bo'yicha) — global'lar uchun oldindan */
+    private function prepassRefs(array $program): void
+    {
+        $main = $this->collectScope($program);
+        foreach ($main['refs'] as $n => $_) {
+            $this->boxedGlobals[$n] = true;
+        }
+        $walk = function (mixed $node) use (&$walk): void {
+            if (is_array($node)) {
+                array_walk($node, $walk);
+                return;
+            }
+            if (!$node instanceof A\Node) {
+                return;
+            }
+            $body = null;
+            if ($node instanceof A\FunctionDecl || $node instanceof A\MethodDecl) {
+                $body = $node->body;
+            } elseif ($node instanceof A\Closure && !$node->isArrow) {
+                $body = $node->body;
+                foreach ($node->params as $i => $p) {
+                    if ($p->byRef) {
+                        $this->closureRefPos[$i] = true;
+                    }
+                }
+            }
+            if ($body !== null) {
+                $info = $this->collectScope($body);
+                foreach ($info['refs'] as $n => $_) {
+                    if (isset($info['globals'][$n])) {
+                        $this->boxedGlobals[$n] = true;
+                    }
+                }
+            }
+            foreach (get_object_vars($node) as $k => $v) {
+                if (is_array($v) || $v instanceof A\Node) {
+                    $walk($v);
+                }
+            }
+        };
+        $walk($program);
+    }
+
+    /** @var array<string, true> joriy closure'ning use (&$x) o'zgaruvchilari */
+    private array $closureByRef = [];
+
+    /** @var array<int, true> biror closure'da havola parametri bo'lgan pozitsiyalar */
+    private array $closureRefPos = [];
+
+    private function bindStatic(string $name, string $fnKey): void
+    {
+        $c = 's_' . self::mangle($fnKey) . '_' . self::mangle($name);
+        $this->staticDecls[$c] = "static Value $c;\nstatic bool {$c}_init;";
+        $this->gcRoots[] = $c;
+        $this->scope->vars[$name] = ['lv' => $c, 'ptr' => "&$c", 'local' => false];
+    }
+
+    private function bindLocal(string $name): string
+    {
+        $c = 'v_' . self::mangle($name);
+        $this->scope->vars[$name] = ['lv' => $c, 'ptr' => "&$c", 'local' => true];
+        return $c;
+    }
+
+    private function bindRefParam(string $name): string
+    {
+        $c = 'v_' . self::mangle($name);
+        $this->scope->vars[$name] = ['lv' => "(*$c)", 'ptr' => $c, 'local' => false];
+        return $c;
+    }
+
+    /* ======================= funksiyalar ======================= */
+
+    private function fnCName(string $lc): string
+    {
+        return 'f_' . self::mangle($lc);
+    }
+
+    private function genFunction(string $lc, A\FunctionDecl $fn): void
+    {
+        $cname = $this->fnCName($lc);
+        $this->scope = new Scope('func', $fn->name);
+        $this->tryStack = [];
+        $this->loops = [];
+        $params = [];
+        $seen = [];
+        foreach ($fn->params as $i => $p) {
+            if (isset($seen[$p->name])) {
+                $this->error("Redefinition of parameter \${$p->name}", $p);
+            }
+            $seen[$p->name] = true;
+            if ($p->variadic && $i !== count($fn->params) - 1) {
+                $this->error('Only the last parameter can be variadic', $p);
+            }
+            if ($p->variadic && $p->byRef) {
+                $this->error('Variadic by-reference parameters are not supported yet', $p);
+            }
+            $params[] = $p->byRef ? 'Value *' . $this->bindRefParam($p->name) : 'Value ' . $this->bindLocal($p->name);
+        }
+        $locals = $this->bindFunctionScope($fn->body, $lc, array_keys($seen));
+
+        $sig = "static Value $cname(" . ($params ? implode(', ', $params) : 'void') . ')';
+        $this->protos[] = "$sig;";
+        $this->out = [];
+        $this->indent = 1;
+        foreach ($locals as $c) {
+            $this->emit($this->declLine($c));
+        }
+        $this->emitFrame($fn->name);
+        $this->emitParamChecks($fn->params, $fn->name, $fn);
+        $this->setReturnType($fn->returnType, $fn->name, $fn);
+        if (self::containsYield($fn->body)) {
+            foreach ($fn->params as $p) {
+                if ($p->byRef) {
+                    $this->error('By-reference parameters in generators are not supported yet', $p);
+                }
+            }
+            $gb = 'gb_' . self::mangle($lc);
+            $vals = array_map(fn ($p) => $this->var($p->name), $fn->params);
+            $this->out = array_values(array_filter($this->out, fn ($l) => !preg_match('/^\s*Value v_\w+ = PHPN_NULL;$/', $l)));
+            $this->emit("return phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', PHPN_NULL, NULL, NULL);');
+            $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
+            $this->genGeneratorBody($gb, $fn->params, $fn->body, null, false, false, [], $fn->name);
+            $this->genFunctionWrapper($lc, $fn, $cname);
+            return;
+        }
+        $this->escapeIfTry($fn->body, []);
+        $this->stmts($fn->body);
+        $this->emit($this->implicitReturn());
+        $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
+
+        $this->genFunctionWrapper($lc, $fn, $cname);
+    }
+
+    private function genFunctionWrapper(string $lc, A\FunctionDecl $fn, string $cname): void
+    {
+        // dinamik chaqiruvlar uchun o'rovchi (array_map('nom', ...), call_user_func, ...)
+        $this->scope = new Scope('func', $lc);
+        $w = 'fw_' . self::mangle($lc);
+        $wsig = "static Value $w(PClosure *self_, int argc, Value *argv)";
+        $this->protos[] = "$wsig;";
+        [$checks, $args] = $this->dynamicParams($fn->name, $fn->params, true);
+        $this->defs[] = "$wsig {\n    (void)self_;\n$checks    return $cname(" . implode(', ', $args) . ");\n}\n";
+    }
+
+    /** @return string[] C lokal o'zgaruvchilar nomlari */
+    private function bindFunctionScope(mixed $body, string $fnKey, array $exclude): array
+    {
+        $info = $this->collectScope($body);
+        foreach ($info['globals'] as $name => $_) {
+            $this->bindGlobal($name);
+        }
+        foreach ($info['statics'] as $name => $_) {
+            if (isset($this->scope->vars[$name]) && in_array($name, $exclude, true)) {
+                $this->error("Duplicate declaration of static variable \$$name");
+            }
+            $this->bindStatic($name, $fnKey);
+        }
+        $locals = [];
+        foreach ($info['vars'] as $name => $_) {
+            if (in_array($name, $exclude, true) || isset($info['globals'][$name]) || isset($info['statics'][$name])) {
+                continue;
+            }
+            $locals[] = isset($info['refs'][$name]) ? $this->bindBoxed($name) : $this->bindLocal($name);
+        }
+        return $locals;
+    }
+
+    /**
+     * argc/argv'dan parametrlarni olish kodi (closure va o'rovchilar uchun).
+     * @param A\Param[] $params
+     * @return array{0: string, 1: string[]} [tekshiruv kodi, argument ifodalari]
+     */
+    private function dynamicParams(string $displayName, array $params, bool $allowRef): array
+    {
+        $required = 0;
+        foreach ($params as $i => $p) {
+            if ($p->default === null && !$p->variadic) {
+                $required = $i + 1;
+            }
+        }
+        $code = '    phpn_argc_check(' . $this->cStr($displayName) . ", argc, $required, -1);\n";
+        $args = [];
+        foreach ($params as $i => $p) {
+            if ($p->variadic) {
+                $t = $this->tmp();
+                $code .= "    Value $t = phpn_arr(8);\n    for (int i_ = $i; i_ < argc; i_++) phpn_arr_push($t.a, phpn_copy(argv[i_]));\n";
+                $args[] = $t;
+                continue;
+            }
+            if ($p->byRef) {
+                $args[] = "phpn_ref_arg(argc, argv, $i)";
+                continue;
+            }
+            $def = $p->default !== null ? $this->constExpr($p->default) : 'PHPN_NULL';
+            // T_UNDEF: named arguments'da o'tkazib yuborilgan parametr -> standart qiymat
+            $args[] = "(argc > $i && argv[$i].t != T_UNDEF ? phpn_copy(phpn_deref(argv[$i])) : $def)";
+        }
+        return [$code, $args];
+    }
+
+    /** Standart qiymatlar faqat doimiy ifoda bo'lishi kerak */
+    private function constExpr(A\Expr $e): string
+    {
+        $bad = null;
+        $walk = function (mixed $n) use (&$walk, &$bad): void {
+            if (is_array($n)) {
+                array_walk($n, $walk);
+                return;
+            }
+            if ($n instanceof A\Variable || $n instanceof A\Call || $n instanceof A\CallValue || $n instanceof A\Assign
+                || $n instanceof A\IncDec || $n instanceof A\Closure) {
+                $bad = $n;
+                return;
+            }
+            if ($n instanceof A\Node) {
+                foreach (get_object_vars($n) as $k => $v) {
+                    if ($k !== 'line') {
+                        $walk($v);
+                    }
+                }
+            }
+        };
+        $walk($e);
+        if ($bad) {
+            $this->error('Constant expression contains invalid operations', $bad);
+        }
+        return $this->expr($e);
+    }
+
+    /* ======================= yordamchilar ======================= */
+
+    private function emit(string $line): void
+    {
+        $this->out[] = str_repeat('    ', $this->indent) . $line;
+    }
+
+    private function tmp(): string
+    {
+        return '_t' . (++$this->tmpN);
+    }
+
+    /** C satr literali (barcha xavfli baytlar oktal ko'rinishda) */
+    private function cStr(string $s): string
+    {
+        $out = '"';
+        $n = strlen($s);
+        for ($i = 0; $i < $n; $i++) {
+            $c = $s[$i];
+            $o = ord($c);
+            if ($o >= 32 && $o < 127 && $c !== '"' && $c !== '\\' && $c !== '?') {
+                $out .= $c;
+            } else {
+                $out .= sprintf('\\%03o', $o);
+            }
+        }
+        return $out . '"';
+    }
+
+    private function strConst(string $s): string
+    {
+        if (!isset($this->strConsts[$s])) {
+            $this->strConsts[$s] = count($this->strConsts);
+        }
+        return 'K[' . $this->strConsts[$s] . ']';
+    }
+
+    private function var(string $name, string $form = 'lv'): string
+    {
+        if ($name === 'this') {
+            if ($this->scope->thisC === null) {
+                $this->error('Using $this when not in object context');
+            }
+            if ($form !== 'lv') {
+                $this->error('Cannot re-assign $this');
+            }
+            return $this->scope->thisC;
+        }
+        if (!isset($this->scope->vars[$name])) {
+            // collectScope barcha o'zgaruvchilarni topishi kerak edi
+            $this->error("Internal error: unknown variable \$$name");
+        }
+        return $this->scope->vars[$name][$form];
+    }
+
+    private static function isWritable(A\Expr $e): bool
+    {
+        return $e instanceof A\Variable || $e instanceof A\Index || ($e instanceof A\PropFetch && !$e->nullsafe)
+            || $e instanceof A\StaticPropFetch;
+    }
+
+    private static function isLiteral(A\Expr $e): bool
+    {
+        return $e instanceof A\IntLit || $e instanceof A\FloatLit || $e instanceof A\StrLit
+            || $e instanceof A\BoolLit || $e instanceof A\NullLit || $e instanceof A\ConstFetch;
+    }
+
+    /** Yon ta'sirsiz ifodami (hisoblash tartibi muhim emas) */
+    private static function isPure(?A\Expr $e): bool
+    {
+        if ($e === null || self::isLiteral($e) || $e instanceof A\Variable) {
+            return true;
+        }
+        return match (true) {
+            $e instanceof A\Index => self::isPure($e->base) && self::isPure($e->key),
+            $e instanceof A\PropFetch => self::isPure($e->obj) && is_string($e->name),
+            $e instanceof A\StaticPropFetch, $e instanceof A\ClassConstFetch => is_string($e->class),
+            $e instanceof A\Instanceof_ => self::isPure($e->expr),
+            $e instanceof A\Binary => self::isPure($e->left) && self::isPure($e->right),
+            $e instanceof A\Unary, $e instanceof A\Cast => self::isPure($e->expr),
+            $e instanceof A\Interp => array_reduce($e->parts, fn ($c, $p) => $c && self::isPure($p), true),
+            $e instanceof A\Ternary => self::isPure($e->cond) && self::isPure($e->then) && self::isPure($e->else),
+            $e instanceof A\ArrayLit => array_reduce($e->items, fn ($c, $i) => $c && ($i === null || (self::isPure($i->key) && self::isPure($i->value))), true),
+            default => false,
+        };
+    }
+
+    /** Massiv qiymatini bo'lishishi mumkin bo'lgan ifodalar (copy-on-write uchun rc++) */
+    private static function needsCopy(A\Expr $e): bool
+    {
+        return $e instanceof A\Variable || $e instanceof A\Index || $e instanceof A\Assign || $e instanceof A\Ternary
+            || $e instanceof A\Match_ || $e instanceof A\Cast || ($e instanceof A\Binary && $e->op === '??')
+            || $e instanceof A\PropFetch || $e instanceof A\StaticPropFetch || $e instanceof A\ClassConstFetch;
+    }
+
+    private function copyExpr(A\Expr $e): string
+    {
+        $c = $this->expr($e);
+        return self::needsCopy($e) ? "phpn_copy($c)" : $c;
+    }
+
+    /**
+     * PHP chapdan o'ngga hisoblaydi; C'da argumentlar tartibi aniqlanmagan.
+     * Yon ta'sirli ifoda bo'lsa, qiymatlarni vaqtinchalik o'zgaruvchilarga olamiz.
+     * @param A\Expr[] $exprs
+     * @param string[] $cexprs
+     * @return array{0: string, 1: string[]}
+     */
+    private function ordered(array $exprs, array $cexprs): array
+    {
+        $impure = false;
+        foreach ($exprs as $e) {
+            if (!self::isPure($e)) {
+                $impure = true;
+                break;
+            }
+        }
+        if (!$impure || count($exprs) < 2) {
+            return ['', $cexprs];
+        }
+        $pre = '';
+        $out = [];
+        foreach ($exprs as $i => $e) {
+            if (self::isLiteral($e)) {
+                $out[] = $cexprs[$i];
+                continue;
+            }
+            $t = $this->tmp();
+            $pre .= "Value $t = {$cexprs[$i]}; ";
+            $out[] = $t;
+        }
+        return [$pre, $out];
+    }
+
+    private static function wrap(string $pre, string $expr): string
+    {
+        return $pre === '' ? $expr : "({ $pre$expr; })";
+    }
+
+    private function valueArray(array $cexprs): string
+    {
+        return $cexprs === [] ? 'NULL' : '(Value[]){' . implode(', ', $cexprs) . '}';
+    }
+
+    /* ======================= statementlar ======================= */
+
+    /** @param A\Stmt[] $stmts */
+    private function stmts(array $stmts): void
+    {
+        foreach ($stmts as $s) {
+            $this->stmt($s);
+        }
+    }
+
+    private function body(array $stmts): void
+    {
+        $this->indent++;
+        $this->stmts($stmts);
+        $this->indent--;
+    }
+
+    private function stmt(A\Stmt $s): void
+    {
+        $this->curLine = $s->line;
+        if ($s->line && !($s instanceof A\Block || $s instanceof A\Nop || $s instanceof A\FunctionDecl
+                || $s instanceof A\ClassDecl || $s instanceof A\InlineHtml || $s instanceof A\Global_)) {
+            $this->emit('PHPN_STMT(' . (($s->fileIdx << 24) | $s->line) . ');');
+        }
+        switch (true) {
+            case $s instanceof A\Echo_:
+                foreach ($s->exprs as $e) {
+                    if ($e instanceof A\StrLit) {
+                        $this->emit('phpn_write(' . $this->cStr($e->value) . ', ' . strlen($e->value) . ');');
+                    } else {
+                        $this->emit('phpn_echo(' . $this->expr($e) . ');');
+                    }
+                }
+                return;
+            case $s instanceof A\InlineHtml:
+                $this->emit('phpn_write(' . $this->cStr($s->text) . ', ' . strlen($s->text) . ');');
+                return;
+            case $s instanceof A\ExprStmt:
+                $this->emit($this->exprStmt($s->expr) . ';');
+                return;
+            case $s instanceof A\Block:
+                $this->stmts($s->stmts);
+                return;
+            case $s instanceof A\Try_:
+                $this->genTry($s);
+                return;
+            case $s instanceof A\Nop:
+            case $s instanceof A\ClassDecl:    // oldindan yig'ilgan
+            case $s instanceof A\FunctionDecl: // oldindan yig'ilgan
+            case $s instanceof A\Global_:      // sohada bog'langan
+                return;
+            case $s instanceof A\If_:
+                $this->genIf($s);
+                return;
+            case $s instanceof A\While_:
+                $l = $this->pushLoop();
+                $this->emit('while (' . $this->cond($s->cond) . ') {');
+                $this->body($s->body);
+                $this->emit("    {$l['cont']}:;");
+                $this->emit('}');
+                $this->popLoop($l);
+                return;
+            case $s instanceof A\DoWhile:
+                $l = $this->pushLoop();
+                $this->emit('do {');
+                $this->body($s->body);
+                $this->emit("    {$l['cont']}:;");
+                $this->emit('} while (' . $this->cond($s->cond) . ');');
+                $this->popLoop($l);
+                return;
+            case $s instanceof A\For_:
+                $this->genFor($s);
+                return;
+            case $s instanceof A\Foreach_:
+                $this->genForeach($s);
+                return;
+            case $s instanceof A\Switch_:
+                $this->genSwitch($s);
+                return;
+            case $s instanceof A\Break_:
+            case $s instanceof A\Continue_:
+                $kind = $s instanceof A\Break_ ? 'break' : 'continue';
+                $n = count($this->loops);
+                if ($n === 0) {
+                    $this->error("'$kind' not in the 'loop' or 'switch' context", $s);
+                }
+                if ($s->levels > $n) {
+                    $this->error("Cannot '$kind' {$s->levels} level" . ($s->levels > 1 ? 's' : ''), $s);
+                }
+                $l = $this->loops[$n - $s->levels];
+                $this->unwindTry($n - $s->levels);
+                $this->emit('goto ' . ($kind === 'break' ? $l['brk'] : $l['cont']) . ';');
+                return;
+            case $s instanceof A\Return_:
+                $this->genReturn($s);
+                return;
+            case $s instanceof A\Unset_:
+                foreach ($s->targets as $t) {
+                    if ($t instanceof A\Variable) {
+                        $this->emit('phpn_assign(' . $this->var($t->name, 'ptr') . ', PHPN_NULL);');
+                    } elseif ($t instanceof A\Index && $t->key !== null) {
+                        $this->emit('phpn_unset_dim(' . $this->lvalPtr($t->base) . ', ' . $this->expr($t->key) . ');');
+                    } elseif ($t instanceof A\PropFetch && !$t->nullsafe) {
+                        [$pre, $n, $len] = $this->propName($t->name);
+                        $this->emit("{ {$pre}phpn_prop_unset(" . $this->expr($t->obj) . ", $n, $len, " . $this->scopeC() . '); }');
+                    } else {
+                        $this->error('Cannot unset this expression', $t);
+                    }
+                }
+                return;
+            case $s instanceof A\StaticVar:
+                foreach ($s->vars as [$name, $init]) {
+                    $c = $this->var($name);
+                    $val = $init !== null ? $this->constExpr($init) : 'PHPN_NULL';
+                    $this->emit("if (!{$c}_init) { {$c}_init = true; $c = $val; }");
+                }
+                return;
+            case $s instanceof A\ConstDecl:
+                foreach ($s->consts as [$name, $e]) {
+                    $this->emit($this->userConsts[$name] . ' = ' . $this->copyExpr($e) . ';');
+                }
+                return;
+        }
+        $this->error('Unsupported statement ' . get_class($s), $s);
+    }
+
+    /** Statement sifatidagi ifoda: natija kerak emas, shuning uchun soddaroq kod */
+    private function exprStmt(A\Expr $e): string
+    {
+        if ($e instanceof A\IncDec && !$e->prefix) {
+            $e = new A\IncDec($e->target, $e->inc, true);
+        }
+        return '(void)' . $this->expr($e);
+    }
+
+    private function genIf(A\If_ $s): void
+    {
+        $this->emit('if (' . $this->cond($s->cond) . ') {');
+        $this->body($s->then);
+        foreach ($s->elseifs as [$c, $b]) {
+            $this->curLine = $c->line;
+            $this->emit('} else if (' . $this->cond($c) . ') {');
+            $this->body($b);
+        }
+        if ($s->else !== null) {
+            $this->emit('} else {');
+            $this->body($s->else);
+        }
+        $this->emit('}');
+    }
+
+    private function pushLoop(bool $isSwitch = false): array
+    {
+        $id = ++$this->labelN;
+        $l = ['brk' => "brk_$id", 'cont' => $isSwitch ? "brk_$id" : "cont_$id"];
+        $this->loops[] = $l;
+        return $l;
+    }
+
+    private function popLoop(array $l): void
+    {
+        array_pop($this->loops);
+        $this->emit("{$l['brk']}:;");
+    }
+
+    private function genFor(A\For_ $s): void
+    {
+        $l = $this->pushLoop();
+        $this->emit('{');
+        $this->indent++;
+        foreach ($s->init as $e) {
+            $this->emit($this->exprStmt($e) . ';');
+        }
+        $this->emit('for (;;) {');
+        $this->indent++;
+        if ($s->cond) {
+            $last = array_pop($s->cond);
+            foreach ($s->cond as $e) {
+                $this->emit($this->exprStmt($e) . ';');
+            }
+            $this->emit('if (!(' . $this->cond($last) . ')) break;');
+        }
+        $this->indent--;
+        $this->body($s->body);
+        $this->emit("    {$l['cont']}:;");
+        foreach ($s->step as $e) {
+            $this->emit('    ' . $this->exprStmt($e) . ';');
+        }
+        $this->emit('}');
+        $this->indent--;
+        $this->emit('}');
+        $this->popLoop($l);
+    }
+
+    private function genForeach(A\Foreach_ $s): void
+    {
+        if ($s->byRef) {
+            $this->genForeachRef($s);
+            return;
+        }
+        $n = ++$this->tmpN;
+        [$it, $k, $v] = ["it$n", "fk$n", "fv$n"];
+        $this->emit('{');
+        $this->indent++;
+        $this->emit("PIter $it; Value $k, $v;");
+        $this->emit("phpn_iter_begin(&$it, " . $this->expr($s->subject) . ', ' . $this->scopeC() . ');');
+        $l = $this->pushLoop();
+        $this->emit("while (phpn_iter_next(&$it, &$k, &$v)) {");
+        $this->indent++;
+        if ($s->keyVar !== null) {
+            $this->emit($this->assignTo($s->keyVar, $k) . ';');
+        }
+        $this->emit($this->assignTo($s->valueVar, "phpn_copy($v)") . ';');
+        $this->indent--;
+        $this->body($s->body);
+        $this->emit("    {$l['cont']}:;");
+        $this->emit('}');
+        array_pop($this->loops);
+        $this->emit("phpn_iter_end(&$it);");
+        $this->indent--;
+        $this->emit('}');
+        $this->emit("{$l['brk']}:;");
+    }
+
+    /** foreach ($arr as $k => &$v): elementlarga havola orqali */
+    private function genForeachRef(A\Foreach_ $s): void
+    {
+        if (!self::isWritable($s->subject)) {
+            $this->error('Cannot iterate by reference over a temporary expression', $s);
+        }
+        if (!($s->valueVar instanceof A\Variable)) {
+            $this->error('foreach by reference supports only a simple variable as value', $s);
+        }
+        $n = ++$this->tmpN;
+        $fs = "fr$n";
+        $i = "fi$n";
+        $vp = $this->var($s->valueVar->name, 'ptr');
+        $this->emit('{');
+        $this->indent++;
+        $this->emit("Value *$fs = " . $this->lvalPtr($s->subject) . ';');
+        $this->emit("if ({$fs}->t == T_ARRAY) {");
+        $l = $this->pushLoop();
+        $this->emit("    for (uint32_t $i = 0; {$fs}->t == T_ARRAY && $i < {$fs}->a->used; $i++) {");
+        $this->indent += 2;
+        $this->emit("phpn_sep($fs);");
+        $this->emit("if ({$fs}->a->e[$i].key.t == T_UNDEF) continue;");
+        if ($s->keyVar !== null) {
+            $this->emit($this->assignTo($s->keyVar, "{$fs}->a->e[$i].key") . ';');
+        }
+        $this->emit("$vp = &{$fs}->a->e[$i].val;");
+        $this->indent -= 2;
+        $this->body(array_merge($s->body, []));
+        $this->indent++;
+        $this->emit("    {$l['cont']}:;");
+        $this->emit('}');
+        array_pop($this->loops);
+        // sikldan keyin $v mustaqil nusxa (massiv qayta ajratilganda osilib qolgan ko'rsatkich bo'lmasin)
+        $this->emit("{ Value *nb_ = phpn_box(); *nb_ = phpn_copy(*$vp); $vp = nb_; }");
+        $this->indent--;
+        $this->emit('}');
+        $this->indent--;
+        $this->emit('}');
+        $this->emit("{$l['brk']}:;");
+    }
+
+    /** $a = &$b */
+    private function assignRef(A\AssignRef $e): string
+    {
+        if (!($e->target instanceof A\Variable) || !($this->scope->vars[$e->target->name]['boxed'] ?? false)) {
+            $this->error('Reference assignment is supported only to a simple variable', $e);
+        }
+        $tp = $this->var($e->target->name, 'ptr');
+        $src = $e->source;
+        if ($src instanceof A\Variable) {
+            $sp = $this->var($src->name, 'ptr');
+        } elseif ($src instanceof A\PropFetch || $src instanceof A\StaticPropFetch) {
+            $sp = $this->lvalPtr($src); // obyekt xossalari va static'lar ko'chmaydi
+        } else {
+            $this->error('References to array elements and expressions are not supported yet (use a variable or property)', $e);
+        }
+        return "({ $tp = $sp; *$tp; })";
+    }
+
+    /** strlen(...), $obj->m(...), Foo::m(...), $f(...) */
+    private function firstClassCallable(A\FirstClassCallable $f): string
+    {
+        $c = $f->call;
+        if ($c instanceof A\Call) {
+            $name = ltrim($c->name, '\\');
+            $lc = strtolower($name);
+            if ($c->fallback !== null && !isset($this->functions[$lc])) {
+                $name = $c->fallback;
+                $lc = strtolower($name);
+            }
+            if (isset($this->functions[$lc])) {
+                return 'phpn_closure_new(fw_' . self::mangle($lc) . ', ' . $this->cStr($name) . ', 0, NULL)';
+            }
+            $bn = Builtins::resolve($lc);
+            if ($this->builtinMeta($bn) !== null) {
+                return "phpn_closure_new(phpn_b_$bn, " . $this->cStr($bn) . ', 0, NULL)';
+            }
+            $this->undefinedFunction($name, $c);
+        }
+        if ($c instanceof A\MethodCall) {
+            $t = $this->tmp();
+            [$pre, $n, $len] = $this->propName($c->name);
+            return "({ Value $t = phpn_arr(2); phpn_lit_push(&$t, " . $this->expr($c->obj) . "); {$pre}phpn_lit_push(&$t, phpn_str($n, $len)); "
+                . "phpn_closure_from_callable($t); })";
+        }
+        if ($c instanceof A\StaticCall) {
+            if (is_string($c->class)) {
+                $info = $this->resolveClassName($c->class, $c);
+                $cls = $info ? $this->strConst($info->name()) : 'phpn_class_name(' . $this->calledC($c) . ')';
+            } else {
+                $cls = 'phpn_class_name(phpn_class_of_value(' . $this->expr($c->class) . '))';
+            }
+            return 'phpn_closure_from_callable(phpn_concat_n(3, (Value[]){' . $cls . ', ' . $this->strConst('::') . ', ' . $this->strConst($c->name) . '}))';
+        }
+        if ($c instanceof A\CallValue) {
+            return 'phpn_closure_from_callable(' . $this->expr($c->callee) . ')';
+        }
+        $this->error('Unsupported first-class callable', $f);
+    }
+
+    private function genSwitch(A\Switch_ $s): void
+    {
+        $n = ++$this->tmpN;
+        $sv = "sw_s$n";
+        $cv = "sw_c$n";
+        $this->emit('{');
+        $this->indent++;
+        $this->emit("Value $sv = " . $this->expr($s->subject) . ';');
+        $default = -1;
+        $chain = [];
+        foreach ($s->cases as $i => $case) {
+            if ($case->cond === null) {
+                if ($default !== -1) {
+                    $this->error('Switch statements may only contain one default clause', $case);
+                }
+                $default = $i;
+                continue;
+            }
+            $chain[] = 'if (phpn_loose_eq(' . $sv . ', ' . $this->expr($case->cond) . ")) $cv = $i;";
+        }
+        $this->emit("int $cv = $default;");
+        if ($chain) {
+            $this->emit(implode(' else ', $chain));
+        }
+        $l = $this->pushLoop(true);
+        $this->emit("switch ($cv) {");
+        foreach ($s->cases as $i => $case) {
+            $this->emit("case $i:;");
+            $this->body($case->body);
+        }
+        $this->emit('}');
+        $this->indent--;
+        $this->emit('}');
+        $this->popLoop($l);
+    }
+
+    /** @var array<array{ret: string, end: string, try: int}> */
+    private array $includeStack = [];
+
+    private function includeBlock(A\IncludeBlock $b): string
+    {
+        if ($b->guardOnly) {
+            return 'phpn_bool(true)';
+        }
+        $n = ++$this->tmpN;
+        $r = "ir$n";
+        $end = "ie$n";
+        $saved = [$this->out, $this->indent, $this->loops];
+        $this->out = [];
+        $this->indent = 2;
+        $this->loops = [];
+        $this->includeStack[] = ['ret' => $r, 'end' => $end, 'try' => count($this->tryStack)];
+        $this->stmts($b->stmts);
+        array_pop($this->includeStack);
+        $body = implode("\n", $this->out);
+        [$this->out, $this->indent, $this->loops] = $saved;
+        if ($b->onceId !== null) {
+            $flag = "inc_once_{$b->onceId}";
+            $this->staticDecls[$flag] = "static bool $flag;";
+            $body = "    if ($flag) $r = phpn_bool(true); else { $flag = true;\n$body\n    }";
+        }
+        return "({ Value $r = phpn_int(1);\n$body\n    $end:; $r; })";
+    }
+
+    private function genReturn(A\Return_ $s): void
+    {
+        if ($this->includeStack) {
+            $inc = end($this->includeStack);
+            $val = $s->expr !== null ? $this->copyExpr($s->expr) : 'PHPN_NULL';
+            $this->emit("{$inc['ret']} = $val;");
+            $stack = $this->tryStack;
+            for ($i = count($stack) - 1; $i >= $inc['try']; $i--) {
+                $this->emit($stack[$i]['pop']);
+                if ($stack[$i]['finally'] !== null) {
+                    $this->tryStack = array_slice($stack, 0, $i);
+                    $this->stmts($stack[$i]['finally']);
+                }
+            }
+            $this->tryStack = $stack;
+            $this->emit("goto {$inc['end']};");
+            return;
+        }
+        if ($this->scope->kind === 'main') {
+            if ($s->expr !== null) {
+                $this->emit('(void)' . $this->expr($s->expr) . ';');
+            }
+            $this->unwindTry();
+            $this->emit('return;');
+            return;
+        }
+        $e = $s->expr;
+        if ($e === null && $this->scope->retType !== null && !$this->scope->isGenerator) {
+            $this->error('A function with return type must return a value (did you mean "return null;" instead of "return;"?)', $s);
+        }
+        if ($e === null) {
+            $val = 'PHPN_NULL';
+        } elseif ($e instanceof A\Variable && ($this->scope->vars[$e->name]['local'] ?? false)) {
+            // Lokal o'zgaruvchini qaytarish — egalik uzatiladi, nusxa shart emas
+            $val = $this->expr($e);
+        } else {
+            $val = $this->copyExpr($e);
+        }
+        $val = $this->checkReturn($val, $e);
+        if ($this->tryStack) {
+            $t = $this->tmp();
+            $this->emit("{ Value $t = $val;");
+            $this->unwindTry();
+            $this->emit("return $t; }");
+            return;
+        }
+        $this->emit("return $val;");
+    }
+
+    /* ======================= ifodalar ======================= */
+
+    private function expr(A\Expr $e): string
+    {
+        if ($e->line) {
+            $this->curLine = $e->line;
+        }
+        switch (true) {
+            case $e instanceof A\IntLit:
+                return $e->value === PHP_INT_MIN ? 'phpn_int(INT64_MIN)' : "phpn_int({$e->value}LL)";
+            case $e instanceof A\FloatLit:
+                return 'phpn_float(' . $this->floatLit($e->value) . ')';
+            case $e instanceof A\StrLit:
+                return $this->strConst($e->value);
+            case $e instanceof A\BoolLit:
+                return $e->value ? 'phpn_bool(true)' : 'phpn_bool(false)';
+            case $e instanceof A\NullLit:
+                return 'PHPN_NULL';
+            case $e instanceof A\Interp:
+                return $this->concat($e->parts);
+            case $e instanceof A\Variable:
+                return $this->var($e->name);
+            case $e instanceof A\Index:
+                if ($e->key === null) {
+                    $this->error('Cannot use [] for reading', $e);
+                }
+                [$pre, $c] = $this->ordered([$e->base, $e->key], [$this->expr($e->base), $this->expr($e->key)]);
+                return self::wrap($pre, "phpn_dim_get({$c[0]}, {$c[1]})");
+            case $e instanceof A\ArrayLit:
+                return $this->arrayLit($e);
+            case $e instanceof A\Assign:
+                return $this->assign($e);
+            case $e instanceof A\Binary:
+                return $this->binary($e);
+            case $e instanceof A\Unary:
+                return match ($e->op) {
+                    '!' => 'phpn_bool(!' . $this->condParen($e->expr) . ')',
+                    '-' => 'phpn_neg(' . $this->expr($e->expr) . ')',
+                    '+' => 'phpn_plus(' . $this->expr($e->expr) . ')',
+                    '~' => 'phpn_bnot(' . $this->expr($e->expr) . ')',
+                };
+            case $e instanceof A\Cast:
+                return 'phpn_cast(' . $this->expr($e->expr) . ', ' . self::CAST_TYPES[$e->type] . ')';
+            case $e instanceof A\IncDec:
+                return $this->incDec($e);
+            case $e instanceof A\Ternary:
+                if ($e->then === null) {
+                    $t = $this->tmp();
+                    return "({ Value $t = " . $this->expr($e->cond) . "; phpn_truthy($t) ? $t : " . $this->expr($e->else) . '; })';
+                }
+                return '(' . $this->cond($e->cond) . ' ? ' . $this->expr($e->then) . ' : ' . $this->expr($e->else) . ')';
+            case $e instanceof A\Call:
+                return $this->call($e);
+            case $e instanceof A\CallValue:
+                return $this->callValue($e);
+            case $e instanceof A\ConstFetch:
+                return $this->constFetch($e);
+            case $e instanceof A\Isset_:
+                return 'phpn_bool(' . $this->issetCond($e) . ')';
+            case $e instanceof A\Empty_:
+                return 'phpn_bool(!phpn_truthy(' . $this->quiet($e->expr) . '))';
+            case $e instanceof A\Exit_:
+                return '({ phpn_exit(' . ($e->expr ? $this->expr($e->expr) : 'PHPN_NULL') . '); PHPN_NULL; })';
+            case $e instanceof A\Print_:
+                return '({ phpn_echo(' . $this->expr($e->expr) . '); phpn_int(1); })';
+            case $e instanceof A\Closure:
+                return $this->closure($e);
+            case $e instanceof A\Match_:
+                return $this->match($e);
+            case $e instanceof A\New_:
+                return $this->newExpr($e);
+            case $e instanceof A\PropFetch:
+                return $this->propFetch($e);
+            case $e instanceof A\MethodCall:
+                return $this->methodCall($e);
+            case $e instanceof A\StaticCall:
+                return $this->staticCall($e);
+            case $e instanceof A\StaticPropFetch:
+                return '(*' . $this->staticPropPtr($e) . ')';
+            case $e instanceof A\ClassConstFetch:
+                return $this->classConstFetch($e);
+            case $e instanceof A\Instanceof_:
+                return 'phpn_bool(' . $this->instanceofCond($e) . ')';
+            case $e instanceof A\Clone_:
+                return 'phpn_clone(' . $this->expr($e->expr) . ')';
+            case $e instanceof A\Silence:
+                $sv = $this->tmp();
+                $rv = $this->tmp();
+                return "({ int $sv = phpn_silence++; Value $rv = " . $this->expr($e->expr) . "; phpn_silence = $sv; $rv; })";
+            case $e instanceof A\Throw_:
+                return '({ phpn_throw(' . $this->expr($e->expr) . '); PHPN_NULL; })';
+            case $e instanceof A\MagicConst:
+                return $e->name === '__namespace__' ? $this->strConst($e->resolved ?? '') : $this->magicConst($e);
+            case $e instanceof A\IncludeBlock:
+                return $this->includeBlock($e);
+            case $e instanceof A\Yield_:
+            case $e instanceof A\YieldFrom:
+                return $this->yieldExpr($e);
+            case $e instanceof A\AssignRef:
+                return $this->assignRef($e);
+            case $e instanceof A\FirstClassCallable:
+                return $this->firstClassCallable($e);
+            case $e instanceof A\DefaultArg:
+                return '((Value){.t = T_UNDEF})';
+            case $e instanceof A\Include_:
+                $this->error('include/require could not be resolved at compile time', $e);
+        }
+        $this->error('Unsupported expression ' . get_class($e), $e);
+    }
+
+    private function floatLit(float $v): string
+    {
+        if (is_nan($v)) {
+            return 'NAN';
+        }
+        if (is_infinite($v)) {
+            return $v > 0 ? 'INFINITY' : '(-INFINITY)';
+        }
+        $s = var_export($v, true);
+        return str_contains($s, '.') || str_contains($s, 'E') || str_contains($s, 'e') ? $s : "$s.0";
+    }
+
+    /** C mantiqiy (bool) ifoda: if/while va taqqoslashlar uchun */
+    private function cond(A\Expr $e): string
+    {
+        if ($e instanceof A\BoolLit) {
+            return $e->value ? 'true' : 'false';
+        }
+        if ($e instanceof A\Unary && $e->op === '!') {
+            return '!' . $this->condParen($e->expr);
+        }
+        if ($e instanceof A\Isset_) {
+            return $this->issetCond($e);
+        }
+        if ($e instanceof A\Instanceof_) {
+            return $this->instanceofCond($e);
+        }
+        if ($e instanceof A\Binary && in_array($e->op, self::COND_OPS, true)) {
+            $op = $e->op;
+            if (in_array($op, ['&&', 'and'], true)) {
+                return '(' . $this->cond($e->left) . ' && ' . $this->cond($e->right) . ')';
+            }
+            if (in_array($op, ['||', 'or'], true)) {
+                return '(' . $this->cond($e->left) . ' || ' . $this->cond($e->right) . ')';
+            }
+            if ($op === 'xor') {
+                return '(' . $this->cond($e->left) . ' != ' . $this->cond($e->right) . ')';
+            }
+            [$pre, [$l, $r]] = $this->ordered([$e->left, $e->right], [$this->expr($e->left), $this->expr($e->right)]);
+            $c = match ($op) {
+                '==' => "phpn_loose_eq($l, $r)",
+                '!=', '<>' => "!phpn_loose_eq($l, $r)",
+                '===' => "phpn_strict_eq($l, $r)",
+                '!==' => "!phpn_strict_eq($l, $r)",
+                '<' => "(phpn_cmp($l, $r) < 0)",
+                '<=' => "(phpn_cmp($l, $r) <= 0)",
+                '>' => "(phpn_cmp($r, $l) < 0)",
+                '>=' => "(phpn_cmp($r, $l) <= 0)",
+            };
+            return self::wrap($pre, $c);
+        }
+        return 'phpn_truthy(' . $this->expr($e) . ')';
+    }
+
+    private function condParen(A\Expr $e): string
+    {
+        $c = $this->cond($e);
+        return str_starts_with($c, '(') || str_starts_with($c, 'phpn_') ? $c : "($c)";
+    }
+
+    private function binary(A\Binary $e): string
+    {
+        $op = $e->op;
+        if (in_array($op, self::COND_OPS, true)) {
+            return 'phpn_bool(' . $this->cond($e) . ')';
+        }
+        if ($op === '.') {
+            return $this->concat($this->flattenConcat($e));
+        }
+        if ($op === '??') {
+            $t = $this->tmp();
+            return "({ Value $t = " . $this->quiet($e->left) . "; $t.t != T_NULL ? $t : " . $this->expr($e->right) . '; })';
+        }
+        [$pre, [$l, $r]] = $this->ordered([$e->left, $e->right], [$this->expr($e->left), $this->expr($e->right)]);
+        if ($op === '<=>') {
+            return self::wrap($pre, "phpn_int(phpn_cmp($l, $r))");
+        }
+        $fn = self::ARITH[$op] ?? $this->error("Unsupported operator $op", $e);
+        return self::wrap($pre, "$fn($l, $r)");
+    }
+
+    /** @return A\Expr[] */
+    private function flattenConcat(A\Expr $e): array
+    {
+        if ($e instanceof A\Binary && $e->op === '.') {
+            return array_merge($this->flattenConcat($e->left), $this->flattenConcat($e->right));
+        }
+        if ($e instanceof A\Interp) {
+            return $e->parts;
+        }
+        return [$e];
+    }
+
+    /** @param A\Expr[] $parts */
+    private function concat(array $parts): string
+    {
+        // ketma-ket literallarni birlashtirish
+        $merged = [];
+        foreach ($parts as $p) {
+            $last = end($merged);
+            if ($p instanceof A\StrLit && $last instanceof A\StrLit) {
+                $merged[key($merged)] = new A\StrLit($last->value . $p->value);
+            } elseif (!($p instanceof A\StrLit && $p->value === '')) {
+                $merged[] = $p;
+            }
+        }
+        $merged = array_values($merged);
+        if ($merged === []) {
+            return $this->strConst('');
+        }
+        if (count($merged) === 1) {
+            return 'phpn_to_str(' . $this->expr($merged[0]) . ')';
+        }
+        $c = array_map(fn ($p) => $this->expr($p), $merged);
+        [$pre, $c] = $this->ordered($merged, $c);
+        if (count($c) === 2) {
+            return self::wrap($pre, "phpn_concat({$c[0]}, {$c[1]})");
+        }
+        return self::wrap($pre, 'phpn_concat_n(' . count($c) . ', ' . $this->valueArray($c) . ')');
+    }
+
+    /** Ogohlantirishsiz o'qish (isset, ??, empty uchun) */
+    private function quiet(A\Expr $e): string
+    {
+        if ($e instanceof A\Index && $e->key !== null) {
+            return 'phpn_dim_get_quiet(' . $this->quiet($e->base) . ', ' . $this->expr($e->key) . ')';
+        }
+        if ($e instanceof A\PropFetch) {
+            return $this->propFetch($e, true);
+        }
+        return $this->expr($e);
+    }
+
+    private function issetCond(A\Isset_ $e): string
+    {
+        $parts = [];
+        foreach ($e->vars as $v) {
+            if ($v instanceof A\Variable) {
+                $parts[] = '(' . $this->var($v->name) . '.t != T_NULL)';
+            } elseif ($v instanceof A\Index && $v->key !== null) {
+                $parts[] = 'phpn_isset_dim(' . $this->quiet($v->base) . ', ' . $this->expr($v->key) . ')';
+            } elseif ($v instanceof A\PropFetch) {
+                [$pre, $n, $len] = $this->propName($v->name);
+                $o = $this->tmp();
+                $parts[] = "({ Value $o = " . $this->quiet($v->obj) . "; {$pre}phpn_prop_isset($o, $n, $len, NULL, " . $this->scopeC() . '); })';
+            } elseif ($v instanceof A\StaticPropFetch) {
+                $parts[] = '(' . $this->expr($v) . '.t != T_NULL)';
+            } else {
+                $this->error('Cannot use isset() on the result of an expression', $v);
+            }
+        }
+        return count($parts) === 1 ? $parts[0] : '(' . implode(' && ', $parts) . ')';
+    }
+
+    private function arrayLit(A\ArrayLit $e): string
+    {
+        $n = count($e->items);
+        if ($n === 0) {
+            return 'phpn_arr(8)';
+        }
+        $t = $this->tmp();
+        $code = "({ Value $t = phpn_arr($n); ";
+        foreach ($e->items as $item) {
+            if ($item === null) {
+                $this->error('Cannot use empty array elements in arrays', $e);
+            }
+            if ($item->unpack) {
+                $code .= "phpn_lit_spread(&$t, " . $this->expr($item->value) . '); ';
+            } elseif ($item->key === null) {
+                $code .= "phpn_lit_push(&$t, " . $this->copyExpr($item->value) . '); ';
+            } else {
+                $k = $this->tmp();
+                $code .= "{ Value $k = " . $this->expr($item->key) . "; phpn_lit_set(&$t, $k, " . $this->copyExpr($item->value) . '); } ';
+            }
+        }
+        return $code . "$t; })";
+    }
+
+    /** Yoziladigan joyga ko'rsatkich (Value*) */
+    private function lvalPtr(A\Expr $e): string
+    {
+        if ($e instanceof A\Variable) {
+            return $this->var($e->name, 'ptr');
+        }
+        if ($e instanceof A\Index) {
+            $base = $this->lvalPtr($e->base);
+            if ($e->key === null) {
+                return "phpn_dim_append_w($base)";
+            }
+            return "phpn_dim_w($base, " . $this->expr($e->key) . ')';
+        }
+        if ($e instanceof A\PropFetch) {
+            return $this->propPtr($e);
+        }
+        if ($e instanceof A\StaticPropFetch) {
+            return $this->staticPropPtr($e);
+        }
+        $this->error('Cannot use temporary expression in write context', $e);
+    }
+
+    /** Berilgan C qiymatini nishonga yozish (o'zgaruvchi, indeks yoki [list]) */
+    private function assignTo(A\Expr $target, string $cval): string
+    {
+        if ($target instanceof A\Variable) {
+            return 'phpn_assign(' . $this->var($target->name, 'ptr') . ", $cval)";
+        }
+        if ($target instanceof A\PropFetch && $this->thisSlot($target, true) === null) {
+            return $this->propAssign($target, $cval);
+        }
+        if ($target instanceof A\PropFetch && is_string($target->name)) {
+            [$slot, $p] = $this->scope->cls->findProp($target->name, $this->scope->cls);
+            if ($p['type'] !== null) {
+                $ty = $this->withClassScope($p['decl'], fn () => $this->typeC($p['type']));
+                $strict = $this->isStrict($target) ? 'true' : 'false';
+                $cval = "phpn_prop_check($cval, $ty, $strict, " . $this->cStr($p['decl']->name()) . ', ' . $this->cStr($p['name']) . ')';
+            }
+        }
+        if ($target instanceof A\Index) {
+            $t = $this->tmp();
+            $base = $this->lvalPtr($target->base);
+            if ($target->key === null) {
+                return "({ Value $t = $cval; phpn_dim_append_assign($base, $t); })";
+            }
+            return "({ Value $t = $cval; phpn_dim_assign($base, " . $this->expr($target->key) . ", $t); })";
+        }
+        if ($target instanceof A\PropFetch || $target instanceof A\StaticPropFetch) {
+            $t = $this->tmp();
+            return "({ Value $t = $cval; phpn_assign(" . $this->lvalPtr($target) . ", $t); })";
+        }
+        if ($target instanceof A\ArrayLit) {
+            return $this->destructure($target, $cval);
+        }
+        $this->error('Assignments can only happen to writable values', $target);
+    }
+
+    private function destructure(A\ArrayLit $target, string $cval): string
+    {
+        $s = $this->tmp();
+        $code = "({ Value $s = $cval; ";
+        $idx = 0;
+        $keyed = null;
+        foreach ($target->items as $item) {
+            if ($item === null) {
+                $idx++;
+                continue;
+            }
+            $isKeyed = $item->key !== null;
+            if ($keyed !== null && $keyed !== $isKeyed) {
+                $this->error('Cannot mix keyed and unkeyed array entries in assignments', $target);
+            }
+            $keyed = $isKeyed;
+            $key = $isKeyed ? $this->expr($item->key) : "phpn_int({$idx})";
+            $idx++;
+            $code .= $this->assignTo($item->value, "phpn_copy(phpn_dim_get($s, $key))") . '; ';
+        }
+        return $code . "$s; })";
+    }
+
+    private function assign(A\Assign $a): string
+    {
+        if ($a->op === null) {
+            if ($a->target instanceof A\ArrayLit) {
+                return $this->destructure($a->target, $this->expr($a->value));
+            }
+            return $this->assignTo($a->target, $this->copyExpr($a->value));
+        }
+        if ($a->op === '??') {
+            $cur = $this->tmp();
+            return "({ Value $cur = " . $this->quiet($a->target) . "; $cur.t != T_NULL ? $cur : "
+                . $this->assignTo($a->target, $this->copyExpr($a->value)) . '; })';
+        }
+        $r = $this->tmp();
+        $p = $this->tmp();
+        $rhs = $this->expr($a->value);
+        if ($a->op === '.') {
+            if ($a->target instanceof A\Variable) {
+                return 'phpn_concat_assign(' . $this->var($a->target->name, 'ptr') . ", $rhs)";
+            }
+            return "({ Value $r = $rhs; phpn_concat_assign(" . $this->lvalPtr($a->target) . ", $r); })";
+        }
+        $fn = self::ARITH[$a->op];
+        if ($a->target instanceof A\Variable) {
+            $lv = $this->var($a->target->name);
+            return "({ Value $r = $rhs; $lv = $fn($lv, $r); })";
+        }
+        return "({ Value $r = $rhs; Value *$p = " . $this->lvalPtr($a->target) . "; *$p = $fn(*$p, $r); })";
+    }
+
+    private function incDec(A\IncDec $e): string
+    {
+        $fn = $e->inc ? 'phpn_inc' : 'phpn_dec';
+        if ($e->target instanceof A\Variable) {
+            $lv = $this->var($e->target->name);
+            if ($e->prefix) {
+                return "($lv = $fn($lv))";
+            }
+            $t = $this->tmp();
+            return "({ Value $t = $lv; $lv = $fn($t); $t; })";
+        }
+        $p = $this->tmp();
+        $ptr = $this->lvalPtr($e->target);
+        if ($e->prefix) {
+            return "({ Value *$p = $ptr; *$p = $fn(*$p); })";
+        }
+        $t = $this->tmp();
+        return "({ Value *$p = $ptr; Value $t = *$p; *$p = $fn($t); $t; })";
+    }
+
+    private function constFetch(A\ConstFetch $e): string
+    {
+        $name = ltrim($e->name, '\\');
+        if (!isset($this->userConsts[$name]) && $e->fallback !== null) {
+            $name = $e->fallback;
+        }
+        if (isset($this->userConsts[$name])) {
+            return $this->userConsts[$name];
+        }
+        $c = Builtins::CONSTANTS[$name] ?? Builtins::CONSTANTS[strtoupper($name)] ?? null;
+        if ($c === null) {
+            $this->error("Undefined constant \"$name\"", $e);
+        }
+        return is_array($c) ? $this->strConst($c[1]) : $c;
+    }
+
+    /* ---------------- chaqiruvlar ---------------- */
+
+    private function call(A\Call $e): string
+    {
+        $name = ltrim($e->name, '\\');
+        $lc = strtolower($name);
+        if ($e->fallback !== null && !isset($this->functions[$lc])) {
+            $name = $e->fallback;
+            $lc = strtolower($name);
+        }
+        $hasSpread = false;
+        foreach ($e->args as $a) {
+            $hasSpread = $hasSpread || $a->unpack;
+        }
+        if ($lc === 'define') {
+            $c = $this->userConsts[$e->args[0]->value->value];
+            return "($c = " . $this->copyExpr($e->args[1]->value) . ', phpn_bool(true))';
+        }
+        if ($lc === 'defined') {
+            if (count($e->args) !== 1 || !($e->args[0]->value instanceof A\StrLit)) {
+                $this->error('defined() requires a string literal', $e);
+            }
+            $n = $e->args[0]->value->value;
+            return 'phpn_bool(' . (isset($this->userConsts[$n]) || isset(Builtins::CONSTANTS[$n]) ? 'true' : 'false') . ')';
+        }
+        if ($lc === 'get_class' && count($e->args) === 0) {
+            return $this->strConst($this->scope->cls?->name() ?? $this->error('get_class() without arguments must be called from within a class', $e));
+        }
+        if ($lc === 'get_called_class') {
+            return 'phpn_class_name(' . $this->calledC($e) . ')';
+        }
+        if ($lc === 'get_object_vars' && count($e->args) === 1) {
+            return 'phpn_get_object_vars(' . $this->expr($e->args[0]->value) . ', ' . $this->scopeC() . ')';
+        }
+        if (in_array($lc, ['compact', 'extract', 'func_get_args', 'func_num_args', 'get_defined_vars', 'eval'], true)) {
+            $this->error("$name() is not supported by the compiler", $e);
+        }
+        if (isset($this->functions[$lc])) {
+            if ($hasSpread) {
+                $a = $this->callArgs($e->args);
+                return self::wrap($a['pre'], 'fw_' . self::mangle($lc) . "(NULL, {$a['argc']}, {$a['argv']})");
+            }
+            return $this->userCall($this->functions[$lc], $e);
+        }
+        $bn = Builtins::resolve($lc);
+        if (isset(Builtins::REF_FUNCS[$bn])) {
+            return $this->refBuiltinCall($bn, $e);
+        }
+        if ($this->builtinMeta($bn) !== null) {
+            return $this->builtinCall($bn, $e);
+        }
+        $this->undefinedFunction($name, $e);
+    }
+
+    private function checkArity(string $name, array $meta, int $n, A\Node $node): void
+    {
+        [$min, $max] = $meta;
+        if ($n < $min) {
+            $this->error("Too few arguments to function $name(), $n passed and " . ($min === $max ? 'exactly' : 'at least') . " $min expected", $node);
+        }
+        if ($max >= 0 && $n > $max) {
+            $this->error("$name() expects " . ($min === $max ? 'exactly' : 'at most') . " $max argument" . ($max === 1 ? '' : 's') . ", $n given", $node);
+        }
+    }
+
+    private function builtinCall(string $name, A\Call $e): string
+    {
+        foreach ($e->args as $arg) {
+            if ($arg->name !== null) {
+                $this->error("Named arguments are not supported for built-in function $name() yet", $arg);
+            }
+        }
+        $a = $this->callArgs($e->args);
+        if ($a['n'] !== null) {
+            $this->checkArity($name, $this->builtinMeta($name), $a['n'], $e);
+            return self::wrap($a['pre'], "phpn_b_$name(NULL, {$a['argc']}, {$a['argv']})");
+        }
+        [$min, $max] = $this->builtinMeta($name);
+        $t = $this->tmp();
+        return "({ {$a['pre']}int $t = {$a['argc']}; phpn_argc_check(\"$name\", $t, $min, $max); phpn_b_$name(NULL, $t, {$a['argv']}); })";
+    }
+
+    private function refBuiltinCall(string $name, A\Call $e): string
+    {
+        $meta = Builtins::REF_FUNCS[$name];
+        $hasSpread = false;
+        foreach ($e->args as $i => $arg) {
+            if ($arg->unpack && $i <= ($meta[2] ?? 0)) {
+                $this->error("Argument unpacking is not supported for the by-reference argument of $name()", $arg);
+            }
+            $hasSpread = $hasSpread || $arg->unpack;
+        }
+        if (!$hasSpread) {
+            $this->checkArity($name, $meta, count($e->args), $e);
+        }
+        $refPos = $meta[2] ?? 0;
+        $p = $this->tmp();
+        $ptr = '(Value[]){PHPN_NULL}'; // havola argumenti berilmagan bo'lsa (masalan, preg_match($p, $s))
+        if (isset($e->args[$refPos])) {
+            $refArg = $e->args[$refPos]->value;
+            if (!self::isWritable($refArg)) {
+                $this->error("$name(): Argument #" . ($refPos + 1) . ' could not be passed by reference', $e);
+            }
+            $ptr = $this->lvalPtr($refArg);
+        }
+        $rest = $e->args;
+        array_splice($rest, $refPos, 1);
+        $a = $this->callArgs($rest);
+        return "({ {$a['pre']}Value *$p = $ptr; phpn_br_$name($p, {$a['argc']}, {$a['argv']}); })";
+    }
+
+    private function userCall(A\FunctionDecl $fn, A\Call $e): string
+    {
+        $args = $this->bindNamedArgs($e->args, $fn->params, $fn->name, $e, true);
+        $n = count($args);
+        $required = 0;
+        foreach ($fn->params as $i => $p) {
+            if ($p->default === null && !$p->variadic) {
+                $required = $i + 1;
+            }
+        }
+        if ($n < $required) {
+            $this->error("Too few arguments to function {$fn->name}(), $n passed and " .
+                ($required === count($fn->params) ? 'exactly' : 'at least') . " $required expected", $e);
+        }
+        $exprs = [];
+        $cvals = [];
+        $refs = [];
+        $variadicPos = null;
+        foreach ($fn->params as $i => $p) {
+            if ($p->variadic) {
+                $variadicPos = $i;
+                break;
+            }
+            if ($i < $n) {
+                $a = $args[$i]->value;
+                if ($p->byRef) {
+                    if (!self::isWritable($a)) {
+                        $this->error("{$fn->name}(): Argument #" . ($i + 1) . " (\${$p->name}) could not be passed by reference", $e);
+                    }
+                    $refs[$i] = $a;
+                    continue;
+                }
+                $exprs[$i] = $a;
+                $cvals[$i] = $this->copyExpr($a);
+            }
+        }
+        $extra = [];
+        if ($variadicPos !== null) {
+            for ($i = $variadicPos; $i < $n; $i++) {
+                $extra[] = $args[$i]->value;
+            }
+        }
+        // chapdan o'ngga hisoblash
+        $allExprs = array_values($exprs);
+        foreach ($extra as $x) {
+            $allExprs[] = $x;
+        }
+        $allC = array_values($cvals);
+        foreach ($extra as $x) {
+            $allC[] = $this->copyExpr($x);
+        }
+        [$pre, $ordered] = $this->ordered($allExprs, $allC);
+        $k = 0;
+        foreach (array_keys($exprs) as $i) {
+            $cvals[$i] = $ordered[$k++];
+        }
+        $extraC = array_slice($ordered, $k);
+
+        $final = [];
+        foreach ($fn->params as $i => $p) {
+            if ($p->variadic) {
+                $t = $this->tmp();
+                $arr = "({ Value $t = phpn_arr(" . max(1, count($extraC)) . '); ';
+                foreach ($extraC as $x) {
+                    $arr .= "phpn_lit_push(&$t, $x); ";
+                }
+                $final[] = $arr . "$t; })";
+                break;
+            }
+            if (isset($refs[$i])) {
+                $final[] = $this->lvalPtr($refs[$i]);
+            } elseif (isset($cvals[$i])) {
+                $final[] = $cvals[$i];
+            } elseif ($p->byRef) {
+                $final[] = '(Value[]){PHPN_NULL}';
+            } else {
+                $final[] = $this->constExpr($p->default);
+            }
+        }
+        return self::wrap($pre, $this->fnCName(strtolower($fn->name)) . '(' . implode(', ', $final) . ')');
+    }
+
+    private function callValue(A\CallValue $e): string
+    {
+        $a = $this->callArgs($e->args, [$e->callee], $this->closureRefPos);
+        return self::wrap($a['pre'], "phpn_call_value({$a['lead'][0]}, {$a['argc']}, {$a['argv']})");
+    }
+
+    private function closure(A\Closure $c): string
+    {
+        $id = ++$this->closureN;
+        $cname = "cl_$id";
+        $captures = $this->closureCaptures($c);
+        $paramNames = array_map(fn (A\Param $p) => $p->name, $c->params);
+        if ($c->isArrow) {
+            $captures = array_values(array_filter($captures, fn ($n) => !in_array($n, $paramNames, true)));
+        }
+
+        // tashqi sohadan qiymatlarni olish (closure yaratilgan paytdagi qiymat)
+        if (in_array('this', $captures, true)) {
+            $this->error('Cannot use $this as lexical variable', $c);
+        }
+        $byRefUses = [];
+        foreach ($c->uses as $u) {
+            if ($u->byRef) {
+                $byRefUses[$u->name] = true;
+            }
+        }
+        $this->closureByRef = $byRefUses;
+        // use (&$x): tashqi qutiga ko'rsatkich (int sifatida; konservativ GC uni ko'radi)
+        $capC = array_map(fn ($n) => isset($byRefUses[$n])
+            ? 'phpn_int((int64_t)(intptr_t)' . $this->var($n, 'ptr') . ')'
+            : 'phpn_copy(' . $this->var($n) . ')', $captures);
+        $outer = $this->scope;
+        $bindThis = $outer->thisC !== null && !$c->isStatic;
+        if ($outer->cls !== null) {
+            $create = "phpn_closure_bound($cname, " . ($bindThis ? $outer->thisC : 'PHPN_NULL') . ", &{$outer->cls->cname}, "
+                . ($outer->calledC ?? 'NULL') . ', ' . count($captures) . ', ' . $this->valueArray($capC) . ')';
+        } else {
+            $create = "phpn_closure_new($cname, \"{closure}\", " . count($captures) . ', ' . $this->valueArray($capC) . ')';
+        }
+
+        // closure tanasini alohida C funksiya sifatida generatsiya qilish
+        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack];
+        $this->scope = new Scope('closure', "closure$id");
+        $this->scope->cls = $outer->cls;
+        $this->scope->thisC = $bindThis ? 'self_->this_' : null;
+        $this->scope->calledC = $outer->calledC !== null ? 'self_->called' : null;
+        $this->tryStack = [];
+        $this->loops = [];
+        $this->out = [];
+        $this->indent = 1;
+        $this->emit('(void)self_;');
+        $this->emitFrame($c->ns !== '' ? $c->ns . '\\{closure}' : '{closure}', $outer->cls?->name(), $bindThis ? '->' : '::');
+        [$checks, $args] = $this->dynamicParams('{closure}', $c->params, false);
+        foreach (explode("\n", rtrim($checks)) as $line) {
+            $this->out[] = $line;
+        }
+        foreach ($c->params as $i => $p) {
+            if ($p->byRef) {
+                $this->emit('Value *' . $this->bindRefParam($p->name) . " = {$args[$i]};");
+            } else {
+                $this->emit('Value ' . $this->bindLocal($p->name) . " = {$args[$i]};");
+            }
+        }
+        $this->emitParamChecks($c->params, '{closure}', $c);
+        $this->setReturnType($c->returnType, '{closure}', $c);
+        $closureBody = $c->isArrow ? [new A\Return_($c->arrowExpr)] : $c->body;
+        if (self::containsYield($closureBody)) {
+            $gb = "gbc_$id";
+            $vals = array_map(fn ($p) => $this->var($p->name), $c->params);
+            $this->emit("return phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', self_->this_, self_->called, self_);');
+            $sig = "static Value $cname(PClosure *self_, int argc, Value *argv)";
+            $this->protos[] = "$sig;";
+            $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
+            $cls = $outer->cls;
+            [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack] = $saved;
+            $this->genGeneratorBody($gb, $c->params, $closureBody, $cls, $bindThis, $outer->calledC !== null, $captures, '{closure}');
+            return $create;
+        }
+        foreach ($captures as $i => $name) {
+            if (in_array($name, $paramNames, true)) {
+                $this->error("Cannot use lexical variable \$$name as a parameter name", $c);
+            }
+            if (isset($byRefUses[$name])) {
+                $this->emit('Value *' . $this->bindRefParam($name) . " = (Value *)(intptr_t)self_->cap[$i].i;");
+            } else {
+                $this->emit('Value ' . $this->bindLocal($name) . " = phpn_copy(self_->cap[$i]);");
+            }
+        }
+        if ($c->isArrow) {
+            $this->emit('PHPN_STMT(' . (($c->arrowExpr->fileIdx << 24) | ($c->arrowExpr->line ?: $c->line)) . ');');
+            $this->emit('return ' . $this->checkReturn($this->copyExpr($c->arrowExpr), $c->arrowExpr) . ';');
+        } else {
+            $locals = $this->bindFunctionScope($c->body, "closure$id", array_merge($paramNames, $captures));
+            foreach ($locals as $lc) {
+                $this->emit($this->declLine($lc));
+            }
+            $this->escapeIfTry($c->body, []);
+            $this->stmts($c->body);
+            $this->emit($this->implicitReturn());
+        }
+        $sig = "static Value $cname(PClosure *self_, int argc, Value *argv)";
+        $this->protos[] = "$sig;";
+        $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
+        [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack] = $saved;
+        return $create;
+    }
+
+    private function match(A\Match_ $m): string
+    {
+        $s = $this->tmp();
+        $r = $this->tmp();
+        $code = "({ Value $s = " . $this->expr($m->subject) . "; Value $r; ";
+        $default = null;
+        $first = true;
+        foreach ($m->arms as $arm) {
+            if ($arm->conds === null) {
+                if ($default !== null) {
+                    $this->error('Match expressions may only contain one default arm', $arm);
+                }
+                $default = $arm;
+                continue;
+            }
+            $conds = array_map(fn ($c) => "phpn_strict_eq($s, " . $this->expr($c) . ')', $arm->conds);
+            $code .= ($first ? '' : 'else ') . 'if (' . implode(' || ', $conds) . ") $r = " . $this->expr($arm->body) . '; ';
+            $first = false;
+        }
+        $fallback = $default !== null ? "$r = " . $this->expr($default->body) . ';' : "phpn_match_error($s);";
+        $code .= $first ? "$fallback " : "else { $fallback } ";
+        return $code . "$r; })";
+    }
+
+    /* ======================= yig'ish ======================= */
+
+    private function assemble(array $mainBody): string
+    {
+        $src = [];
+        $src[] = '/* phpn tomonidan generatsiya qilingan: ' . basename($this->file) . ' */';
+        $src[] = '#include "phpn.h"';
+        $src[] = '#include <math.h>';
+        $src[] = '#include <stdio.h>';
+        $src[] = '';
+        $src[] = '/* standart kutubxona */';
+        foreach ($this->allBuiltins() as $name => $_) {
+            $src[] = "PHPN_BUILTIN($name);";
+        }
+        foreach (Builtins::REF_FUNCS as $name => $_) {
+            $src[] = "PHPN_BUILTIN_REF($name);";
+        }
+        $src[] = '';
+        $src[] = 'static Value K[' . max(1, count($this->strConsts)) . '];';
+        foreach (array_keys($this->globals) as $g) {
+            $src[] = 'static Value ' . (isset($this->boxedGlobals[$g]) ? '*' : '') . 'g_' . self::mangle((string)$g) . ';';
+        }
+        foreach ($this->userConsts as $c) {
+            $src[] = "static Value $c;";
+        }
+        foreach ($this->staticDecls as $d) {
+            $src[] = $d;
+        }
+        $src[] = '';
+        foreach ($this->protos as $p) {
+            $src[] = $p;
+        }
+        $src[] = '';
+        $src[] = '/* inline keshlar */';
+        foreach ($this->cacheDecls as $d) {
+            $src[] = $d;
+        }
+        $src[] = '';
+        $src[] = '/* klasslar */';
+        foreach ($this->classes as $c) {
+            $src[] = "PClass {$c->cname};";
+        }
+        $src[] = 'extern PClass cls_Traversable;';
+        $src[] = '/* turlar */';
+        foreach ($this->typeDefs as $d) {
+            $src[] = $d;
+        }
+        foreach ($this->classDefs as $d) {
+            $src[] = $d;
+        }
+        $src[] = 'const char *const phpn_files[] = {' . implode(', ', array_map(fn ($f) => $this->cStr($f), $this->files ?: [$this->file])) . '};';
+        $strictRow = [];
+        foreach (($this->files ?: [$this->file]) as $i => $_) {
+            $strictRow[] = isset($this->strictFiles[$i]) ? 'true' : 'false';
+        }
+        $src[] = 'const bool phpn_files_strict[] = {' . implode(', ', $strictRow) . '};';
+        $src[] = 'const PClassEntry phpn_class_table[] = {';
+        foreach ($this->classes as $c) {
+            $src[] = '    {' . $this->cStr($c->name()) . ", &{$c->cname}},";
+        }
+        $src[] = '};';
+        $src[] = 'const int phpn_class_table_len = ' . count($this->classes) . ';';
+        $src[] = '';
+        $src[] = 'static void phpn_consts_init(void) {';
+        foreach ($this->strConsts as $s => $i) {
+            $s = (string)$s;
+            $src[] = "    K[$i] = phpn_str(" . $this->cStr($s) . ', ' . strlen($s) . ');';
+        }
+        $src[] = '}';
+        $src[] = '';
+        foreach ($this->defs as $d) {
+            $src[] = $d;
+        }
+        $src[] = 'static void phpn_classes_init(void) {';
+        foreach ($this->classInit as $l) {
+            $src[] = $l;
+        }
+        $src[] = '}';
+        $src[] = '';
+        $src[] = 'static void phpn_main(void) {';
+        foreach ($mainBody as $l) {
+            $src[] = $l;
+        }
+        $src[] = '}';
+        $src[] = '';
+        $src[] = 'const PFuncEntry phpn_func_table[] = {';
+        $count = 0;
+        foreach ($this->functions as $lc => $fn) {
+            $src[] = '    {' . $this->cStr($lc) . ', fw_' . self::mangle($lc) . '},';
+            $count++;
+        }
+        foreach ($this->allBuiltins() as $name => $_) {
+            $src[] = '    {' . $this->cStr($name) . ", phpn_b_$name},";
+            $count++;
+        }
+        foreach (Builtins::ALIASES as $alias => $target) {
+            if (isset(Builtins::FUNCS[$target])) {
+                $src[] = '    {' . $this->cStr($alias) . ", phpn_b_$target},";
+                $count++;
+            }
+        }
+        $src[] = '};';
+        $src[] = "const int phpn_func_table_len = $count;";
+        $src[] = '';
+        $src[] = 'static void phpn_register_roots(void) {';
+        $src[] = '    phpn_gc_add_root(K, sizeof K);';
+        foreach (array_keys($this->globals) as $g) {
+            $src[] = '    phpn_gc_add_root(&g_' . self::mangle((string)$g) . ', sizeof(Value));';
+        }
+        foreach ($this->userConsts as $c) {
+            $src[] = "    phpn_gc_add_root(&$c, sizeof(Value));";
+        }
+        foreach (array_unique($this->gcRoots) as $r) {
+            $src[] = "    phpn_gc_add_root(&$r, sizeof(Value));";
+        }
+        $src[] = '}';
+        $src[] = '';
+        $src[] = '#ifdef PHPN_LIB';
+        $src[] = 'int phpn_app_main(int argc, char **argv) {  /* Android: JNI orqali chaqiriladi */';
+        $src[] = '#else';
+        $src[] = 'int main(int argc, char **argv) {';
+        $src[] = '#endif';
+        $src[] = '    phpn_gc_stack_bottom_hint = __builtin_frame_address(0);';
+        $src[] = '    phpn_init(argc, argv);';
+        $src[] = '    phpn_register_roots();';
+        $src[] = '    phpn_consts_init();';
+        $src[] = '    phpn_file = ' . $this->cStr((string)(realpath($this->file) ?: $this->file)) . ';';
+        $src[] = '    phpn_classes_init();';
+        $src[] = '    phpn_main();';
+        $src[] = '    phpn_shutdown();';
+        $src[] = '    return 0;';
+        $src[] = '}';
+        return implode("\n", $src) . "\n";
+    }
+}

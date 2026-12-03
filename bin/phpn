@@ -1,0 +1,174 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+require __DIR__ . '/../src/autoload.php';
+
+use Phpn\CompileError;
+use Phpn\Driver;
+
+const USAGE = <<<TXT
+phpn — PHP sintaksisidagi kodni native dasturga kompilyatsiya qiluvchi vosita
+
+Foydalanish:
+  phpn build <fayl.php> [-o chiqish] [-O0|-O1|-O2|-O3] [--target native|android-arm64] [--ui x11|headless] [--cc kompilyator] [-v]
+  phpn run [--target android-arm64] <fayl.php> [argumentlar...]   (android: qemu-aarch64 orqali)
+  phpn apk <fayl.php> [-o ilova.apk] [--name "Ilova nomi"]      Android ilovasi (ARM64, imzolangan)
+  phpn emit-c <fayl.php>        Generatsiya qilingan C kodni chiqarish
+  phpn check <fayl.php> [--format=json]   Faqat tekshirish (json: muharrirlar uchun)
+  phpn init [nom]               Joriy papkada phpn.json yaratish
+  phpn install                  phpn.json'dagi bog'liqliklarni vendor/ ga o'rnatish
+
+Muhit o'zgaruvchilari:
+  CC           C kompilyator (standart: cc). Masalan, Android NDK clang.
+  CFLAGS       Qo'shimcha C flaglari (masalan, --target=aarch64-linux-android24)
+  PHPN_CACHE   Runtime keshi joylashuvi
+  PHPN_KEEP_C  1 bo'lsa, generatsiya qilingan .c fayl o'chirilmaydi
+
+TXT;
+
+function fail(string $msg, int $code = 1): never
+{
+    fwrite(STDERR, $msg . "\n");
+    exit($code);
+}
+
+$args = array_slice($argv, 1);
+$cmd = array_shift($args);
+if ($cmd === null || in_array($cmd, ['-h', '--help', 'help'], true)) {
+    fwrite(STDOUT, USAGE);
+    exit($cmd === null ? 1 : 0);
+}
+
+$driver = new Driver(dirname(__DIR__));
+
+try {
+    switch ($cmd) {
+        case 'build':
+            $file = null;
+            $out = null;
+            while ($args) {
+                $a = array_shift($args);
+                if ($a === '-o') {
+                    $out = array_shift($args) ?? fail('-o requires a value');
+                } elseif (preg_match('/^-O[0-3s]$/', $a)) {
+                    $driver->optLevel = $a;
+                } elseif ($a === '--cc') {
+                    $driver->cc = array_shift($args) ?? fail('--cc requires a value');
+                } elseif ($a === '-v') {
+                    $driver->verbose = true;
+                } elseif ($a === '--target') {
+                    $driver->setTarget(array_shift($args) ?? fail('--target requires a value'));
+                } elseif ($a === '--ui') {
+                    $driver->uiBackend = array_shift($args) ?? fail('--ui requires a value (x11, headless, android)');
+                } elseif ($file === null) {
+                    $file = $a;
+                } else {
+                    fail("unknown argument: $a");
+                }
+            }
+            $file ?? fail(USAGE);
+            $out ??= preg_replace('/\.php$/', '', basename($file));
+            $driver->build($file, $out);
+            break;
+
+        case 'run':
+            while (in_array($args[0] ?? '', ['--target', '--ui'], true)) {
+                $opt = array_shift($args);
+                $val = array_shift($args) ?? fail("$opt requires a value");
+                if ($opt === '--target') {
+                    $driver->setTarget($val);
+                } else {
+                    $driver->uiBackend = $val;
+                }
+            }
+            $file = array_shift($args) ?? fail(USAGE);
+            $bin = sys_get_temp_dir() . '/phpn-run-' . getmypid() . '-' . bin2hex(random_bytes(4));
+            $driver->build($file, $bin);
+            $runner = $driver->target === 'android-arm64' ? 'qemu-aarch64-static ' : '';
+            $cmdline = $runner . escapeshellarg($bin) . ' ' . implode(' ', array_map('escapeshellarg', $args));
+            passthru($cmdline, $code);
+            @unlink($bin);
+            exit($code);
+
+        case 'apk':
+            $file = null;
+            $out = null;
+            $name = null;
+            while ($args) {
+                $a = array_shift($args);
+                if ($a === '-o') {
+                    $out = array_shift($args) ?? fail('-o requires a value');
+                } elseif ($a === '--name') {
+                    $name = array_shift($args) ?? fail('--name requires a value');
+                } elseif ($a === '-v') {
+                    $driver->verbose = true;
+                } else {
+                    $file = $a;
+                }
+            }
+            $file ?? fail(USAGE);
+            $base = preg_replace('/\.php$/', '', basename($file));
+            $driver->buildApk($file, $out ?? "$base.apk", $name ?? ucfirst($base));
+            echo 'APK: ', $out ?? "$base.apk", "\n";
+            break;
+
+        case 'emit-c':
+            $file = array_shift($args) ?? fail(USAGE);
+            echo $driver->compileToC($file);
+            break;
+
+        case 'check':
+            $json = in_array('--format=json', $args, true);
+            $args = array_values(array_filter($args, fn ($a) => $a !== '--format=json'));
+            $file = array_shift($args) ?? fail(USAGE);
+            if (!$json) {
+                $driver->compileToC($file);
+                echo "OK: $file\n";
+                break;
+            }
+            try {
+                $driver->compileToC($file);
+                echo json_encode(['ok' => true, 'diagnostics' => []]), "\n";
+            } catch (CompileError $e) {
+                [$col, $len] = $e->columnSpan();
+                echo json_encode(['ok' => false, 'diagnostics' => [[
+                    'file' => $e->srcFile, 'line' => $e->srcLine, 'col' => $col, 'endCol' => $col + $len,
+                    'message' => $e->getMessage(), 'hint' => $e->hint, 'severity' => 'error',
+                ]]], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), "\n";
+                exit(1);
+            }
+            break;
+
+        case 'init':
+            if (is_file('phpn.json')) {
+                fail('phpn.json allaqachon mavjud');
+            }
+            $name = $args[0] ?? (get_current_user() . '/' . basename(getcwd()));
+            file_put_contents('phpn.json', json_encode([
+                'name' => $name,
+                'autoload' => ['psr-4' => ['App\\' => 'src/']],
+                'require' => new stdClass(),
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+            @mkdir('src');
+            echo "phpn.json yaratildi ($name)\n";
+            break;
+
+        case 'install':
+            $dir = getcwd();
+            while (!is_file("$dir/phpn.json") && dirname($dir) !== $dir) {
+                $dir = dirname($dir);
+            }
+            is_file("$dir/phpn.json") || fail('phpn.json topilmadi (phpn init bilan yarating)');
+            $log = Phpn\Packages::install($dir);
+            echo $log ? "O'rnatildi:\n" . implode("\n", $log) . "\n" : "Bog'liqliklar yo'q\n";
+            echo "phpn.lock yangilandi\n";
+            break;
+
+        default:
+            fail("unknown command: $cmd\n\n" . USAGE);
+    }
+} catch (CompileError $e) {
+    fail($e->pretty(getenv('PHPN_COLOR') === '1' || (getenv('NO_COLOR') === false && stream_isatty(STDERR))));
+}

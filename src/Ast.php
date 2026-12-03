@@ -1,0 +1,304 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Phpn\Ast;
+
+abstract class Node
+{
+    public int $line = 0;
+    /** qaysi fayldan (Driver::$files indeksi) */
+    public int $fileIdx = 0;
+}
+
+abstract class Expr extends Node
+{
+}
+
+abstract class Stmt extends Node
+{
+}
+
+/* ======================= ifodalar ======================= */
+
+final class IntLit extends Expr { public function __construct(public int $value) {} }
+final class FloatLit extends Expr { public function __construct(public float $value) {} }
+final class StrLit extends Expr { public function __construct(public string $value) {} }
+final class BoolLit extends Expr { public function __construct(public bool $value) {} }
+final class NullLit extends Expr {}
+
+/** "Salom $ism!" — qismlar: StrLit yoki istalgan Expr */
+final class Interp extends Expr { /** @param Expr[] $parts */ public function __construct(public array $parts) {} }
+
+final class Variable extends Expr { public function __construct(public string $name) {} }
+
+/** $a[key] yoki $a[] (key === null) */
+final class Index extends Expr { public function __construct(public Expr $base, public ?Expr $key) {} }
+
+final class ArrayItem extends Node
+{
+    public function __construct(public ?Expr $key, public Expr $value, public bool $unpack = false) {}
+}
+
+/** [..] yoki array(..); destrukturizatsiyada elementlar null bo'lishi mumkin */
+final class ArrayLit extends Expr { /** @param (ArrayItem|null)[] $items */ public function __construct(public array $items, public bool $isList = false) {} }
+
+/** $x = v, $x += v ($op = '+'), ... */
+final class Assign extends Expr { public function __construct(public Expr $target, public Expr $value, public ?string $op = null) {} }
+
+final class Binary extends Expr { public function __construct(public string $op, public Expr $left, public Expr $right) {} }
+final class Unary extends Expr { public function __construct(public string $op, public Expr $expr) {} }
+final class Cast extends Expr { public function __construct(public string $type, public Expr $expr) {} }
+final class IncDec extends Expr { public function __construct(public Expr $target, public bool $inc, public bool $prefix) {} }
+final class Ternary extends Expr { public function __construct(public Expr $cond, public ?Expr $then, public Expr $else) {} }
+
+final class Arg extends Node { public function __construct(public Expr $value, public bool $unpack = false, public ?string $name = null) {} }
+
+/** $a = &$b */
+/** named arguments'da o'tkazib yuborilgan parametr: chaqirilgan tomon standart qiymatni oladi */
+final class DefaultArg extends Expr {}
+
+final class AssignRef extends Expr { public function __construct(public Expr $target, public Expr $source) {} }
+
+/** strlen(...), $obj->m(...), Foo::bar(...) — first-class callable */
+final class FirstClassCallable extends Expr { public function __construct(public Expr $call) {} }
+
+/** nom bilan chaqiruv: foo(1, 2) */
+final class Call extends Expr
+{
+    /** @param Arg[] $args @param ?string $fallback namespace ichida topilmasa global nom */
+    public function __construct(public string $name, public array $args, public ?string $fallback = null) {}
+}
+
+/** qiymat orqali chaqiruv: $f(1, 2) */
+final class CallValue extends Expr { /** @param Arg[] $args */ public function __construct(public Expr $callee, public array $args) {} }
+
+final class ConstFetch extends Expr { public function __construct(public string $name, public ?string $fallback = null) {} }
+final class Isset_ extends Expr { /** @param Expr[] $vars */ public function __construct(public array $vars) {} }
+final class Empty_ extends Expr { public function __construct(public Expr $expr) {} }
+final class Exit_ extends Expr { public function __construct(public ?Expr $expr) {} }
+final class Print_ extends Expr { public function __construct(public Expr $expr) {} }
+
+final class Param extends Node
+{
+    public function __construct(
+        public string $name,
+        public ?Expr $default = null,
+        public bool $byRef = false,
+        public bool $variadic = false,
+        public ?string $type = null,
+        public int $promote = 0,          // konstruktorda xossaga aylantirish: VIS_* (0 = yo'q)
+        public bool $promoteReadonly = false,
+    ) {}
+}
+
+final class ClosureUse extends Node { public function __construct(public string $name, public bool $byRef = false) {} }
+
+final class Closure extends Expr
+{
+    public ?string $returnType = null;
+    /** stack trace uchun: e'lon qilingan namespace */
+    public string $ns = '';
+
+    /**
+     * @param Param[] $params
+     * @param ClosureUse[] $uses
+     * @param Stmt[]|null $body
+     */
+    public function __construct(
+        public array $params,
+        public array $uses,
+        public ?array $body,
+        public ?Expr $arrowExpr,
+        public bool $isArrow,
+        public bool $isStatic = false,
+    ) {}
+}
+
+final class MatchArm extends Node { /** @param Expr[]|null $conds null = default */ public function __construct(public ?array $conds, public Expr $body) {} }
+final class Match_ extends Expr { /** @param MatchArm[] $arms */ public function __construct(public Expr $subject, public array $arms) {} }
+
+/* ======================= operatorlar (statement) ======================= */
+
+final class Echo_ extends Stmt { /** @param Expr[] $exprs */ public function __construct(public array $exprs) {} }
+final class ExprStmt extends Stmt { public function __construct(public Expr $expr) {} }
+final class InlineHtml extends Stmt { public function __construct(public string $text) {} }
+final class Block extends Stmt { /** @param Stmt[] $stmts */ public function __construct(public array $stmts) {} }
+final class Nop extends Stmt {}
+
+final class If_ extends Stmt
+{
+    /**
+     * @param Stmt[] $then
+     * @param array<array{0: Expr, 1: Stmt[]}> $elseifs
+     * @param Stmt[]|null $else
+     */
+    public function __construct(public Expr $cond, public array $then, public array $elseifs, public ?array $else) {}
+}
+
+final class While_ extends Stmt { public function __construct(public Expr $cond, public array $body) {} }
+final class DoWhile extends Stmt { public function __construct(public array $body, public Expr $cond) {} }
+
+final class For_ extends Stmt
+{
+    /** @param Expr[] $init @param Expr[] $cond @param Expr[] $step @param Stmt[] $body */
+    public function __construct(public array $init, public array $cond, public array $step, public array $body) {}
+}
+
+final class Foreach_ extends Stmt
+{
+    public function __construct(public Expr $subject, public ?Expr $keyVar, public Expr $valueVar, public bool $byRef, public array $body) {}
+}
+
+final class SwitchCase extends Node { /** @param Stmt[] $body */ public function __construct(public ?Expr $cond, public array $body) {} }
+final class Switch_ extends Stmt { /** @param SwitchCase[] $cases */ public function __construct(public Expr $subject, public array $cases) {} }
+
+final class Break_ extends Stmt { public function __construct(public int $levels = 1) {} }
+final class Continue_ extends Stmt { public function __construct(public int $levels = 1) {} }
+final class Return_ extends Stmt { public function __construct(public ?Expr $expr) {} }
+
+final class FunctionDecl extends Stmt
+{
+    public ?string $returnType = null;
+
+    /** @param Param[] $params @param Stmt[] $body */
+    public function __construct(public string $name, public array $params, public array $body, public bool $byRefReturn = false) {}
+}
+
+final class Unset_ extends Stmt { /** @param Expr[] $targets */ public function __construct(public array $targets) {} }
+final class Global_ extends Stmt { /** @param string[] $names */ public function __construct(public array $names) {} }
+final class StaticVar extends Stmt { /** @param array<array{0: string, 1: ?Expr}> $vars */ public function __construct(public array $vars) {} }
+final class ConstDecl extends Stmt { /** @param array<array{0: string, 1: Expr}> $consts */ public function __construct(public array $consts) {} }
+
+/* ======================= klasslar ======================= */
+
+final class Vis
+{
+    public const PUBLIC = 1;
+    public const PROTECTED = 2;
+    public const PRIVATE = 4;
+
+    public static function name(int $v): string
+    {
+        return match ($v) { self::PRIVATE => 'private', self::PROTECTED => 'protected', default => 'public' };
+    }
+}
+
+final class ClassConst extends Node { public function __construct(public string $name, public Expr $value, public int $vis = Vis::PUBLIC) {} }
+
+final class PropDecl extends Node
+{
+    public function __construct(
+        public string $name,
+        public ?Expr $default,
+        public int $vis,
+        public bool $static,
+        public bool $readonly,
+        public ?string $type,
+    ) {}
+}
+
+final class MethodDecl extends Node
+{
+    public ?string $returnType = null;
+
+    /** @param Param[] $params @param Stmt[]|null $body */
+    public function __construct(
+        public string $name,
+        public array $params,
+        public ?array $body,
+        public int $vis,
+        public bool $static,
+        public bool $abstract,
+        public bool $final,
+    ) {}
+}
+
+final class ClassDecl extends Stmt
+{
+    public const ABSTRACT = 1;
+    public const INTERFACE = 2;
+    public const FINAL = 4;
+    public const READONLY = 8;
+    public const TRAIT = 16;
+    public const ENUM = 32;
+
+    /** @var string[] ishlatilgan trait'lar */
+    public array $traits = [];
+    /** @var array insteadof/as qoidalari */
+    public array $traitRules = [];
+    /** @var array<array{0: string, 1: ?Expr, 2: int}> enum case'lari */
+    public array $cases = [];
+    public ?string $enumType = null;
+
+    /**
+     * @param string[] $interfaces
+     * @param ClassConst[] $consts
+     * @param PropDecl[] $props
+     * @param MethodDecl[] $methods
+     */
+    public function __construct(
+        public string $name,
+        public ?string $parent,
+        public array $interfaces,
+        public int $flags,
+        public array $consts,
+        public array $props,
+        public array $methods,
+        public bool $isPrelude = false,
+    ) {}
+}
+
+/** Klassga havola: nom (self/static/parent ham) yoki dinamik ifoda */
+final class New_ extends Expr
+{
+    public ?ClassDecl $anonClass = null;
+    /** @param Arg[] $args */
+    public function __construct(public string|Expr $class, public array $args) {}
+}
+final class PropFetch extends Expr { public function __construct(public Expr $obj, public string|Expr $name, public bool $nullsafe = false) {} }
+final class MethodCall extends Expr
+{
+    /** @param Arg[] $args */
+    public function __construct(public Expr $obj, public string|Expr $name, public array $args, public bool $nullsafe = false) {}
+}
+final class StaticCall extends Expr { /** @param Arg[] $args */ public function __construct(public string|Expr $class, public string $name, public array $args) {} }
+final class StaticPropFetch extends Expr { public function __construct(public string|Expr $class, public string $name) {} }
+final class ClassConstFetch extends Expr { public function __construct(public string|Expr $class, public string $name) {} }
+final class Instanceof_ extends Expr { public function __construct(public Expr $expr, public string|Expr $class) {} }
+/** @ifoda — ogohlantirishlarni o'chirish */
+final class Silence extends Expr { public function __construct(public Expr $expr) {} }
+final class Clone_ extends Expr { public function __construct(public Expr $expr) {} }
+final class Throw_ extends Expr { public function __construct(public Expr $expr) {} }
+/** __CLASS__, __FUNCTION__, __METHOD__ — kompilyator kontekstidan aniqlanadi */
+final class MagicConst extends Expr { public function __construct(public string $name, public ?string $resolved = null) {} }
+
+final class CatchClause extends Node { /** @param string[] $types @param Stmt[] $body */ public function __construct(public array $types, public ?string $var, public array $body) {} }
+final class Try_ extends Stmt
+{
+    /** @param Stmt[] $body @param CatchClause[] $catches @param Stmt[]|null $finally */
+    public function __construct(public array $body, public array $catches, public ?array $finally) {}
+}
+
+/* ======================= namespace va include ======================= */
+
+/** namespace A\B; (body === null) yoki namespace A\B { ... } */
+final class Namespace_ extends Stmt { /** @param Stmt[]|null $body */ public function __construct(public string $name, public ?array $body) {} }
+
+/** use A\B as C; use function ...; use const ...; — elementlar: [nom, alias, tur] */
+final class Use_ extends Stmt { /** @param array<array{0: string, 1: string, 2: string}> $items */ public function __construct(public array $items) {} }
+
+/** include/require/include_once/require_once ifodasi (kompilyatsiya paytida ochiladi) */
+final class Include_ extends Expr { public function __construct(public Expr $path, public string $kind) {} }
+
+/** Ochilgan include: fayl kodi joyiga qo'yiladi (o'zgaruvchilar sohasi umumiy) */
+final class IncludeBlock extends Expr
+{
+    /** @param Stmt[] $stmts @param ?int $onceId _once uchun global bayroq raqami */
+    public function __construct(public array $stmts, public ?int $onceId, public string $path, public bool $guardOnly = false) {}
+}
+
+/* ======================= generatorlar ======================= */
+
+final class Yield_ extends Expr { public function __construct(public ?Expr $key, public ?Expr $value) {} }
+final class YieldFrom extends Expr { public function __construct(public Expr $expr) {} }

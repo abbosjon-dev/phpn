@@ -1,0 +1,279 @@
+/* phpn: generatorlar (yield). Har bir generator o'z stekida ishlaydi;
+ * kontekst almashtirish assemblerda yozilgan (x86_64 va aarch64 — Linux, Android, macOS/iOS). */
+#include "phpn.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+/* ---------- kontekst almashtirish: void phpn_ctx_switch(void **save_sp, void *new_sp) ---------- */
+#if defined(__APPLE__)
+#define SYM(x) "_" #x
+#else
+#define SYM(x) #x
+#endif
+
+#if defined(__x86_64__)
+__asm__(".text\n"
+        ".globl " SYM(phpn_ctx_switch) "\n"
+        SYM(phpn_ctx_switch) ":\n"
+        "  pushq %rbp\n  pushq %rbx\n  pushq %r12\n  pushq %r13\n  pushq %r14\n  pushq %r15\n"
+        "  movq %rsp, (%rdi)\n"
+        "  movq %rsi, %rsp\n"
+        "  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rbx\n  popq %rbp\n"
+        "  ret\n");
+#define CTX_FRAME 7 /* 6 ta registr + qaytish manzili (so'zlarda) */
+#elif defined(__aarch64__)
+__asm__(".text\n"
+        ".globl " SYM(phpn_ctx_switch) "\n"
+        ".p2align 2\n"
+        SYM(phpn_ctx_switch) ":\n"
+        "  sub sp, sp, #160\n"
+        "  stp x19, x20, [sp, #0]\n  stp x21, x22, [sp, #16]\n  stp x23, x24, [sp, #32]\n"
+        "  stp x25, x26, [sp, #48]\n  stp x27, x28, [sp, #64]\n  stp x29, x30, [sp, #80]\n"
+        "  stp d8, d9, [sp, #96]\n  stp d10, d11, [sp, #112]\n  stp d12, d13, [sp, #128]\n  stp d14, d15, [sp, #144]\n"
+        "  mov x2, sp\n  str x2, [x0]\n"
+        "  mov sp, x1\n"
+        "  ldp x19, x20, [sp, #0]\n  ldp x21, x22, [sp, #16]\n  ldp x23, x24, [sp, #32]\n"
+        "  ldp x25, x26, [sp, #48]\n  ldp x27, x28, [sp, #64]\n  ldp x29, x30, [sp, #80]\n"
+        "  ldp d8, d9, [sp, #96]\n  ldp d10, d11, [sp, #112]\n  ldp d12, d13, [sp, #128]\n  ldp d14, d15, [sp, #144]\n"
+        "  add sp, sp, #160\n"
+        "  ret\n");
+#else
+#error "phpn generatorlari bu arxitekturada hali qo'llab-quvvatlanmaydi"
+#endif
+
+void phpn_ctx_switch(void **save_sp, void *new_sp);
+
+#define GEN_STACK_SIZE (256 * 1024)
+enum { GEN_NEW = 0, GEN_SUSPENDED, GEN_RUNNING, GEN_DONE };
+
+PGen *phpn_cur_gen = NULL;
+
+/* GC uchun barcha generatorlar ro'yxati (zaif havolalar) */
+PGen **phpn_gens = NULL;
+size_t phpn_n_gens = 0;
+static size_t cap_gens = 0;
+
+static void gen_entry(void) {
+    PGen *g = phpn_cur_gen;
+    PTry tr;
+    tr.prev = NULL;
+    tr.depth = phpn_depth;
+    tr.silence = phpn_silence;
+    phpn_try_top = &tr;
+    if (_setjmp(tr.jb) == 0) {
+        g->retval = g->body(g);
+    } else {
+        g->exception = phpn_exception;
+        g->has_exc = true;
+    }
+    phpn_try_top = NULL;
+    g->state = GEN_DONE;
+    g->cur_key = g->cur_val = PHPN_NULL;
+    phpn_ctx_switch(&g->sp, g->caller_sp);
+    abort(); /* bu yerga hech qachon qaytmaydi */
+}
+
+Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PClass *called, PClosure *closure) {
+    PGen *g = phpn_alloc(sizeof(PGen));
+    g->body = body;
+    g->argc = argc;
+    g->argv = argc ? phpn_alloc(sizeof(Value) * (size_t)argc) : NULL;
+    for (int i = 0; i < argc; i++) g->argv[i] = phpn_copy(argv[i]);
+    g->this_ = this_;
+    g->called = called;
+    g->closure = closure;
+    g->state = GEN_NEW;
+    g->largest_key = -1;
+    g->fi = phpn_depth > 0 ? phpn_frames[phpn_depth - 1].fi : NULL;
+    g->stack = phpn_alloc_atomic(GEN_STACK_SIZE);
+    g->stack_top = (char *)(((uintptr_t)(g->stack + GEN_STACK_SIZE)) & ~(uintptr_t)15);
+#if defined(__x86_64__)
+    void **sp = (void **)g->stack_top;
+    *--sp = NULL;               /* tekislash uchun soxta qaytish manzili */
+    *--sp = (void *)gen_entry;  /* ret shu yerga o'tadi */
+    for (int i = 0; i < 6; i++) *--sp = NULL;
+    g->sp = sp;
+#else
+    char *sp = g->stack_top - 160;
+    memset(sp, 0, 160);
+    ((void **)sp)[11] = (void *)gen_entry; /* x30 (lr) */
+    g->sp = sp;
+#endif
+    if (phpn_n_gens == cap_gens) {
+        cap_gens = cap_gens ? cap_gens * 2 : 64;
+        phpn_gens = realloc(phpn_gens, cap_gens * sizeof(PGen *));
+    }
+    phpn_gens[phpn_n_gens++] = g;
+    Value obj = phpn_new(&cls_Generator);
+    obj.o->props[0] = phpn_int((int64_t)(intptr_t)g); /* konservativ GC buni ko'rsatkich sifatida ko'radi */
+    g->obj = obj;
+    return obj;
+}
+
+static void resume(PGen *g) {
+    if (g->state == GEN_RUNNING) phpn_throwf(&cls_Error, "Cannot resume an already running generator");
+    if (g->state == GEN_DONE) return;
+    g->state = GEN_RUNNING;
+    g->caller_gen = phpn_cur_gen;
+    PTry *caller_try = phpn_try_top;
+    int caller_depth = phpn_depth, caller_line = phpn_line;
+    phpn_try_top = g->try_top;
+    phpn_cur_gen = g;
+    if (g->fi) phpn_frame_push(g->fi, phpn_line);
+    phpn_ctx_switch(&g->caller_sp, g->sp);
+    /* generator yield qildi yoki tugadi */
+    phpn_cur_gen = g->caller_gen;
+    g->try_top = phpn_try_top;
+    phpn_try_top = caller_try;
+    phpn_depth = caller_depth;
+    phpn_line = caller_line;
+    if (g->has_exc) {
+        g->has_exc = false;
+        phpn_throw(g->exception);
+    }
+}
+
+static Value do_yield(PGen *g) {
+    g->state = GEN_SUSPENDED;
+    g->sent = PHPN_NULL;
+    phpn_ctx_switch(&g->sp, g->caller_sp);
+    /* qayta davom ettirildi */
+    if (g->throw_in) {
+        g->throw_in = false;
+        Value e = g->pending_throw;
+        g->pending_throw = PHPN_NULL;
+        phpn_throw(e);
+    }
+    return g->sent;
+}
+
+Value phpn_gen_yield(PGen *g, Value key, Value val) {
+    if (key.t == T_INT && key.i > g->largest_key) g->largest_key = key.i;
+    g->cur_key = key;
+    g->cur_val = val;
+    return do_yield(g);
+}
+
+Value phpn_gen_yield_auto(PGen *g, Value val) {
+    g->cur_key = phpn_int(++g->largest_key);
+    g->cur_val = val;
+    return do_yield(g);
+}
+
+static PGen *gen_of(Value obj) {
+    if (obj.t != T_OBJECT || obj.o->cls != &cls_Generator) phpn_throwf(&cls_Error, "Not a generator");
+    return (PGen *)(intptr_t)obj.o->props[0].i;
+}
+
+static void ensure_started(PGen *g) {
+    if (g->state == GEN_NEW) resume(g);
+}
+
+Value phpn_gen_yield_from(PGen *g, Value src) {
+    if (src.t == T_ARRAY) {
+        PArr *a = src.a;
+        a->rc++;
+        for (uint32_t i = 0; i < a->used; i++) {
+            if ((a->e[i].key.t == T_UNDEF)) continue;
+            g->cur_key = a->e[i].key;
+            g->cur_val = phpn_copy(a->e[i].val);
+            do_yield(g);
+        }
+        a->rc--;
+        return PHPN_NULL;
+    }
+    if (src.t == T_OBJECT && src.o->cls == &cls_Generator) {
+        PGen *in = gen_of(src);
+        ensure_started(in);
+        while (in->state != GEN_DONE) {
+            g->cur_key = in->cur_key;
+            g->cur_val = in->cur_val;
+            Value s = do_yield(g);
+            in->sent = s;
+            in->moved = true;
+            resume(in);
+        }
+        return in->retval;
+    }
+    if (src.t == T_OBJECT) {
+        PIter it;
+        Value k, v;
+        phpn_iter_begin(&it, src, NULL);
+        while (phpn_iter_next(&it, &k, &v)) {
+            g->cur_key = k;
+            g->cur_val = v;
+            do_yield(g);
+        }
+        phpn_iter_end(&it);
+        return PHPN_NULL;
+    }
+    phpn_throwf(&cls_Error, "Can use \"yield from\" only with arrays and Traversables");
+}
+
+/* Generator klassining metodlari (prelude) shu funksiyani chaqiradi */
+PHPN_BUILTIN(__phpn_gen) {
+    (void)self_;
+    int op = (int)argv[0].i;
+    PGen *g = (PGen *)(intptr_t)argv[1].i;
+    Value arg = argc > 2 ? argv[2] : PHPN_NULL;
+    switch (op) {
+    case 0: /* current */
+        ensure_started(g);
+        return g->state == GEN_DONE ? PHPN_NULL : g->cur_val;
+    case 1: /* key */
+        ensure_started(g);
+        return g->state == GEN_DONE ? PHPN_NULL : g->cur_key;
+    case 2: /* next */
+        ensure_started(g);
+        g->moved = true;
+        resume(g);
+        return PHPN_NULL;
+    case 3: /* valid */
+        ensure_started(g);
+        return phpn_bool(g->state != GEN_DONE);
+    case 4: /* rewind */
+        if (g->moved && g->state == GEN_DONE) phpn_throwf(&cls_Exception, "Cannot traverse an already closed generator");
+        if (g->moved) phpn_throwf(&cls_Exception, "Cannot rewind a generator that was already run");
+        ensure_started(g);
+        return PHPN_NULL;
+    case 5: /* send: birinchi yield'gacha yurgizadi, qiymatni yield natijasi qilib davom ettiradi */
+        ensure_started(g);
+        if (g->state == GEN_DONE) return PHPN_NULL;
+        g->moved = true;
+        g->sent = arg;
+        resume(g);
+        return g->state == GEN_DONE ? PHPN_NULL : g->cur_val;
+    case 6: /* getReturn */
+        if (g->state != GEN_DONE || g->exception.t != T_NULL)
+            phpn_throwf(&cls_Exception, "Cannot get return value of a generator that hasn't returned");
+        return g->retval;
+    case 7: /* throw */
+        ensure_started(g);
+        if (g->state == GEN_DONE) phpn_throw(arg);
+        g->throw_in = true;
+        g->pending_throw = arg;
+        g->moved = true;
+        resume(g);
+        return g->state == GEN_DONE ? PHPN_NULL : g->cur_val;
+    }
+    return PHPN_NULL;
+}
+
+/* foreach ($gen as $k => $v) uchun tezkor yo'l */
+bool phpn_gen_iter_next(PIter *it, Value *k, Value *v) {
+    PGen *g = gen_of(it->obj);
+    if (!it->started) {
+        it->started = true;
+        if (g->moved && g->state == GEN_DONE) phpn_throwf(&cls_Exception, "Cannot traverse an already closed generator");
+        if (g->moved) phpn_throwf(&cls_Exception, "Cannot rewind a generator that was already run");
+        ensure_started(g);
+    } else {
+        g->moved = true;
+        resume(g);
+    }
+    if (g->state == GEN_DONE) return false;
+    *k = g->cur_key;
+    *v = g->cur_val;
+    return true;
+}

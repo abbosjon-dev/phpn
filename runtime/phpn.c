@@ -1,0 +1,1438 @@
+#define _GNU_SOURCE
+/* phpn runtime yadrosi: xotira, satrlar, massivlar, konvertatsiya, amallar */
+#include "phpn.h"
+
+#include <errno.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <strings.h>
+
+/* ================= xotira ================= */
+
+/* xotira ajratish: runtime/gc.c */
+
+#if defined(__ANDROID__) && defined(__aarch64__)
+/* ARM64 bionic statik binary'da TLS segmenti kamida 64 baytga tekislangan bo'lishi shart */
+__attribute__((used, aligned(64))) __thread char phpn_tls_align[64];
+#endif
+
+/* ================= I/O va xatolar ================= */
+
+static char phpn_outbuf[1 << 16];
+static int phpn_argc;
+static char **phpn_argv;
+
+void phpn_init(int argc, char **argv) {
+    phpn_argc = argc;
+    phpn_argv = argv;
+    phpn_gc_init();
+    extern void phpn_stdlib_init(void);
+    phpn_stdlib_init();
+    setvbuf(stdout, phpn_outbuf, _IOFBF, sizeof phpn_outbuf);
+}
+
+Value phpn_argv_value(void) {
+    Value r = phpn_arr((uint32_t)phpn_argc);
+    for (int i = 0; i < phpn_argc; i++) phpn_arr_push(r.a, phpn_str_cstr(phpn_argv[i]));
+    return r;
+}
+
+void phpn_match_error(Value v) {
+    if (v.t == T_STRING) phpn_throwf(&cls_UnhandledMatchError, "Unhandled match case \"%.*s\"", (int)v.len, v.s->data);
+    if (v.t == T_INT || v.t == T_FLOAT || v.t == T_BOOL || v.t == T_NULL) {
+        Value s = v.t == T_BOOL ? phpn_str_cstr(v.i ? "true" : "false") : v.t == T_NULL ? phpn_str_cstr("NULL") : phpn_to_str(v);
+        phpn_throwf(&cls_UnhandledMatchError, "Unhandled match case %.*s", (int)s.len, s.s->data);
+    }
+    phpn_throwf(&cls_UnhandledMatchError, "Unhandled match case of type %s", phpn_type_name(v));
+}
+
+void phpn_shutdown(void) {
+    phpn_gc_shutdown();
+    fflush(stdout);
+}
+
+void phpn_write(const char *s, size_t n) { if (n) fwrite(s, 1, n, stdout); }
+
+jmp_buf *phpn_exit_jmp = NULL;
+int phpn_exit_code = 0;
+
+void phpn_terminate(int code) {
+    fflush(stdout);
+    fflush(stderr);
+    if (phpn_exit_jmp) {
+        phpn_exit_code = code;
+        longjmp(*phpn_exit_jmp, 1);
+    }
+    exit(code);
+}
+
+void phpn_fatal(const char *fmt, ...) {
+    fflush(stdout);
+    va_list ap;
+    va_start(ap, fmt);
+    fputs("PHP Fatal error:  ", stderr);
+    vfprintf(stderr, fmt, ap);
+    fputc('\n', stderr);
+    va_end(ap);
+    phpn_terminate(255);
+}
+
+void phpn_warn(const char *fmt, ...) {
+    if (phpn_silence) return;
+    fflush(stdout);
+    va_list ap;
+    va_start(ap, fmt);
+    fputs("PHP Warning:  ", stderr);
+    vfprintf(stderr, fmt, ap);
+    fprintf(stderr, " in %s on line %d\n", phpn_files[(unsigned)phpn_line >> 24], phpn_line & 0xFFFFFF);
+    va_end(ap);
+}
+
+void phpn_exit(Value v) {
+    int code = 0;
+    if (v.t == T_STRING) phpn_echo(v);
+    else if (v.t == T_INT) code = (int)v.i;
+    phpn_gc_shutdown();
+    phpn_terminate(code);
+}
+
+/* ================= satrlar ================= */
+
+static PBuf phpn_empty_buf = {0, 0};
+
+Value phpn_str_alloc(size_t n, char **out) {
+    Value v;
+    v.t = T_STRING;
+    v.len = (uint32_t)n;
+    if (n > UINT32_MAX) phpn_fatal("String size overflow");
+    PBuf *b = phpn_alloc_atomic(sizeof(PBuf) + n + 1);
+    b->cap = n;
+    b->used = n;
+    b->data[n] = 0;
+    v.s = b;
+    *out = b->data;
+    return v;
+}
+
+/* bitta belgili satrlar oldindan yaratiladi (chr(), $s[$i] va h.k. uchun) */
+static struct { PBuf b; char d[2]; } phpn_char_bufs[256];
+static bool phpn_char_init = false;
+
+static void init_char_bufs(void) {
+    for (int i = 0; i < 256; i++) {
+        phpn_char_bufs[i].b.cap = 1;
+        phpn_char_bufs[i].b.used = 1;
+        phpn_char_bufs[i].b.data[0] = (char)i;
+        phpn_char_bufs[i].b.data[1] = 0;
+    }
+    phpn_char_init = true;
+}
+
+Value phpn_str(const char *s, size_t n) {
+    if (n == 0) { Value v; v.t = T_STRING; v.len = 0; v.s = &phpn_empty_buf; return v; }
+    if (n == 1) {
+        if (!phpn_char_init) init_char_bufs();
+        Value v; v.t = T_STRING; v.len = 1; v.s = &phpn_char_bufs[(unsigned char)s[0]].b; return v;
+    }
+    char *d;
+    Value v = phpn_str_alloc(n, &d);
+    memcpy(d, s, n);
+    return v;
+}
+
+Value phpn_str_cstr(const char *s) { return phpn_str(s, strlen(s)); }
+
+/* ================= massivlar ================= */
+
+static inline uint64_t hash_bytes(const char *s, size_t n) {
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
+    return h | 1; /* int hash'lardan ajratish shart emas, lekin 0 bo'lmasin */
+}
+
+static inline uint64_t hash_int(int64_t i) {
+    uint64_t x = (uint64_t)i;
+    x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;
+    return x;
+}
+
+static inline uint64_t key_hash(Value k) {
+    return k.t == T_INT ? hash_int(k.i) : hash_bytes(k.s->data, k.len);
+}
+
+static inline bool key_eq(Value a, Value b) {
+    if (a.t != b.t) return false;
+    if (a.t == T_INT) return a.i == b.i;
+    return a.len == b.len && memcmp(a.s->data, b.s->data, a.len) == 0;
+}
+
+/* "123" -> 123 kabi kanonik butun son satrlarini int kalitga aylantiradi */
+static bool str_is_int_key(const char *s, size_t n, int64_t *out) {
+    if (n == 0 || n > 20) return false;
+    size_t i = 0;
+    bool neg = false;
+    if (s[0] == '-') { neg = true; i = 1; if (n == 1) return false; }
+    if (s[i] == '0' && n > i + 1) return false;
+    if (neg && s[i] == '0') return false; /* "-0" */
+    uint64_t v = 0;
+    for (; i < n; i++) {
+        if (s[i] < '0' || s[i] > '9') return false;
+        uint64_t d = (uint64_t)(s[i] - '0');
+        if (v > (UINT64_MAX - d) / 10) return false;
+        v = v * 10 + d;
+    }
+    if (neg) {
+        if (v > (uint64_t)INT64_MAX + 1) return false;
+        *out = (int64_t)(0 - v);
+    } else {
+        if (v > (uint64_t)INT64_MAX) return false;
+        *out = (int64_t)v;
+    }
+    return true;
+}
+
+Value phpn_key_norm(Value k) {
+    switch (k.t) {
+    case T_INT: return k;
+    case T_STRING: {
+        int64_t iv;
+        if (str_is_int_key(k.s->data, k.len, &iv)) return phpn_int(iv);
+        return k;
+    }
+    case T_BOOL: return phpn_int(k.i);
+    case T_NULL: return phpn_str("", 0);
+    case T_FLOAT:
+        if (!isfinite(k.f)) return phpn_int(0);
+        return phpn_int((int64_t)k.f);
+    default:
+        phpn_throwf(&cls_TypeError, "Illegal offset type");
+    }
+}
+
+/*
+ * Massivlar ikki rejimda:
+ *  - packed: kalitlar 0..used-1 tartibda, o'chirilganlar yo'q -> hash jadvali kerak emas, e[k] to'g'ridan-to'g'ri
+ *  - hash:   tartiblangan hash-jadval (ochiq adreslash), har qanday kalitlar
+ * Packed massivga satr kalit, "teshik" yoki o'chirish kelganda u hash rejimiga o'tadi.
+ */
+PArr *phpn_arr_new(uint32_t cap) {
+    if (cap < 4) cap = 4;
+    PArr *a = phpn_alloc(sizeof(PArr));
+    a->rc = 1;
+    a->used = 0;
+    a->count = 0;
+    a->cap = cap;
+    a->packed = true;
+    a->idx = NULL;
+    a->mask = 0;
+    a->e = phpn_alloc(sizeof(PEntry) * cap);
+    a->next_index = INT64_MIN;
+    return a;
+}
+
+Value phpn_arr(uint32_t cap) { return phpn_arr_value(phpn_arr_new(cap)); }
+
+static void build_index(PArr *a, uint32_t cap) {
+    uint32_t isz = 8;
+    while (isz < cap * 2) isz <<= 1;
+    if (a->idx) phpn_free(a->idx);
+    a->idx = phpn_alloc_atomic(isz * sizeof(uint32_t));
+    memset(a->idx, 0, isz * sizeof(uint32_t));
+    a->mask = isz - 1;
+    for (uint32_t i = 0; i < a->used; i++) {
+        uint32_t p = (uint32_t)a->e[i].h & a->mask;
+        while (a->idx[p]) p = (p + 1) & a->mask;
+        a->idx[p] = i + 1;
+    }
+}
+
+/* packed -> hash */
+static void unpack(PArr *a) {
+    if (!a->packed) return;
+    for (uint32_t i = 0; i < a->used; i++) a->e[i].h = key_hash(a->e[i].key);
+    a->packed = false;
+    build_index(a, a->cap);
+}
+
+static void arr_grow(PArr *a, uint32_t newcap) {
+    if (a->packed) {
+        a->e = phpn_realloc(a->e, sizeof(PEntry) * newcap);
+        a->cap = newcap;
+        return;
+    }
+    PEntry *ne = phpn_alloc(sizeof(PEntry) * newcap);
+    uint32_t j = 0;
+    for (uint32_t i = 0; i < a->used; i++)
+        if ((a->e[i].key.t != T_UNDEF)) ne[j++] = a->e[i];
+    phpn_free(a->e);
+    a->e = ne;
+    a->used = j;
+    a->cap = newcap;
+    build_index(a, newcap);
+}
+
+PArr *phpn_arr_dup(PArr *a) {
+    PArr *b = phpn_arr_new(a->count ? a->count : 4);
+    if (a->packed) {
+        memcpy(b->e, a->e, sizeof(PEntry) * a->used);
+        for (uint32_t i = 0; i < a->used; i++) phpn_copy(b->e[i].val);
+        b->used = b->count = a->used;
+        b->next_index = a->next_index;
+        return b;
+    }
+    b->packed = false;
+    for (uint32_t i = 0; i < a->used; i++) {
+        PEntry *e = &a->e[i];
+        if ((e->key.t == T_UNDEF)) continue;
+        b->e[b->used] = *e;
+        phpn_copy(b->e[b->used].val);
+        b->used++;
+    }
+    b->count = b->used;
+    b->next_index = a->next_index;
+    build_index(b, b->cap);
+    return b;
+}
+
+static PEntry *arr_find(PArr *a, Value k, uint64_t h) {
+    if (a->packed) {
+        if (k.t == T_INT && (uint64_t)k.i < a->used) return &a->e[k.i];
+        return NULL;
+    }
+    uint32_t p = (uint32_t)h & a->mask;
+    for (;;) {
+        uint32_t s = a->idx[p];
+        if (!s) return NULL;
+        PEntry *e = &a->e[s - 1];
+        if ((e->key.t != T_UNDEF) && e->h == h && key_eq(e->key, k)) return e;
+        p = (p + 1) & a->mask;
+    }
+}
+
+static PEntry *arr_insert(PArr *a, Value k, uint64_t h, Value val) {
+    if (a->packed && !(k.t == T_INT && k.i == (int64_t)a->used)) unpack(a);
+    if (a->used == a->cap) {
+        uint32_t nc = a->count * 2;
+        if (nc < 8) nc = 8;
+        arr_grow(a, nc);
+    }
+    PEntry *e = &a->e[a->used];
+    e->key = k;
+    e->val = val;
+    e->h = h;
+    if (!a->packed) {
+        uint32_t p = (uint32_t)h & a->mask;
+        while (a->idx[p]) p = (p + 1) & a->mask;
+        a->idx[p] = a->used + 1;
+    }
+    a->used++;
+    a->count++;
+    if (k.t == T_INT && (a->next_index == INT64_MIN || k.i >= a->next_index) && k.i < INT64_MAX)
+        a->next_index = k.i + 1;
+    return e;
+}
+
+static inline uint64_t key_hash_lazy(PArr *a, Value k) { return a->packed ? 0 : key_hash(k); }
+
+Value *phpn_arr_lookup(PArr *a, Value key) {
+    PEntry *e = arr_find(a, key, key_hash_lazy(a, key));
+    return e ? &e->val : NULL;
+}
+
+Value *phpn_arr_slot(PArr *a, Value key) {
+    PEntry *e = arr_find(a, key, key_hash_lazy(a, key));
+    if (!e) e = arr_insert(a, key, key_hash(key), PHPN_NULL);
+    return &e->val;
+}
+
+void phpn_arr_set(PArr *a, Value key, Value val) {
+    key = phpn_key_norm(key);
+    *phpn_arr_slot(a, key) = val;
+}
+
+void phpn_arr_push(PArr *a, Value val) {
+    int64_t k = a->next_index == INT64_MIN ? 0 : a->next_index;
+    if (a->next_index == INT64_MAX)
+        phpn_fatal("Cannot add element to the array as the next element is already occupied");
+    Value kv = phpn_int(k);
+    arr_insert(a, kv, a->packed && k == (int64_t)a->used ? 0 : hash_int(k), val);
+}
+
+bool phpn_arr_del(PArr *a, Value key) {
+    if (a->packed) {
+        if (!(key.t == T_INT && (uint64_t)key.i < a->used)) return false;
+        if ((uint64_t)key.i == a->used - 1) { /* oxirgi element: packed holatda qoladi */
+            a->used--;
+            a->count--;
+            return true;
+        }
+        unpack(a);
+    }
+    PEntry *e = arr_find(a, key, key_hash(key));
+    if (!e) return false;
+    e->key.t = T_UNDEF;
+    a->count--;
+    return true;
+}
+
+void phpn_lit_set(Value *arr, Value key, Value val) { phpn_arr_set(arr->a, key, val); }
+void phpn_lit_push(Value *arr, Value val) { phpn_arr_push(arr->a, val); }
+void phpn_lit_spread(Value *arr, Value src) {
+    if (src.t != T_ARRAY) phpn_throwf(&cls_Error, "Only arrays can be unpacked");
+    PArr *s = src.a;
+    for (uint32_t i = 0; i < s->used; i++) {
+        PEntry *e = &s->e[i];
+        if ((e->key.t == T_UNDEF)) continue;
+        if (e->key.t == T_INT) phpn_arr_push(arr->a, phpn_copy(e->val));
+        else phpn_arr_set(arr->a, e->key, phpn_copy(e->val));
+    }
+}
+
+/* ---------- havolalar ---------- */
+
+Value *phpn_box(void) {
+    Value *b = phpn_alloc(sizeof(Value));
+    *b = PHPN_NULL;
+    return b;
+}
+
+Value *phpn_ref_arg(int argc, Value *argv, int i) {
+    if (i < argc) {
+        if (argv[i].t == T_REF) return argv[i].p;
+        return &argv[i];
+    }
+    return phpn_box();
+}
+
+/* first-class callable: strlen(...), $obj->m(...) — istalgan callable'dan Closure */
+static Value fcc_trampoline(PClosure *self, int argc, Value *argv) { return phpn_call_value(self->cap[0], argc, argv); }
+
+Value phpn_closure_from_callable(Value callable) {
+    if (callable.t == T_CLOSURE) return callable;
+    phpn_resolve_callable(callable); /* hozir tekshirib, xato bo'lsa darhol chiqaramiz */
+    return phpn_closure_new(fcc_trampoline, "{closure}", 1, &callable);
+}
+
+/* ...$args: argumentlarni massivdan yoyish */
+void phpn_args_spread(Value *arr, Value src) {
+    if (src.t != T_ARRAY) phpn_throwf(&cls_TypeError, "Only arrays can be unpacked");
+    PArr *s = src.a;
+    for (uint32_t i = 0; i < s->used; i++) {
+        PEntry *e = &s->e[i];
+        if ((e->key.t == T_UNDEF)) continue;
+        if (e->key.t == T_STRING) phpn_throwf(&cls_Error, "Named arguments are not supported yet");
+        phpn_arr_push(arr->a, phpn_copy(e->val));
+    }
+}
+
+Value *phpn_args_buf(Value arr) {
+    PArr *a = arr.a;
+    if (a->count == 0) return NULL;
+    Value *buf = phpn_alloc(sizeof(Value) * a->count);
+    uint32_t j = 0;
+    for (uint32_t i = 0; i < a->used; i++) if ((a->e[i].key.t != T_UNDEF)) buf[j++] = a->e[i].val;
+    return buf;
+}
+
+/* ---------- indeks bilan o'qish/yozish ---------- */
+
+static void warn_undef_key(Value k) {
+    if (k.t == T_INT) phpn_warn("Undefined array key %lld", (long long)k.i);
+    else phpn_warn("Undefined array key \"%.*s\"", (int)k.len, k.s->data);
+}
+
+static Value aa_call(Value obj, const char *m, int argc, Value *argv) {
+    const PMethodInfo *mi = phpn_find_method(obj.o->cls, m, strlen(m));
+    if (!mi) phpn_throwf(&cls_Error, "Cannot use object of type %s as array", obj.o->cls->name);
+    return mi->fn(obj, obj.o->cls, argc, argv);
+}
+
+static Value dim_get(Value base, Value key, bool quiet) {
+    if (base.t == T_OBJECT) {
+        if (quiet && !phpn_truthy(aa_call(base, "offsetExists", 1, &key))) return PHPN_NULL;
+        return aa_call(base, "offsetGet", 1, &key);
+    }
+    if (base.t == T_ARRAY) {
+        Value k = phpn_key_norm(key);
+        Value *v = phpn_arr_lookup(base.a, k);
+        if (v) return *v;
+        if (!quiet) warn_undef_key(k);
+        return PHPN_NULL;
+    }
+    if (base.t == T_STRING) {
+        if (key.t != T_INT) {
+            int64_t iv; double dv; bool tr;
+            if (key.t == T_STRING && phpn_numeric(key.s->data, key.len, &iv, &dv, &tr) == T_INT && !tr) key = phpn_int(iv);
+            else if (key.t == T_FLOAT || key.t == T_BOOL || key.t == T_NULL) key = phpn_int(phpn_to_int(key));
+            else {
+                if (quiet) return PHPN_NULL;
+                phpn_throwf(&cls_TypeError, "Cannot access offset of type %s on string", phpn_type_name(key));
+            }
+        }
+        int64_t i = key.i;
+        if (i < 0) i += base.len;
+        if (i < 0 || i >= (int64_t)base.len) {
+            if (!quiet) phpn_warn("Uninitialized string offset %lld", (long long)key.i);
+            return quiet ? PHPN_NULL : phpn_str("", 0);
+        }
+        return phpn_str(base.s->data + i, 1);
+    }
+    if (!quiet) phpn_warn("Trying to access array offset on value of type %s", phpn_type_name(base));
+    return PHPN_NULL;
+}
+
+Value phpn_dim_get_slow(Value base, Value key) { return dim_get(base, key, false); }
+Value phpn_dim_get_quiet(Value base, Value key) { return dim_get(base, key, true); }
+
+static void make_writable_array(Value *base) {
+    if (base->t == T_OBJECT) /* $obj[k][j] = ... yoki $obj[k] += ...: ArrayAccess natijasi vaqtinchalik */
+        phpn_throwf(&cls_Error, "Indirect modification of overloaded element of %s has no effect", base->o->cls->name);
+    if (base->t == T_NULL) { *base = phpn_arr(8); return; }
+    if (base->t == T_ARRAY) { phpn_sep(base); return; }
+    if (base->t == T_STRING) phpn_throwf(&cls_Error, "String offset write is not supported yet");
+    if (base->t == T_BOOL && !base->i) { *base = phpn_arr(8); return; }
+    phpn_throwf(&cls_Error, "Cannot use a scalar value as an array");
+}
+
+/* $x[k] = v; $x obyekt bo'lsa ArrayAccess::offsetSet */
+Value phpn_dim_assign_slow(Value *base, Value key, Value v, bool append) {
+    if (base->t == T_OBJECT) {
+        Value args[2] = {append ? PHPN_NULL : key, v};
+        aa_call(*base, "offsetSet", 2, args);
+        return v;
+    }
+    return phpn_assign(append ? phpn_dim_append_w(base) : phpn_dim_w(base, key), v);
+}
+
+Value *phpn_dim_w_slow(Value *base, Value key) {
+    make_writable_array(base);
+    return phpn_arr_slot(base->a, phpn_key_norm(key));
+}
+
+Value *phpn_dim_append_w_slow(Value *base) {
+    make_writable_array(base);
+    phpn_arr_push(base->a, PHPN_NULL);
+    return &base->a->e[base->a->used - 1].val;
+}
+
+bool phpn_isset_dim(Value base, Value key) {
+    if (base.t == T_OBJECT) return phpn_truthy(aa_call(base, "offsetExists", 1, &key)); /* PHP: faqat offsetExists */
+    Value v = dim_get(base, key, true);
+    return v.t != T_NULL;
+}
+
+void phpn_unset_dim(Value *base, Value key) {
+    if (base->t == T_OBJECT) { aa_call(*base, "offsetUnset", 1, &key); return; }
+    if (base->t != T_ARRAY) return;
+    phpn_sep(base);
+    phpn_arr_del(base->a, phpn_key_norm(key));
+}
+
+/* ================= konvertatsiyalar ================= */
+
+const char *phpn_type_name(Value v) {
+    switch (v.t) {
+    case T_NULL: return "null";
+    case T_BOOL: return "bool";
+    case T_INT: return "int";
+    case T_FLOAT: return "float";
+    case T_STRING: return "string";
+    case T_ARRAY: return "array";
+    case T_OBJECT: return v.o->cls->name;
+    case T_RESOURCE: return v.r->closed ? "resource (closed)" : "resource";
+    default: return "Closure";
+    }
+}
+
+bool phpn_truthy_slow(Value v) {
+    switch (v.t) {
+    case T_STRING: return !(v.len == 0 || (v.len == 1 && v.s->data[0] == '0'));
+    case T_ARRAY: return v.a->count > 0;
+    default: return true;
+    }
+}
+
+static inline bool is_ws(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; }
+
+/* PHP 8 raqamli satr qoidalari. Qaytaradi: 0 (raqam emas), T_INT yoki T_FLOAT.
+ * trailing=true: "12abc" kabi faqat boshi raqamli satr. */
+int phpn_numeric(const char *s, size_t n, int64_t *iv, double *dv, bool *trailing) {
+    size_t i = 0;
+    *trailing = false;
+    while (i < n && is_ws(s[i])) i++;
+    size_t start = i;
+    if (i < n && (s[i] == '+' || s[i] == '-')) i++;
+    size_t digits = 0;
+    while (i < n && s[i] >= '0' && s[i] <= '9') { i++; digits++; }
+    bool isfloat = false;
+    if (i < n && s[i] == '.') {
+        size_t j = i + 1, fd = 0;
+        while (j < n && s[j] >= '0' && s[j] <= '9') { j++; fd++; }
+        if (digits + fd > 0) { isfloat = true; i = j; digits += fd; }
+    }
+    if (digits == 0) return 0;
+    if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+        size_t j = i + 1;
+        if (j < n && (s[j] == '+' || s[j] == '-')) j++;
+        if (j < n && s[j] >= '0' && s[j] <= '9') {
+            while (j < n && s[j] >= '0' && s[j] <= '9') j++;
+            isfloat = true;
+            i = j;
+        }
+    }
+    size_t end = i;
+    while (i < n && is_ws(s[i])) i++;
+    if (i < n) *trailing = true;
+
+    char tmp[128];
+    char *buf = tmp;
+    size_t len = end - start;
+    if (len >= sizeof tmp) buf = phpn_alloc_atomic(len + 1);
+    memcpy(buf, s + start, len);
+    buf[len] = 0;
+    int type;
+    if (!isfloat) {
+        errno = 0;
+        long long v = strtoll(buf, NULL, 10);
+        if (errno == ERANGE) { *dv = strtod(buf, NULL); type = T_FLOAT; }
+        else { *iv = v; type = T_INT; }
+    } else {
+        *dv = strtod(buf, NULL);
+        type = T_FLOAT;
+    }
+    if (buf != tmp) phpn_free(buf);
+    return type;
+}
+
+/* float -> int: diapazondan tashqarida PHP kabi modulli (2^64) arifmetika */
+static int64_t dval_to_lval(double d) {
+    if (!isfinite(d)) return 0;
+    if (d < 9223372036854775808.0 && d >= -9223372036854775808.0) return (int64_t)d;
+    double two64 = 18446744073709551616.0;
+    double dmod = fmod(d, two64);
+    if (dmod < 0) dmod += two64;
+    if (dmod >= 9223372036854775808.0) dmod -= two64;
+    return (int64_t)dmod;
+}
+
+/* raqamli satr -> int: diapazondan tashqarida chegaraga "yopishadi" */
+static int64_t dval_to_lval_cap(double d) {
+    if (isnan(d)) return 0;
+    if (d >= 9223372036854775808.0) return INT64_MAX;
+    if (d < -9223372036854775808.0) return INT64_MIN;
+    return (int64_t)d;
+}
+
+int64_t phpn_to_int(Value v) {
+    switch (v.t) {
+    case T_NULL: return 0;
+    case T_BOOL: case T_INT: return v.i;
+    case T_FLOAT: return dval_to_lval(v.f);
+    case T_STRING: {
+        int64_t iv; double dv; bool tr;
+        int t = phpn_numeric(v.s->data, v.len, &iv, &dv, &tr);
+        if (t == T_INT) return iv;
+        if (t == T_FLOAT) return dval_to_lval_cap(dv);
+        return 0;
+    }
+    case T_ARRAY: return v.a->count ? 1 : 0;
+    case T_RESOURCE: return v.r->id;
+    default: return 1;
+    }
+}
+
+double phpn_to_float(Value v) {
+    switch (v.t) {
+    case T_NULL: return 0;
+    case T_BOOL: case T_INT: return (double)v.i;
+    case T_FLOAT: return v.f;
+    case T_STRING: {
+        int64_t iv; double dv; bool tr;
+        int t = phpn_numeric(v.s->data, v.len, &iv, &dv, &tr);
+        if (t == T_INT) return (double)iv;
+        if (t == T_FLOAT) return dv;
+        return 0;
+    }
+    case T_ARRAY: return v.a->count ? 1 : 0;
+    default: return 1;
+    }
+}
+
+/* PHP float formatlash: precision=14 (echo) yoki 17 (var_dump, eng qisqa aniq ko'rinish) */
+size_t phpn_fmt_double(char *out, double d, int precision) {
+    if (isnan(d)) { strcpy(out, "NAN"); return 3; }
+    if (isinf(d)) { strcpy(out, d < 0 ? "-INF" : "INF"); return strlen(out); }
+    char *o = out;
+    if (signbit(d)) { *o++ = '-'; d = -d; }
+    if (d == 0) { *o++ = '0'; *o = 0; return (size_t)(o - out); }
+
+    char tmp[64];
+    if (precision == 17) {
+        /* eng qisqa round-trip ko'rinish */
+        for (int p = 1; p <= 17; p++) {
+            snprintf(tmp, sizeof tmp, "%.*e", p - 1, d);
+            if (strtod(tmp, NULL) == d) break;
+        }
+    } else {
+        snprintf(tmp, sizeof tmp, "%.*e", precision - 1, d);
+    }
+    /* tmp: "d.ddddde[+-]XX" -> raqamlar va eksponent */
+    char digits[32];
+    int nd = 0;
+    char *p = tmp;
+    while (*p && *p != 'e') { if (*p != '.') digits[nd++] = *p; p++; }
+    int exp10 = atoi(p + 1);
+    while (nd > 1 && digits[nd - 1] == '0') nd--;
+    int decpt = exp10 + 1;
+
+    if (decpt < -3 || decpt > precision) {
+        *o++ = digits[0];
+        *o++ = '.';
+        if (nd > 1) { memcpy(o, digits + 1, nd - 1); o += nd - 1; }
+        else *o++ = '0';
+        o += sprintf(o, "E%c%d", exp10 < 0 ? '-' : '+', exp10 < 0 ? -exp10 : exp10);
+    } else if (decpt <= 0) {
+        *o++ = '0';
+        *o++ = '.';
+        for (int i = 0; i < -decpt; i++) *o++ = '0';
+        memcpy(o, digits, nd);
+        o += nd;
+    } else {
+        for (int i = 0; i < decpt; i++) *o++ = i < nd ? digits[i] : '0';
+        if (nd > decpt) {
+            *o++ = '.';
+            memcpy(o, digits + decpt, nd - decpt);
+            o += nd - decpt;
+        }
+    }
+    *o = 0;
+    return (size_t)(o - out);
+}
+
+size_t phpn_fmt_int(char *buf, int64_t v);
+/* int -> satr (snprintf'siz, tezkor) */
+size_t phpn_fmt_int(char *buf, int64_t v) {
+    char tmp[24];
+    int n = 0;
+    uint64_t u = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+    do { tmp[n++] = (char)('0' + u % 10); u /= 10; } while (u);
+    size_t len = 0;
+    if (v < 0) buf[len++] = '-';
+    while (n) buf[len++] = tmp[--n];
+    buf[len] = 0;
+    return len;
+}
+
+Value phpn_to_str(Value v) {
+    char buf[64];
+    switch (v.t) {
+    case T_STRING: return v;
+    case T_NULL: return phpn_str("", 0);
+    case T_BOOL: return v.i ? phpn_str("1", 1) : phpn_str("", 0);
+    case T_INT: return phpn_str(buf, phpn_fmt_int(buf, v.i));
+    case T_FLOAT: return phpn_str(buf, phpn_fmt_double(buf, v.f, 14));
+    case T_ARRAY:
+        phpn_warn("Array to string conversion");
+        return phpn_str("Array", 5);
+    case T_OBJECT:
+        return phpn_obj_to_str(v);
+    case T_RESOURCE:
+        return phpn_str(buf, (size_t)snprintf(buf, sizeof buf, "Resource id #%u", v.r->id));
+    default:
+        phpn_throwf(&cls_Error, "Object of class Closure could not be converted to string");
+    }
+}
+
+static const char *op_name(const char *op) { return op; }
+
+/* Arifmetik amal uchun operandni songa aylantirish (PHP 8 qoidalari) */
+Value phpn_to_number(Value v, const char *op, Value other, bool left) {
+    switch (v.t) {
+    case T_INT: case T_FLOAT: return v;
+    case T_NULL: return phpn_int(0);
+    case T_BOOL: return phpn_int(v.i);
+    case T_STRING: {
+        int64_t iv; double dv; bool tr;
+        int t = phpn_numeric(v.s->data, v.len, &iv, &dv, &tr);
+        if (t == 0) {
+            Value l = left ? v : other, r = left ? other : v;
+            phpn_throwf(&cls_TypeError, "Unsupported operand types: %s %s %s",
+                       phpn_type_name(l), op_name(op), phpn_type_name(r));
+        }
+        if (tr) phpn_warn("A non-numeric value encountered");
+        return t == T_INT ? phpn_int(iv) : phpn_float(dv);
+    }
+    default: {
+        Value l = left ? v : other, r = left ? other : v;
+        phpn_throwf(&cls_TypeError, "Unsupported operand types: %s %s %s",
+                   phpn_type_name(l), op_name(op), phpn_type_name(r));
+    }
+    }
+}
+
+#define NUM_OPERANDS(opstr)                       \
+    Value x = phpn_to_number(a, opstr, b, true);  \
+    Value y = phpn_to_number(b, opstr, a, false);
+
+Value phpn_add_slow(Value a, Value b) {
+    if (a.t == T_ARRAY && b.t == T_ARRAY) {
+        Value r = phpn_arr_value(phpn_arr_dup(a.a));
+        PArr *s = b.a;
+        for (uint32_t i = 0; i < s->used; i++) {
+            PEntry *e = &s->e[i];
+            if ((e->key.t == T_UNDEF)) continue;
+            if (!phpn_arr_lookup(r.a, e->key)) phpn_arr_set(r.a, e->key, phpn_copy(e->val));
+        }
+        return r;
+    }
+    NUM_OPERANDS("+");
+    if (x.t == T_INT && y.t == T_INT) {
+        int64_t r;
+        if (!__builtin_add_overflow(x.i, y.i, &r)) return phpn_int(r);
+        return phpn_float((double)x.i + (double)y.i);
+    }
+    return phpn_float(phpn_to_float(x) + phpn_to_float(y));
+}
+
+Value phpn_sub_slow(Value a, Value b) {
+    NUM_OPERANDS("-");
+    if (x.t == T_INT && y.t == T_INT) {
+        int64_t r;
+        if (!__builtin_sub_overflow(x.i, y.i, &r)) return phpn_int(r);
+        return phpn_float((double)x.i - (double)y.i);
+    }
+    return phpn_float(phpn_to_float(x) - phpn_to_float(y));
+}
+
+Value phpn_mul_slow(Value a, Value b) {
+    NUM_OPERANDS("*");
+    if (x.t == T_INT && y.t == T_INT) {
+        int64_t r;
+        if (!__builtin_mul_overflow(x.i, y.i, &r)) return phpn_int(r);
+        return phpn_float((double)x.i * (double)y.i);
+    }
+    return phpn_float(phpn_to_float(x) * phpn_to_float(y));
+}
+
+Value phpn_div(Value a, Value b) {
+    NUM_OPERANDS("/");
+    if ((y.t == T_INT && y.i == 0) || (y.t == T_FLOAT && y.f == 0))
+        phpn_throwf(&cls_DivisionByZeroError, "Division by zero");
+    if (x.t == T_INT && y.t == T_INT) {
+        if (!(x.i == INT64_MIN && y.i == -1) && x.i % y.i == 0) return phpn_int(x.i / y.i);
+        return phpn_float((double)x.i / (double)y.i);
+    }
+    return phpn_float(phpn_to_float(x) / phpn_to_float(y));
+}
+
+Value phpn_mod_slow(Value a, Value b) {
+    NUM_OPERANDS("%");
+    int64_t i = phpn_to_int(x), j = phpn_to_int(y);
+    if (j == 0) phpn_throwf(&cls_DivisionByZeroError, "Modulo by zero");
+    if (j == -1) return phpn_int(0);
+    return phpn_int(i % j);
+}
+
+Value phpn_pow(Value a, Value b) {
+    NUM_OPERANDS("**");
+    if (x.t == T_INT && y.t == T_INT && y.i >= 0) {
+        int64_t base = x.i, e = y.i, r = 1;
+        bool overflow = false;
+        while (e > 0) {
+            if (e & 1) { if (__builtin_mul_overflow(r, base, &r)) { overflow = true; break; } }
+            e >>= 1;
+            if (e > 0 && __builtin_mul_overflow(base, base, &base)) { overflow = true; break; }
+        }
+        if (!overflow) return phpn_int(r);
+        return phpn_float(pow((double)x.i, (double)y.i));
+    }
+    return phpn_float(pow(phpn_to_float(x), phpn_to_float(y)));
+}
+
+Value phpn_neg(Value a) { return phpn_mul(a, phpn_int(-1)); }
+Value phpn_plus(Value a) { return phpn_mul(a, phpn_int(1)); }
+
+static int64_t int_operand(Value v, const char *op, Value other, bool left) {
+    Value n = phpn_to_number(v, op, other, left);
+    return n.t == T_INT ? n.i : dval_to_lval(n.f);
+}
+#define INT_OPERANDS(opstr) int64_t x = int_operand(a, opstr, b, true), y = int_operand(b, opstr, a, false);
+
+Value phpn_band(Value a, Value b) { INT_OPERANDS("&"); return phpn_int(x & y); }
+Value phpn_bor(Value a, Value b) { INT_OPERANDS("|"); return phpn_int(x | y); }
+Value phpn_bxor(Value a, Value b) { INT_OPERANDS("^"); return phpn_int(x ^ y); }
+Value phpn_bnot(Value a) {
+    if (a.t == T_FLOAT) return phpn_int(~dval_to_lval(a.f));
+    if (a.t != T_INT) phpn_throwf(&cls_TypeError, "Cannot perform bitwise not on %s", phpn_type_name(a));
+    return phpn_int(~a.i);
+}
+Value phpn_shl(Value a, Value b) {
+    INT_OPERANDS("<<");
+    if (y < 0) phpn_throwf(&cls_ArithmeticError, "Bit shift by negative number");
+    if (y >= 64) return phpn_int(0);
+    return phpn_int((int64_t)((uint64_t)x << y));
+}
+Value phpn_shr(Value a, Value b) {
+    INT_OPERANDS(">>");
+    if (y < 0) phpn_throwf(&cls_ArithmeticError, "Bit shift by negative number");
+    if (y >= 64) return phpn_int(x < 0 ? -1 : 0);
+    return phpn_int(x >> y);
+}
+
+/* Perl uslubidagi satr inkrementi: "a" -> "b", "Az" -> "Ba", "zz" -> "aaa" */
+static Value str_inc(Value v) {
+    if (v.len == 0) return phpn_str("1", 1);
+    int64_t iv; double dv; bool tr;
+    int t = phpn_numeric(v.s->data, v.len, &iv, &dv, &tr);
+    if (t && !tr) return phpn_add(t == T_INT ? phpn_int(iv) : phpn_float(dv), phpn_int(1));
+    size_t n = v.len;
+    char *d;
+    Value r = phpn_str_alloc(n, &d);
+    memcpy(d, v.s->data, n);
+    char carry = 0;
+    for (int64_t i = (int64_t)n - 1; i >= 0; i--) {
+        char c = d[i];
+        if ((c >= 'a' && c < 'z') || (c >= 'A' && c < 'Z') || (c >= '0' && c < '9')) { d[i]++; return r; }
+        if (c == 'z') { d[i] = 'a'; carry = 'a'; }
+        else if (c == 'Z') { d[i] = 'A'; carry = 'A'; }
+        else if (c == '9') { d[i] = '0'; carry = '1'; }
+        else return r;
+    }
+    char *d2;
+    Value r2 = phpn_str_alloc(n + 1, &d2);
+    d2[0] = carry;
+    memcpy(d2 + 1, d, n);
+    return r2;
+}
+
+Value phpn_inc_slow(Value a) {
+    switch (a.t) {
+    case T_INT: return a.i == INT64_MAX ? phpn_float((double)a.i + 1.0) : phpn_int(a.i + 1);
+    case T_FLOAT: return phpn_float(a.f + 1);
+    case T_NULL: return phpn_int(1);
+    case T_STRING: return str_inc(a);
+    default: return a;
+    }
+}
+
+Value phpn_dec_slow(Value a) {
+    switch (a.t) {
+    case T_INT: return a.i == INT64_MIN ? phpn_float((double)a.i - 1.0) : phpn_int(a.i - 1);
+    case T_FLOAT: return phpn_float(a.f - 1);
+    case T_STRING: {
+        if (a.len == 0) return phpn_int(-1);
+        int64_t iv; double dv; bool tr;
+        int t = phpn_numeric(a.s->data, a.len, &iv, &dv, &tr);
+        if (t && !tr) return phpn_sub(t == T_INT ? phpn_int(iv) : phpn_float(dv), phpn_int(1));
+        return a;
+    }
+    default: return a;
+    }
+}
+
+/* ---------- satr birlashtirish ---------- */
+
+Value phpn_concat(Value a, Value b) {
+    Value parts[2] = {a, b};
+    return phpn_concat_n(2, parts);
+}
+
+Value phpn_concat_n(int n, Value *parts) {
+    /* butun sonlar oraliq satr yaratmasdan to'g'ridan-to'g'ri yoziladi */
+    char ibuf[8][24];
+    uint8_t ilen[8];
+    size_t total = 0;
+    for (int i = 0; i < n; i++) {
+        if (parts[i].t == T_INT && i < 8) { ilen[i] = (uint8_t)phpn_fmt_int(ibuf[i], parts[i].i); total += ilen[i]; continue; }
+        if (parts[i].t != T_STRING) parts[i] = phpn_to_str(parts[i]);
+        total += parts[i].len;
+    }
+    char *d;
+    Value r = phpn_str_alloc(total, &d);
+    for (int i = 0; i < n; i++) {
+        if (parts[i].t == T_INT && i < 8) { memcpy(d, ibuf[i], ilen[i]); d += ilen[i]; continue; }
+        memcpy(d, parts[i].s->data, parts[i].len);
+        d += parts[i].len;
+    }
+    return r;
+}
+
+Value phpn_concat_assign(Value *dst, Value b) {
+    if (dst->t != T_STRING) *dst = phpn_to_str(*dst);
+    if (b.t != T_STRING) b = phpn_to_str(b);
+    if (b.len == 0) return *dst;
+    size_t need = (size_t)dst->len + b.len;
+    if (need > UINT32_MAX) phpn_fatal("String size overflow");
+    PBuf *buf = dst->s;
+    if (buf != &phpn_empty_buf && buf->used == dst->len && buf->cap >= need) {
+        memcpy(buf->data + dst->len, b.s->data, b.len);
+        buf->used = need;
+        dst->len = (uint32_t)need;
+        return *dst;
+    }
+    size_t cap = need * 2 < 32 ? 32 : need * 2;
+    PBuf *nb = phpn_alloc_atomic(sizeof(PBuf) + cap + 1);
+    nb->cap = cap;
+    memcpy(nb->data, dst->s->data, dst->len);
+    memcpy(nb->data + dst->len, b.s->data, b.len);
+    nb->used = need;
+    dst->s = nb;
+    dst->len = (uint32_t)need;
+    return *dst;
+}
+
+/* ================= taqqoslash (PHP 8) ================= */
+
+static int sgn(int64_t x) { return (x > 0) - (x < 0); }
+static int cmp_double(double a, double b) { return (a > b) - (a < b); }
+
+static int cmp_strings(Value a, Value b) {
+    size_t n = a.len < b.len ? a.len : b.len;
+    int r = memcmp(a.s->data, b.s->data, n);
+    if (r) return r > 0 ? 1 : -1;
+    return sgn((int64_t)a.len - (int64_t)b.len);
+}
+
+/* ikkalasi raqamli satr bo'lsa raqam sifatida, aks holda satr sifatida */
+static int cmp_str_str(Value a, Value b) {
+    int64_t ia, ib; double da, db; bool ta, tb;
+    int ka = phpn_numeric(a.s->data, a.len, &ia, &da, &ta);
+    int kb = ka && !ta ? phpn_numeric(b.s->data, b.len, &ib, &db, &tb) : 0;
+    if (ka && !ta && kb && !tb) {
+        if (ka == T_INT && kb == T_INT) return sgn(ia > ib ? 1 : (ia < ib ? -1 : 0));
+        return cmp_double(ka == T_INT ? (double)ia : da, kb == T_INT ? (double)ib : db);
+    }
+    return cmp_strings(a, b);
+}
+
+static int cmp_num_num(Value a, Value b) {
+    if (a.t == T_INT && b.t == T_INT) return (a.i > b.i) - (a.i < b.i);
+    return cmp_double(a.t == T_INT ? (double)a.i : a.f, b.t == T_INT ? (double)b.i : b.f);
+}
+
+/* son va satr: satr raqamli bo'lsa raqam sifatida, aks holda son satrga aylantiriladi */
+static int cmp_num_str(Value n, Value s) {
+    int64_t iv; double dv; bool tr;
+    int k = phpn_numeric(s.s->data, s.len, &iv, &dv, &tr);
+    if (k && !tr) return cmp_num_num(n, k == T_INT ? phpn_int(iv) : phpn_float(dv));
+    return cmp_strings(phpn_to_str(n), s);
+}
+
+static int cmp_arrays(PArr *a, PArr *b) {
+    if (a->count != b->count) return a->count < b->count ? -1 : 1;
+    for (uint32_t i = 0; i < a->used; i++) {
+        PEntry *e = &a->e[i];
+        if ((e->key.t == T_UNDEF)) continue;
+        Value *o = phpn_arr_lookup(b, e->key);
+        if (!o) return 1;
+        int r = phpn_cmp(e->val, *o);
+        if (r) return r;
+    }
+    return 0;
+}
+
+int phpn_cmp_slow(Value a, Value b) {
+    if (a.t == T_BOOL || b.t == T_BOOL || a.t == T_NULL || b.t == T_NULL) {
+        if (a.t == T_NULL && b.t == T_STRING) return b.len ? -1 : 0;
+        if (b.t == T_NULL && a.t == T_STRING) return a.len ? 1 : 0;
+        if (a.t == T_NULL && b.t == T_NULL) return 0;
+        bool x = phpn_truthy(a), y = phpn_truthy(b);
+        return (int)x - (int)y;
+    }
+    bool an = a.t == T_INT || a.t == T_FLOAT, bn = b.t == T_INT || b.t == T_FLOAT;
+    if (an && bn) return cmp_num_num(a, b);
+    if (a.t == T_STRING && b.t == T_STRING) return cmp_str_str(a, b);
+    if (an && b.t == T_STRING) return cmp_num_str(a, b);
+    if (a.t == T_STRING && bn) return -cmp_num_str(b, a);
+    if (a.t == T_ARRAY && b.t == T_ARRAY) return cmp_arrays(a.a, b.a);
+    if (a.t == T_ARRAY) return 1;
+    if (b.t == T_ARRAY) return -1;
+    if (a.t == T_CLOSURE && b.t == T_CLOSURE) return a.c == b.c ? 0 : 1;
+    if (a.t == T_OBJECT && b.t == T_OBJECT) {
+        if (a.o == b.o) return 0;
+        if (a.o->cls != b.o->cls) return 1;
+        for (int i = 0; i < a.o->cls->n_props; i++) {
+            int r = phpn_cmp(a.o->props[i], b.o->props[i]);
+            if (r) return r;
+        }
+        return 0;
+    }
+    if (a.t == T_OBJECT && b.t == T_STRING && a.o->cls->tostring) return phpn_cmp(phpn_obj_to_str(a), b);
+    if (b.t == T_OBJECT && a.t == T_STRING && b.o->cls->tostring) return phpn_cmp(a, phpn_obj_to_str(b));
+    if (a.t == T_OBJECT) return 1;
+    if (b.t == T_OBJECT) return -1;
+    return a.t == T_CLOSURE ? 1 : -1;
+}
+
+static bool arrays_loose_eq(PArr *a, PArr *b) {
+    if (a->count != b->count) return false;
+    for (uint32_t i = 0; i < a->used; i++) {
+        PEntry *e = &a->e[i];
+        if ((e->key.t == T_UNDEF)) continue;
+        Value *o = phpn_arr_lookup(b, e->key);
+        if (!o || !phpn_loose_eq(e->val, *o)) return false;
+    }
+    return true;
+}
+
+bool phpn_loose_eq_slow(Value a, Value b) {
+    if (a.t == T_STRING && b.t == T_STRING) {
+        if (a.len == b.len && memcmp(a.s->data, b.s->data, a.len) == 0) return true;
+        return cmp_str_str(a, b) == 0;
+    }
+    if (a.t == T_ARRAY && b.t == T_ARRAY) return arrays_loose_eq(a.a, b.a);
+    if (a.t == T_OBJECT && b.t == T_OBJECT) {
+        if (a.o == b.o) return true;
+        if (a.o->cls != b.o->cls) return false;
+        for (int i = 0; i < a.o->cls->n_props; i++)
+            if (!phpn_loose_eq(a.o->props[i], b.o->props[i])) return false;
+        if (a.o->dyn || b.o->dyn) {
+            if (!a.o->dyn || !b.o->dyn) return false;
+            return arrays_loose_eq(a.o->dyn, b.o->dyn);
+        }
+        return true;
+    }
+    if ((a.t == T_OBJECT) != (b.t == T_OBJECT)) {
+        Value o = a.t == T_OBJECT ? a : b, x = a.t == T_OBJECT ? b : a;
+        if (x.t == T_NULL || x.t == T_BOOL) return phpn_truthy(x) == true;
+        if (x.t == T_STRING && o.o->cls->tostring) return phpn_loose_eq(phpn_obj_to_str(o), x);
+        return false;
+    }
+    if (a.t == T_ARRAY || b.t == T_ARRAY) {
+        Value o = a.t == T_ARRAY ? b : a;
+        if (o.t == T_NULL || o.t == T_BOOL) return phpn_truthy(a) == phpn_truthy(b);
+        return false;
+    }
+    if (a.t == T_FLOAT || b.t == T_FLOAT) {
+        if ((a.t == T_FLOAT && isnan(a.f)) || (b.t == T_FLOAT && isnan(b.f))) return false;
+    }
+    return phpn_cmp_slow(a, b) == 0;
+}
+
+bool phpn_strict_eq(Value a, Value b) {
+    if (a.t != b.t) return false;
+    switch (a.t) {
+    case T_NULL: return true;
+    case T_BOOL: case T_INT: return a.i == b.i;
+    case T_FLOAT: return a.f == b.f;
+    case T_STRING: return a.len == b.len && memcmp(a.s->data, b.s->data, a.len) == 0;
+    case T_ARRAY: {
+        PArr *x = a.a, *y = b.a;
+        if (x == y) return true;
+        if (x->count != y->count) return false;
+        uint32_t i = 0, j = 0;
+        for (;;) {
+            while (i < x->used && (x->e[i].key.t == T_UNDEF)) i++;
+            while (j < y->used && (y->e[j].key.t == T_UNDEF)) j++;
+            if (i >= x->used || j >= y->used) return i >= x->used && j >= y->used;
+            if (!key_eq(x->e[i].key, y->e[j].key) || !phpn_strict_eq(x->e[i].val, y->e[j].val)) return false;
+            i++; j++;
+        }
+    }
+    case T_OBJECT: return a.o == b.o;
+    case T_RESOURCE: return a.r == b.r;
+    default: return a.c == b.c;
+    }
+}
+
+Value phpn_cast(Value v, int type) {
+    switch (type) {
+    case T_INT: return phpn_int(phpn_to_int(v));
+    case T_FLOAT: return phpn_float(phpn_to_float(v));
+    case T_STRING: return phpn_to_str(v);
+    case T_BOOL: return phpn_bool(phpn_truthy(v));
+    case T_ARRAY: {
+        if (v.t == T_ARRAY) return v;
+        Value r = phpn_arr(8);
+        if (v.t == T_OBJECT) {
+            PObj *o = v.o;
+            for (int i = 0; i < o->cls->n_props; i++) {
+                const PPropInfo *p = &o->cls->props[i];
+                if (o->props[i].t == T_UNDEF) continue;
+                Value k = phpn_str(p->name, p->len);
+                if (p->vis == VIS_PROTECTED) k = phpn_concat(phpn_str("\0*\0", 3), k);
+                else if (p->vis == VIS_PRIVATE) k = phpn_concat_n(4, (Value[]){phpn_str("\0", 1), phpn_str_cstr(p->decl->name), phpn_str("\0", 1), k});
+                phpn_arr_set(r.a, k, phpn_copy(o->props[i]));
+            }
+            if (o->dyn) for (uint32_t i = 0; i < o->dyn->used; i++) if ((o->dyn->e[i].key.t != T_UNDEF)) phpn_arr_set(r.a, o->dyn->e[i].key, phpn_copy(o->dyn->e[i].val));
+            return r;
+        }
+        if (v.t != T_NULL) phpn_arr_push(r.a, v);
+        return r;
+    }
+    case T_OBJECT: {
+        if (v.t == T_OBJECT || v.t == T_CLOSURE) return v;
+        Value o = phpn_new(&cls_stdClass);
+        if (v.t == T_ARRAY) {
+            if (v.a->count) o.o->dyn = phpn_arr_dup(v.a);
+        } else if (v.t != T_NULL) {
+            o.o->dyn = phpn_arr_new(1);
+            phpn_arr_set(o.o->dyn, phpn_str("scalar", 6), v);
+        }
+        return o;
+    }
+    default: return PHPN_NULL;
+    }
+}
+
+/* ================= closure va chaqiruvlar ================= */
+
+extern uint32_t phpn_next_obj_id;
+
+Value phpn_closure_bound(PCallFn fn, Value this_, PClass *scope, PClass *called, int n, Value *caps) {
+    Value v = phpn_closure_new(fn, "{closure}", n, caps);
+    v.c->this_ = this_;
+    v.c->scope = scope;
+    v.c->called = called;
+    return v;
+}
+
+Value phpn_closure_new(PCallFn fn, const char *name, int n, Value *caps) {
+    PClosure *c = phpn_alloc(sizeof(PClosure) + sizeof(Value) * (size_t)n);
+    phpn_next_obj_id++; /* PHP'da closure ham obyekt — id'lar mos kelishi uchun */
+    c->fn = fn;
+    c->name = name;
+    c->this_ = PHPN_NULL;
+    c->scope = NULL;
+    c->called = NULL;
+    c->n = n;
+    for (int i = 0; i < n; i++) c->cap[i] = caps[i];
+    Value v;
+    v.t = T_CLOSURE;
+    v.len = 0;
+    v.c = c;
+    return v;
+}
+
+static PCallable method_callable(PClass *cls, Value this_, const char *name, size_t len) {
+    PCallable r = {0, 0, 0, PHPN_NULL, 0};
+    const PMethodInfo *m = phpn_find_method(cls, name, len);
+    if (!m) phpn_throwf(&cls_Error, "Call to undefined method %s::%.*s()", cls->name, (int)len, name);
+    if (!m->is_static && this_.t != T_OBJECT)
+        phpn_throwf(&cls_Error, "Non-static method %s::%s() cannot be called statically", m->decl->name, m->name);
+    r.m = m;
+    r.this_ = m->is_static ? PHPN_NULL : this_;
+    r.called = cls;
+    return r;
+}
+
+PCallable phpn_resolve_callable(Value v) {
+    PCallable r = {0, 0, 0, PHPN_NULL, 0};
+    if (v.t == T_CLOSURE) { r.fn = v.c->fn; r.self = v.c; return r; }
+    if (v.t == T_OBJECT) return method_callable(v.o->cls, v, "__invoke", 8);
+    if (v.t == T_ARRAY && v.a->count == 2) {
+        Value *a = phpn_arr_lookup(v.a, phpn_int(0)), *b = phpn_arr_lookup(v.a, phpn_int(1));
+        if (a && b && b->t == T_STRING) {
+            if (a->t == T_OBJECT) return method_callable(a->o->cls, *a, b->s->data, b->len);
+            if (a->t == T_STRING) return method_callable(phpn_class_lookup(a->s->data, a->len, true), PHPN_NULL, b->s->data, b->len);
+        }
+    }
+    if (v.t == T_STRING) {
+        const char *s = v.s->data;
+        size_t n = v.len;
+        if (n && s[0] == '\\') { s++; n--; }
+        const char *dc = memmem(s, n, "::", 2);
+        if (dc) return method_callable(phpn_class_lookup(s, (size_t)(dc - s), true), PHPN_NULL, dc + 2, n - (size_t)(dc - s) - 2);
+        for (int i = 0; i < phpn_func_table_len; i++) {
+            const char *name = phpn_func_table[i].name;
+            if (strlen(name) == n && strncasecmp(name, s, n) == 0) { r.fn = phpn_func_table[i].fn; return r; }
+        }
+        phpn_throwf(&cls_Error, "Call to undefined function %.*s()", (int)n, s);
+    }
+    phpn_throwf(&cls_Error, "Value of type %s is not callable", phpn_type_name(v));
+}
+
+Value phpn_call_value(Value callee, int argc, Value *argv) {
+    PCallable c = phpn_resolve_callable(callee);
+    if (callee.t != T_CLOSURE && !c.m) {
+        /* builtin yoki nom bo'yicha funksiya: havolalarni qiymatga aylantiramiz */
+        for (int i = 0; i < argc; i++) if (argv[i].t == T_REF) argv[i] = phpn_copy(*argv[i].p);
+    }
+    return phpn_invoke(c, argc, argv);
+}
+
+void phpn_argc_check(const char *fname, int argc, int min, int max) {
+    if (argc < min)
+        phpn_throwf(&cls_ArgumentCountError, "Too few arguments to function %s(), %d passed and %s %d expected",
+                   fname, argc, min == max ? "exactly" : "at least", min);
+    if (max >= 0 && argc > max)
+        phpn_throwf(&cls_ArgumentCountError, "%s() expects %s %d argument%s, %d given", fname,
+                   min == max ? "exactly" : "at most", max, max == 1 ? "" : "s", argc);
+}
+
+/* ================= chiqarish ================= */
+
+void phpn_echo(Value v) {
+    if (v.t == T_STRING) { phpn_write(v.s->data, v.len); return; }
+    if (v.t == T_INT) { char b[32]; phpn_write(b, phpn_fmt_int(b, v.i)); return; }
+    Value s = phpn_to_str(v);
+    phpn_write(s.s->data, s.len);
+}
+
+static void outf(Value *out, const char *s, size_t n) {
+    if (out) phpn_concat_assign(out, phpn_str(s, n));
+    else phpn_write(s, n);
+}
+static void outs(Value *out, const char *s) { outf(out, s, strlen(s)); }
+static void outsp(Value *out, int n) { for (int i = 0; i < n; i++) outf(out, " ", 1); }
+
+void phpn_var_dump(Value v, int level) {
+    char b[64];
+    if (level > 1) for (int i = 0; i < level - 1; i++) phpn_write(" ", 1);
+    switch (v.t) {
+    case T_NULL: phpn_write("NULL\n", 5); break;
+    case T_BOOL: phpn_write(v.i ? "bool(true)\n" : "bool(false)\n", v.i ? 11 : 12); break;
+    case T_INT: phpn_write(b, (size_t)snprintf(b, sizeof b, "int(%lld)\n", (long long)v.i)); break;
+    case T_FLOAT: {
+        size_t n = phpn_fmt_double(b, v.f, 17);
+        phpn_write("float(", 6); phpn_write(b, n); phpn_write(")\n", 2);
+        break;
+    }
+    case T_STRING: {
+        int n = snprintf(b, sizeof b, "string(%u) \"", v.len);
+        phpn_write(b, (size_t)n); phpn_write(v.s->data, v.len); phpn_write("\"\n", 2);
+        break;
+    }
+    case T_ARRAY: {
+        PArr *a = v.a;
+        phpn_write(b, (size_t)snprintf(b, sizeof b, "array(%u) {\n", a->count));
+        for (uint32_t i = 0; i < a->used; i++) {
+            PEntry *e = &a->e[i];
+            if ((e->key.t == T_UNDEF)) continue;
+            for (int k = 0; k < level + 1; k++) phpn_write(" ", 1);
+            if (e->key.t == T_INT) phpn_write(b, (size_t)snprintf(b, sizeof b, "[%lld]=>\n", (long long)e->key.i));
+            else { phpn_write("[\"", 2); phpn_write(e->key.s->data, e->key.len); phpn_write("\"]=>\n", 5); }
+            phpn_var_dump(e->val, level + 2);
+        }
+        if (level > 1) for (int i = 0; i < level - 1; i++) phpn_write(" ", 1);
+        phpn_write("}\n", 2);
+        break;
+    }
+    case T_RESOURCE: {
+        int n = snprintf(b, sizeof b, "resource(%u) of type (%s)\n", v.r->id, v.r->closed ? "Unknown" : "stream");
+        phpn_write(b, (size_t)n);
+        break;
+    }
+    case T_OBJECT: {
+        PObj *o = v.o;
+        PClass *c = o->cls;
+        if (c->flags & CLS_ENUM) {
+            Value nm = o->props[0];
+            phpn_write("enum(", 5); phpn_write(c->name, strlen(c->name)); phpn_write("::", 2);
+            phpn_write(nm.s->data, nm.len); phpn_write(")\n", 2);
+            break;
+        }
+        if (c == &cls_Generator) {
+            int n = snprintf(b, sizeof b, "object(Generator)#%u (0) {\n", o->id);
+            phpn_write(b, (size_t)n);
+            if (level > 1) for (int i = 0; i < level - 1; i++) phpn_write(" ", 1);
+            phpn_write("}\n", 2);
+            break;
+        }
+        uint32_t cnt = 0;
+        for (int i = 0; i < c->n_props; i++) if (o->props[i].t != T_UNDEF) cnt++;
+        if (o->dyn) cnt += o->dyn->count;
+        int n = snprintf(b, sizeof b, ")#%u (%u) {\n", o->id, cnt);
+        phpn_write("object(", 7); phpn_write(c->name, strlen(c->name)); phpn_write(b, (size_t)n);
+        for (int i = 0; i < c->n_props; i++) {
+            const PPropInfo *p = &c->props[i];
+            for (int k = 0; k < level + 1; k++) phpn_write(" ", 1);
+            phpn_write("[\"", 2); phpn_write(p->name, p->len); phpn_write("\"", 1);
+            if (p->vis == VIS_PROTECTED) phpn_write(":protected", 10);
+            else if (p->vis == VIS_PRIVATE) { phpn_write(":\"", 2); phpn_write(p->decl->name, strlen(p->decl->name)); phpn_write("\":private", 9); }
+            phpn_write("]=>\n", 4);
+            if (o->props[i].t == T_UNDEF) {
+                for (int k = 0; k < level + 1; k++) phpn_write(" ", 1);
+                phpn_write("uninitialized(", 14); phpn_write(p->type ? p->type : "mixed", strlen(p->type ? p->type : "mixed")); phpn_write(")\n", 2);
+            } else phpn_var_dump(o->props[i], level + 2);
+        }
+        if (o->dyn) {
+            for (uint32_t i = 0; i < o->dyn->used; i++) {
+                PEntry *e = &o->dyn->e[i];
+                if ((e->key.t == T_UNDEF)) continue;
+                for (int k = 0; k < level + 1; k++) phpn_write(" ", 1);
+                Value ks = phpn_to_str(e->key);
+                phpn_write("[\"", 2); phpn_write(ks.s->data, ks.len); phpn_write("\"]=>\n", 5);
+                phpn_var_dump(e->val, level + 2);
+            }
+        }
+        if (level > 1) for (int i = 0; i < level - 1; i++) phpn_write(" ", 1);
+        phpn_write("}\n", 2);
+        break;
+    }
+    default: {
+        int n = snprintf(b, sizeof b, "object(Closure)#%u (0) {\n", 0u);
+        phpn_write(b, (size_t)n);
+        if (level > 1) for (int i = 0; i < level - 1; i++) phpn_write(" ", 1);
+        phpn_write("}\n", 2);
+    }
+    }
+}
+
+void phpn_print_r(Value v, int indent, Value *out) {
+    if (v.t == T_ARRAY) {
+        PArr *a = v.a;
+        outs(out, "Array\n");
+        outsp(out, indent);
+        outs(out, "(\n");
+        for (uint32_t i = 0; i < a->used; i++) {
+            PEntry *e = &a->e[i];
+            if ((e->key.t == T_UNDEF)) continue;
+            outsp(out, indent + 4);
+            outs(out, "[");
+            Value ks = phpn_to_str(e->key);
+            outf(out, ks.s->data, ks.len);
+            outs(out, "] => ");
+            phpn_print_r(e->val, indent + 8, out);
+            outs(out, "\n");
+        }
+        outsp(out, indent);
+        outs(out, ")\n");
+        return;
+    }
+    if (v.t == T_CLOSURE) { outs(out, "Closure Object\n"); outsp(out, indent); outs(out, "(\n"); outsp(out, indent); outs(out, ")\n"); return; }
+    if (v.t == T_OBJECT) {
+        PObj *o = v.o;
+        PClass *c = o->cls;
+        outs(out, c->name);
+        if (c->flags & CLS_ENUM) {
+            outs(out, " Enum");
+            if (c->n_props > 1) { outs(out, ":"); outs(out, o->props[1].t == T_INT ? "int" : "string"); }
+            outs(out, "\n");
+        } else outs(out, " Object\n");
+        outsp(out, indent);
+        outs(out, "(\n");
+        for (int i = 0; i < c->n_props; i++) {
+            const PPropInfo *p = &c->props[i];
+            if (o->props[i].t == T_UNDEF) continue;
+            outsp(out, indent + 4);
+            outs(out, "[");
+            outf(out, p->name, p->len);
+            if (p->vis == VIS_PROTECTED) outs(out, ":protected");
+            else if (p->vis == VIS_PRIVATE) { outs(out, ":"); outs(out, p->decl->name); outs(out, ":private"); }
+            outs(out, "] => ");
+            phpn_print_r(o->props[i], indent + 8, out);
+            outs(out, "\n");
+        }
+        if (o->dyn) {
+            for (uint32_t i = 0; i < o->dyn->used; i++) {
+                PEntry *e = &o->dyn->e[i];
+                if ((e->key.t == T_UNDEF)) continue;
+                outsp(out, indent + 4);
+                outs(out, "[");
+                Value ks = phpn_to_str(e->key);
+                outf(out, ks.s->data, ks.len);
+                outs(out, "] => ");
+                phpn_print_r(e->val, indent + 8, out);
+                outs(out, "\n");
+            }
+        }
+        outsp(out, indent);
+        outs(out, ")\n");
+        return;
+    }
+    Value s = phpn_to_str(v);
+    outf(out, s.s->data, s.len);
+}

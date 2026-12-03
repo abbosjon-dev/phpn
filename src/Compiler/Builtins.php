@@ -1,0 +1,225 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Phpn\Compiler;
+
+/**
+ * Runtime'dagi (runtime/builtins.c) funksiyalar ro'yxati.
+ * Yangi funksiya qo'shish: C'da PHPN_BUILTIN(nom) yozing va shu yerga qo'shing.
+ */
+final class Builtins
+{
+    /** nom => [min argumentlar, max argumentlar (-1 = cheksiz)] */
+    public const FUNCS = [
+        // satrlar
+        'strlen' => [1, 1], 'strtoupper' => [1, 1], 'strtolower' => [1, 1], 'ucfirst' => [1, 1], 'lcfirst' => [1, 1],
+        'ucwords' => [1, 1], 'trim' => [1, 2], 'ltrim' => [1, 2], 'rtrim' => [1, 2], 'str_repeat' => [2, 2],
+        'substr' => [2, 3], 'strpos' => [2, 3], 'stripos' => [2, 3], 'strrpos' => [2, 2], 'str_contains' => [2, 2],
+        'str_starts_with' => [2, 2], 'str_ends_with' => [2, 2], 'str_replace' => [3, 3], 'strrev' => [1, 1],
+        'str_split' => [1, 2], 'explode' => [2, 3], 'implode' => [1, 2], 'ord' => [1, 1], 'chr' => [1, 1],
+        'str_pad' => [2, 4], 'strcmp' => [2, 2], 'sprintf' => [1, -1], 'printf' => [1, -1], 'number_format' => [1, 4],
+        // matematika
+        'round' => [1, 2], 'floor' => [1, 1], 'ceil' => [1, 1], 'sqrt' => [1, 1], 'sin' => [1, 1], 'cos' => [1, 1],
+        'tan' => [1, 1], 'log' => [1, 2], 'exp' => [1, 1], 'pi' => [0, 0], 'fmod' => [2, 2], 'is_nan' => [1, 1],
+        'is_infinite' => [1, 1], 'is_finite' => [1, 1], 'abs' => [1, 1], 'intdiv' => [2, 2], 'pow' => [2, 2],
+        'max' => [1, -1], 'min' => [1, -1], 'rand' => [0, 2], 'random_int' => [2, 2],
+        'microtime' => [0, 1], 'time' => [0, 0], 'hrtime' => [0, 1], 'usleep' => [1, 1],
+        // turlar
+        'intval' => [1, 2], 'floatval' => [1, 1], 'strval' => [1, 1], 'boolval' => [1, 1], 'is_int' => [1, 1],
+        'is_float' => [1, 1], 'is_string' => [1, 1], 'is_bool' => [1, 1], 'is_array' => [1, 1], 'is_null' => [1, 1],
+        'is_callable' => [1, 1], 'is_numeric' => [1, 1], 'gettype' => [1, 1], 'get_debug_type' => [1, 1],
+        'var_dump' => [1, -1], 'print_r' => [1, 2], 'var_export' => [1, 2],
+        // massivlar
+        'count' => [1, 2], 'array_keys' => [1, 1], 'array_values' => [1, 1], 'in_array' => [2, 3],
+        'array_search' => [2, 3], 'array_key_exists' => [2, 2], 'array_key_first' => [1, 1], 'array_key_last' => [1, 1],
+        'array_is_list' => [1, 1], 'array_sum' => [1, 1], 'array_product' => [1, 1], 'array_reverse' => [1, 2],
+        'array_merge' => [0, -1], 'array_slice' => [2, 4], 'range' => [2, 3], 'array_map' => [2, -1],
+        'array_filter' => [1, 3], 'array_reduce' => [2, 3], 'array_flip' => [1, 1], 'array_unique' => [1, 2],
+        'array_fill' => [3, 3], 'array_fill_keys' => [2, 2], 'array_combine' => [2, 2], 'array_chunk' => [2, 3],
+        'array_column' => [2, 3],
+        // funksiyalar
+        'call_user_func' => [1, -1], 'call_user_func_array' => [2, 2], 'function_exists' => [1, 1],
+        // json
+        'json_encode' => [1, 3],
+        // obyektlar
+        'is_object' => [1, 1], 'get_class' => [1, 1], 'get_parent_class' => [1, 1], 'method_exists' => [2, 2],
+        'property_exists' => [2, 2], 'class_exists' => [1, 2], 'interface_exists' => [1, 2], 'is_a' => [2, 3],
+        'is_subclass_of' => [2, 3], 'spl_object_id' => [1, 1], 'iterator_to_array' => [1, 2],
+        'basename' => [1, 2], 'dirname' => [1, 2],
+        // fayllar va oqimlar
+        'fopen' => [2, 4], 'fclose' => [1, 1], 'fgets' => [1, 2], 'fgetc' => [1, 1], 'fread' => [2, 2], 'fwrite' => [2, 3],
+        'feof' => [1, 1], 'fflush' => [1, 1], 'rewind' => [1, 1], 'ftell' => [1, 1], 'fseek' => [2, 3],
+        'stream_get_contents' => [1, 3],
+        // socketlar (runtime/net.c; PHP qismi lib/net.php)
+        'getmypid' => [0, 0], 'ctype_digit' => [1, 1], 'ctype_alpha' => [1, 1], 'ctype_alnum' => [1, 1], 'ctype_space' => [1, 1], 'ctype_upper' => [1, 1], 'ctype_lower' => [1, 1], 'ctype_xdigit' => [1, 1], 'ctype_punct' => [1, 1], 'ctype_cntrl' => [1, 1], 'ctype_print' => [1, 1], 'ctype_graph' => [1, 1], 'is_resource' => [1, 1], 'get_resource_type' => [1, 1], 'trigger_error' => [1, 2], 'user_error' => [1, 2], '__warn_caller' => [1, 1],
+        '__sock_server' => [2, 2], '__sock_accept' => [2, 2], '__sock_client' => [2, 2], '__sock_error' => [0, 0],
+        '__sock_poll' => [3, 3], 'stream_socket_get_name' => [2, 2], 'stream_set_timeout' => [2, 3],
+        'stream_set_blocking' => [2, 2], 'stream_socket_shutdown' => [2, 2], 'readline' => [0, 1], 'file_get_contents' => [1, 5], 'file_put_contents' => [2, 4],
+        'file' => [1, 3], 'file_exists' => [1, 1], 'is_file' => [1, 1], 'is_dir' => [1, 1], 'is_readable' => [1, 1],
+        'is_writable' => [1, 1], 'filesize' => [1, 1], 'filemtime' => [1, 1], 'mkdir' => [1, 4], 'rmdir' => [1, 2],
+        'unlink' => [1, 2], 'rename' => [2, 3], 'copy' => [2, 3], 'touch' => [1, 3], 'scandir' => [1, 3], 'glob' => [1, 2],
+        'realpath' => [1, 1], 'getcwd' => [0, 0], 'chdir' => [1, 1], 'sys_get_temp_dir' => [0, 0], 'tempnam' => [2, 2],
+        'pathinfo' => [1, 2], 'getenv' => [0, 2], 'sleep' => [1, 1],
+        // regex
+        'preg_replace' => [3, 5], 'preg_replace_callback' => [3, 6], 'preg_split' => [2, 4], 'preg_quote' => [1, 2],
+        'preg_grep' => [2, 3],
+        // satrlar (qo'shimcha)
+        'substr_count' => [2, 4], 'strstr' => [2, 3], 'stristr' => [2, 3], 'strrchr' => [2, 3], 'strtr' => [2, 3],
+        'str_ireplace' => [3, 4], 'wordwrap' => [1, 4], 'nl2br' => [1, 2], 'htmlspecialchars' => [1, 4], 'strip_tags' => [1, 2],
+        'addslashes' => [1, 1], 'vsprintf' => [2, 2], 'strcasecmp' => [2, 2], 'strncasecmp' => [3, 3], 'strncmp' => [3, 3],
+        'strnatcmp' => [2, 2], 'strnatcasecmp' => [2, 2], 'str_word_count' => [1, 3], 'levenshtein' => [2, 5],
+        'similar_text' => [2, 2], 'base64_encode' => [1, 1], 'base64_decode' => [1, 2], 'bin2hex' => [1, 1], 'hex2bin' => [1, 1],
+        'urlencode' => [1, 1], 'rawurlencode' => [1, 1], 'urldecode' => [1, 1], 'http_build_query' => [1, 4],
+        'md5' => [1, 2], 'sha1' => [1, 2], 'crc32' => [1, 1], 'hash' => [2, 4], 'random_bytes' => [1, 1], 'uniqid' => [0, 2],
+        // massivlar (qo'shimcha)
+        'array_diff' => [1, -1], 'array_diff_key' => [1, -1], 'array_intersect' => [1, -1], 'array_intersect_key' => [1, -1],
+        'array_pad' => [3, 3], 'array_count_values' => [1, 1], 'array_rand' => [1, 2],
+        // matematika (qo'shimcha)
+        'atan' => [1, 1], 'atan2' => [2, 2], 'asin' => [1, 1], 'acos' => [1, 1], 'log10' => [1, 1], 'log2' => [1, 1],
+        'hypot' => [2, 2], 'deg2rad' => [1, 1], 'rad2deg' => [1, 1], 'mt_srand' => [0, 2], 'mt_getrandmax' => [0, 0],
+        'bindec' => [1, 1], 'hexdec' => [1, 1], 'octdec' => [1, 1], 'decbin' => [1, 1], 'dechex' => [1, 1], 'decoct' => [1, 1],
+        'base_convert' => [3, 3],
+        // json, sana, UTF-8
+        'json_decode' => [1, 4], 'json_last_error' => [0, 0], 'json_last_error_msg' => [0, 0],
+        'date' => [1, 2], 'gmdate' => [1, 2], 'mktime' => [0, 6], 'checkdate' => [3, 3], 'strtotime' => [1, 2],
+        'date_default_timezone_set' => [1, 1], 'date_default_timezone_get' => [0, 0],
+        'mb_strlen' => [1, 2], 'mb_substr' => [2, 4], 'mb_str_split' => [1, 3], 'mb_strtoupper' => [1, 2],
+        'mb_strtolower' => [1, 2], 'mb_convert_case' => [2, 3], 'mb_strpos' => [2, 4], 'mb_substr_count' => [2, 3],
+        'mb_str_pad' => [2, 5], 'mb_internal_encoding' => [0, 1],
+        // ichki: generator amallari (prelude'dagi Generator klassi uchun)
+        '__phpn_gen' => [2, 3],
+        // xotira
+        'memory_get_usage' => [0, 1], 'memory_get_peak_usage' => [0, 1], 'gc_collect_cycles' => [0, 0],
+        'gc_enable' => [0, 0], 'gc_disable' => [0, 0], 'gc_enabled' => [0, 0],
+    ];
+
+    /** Grafik primitivlar (runtime/ui_x11.c) — faqat Phpn\Ui ishlatilganda */
+    public const UI_FUNCS = [
+        '__ui_open' => [3, 3], '__ui_clear' => [1, 1], '__ui_rect' => [5, 8], '__ui_line' => [5, 6], '__ui_circle' => [4, 4],
+        '__ui_text' => [5, 6], '__ui_text_width' => [2, 3], '__ui_present' => [0, 0], '__ui_save_png' => [1, 1],
+        '__ui_size' => [0, 0], '__ui_poll' => [1, 1], '__ui_close' => [0, 0], '__ui_keyboard' => [1, 1],
+    ];
+
+    /** Birinchi argumenti havola (&) orqali uzatiladigan funksiyalar */
+    /** Modul funksiyalari (runtime/mod_*.c, ui_*.c) — faqat modul yoqilganda mavjud */
+    public const MODULE_FUNCS = [
+        'ui' => self::UI_FUNCS,
+        'curl' => ['__curl_perform' => [1, 1], 'curl_version' => [0, 0]],
+        'pdo' => [
+            '__sqlite_open' => [2, 2], '__sqlite_close' => [1, 1], '__sqlite_exec' => [2, 2], '__sqlite_prepare' => [2, 2],
+            '__sqlite_bind' => [3, 3], '__sqlite_step' => [1, 1], '__sqlite_row' => [1, 1], '__sqlite_columns' => [1, 1],
+            '__sqlite_reset' => [1, 1], '__sqlite_finalize' => [1, 1], '__sqlite_error' => [1, 1], '__sqlite_last_id' => [1, 1],
+            '__sqlite_changes' => [1, 1], '__sqlite_version' => [0, 0],
+        ],
+    ];
+
+    public const REF_FUNCS = [
+        'sort' => [1, 2], 'rsort' => [1, 2], 'asort' => [1, 2], 'arsort' => [1, 2], 'ksort' => [1, 2], 'krsort' => [1, 2],
+        'usort' => [2, 2], 'uasort' => [2, 2], 'uksort' => [2, 2], 'shuffle' => [1, 1],
+        'array_push' => [1, -1], 'array_pop' => [1, 1], 'array_shift' => [1, 1], 'array_unshift' => [1, -1],
+        'array_splice' => [2, 4], 'array_walk' => [2, 3],
+        // [min, max, havola argumentining o'rni]
+        'preg_match' => [2, 5, 2], 'preg_match_all' => [2, 5, 2],
+    ];
+
+    public const ALIASES = [
+        'join' => 'implode', 'is_integer' => 'is_int', 'is_long' => 'is_int', 'is_double' => 'is_float',
+        'mt_rand' => 'rand', 'sizeof' => 'count', 'key_exists' => 'array_key_exists', 'chop' => 'rtrim',
+    ];
+
+    /** Doimiylar: nom => C ifoda (yoki ['str', qiymat]) */
+    public const CONSTANTS = [
+        'PHP_EOL' => ['str', "\n"],
+        'PHP_INT_MAX' => 'phpn_int(INT64_MAX)',
+        'PHP_INT_MIN' => 'phpn_int(INT64_MIN)',
+        'PHP_INT_SIZE' => 'phpn_int(8)',
+        'PHP_FLOAT_EPSILON' => 'phpn_float(2.220446049250313e-16)',
+        'PHP_FLOAT_MAX' => 'phpn_float(1.7976931348623157e308)',
+        'PHP_FLOAT_MIN' => 'phpn_float(2.2250738585072014e-308)',
+        'PHP_VERSION' => ['str', '8.3.0-phpn'],
+        'PHP_OS' => ['str', 'Linux'],
+        'PHP_OS_FAMILY' => ['str', 'Linux'],
+        'M_PI' => 'phpn_float(3.14159265358979323846)',
+        'M_E' => 'phpn_float(2.7182818284590452354)',
+        'M_SQRT2' => 'phpn_float(1.41421356237309504880)',
+        'NAN' => 'phpn_float(NAN)',
+        'INF' => 'phpn_float(INFINITY)',
+        'STR_PAD_LEFT' => 'phpn_int(0)',
+        'STR_PAD_RIGHT' => 'phpn_int(1)',
+        'STR_PAD_BOTH' => 'phpn_int(2)',
+        'SORT_REGULAR' => 'phpn_int(0)',
+        'SORT_NUMERIC' => 'phpn_int(1)',
+        'SORT_STRING' => 'phpn_int(2)',
+        'COUNT_RECURSIVE' => 'phpn_int(1)',
+        'ARRAY_FILTER_USE_BOTH' => 'phpn_int(1)',
+        'ARRAY_FILTER_USE_KEY' => 'phpn_int(2)',
+        'JSON_PRETTY_PRINT' => 'phpn_int(128)',
+        'JSON_UNESCAPED_SLASHES' => 'phpn_int(64)',
+        'JSON_UNESCAPED_UNICODE' => 'phpn_int(256)',
+        'JSON_THROW_ON_ERROR' => 'phpn_int(4194304)',
+        'E_ALL' => 'phpn_int(32767)', 'E_ERROR' => 'phpn_int(1)', 'E_WARNING' => 'phpn_int(2)', 'E_NOTICE' => 'phpn_int(8)',
+        'E_DEPRECATED' => 'phpn_int(8192)', 'E_USER_ERROR' => 'phpn_int(256)', 'E_USER_WARNING' => 'phpn_int(512)',
+        'E_USER_NOTICE' => 'phpn_int(1024)', 'E_USER_DEPRECATED' => 'phpn_int(16384)',
+        'STDIN' => 'phpn_res_stdin()',
+        'STDOUT' => 'phpn_res_stdout()',
+        'STDERR' => 'phpn_res_stderr()',
+        'FILE_APPEND' => 'phpn_int(8)',
+        'FILE_IGNORE_NEW_LINES' => 'phpn_int(2)',
+        'FILE_SKIP_EMPTY_LINES' => 'phpn_int(4)',
+        'LOCK_EX' => 'phpn_int(2)',
+        'SEEK_SET' => 'phpn_int(0)',
+        // curl (lib/curl.php)
+        'CURLOPT_URL' => 'phpn_int(10002)', 'CURLOPT_RETURNTRANSFER' => 'phpn_int(19913)', 'CURLOPT_POST' => 'phpn_int(47)', 
+        'CURLOPT_POSTFIELDS' => 'phpn_int(10015)', 'CURLOPT_HTTPHEADER' => 'phpn_int(10023)', 'CURLOPT_CUSTOMREQUEST' => 'phpn_int(10036)', 
+        'CURLOPT_FOLLOWLOCATION' => 'phpn_int(52)', 'CURLOPT_MAXREDIRS' => 'phpn_int(68)', 'CURLOPT_TIMEOUT' => 'phpn_int(13)', 
+        'CURLOPT_TIMEOUT_MS' => 'phpn_int(155)', 'CURLOPT_CONNECTTIMEOUT' => 'phpn_int(78)', 'CURLOPT_CONNECTTIMEOUT_MS' => 'phpn_int(156)', 
+        'CURLOPT_USERAGENT' => 'phpn_int(10018)', 'CURLOPT_HEADER' => 'phpn_int(42)', 'CURLOPT_NOBODY' => 'phpn_int(44)', 
+        'CURLOPT_SSL_VERIFYPEER' => 'phpn_int(64)', 'CURLOPT_SSL_VERIFYHOST' => 'phpn_int(81)', 'CURLOPT_USERPWD' => 'phpn_int(10005)', 
+        'CURLOPT_ENCODING' => 'phpn_int(10102)', 'CURLOPT_HTTPGET' => 'phpn_int(80)', 'CURLOPT_CAINFO' => 'phpn_int(10065)', 
+        'CURLOPT_VERBOSE' => 'phpn_int(41)', 'CURLOPT_REFERER' => 'phpn_int(10016)', 'CURLOPT_COOKIE' => 'phpn_int(10022)', 
+        'CURLOPT_PROXY' => 'phpn_int(10004)', 'CURLOPT_HTTP_VERSION' => 'phpn_int(84)', 'CURLOPT_FAILONERROR' => 'phpn_int(45)', 
+        'CURLOPT_PORT' => 'phpn_int(3)', 'CURLOPT_HTTPAUTH' => 'phpn_int(107)', 'CURLOPT_XOAUTH2_BEARER' => 'phpn_int(10220)', 
+        'CURLINFO_HTTP_CODE' => 'phpn_int(2097154)', 'CURLINFO_RESPONSE_CODE' => 'phpn_int(2097154)', 'CURLINFO_EFFECTIVE_URL' => 'phpn_int(1048577)', 
+        'CURLINFO_CONTENT_TYPE' => 'phpn_int(1048594)', 'CURLINFO_TOTAL_TIME' => 'phpn_int(3145731)', 'CURLINFO_HEADER_SIZE' => 'phpn_int(2097163)', 
+        'CURLINFO_REDIRECT_COUNT' => 'phpn_int(2097172)', 'CURLINFO_SIZE_DOWNLOAD' => 'phpn_int(3145736)', 'CURLINFO_PRIMARY_IP' => 'phpn_int(1048608)', 
+        'CURLINFO_PRIMARY_PORT' => 'phpn_int(2097192)', 'CURLINFO_CONNECT_TIME' => 'phpn_int(3145733)', 'CURLINFO_NAMELOOKUP_TIME' => 'phpn_int(3145732)', 
+        'CURLINFO_REDIRECT_URL' => 'phpn_int(1048607)', 'CURLINFO_REQUEST_SIZE' => 'phpn_int(2097164)', 'CURLINFO_SIZE_UPLOAD' => 'phpn_int(3145735)', 
+        'CURLE_OK' => 'phpn_int(0)', 'CURLE_COULDNT_RESOLVE_HOST' => 'phpn_int(6)', 'CURLE_COULDNT_CONNECT' => 'phpn_int(7)', 
+        'CURLE_OPERATION_TIMEDOUT' => 'phpn_int(28)', 'CURLE_HTTP_RETURNED_ERROR' => 'phpn_int(22)', 'CURLE_SSL_CONNECT_ERROR' => 'phpn_int(35)', 
+        'CURL_HTTP_VERSION_1_1' => 'phpn_int(2)', 'CURL_HTTP_VERSION_2_0' => 'phpn_int(3)', 'CURLAUTH_BASIC' => 'phpn_int(1)', 
+        'CURLAUTH_BEARER' => 'phpn_int(64)',
+        'PHP_URL_SCHEME' => 'phpn_int(0)', 'PHP_URL_HOST' => 'phpn_int(1)', 'PHP_URL_PORT' => 'phpn_int(2)', 'PHP_URL_USER' => 'phpn_int(3)',
+        'PHP_URL_PASS' => 'phpn_int(4)', 'PHP_URL_PATH' => 'phpn_int(5)', 'PHP_URL_QUERY' => 'phpn_int(6)', 'PHP_URL_FRAGMENT' => 'phpn_int(7)',
+        'STREAM_SHUT_RD' => 'phpn_int(0)', 'STREAM_SHUT_WR' => 'phpn_int(1)', 'STREAM_SHUT_RDWR' => 'phpn_int(2)',
+        'STREAM_CLIENT_CONNECT' => 'phpn_int(4)', 'STREAM_SERVER_BIND' => 'phpn_int(4)', 'STREAM_SERVER_LISTEN' => 'phpn_int(8)',
+        'SEEK_CUR' => 'phpn_int(1)',
+        'SEEK_END' => 'phpn_int(2)',
+        'DIRECTORY_SEPARATOR' => ['str', '/'],
+        'PREG_PATTERN_ORDER' => 'phpn_int(1)',
+        'PREG_SET_ORDER' => 'phpn_int(2)',
+        'PREG_OFFSET_CAPTURE' => 'phpn_int(256)',
+        'PREG_UNMATCHED_AS_NULL' => 'phpn_int(512)',
+        'PREG_SPLIT_NO_EMPTY' => 'phpn_int(1)',
+        'PREG_SPLIT_DELIM_CAPTURE' => 'phpn_int(2)',
+        'PREG_SPLIT_OFFSET_CAPTURE' => 'phpn_int(4)',
+        'PREG_GREP_INVERT' => 'phpn_int(1)',
+        'JSON_OBJECT_AS_ARRAY' => 'phpn_int(1)',
+        'JSON_ERROR_NONE' => 'phpn_int(0)',
+        'JSON_ERROR_DEPTH' => 'phpn_int(1)',
+        'JSON_ERROR_SYNTAX' => 'phpn_int(4)',
+        'MB_CASE_UPPER' => 'phpn_int(0)',
+        'MB_CASE_LOWER' => 'phpn_int(1)',
+        'MB_CASE_TITLE' => 'phpn_int(2)',
+        'SCANDIR_SORT_DESCENDING' => 'phpn_int(1)',
+        'DATE_ATOM' => ['str', 'Y-m-d\\TH:i:sP'],
+    ];
+
+    public static function resolve(string $lcname): string
+    {
+        if (array_key_exists($lcname, self::ALIASES)) {
+            return self::ALIASES[$lcname];
+        }
+        return $lcname;
+    }
+}

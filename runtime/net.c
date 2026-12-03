@@ -1,0 +1,345 @@
+/* phpn runtime: TCP socketlar (stream_socket_*, fsockopen asosi).
+ * Socket resursi PHP oqimi kabi ishlaydi: o'qish — buferlangan FILE (fgets, fread),
+ * yozish — buferlanmagan alohida FILE (fwrite darhol yuboradi). Faqat libc. */
+#define _GNU_SOURCE
+#include "phpn.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#define ARG(i) (argv[i])
+#define HAS(i) (argc > (i) && argv[i].t != T_NULL)
+#define S(v) ((v).t == T_STRING ? (v) : phpn_to_str(v))
+
+static int last_errno = 0;
+static char last_err[256] = "";
+static uint32_t next_sock_id = 100000;
+
+static void set_err(int e, const char *msg) {
+    last_errno = e;
+    snprintf(last_err, sizeof last_err, "%s", msg ? msg : strerror(e));
+}
+
+static void init_net(void) {
+    static bool done = false;
+    if (!done) { signal(SIGPIPE, SIG_IGN); done = true; } /* yopilgan ulanishga yozish dasturni o'ldirmasin */
+}
+
+static Value res_value(PRes *r) { Value v; v.t = T_RESOURCE; v.len = 0; v.r = r; return v; }
+
+static Value sock_res(int fd, int kind) {
+    PRes *r = phpn_alloc(sizeof(PRes));
+    r->id = next_sock_id++;
+    r->kind = kind;
+    r->fd = fd;
+    if (kind == RES_SOCKET) {
+        r->fp = fdopen(fd, "r");
+        r->wfp = fdopen(dup(fd), "w");
+        if (r->wfp) setvbuf(r->wfp, NULL, _IONBF, 0);
+    }
+    return res_value(r);
+}
+
+/* "tcp://host:port", "host:port", "[::1]:80" -> host, port */
+static bool parse_addr(Value a, char *host, size_t hn, char *port, size_t pn) {
+    a = S(a);
+    const char *s = a.s->data;
+    size_t len = a.len;
+    const char *p = strstr(s, "://");
+    if (p) {
+        if (strncmp(s, "tcp://", 6) != 0) { set_err(EPROTONOSUPPORT, "only tcp:// is supported"); return false; }
+        len -= (size_t)(p + 3 - s);
+        s = p + 3;
+    }
+    const char *colon = NULL;
+    if (len && s[0] == '[') {
+        const char *rb = memchr(s, ']', len);
+        if (!rb || rb + 1 >= s + len || rb[1] != ':') { set_err(EINVAL, "invalid address"); return false; }
+        snprintf(host, hn, "%.*s", (int)(rb - s - 1), s + 1);
+        colon = rb + 1;
+    } else {
+        for (size_t i = len; i > 0; i--) if (s[i - 1] == ':') { colon = s + i - 1; break; }
+        if (!colon) { set_err(EINVAL, "port is missing"); return false; }
+        snprintf(host, hn, "%.*s", (int)(colon - s), s);
+    }
+    snprintf(port, pn, "%.*s", (int)(s + len - colon - 1), colon + 1);
+    return true;
+}
+
+/* __sock_server("tcp://0.0.0.0:8080", backlog) */
+PHPN_BUILTIN(__sock_server) {
+    (void)self_; (void)argc;
+    init_net();
+    char host[256], port[32];
+    if (!parse_addr(ARG(0), host, sizeof host, port, sizeof port)) return phpn_bool(false);
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE;
+    int rc = getaddrinfo(host[0] ? host : NULL, port, &hints, &res);
+    if (rc != 0) { set_err(EINVAL, gai_strerror(rc)); return phpn_bool(false); }
+    int fd = -1;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);
+        if (fd < 0) continue;
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        if (bind(fd, ai->ai_addr, ai->ai_addrlen) == 0 && listen(fd, (int)phpn_to_int(ARG(1))) == 0) break;
+        set_err(errno, NULL);
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    if (fd < 0) return phpn_bool(false);
+    return sock_res(fd, RES_SERVER);
+}
+
+static int wait_fd(int fd, short ev, double timeout) {
+    struct pollfd p = { fd, ev, 0 };
+    int ms = timeout < 0 ? -1 : (int)(timeout * 1000);
+    int rc;
+    do rc = poll(&p, 1, ms); while (rc < 0 && errno == EINTR);
+    return rc;
+}
+
+/* __sock_accept($server, timeout) — timeout < 0: cheksiz kutish */
+PHPN_BUILTIN(__sock_accept) {
+    (void)self_; (void)argc;
+    Value s = ARG(0);
+    if (s.t != T_RESOURCE || s.r->kind != RES_SERVER || s.r->closed)
+        phpn_throwf(&cls_TypeError, "stream_socket_accept(): Argument #1 ($socket) must be a server socket");
+    double t = phpn_to_float(ARG(1));
+    int rc = wait_fd(s.r->fd, POLLIN, t);
+    if (rc == 0) { set_err(ETIMEDOUT, "Accept failed: Connection timed out"); return phpn_bool(false); }
+    int fd = accept4(s.r->fd, NULL, NULL, SOCK_CLOEXEC);
+    if (fd < 0) { set_err(errno, NULL); return phpn_bool(false); }
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    return sock_res(fd, RES_SOCKET);
+}
+
+/* __sock_client("tcp://host:port", timeout) */
+PHPN_BUILTIN(__sock_client) {
+    (void)self_; (void)argc;
+    init_net();
+    char host[256], port[32];
+    if (!parse_addr(ARG(0), host, sizeof host, port, sizeof port)) return phpn_bool(false);
+    double timeout = phpn_to_float(ARG(1));
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    int rc = getaddrinfo(host, port, &hints, &res);
+    if (rc != 0) { set_err(EINVAL, gai_strerror(rc)); return phpn_bool(false); }
+    int fd = -1;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, ai->ai_protocol);
+        if (fd < 0) continue;
+        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+        if (errno == EINPROGRESS && wait_fd(fd, POLLOUT, timeout) > 0) {
+            int err = 0;
+            socklen_t el = sizeof err;
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el);
+            if (err == 0) break;
+            set_err(err, NULL);
+        } else {
+            set_err(errno == EINPROGRESS ? ETIMEDOUT : errno, NULL);
+        }
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    if (fd < 0) return phpn_bool(false);
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    return sock_res(fd, RES_SOCKET);
+}
+
+PHPN_BUILTIN(__sock_error) {
+    (void)self_; (void)argc; (void)argv;
+    Value r = phpn_arr(2);
+    phpn_arr_push(r.a, phpn_int(last_errno));
+    phpn_arr_push(r.a, phpn_str_cstr(last_err));
+    return r;
+}
+
+static PRes *sock_arg(Value v, const char *fn) {
+    if (v.t != T_RESOURCE || v.r->closed || (v.r->kind != RES_SOCKET && v.r->kind != RES_SERVER))
+        phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($stream) must be a socket resource", fn);
+    return v.r;
+}
+
+/* stream_socket_get_name($s, $remote) */
+PHPN_BUILTIN(stream_socket_get_name) {
+    (void)self_; (void)argc;
+    PRes *r = sock_arg(ARG(0), "stream_socket_get_name");
+    struct sockaddr_storage ss;
+    socklen_t sl = sizeof ss;
+    int rc = phpn_truthy(ARG(1)) ? getpeername(r->fd, (struct sockaddr *)&ss, &sl) : getsockname(r->fd, (struct sockaddr *)&ss, &sl);
+    if (rc != 0) return phpn_bool(false);
+    char host[INET6_ADDRSTRLEN], out[INET6_ADDRSTRLEN + 16];
+    int port;
+    if (ss.ss_family == AF_INET6) {
+        struct sockaddr_in6 *a = (struct sockaddr_in6 *)&ss;
+        inet_ntop(AF_INET6, &a->sin6_addr, host, sizeof host);
+        port = ntohs(a->sin6_port);
+        snprintf(out, sizeof out, "[%s]:%d", host, port);
+    } else {
+        struct sockaddr_in *a = (struct sockaddr_in *)&ss;
+        inet_ntop(AF_INET, &a->sin_addr, host, sizeof host);
+        port = ntohs(a->sin_port);
+        snprintf(out, sizeof out, "%s:%d", host, port);
+    }
+    return phpn_str_cstr(out);
+}
+
+PHPN_BUILTIN(stream_set_timeout) {
+    (void)self_;
+    PRes *r = sock_arg(ARG(0), "stream_set_timeout");
+    struct timeval tv = { (time_t)phpn_to_int(ARG(1)), HAS(2) ? (suseconds_t)phpn_to_int(ARG(2)) : 0 };
+    return phpn_bool(setsockopt(r->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) == 0);
+}
+
+PHPN_BUILTIN(stream_set_blocking) {
+    (void)self_; (void)argc;
+    PRes *r = sock_arg(ARG(0), "stream_set_blocking");
+    int fl = fcntl(r->fd, F_GETFL);
+    fl = phpn_truthy(ARG(1)) ? (fl & ~O_NONBLOCK) : (fl | O_NONBLOCK);
+    return phpn_bool(fcntl(r->fd, F_SETFL, fl) == 0);
+}
+
+PHPN_BUILTIN(stream_socket_shutdown) {
+    (void)self_; (void)argc;
+    PRes *r = sock_arg(ARG(0), "stream_socket_shutdown");
+    if (r->wfp) fflush(r->wfp);
+    return phpn_bool(shutdown(r->fd, (int)phpn_to_int(ARG(1))) == 0);
+}
+
+/* __sock_poll([kalit => res], [kalit => res], timeout) -> [[o'qishga tayyor kalitlar], [yozishga tayyor kalitlar]] */
+PHPN_BUILTIN(__sock_poll) {
+    (void)self_; (void)argc;
+    PArr *ra = ARG(0).t == T_ARRAY ? ARG(0).a : NULL, *wa = ARG(1).t == T_ARRAY ? ARG(1).a : NULL;
+    size_t n = (ra ? ra->count : 0) + (wa ? wa->count : 0);
+    struct pollfd *p = calloc(n ? n : 1, sizeof *p);
+    Value *keys = calloc(n ? n : 1, sizeof *keys);
+    bool *buffered = calloc(n ? n : 1, sizeof *buffered);
+    size_t k = 0;
+    int ready_buf = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        PArr *a = pass ? wa : ra;
+        if (!a) continue;
+        for (uint32_t i = 0; i < a->used; i++) {
+            PEntry *e = &a->e[i];
+            if (e->key.t == T_UNDEF) continue;
+            Value v = phpn_deref(e->val);
+            if (v.t != T_RESOURCE || v.r->closed) continue;
+            int fd = v.r->kind == RES_STREAM ? fileno(v.r->fp) : v.r->fd;
+            p[k].fd = fd;
+            p[k].events = pass ? POLLOUT : POLLIN;
+            keys[k] = e->key;
+            /* FILE buferida o'qilmagan ma'lumot bo'lsa — darhol tayyor */
+#ifdef __GLIBC__
+            if (!pass && v.r->fp && v.r->fp->_IO_read_ptr < v.r->fp->_IO_read_end) { buffered[k] = true; ready_buf++; }
+#endif
+            k++;
+        }
+    }
+    double t = phpn_to_float(ARG(2));
+    int rc;
+    do rc = poll(p, (nfds_t)k, ready_buf ? 0 : (t < 0 ? -1 : (int)(t * 1000))); while (rc < 0 && errno == EINTR);
+    Value out = phpn_arr(2), rr = phpn_arr(4), wr = phpn_arr(4);
+    for (size_t i = 0; i < k; i++) {
+        if (buffered[i] || (p[i].revents & (POLLIN | POLLHUP | POLLERR)) ) {
+            if (p[i].events == POLLIN) phpn_arr_push(rr.a, keys[i]);
+        }
+        if (p[i].events == POLLOUT && (p[i].revents & (POLLOUT | POLLHUP | POLLERR))) phpn_arr_push(wr.a, keys[i]);
+    }
+    free(p); free(keys); free(buffered);
+    phpn_arr_push(out.a, rr);
+    phpn_arr_push(out.a, wr);
+    return out;
+}
+
+/* fread() socketda: kamida 1 bayt kutadi, so'ng faqat mavjudini oladi (PHP xatti-harakati) */
+size_t phpn_sock_read(PRes *r, char *buf, size_t n) {
+    int c = fgetc(r->fp);
+    if (c == EOF) return 0;
+    buf[0] = (char)c;
+    if (n == 1) return 1;
+    int fl = fcntl(r->fd, F_GETFL);
+    fcntl(r->fd, F_SETFL, fl | O_NONBLOCK);
+    size_t got = fread(buf + 1, 1, n - 1, r->fp);
+    clearerr(r->fp);
+    fcntl(r->fd, F_SETFL, fl);
+    return got + 1;
+}
+
+/* ===================== trigger_error ===================== */
+static void report(int level, Value msg, int loc) {
+    if (phpn_silence && level != 256) return;
+    fflush(stdout);
+    const char *kind = level == 256 ? "Fatal error" : level == 1024 ? "Notice" : level == 16384 ? "Deprecated" : "Warning";
+    msg = S(msg);
+    fprintf(stderr, "PHP %s:  %.*s in %s on line %d\n", kind, (int)msg.len, msg.s->data, phpn_files[(unsigned)loc >> 24], loc & 0xFFFFFF);
+    if (level == 256) phpn_exit(phpn_int(255));
+}
+
+PHPN_BUILTIN(trigger_error) {
+    (void)self_;
+    int level = HAS(1) ? (int)phpn_to_int(ARG(1)) : 1024;
+    if (level != 256 && level != 512 && level != 1024 && level != 16384)
+        phpn_throwf(&cls_ValueError, "trigger_error(): Argument #2 ($error_level) must be one of E_USER_ERROR, E_USER_WARNING, E_USER_NOTICE, or E_USER_DEPRECATED");
+    report(level, ARG(0), phpn_line);
+    return phpn_bool(true);
+}
+PHPN_BUILTIN(user_error) { return phpn_b_trigger_error(self_, argc, argv); }
+
+/* kutubxona funksiyalari uchun: ogohlantirish chaqiruvchi qatori bilan (PHP ichki funksiyalari kabi) */
+PHPN_BUILTIN(__warn_caller) {
+    (void)self_; (void)argc;
+    report(512, ARG(0), phpn_depth > 0 ? phpn_frames[phpn_depth - 1].line : phpn_line);
+    return PHPN_NULL;
+}
+
+PHPN_BUILTIN(is_resource) { (void)self_; (void)argc; return phpn_bool(ARG(0).t == T_RESOURCE && !ARG(0).r->closed); }
+PHPN_BUILTIN(get_resource_type) {
+    (void)self_; (void)argc;
+    if (ARG(0).t != T_RESOURCE) phpn_throwf(&cls_TypeError, "get_resource_type(): Argument #1 ($resource) must be of type resource, %s given", phpn_type_name(ARG(0)));
+    return phpn_str_cstr(ARG(0).r->closed ? "Unknown" : "stream");
+}
+PHPN_BUILTIN(getmypid) { (void)self_; (void)argc; (void)argv; return phpn_int((int64_t)getpid()); }
+
+/* ctype_*: faqat satrlar (PHP 8.1+ da int argument eskirgan; bu yerda false) */
+#include <ctype.h>
+#define CTYPE_FN(name, test)                                                              \
+    PHPN_BUILTIN(name) {                                                                  \
+        (void)self_; (void)argc;                                                          \
+        Value v = phpn_deref(argv[0]);                                                    \
+        if (v.t != T_STRING || v.len == 0) return phpn_bool(false);                       \
+        for (size_t i = 0; i < v.len; i++)                                                \
+            if (!test((unsigned char)v.s->data[i])) return phpn_bool(false);              \
+        return phpn_bool(true);                                                           \
+    }
+CTYPE_FN(ctype_digit, isdigit)
+CTYPE_FN(ctype_alpha, isalpha)
+CTYPE_FN(ctype_alnum, isalnum)
+CTYPE_FN(ctype_space, isspace)
+CTYPE_FN(ctype_upper, isupper)
+CTYPE_FN(ctype_lower, islower)
+CTYPE_FN(ctype_xdigit, isxdigit)
+CTYPE_FN(ctype_punct, ispunct)
+CTYPE_FN(ctype_cntrl, iscntrl)
+CTYPE_FN(ctype_print, isprint)
+CTYPE_FN(ctype_graph, isgraph)

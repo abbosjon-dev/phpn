@@ -1,0 +1,140 @@
+<?php
+// phpn standart klasslari. Bu fayl PHP sintaksisida yozilgan va har bir dastur
+// bilan birga kompilyatsiya qilinadi (runtime C kodi ularga cls_* nomlari orqali murojaat qiladi).
+
+interface Stringable {}
+interface Traversable {}
+interface Iterator extends Traversable {}
+interface IteratorAggregate extends Traversable {}
+interface ArrayAccess {}
+interface Countable {}
+interface JsonSerializable {}
+interface UnitEnum {}
+interface BackedEnum extends UnitEnum {}
+interface Throwable extends Stringable {}
+
+class stdClass {}
+
+class Exception implements Throwable
+{
+    protected $message = '';
+    private string $string = '';
+    protected $code = 0;
+    protected string $file = '';
+    protected int $line = 0;
+    private array $trace = [];
+    private ?Throwable $previous = null;
+
+    public function __construct($message = '', $code = 0, $previous = null)
+    {
+        $this->message = $message;
+        $this->code = $code;
+        $this->previous = $previous;
+    }
+
+    final public function getMessage() { return $this->message; }
+    final public function getCode() { return $this->code; }
+    final public function getPrevious() { return $this->previous; }
+    final public function getFile() { return $this->file; }
+    final public function getLine() { return $this->line; }
+    final public function getTrace() { return $this->trace; }
+    final public function getTraceAsString() { return __phpn_trace_string($this->trace); }
+
+    public function __toString()
+    {
+        return __phpn_exception_string($this);
+    }
+}
+
+class Error implements Throwable
+{
+    protected $message = '';
+    private string $string = '';
+    protected $code = 0;
+    protected string $file = '';
+    protected int $line = 0;
+    private array $trace = [];
+    private ?Throwable $previous = null;
+
+    public function __construct($message = '', $code = 0, $previous = null)
+    {
+        $this->message = $message;
+        $this->code = $code;
+        $this->previous = $previous;
+    }
+
+    final public function getMessage() { return $this->message; }
+    final public function getCode() { return $this->code; }
+    final public function getPrevious() { return $this->previous; }
+    final public function getFile() { return $this->file; }
+    final public function getLine() { return $this->line; }
+    final public function getTrace() { return $this->trace; }
+    final public function getTraceAsString() { return __phpn_trace_string($this->trace); }
+
+    public function __toString()
+    {
+        return __phpn_exception_string($this);
+    }
+}
+
+class ErrorException extends Exception {}
+class LogicException extends Exception {}
+class BadFunctionCallException extends LogicException {}
+class BadMethodCallException extends BadFunctionCallException {}
+class DomainException extends LogicException {}
+class InvalidArgumentException extends LogicException {}
+class LengthException extends LogicException {}
+class OutOfRangeException extends LogicException {}
+class RuntimeException extends Exception {}
+class OutOfBoundsException extends RuntimeException {}
+class OverflowException extends RuntimeException {}
+class RangeException extends RuntimeException {}
+class UnderflowException extends RuntimeException {}
+class UnexpectedValueException extends RuntimeException {}
+class JsonException extends Exception {}
+
+class TypeError extends Error {}
+class ValueError extends Error {}
+class ArithmeticError extends Error {}
+class DivisionByZeroError extends ArithmeticError {}
+class ArgumentCountError extends TypeError {}
+class AssertionError extends Error {}
+class UnhandledMatchError extends Error {}
+
+/** Generator — metodlari runtime/gen.c dagi __phpn_gen() orqali ishlaydi */
+final class Generator implements Iterator
+{
+    private $h;
+    public function current(): mixed { return __phpn_gen(0, $this->h); }
+    public function key(): mixed { return __phpn_gen(1, $this->h); }
+    public function next(): void { __phpn_gen(2, $this->h); }
+    public function valid(): bool { return __phpn_gen(3, $this->h); }
+    public function rewind(): void { __phpn_gen(4, $this->h); }
+    public function send(mixed $value): mixed { return __phpn_gen(5, $this->h, $value); }
+    public function getReturn(): mixed { return __phpn_gen(6, $this->h); }
+    public function throw(Throwable $exception): mixed { return __phpn_gen(7, $this->h, $exception); }
+}
+
+function __phpn_trace_string(array $trace): string
+{
+    $s = '';
+    foreach ($trace as $i => $f) {
+        $s .= '#' . $i . ' ' . $f['file'] . '(' . $f['line'] . '): ' . (isset($f['class']) ? $f['class'] . $f['type'] : '') . $f['function'] . "()\n";
+    }
+    return $s . '#' . count($trace) . ' {main}';
+}
+
+function __phpn_exception_string(Throwable $e): string
+{
+    $chain = [];
+    for ($x = $e; $x !== null; $x = $x->getPrevious()) {
+        $chain[] = $x;
+    }
+    $s = '';
+    foreach (array_reverse($chain) as $i => $x) {
+        $msg = $x->getMessage() === '' ? '' : ': ' . $x->getMessage();
+        $s .= ($i > 0 ? "\n\nNext " : '') . get_class($x) . $msg . ' in ' . $x->getFile() . ':' . $x->getLine()
+            . "\nStack trace:\n" . $x->getTraceAsString();
+    }
+    return $s;
+}
