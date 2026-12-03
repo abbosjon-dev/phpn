@@ -841,6 +841,12 @@ trait ClassGen
         if ($this->isThis($e->obj) && $this->scope->cls && isset($this->scope->cls->methods[$lc])) {
             return $this->scope->cls->methods[$lc]['node']->params;
         }
+        // faqat ishlatilgan nomli argumentlarni qabul qiladigan metodlar nomzod bo'ladi
+        $used = [];
+        $npos = 0;
+        foreach ($e->args as $a) {
+            $a->name !== null ? $used[] = $a->name : $npos++;
+        }
         $sig = null;
         foreach ($this->classes as $c) {
             $m = $c->methods[$lc] ?? null;
@@ -848,6 +854,10 @@ trait ClassGen
                 continue;
             }
             $names = array_map(fn ($p) => $p->name, $m['node']->params);
+            $variadic = $m['node']->params && end($m['node']->params)->variadic;
+            if (!$variadic && (array_diff($used, $names) || $npos > count($names))) {
+                continue; // bu klass metodi bunday chaqiruvni qabul qilmaydi
+            }
             if ($sig !== null && array_map(fn ($p) => $p->name, $sig) !== $names) {
                 return null; // turli klasslarda turli parametr nomlari
             }

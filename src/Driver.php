@@ -29,7 +29,7 @@ final class Driver
         'ui' => ['title' => 'Phpn\\Ui GUI', 'detect' => '/Phpn\\\\Ui\\b/', 'lib' => ['lib/Ui.php']],
         'net' => ['title' => 'socketlar', 'detect' => '/\\b(stream_socket_\\w+|fsockopen|stream_select)\\s*\\(|Phpn\\\\Http\\b/', 'lib' => ['lib/net.php']],
         'url' => ['title' => 'URL funksiyalari', 'detect' => '/\\b(parse_str|parse_url|rawurl(en|de)code)\\s*\\(|PHP_URL_/', 'lib' => ['lib/url.php']],
-        'http' => ['title' => 'HTTP server', 'detect' => '/Phpn\\\\Http\\b/', 'lib' => ['lib/Http.php'], 'requires' => ['net', 'url']],
+        'http' => ['title' => 'HTTP server', 'detect' => '/Phpn\\\\Http\\b/', 'lib' => ['lib/Http.php'], 'requires' => ['net', 'url', 'kit']],
         'curl' => ['title' => 'curl (libcurl)', 'detect' => '/\\bcurl_\\w+\\s*\\(/', 'lib' => ['lib/curl.php'], 'c' => ['mod_curl.c'],
             'libs' => ['-lcurl'], 'native_only' => true],
         'pdo' => ['title' => 'PDO', 'detect' => '/\\bPDO(Statement|Exception)?\\b/', 'lib' => ['lib/pdo.php']],
@@ -48,6 +48,8 @@ final class Driver
             'requires' => ['ui', 'kit', 'url']],
         'web' => ['title' => 'db() va server yordamchilari', 'detect' => '/Phpn\\\\Web\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/kit_web.php'],
             'requires' => ['http', 'kit', 'pdo', 'pdo_sqlite']],
+        'fetch' => ['title' => 'HTTP klient (http())', 'detect' => '/(?<![\\w$>:])http\\s*\\(|Phpn\\\\Net\\b/', 'lib' => ['lib/Fetch.php', 'lib/kit_fetch.php'],
+            'requires' => ['net', 'url']],
         'tpl' => ['title' => 'shablon modifikatorlari', 'detect' => '/\\b__tpl_(m_\\w+|e)\\s*\\(/', 'lib' => ['lib/tpl.php'], 'requires' => ['url']],
     ];
 
@@ -210,9 +212,9 @@ final class Driver
     private static function autoUse(string $php): string
     {
         $uses = '';
-        foreach (['Request', 'Response', 'HttpError'] as $c) {
+        foreach (['Request' => 'Http', 'Response' => 'Http', 'HttpError' => 'Http', 'FetchError' => 'Net'] as $c => $ns) {
             if (preg_match('/(?<![\\\\\w$>])' . $c . '\\b/', $php) && !preg_match('/\\buse\\s+[\\\\\w]*\\\\' . $c . '\\s*;/', $php)) {
-                $uses .= "use Phpn\\Http\\$c; ";
+                $uses .= "use Phpn\\$ns\\$c; ";
             }
         }
         if ($uses === '') {
@@ -258,6 +260,9 @@ final class Driver
             $text .= "\n";
         }
         foreach (self::MODULES as $name => $m) {
+            if ($name === 'fetch' && preg_match('/\\bfunction\\s+http\\s*\\(/i', $text) && !preg_match('/Phpn\\\\Net\\b/', $text)) {
+                continue; // foydalanuvchining o'z http() funksiyasi bor
+            }
             if (preg_match($m['detect'], $text)) {
                 $this->enableModule($name);
             }
@@ -266,6 +271,14 @@ final class Driver
             $this->enableModule('pdo_sqlite'); // DSN o'zgaruvchida bo'lsa ham eski xatti-harakat saqlanadi
         }
         $this->useUi = isset($this->modules['ui']);
+        if (isset($this->modules['fetch'])) {
+            // https:// — libcurl (faqat native), qolgan target'larda faqat http://
+            $tls = $this->target === 'native' && getenv('PHPN_NO_CURL') === false;
+            if ($tls) {
+                $this->enableModule('curl');
+            }
+            $prelude = array_merge($prelude, $exp->load($this->root . '/lib/fetch_' . ($tls ? 'curl' : 'sock') . '.php'));
+        }
         foreach (array_keys($this->modules) as $name) {
             $m = self::MODULES[$name];
             if (!empty($m['native_only']) && $this->target !== 'native' && $this->androidModuleDir($name) === null) {

@@ -1,7 +1,8 @@
 // REST API: parametrlar nomi bo'yicha keladi ({id} yo'ldan, qolgani query/JSON tanasidan)
 class VazifaApi {
     fn __construct() {
-        db()->table('vazifa', id: 'pk', matn: 'text', tayyor: 'bool = false', yaratilgan: 'now')
+        db()->table('vazifa', id: 'pk', matn: 'text', tayyor: 'bool = false', yaratilgan: 'now',
+            ustuvorlik: "text = 'orta'", muddat: "text = ''")
     }
 
     // GET /api/vazifalar?sahifa=2&q=non
@@ -9,8 +10,8 @@ class VazifaApi {
 
     // POST /api/vazifalar  {"matn": "..."}  -> 201
     fn qosh(Request $r): array {
-        $data = $r->validate(matn: 'required|max:200')
-        return db()->vazifa->create(matn: $data['matn'])
+        $d = $r->validate(matn: 'required|max:200', ustuvorlik: 'in:past,orta,yuqori', muddat: 'date')
+        return db()->vazifa->create(matn: $d['matn'], ustuvorlik: $d['ustuvorlik'] ?? 'orta', muddat: $d['muddat'] ?? '')
     }
 
     // topilmasa -> 404

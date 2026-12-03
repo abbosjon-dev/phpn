@@ -1,0 +1,9 @@
+GET: {"vazifalar":[{"id":1,"matn":"Non olish","tayyor":false}],"q":"non"} offline=false
+POST: {"id":2,"matn":"Kitob o‘qish","tayyor":false}
+422: 422 Ma'lumotlar noto'g'ri {"matn":"matn kamida 3 belgi"}
+DELETE: null
+404: 404 Topilmadi
+matn: oddiy matn
+request: 404 ok=false
+offline GET: 1 ta, offline=true
+keshsiz: offline=true

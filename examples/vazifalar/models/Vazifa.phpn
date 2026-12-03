@@ -4,8 +4,22 @@ class Vazifa(
     public string $matn,
     public bool $tayyor = false,
     public int $yaratilgan = 0,
+    public string $ustuvorlik = 'orta',
+    public string $muddat = '',
 ) {
-    static fn from(array $r): Vazifa => new Vazifa($r['id'], $r['matn'], $r['tayyor'], $r['yaratilgan'])
+    const USTUVORLIK = ['past' => 'Past', 'orta' => "O'rta", 'yuqori' => 'Yuqori']
+
+    static fn from(array $r): Vazifa => new Vazifa($r['id'], $r['matn'], $r['tayyor'], $r['yaratilgan'],
+        $r['ustuvorlik'] ?: 'orta', $r['muddat'] ?? '')
 
     fn holat(): string => $this->tayyor ? 'Bajarildi' : 'Jarayonda'
+
+    fn rang(): string => match ($this->ustuvorlik) {
+        'yuqori' => 'danger',
+        'past' => 'muted',
+        default => 'primary',
+    }
+
+    // muddati o'tganmi
+    fn kechikkan(): bool => !$this->tayyor && $this->muddat !== '' && $this->muddat < date('Y-m-d')
 }

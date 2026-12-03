@@ -9,9 +9,11 @@ tap 98 240
 tap 27 282
 tap 27 282
 tap 180 404
+wait 400
 tap 320 128
 scroll 180 300 5
 wait 400
 tap 320 300
 back
+wait 400
 wait 20

@@ -46,7 +46,11 @@ void ui_logical_size(int *w, int *h) { *w = LW; *h = LH; }
 static int clip_x0 = 0, clip_y0 = 0, clip_x1 = 1 << 30, clip_y1 = 1 << 30;
 static int clip_stack[CLIP_MAX][4], clip_n = 0;
 
+/* shaffoflik: rang alfa kanali (0xAARRGGBB, 0 = to'liq) va global __ui_opacity */
+static double g_alpha = 1.0, g_opacity = 1.0;
+
 static inline void blend(int x, int y, uint32_t rgb, double a) {
+    a *= g_alpha * g_opacity;
     if (a <= 0.0 || x < clip_x0 || y < clip_y0 || x >= clip_x1 || y >= clip_y1 || x < 0 || y < 0 || x >= ui_pw || y >= ui_ph) return;
     if (a > 1.0) a = 1.0;
     uint32_t *p = &ui_px[(size_t)y * (size_t)ui_pw + (size_t)x];
@@ -273,7 +277,12 @@ static void draw_text(double x, double y_top, const unsigned char *s, size_t n, 
 
 /* ---------- __ui_* builtinlar ---------- */
 #define SC(v) (phpn_to_float(v) * ui_scale)
-static uint32_t col(Value v) { return (uint32_t)(ui_color(v) & 0xFFFFFF); }
+static uint32_t colc(int64_t c) {
+    uint32_t al = (uint32_t)((c >> 24) & 0xFF);
+    g_alpha = al ? al / 255.0 : 1.0;
+    return (uint32_t)(c & 0xFFFFFF);
+}
+static uint32_t col(Value v) { return colc(ui_color(v)); }
 
 PHPN_BUILTIN(__ui_open) {
     (void)self_; (void)argc;
@@ -284,6 +293,14 @@ PHPN_BUILTIN(__ui_open) {
     ensure_fonts();
     if (!ui_plat_open(t, w, h)) phpn_throwf(&cls_Error, "UI: oyna ochilmadi");
     return phpn_bool(true);
+}
+
+/* __ui_opacity(0..1) — keyingi chizishlarning umumiy shaffofligi (animatsiyalar uchun) */
+PHPN_BUILTIN(__ui_opacity) {
+    (void)self_; (void)argc;
+    double o = phpn_to_float(argv[0]);
+    g_opacity = o < 0 ? 0 : o > 1 ? 1 : o;
+    return PHPN_NULL;
 }
 
 PHPN_BUILTIN(__ui_clear) {
@@ -300,7 +317,7 @@ PHPN_BUILTIN(__ui_rect) {
     double x = SC(argv[0]), y = SC(argv[1]), w = SC(argv[2]), h = SC(argv[3]);
     double r = argc > 5 ? SC(argv[5]) : 0;
     int64_t fill = ui_color(argv[4]);
-    if (fill >= 0) fill_rrect(x, y, w, h, r, (uint32_t)fill & 0xFFFFFF);
+    if (fill >= 0) fill_rrect(x, y, w, h, r, colc(fill));
     if (argc > 6 && ui_color(argv[6]) >= 0) {
         double lw = (argc > 7 ? phpn_to_float(argv[7]) : 1.0) * ui_scale;
         stroke_rrect(x, y, w, h, r, lw, col(argv[6]));
@@ -436,6 +453,7 @@ PHPN_BUILTIN(__ui_unclip) {
 
 /* __ui_image(id, x, y, w, h, radius=0, alpha=1, cover=false) — bilinear masshtab, yumaloq burchaklar */
 PHPN_BUILTIN(__ui_image) {
+    g_alpha = 1.0;
     (void)self_;
     UiImage *im = ui_image_get(phpn_to_int(argv[0]));
     if (!im) return phpn_bool(false);

@@ -31,6 +31,12 @@ function Theme(...$v): \Phpn\View\ThemeData
     return new \Phpn\View\ThemeData($v);
 }
 
+/** forma: form(matn: 'required|max:200', email: 'email') */
+function form(...$rules): \Phpn\View\Form
+{
+    return new \Phpn\View\Form($rules);
+}
+
 /** {await} bloklarini qayta yuklash */
 function reload(string $prefix = ''): void
 {

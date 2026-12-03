@@ -1,0 +1,38 @@
+wait 30
+tap 180 317
+wait 30
+tap 180 120
+text Ali
+tap 180 193
+wait 200
+tap 180 286
+wait 200
+tap 180 267
+wait 250
+tap 136 373
+wait 50
+tap 180 317
+wait 30
+tap 180 365
+wait 250
+tap 285 352
+wait 30
+tap 180 365
+wait 250
+back
+wait 30
+tap 270 610
+wait 50
+tap 266 200
+tap 270 84
+wait 250
+tap 180 145
+wait 350
+tap 180 586
+wait 50
+tap 180 145
+wait 350
+tap 180 300
+wait 50
+tap 90 84
+wait 30

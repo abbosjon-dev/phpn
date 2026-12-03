@@ -74,6 +74,9 @@ function dev(Driver $driver, string $file, array $args): never
 {
     $root = Driver::projectRootFor($file);
     $bin = sys_get_temp_dir() . '/phpn-dev-' . getmypid();
+    // UI ilovalar holati (sahifalar, store'lar, komponent state) shu faylda — qayta yig'ilganda tiklanadi
+    $state = sys_get_temp_dir() . '/phpn-dev-state-' . md5($root) . '.json';
+    @unlink($state);
     $proc = null;
     $seen = -1;
     fwrite(STDERR, "phpn dev: $root kuzatilmoqda (Ctrl+C — chiqish)\n");
@@ -92,7 +95,10 @@ function dev(Driver $driver, string $file, array $args): never
                 $d->uiBackend = $driver->uiBackend;
                 $d->build($file, $bin);
                 fwrite(STDERR, sprintf("\033[32m✓ yig'ildi (%.1fs)\033[0m\n", microtime(true) - $t));
-                $proc = proc_open(array_merge([$bin], $args), [STDIN, STDOUT, STDERR], $pipes);
+                $proc = proc_open(array_merge([$bin], $args), [STDIN, STDOUT, STDERR], $pipes, null, getenv() + ['PHPN_DEV_STATE' => $state]);
+                if (is_file($state)) {
+                    fwrite(STDERR, "\033[36m↻ holat tiklandi\033[0m\n");
+                }
             } catch (CompileError $e) {
                 fwrite(STDERR, "\033[31m" . $e->getMessage() . "\033[0m\n");
             }

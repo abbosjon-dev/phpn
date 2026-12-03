@@ -45,6 +45,18 @@ final class View
         self::$building = false;
     }
 
+    /** ro'yxat elementi kaliti: id bo'lsa — u (o'chirish/qo'shishda holat to'g'ri qatorda qoladi), aks holda indeks */
+    public static function keyOf(mixed $item, int|string $index): string
+    {
+        if (is_array($item) && isset($item['id'])) {
+            return '#' . $item['id'];
+        }
+        if (is_object($item) && isset($item->id)) {
+            return '#' . $item->id;
+        }
+        return (string)$index;
+    }
+
     private static function carry(array $from, array $to): array
     {
         foreach ($from as $k => $o) {
@@ -134,6 +146,9 @@ abstract class Component
         if (!$this->__mounted) {
             $this->__mounted = true;
             $this->__mount();
+            if (Dev::$restore) {
+                Dev::component($this);
+            }
         }
         return $this->__build();
     }
@@ -152,6 +167,251 @@ abstract class Component
             return $kids[0];
         }
         return View::w(Column::class, $key . '#root', ['gap' => 0], $kids);
+    }
+}
+
+// ===================================================================== hot reload
+
+/**
+ * phpn dev: ilova holati PHPN_DEV_STATE fayliga yozib boriladi va qayta yig'ilgandan keyin tiklanadi —
+ * ochiq sahifalar, tungi rejim, store'larning ochiq xossalari, komponentlar {state}'i va formalar.
+ */
+final class Dev
+{
+    public static ?string $file = null;
+    public static array $restore = [];
+    private static string $last = '';
+    private static float $next = 0;
+
+    public static function init(): void
+    {
+        $f = getenv('PHPN_DEV_STATE');
+        if ($f === false || $f === '') {
+            return;
+        }
+        self::$file = $f;
+        if (is_file($f)) {
+            $j = json_decode((string)file_get_contents($f), true);
+            self::$restore = is_array($j) ? $j : [];
+        }
+    }
+
+    /** obyektlarsiz qiymat (forma — qiymatlari bilan) */
+    public static function plain(mixed $v, int $depth = 0): mixed
+    {
+        if ($v instanceof Form) {
+            return ['__form' => $v->values];
+        }
+        if (is_object($v) || $v instanceof \Closure || $depth > 8) {
+            return null;
+        }
+        if (is_array($v)) {
+            $o = [];
+            foreach ($v as $k => $x) {
+                if (is_object($x) && !($x instanceof Form)) {
+                    return null; // obyektli massiv (modellar) — saqlanmaydi
+                }
+                $o[$k] = self::plain($x, $depth + 1);
+            }
+            return $o;
+        }
+        return $v;
+    }
+
+    public static function props(object $o): array
+    {
+        $out = [];
+        foreach ($o as $k => $v) {
+            if (str_starts_with((string)$k, '__') || (is_object($v) && !($v instanceof Form))) {
+                continue;
+            }
+            $p = self::plain($v);
+            if ($p !== null || $v === null) {
+                $out[$k] = $p;
+            }
+        }
+        return $out;
+    }
+
+    public static function apply(object $o, array $vals): void
+    {
+        foreach ($vals as $k => $v) {
+            if (!property_exists($o, $k)) {
+                continue;
+            }
+            try {
+                if (is_array($v) && isset($v['__form']) && $o->$k instanceof Form) {
+                    $o->$k->values = (array)$v['__form'];
+                } else {
+                    $o->$k = $v;
+                }
+            } catch (\Throwable $e) {
+                // turi o'zgargan xossa — tashlab ketiladi
+            }
+        }
+    }
+
+    /** komponent birinchi marta qurilganda */
+    public static function component(Component $c): void
+    {
+        $s = self::$restore['comps'][$c->__key] ?? null;
+        if ($s !== null && $s['cls'] === get_class($c)) {
+            self::apply($c, $s['v']);
+        }
+        unset(self::$restore['comps'][$c->__key]); // faqat bir marta
+    }
+
+    public static function store(object $s): void
+    {
+        if (isset(self::$restore['stores'][get_class($s)])) {
+            self::apply($s, self::$restore['stores'][get_class($s)]);
+        }
+    }
+
+    public static function dump(Host $h, array $stores): void
+    {
+        if (self::$file === null || microtime(true) < self::$next) {
+            return;
+        }
+        self::$next = microtime(true) + 0.3;
+        $comps = [];
+        foreach (View::$prev as $k => $o) {
+            if ($o instanceof Component) {
+                $comps[$k] = ['cls' => get_class($o), 'v' => self::props($o)];
+            }
+        }
+        $st = [];
+        foreach ($stores as $k => $s) {
+            if ($k === get_class($s)) {
+                $st[$k] = self::props($s);
+            }
+        }
+        $j = (string)json_encode([
+            'stack' => array_map(fn ($e) => $e[0], $h->stack),
+            'dark' => $h->dark,
+            'stores' => $st,
+            'comps' => $comps,
+        ], JSON_UNESCAPED_UNICODE);
+        if ($j !== self::$last) {
+            self::$last = $j;
+            @file_put_contents(self::$file, $j);
+        }
+    }
+}
+
+// ===================================================================== forma
+
+/**
+ * Forma holati: qiymatlar, qoidalar, xatolar. {state $f = form(matn: 'required|max:200')}
+ * Vidjetlar: {input form=$f name=matn label="Matn"} — qiymat, bog'lash va xato avtomatik.
+ * Yuborish: click={$f->submit(fn ($d) => $vs->qosh($d))}
+ */
+final class Form
+{
+    public array $values = [];
+    public array $errors = [];
+    private array $touched = [];
+    public bool $submitted = false;
+
+    public function __construct(public array $rules = [], array $initial = [])
+    {
+        $this->values = $initial;
+    }
+
+    public function __get(string $name): mixed
+    {
+        return $this->values[$name] ?? '';
+    }
+
+    public function get(string $name): mixed
+    {
+        return $this->values[$name] ?? null;
+    }
+
+    public function set(string $name, mixed $v): void
+    {
+        $this->values[$name] = $v;
+        if (isset($this->touched[$name]) || $this->submitted) {
+            $this->check($name);
+        }
+    }
+
+    /** maydondan chiqildi — endi xatosi ko'rsatiladi */
+    public function touch(string $name): void
+    {
+        $this->touched[$name] = true;
+        $this->check($name);
+    }
+
+    private function check(string $name): void
+    {
+        if (!isset($this->rules[$name])) {
+            return;
+        }
+        [, $err] = validate_rules($this->values, [$name => $this->rules[$name]]);
+        if (isset($err[$name])) {
+            $this->errors[$name] = $err[$name];
+        } else {
+            unset($this->errors[$name]);
+        }
+    }
+
+    public function error(string $name): ?string
+    {
+        return $this->errors[$name] ?? null;
+    }
+
+    /** hammasini tekshirish (xatolar ko'rsatiladi) */
+    public function valid(): bool
+    {
+        $this->submitted = true;
+        [, $this->errors] = validate_rules($this->values, $this->rules);
+        return !$this->errors;
+    }
+
+    /** tozalangan (turga keltirilgan) qiymatlar */
+    public function data(): array
+    {
+        return validate_rules($this->values, $this->rules)[0] + $this->values;
+    }
+
+    /** tekshirib, to'g'ri bo'lsa $fn(data) chaqiriladi va forma tozalanadi ($fn false qaytarsa — tozalanmaydi) */
+    public function submit(\Closure $fn, bool $reset = true): bool
+    {
+        if (!$this->valid()) {
+            return false;
+        }
+        if ($fn($this->data()) !== false && $reset) {
+            $this->reset();
+        }
+        return true;
+    }
+
+    /** server 422 javobidagi xatolar: $f->serverErrors($javob['maydonlar']) */
+    public function serverErrors(array $errors): void
+    {
+        $this->submitted = true;
+        $this->errors = $errors + $this->errors;
+    }
+
+    public function reset(array $values = []): void
+    {
+        $this->values = $values;
+        $this->errors = [];
+        $this->touched = [];
+        $this->submitted = false;
+    }
+
+    public function dirty(): bool
+    {
+        return $this->values !== [];
+    }
+
+    /** boshlang'ich qiymatlar: form(...)->fill(['sana' => '2026-05-10']) */
+    public function fill(array $values): Form
+    {
+        $this->values = $values + $this->values;
+        return $this;
     }
 }
 
@@ -283,6 +543,8 @@ final class Host
     public array $toasts = [];
     /** @var array<string, true> */
     private array $tasks = [];
+    /** navigatsiya animatsiyasi: 1 — oldinga, -1 — orqaga (Root ishlatadi) */
+    public int $pending = 0;
 
     public function __construct(
         public string $title = 'phpn',
@@ -292,13 +554,21 @@ final class Host
         public ?ThemeData $darkTheme = null,
         public string $version = '1.0',
         public string $locale = 'uz',
+        /** sahifa o'tishi: slide | fade | none */
+        public string $transition = 'slide',
     ) {
         self::$cur = $this;
+        Dev::init();
         $this->theme ??= new ThemeData();
         $this->darkTheme ??= $this->theme->darkVariant();
         $this->ui = new App($title, $width, $height);
         $this->ui->onBack = function (): bool {
             // Android "orqaga" / oynani yopish: avval oldingi sahifaga
+            if (Root::$overlays) {
+                Root::$overlays[count(Root::$overlays) - 1]->dismiss();
+                $this->ui->invalidate();
+                return false;
+            }
             if (count($this->stack) > 1) {
                 $this->back();
                 return false;
@@ -311,6 +581,9 @@ final class Host
     {
         $this->stores[get_class($store)] = $store;
         $this->stores[strtolower(get_class($store))] = $store;
+        if (Dev::$restore) {
+            Dev::store($store);
+        }
     }
 
     public function store(string $cls): object
@@ -338,6 +611,9 @@ final class Host
                 foreach ($r[1] as $n) {
                     $params[$n] = rawurldecode($m[$n]);
                 }
+                if ($this->stack) {
+                    $this->pending = 1;
+                }
                 $this->stack[] = [$path, $params, $i];
                 $this->ui->invalidate();
                 return;
@@ -350,6 +626,7 @@ final class Host
     {
         if (count($this->stack) > 1) {
             array_pop($this->stack);
+            $this->pending = -1;
             $this->ui->invalidate();
         }
     }
@@ -389,6 +666,7 @@ final class Host
             }
             $changed = true;
         }
+        Dev::dump($this, $this->stores);
         $now = microtime(true);
         $n = count($this->toasts);
         $this->toasts = array_values(array_filter($this->toasts, fn ($t) => $t[1] > $now));
@@ -425,6 +703,14 @@ final class Host
 
     public function run(string $start = '/'): void
     {
+        if (!$this->stack && !empty(Dev::$restore['stack'])) {
+            // hot reload: oldingi sahifalar steki
+            foreach (Dev::$restore['stack'] as $p) {
+                $this->go((string)$p);
+            }
+            $this->pending = 0;
+            $this->dark = (bool)(Dev::$restore['dark'] ?? false);
+        }
         if (!$this->stack) {
             $this->go($start);
         }
@@ -439,26 +725,90 @@ final class Host
 final class Root extends Widget
 {
     private ?Widget $page = null;
+    /** o'tish paytida eski sahifa (keyingi kadrlarda qayta qurilmaydi) */
+    private ?Widget $old = null;
+    private int $dir = 0;
+    private float $t = 1.0;
+    private int $anim = 0;
+    /** ochiq overlay'lar (dialog, sheet, dropdown) — sahifa ustida chiziladi */
+    public static array $overlays = [];
 
     public function __construct(private Host $host) {}
 
     public function measure(float $maxW): array { return [$maxW, 0]; }
 
-    public function children(): array { return $this->page ? [$this->page] : []; }
+    public function children(): array
+    {
+        $c = self::$overlays;
+        return $c ?: ($this->page ? [$this->page] : []);
+    }
 
     public function layout(float $x, float $y, float $w, float $h): void
     {
         parent::layout($x, $y, $w, $h);
         $this->host->applyTheme();
+        if ($this->host->pending !== 0 && $this->page !== null && $this->host->transition !== 'none') {
+            // yangi o'tish: joriy daraxt "eski sahifa" bo'lib qoladi
+            $this->old = $this->page;
+            $this->dir = $this->host->pending;
+            $this->t = 0.0;
+            $this->host->ui->stop($this->anim);
+            $this->anim = $this->host->ui->animate(300, function (float $t) {
+                $this->t = $t;
+            }, 'out', function () {
+                $this->old = null;
+                $this->t = 1.0;
+            });
+        }
+        $this->host->pending = 0;
         View::begin();
+        self::$overlays = [];
         $this->page = $this->host->build();
-        $this->page->layout($x, $y, $w, $h);
+        $slide = $this->old !== null && $this->host->transition === 'slide';
+        $off = $slide ? ($this->dir > 0 ? $w * (1 - $this->t) : -$w * 0.3 * (1 - $this->t)) : 0;
+        $this->page->layout($x + $off, $y, $w, $h);
+        // menyu/kalendar (ichki popup) — o'z dialogi/sheet'idan keyin joylanadi va ustida chiziladi
+        $base = [];
+        $pops = [];
+        foreach (self::$overlays as $o) {
+            $o instanceof Menu || $o instanceof Calendar ? $pops[] = $o : $base[] = $o;
+        }
+        self::$overlays = array_merge($base, $pops);
+        foreach (self::$overlays as $o) {
+            $o->olayout($x, $y, $w, $h);
+        }
         View::end();
+        if ($this->old !== null) {
+            $ooff = $slide ? ($this->dir > 0 ? -$w * 0.3 * $this->t : $w * $this->t) : 0;
+            $this->old->layout($x + $ooff, $y, $w, $h);
+        }
     }
 
     public function draw(): void
     {
-        $this->page?->draw();
+        if ($this->old !== null) {
+            // ustidagi sahifa: oldinga — yangi, orqaga — eski
+            [$below, $above, $k] = $this->dir > 0 ? [$this->old, $this->page, $this->t] : [$this->page, $this->old, 1 - $this->t];
+            __ui_clip($this->x, $this->y, $this->w, $this->h);
+            $below->draw();
+            if ($this->host->transition === 'fade') {
+                __ui_opacity($k);
+                $above->draw();
+                __ui_opacity(1);
+            } else {
+                __ui_rect($this->x, $this->y, $this->w, $this->h, self::argb(0x000000, 0.22 * $k));
+                for ($i = 1; $i <= 6; $i++) { // chekka soyasi
+                    __ui_rect($above->x - $i * 2, $this->y, 2, $this->h, self::argb(0x000000, 0.05 * (7 - $i) / 6 * $k));
+                }
+                $above->draw();
+            }
+            __ui_unclip();
+        } else {
+            $this->page?->draw();
+        }
+        foreach (self::$overlays as $o) {
+            $o->odraw();
+        }
         $y = $this->y + $this->h - 90;
         foreach (array_reverse($this->host->toasts) as [$msg]) {
             $tw = __ui_text_width($msg, 14) + 32;
@@ -469,8 +819,22 @@ final class Root extends Widget
         }
     }
 
+    /** rang + shaffoflik (0..1) -> 0xAARRGGBB */
+    public static function argb(int $rgb, float $a): int
+    {
+        $al = max(1, min(255, (int)round($a * 255)));
+        return ($al << 24) | ($rgb & 0xFFFFFF);
+    }
+
     public function event(array $e, App $app): bool
     {
+        if ($this->old !== null && in_array($e['type'], ['down', 'up', 'key'], true)) {
+            return false; // o'tish paytida bosishlar e'tiborsiz
+        }
+        if (self::$overlays) {
+            // modal: faqat eng ustidagi overlay hodisa oladi
+            return self::$overlays[count(self::$overlays) - 1]->oevent($e, $app) || $e['type'] === 'move';
+        }
         if ($e['type'] === 'key' && ($e['key'] ?? '') === 'Escape' && count($this->host->stack) > 1) {
             $this->host->back();
             return true;
@@ -490,12 +854,40 @@ abstract class Node extends Widget
 
     public function set(array $p, array $kids): void
     {
+        if (isset($p['form'], $p['name']) && $p['form'] instanceof Form) {
+            // forma maydoni: qiymat, bog'lash, xato va "chiqildi" — formadan
+            $f = $p['form'];
+            $n = (string)$p['name'];
+            $p['value'] = $f->get($n) ?? ($p['value'] ?? null);
+            $user = $p['bind'] ?? null;
+            $p['bind'] = function ($v) use ($f, $n, $user) {
+                $f->set($n, $v);
+                if ($user !== null) {
+                    $user($v);
+                }
+            };
+            $p['blur'] = fn () => $f->touch($n);
+            $p['error'] ??= $f->error($n);
+        }
         $this->p = $p;
         $this->kids = $kids;
         $this->grow = !empty($p['grow']);
     }
 
     public function children(): array { return $this->kids; }
+
+    /** maydon ostidagi xato matni (input, checkbox, dropdown...) */
+    protected function errorH(): float
+    {
+        return !empty($this->p['error']) ? 20 : 0;
+    }
+
+    protected function drawError(): void
+    {
+        if (!empty($this->p['error'])) {
+            __ui_text($this->x + 2, $this->y + $this->h - 16, (string)$this->p['error'], 12, Theme::DANGER);
+        }
+    }
 
     protected function pv(string $k, mixed $def = null): mixed
     {
@@ -911,6 +1303,60 @@ final class Icons
                 __ui_circle($cx, $cy - 4 * $u, 1.3 * $u, $c);
                 $l(12, 10.5, 12, 16.5, 2.2);
                 break;
+            case 'home':
+                $l(4, 11.5, 12, 4.5);
+                $l(12, 4.5, 20, 11.5);
+                $l(6.5, 10, 6.5, 19.5);
+                $l(17.5, 10, 17.5, 19.5);
+                $l(6.5, 19.5, 17.5, 19.5);
+                $l(10.5, 19.5, 10.5, 14.5);
+                $l(13.5, 19.5, 13.5, 14.5);
+                $l(10.5, 14.5, 13.5, 14.5);
+                break;
+            case 'calendar':
+                __ui_rect($cx - 8 * $u, $cy - 7 * $u, 16 * $u, 15 * $u, -1, 2.5 * $u, $c, 2 * $u);
+                $l(4, 9.5, 20, 9.5);
+                $l(8.5, 3, 8.5, 6.5);
+                $l(15.5, 3, 15.5, 6.5);
+                break;
+            case 'chevron-down':
+                $l(6, 9, 12, 15);
+                $l(12, 15, 18, 9);
+                break;
+            case 'chevron-up':
+                $l(6, 15, 12, 9);
+                $l(12, 9, 18, 15);
+                break;
+            case 'grid':
+                foreach ([[4.5, 4.5], [13, 4.5], [4.5, 13], [13, 13]] as [$gx, $gy]) {
+                    __ui_rect($cx + ($gx - 12) * $u, $cy + ($gy - 12) * $u, 6.5 * $u, 6.5 * $u, -1, 1.5 * $u, $c, 2 * $u);
+                }
+                break;
+            case 'star':
+                $pts = [];
+                for ($i = 0; $i < 10; $i++) {
+                    $a = -M_PI / 2 + $i * M_PI / 5;
+                    $r = $i % 2 ? 3.8 : 8.5;
+                    $pts[] = [12 + cos($a) * $r, 12.5 + sin($a) * $r];
+                }
+                for ($i = 0; $i < 10; $i++) {
+                    $q = $pts[($i + 1) % 10];
+                    $l($pts[$i][0], $pts[$i][1], $q[0], $q[1], 1.8);
+                }
+                break;
+            case 'heart':
+                __ui_circle($cx - 3.6 * $u, $cy - 2.5 * $u, 4.4 * $u, $c);
+                __ui_circle($cx + 3.6 * $u, $cy - 2.5 * $u, 4.4 * $u, $c);
+                for ($i = 0; $i <= 8; $i++) {
+                    $l(12 - 7.8 + $i * 0.97, 10.5 + $i * 0.4, 12, 19, 2.2);
+                    $l(12 + 7.8 - $i * 0.97, 10.5 + $i * 0.4, 12, 19, 2.2);
+                }
+                break;
+            case 'more':
+                foreach ([-6, 0, 6] as $d) {
+                    __ui_circle($cx + $d * $u, $cy, 1.8 * $u, $c);
+                }
+                break;
             default:
                 __ui_circle($cx, $cy, 3 * $u, $c);
         }
@@ -1037,6 +1483,7 @@ final class Input extends Node
     public function set(array $p, array $kids): void
     {
         parent::set($p, $kids);
+        $p = $this->p; // forma bog'lashidan keyingi xossalar
         if (array_key_exists('value', $p)) {
             $v = (string)$p['value'];
             // tashqaridan o'zgargan (masalan, yuborilgandan keyin tozalangan) qiymat
@@ -1051,7 +1498,7 @@ final class Input extends Node
 
     public function measure(float $maxW): array
     {
-        return [$this->flag('full') ? $maxW : 220, 44 + $this->labelH()];
+        return [$this->flag('full') ? $maxW : 220, 44 + $this->labelH() + $this->errorH()];
     }
 
     public function draw(): void
@@ -1061,8 +1508,9 @@ final class Input extends Node
             __ui_text($this->x + 2, $y, (string)$label, 13, Theme::MUTED, true);
             $y += $this->labelH();
         }
-        $h = $this->h - $this->labelH();
-        __ui_rect($this->x, $y, $this->w, $h, Theme::SURFACE, 10, $this->focused ? Theme::PRIMARY : Theme::BORDER, $this->focused ? 2 : 1);
+        $h = $this->h - $this->labelH() - $this->errorH();
+        $err = !empty($this->p['error']);
+        __ui_rect($this->x, $y, $this->w, $h, Theme::SURFACE, 10, $err ? Theme::DANGER : ($this->focused ? Theme::PRIMARY : Theme::BORDER), $this->focused || $err ? 2 : 1);
         $ty = $y + ($h - 14 * 1.25) / 2;
         $shown = $this->flag('password') ? str_repeat('•', mb_strlen($this->value)) : $this->value;
         __ui_clip($this->x + 8, $y, $this->w - 16, $h);
@@ -1078,6 +1526,7 @@ final class Input extends Node
             }
         }
         __ui_unclip();
+        $this->drawError();
     }
 
     private function changed(): void
@@ -1094,6 +1543,9 @@ final class Input extends Node
             $this->focused = $this->contains($e['x'], $e['y']) && !$this->flag('disabled');
             if ($was !== $this->focused) {
                 __ui_keyboard($this->focused);
+                if ($was) {
+                    $this->fire('blur', $this->value);
+                }
             }
             return $was !== $this->focused;
         }
@@ -1108,6 +1560,7 @@ final class Input extends Node
             $this->value = mb_substr($this->value, 0, -1);
             $this->changed();
         } elseif ($key === 'Enter') {
+            $this->fire('blur', $this->value);
             $this->fire('enter', $this->value);
         } elseif ($key === 'Escape') {
             $this->focused = false;
@@ -1449,6 +1902,10 @@ final class VList extends \Phpn\Ui\Scrollable
     private array $rows = [];
     private float $rowH = 0;
     private ?Column $emptyCol = null;
+    /** {list animate}: yangi paydo bo'lgan qatorlar (obyekt id -> 0..1) */
+    private array $appear = [];
+    private array $seen = [];
+    private bool $first = true;
 
     public function __construct()
     {
@@ -1492,6 +1949,7 @@ final class VList extends \Phpn\Ui\Scrollable
             $this->emptyCol->set(['align' => 'center', 'justify' => 'center', 'gap' => 8], $this->kids);
             $this->emptyCol->layout($x, $y, $w, $h);
             $this->contentH = 0;
+            $this->first = false;
             return;
         }
         $this->rowH = (float)($this->p['row_height'] ?? 0) ?: $this->row(0)->measure($w - 8)[1];
@@ -1501,12 +1959,28 @@ final class VList extends \Phpn\Ui\Scrollable
         $first = max(0, (int)floor($this->offset / $step));
         $last = min($n - 1, (int)floor(($this->offset + $h) / $step));
         $keep = [];
+        $anim = !empty($this->p['animate']);
         for ($i = $first; $i <= $last; $i++) {
             $r = $this->row($i);
-            $r->layout($x, $y + $i * $step - $this->offset, $w - 8, $this->rowH);
+            $dx = 0.0;
+            if ($anim) {
+                $id = spl_object_id($r);
+                if (!$this->first && !isset($this->seen[$id]) && !isset($this->appear[$id])) {
+                    $this->appear[$id] = 0.0;
+                    App::$current?->animate(350, function (float $t) use ($id) {
+                        $this->appear[$id] = $t;
+                    }, 'out', function () use ($id) {
+                        unset($this->appear[$id]);
+                    });
+                }
+                $this->seen[$id] = true;
+                $dx = isset($this->appear[$id]) ? 40 * (1 - $this->appear[$id]) : 0.0;
+            }
+            $r->layout($x + $dx, $y + $i * $step - $this->offset, $w - 8, $this->rowH);
             $keep[$i] = $r;
         }
         $this->rows = $keep;
+        $this->first = false;
     }
 
     public function draw(): void
@@ -1517,7 +1991,14 @@ final class VList extends \Phpn\Ui\Scrollable
         }
         __ui_clip($this->x, $this->y, $this->w, $this->h);
         foreach ($this->rows as $r) {
+            $a = $this->appear[spl_object_id($r)] ?? null;
+            if ($a !== null) {
+                __ui_opacity($a);
+            }
             $r->draw();
+            if ($a !== null) {
+                __ui_opacity(1);
+            }
         }
         __ui_unclip();
         $this->drawScrollbar();
@@ -1532,6 +2013,927 @@ final class VList extends \Phpn\Ui\Scrollable
             }
         }
         return $changed;
+    }
+}
+
+// ===================================================================== overlay'lar
+
+/**
+ * Sahifa ustida chiqadigan qatlam (dialog, sheet, menyu). Daraxtda 0x0 joy egallaydi,
+ * ochiq bo'lsa Root::$overlays'ga yoziladi va Root uni sahifa ustida chizadi.
+ */
+abstract class Overlay extends Node
+{
+    /** paydo bo'lish animatsiyasi 0..1 */
+    public float $k = 1.0;
+    private bool $shown = false;
+    private int $anim = 0;
+
+    public function set(array $p, array $kids): void
+    {
+        parent::set($p, $kids);
+        $open = $this->isOpen();
+        if ($open) {
+            Root::$overlays[] = $this;
+            if (!$this->shown) {
+                $this->k = 0.0;
+                $ui = Host::$cur?->ui;
+                if ($ui !== null) {
+                    $ui->stop($this->anim);
+                    $this->anim = $ui->animate($this->animMs(), function (float $t) {
+                        $this->k = $t;
+                    }, 'out');
+                } else {
+                    $this->k = 1.0;
+                }
+            }
+        }
+        if (!$open && $this->shown) {
+            self::closePopups($kids); // yopilgan panel ichidagi ochiq menyu/kalendar ham yopiladi
+        }
+        $this->shown = $open;
+    }
+
+    private static function closePopups(array $kids): void
+    {
+        foreach ($kids as $k) {
+            if (($k instanceof Dropdown || $k instanceof DatePicker) && $k->open) {
+                $k->open = false;
+            }
+            if ($k instanceof Node) {
+                self::closePopups($k->kids);
+            }
+        }
+    }
+
+    protected function animMs(): float { return 220; }
+
+    protected function isOpen(): bool { return (bool)$this->pv('value', $this->pv('open', false)); }
+
+    /** yopish: bind(false) / close */
+    public function dismiss(): void
+    {
+        $this->fire('bind', false);
+        $this->fire('close');
+    }
+
+    public function measure(float $maxW): array { return [0, 0]; }
+    public function layout(float $x, float $y, float $w, float $h): void { parent::layout($x, $y, 0, 0); }
+    public function draw(): void {}
+    public function event(array $e, App $app): bool { return false; }
+    public function children(): array { return []; }
+
+    abstract public function olayout(float $x, float $y, float $w, float $h): void;
+    abstract public function odraw(): void;
+
+    /** panel (oq qism) chegarasi: tashqarisiga bosish — yopish */
+    protected array $box = [0, 0, 0, 0];
+    private bool $downOut = false;
+
+    public function oevent(array $e, App $app): bool
+    {
+        if ($e['type'] === 'key' && ($e['key'] ?? '') === 'Escape') {
+            $this->dismiss();
+            return true;
+        }
+        [$bx, $by, $bw, $bh] = $this->box;
+        $in = isset($e['x']) && $e['x'] >= $bx && $e['x'] < $bx + $bw && $e['y'] >= $by && $e['y'] < $by + $bh;
+        if ($e['type'] === 'down') {
+            $this->downOut = !$in;
+        }
+        if ($e['type'] === 'up' && !$in && $this->downOut) {
+            $this->downOut = false;
+            if (!$this->flag('persistent')) {
+                $this->dismiss();
+            }
+            return true;
+        }
+        $changed = false;
+        foreach ($this->kids as $k) {
+            if ($k->event($e, $app)) {
+                $changed = true;
+            }
+        }
+        if ($e['type'] === 'move') {
+            foreach ($this->kids as $k) {
+                $this->hoverTree($k, $e['x'], $e['y']);
+            }
+            return true;
+        }
+        return $changed;
+    }
+
+    private function hoverTree(Widget $w, float $x, float $y): void
+    {
+        $w->hover = $w->contains($x, $y);
+        foreach ($w->children() as $c) {
+            $this->hoverTree($c, $x, $y);
+        }
+    }
+
+    protected function scrim(float $x, float $y, float $w, float $h): void
+    {
+        __ui_rect($x, $y, $w, $h, Root::argb(0x000000, 0.4 * $this->k));
+    }
+
+    /** bolalarni ustun qilib joylash; balandlikni qaytaradi */
+    protected function stack(float $x, float $y, float $w, bool $place = true): float
+    {
+        $cy = $y;
+        foreach ($this->kids as $i => $k) {
+            [, $ch] = $k->measure($w);
+            if ($place) {
+                [$cw] = $k->measure($w);
+                $k->layout($x, $cy, $k instanceof Row || $k->grow ? $w : min($w, $cw), $ch);
+            }
+            $cy += $ch + ($i < count($this->kids) - 1 ? 12 : 0);
+        }
+        return $cy - $y;
+    }
+
+    protected function drawKids(): void
+    {
+        foreach ($this->kids as $k) {
+            $k->draw();
+        }
+    }
+}
+
+/** {dialog bind=$ochiq title="O'chirilsinmi?"}...{row}{button}...{/row}{/dialog} */
+final class Dialog extends Overlay
+{
+    private float $th = 0;
+
+    public function olayout(float $x, float $y, float $w, float $h): void
+    {
+        $this->x = $x; $this->y = $y; $this->w = $w; $this->h = $h;
+        $dw = min($w - 48, (float)$this->pv('width', 360));
+        $this->th = ($this->pv('title') !== null ? 34 : 0);
+        $ch = $this->stack(0, 0, $dw - 48, false);
+        $dh = $ch + $this->th + 48;
+        $dx = $x + ($w - $dw) / 2;
+        $dy = $y + ($h - $dh) / 2 + 16 * (1 - $this->k);
+        $this->box = [$dx, $dy, $dw, $dh];
+        $this->stack($dx + 24, $dy + 24 + $this->th, $dw - 48);
+    }
+
+    public function odraw(): void
+    {
+        $this->scrim($this->x, $this->y, $this->w, $this->h);
+        [$dx, $dy, $dw, $dh] = $this->box;
+        __ui_opacity($this->k);
+        __ui_rect($dx, $dy + 4, $dw, $dh, Root::argb(0x000000, 0.12), 18);
+        __ui_rect($dx, $dy, $dw, $dh, Theme::SURFACE, 18);
+        if (($t = $this->pv('title')) !== null) {
+            __ui_text($dx + 24, $dy + 22, self::fit((string)$t, 18, true, $dw - 48), 18, Theme::TEXT, true);
+        }
+        $this->drawKids();
+        __ui_opacity(1);
+    }
+}
+
+/** pastdan chiqadigan panel: {sheet bind=$ochiq title="Saralash"}...{/sheet} */
+final class Sheet extends Overlay
+{
+    protected function animMs(): float { return 280; }
+
+    public function olayout(float $x, float $y, float $w, float $h): void
+    {
+        $this->x = $x; $this->y = $y; $this->w = $w; $this->h = $h;
+        $th = $this->pv('title') !== null ? 36 : 0;
+        $ch = $this->stack(0, 0, $w - 40, false);
+        $sh = min($h * 0.85, $ch + $th + 34 + 28);
+        $sy = $y + $h - $sh * $this->k;
+        $this->box = [$x, $sy, $w, $sh];
+        $this->stack($x + 20, $sy + 30 + $th, $w - 40);
+    }
+
+    public function odraw(): void
+    {
+        $this->scrim($this->x, $this->y, $this->w, $this->h);
+        [$sx, $sy, $sw, $sh] = $this->box;
+        __ui_rect($sx, $sy, $sw, $sh + 24, Theme::SURFACE, 22);
+        __ui_rect($sx + $sw / 2 - 20, $sy + 10, 40, 5, Theme::BORDER, 3);
+        if (($t = $this->pv('title')) !== null) {
+            __ui_text($sx + 20, $sy + 28, (string)$t, 18, Theme::TEXT, true);
+        }
+        __ui_clip($sx, $sy, $sw, $sh);
+        $this->drawKids();
+        __ui_unclip();
+    }
+}
+
+/** variantlar ro'yxati (dropdown menyusi) — Dropdown o'zi yaratadi */
+final class Menu extends Overlay
+{
+    public ?Dropdown $owner = null;
+    private int $hi = -1;
+
+    protected function animMs(): float { return 160; }
+    protected function isOpen(): bool { return true; }
+
+    public function dismiss(): void
+    {
+        $this->owner?->close();
+    }
+
+    public function olayout(float $x, float $y, float $w, float $h): void
+    {
+        $this->x = $x; $this->y = $y; $this->w = $w; $this->h = $h;
+        $o = $this->owner;
+        $n = count($o->opts());
+        $mh = min($n * 44 + 8, 44 * 6 + 8);
+        $fy = $o->y + $o->fieldTop() + 46;
+        $my = $fy + $mh > $y + $h - 8 ? $o->y + $o->fieldTop() - $mh - 4 : $fy;
+        $this->box = [$o->x, $my, $o->w, $mh];
+    }
+
+    public function odraw(): void
+    {
+        [$mx, $my, $mw, $mh] = $this->box;
+        $mh *= 0.6 + 0.4 * $this->k;
+        __ui_opacity($this->k);
+        __ui_rect($mx, $my + 3, $mw, $mh, Root::argb(0x000000, 0.10), 12);
+        __ui_rect($mx, $my, $mw, $mh, Theme::SURFACE, 12, Theme::BORDER, 1);
+        __ui_clip($mx, $my, $mw, $mh);
+        $i = 0;
+        $cur = (string)$this->owner->pv('value', '');
+        foreach ($this->owner->opts() as $val => $label) {
+            $ry = $my + 4 + $i * 44;
+            $sel = (string)$val === $cur;
+            if ($i === $this->hi || $sel) {
+                __ui_rect($mx + 4, $ry, $mw - 8, 44, $sel ? Theme::mix(Theme::SURFACE, Theme::PRIMARY, 0.12) : Theme::HOVER, 8);
+            }
+            __ui_text($mx + 16, $ry + 13, self::fit((string)$label, 14, $sel, $mw - 56), 14, $sel ? Theme::PRIMARY : Theme::TEXT, $sel);
+            if ($sel) {
+                Icons::draw('check', $mx + $mw - 26, $ry + 22, 18, Theme::PRIMARY);
+            }
+            $i++;
+        }
+        __ui_unclip();
+        __ui_opacity(1);
+    }
+
+    public function oevent(array $e, App $app): bool
+    {
+        [$mx, $my, $mw, $mh] = $this->box;
+        $in = isset($e['x']) && $e['x'] >= $mx && $e['x'] < $mx + $mw && $e['y'] >= $my && $e['y'] < $my + $mh;
+        if ($e['type'] === 'move') {
+            $this->hi = $in ? (int)floor(($e['y'] - $my - 4) / 44) : -1;
+            return true;
+        }
+        if ($e['type'] === 'up' && $in) {
+            $keys = array_keys($this->owner->opts());
+            $i = (int)floor(($e['y'] - $my - 4) / 44);
+            if (isset($keys[$i])) {
+                $this->owner->choose($keys[$i]);
+            }
+            return true;
+        }
+        if ($e['type'] === 'up' && !$in) {
+            $this->dismiss();
+            return true;
+        }
+        if ($e['type'] === 'key' && ($e['key'] ?? '') === 'Escape') {
+            $this->dismiss();
+            return true;
+        }
+        return false;
+    }
+}
+
+/** maydon ko'rinishidagi tanlash asosi (dropdown, date_picker): label, hint, error */
+abstract class Field extends Node
+{
+    public function measure(float $maxW): array
+    {
+        return [$this->flag('full') || !isset($this->p['width']) ? $maxW : (float)$this->p['width'], 46 + $this->fieldTop() + $this->errorH()];
+    }
+
+    public function fieldTop(): float { return isset($this->p['label']) ? 22 : 0; }
+
+    abstract protected function shown(): string;
+    abstract protected function icon(): string;
+    abstract protected function active(): bool;
+
+    public function draw(): void
+    {
+        if (isset($this->p['label'])) {
+            __ui_text($this->x + 2, $this->y, (string)$this->p['label'], 13, Theme::MUTED, true);
+        }
+        $y = $this->y + $this->fieldTop();
+        $err = !empty($this->p['error']);
+        $on = $this->active();
+        __ui_rect($this->x, $y, $this->w, 46, $this->hover && !$on ? Theme::HOVER : Theme::SURFACE, 10, $err ? Theme::DANGER : ($on ? Theme::PRIMARY : Theme::BORDER), $on || $err ? 2 : 1);
+        $txt = $this->shown();
+        $ph = $txt === '';
+        $txt = $ph ? (string)$this->pv('hint', 'Tanlang') : $txt;
+        __ui_text($this->x + 14, $y + 14, self::fit($txt, 15, false, $this->w - 54), 15, $ph ? Theme::PLACEHOLDER : Theme::TEXT);
+        Icons::draw($this->icon(), $this->x + $this->w - 24, $y + 23, 18, Theme::MUTED);
+        $this->drawError();
+    }
+
+    protected function fieldHit(array $e): bool
+    {
+        $y = $this->y + $this->fieldTop();
+        return $e['type'] === 'up' && $e['x'] >= $this->x && $e['x'] < $this->x + $this->w && $e['y'] >= $y && $e['y'] < $y + 46;
+    }
+}
+
+/** {dropdown bind=$shahar options=$shaharlar label="Shahar" hint="Tanlang"} */
+final class Dropdown extends Field
+{
+    public bool $open = false;
+    private ?Menu $menu = null;
+
+    public function set(array $p, array $kids): void
+    {
+        parent::set($p, $kids);
+        if ($this->open) {
+            $this->menu ??= new Menu();
+            $this->menu->owner = $this;
+            $this->menu->set(['value' => true], []);
+        }
+    }
+
+    public function opts(): array
+    {
+        $o = (array)$this->pv('options', []);
+        return array_is_list($o) ? array_combine(array_map('strval', $o), $o) : $o;
+    }
+
+    protected function shown(): string
+    {
+        $v = $this->pv('value');
+        if ($v === null || $v === '') {
+            return '';
+        }
+        return (string)($this->opts()[(string)$v] ?? $v);
+    }
+
+    protected function icon(): string { return $this->open ? 'chevron-up' : 'chevron-down'; }
+    protected function active(): bool { return $this->open; }
+
+    public function close(): void
+    {
+        $this->open = false;
+        $this->menu = null;
+        $this->fire('blur');
+        Host::$cur?->ui->invalidate();
+    }
+
+    public function choose(mixed $v): void
+    {
+        $this->p['value'] = $v;
+        $this->fire('bind', $v);
+        $this->fire('change', $v);
+        $this->close();
+    }
+
+    public function event(array $e, App $app): bool
+    {
+        if ($this->flag('disabled') || !$this->fieldHit($e)) {
+            return false;
+        }
+        $this->open = true;
+        return true;
+    }
+}
+
+/** {date_picker bind=$muddat label="Muddat"} — qiymat 'Y-m-d' satr */
+final class DatePicker extends Field
+{
+    public bool $open = false;
+    private ?Calendar $cal = null;
+
+    public function set(array $p, array $kids): void
+    {
+        parent::set($p, $kids);
+        if ($this->open) {
+            $this->cal ??= new Calendar((string)($this->p['value'] ?? ''));
+            $this->cal->owner = $this;
+            $this->cal->set(['value' => true, 'title' => $p['label'] ?? 'Sana'], []);
+        }
+    }
+
+    public const OYLAR = ['Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun', 'Iyul', 'Avgust', 'Sentabr', 'Oktabr', 'Noyabr', 'Dekabr'];
+
+    protected function shown(): string
+    {
+        $v = (string)($this->pv('value') ?? '');
+        if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})/', $v, $m)) {
+            return $v;
+        }
+        return (int)$m[3] . ' ' . mb_strtolower(self::OYLAR[(int)$m[2] - 1]) . ' ' . $m[1];
+    }
+
+    protected function icon(): string { return 'calendar'; }
+    protected function active(): bool { return $this->open; }
+
+    public function close(): void
+    {
+        $this->open = false;
+        $this->cal = null;
+        $this->fire('blur');
+        Host::$cur?->ui->invalidate();
+    }
+
+    public function choose(string $v): void
+    {
+        $this->p['value'] = $v;
+        $this->fire('bind', $v);
+        $this->fire('change', $v);
+        $this->close();
+    }
+
+    public function event(array $e, App $app): bool
+    {
+        if ($this->flag('disabled') || !$this->fieldHit($e)) {
+            return false;
+        }
+        $this->open = true;
+        return true;
+    }
+}
+
+/** oylik kalendar (date_picker dialogi) */
+final class Calendar extends Overlay
+{
+    public ?DatePicker $owner = null;
+    private int $y0;
+    private int $m0;
+
+    public function __construct(string $value)
+    {
+        $ts = preg_match('/^\d{4}-\d{2}-\d{2}/', $value) ? strtotime(substr($value, 0, 10)) : time();
+        $this->y0 = (int)date('Y', $ts);
+        $this->m0 = (int)date('n', $ts);
+    }
+
+    public function dismiss(): void { $this->owner?->close(); }
+
+    public function olayout(float $x, float $y, float $w, float $h): void
+    {
+        $this->x = $x; $this->y = $y; $this->w = $w; $this->h = $h;
+        $dw = min($w - 32, 340.0);
+        $dh = 56 + 30 + 6 * 42 + 20;
+        $this->box = [$x + ($w - $dw) / 2, $y + ($h - $dh) / 2 + 16 * (1 - $this->k), $dw, $dh];
+    }
+
+    private function first(): int { return (int)strtotime(sprintf('%04d-%02d-01', $this->y0, $this->m0)); }
+
+    /** [kun, x, y] katakchalar */
+    private function cells(): array
+    {
+        [$bx, $by, $bw] = $this->box;
+        $ts = $this->first();
+        $lead = (int)date('N', $ts) - 1; // dushanbadan
+        $days = (int)date('t', $ts);
+        $cw = ($bw - 24) / 7;
+        $out = [];
+        for ($d = 1; $d <= $days; $d++) {
+            $i = $lead + $d - 1;
+            $out[] = [$d, $bx + 12 + ($i % 7) * $cw, $by + 86 + intdiv($i, 7) * 42, $cw];
+        }
+        return $out;
+    }
+
+    public function odraw(): void
+    {
+        $this->scrim($this->x, $this->y, $this->w, $this->h);
+        [$bx, $by, $bw, $bh] = $this->box;
+        __ui_opacity($this->k);
+        __ui_rect($bx, $by + 4, $bw, $bh, Root::argb(0x000000, 0.12), 18);
+        __ui_rect($bx, $by, $bw, $bh, Theme::SURFACE, 18);
+        $title = DatePicker::OYLAR[$this->m0 - 1] . ' ' . $this->y0;
+        $tw = __ui_text_width($title, 17, true);
+        __ui_text($bx + ($bw - $tw) / 2, $by + 18, $title, 17, Theme::TEXT, true);
+        Icons::draw('chevron-left', $bx + 30, $by + 29, 20, Theme::TEXT);
+        Icons::draw('chevron-right', $bx + $bw - 30, $by + 29, 20, Theme::TEXT);
+        $cw = ($bw - 24) / 7;
+        foreach (['Du', 'Se', 'Ch', 'Pa', 'Ju', 'Sh', 'Ya'] as $i => $wd) {
+            $ww = __ui_text_width($wd, 12, true);
+            __ui_text($bx + 12 + $i * $cw + ($cw - $ww) / 2, $by + 62, $wd, 12, $i >= 5 ? Theme::DANGER : Theme::MUTED, true);
+        }
+        $sel = (string)($this->owner?->pv('value') ?? '');
+        $today = date('Y-m-d');
+        foreach ($this->cells() as [$d, $cx, $cy, $cwid]) {
+            $iso = sprintf('%04d-%02d-%02d', $this->y0, $this->m0, $d);
+            $mx = $cx + $cwid / 2;
+            if ($iso === substr($sel, 0, 10)) {
+                __ui_circle($mx, $cy + 20, 18, Theme::PRIMARY);
+            } elseif ($iso === $today) {
+                __ui_circle($mx, $cy + 20, 18, Theme::PRIMARY);
+                __ui_circle($mx, $cy + 20, 16.5, Theme::SURFACE);
+            }
+            $t = (string)$d;
+            $tw = __ui_text_width($t, 14);
+            __ui_text($mx - $tw / 2, $cy + 11, $t, 14, $iso === substr($sel, 0, 10) ? Theme::ON_PRIMARY : Theme::TEXT);
+        }
+        __ui_opacity(1);
+    }
+
+    public function oevent(array $e, App $app): bool
+    {
+        if ($e['type'] === 'key' && ($e['key'] ?? '') === 'Escape') {
+            $this->dismiss();
+            return true;
+        }
+        if ($e['type'] !== 'up') {
+            return $e['type'] === 'move';
+        }
+        [$bx, $by, $bw, $bh] = $this->box;
+        if ($e['x'] < $bx || $e['x'] >= $bx + $bw || $e['y'] < $by || $e['y'] >= $by + $bh) {
+            $this->dismiss();
+            return true;
+        }
+        if ($e['y'] < $by + 56) {
+            if ($e['x'] < $bx + 60) {
+                $this->shift(-1);
+            } elseif ($e['x'] > $bx + $bw - 60) {
+                $this->shift(1);
+            }
+            return true;
+        }
+        foreach ($this->cells() as [$d, $cx, $cy, $cw]) {
+            if ($e['x'] >= $cx && $e['x'] < $cx + $cw && $e['y'] >= $cy && $e['y'] < $cy + 42) {
+                $this->owner?->choose(sprintf('%04d-%02d-%02d', $this->y0, $this->m0, $d));
+                return true;
+            }
+        }
+        return true;
+    }
+
+    private function shift(int $d): void
+    {
+        $this->m0 += $d;
+        if ($this->m0 < 1) {
+            $this->m0 = 12;
+            $this->y0--;
+        } elseif ($this->m0 > 12) {
+            $this->m0 = 1;
+            $this->y0++;
+        }
+    }
+}
+
+// ===================================================================== tablar va navigatsiya
+
+/** {tab "Bosh" icon=home}...{/tab} — tabs/bottom_nav bolasi */
+final class Tab extends Flex
+{
+    protected function vertical(): bool { return true; }
+}
+
+/** {tabs bind=$i}{tab "Barchasi"}...{/tab}{tab "Bajarilgan"}...{/tab}{/tabs} — qiymat: tab indeksi yoki value= */
+final class Tabs extends Node
+{
+    private int $sel = 0;
+    private float $ind = -1;
+    private int $anim = 0;
+
+    public function set(array $p, array $kids): void
+    {
+        parent::set($p, $kids);
+        $this->grow = !empty($p['grow']) || true;
+        if (array_key_exists('value', $p)) {
+            $this->sel = $this->indexOf($p['value']);
+        }
+        $this->sel = max(0, min(count($kids) - 1, $this->sel));
+    }
+
+    private function indexOf(mixed $v): int
+    {
+        foreach ($this->kids as $i => $k) {
+            if ($k instanceof Node && array_key_exists('value', $k->p) && (string)$k->p['value'] === (string)$v) {
+                return $i;
+            }
+        }
+        return is_int($v) ? $v : 0;
+    }
+
+    public function children(): array
+    {
+        return isset($this->kids[$this->sel]) ? [$this->kids[$this->sel]] : [];
+    }
+
+    public function measure(float $maxW): array
+    {
+        $c = $this->kids[$this->sel] ?? null;
+        return [$maxW, 48 + ($c ? $c->measure($maxW)[1] : 0)];
+    }
+
+    public function layout(float $x, float $y, float $w, float $h): void
+    {
+        parent::layout($x, $y, $w, $h);
+        if ($c = $this->kids[$this->sel] ?? null) {
+            $c->layout($x, $y + 48, $w, max(0, $h - 48));
+        }
+    }
+
+    public function draw(): void
+    {
+        $n = max(1, count($this->kids));
+        $tw = $this->w / $n;
+        __ui_rect($this->x, $this->y, $this->w, 48, Theme::SURFACE);
+        __ui_line($this->x, $this->y + 47.5, $this->x + $this->w, $this->y + 47.5, Theme::BORDER, 1);
+        if ($this->ind < 0) {
+            $this->ind = $this->sel;
+        }
+        foreach ($this->kids as $i => $k) {
+            $label = (string)($k->p['text'] ?? ('Tab ' . ($i + 1)));
+            $on = $i === $this->sel;
+            $icon = (string)($k->p['icon'] ?? '');
+            $label = self::fit($label, 14, true, $tw - ($icon !== '' ? 40 : 16));
+            $lw = __ui_text_width($label, 14, true) + ($icon !== '' ? 24 : 0);
+            $lx = $this->x + $i * $tw + ($tw - $lw) / 2;
+            $c = $on ? Theme::PRIMARY : Theme::MUTED;
+            if ($icon !== '') {
+                Icons::draw($icon, $lx + 9, $this->y + 24, 18, $c);
+                $lx += 24;
+            }
+            __ui_text($lx, $this->y + 15, $label, 14, $c, true);
+            if (isset($k->p['badge'])) {
+                $b = (string)$k->p['badge'];
+                $bw = max(18, __ui_text_width($b, 11, true) + 10);
+                __ui_rect($lx + __ui_text_width($label, 14, true) + 6, $this->y + 14, $bw, 18, $on ? Theme::PRIMARY : Theme::BORDER, 9);
+                __ui_text($lx + __ui_text_width($label, 14, true) + 6 + ($bw - __ui_text_width($b, 11, true)) / 2, $this->y + 16, $b, 11, $on ? Theme::ON_PRIMARY : Theme::TEXT, true);
+            }
+        }
+        __ui_rect($this->x + $this->ind * $tw + 12, $this->y + 45, $tw - 24, 3, Theme::PRIMARY, 1.5);
+        if ($c = $this->kids[$this->sel] ?? null) {
+            __ui_clip($this->x, $this->y + 48, $this->w, max(0, $this->h - 48));
+            $c->draw();
+            __ui_unclip();
+        }
+    }
+
+    public function event(array $e, App $app): bool
+    {
+        if ($e['type'] === 'up' && $e['y'] >= $this->y && $e['y'] < $this->y + 48 && $e['x'] >= $this->x && $e['x'] < $this->x + $this->w) {
+            $i = (int)floor(($e['x'] - $this->x) / ($this->w / max(1, count($this->kids))));
+            $this->select($i, $app);
+            return true;
+        }
+        $c = $this->kids[$this->sel] ?? null;
+        return $c !== null && $c->event($e, $app);
+    }
+
+    private function select(int $i, App $app): void
+    {
+        $i = max(0, min(count($this->kids) - 1, $i));
+        $from = $this->ind < 0 ? $this->sel : $this->ind;
+        $this->sel = $i;
+        $app->stop($this->anim);
+        $this->anim = $app->animate(220, function (float $t) use ($from, $i) {
+            $this->ind = $from + ($i - $from) * $t;
+        }, 'out');
+        $k = $this->kids[$i];
+        $v = $k instanceof Node && array_key_exists('value', $k->p) ? $k->p['value'] : $i;
+        $this->p['value'] = $v;
+        $this->fire('bind', $v);
+        $this->fire('change', $v);
+    }
+}
+
+/**
+ * Pastki navigatsiya: {bottom_nav bind=$bolim}{nav_item "Bosh" icon=home value=bosh}...{/bottom_nav}
+ * nav_item to="/yo'l" bo'lsa — sahifa almashtiriladi (replace). Scaffold uni eng pastga joylaydi.
+ */
+final class BottomNav extends Node
+{
+    public function measure(float $maxW): array { return [$maxW, 64]; }
+
+    private function current(): int
+    {
+        $path = Host::$cur?->path() ?? '';
+        foreach ($this->kids as $i => $k) {
+            if (array_key_exists('value', $this->p) && array_key_exists('value', $k->p)) {
+                if ((string)$k->p['value'] === (string)$this->p['value']) {
+                    return $i;
+                }
+            } elseif (isset($k->p['to']) && $k->p['to'] === $path) {
+                return $i;
+            }
+        }
+        return is_int($this->p['value'] ?? null) ? $this->p['value'] : 0;
+    }
+
+    public function layout(float $x, float $y, float $w, float $h): void
+    {
+        parent::layout($x, $y, $w, $h);
+        $n = max(1, count($this->kids));
+        foreach ($this->kids as $i => $k) {
+            $k->layout($x + $i * $w / $n, $y, $w / $n, $h);
+        }
+    }
+
+    public function draw(): void
+    {
+        __ui_rect($this->x, $this->y, $this->w, $this->h, Theme::SURFACE);
+        __ui_line($this->x, $this->y + 0.5, $this->x + $this->w, $this->y + 0.5, Theme::BORDER, 1);
+        $cur = $this->current();
+        foreach ($this->kids as $i => $k) {
+            $on = $i === $cur;
+            $c = $on ? Theme::PRIMARY : Theme::MUTED;
+            $mx = $k->x + $k->w / 2;
+            if ($on) {
+                __ui_rect($mx - 28, $this->y + 8, 56, 30, Theme::mix(Theme::SURFACE, Theme::PRIMARY, 0.14), 15);
+            }
+            Icons::draw((string)($k->p['icon'] ?? 'more'), $mx, $this->y + 23, 22, $c);
+            if (isset($k->p['badge']) && $k->p['badge'] !== '' && $k->p['badge'] !== 0) {
+                $b = (string)$k->p['badge'];
+                $bw = max(16, __ui_text_width($b, 10, true) + 8);
+                __ui_rect($mx + 6, $this->y + 6, $bw, 16, Theme::DANGER, 8);
+                __ui_text($mx + 6 + ($bw - __ui_text_width($b, 10, true)) / 2, $this->y + 7.5, $b, 10, 0xFFFFFF, true);
+            }
+            $t = self::fit((string)($k->p['text'] ?? ''), 12, $on, $k->w - 8);
+            $tw = __ui_text_width($t, 12, $on);
+            __ui_text($mx - $tw / 2, $this->y + 42, $t, 12, $c, $on);
+        }
+    }
+
+    public function event(array $e, App $app): bool
+    {
+        foreach ($this->kids as $i => $k) {
+            if ($e['type'] === 'up' && $k->contains($e['x'], $e['y'])) {
+                if (isset($k->p['to'])) {
+                    $h = Host::$cur;
+                    if ($h !== null && $h->path() !== $k->p['to']) {
+                        $h->replace((string)$k->p['to']);
+                    }
+                } else {
+                    $v = array_key_exists('value', $k->p) ? $k->p['value'] : $i;
+                    $this->p['value'] = $v;
+                    $this->fire('bind', $v);
+                    $this->fire('change', $v);
+                }
+                if (isset($k->p['click'])) {
+                    ($k->p['click'])();
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+/** bottom_nav elementi (o'zi chizilmaydi) */
+final class NavItem extends Node
+{
+    public function measure(float $maxW): array { return [0, 0]; }
+    public function draw(): void {}
+}
+
+// ===================================================================== to'r va rasmli karta
+
+/** {grid cols=2 gap=12}...{/grid} yoki {grid min=160} — kenglikka qarab ustunlar soni */
+final class Grid extends Node
+{
+    private function cols(float $w): int
+    {
+        if (isset($this->p['min'])) {
+            return max(1, (int)floor(($w + $this->gap()) / ((float)$this->p['min'] + $this->gap())));
+        }
+        return max(1, (int)$this->pv('cols', 2));
+    }
+
+    private function gap(): float { return (float)$this->pv('gap', 12); }
+
+    /** har qator balandligi */
+    private function rows(float $w): array
+    {
+        $n = $this->cols($w);
+        $cw = ($w - $this->gap() * ($n - 1)) / $n;
+        $rows = [];
+        foreach ($this->kids as $i => $k) {
+            $r = intdiv($i, $n);
+            $rows[$r] = max($rows[$r] ?? 0, $k->measure($cw)[1]);
+        }
+        return [$rows, $n, $cw];
+    }
+
+    public function measure(float $maxW): array
+    {
+        $pad = (float)$this->pv('pad', 0);
+        [$rows] = $this->rows($maxW - 2 * $pad);
+        return [$maxW, array_sum($rows) + max(0, count($rows) - 1) * $this->gap() + 2 * $pad];
+    }
+
+    public function layout(float $x, float $y, float $w, float $h): void
+    {
+        parent::layout($x, $y, $w, $h);
+        $pad = (float)$this->pv('pad', 0);
+        [$rows, $n, $cw] = $this->rows($w - 2 * $pad);
+        $ry = $y + $pad;
+        $r0 = 0;
+        foreach ($this->kids as $i => $k) {
+            $r = intdiv($i, $n);
+            if ($r !== $r0) {
+                $ry += $rows[$r0] + $this->gap();
+                $r0 = $r;
+            }
+            $k->layout($x + $pad + ($i % $n) * ($cw + $this->gap()), $ry, $cw, $rows[$r]);
+        }
+    }
+}
+
+/** {image_card src="..." title="..." subtitle="..." badge="Yangi" tap=...} — rasm tepada, matn pastda */
+final class ImageCard extends Node
+{
+    private ?\Phpn\Ui\Image $img = null;
+    private string $src = '';
+    private float $press = 0;
+
+    public function set(array $p, array $kids): void
+    {
+        parent::set($p, $kids);
+        $src = (string)($p['src'] ?? '');
+        if ($src !== $this->src) {
+            $this->src = $src;
+            $this->img = $src !== '' ? new \Phpn\Ui\Image($src) : null;
+        }
+    }
+
+    private function imgH(float $w): float
+    {
+        return isset($this->p['height']) ? (float)$this->p['height'] : round($w * (float)$this->pv('ratio', 0.62));
+    }
+
+    public function measure(float $maxW): array
+    {
+        $w = isset($this->p['width']) ? (float)$this->p['width'] : $maxW;
+        $tx = 0;
+        $tx += $this->pv('title') !== null ? 24 : 0;
+        $tx += $this->pv('subtitle') !== null ? 20 : 0;
+        $kh = 0;
+        foreach ($this->kids as $k) {
+            $kh += $k->measure($w - 24)[1] + 6;
+        }
+        return [$w, $this->imgH($w) + $tx + $kh + 22];
+    }
+
+    public function layout(float $x, float $y, float $w, float $h): void
+    {
+        parent::layout($x, $y, $w, $h);
+        $ih = $this->imgH($w);
+        if ($this->img !== null) {
+            $this->img->fit = 'cover';
+            $this->img->radius = 0;
+            $this->img->layout($x, $y, $w, $ih);
+        }
+        $ky = $y + $ih + 12 + ($this->pv('title') !== null ? 24 : 0) + ($this->pv('subtitle') !== null ? 20 : 0);
+        foreach ($this->kids as $k) {
+            [$cw, $ch] = $k->measure($w - 24);
+            $k->layout($x + 12, $ky, $k instanceof Row ? $w - 24 : $cw, $ch);
+            $ky += $ch + 6;
+        }
+    }
+
+    public function draw(): void
+    {
+        $r = (float)$this->pv('radius', Host::$cur?->currentTheme()->radius ?? 14);
+        $ih = $this->imgH($this->w);
+        __ui_rect($this->x, $this->y + 2, $this->w, $this->h, Theme::mix(Theme::BG, 0x000000, 0.06), $r);
+        __ui_rect($this->x, $this->y, $this->w, $this->h, isset($this->p['tap']) && $this->hover ? Theme::HOVER : Theme::SURFACE, $r, Theme::BORDER, 1);
+        __ui_clip($this->x, $this->y, $this->w, $ih);
+        if ($this->img !== null) {
+            __ui_rect($this->x, $this->y, $this->w, $ih + $r, Theme::HOVER, $r);
+            $this->img->draw();
+        } else {
+            // rasm yo'q: rangli fon + bosh harf
+            $seed = crc32((string)$this->pv('title', ''));
+            $hue = [0x6366F1, 0x0EA5E9, 0x10B981, 0xF59E0B, 0xEF4444, 0x8B5CF6][$seed % 6];
+            __ui_rect($this->x, $this->y, $this->w, $ih + $r, isset($this->p['color']) ? color($this->p['color']) : $hue, $r);
+            $l = mb_strtoupper(mb_substr((string)$this->pv('title', '?'), 0, 1));
+            $lw = __ui_text_width($l, 34, true);
+            __ui_text($this->x + ($this->w - $lw) / 2, $this->y + $ih / 2 - 22, $l, 34, 0xFFFFFF, true);
+        }
+        __ui_unclip();
+        if (($b = $this->pv('badge')) !== null && $b !== '') {
+            $bw = __ui_text_width((string)$b, 11, true) + 14;
+            __ui_rect($this->x + 10, $this->y + 10, $bw, 22, Root::argb(0x000000, 0.55), 11);
+            __ui_text($this->x + 17, $this->y + 14, (string)$b, 11, 0xFFFFFF, true);
+        }
+        $ty = $this->y + $ih + 12;
+        if (($t = $this->pv('title')) !== null) {
+            __ui_text($this->x + 12, $ty, self::fit((string)$t, 15, true, $this->w - 24), 15, Theme::TEXT, true);
+            $ty += 24;
+        }
+        if (($st = $this->pv('subtitle')) !== null) {
+            __ui_text($this->x + 12, $ty, self::fit((string)$st, 13, false, $this->w - 24), 13, Theme::MUTED);
+        }
+        foreach ($this->kids as $k) {
+            $k->draw();
+        }
+    }
+
+    public function event(array $e, App $app): bool
+    {
+        if (parent::event($e, $app)) {
+            return true;
+        }
+        return isset($this->p['tap']) && $this->clicked($e) && $this->fire('tap');
     }
 }
 
@@ -1610,12 +3012,22 @@ final class Scaffold extends Node
         parent::layout($x, $y, $w, $h);
         $top = $y;
         $rest = [];
+        $navH = 0;
+        foreach ($this->kids as $k) {
+            if ($k instanceof BottomNav) {
+                $navH = 64;
+            }
+        }
         foreach ($this->kids as $k) {
             if ($k instanceof AppBar) {
                 $k->layout($x, $top, $w, 60);
                 $top += 60;
             } elseif ($k instanceof Fab) {
-                $k->layout($x + $w - 56 - 20, $y + $h - 56 - 24, 56, 56);
+                $k->layout($x + $w - 56 - 20, $y + $h - 56 - 24 - $navH, 56, 56);
+            } elseif ($k instanceof BottomNav) {
+                $k->layout($x, $y + $h - 64, $w, 64);
+            } elseif ($k instanceof Overlay) {
+                $k->layout($x, $y, 0, 0);
             } else {
                 $rest[] = $k;
             }
@@ -1629,7 +3041,7 @@ final class Scaffold extends Node
             $sizes[$i] = $k->grow ? 0 : $k->measure($w)[1];
             $k->grow ? $growers++ : $fixed += $sizes[$i];
         }
-        $free = max(0.0, $y + $h - $top - $fixed);
+        $free = max(0.0, $y + $h - $navH - $top - $fixed);
         foreach ($rest as $i => $k) {
             $ch = $k->grow ? $free / max(1, $growers) : $sizes[$i];
             $k->layout($x, $top, $w, $ch);
@@ -1642,12 +3054,12 @@ final class Scaffold extends Node
         __ui_rect($this->x, $this->y, $this->w, $this->h, Theme::BG);
         // fab oxirida (ustida) chiziladi
         foreach ($this->kids as $k) {
-            if (!($k instanceof Fab) && !($k instanceof AppBar)) {
+            if (!($k instanceof Fab) && !($k instanceof AppBar) && !($k instanceof BottomNav)) {
                 $k->draw();
             }
         }
         foreach ($this->kids as $k) {
-            if ($k instanceof AppBar || $k instanceof Fab) {
+            if ($k instanceof AppBar || $k instanceof Fab || $k instanceof BottomNav) {
                 $k->draw();
             }
         }
@@ -1657,7 +3069,7 @@ final class Scaffold extends Node
     {
         // ustidagi (fab, appbar) avval
         foreach ($this->kids as $k) {
-            if (($k instanceof Fab || $k instanceof AppBar) && $k->event($e, $app)) {
+            if (($k instanceof Fab || $k instanceof AppBar || $k instanceof BottomNav) && $k->event($e, $app)) {
                 if ($e['type'] !== 'move') {
                     return true;
                 }
@@ -1665,7 +3077,7 @@ final class Scaffold extends Node
         }
         $changed = false;
         foreach ($this->kids as $k) {
-            if (!($k instanceof Fab) && !($k instanceof AppBar) && $k->event($e, $app)) {
+            if (!($k instanceof Fab) && !($k instanceof AppBar) && !($k instanceof BottomNav) && $k->event($e, $app)) {
                 $changed = true;
             }
         }

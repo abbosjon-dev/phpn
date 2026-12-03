@@ -445,6 +445,18 @@ final class Expr
                 $out .= '$this->' . $t[1];
                 continue;
             }
+            if ($t[0] === T_STRING && isset($fns[$t[1]])
+                && !($prev !== null && in_array($prev[0], [T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION, T_NEW, T_CONST], true))) {
+                $nx = $i + 1;
+                while (isset($toks[$nx]) && $toks[$nx][0] === T_WHITESPACE) {
+                    $nx++;
+                }
+                if (!isset($toks[$nx]) || !in_array($toks[$nx][0], ['(', ':', T_DOUBLE_COLON], true)) {
+                    // skript funksiyasi qiymat sifatida: submit(saqla) -> $this->saqla(...)
+                    $out .= '$this->' . $t[1] . '(...)';
+                    continue;
+                }
+            }
             $out .= $t[1];
         }
         return $out;
@@ -483,6 +495,8 @@ final class TplCompiler
         'icon_button' => 'IconButton', 'fab' => 'Fab', 'input' => 'Input', 'checkbox' => 'Checkbox', 'toggle' => 'Toggle',
         'segmented' => 'Segmented', 'spacer' => 'Spacer', 'divider' => 'Divider', 'spinner' => 'Spinner',
         'empty_state' => 'EmptyState', 'image' => 'Image', 'progress' => 'Progress', 'icon' => 'Icon',
+        'tabs' => 'Tabs', 'tab' => 'Tab', 'bottom_nav' => 'BottomNav', 'nav_item' => 'NavItem', 'dialog' => 'Dialog',
+        'sheet' => 'Sheet', 'dropdown' => 'Dropdown', 'date_picker' => 'DatePicker', 'grid' => 'Grid', 'image_card' => 'ImageCard',
     ];
     /** matni ichida yoziladigan vidjetlar: {text}Salom {$ism}{/text} */
     private const TEXTUAL = ['text', 'title', 'button'];
@@ -797,7 +811,7 @@ final class TplCompiler
         foreach ($named as $k => $v) {
             $php = $this->attrPhp($v);
             match ($k) {
-                'title', 'width', 'height', 'theme', 'version', 'locale' => $args[] = "$k: $php",
+                'title', 'width', 'height', 'theme', 'version', 'locale', 'transition' => $args[] = "$k: $php",
                 'dark_theme' => $args[] = "darkTheme: $php",
                 'dark' => $after .= "\$__app->dark = (bool)($php);\n",
                 'start' => $start = $php,
@@ -1236,6 +1250,8 @@ final class TplCompiler
                 $props[$name === 'icon' ? 'name' : 'icon'] = $this->e($p);
             } elseif ($name === 'image') {
                 $props['src'] = $this->e($p);
+            } elseif (in_array($name, ['image_card', 'dialog', 'sheet'], true)) {
+                $props['title'] = $this->e($p);
             } else {
                 $props['text'] = $this->e($p);
             }
@@ -1383,7 +1399,7 @@ final class TplCompiler
         $this->loops[$v] = $id;
         $sfx2 = "\$__s$id";
         $this->locals["__s$id"] = true;
-        $keyExpr = isset($named['key']) ? '(string)(' . $this->attrPhp($named['key']) . ')' : "\$__key$id";
+        $keyExpr = isset($named['key']) ? '(string)(' . $this->attrPhp($named['key']) . ')' : ($this->html ? "\$__key$id" : "\\Phpn\\View\\View::keyOf(\$$v, \$__key$id)");
         $code .= "$pad    \$__s$id = " . ($sfx === "''" ? '' : "$sfx . ") . "'@' . $keyExpr;\n";
         $code .= $gen($body, $sfx2, $ind + 1);
         $code .= "$pad    \$__i$id++;\n$pad}\n";
@@ -1440,7 +1456,7 @@ final class TplCompiler
             $this->locals[$k] = true;
         }
         $this->loops[$v] = $id;
-        $keyExpr = isset($named['key']) ? '(string)(' . $this->attrPhp($named['key']) . ')' : "\$__key$id";
+        $keyExpr = isset($named['key']) ? '(string)(' . $this->attrPhp($named['key']) . ')' : "\\Phpn\\View\\View::keyOf(\$$v, \$__key$id)";
         $b = "$pad    \$$v = \$__t{$id}[\$__i$id];\n$pad    \$__key$id = \$__keys{$id}[\$__i$id];\n";
         if ($k !== null) {
             $b .= "$pad    \$$k = \$__key$id;\n";

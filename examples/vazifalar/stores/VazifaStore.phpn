@@ -1,10 +1,13 @@
-// Holat ombori: ma'lumotlar SQLite'da (db() — avtomatik sxema bilan)
+// Holat ombori: ma'lumotlar SQLite'da (db() — avtomatik sxema bilan), server bilan sinxronlash — http()
 class VazifaStore extends Store {
     state array $vazifalar = []
     state string $filtr = 'hammasi'
+    state string $server = 'http://127.0.0.1:8080'
+    state string $sinxronVaqt = ''
 
     fn __construct() {
-        db()->table('vazifa', id: 'pk', matn: 'text', tayyor: 'bool = false', yaratilgan: 'now')
+        db()->table('vazifa', id: 'pk', matn: 'text', tayyor: 'bool = false', yaratilgan: 'now',
+            ustuvorlik: "text = 'orta'", muddat: "text = ''")
         $this->yukla()
     }
 
@@ -12,12 +15,11 @@ class VazifaStore extends Store {
         $this->vazifalar = array_map(fn ($r) => Vazifa::from($r), db()->vazifa->latest()->all())
     }
 
-    fn qosh(string $matn) {
-        $matn = trim($matn)
-        if ($matn === '') return
-        db()->vazifa->create(matn: $matn)
+    // forma ma'lumotlari: ['matn' => ..., 'ustuvorlik' => ..., 'muddat' => ...]
+    fn qosh(array $d) {
+        db()->vazifa->create(matn: $d['matn'], ustuvorlik: $d['ustuvorlik'] ?? 'orta', muddat: $d['muddat'] ?? '')
         $this->yukla()
-        toast("Qo'shildi: $matn")
+        toast("Qo'shildi: {$d['matn']}")
     }
 
     fn almashtir(int $id) {
@@ -35,6 +37,32 @@ class VazifaStore extends Store {
     fn tozala() {
         db()->vazifa->where('tayyor', true)->delete()
         $this->yukla()
+    }
+
+    // serverdagi ro'yxat bilan birlashtirish: yo'qlari ikki tomonga qo'shiladi
+    fn sinxron(): string {
+        $api = http($this->server)
+        $uzoq = $api->get('/api/vazifalar', cache: true)
+        if ($api->offline) return "Tarmoq yo'q — keshdagi " . count($uzoq) . " ta vazifa ko'rsatildi"
+        $bor = array_column($uzoq, 'matn')
+        $yuborildi = 0
+        foreach ($this->vazifalar as $v) {
+            if (!in_array($v->matn, $bor, true)) {
+                $api->post('/api/vazifalar', ['matn' => $v->matn, 'ustuvorlik' => $v->ustuvorlik, 'muddat' => $v->muddat])
+                $yuborildi++
+            }
+        }
+        $mahalliy = array_map(fn ($v) => $v->matn, $this->vazifalar)
+        $olindi = 0
+        foreach ($uzoq as $r) {
+            if (!in_array($r['matn'], $mahalliy, true)) {
+                db()->vazifa->create(matn: $r['matn'], tayyor: $r['tayyor'], ustuvorlik: $r['ustuvorlik'] ?? 'orta', muddat: $r['muddat'] ?? '')
+                $olindi++
+            }
+        }
+        $this->yukla()
+        $this->sinxronVaqt = date('H:i')
+        return "Yuborildi: $yuborildi, olindi: $olindi"
     }
 
     fn top(int $id): ?Vazifa => first($this->vazifalar, fn ($v) => $v->id === $id)

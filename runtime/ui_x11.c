@@ -27,8 +27,9 @@ static cairo_t *cr;
 static cairo_surface_t *xsurf;
 static const char *font_regular = "Inter";
 
+static double g_opacity = 1.0;
 static void set_color(int64_t c) {
-    double a = ((c >> 24) & 0xFF) ? ((c >> 24) & 0xFF) / 255.0 : 1.0;
+    double a = (((c >> 24) & 0xFF) ? ((c >> 24) & 0xFF) / 255.0 : 1.0) * g_opacity;
     cairo_set_source_rgba(cr, ((c >> 16) & 0xFF) / 255.0, ((c >> 8) & 0xFF) / 255.0, (c & 0xFF) / 255.0, a);
 }
 
@@ -66,6 +67,13 @@ PHPN_BUILTIN(__ui_open) {
     if (f) font_regular = f;
     XFlush(dpy);
     return phpn_bool(true);
+}
+
+PHPN_BUILTIN(__ui_opacity) {
+    (void)self_; (void)argc;
+    double o = phpn_to_float(argv[0]);
+    g_opacity = o < 0 ? 0 : o > 1 ? 1 : o;
+    return PHPN_NULL;
 }
 
 PHPN_BUILTIN(__ui_clear) { (void)self_; (void)argc; ensure_backbuffer(); set_color(ui_color(argv[0])); cairo_paint(cr); return PHPN_NULL; }
@@ -343,7 +351,7 @@ PHPN_BUILTIN(__ui_image) {
         cairo_set_source_surface(cr, (cairo_surface_t *)im->cache, 0, 0);
     }
     cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
-    cairo_paint_with_alpha(cr, alpha);
+    cairo_paint_with_alpha(cr, alpha * g_opacity);
     cairo_restore(cr);
     return phpn_bool(true);
 }

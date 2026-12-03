@@ -28,9 +28,9 @@ Talablar: kompilyator uchun PHP 8.1+, C kompilyator sifatida GCC yoki Clang.
 
 | Target | Buyruq | Natija | Sinov |
 |---|---|---|---|
-| Linux x86_64 | `phpn build app.php` | ELF binary | 30/30 test (+ GC stress) |
-| Android ARM64 | `--target android-arm64`, `phpn apk/aab` | statik binary, `.so`, APK, AAB | 28/28 qemu'da (2 tasi faqat native) |
-| Windows x64 | `--target windows-x64` (mingw-w64) | statik `.exe` | 28/28 wine'da (2 tasi fork talab qiladi) |
+| Linux x86_64 | `phpn build app.php` | ELF binary | 33/33 test (+ GC stress) |
+| Android ARM64 | `--target android-arm64`, `phpn apk/aab` | statik binary, `.so`, APK, AAB | 30/30 qemu'da (3 tasi faqat native) |
+| Windows x64 | `--target windows-x64` (mingw-w64) | statik `.exe` | 30/30 wine'da (3 tasi fork/tarmoq talab qiladi) |
 | macOS | `phpn build app.php` (Clang, Homebrew pcre2) | Mach-O binary | faqat CI'da (macos-latest), qo'lda sinalmagan |
 
 ## phpn uslubi: Smarty sintaksisi + Flutter arxitekturasi (`.tpl` / `.phpn`)
@@ -153,11 +153,47 @@ class VazifaApi {
 | `{extends}`, `{block}`, `{include "web/x" a=1}`, `{literal}`, `{$html nofilter}` | HTML shablonlar (avto-escape) |
 
 Vidjetlar: `scaffold appbar body row column center card scroll text title button icon_button fab input checkbox
-toggle segmented spacer divider spinner progress image icon empty_state`. Ikonkalar vektor chiziqlardan chiziladi:
-`plus close check back chevron-left/right menu search trash settings edit moon sun user list info`.
+toggle segmented spacer divider spinner progress image icon empty_state tabs tab bottom_nav nav_item dialog sheet
+dropdown date_picker grid image_card`. Ikonkalar vektor chiziqlardan chiziladi: `plus close check back chevron-left/right/up/down
+menu search trash settings edit moon sun user list info home calendar grid star heart more`.
 
-Buyruqlar: `phpn run|build|apk main.tpl`, `phpn run server.tpl`, `phpn dev` (fayl o'zgarsa — qayta yig'ib, qayta ishga
-tushiradi), `phpn emit-php fayl.tpl`. Testlarda server tarmoqsiz: `Site::$testing = true; require 'server.tpl';
+![Yangi vidjetlar](docs/screenshots/vidjetlar.png)
+
+### Formalar, overlay'lar, tarmoq, hot reload
+
+```smarty
+{state $f = form(matn: 'required|min:2|max:200', ustuvorlik: 'in:past,orta,yuqori', muddat: 'date')}
+{state $ochiq = false}
+
+{fab icon=plus click={$ochiq = true}}
+{sheet bind=$ochiq title="Yangi vazifa"}
+    {input form=$f name=matn label="Vazifa"}                 {* qiymat, bog'lash va xato — formadan *}
+    {dropdown form=$f name=ustuvorlik options=Vazifa::USTUVORLIK}
+    {date_picker form=$f name=muddat label="Muddat"}
+    {button primary full click={$f->submit(saqla)}}Qo'shish{/button}
+{/sheet}
+{dialog bind=$sorov title="O'chirilsinmi?"}…{/dialog}
+{bottom_nav bind=$bolim}{nav_item "Bosh" icon=home value=bosh}{nav_item "Profil" icon=user to="/profil"}{/bottom_nav}
+{tabs bind=$tab}{tab "Barchasi"}…{/tab}{tab "Bajarilgan" badge=3}…{/tab}{/tabs}
+{grid min=160 gap=12}{foreach $mahsulotlar as $m}{image_card src=$m.rasm title=$m.nom tap={go("/m/{$m.id}")}}{/foreach}{/grid}
+```
+
+- **Forma**: `form(...qoidalar)` serverdagi `$r->validate()` bilan bir xil qoidalar (`validate_rules()` — `lib/kit.php`).
+  Xato maydondan chiqilganda (blur) yoki yuborishda ko'rinadi; server 422 javobi: `$f->serverErrors($e->fields())`.
+- **Overlay'lar** (`dialog`, `sheet`, dropdown menyusi, kalendar) sahifa ustida modal chiziladi; tashqariga bosish,
+  Escape yoki Android "orqaga" ularni yopadi.
+- **Animatsiyalar**: sahifa o'tishlari (`{app transition=slide|fade|none}`), `{list … animate}` — yangi qatorlar
+  surilib kiradi, overlay'lar paydo bo'ladi, tab chizig'i suriladi.
+- **Tarmoq**: `http('http://server')->get('/api/x', cache: true)` / `post` / `patch` / `delete` — JSON avtomatik,
+  xatolar `FetchError` (`status`, `fields()`, `offline()`); `cache: true` — tarmoq yo'q bo'lsa oxirgi javob qaytadi
+  (`$api->offline === true`). `https://` — libcurl orqali, hozircha faqat native (Linux/macOS) target'da.
+- **Hot reload**: `phpn dev main.tpl` qayta yig'ilganda ochiq sahifalar steki, tungi rejim, store'larning ochiq
+  xossalari, komponentlar `{state}`i va forma qiymatlari tiklanadi (jarayon qayta ishga tushadi, oyna qayta ochiladi).
+
+![Vazifalar: forma, dialog, sinxronlash](docs/screenshots/vazifalar-v2.png)
+
+Buyruqlar: `phpn run|build|apk main.tpl`, `phpn run server.tpl`, `phpn dev` (fayl o'zgarsa — qayta yig'ib, holatni
+saqlab qayta ishga tushiradi), `phpn emit-php fayl.tpl`. Testlarda server tarmoqsiz: `Site::$testing = true; require 'server.tpl';
 Site::request('POST', '/api/x', ['a' => 1])`.
 
 ## Arxitektura
@@ -381,7 +417,8 @@ hali ishga tushirib ko'rilmagan.
 
 `tests/cases/*.php` dagi har bir fayl **haqiqiy PHP** va **phpn** bilan ishga tushiriladi, stdout va exit kod
 baytma-bayt solishtiriladi (phpn'ga xos API uchun — `NAME.expected` fayli). `*.phpn` fayllar va loyiha papkalari
-(`NAME/test.phpn`, yoki `NAME/main.tpl` + `ui.txt` — headless UI skripti) `NAME.expected` bilan solishtiriladi. `PHPN_GC_STRESS=5 php tests/run.php` —
+(`NAME/test.phpn`, yoki `NAME/main.tpl` + `ui.txt` — headless UI skripti; `dev.txt` bo'lsa — hot reload'dan keyingi
+ikkinchi ishga tushirish) `NAME.expected` bilan solishtiriladi. `PHPN_GC_STRESS=5 php tests/run.php` —
 GC sinov rejimi. `// phpn-test: native-only` belgisi bor testlar boshqa target'larda o'tkazib yuboriladi;
 `--skip a,b` — ro'yxatdagilarni o'tkazib yuborish.
 

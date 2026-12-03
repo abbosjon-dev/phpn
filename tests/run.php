@@ -80,7 +80,19 @@ foreach ($files as $file) {
     }
     $env = $uiScript !== null ? 'PHPN_UI_SCRIPT=' . escapeshellarg($uiScript) . ' ' : '';
     $cd = basename($file) === 'test.phpn' || $uiScript !== null ? 'cd ' . escapeshellarg(dirname($file)) . ' && ' : '';
+    $devScript = $uiScript !== null && is_file(dirname($file) . '/dev.txt') ? dirname($file) . '/dev.txt' : null;
+    if ($devScript !== null) {
+        // hot reload: birinchi ishga tushirish holatni yozadi, ikkinchisi (dev.txt) uni tiklaydi
+        $state = "$tmp/$name.state.json";
+        @unlink($state);
+        $env .= 'PHPN_DEV_STATE=' . escapeshellarg($state) . ' ';
+    }
     exec($cd . $env . $runner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
+    if ($devScript !== null && $actCode === 0) {
+        $env2 = str_replace('PHPN_UI_SCRIPT=' . escapeshellarg($uiScript), 'PHPN_UI_SCRIPT=' . escapeshellarg($devScript), $env);
+        $actual[] = '--- qayta yuklash ---';
+        exec($cd . $env2 . $runner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
+    }
     if ($expected === $actual && $expCode === $actCode) {
         echo "ok   $name\n";
         $pass++;

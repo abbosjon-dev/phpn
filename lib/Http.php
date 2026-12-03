@@ -80,46 +80,7 @@ final class Request
      */
     public function validate(...$rules): array
     {
-        $in = $this->all();
-        $out = [];
-        $errors = [];
-        foreach ($rules as $field => $spec) {
-            $v = $in[$field] ?? null;
-            $list = explode('|', (string)$spec);
-            if ($v === null || $v === '') {
-                if (in_array('required', $list, true)) {
-                    $errors[$field] = "$field majburiy";
-                }
-                continue;
-            }
-            foreach ($list as $rule) {
-                [$name, $arg] = str_contains($rule, ':') ? explode(':', $rule, 2) : [$rule, ''];
-                $len = is_string($v) ? mb_strlen($v) : (is_numeric($v) ? (float)$v : 0);
-                $err = match ($name) {
-                    'int' => is_numeric($v) && (int)$v == $v ? null : "$field butun son bo'lishi kerak",
-                    'float' => is_numeric($v) ? null : "$field son bo'lishi kerak",
-                    'bool' => in_array($v, [true, false, 0, 1, '0', '1', 'true', 'false'], true) ? null : "$field true/false bo'lishi kerak",
-                    'email' => preg_match('/^[^@\s]+@[^@\s]+\.[^@\s]+$/', (string)$v) ? null : "$field email emas",
-                    'min' => $len >= (float)$arg ? null : "$field kamida $arg",
-                    'max' => $len <= (float)$arg ? null : "$field ko'pi bilan $arg",
-                    'in' => in_array((string)$v, explode(',', $arg), true) ? null : "$field qiymati noto'g'ri",
-                    'string' => is_string($v) ? null : "$field matn bo'lishi kerak",
-                    default => null,
-                };
-                if ($err !== null) {
-                    $errors[$field] = $err;
-                    break;
-                }
-            }
-            if (!isset($errors[$field])) {
-                $out[$field] = match (true) {
-                    in_array('int', $list, true) => (int)$v,
-                    in_array('float', $list, true) => (float)$v,
-                    in_array('bool', $list, true) => in_array($v, [true, 1, '1', 'true'], true),
-                    default => is_string($v) ? trim($v) : $v,
-                };
-            }
-        }
+        [$out, $errors] = validate_rules($this->all(), $rules);
         if ($errors) {
             $e = new HttpError("Ma'lumotlar noto'g'ri", 422);
             $e->data = ['maydonlar' => $errors];
