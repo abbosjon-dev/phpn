@@ -1,0 +1,2 @@
+// Ilova mavzusi: bir nechta rang — qolgani (hover, yumshoq fon, tungi rejim) avtomatik
+fn mavzu() => Theme(primary: '#7C3AED', radius: 14)

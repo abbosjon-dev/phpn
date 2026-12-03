@@ -1,0 +1,17 @@
+wait 30
+tap 308 132
+tap 308 132
+tap 180 192
+text Ali
+text sher
+key Enter
+tap 98 240
+tap 27 282
+tap 27 282
+tap 180 404
+tap 320 128
+scroll 180 300 5
+wait 400
+tap 320 300
+back
+wait 20

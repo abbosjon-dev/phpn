@@ -2,7 +2,7 @@
  * Android renderer'ini kompyuterda (va qemu ostida) sinash hamda skrinshotlar uchun.
  *
  * Skript buyruqlari (har qatorda bittadan):
- *   tap X Y | down X Y | up X Y | move X Y | scroll X Y DY | wait MS | text MATN | key Enter | resize W H | shot fayl.png | close
+ *   tap X Y | down X Y | up X Y | move X Y | scroll X Y DY | wait MS | text MATN | key Enter | resize W H | shot fayl.png | back | close
  * Skript tugasa — "close". PHPN_UI_SHOT=fayl.png bo'lsa, yopilishda oxirgi kadr saqlanadi.
  * PHPN_UI_SCALE=2 — yuqori zichlik (telefon ekrani kabi). */
 #include "ui_platform.h"
@@ -93,6 +93,7 @@ Value ui_plat_poll(int timeout_ms) {
             if (!ui_write_png(rest)) fprintf(stderr, "[ui] PNG yozilmadi: %s\n", rest);
             continue;
         }
+        if (!strcmp(cmd, "back")) return ui_event("back"); /* Android "orqaga" tugmasi */
         if (!strcmp(cmd, "close")) break;
         fprintf(stderr, "[ui] noma'lum buyruq: %s\n", line);
     }

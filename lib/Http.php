@@ -39,12 +39,93 @@ final class Request
             return $this->query[$key];
         }
         $type = (string)$this->header('content-type', '');
-        if (str_contains($type, 'json')) {
+        if (str_contains($type, 'json') || $this->looksJson()) {
             $data = $this->json();
             return is_array($data) && array_key_exists($key, $data) ? $data[$key] : $default;
         }
         parse_str($this->body, $form);
         return $form[$key] ?? $default;
+    }
+
+    /** Content-Type ko'rsatilmagan, lekin tana JSON ko'rinishida (curl -d '{...}') */
+    private function looksJson(): bool
+    {
+        $b = ltrim($this->body);
+        return $b !== '' && ($b[0] === '{' || $b[0] === '[') && !str_contains((string)$this->header('content-type', ''), 'multipart');
+    }
+
+    /** query satridan qiymat: $r->query('sahifa', 1) */
+    public function query(string $key, mixed $default = null): mixed
+    {
+        return $this->query[$key] ?? $default;
+    }
+
+    /** barcha kiritilgan ma'lumotlar (query + forma/JSON tanasi) */
+    public function all(): array
+    {
+        $type = (string)$this->header('content-type', '');
+        if (str_contains($type, 'json') || $this->looksJson()) {
+            $data = $this->json();
+            $body = is_array($data) ? $data : [];
+        } else {
+            parse_str($this->body, $body);
+        }
+        return $body + $this->query;
+    }
+
+    /**
+     * Tekshiruv: $r->validate(matn: 'required|max:200', tayyor: 'bool').
+     * Xato bo'lsa — 422 va maydonlar bo'yicha xabarlar; aks holda tozalangan qiymatlar.
+     * Qoidalar: required, string, int, float, bool, email, min:N, max:N, in:a,b,c
+     */
+    public function validate(...$rules): array
+    {
+        $in = $this->all();
+        $out = [];
+        $errors = [];
+        foreach ($rules as $field => $spec) {
+            $v = $in[$field] ?? null;
+            $list = explode('|', (string)$spec);
+            if ($v === null || $v === '') {
+                if (in_array('required', $list, true)) {
+                    $errors[$field] = "$field majburiy";
+                }
+                continue;
+            }
+            foreach ($list as $rule) {
+                [$name, $arg] = str_contains($rule, ':') ? explode(':', $rule, 2) : [$rule, ''];
+                $len = is_string($v) ? mb_strlen($v) : (is_numeric($v) ? (float)$v : 0);
+                $err = match ($name) {
+                    'int' => is_numeric($v) && (int)$v == $v ? null : "$field butun son bo'lishi kerak",
+                    'float' => is_numeric($v) ? null : "$field son bo'lishi kerak",
+                    'bool' => in_array($v, [true, false, 0, 1, '0', '1', 'true', 'false'], true) ? null : "$field true/false bo'lishi kerak",
+                    'email' => preg_match('/^[^@\s]+@[^@\s]+\.[^@\s]+$/', (string)$v) ? null : "$field email emas",
+                    'min' => $len >= (float)$arg ? null : "$field kamida $arg",
+                    'max' => $len <= (float)$arg ? null : "$field ko'pi bilan $arg",
+                    'in' => in_array((string)$v, explode(',', $arg), true) ? null : "$field qiymati noto'g'ri",
+                    'string' => is_string($v) ? null : "$field matn bo'lishi kerak",
+                    default => null,
+                };
+                if ($err !== null) {
+                    $errors[$field] = $err;
+                    break;
+                }
+            }
+            if (!isset($errors[$field])) {
+                $out[$field] = match (true) {
+                    in_array('int', $list, true) => (int)$v,
+                    in_array('float', $list, true) => (float)$v,
+                    in_array('bool', $list, true) => in_array($v, [true, 1, '1', 'true'], true),
+                    default => is_string($v) ? trim($v) : $v,
+                };
+            }
+        }
+        if ($errors) {
+            $e = new HttpError("Ma'lumotlar noto'g'ri", 422);
+            $e->data = ['maydonlar' => $errors];
+            throw $e;
+        }
+        return $out;
     }
 }
 
@@ -104,6 +185,8 @@ final class Response
 
 final class HttpError extends \RuntimeException
 {
+    /** javobga qo'shiladigan qo'shimcha maydonlar */
+    public array $data = [];
 }
 
 final class Server
@@ -133,6 +216,11 @@ final class Server
     public function delete(string $pattern, callable $handler): static
     {
         return $this->route('DELETE', $pattern, $handler);
+    }
+
+    public function patch(string $pattern, callable $handler): static
+    {
+        return $this->route('PATCH', $pattern, $handler);
     }
 
     /** /vazifa/{id} -> #^/vazifa/(?P<id>[^/]+)$# */
@@ -185,17 +273,23 @@ final class Server
         try {
             return $chain($req);
         } catch (HttpError $e) {
-            return Response::json(['xato' => $e->getMessage()], $e->getCode() ?: 400);
+            return Response::json(['xato' => $e->getMessage()] + $e->data, $e->getCode() ?: 400);
         } catch (\Throwable $e) {
             fwrite(STDERR, get_class($e) . ': ' . $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
             return Response::json(['xato' => 'Server ichki xatosi'], 500);
         }
     }
 
-    private static function toResponse(mixed $r): Response
+    public static function toResponse(mixed $r): Response
     {
         if ($r instanceof Response) {
             return $r;
+        }
+        if ($r === null) {
+            return Response::json(['xato' => 'Topilmadi'], 404);
+        }
+        if ($r === true) {
+            return new Response('', 204, []);
         }
         if (is_array($r) || is_object($r)) {
             return Response::json($r);

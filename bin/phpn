@@ -19,6 +19,13 @@ Foydalanish:
      apk/aab parametrlari: --package uz.men.ilova  --icon ikonka.png  --version-code 2  --version-name 1.1
        --permission CAMERA (bir necha marta)  --keystore release.jks --alias kalit  (parol: PHPN_KS_PASS, PHPN_KEY_PASS)
   phpn emit-c <fayl.php>        Generatsiya qilingan C kodni chiqarish
+  phpn emit-php <fayl.tpl|.phpn> .tpl/.phpn fayl qanday PHP'ga o'girilishini ko'rsatish
+  phpn dev [main.tpl]           Ishga tushirish va fayl o'zgarsa — qayta yig'ib, qayta ishga tushirish
+
+Loyiha (.tpl/.phpn) — Smarty sintaksisi, Flutter arxitekturasi:
+  phpn run main.tpl             ilova (main.tpl: {app}{route ...}{/app})
+  phpn run server.tpl           server (server.tpl: {server port=8080}{get "/x" do=Api::x}{/server})
+  phpn apk main.tpl             Android ilovasi
   phpn check <fayl.php> [--format=json]   Faqat tekshirish (json: muharrirlar uchun)
   phpn init [nom]               Joriy papkada phpn.json yaratish
   phpn install                  phpn.json'dagi bog'liqliklarni vendor/ ga o'rnatish
@@ -35,6 +42,68 @@ function fail(string $msg, int $code = 1): never
 {
     fwrite(STDERR, $msg . "\n");
     exit($code);
+}
+
+/** chiqish fayli nomi: main.tpl -> papka nomi, server.tpl -> papka-server, a.php -> a */
+function outName(string $file): string
+{
+    $base = basename($file);
+    $dir = basename(dirname(realpath($file) ?: $file));
+    return match ($base) {
+        'main.tpl' => $dir,
+        'server.tpl' => "$dir-server",
+        default => preg_replace('/\.(php|phpn|tpl)$/', '', $base),
+    };
+}
+
+/** loyiha fayllarining eng so'nggi o'zgarish vaqti */
+function latestMtime(string $root): int
+{
+    $max = 0;
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+    foreach ($it as $f) {
+        if (preg_match('/\.(php|phpn|tpl|json)$/', $f->getFilename()) && !str_contains($f->getPathname(), '/vendor/')) {
+            $max = max($max, $f->getMTime());
+        }
+    }
+    return $max;
+}
+
+/** phpn dev: yig'ish, ishga tushirish, o'zgarishda qayta yig'ish */
+function dev(Driver $driver, string $file, array $args): never
+{
+    $root = Driver::projectRootFor($file);
+    $bin = sys_get_temp_dir() . '/phpn-dev-' . getmypid();
+    $proc = null;
+    $seen = -1;
+    fwrite(STDERR, "phpn dev: $root kuzatilmoqda (Ctrl+C — chiqish)\n");
+    while (true) {
+        $m = latestMtime($root);
+        if ($m !== $seen) {
+            $seen = $m;
+            if ($proc !== null) {
+                proc_terminate($proc);
+                proc_close($proc);
+                $proc = null;
+            }
+            $t = microtime(true);
+            try {
+                $d = new Driver(dirname(__DIR__));
+                $d->uiBackend = $driver->uiBackend;
+                $d->build($file, $bin);
+                fwrite(STDERR, sprintf("\033[32m✓ yig'ildi (%.1fs)\033[0m\n", microtime(true) - $t));
+                $proc = proc_open(array_merge([$bin], $args), [STDIN, STDOUT, STDERR], $pipes);
+            } catch (CompileError $e) {
+                fwrite(STDERR, "\033[31m" . $e->getMessage() . "\033[0m\n");
+            }
+        }
+        if ($proc !== null && !proc_get_status($proc)['running']) {
+            proc_close($proc);
+            $proc = null;
+            fwrite(STDERR, "(dastur tugadi — fayl o'zgarishini kutyapman)\n");
+        }
+        usleep(400000);
+    }
 }
 
 $args = array_slice($argv, 1);
@@ -72,7 +141,7 @@ try {
                 }
             }
             $file ?? fail(USAGE);
-            $out ??= preg_replace('/\.php$/', '', basename($file));
+            $out ??= outName($file);
             $driver->build($file, $out);
             break;
 
@@ -123,10 +192,21 @@ try {
                 }
             }
             $file ?? fail(USAGE);
-            $base = preg_replace('/\.php$/', '', basename($file));
+            $base = outName($file);
             $out ??= "$base.$cmd";
             $driver->buildApk($file, $out, $name ?? ucfirst($base), $opt);
             echo strtoupper(pathinfo($out, PATHINFO_EXTENSION)), ': ', $out, "\n";
+            break;
+
+        case 'emit-php':
+            $file = array_shift($args) ?? fail(USAGE);
+            $driver->projectRoot = Driver::projectRootFor($file);
+            echo $driver->sourceOf($file);
+            break;
+
+        case 'dev':
+            $file = array_shift($args) ?? (is_file('main.tpl') ? 'main.tpl' : (is_file('server.tpl') ? 'server.tpl' : fail(USAGE)));
+            dev($driver, $file, $args);
             break;
 
         case 'emit-c':

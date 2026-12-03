@@ -628,11 +628,28 @@ trait ClassGen
         }
         $out = $positional;
         $last = count($positional) - 1;
+        $np = count($params);
+        if ($named && $np > 0 && $params[$np - 1]->variadic && count($positional) >= $np) {
+            // pozitsion argumentlar variadic'gacha yetib kelgan: nomlilar ham variadic massivga (kalit bilan)
+            $items = [];
+            foreach ($named as $nm => $a) {
+                $items[] = new A\ArrayItem(new A\StrLit($nm), $a->value);
+            }
+            $out[] = new A\Arg(new A\Call('__named_bag', [new A\Arg(new A\ArrayLit($items))]));
+            return $out;
+        }
         for ($i = count($positional); $i < count($params); $i++) {
             $p = $params[$i];
             if ($p->variadic) {
                 if ($named) {
-                    $this->error('Named arguments for variadic parameters are not supported yet', $node);
+                    // qolgan nomli argumentlar variadic massivga kalit bilan tushadi (PHP 8.1): belgilangan massiv uzatiladi
+                    $items = [];
+                    foreach ($named as $nm => $a) {
+                        $items[] = new A\ArrayItem(new A\StrLit($nm), $a->value);
+                    }
+                    $out[$i] = new A\Arg(new A\Call('__named_bag', [new A\Arg(new A\ArrayLit($items))]));
+                    $last = $i;
+                    $named = [];
                 }
                 break;
             }

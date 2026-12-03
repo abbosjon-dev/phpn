@@ -42,6 +42,13 @@ final class Driver
             'libs' => ['-lpq'], 'cflags' => ['-I/usr/include/postgresql'], 'requires' => ['pdo'], 'native_only' => true],
         'pdo_mysql' => ['title' => 'PDO MySQL', 'detect' => '/[\'"]mysql:/', 'lib' => ['lib/pdo_mysql.php'], 'c' => ['mod_mysql.c'],
             'libs' => ['-lmariadb'], 'cflags' => ['-I/usr/include/mariadb'], 'requires' => ['pdo'], 'native_only' => true],
+        // .tpl/.phpn loyihalari: umumiy yordamchilar, deklarativ UI, server + ma'lumotlar bazasi
+        'kit' => ['title' => 'phpn kit', 'detect' => '/\\b(filter|remove_where|group_by)\\s*\\(/', 'lib' => ['lib/kit.php']],
+        'view' => ['title' => 'deklarativ UI (.tpl)', 'detect' => '/Phpn\\\\View\\b|\\bextends\\s+Store\\b/', 'lib' => ['lib/View.php', 'lib/kit_view.php'],
+            'requires' => ['ui', 'kit', 'url']],
+        'web' => ['title' => 'db() va server yordamchilari', 'detect' => '/Phpn\\\\Web\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/kit_web.php'],
+            'requires' => ['http', 'kit', 'pdo', 'pdo_sqlite']],
+        'tpl' => ['title' => 'shablon modifikatorlari', 'detect' => '/\\b__tpl_(m_\\w+|e)\\s*\\(/', 'lib' => ['lib/tpl.php'], 'requires' => ['url']],
     ];
 
     /** UI backend: x11 (desktop, cairo), headless (dasturiy renderer + PNG), android (NativeActivity) */
@@ -166,10 +173,7 @@ final class Driver
 
     public function parseFile(string $file): array
     {
-        $src = @file_get_contents($file);
-        if ($src === false) {
-            throw new CompileError("cannot read file: $file");
-        }
+        $src = $this->sourceOf($file);
         $tokens = (new Lexer($src, $file))->tokenize();
         $parser = new Parser($tokens, $file);
         $stmts = $parser->parseProgram();
@@ -179,8 +183,69 @@ final class Driver
         return $stmts;
     }
 
+    /** @var array<string, string> fayl -> PHP manbasi (.phpn/.tpl uchun — o'girilgan kod) */
+    private array $sources = [];
+
+    /** Fayl manbasi PHP ko'rinishida: .phpn (dialekt) va .tpl (shablon) avval PHP'ga o'giriladi */
+    public function sourceOf(string $file): string
+    {
+        $real = realpath($file) ?: $file;
+        if (isset($this->sources[$real])) {
+            return $this->sources[$real];
+        }
+        $src = @file_get_contents($file);
+        if ($src === false) {
+            throw new CompileError("cannot read file: $file");
+        }
+        $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
+        if ($ext === 'phpn') {
+            $src = self::autoUse(\Phpn\Dialect\PhpnSyntax::toPhp($src, $real));
+        } elseif ($ext === 'tpl') {
+            $src = \Phpn\Dialect\Tpl::compileFile($real, $this->projectRoot ?? dirname($real));
+        }
+        return $this->sources[$real] = $src;
+    }
+
+    /** .phpn: Request/Response/HttpError ishlatilsa va import qilinmagan bo'lsa — avtomatik `use` (birinchi qatorga) */
+    private static function autoUse(string $php): string
+    {
+        $uses = '';
+        foreach (['Request', 'Response', 'HttpError'] as $c) {
+            if (preg_match('/(?<![\\\\\w$>])' . $c . '\\b/', $php) && !preg_match('/\\buse\\s+[\\\\\w]*\\\\' . $c . '\\s*;/', $php)) {
+                $uses .= "use Phpn\\Http\\$c; ";
+            }
+        }
+        if ($uses === '') {
+            return $php;
+        }
+        if (preg_match('/^<\\?php\\s+((?:declare\\([^)]*\\);\\s*)?namespace\\s+[\\w\\\\]+\\s*;)/', $php, $m)) {
+            return str_replace($m[1], $m[1] . ' ' . $uses, $php);
+        }
+        return preg_replace('/^<\\?php\\s?/', '<?php ' . $uses, $php, 1);
+    }
+
+    /** .tpl/.phpn loyihasining ildizi (kirish fayli papkasi) */
+    public ?string $projectRoot = null;
+
+    /** loyiha ildizi: main.tpl / server.tpl / phpn.json bor eng yaqin yuqori papka (bo'lmasa — fayl papkasi) */
+    public static function projectRootFor(string $file): string
+    {
+        $start = dirname(realpath($file) ?: $file);
+        for ($d = $start; $d !== dirname($d); $d = dirname($d)) {
+            foreach (['main.tpl', 'server.tpl', 'phpn.json'] as $m) {
+                if (is_file("$d/$m")) {
+                    return $d;
+                }
+            }
+        }
+        return $start;
+    }
+
     public function compileToC(string $file): string
     {
+        if (in_array(strtolower(pathinfo($file, PATHINFO_EXTENSION)), ['tpl', 'phpn'], true)) {
+            $this->projectRoot ??= self::projectRootFor($file);
+        }
         $exp = new IncludeExpander(fn (string $f) => $this->parseFile($f));
         $ast = $exp->load($file);
         $prelude = $exp->load($this->root . '/src/prelude.php');
@@ -189,7 +254,8 @@ final class Driver
         $this->modules = [];
         $text = '';
         foreach ($exp->files as $f) {
-            $text .= (string)@file_get_contents($f) . "\n";
+            $text .= $this->sources[$f] ?? (string)@file_get_contents($f);
+            $text .= "\n";
         }
         foreach (self::MODULES as $name => $m) {
             if (preg_match($m['detect'], $text)) {

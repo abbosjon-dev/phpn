@@ -320,6 +320,9 @@ void phpn_lit_set(Value *arr, Value key, Value val);
 void phpn_lit_push(Value *arr, Value val);
 void phpn_lit_spread(Value *arr, Value src);
 void phpn_args_spread(Value *arr, Value src);
+/* nomli argumentlar variadic parametrga: massiv len maydonida shu belgi bilan uzatiladi */
+#define PHPN_NAMED_BAG 0x4E414D45u
+void phpn_variadic_push(Value *arr, Value v);
 Value *phpn_args_buf(Value arr);
 
 /* ---------- havolalar (&) ---------- */

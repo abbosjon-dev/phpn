@@ -52,6 +52,13 @@ final class Theme
         __ui_palette(self::$palette);
     }
 
+    /** joriy fon qorongʻimi (palitra bo'yicha) */
+    public static function isDarkColor(): bool
+    {
+        $bg = self::$palette[0];
+        return (0.299 * (($bg >> 16) & 255) + 0.587 * (($bg >> 8) & 255) + 0.114 * ($bg & 255)) < 128;
+    }
+
     /** Token -> haqiqiy 0xRRGGBB */
     public static function rgb(int $c): int
     {
@@ -424,6 +431,8 @@ final class App
     private array $timers = [];
     private int $nextId = 1;
     public static ?App $current = null;
+    /** Android "orqaga" tugmasi: false qaytarsa — ilova yopilmaydi */
+    public ?\Closure $onBack = null;
 
     public function __construct(
         public string $title = 'phpn',
@@ -523,7 +532,13 @@ final class App
                 if ($type === 'close') {
                     break;
                 }
-                if ($type === 'resize') {
+                if ($type === 'back') {
+                    // Android "orqaga" tugmasi: onBack false qaytarsa — ilova ichida ushlandi
+                    if ($this->onBack === null || ($this->onBack)() !== false) {
+                        break;
+                    }
+                    $this->dirty = true;
+                } elseif ($type === 'resize') {
                     $this->width = $e['w'];
                     $this->height = $e['h'];
                     $this->dirty = true;

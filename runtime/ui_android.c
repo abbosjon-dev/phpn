@@ -283,7 +283,7 @@ static bool convert_input(AInputEvent *ev, Value *out, int *handled) {
         int code = AKeyEvent_getKeyCode(ev);
         *handled = 1;
         switch (code) {
-        case AKEYCODE_BACK: *out = ui_event("close"); return true;
+        case AKEYCODE_BACK: *out = ui_event("back"); return true;
         case AKEYCODE_DEL: *out = key_event("Backspace", NULL); return true;
         case AKEYCODE_FORWARD_DEL: *out = key_event("Delete", NULL); return true;
         case AKEYCODE_ENTER: case AKEYCODE_NUMPAD_ENTER: *out = key_event("Enter", NULL); return true;

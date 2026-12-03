@@ -1,0 +1,51 @@
+// Holat ombori: ma'lumotlar SQLite'da (db() — avtomatik sxema bilan)
+class VazifaStore extends Store {
+    state array $vazifalar = []
+    state string $filtr = 'hammasi'
+
+    fn __construct() {
+        db()->table('vazifa', id: 'pk', matn: 'text', tayyor: 'bool = false', yaratilgan: 'now')
+        $this->yukla()
+    }
+
+    fn yukla() {
+        $this->vazifalar = array_map(fn ($r) => Vazifa::from($r), db()->vazifa->latest()->all())
+    }
+
+    fn qosh(string $matn) {
+        $matn = trim($matn)
+        if ($matn === '') return
+        db()->vazifa->create(matn: $matn)
+        $this->yukla()
+        toast("Qo'shildi: $matn")
+    }
+
+    fn almashtir(int $id) {
+        $v = $this->top($id)
+        db()->vazifa->update($id, tayyor: !$v->tayyor)
+        $this->yukla()
+    }
+
+    fn ochir(int $id) {
+        db()->vazifa->delete($id)
+        $this->yukla()
+        toast("O'chirildi")
+    }
+
+    fn tozala() {
+        db()->vazifa->where('tayyor', true)->delete()
+        $this->yukla()
+    }
+
+    fn top(int $id): ?Vazifa => first($this->vazifalar, fn ($v) => $v->id === $id)
+
+    fn korinadigan(): array => match ($this->filtr) {
+        'faol' => filter($this->vazifalar, fn ($v) => !$v->tayyor),
+        'tayyor' => filter($this->vazifalar, fn ($v) => $v->tayyor),
+        default => $this->vazifalar,
+    }
+
+    fn qolgan(): int => count(filter($this->vazifalar, fn ($v) => !$v->tayyor))
+
+    fn foiz(): float => $this->vazifalar ? 1 - $this->qolgan() / count($this->vazifalar) : 0.0
+}

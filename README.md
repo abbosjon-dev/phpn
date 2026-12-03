@@ -28,10 +28,137 @@ Talablar: kompilyator uchun PHP 8.1+, C kompilyator sifatida GCC yoki Clang.
 
 | Target | Buyruq | Natija | Sinov |
 |---|---|---|---|
-| Linux x86_64 | `phpn build app.php` | ELF binary | 27/27 test (+ GC stress) |
-| Android ARM64 | `--target android-arm64`, `phpn apk/aab` | statik binary, `.so`, APK, AAB | 25/25 qemu'da (2 tasi faqat native) |
-| Windows x64 | `--target windows-x64` (mingw-w64) | statik `.exe` | 25/25 wine'da (2 tasi fork talab qiladi) |
+| Linux x86_64 | `phpn build app.php` | ELF binary | 30/30 test (+ GC stress) |
+| Android ARM64 | `--target android-arm64`, `phpn apk/aab` | statik binary, `.so`, APK, AAB | 28/28 qemu'da (2 tasi faqat native) |
+| Windows x64 | `--target windows-x64` (mingw-w64) | statik `.exe` | 28/28 wine'da (2 tasi fork talab qiladi) |
 | macOS | `phpn build app.php` (Clang, Homebrew pcre2) | Mach-O binary | faqat CI'da (macos-latest), qo'lda sinalmagan |
+
+## phpn uslubi: Smarty sintaksisi + Flutter arxitekturasi (`.tpl` / `.phpn`)
+
+Oddiy PHP bilan bir qatorda phpn o'zining **qisqa uslubiga** ega: UI va HTML — Smarty'ga o'xshash `.tpl` shablonlarda,
+mantiq — PHP'ning soddalashtirilgan dialekti `.phpn`da. Ikkalasi ham kompilyatsiya vaqtida oddiy PHP'ga, keyin C'ga
+aylanadi (`phpn emit-php fayl.tpl` — natijani ko'rish). To'liq misol: [`examples/vazifalar`](examples/vazifalar).
+
+![Vazifalar ilovasi](docs/screenshots/vazifalar-app.png)
+![Kod va natija](docs/screenshots/vazifalar-code.png)
+![Server](docs/screenshots/vazifalar-server.png)
+
+```
+vazifalar/
+├── main.tpl            ilova kirishi: {app}{provide}{route}       phpn run main.tpl  /  phpn apk main.tpl
+├── server.tpl          server kirishi: {server}{group}{get}...    phpn run server.tpl
+├── theme.phpn          mavzu: Theme(primary: '#7C3AED', radius: 14)
+├── models/*.phpn       ma'lumot klasslari
+├── stores/*.phpn       holat omborlari: class X extends Store { state ... }
+├── pages/*.tpl         sahifalar (marshrutlar)
+├── components/*.tpl    qayta ishlatiladigan komponentlar (<PascalCase> teg bo'lib chaqiriladi)
+├── api/*.phpn          server handler'lari
+└── web/*.tpl           HTML shablonlar ({extends}, {block}, {include}, avto-escape)
+```
+
+**Ilova kirishi** (`main.tpl`):
+
+```smarty
+{app title="Vazifalar" theme=mavzu()}
+    {provide VazifaStore}
+    {route "/"            page=Bosh}
+    {route "/vazifa/{id}" page=Tafsilot}      {* {props int $id} ga avtomatik uzatiladi *}
+{/app}
+```
+
+**Sahifa** (`pages/Bosh.tpl`) — vidjetlar daraxti; har hodisadan keyin holatdan qayta quriladi (Flutter kabi),
+vidjet va komponentlar shablondagi joyi bo'yicha qayta ishlatiladi (fokus, aylantirish, animatsiya saqlanadi):
+
+```smarty
+{use VazifaStore as $vs}
+{state $yangi = ''}
+
+{scaffold}
+    {appbar title="Vazifalar"}{icon_button icon=settings click={go('/sozlamalar')}}{/appbar}
+    {body}
+        {row}
+            {input bind=$yangi hint="Yangi vazifa..." enter=qosh grow full}
+            {button icon=plus primary click=qosh disabled=!$yangi}
+        {/row}
+        {text muted}{$vs->qolgan()|plural:'ta vazifa qoldi'}{/text}
+        {list $vs->korinadigan() as $v gap=10}        {* virtual ro'yxat *}
+            {VazifaKarta v=$v}
+        {empty}
+            {empty_state icon=check title="Hammasi bajarildi!"}
+        {/list}
+    {/body}
+{/scaffold}
+
+{script}
+fn qosh() {
+    $vs->qosh($yangi)
+    $yangi = ''
+}
+{/script}
+```
+
+**Store** (`stores/VazifaStore.phpn`) — `.phpn` dialekti: `<?php` va `;` shart emas, `fn nom() => ifoda`,
+qisqa konstruktor `class Nuqta(public int $x)`, `state` maydonlar; `db()` — SQLite, sxema avtomatik:
+
+```php
+class VazifaStore extends Store {
+    state array $vazifalar = []
+
+    fn __construct() {
+        db()->table('vazifa', id: 'pk', matn: 'text', tayyor: 'bool = false', yaratilgan: 'now')
+        $this->yukla()
+    }
+    fn yukla() => $this->vazifalar = db()->vazifa->latest()->all()
+    fn qolgan(): int => count(filter($this->vazifalar, fn ($v) => !$v['tayyor']))
+}
+```
+
+**Server** (`server.tpl`) — handler parametrlari nomi bo'yicha keladi (`int $id` — yo'ldan, qolgani query/JSON'dan,
+`Request $r` — so'rov). Massiv → JSON, POST → 201, `null` → 404, `true` → 204, `validate` xatosi → 422, `abort(403)`:
+
+```smarty
+{server port=8080 db="vazifalar.db"}
+    {middleware Cors}
+    {group "/api" middleware=Auth}
+        {get    "/vazifalar"      do=VazifaApi::royxat}
+        {post   "/vazifalar"      do=VazifaApi::qosh}
+        {delete "/vazifalar/{id}" do=VazifaApi::ochir}
+    {/group}
+    {get "/" page=web/Bosh with=VazifaApi::sahifa}
+    {ws "/jonli" message=Chat::xabar}
+{/server}
+```
+
+```php
+class VazifaApi {
+    fn royxat(int $sahifa = 1, string $q = ''): array => db()->vazifa->search('matn', $q)->latest()->page($sahifa)->all()
+    fn qosh(Request $r): array => db()->vazifa->create($r->validate(matn: 'required|max:200'))
+    fn ochir(int $id): bool => db()->vazifa->delete($id) > 0 || abort(404)
+}
+```
+
+| Shablon | Ma'nosi |
+|---|---|
+| `{tag attr=qiymat bayroq}…{/tag}` | kichik harf — vidjet, `PascalCase` — komponent (`components/`, `pages/`) |
+| `attr=$x`, `attr="matn {$x}"`, `attr=so'z` | ifoda / satr; skript funksiyasi nomi → chaqiriladigan |
+| `click={go('/x')}`, `change={$vs->ol($value)}` | harakat (lazy); `$value` — vidjet uzatgan qiymat |
+| `bind=$x` | ikki tomonlama bog'lash (input, checkbox, toggle, segmented) |
+| `{$x\|upper}`, `{$t\|ago}`, `{$n\|money}`, `{$n\|plural:'ta'}` | modifikatorlar (Smarty to'plami + `ago`, `money`, `plural`; noma'lumi — PHP funksiyasi) |
+| `$x.kalit`, `$v@index/@iteration/@first/@last/@total` | massiv elementi, sikl ma'lumotlari |
+| `{if}{elseif}{else}`, `{foreach}{foreachelse}`, `{$x = …}` | boshqaruv |
+| `{list $a as $v}…{empty}…{/list}` | virtual ro'yxat (faqat ko'rinadigan qatorlar quriladi) |
+| `{await $s->yukla() as $r}{loading}…{/loading}{error as $e}…{/error}…{/await}` | asinxron ma'lumot |
+| `{props Tur $x, ?callable $f = null}`, `{state $a = ''}`, `{use Store as $s}`, `{slot}`, `{script}` | komponent e'lonlari |
+| `go('/yol')`, `back()`, `toast('…')`, `$app->dark`, `reload()` | navigatsiya va global holat (Android "orqaga" — avtomatik) |
+| `{extends}`, `{block}`, `{include "web/x" a=1}`, `{literal}`, `{$html nofilter}` | HTML shablonlar (avto-escape) |
+
+Vidjetlar: `scaffold appbar body row column center card scroll text title button icon_button fab input checkbox
+toggle segmented spacer divider spinner progress image icon empty_state`. Ikonkalar vektor chiziqlardan chiziladi:
+`plus close check back chevron-left/right menu search trash settings edit moon sun user list info`.
+
+Buyruqlar: `phpn run|build|apk main.tpl`, `phpn run server.tpl`, `phpn dev` (fayl o'zgarsa — qayta yig'ib, qayta ishga
+tushiradi), `phpn emit-php fayl.tpl`. Testlarda server tarmoqsiz: `Site::$testing = true; require 'server.tpl';
+Site::request('POST', '/api/x', ['a' => 1])`.
 
 ## Arxitektura
 
@@ -253,7 +380,8 @@ hali ishga tushirib ko'rilmagan.
 ## Testlar
 
 `tests/cases/*.php` dagi har bir fayl **haqiqiy PHP** va **phpn** bilan ishga tushiriladi, stdout va exit kod
-baytma-bayt solishtiriladi (phpn'ga xos API uchun — `NAME.expected` fayli). `PHPN_GC_STRESS=5 php tests/run.php` —
+baytma-bayt solishtiriladi (phpn'ga xos API uchun — `NAME.expected` fayli). `*.phpn` fayllar va loyiha papkalari
+(`NAME/test.phpn`, yoki `NAME/main.tpl` + `ui.txt` — headless UI skripti) `NAME.expected` bilan solishtiriladi. `PHPN_GC_STRESS=5 php tests/run.php` —
 GC sinov rejimi. `// phpn-test: native-only` belgisi bor testlar boshqa target'larda o'tkazib yuboriladi;
 `--skip a,b` — ro'yxatdagilarni o'tkazib yuborish.
 

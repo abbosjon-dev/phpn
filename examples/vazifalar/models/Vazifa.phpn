@@ -1,0 +1,11 @@
+// Ma'lumot modeli: qisqa konstruktor — maydonlar shu yerda e'lon qilinadi
+class Vazifa(
+    public int $id,
+    public string $matn,
+    public bool $tayyor = false,
+    public int $yaratilgan = 0,
+) {
+    static fn from(array $r): Vazifa => new Vazifa($r['id'], $r['matn'], $r['tayyor'], $r['yaratilgan'])
+
+    fn holat(): string => $this->tayyor ? 'Bajarildi' : 'Jarayonda'
+}

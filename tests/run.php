@@ -32,14 +32,23 @@ $runner = match ($target) {
 };
 $exe = $target === 'windows-x64' ? '.exe' : '';
 $targetFlag = $target === 'native' ? '' : ' --target ' . escapeshellarg($target);
-$files = glob(__DIR__ . '/cases/*.php');
-sort($files);
+// testlar: *.php (PHP bilan solishtiriladi), *.phpn va loyiha papkalari (test.phpn yoki main.tpl + ui.txt) — .expected bilan
+$files = array_merge(glob(__DIR__ . '/cases/*.php'), glob(__DIR__ . '/cases/*.phpn'),
+    glob(__DIR__ . '/cases/*/test.phpn'), glob(__DIR__ . '/cases/*/main.tpl'));
+usort($files, fn ($a, $b) => strcmp(testName($a), testName($b)));
+
+function testName(string $f): string
+{
+    $b = basename($f);
+    return in_array($b, ['test.phpn', 'main.tpl'], true) ? basename(dirname($f)) : preg_replace('/\.(php|phpn)$/', '', $b);
+}
 $tmp = sys_get_temp_dir() . '/phpn-tests-' . getmypid();
 @mkdir($tmp);
 
 $pass = $fail = $skip = 0;
 foreach ($files as $file) {
-    $name = basename($file, '.php');
+    $name = testName($file);
+    $uiScript = basename($file) === 'main.tpl' ? dirname($file) . '/ui.txt' : null;
     if ($filter !== '' && !str_contains($name, $filter)) {
         continue;
     }
@@ -61,14 +70,17 @@ foreach ($files as $file) {
         exec('php -d xdebug.mode=off -d display_errors=stderr '. escapeshellarg($file) . ' 2>/dev/null', $expected, $expCode);
     }
     $bin = "$tmp/$name$exe";
-    exec(PHP_BINARY . ' ' . escapeshellarg("$root/bin/phpn") . ' build ' . escapeshellarg($file) . $targetFlag . ' -o ' . escapeshellarg($bin) . ' 2>&1', $buildOut, $buildCode);
+    $uiFlag = $uiScript !== null ? ' --ui headless' : '';
+    exec(PHP_BINARY . ' ' . escapeshellarg("$root/bin/phpn") . ' build ' . escapeshellarg($file) . $targetFlag . $uiFlag . ' -o ' . escapeshellarg($bin) . ' 2>&1', $buildOut, $buildCode);
     if ($buildCode !== 0) {
         echo "FAIL $name (build)\n  " . implode("\n  ", $buildOut) . "\n";
         $fail++;
         $expected = $buildOut = [];
         continue;
     }
-    exec($runner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
+    $env = $uiScript !== null ? 'PHPN_UI_SCRIPT=' . escapeshellarg($uiScript) . ' ' : '';
+    $cd = basename($file) === 'test.phpn' || $uiScript !== null ? 'cd ' . escapeshellarg(dirname($file)) . ' && ' : '';
+    exec($cd . $env . $runner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
     if ($expected === $actual && $expCode === $actCode) {
         echo "ok   $name\n";
         $pass++;

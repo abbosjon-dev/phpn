@@ -1,0 +1,39 @@
+// REST API: parametrlar nomi bo'yicha keladi ({id} yo'ldan, qolgani query/JSON tanasidan)
+class VazifaApi {
+    fn __construct() {
+        db()->table('vazifa', id: 'pk', matn: 'text', tayyor: 'bool = false', yaratilgan: 'now')
+    }
+
+    // GET /api/vazifalar?sahifa=2&q=non
+    fn royxat(int $sahifa = 1, string $q = ''): array => db()->vazifa->search('matn', $q)->latest()->page($sahifa)->all()
+
+    // POST /api/vazifalar  {"matn": "..."}  -> 201
+    fn qosh(Request $r): array {
+        $data = $r->validate(matn: 'required|max:200')
+        return db()->vazifa->create(matn: $data['matn'])
+    }
+
+    // topilmasa -> 404
+    fn bitta(int $id): ?array => db()->vazifa->find($id)
+
+    fn almashtir(int $id): array {
+        $v = db()->vazifa->findOrFail($id)
+        db()->vazifa->update($id, tayyor: !$v['tayyor'])
+        return db()->vazifa->find($id)
+    }
+
+    // -> 204
+    fn ochir(int $id): bool {
+        db()->vazifa->delete($id) || abort(404)
+        return true
+    }
+
+    // veb sahifa uchun ma'lumotlar
+    fn sahifa(): array {
+        $hammasi = db()->vazifa->latest()->all()
+        return [
+            'vazifalar' => $hammasi,
+            'qolgan' => count(filter($hammasi, fn ($v) => !$v['tayyor'])),
+        ]
+    }
+}

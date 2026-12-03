@@ -427,6 +427,26 @@ void phpn_args_spread(Value *arr, Value src) {
     }
 }
 
+void phpn_variadic_push(Value *arr, Value v) {
+    if (v.t == T_ARRAY && v.len == PHPN_NAMED_BAG) {
+        PArr *s = v.a;
+        for (uint32_t i = 0; i < s->used; i++) {
+            PEntry *e = &s->e[i];
+            if (e->key.t == T_UNDEF) continue;
+            phpn_arr_set(arr->a, e->key, phpn_copy(e->val));
+        }
+        return;
+    }
+    phpn_arr_push(arr->a, phpn_copy(v));
+}
+
+PHPN_BUILTIN(__named_bag) {
+    (void)self_; (void)argc;
+    Value a = phpn_copy(argv[0]);
+    a.len = PHPN_NAMED_BAG;
+    return a;
+}
+
 Value *phpn_args_buf(Value arr) {
     PArr *a = arr.a;
     if (a->count == 0) return NULL;

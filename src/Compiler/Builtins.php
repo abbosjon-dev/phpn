@@ -56,7 +56,7 @@ final class Builtins
         // jarayonlar (runtime/proc.c; pcntl_waitpid — lib/prelude)
         'pcntl_fork' => [0, 0], '__waitpid' => [2, 2], 'pcntl_wifexited' => [1, 1], 'pcntl_wexitstatus' => [1, 1],
         'pcntl_wifsignaled' => [1, 1], 'pcntl_wtermsig' => [1, 1], 'posix_kill' => [2, 2], 'posix_getpid' => [0, 0],
-        'posix_getppid' => [0, 0], '__prefork' => [1, 2], '__ws_unmask' => [2, 2],
+        'posix_getppid' => [0, 0], '__prefork' => [1, 2], '__ws_unmask' => [2, 2], '__named_bag' => [1, 1],
         '__sock_server' => [2, 3], '__sock_accept' => [2, 2], '__sock_client' => [2, 2], '__sock_error' => [0, 0],
         '__sock_poll' => [3, 3], 'stream_socket_get_name' => [2, 2], 'stream_set_timeout' => [2, 3],
         'stream_set_blocking' => [2, 2], 'stream_socket_shutdown' => [2, 2], 'readline' => [0, 1], 'file_get_contents' => [1, 5], 'file_put_contents' => [2, 4],
@@ -169,6 +169,7 @@ final class Builtins
         'ARRAY_FILTER_USE_BOTH' => 'phpn_int(1)',
         'ARRAY_FILTER_USE_KEY' => 'phpn_int(2)',
         'JSON_PRETTY_PRINT' => 'phpn_int(128)',
+        'ENT_QUOTES' => 'phpn_int(3)', 'ENT_COMPAT' => 'phpn_int(2)', 'ENT_HTML5' => 'phpn_int(48)', 'ENT_NOQUOTES' => 'phpn_int(0)',
         'JSON_UNESCAPED_SLASHES' => 'phpn_int(64)',
         'JSON_UNESCAPED_UNICODE' => 'phpn_int(256)',
         'JSON_THROW_ON_ERROR' => 'phpn_int(4194304)',

@@ -592,7 +592,7 @@ final class CodeGen
         foreach ($params as $i => $p) {
             if ($p->variadic) {
                 $t = $this->tmp();
-                $code .= "    Value $t = phpn_arr(8);\n    for (int i_ = $i; i_ < argc; i_++) phpn_arr_push($t.a, phpn_copy(argv[i_]));\n";
+                $code .= "    Value $t = phpn_arr(8);\n    for (int i_ = $i; i_ < argc; i_++) phpn_variadic_push(&$t, argv[i_]);\n";
                 $args[] = $t;
                 continue;
             }
@@ -1846,7 +1846,7 @@ final class CodeGen
                 $t = $this->tmp();
                 $arr = "({ Value $t = phpn_arr(" . max(1, count($extraC)) . '); ';
                 foreach ($extraC as $x) {
-                    $arr .= "phpn_lit_push(&$t, $x); ";
+                    $arr .= "phpn_variadic_push(&$t, $x); ";
                 }
                 $final[] = $arr . "$t; })";
                 break;
