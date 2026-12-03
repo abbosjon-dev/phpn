@@ -95,24 +95,118 @@ final class Client
         return $this->send('GET', $this->url($path, $query), null, $cache);
     }
 
-    public function post(string $path, mixed $data = null): mixed
+    /** queue: true — tarmoq yo'q bo'lsa so'rov navbatga yoziladi (null qaytadi), keyin flush() yuboradi */
+    public function post(string $path, mixed $data = null, bool $queue = false): mixed
     {
-        return $this->send('POST', $this->url($path), $data);
+        return $this->write('POST', $path, $data, $queue);
     }
 
-    public function put(string $path, mixed $data = null): mixed
+    public function put(string $path, mixed $data = null, bool $queue = false): mixed
     {
-        return $this->send('PUT', $this->url($path), $data);
+        return $this->write('PUT', $path, $data, $queue);
     }
 
-    public function patch(string $path, mixed $data = null): mixed
+    public function patch(string $path, mixed $data = null, bool $queue = false): mixed
     {
-        return $this->send('PATCH', $this->url($path), $data);
+        return $this->write('PATCH', $path, $data, $queue);
     }
 
-    public function delete(string $path): mixed
+    public function delete(string $path, bool $queue = false): mixed
     {
-        return $this->send('DELETE', $this->url($path));
+        return $this->write('DELETE', $path, null, $queue);
+    }
+
+    /** oxirgi yozish navbatga tushdimi */
+    public bool $queued = false;
+    /** flush() paytida server rad etgan so'rovlar: [[metod, yo'l, data, xato], ...] */
+    public array $failed = [];
+    private bool $flushing = false;
+
+    private function write(string $method, string $path, mixed $data, bool $queue): mixed
+    {
+        $this->queued = false;
+        if ($queue && $this->pending() > 0 && $this->flush() === -1) {
+            // navbatdagilar hali yuborilmadi — tartib buzilmasin
+            $this->enqueue($method, $path, $data);
+            return null;
+        }
+        try {
+            return $this->send($method, $this->url($path), $data);
+        } catch (FetchError $e) {
+            if ($queue && $e->offline()) {
+                $this->enqueue($method, $path, $data);
+                return null;
+            }
+            throw $e;
+        }
+    }
+
+    private function queuePath(): string
+    {
+        return dirname($this->cachePath('')) . '/navbat-' . md5($this->base) . '.json';
+    }
+
+    private function queue(): array
+    {
+        $p = $this->queuePath();
+        $q = is_file($p) ? json_decode((string)file_get_contents($p), true) : [];
+        return is_array($q) ? $q : [];
+    }
+
+    private function saveQueue(array $q): void
+    {
+        $p = $this->queuePath();
+        if ($q) {
+            @file_put_contents($p, json_encode(array_values($q), JSON_UNESCAPED_UNICODE));
+        } elseif (is_file($p)) {
+            @unlink($p);
+        }
+    }
+
+    private function enqueue(string $method, string $path, mixed $data): void
+    {
+        $q = $this->queue();
+        $q[] = [$method, $path, $data, time()];
+        $this->saveQueue($q);
+        $this->queued = true;
+        $this->offline = true;
+    }
+
+    /** navbatdagi so'rovlar soni */
+    public function pending(): int
+    {
+        return count($this->queue());
+    }
+
+    /** navbatni yuborish: yuborilganlar soni, tarmoq hali yo'q bo'lsa -1 */
+    public function flush(): int
+    {
+        if ($this->flushing) {
+            return 0;
+        }
+        $this->flushing = true;
+        $q = $this->queue();
+        $sent = 0;
+        try {
+            while ($q) {
+                [$m, $path, $data] = $q[0];
+                try {
+                    $this->send($m, $this->url($path), $data);
+                    $sent++;
+                } catch (FetchError $e) {
+                    if ($e->offline()) {
+                        $this->saveQueue($q);
+                        return $sent > 0 ? $sent : -1;
+                    }
+                    $this->failed[] = [$m, $path, $data, $e->getMessage()];
+                }
+                array_shift($q);
+                $this->saveQueue($q);
+            }
+        } finally {
+            $this->flushing = false;
+        }
+        return $sent;
     }
 
     /** xom so'rov: Reply qaytaradi, xato statusda otmaydi */
@@ -201,40 +295,29 @@ final class Client
     }
 }
 
-/** socket orqali oddiy HTTP/1.0 so'rov (http:// uchun, barcha platformalarda) */
-function __fetch_sock(string $method, string $url, array $headers, ?string $body, float $timeout): array
+/** HTTP/1.0 so'rov matni va [host, port] */
+function __fetch_build(string $method, string $url, array $headers, ?string $body, int $defPort): array
 {
     $u = parse_url($url);
     if (!is_array($u) || !isset($u['host'])) {
         throw new FetchError("Noto'g'ri URL: $url", 0);
     }
     $host = (string)$u['host'];
-    $port = (int)($u['port'] ?? 80);
+    $port = (int)($u['port'] ?? $defPort);
     $path = ($u['path'] ?? '/') . (isset($u['query']) ? '?' . $u['query'] : '');
-    $en = 0;
-    $es = '';
-    $s = @stream_socket_client("tcp://$host:$port", $en, $es, $timeout);
-    if (!$s) {
-        throw new FetchError("Ulanib bo'lmadi: $host:$port" . ($es !== '' ? " ($es)" : ''), 0);
-    }
-    $req = "$method $path HTTP/1.0\r\nHost: $host" . ($port !== 80 ? ":$port" : '') . "\r\nConnection: close\r\n";
+    $req = "$method $path HTTP/1.0\r\nHost: $host" . ($port !== $defPort ? ":$port" : '') . "\r\nConnection: close\r\n";
     foreach ($headers as $k => $v) {
         $req .= "$k: $v\r\n";
     }
     if ($body !== null) {
         $req .= 'Content-Length: ' . strlen($body) . "\r\n";
     }
-    $req .= "\r\n" . ($body ?? '');
-    fwrite($s, $req);
-    $raw = '';
-    while (!feof($s)) {
-        $chunk = fread($s, 65536);
-        if ($chunk === false || $chunk === '') {
-            break;
-        }
-        $raw .= $chunk;
-    }
-    fclose($s);
+    return [$host, $port, $req . "\r\n" . ($body ?? '')];
+}
+
+/** xom javob -> [status, sarlavhalar, tana] */
+function __fetch_parse(string $raw, string $url): array
+{
     $p = strpos($raw, "\r\n\r\n");
     if ($p === false) {
         throw new FetchError("Javob noto'g'ri: $url", 0);
@@ -263,4 +346,27 @@ function __fetch_sock(string $method, string $url, array $headers, ?string $body
         $b = $out;
     }
     return [$status, $hd, $b];
+}
+
+/** socket orqali oddiy HTTP/1.0 so'rov (http:// uchun, barcha platformalarda) */
+function __fetch_sock(string $method, string $url, array $headers, ?string $body, float $timeout): array
+{
+    [$host, $port, $req] = __fetch_build($method, $url, $headers, $body, 80);
+    $en = 0;
+    $es = '';
+    $s = @stream_socket_client("tcp://$host:$port", $en, $es, $timeout);
+    if (!$s) {
+        throw new FetchError("Ulanib bo'lmadi: $host:$port" . ($es !== '' ? " ($es)" : ''), 0);
+    }
+    fwrite($s, $req);
+    $raw = '';
+    while (!feof($s)) {
+        $chunk = fread($s, 65536);
+        if ($chunk === false || $chunk === '') {
+            break;
+        }
+        $raw .= $chunk;
+    }
+    fclose($s);
+    return __fetch_parse($raw, $url);
 }

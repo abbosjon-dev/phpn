@@ -16,3 +16,10 @@ function abort(int $code, string $message = ''): void
     };
     throw new \Phpn\Http\HttpError($message !== '' ? $message : $default, $code);
 }
+
+/** WebSocket mijozlariga xabar: broadcast('/jonli', ['tur' => 'yangilandi']) — yuborilganlar soni */
+function broadcast(string $path, mixed $data): int
+{
+    $s = \Phpn\Web\Site::$server;
+    return $s === null ? 0 : $s->broadcast($path, is_string($data) ? $data : json_encode($data, JSON_UNESCAPED_UNICODE));
+}

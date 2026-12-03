@@ -10,5 +10,7 @@
         {delete "/vazifalar/{id}" do=VazifaApi::ochir}
     {/group}
 
+    {ws "/jonli"}
+
     {get "/" page=web/Bosh with=VazifaApi::sahifa}
 {/server}

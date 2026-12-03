@@ -11,7 +11,9 @@ class VazifaApi {
     // POST /api/vazifalar  {"matn": "..."}  -> 201
     fn qosh(Request $r): array {
         $d = $r->validate(matn: 'required|max:200', ustuvorlik: 'in:past,orta,yuqori', muddat: 'date')
-        return db()->vazifa->create(matn: $d['matn'], ustuvorlik: $d['ustuvorlik'] ?? 'orta', muddat: $d['muddat'] ?? '')
+        $v = db()->vazifa->create(matn: $d['matn'], ustuvorlik: $d['ustuvorlik'] ?? 'orta', muddat: $d['muddat'] ?? '')
+        broadcast('/jonli', ['tur' => 'qoshildi', 'matn' => $v['matn']])
+        return $v
     }
 
     // topilmasa -> 404
@@ -20,12 +22,14 @@ class VazifaApi {
     fn almashtir(int $id): array {
         $v = db()->vazifa->findOrFail($id)
         db()->vazifa->update($id, tayyor: !$v['tayyor'])
+        broadcast('/jonli', ['tur' => 'yangilandi', 'id' => $id])
         return db()->vazifa->find($id)
     }
 
     // -> 204
     fn ochir(int $id): bool {
         db()->vazifa->delete($id) || abort(404)
+        broadcast('/jonli', ['tur' => "o'chirildi", 'id' => $id])
         return true
     }
 

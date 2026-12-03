@@ -1,9 +1,11 @@
-GET: {"vazifalar":[{"id":1,"matn":"Non olish","tayyor":false}],"q":"non"} offline=false
-POST: {"id":2,"matn":"Kitob o‘qish","tayyor":false}
+navbat: null queued=true pending=3 flush=-1
+flush: 2 pending=0 rad etildi=1 (Ma'lumotlar noto'g'ri)
+GET: {"vazifalar":["Non olish","Oflayn 1","Oflayn 2"],"q":"non"} offline=false
+POST: {"id":4,"matn":"Kitob o‘qish","tayyor":false}
 422: 422 Ma'lumotlar noto'g'ri {"matn":"matn kamida 3 belgi"}
 DELETE: null
 404: 404 Topilmadi
 matn: oddiy matn
 request: 404 ok=false
-offline GET: 1 ta, offline=true
+offline GET: 3 ta, offline=true
 keshsiz: offline=true

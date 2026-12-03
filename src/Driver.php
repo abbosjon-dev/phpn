@@ -45,11 +45,16 @@ final class Driver
         // .tpl/.phpn loyihalari: umumiy yordamchilar, deklarativ UI, server + ma'lumotlar bazasi
         'kit' => ['title' => 'phpn kit', 'detect' => '/\\b(filter|remove_where|group_by)\\s*\\(/', 'lib' => ['lib/kit.php']],
         'view' => ['title' => 'deklarativ UI (.tpl)', 'detect' => '/Phpn\\\\View\\b|\\bextends\\s+Store\\b/', 'lib' => ['lib/View.php', 'lib/kit_view.php'],
-            'requires' => ['ui', 'kit', 'url']],
+            'requires' => ['ui', 'kit', 'url', 'i18n']],
         'web' => ['title' => 'db() va server yordamchilari', 'detect' => '/Phpn\\\\Web\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/kit_web.php'],
             'requires' => ['http', 'kit', 'pdo', 'pdo_sqlite']],
-        'fetch' => ['title' => 'HTTP klient (http())', 'detect' => '/(?<![\\w$>:])http\\s*\\(|Phpn\\\\Net\\b/', 'lib' => ['lib/Fetch.php', 'lib/kit_fetch.php'],
-            'requires' => ['net', 'url']],
+        // https:// Android/Windows'da (va PHPN_TLS=mbedtls bilan native'da): tools/build-mbedtls.sh
+        'tls' => ['title' => 'TLS (mbedTLS)', 'detect' => '/(?!)/', 'c' => ['mod_tls.c'], 'native_only' => true,
+            'android' => ['dir' => 'mbedtls', 'a' => 'libmbedtls_all.a', 'script' => 'tools/build-mbedtls.sh <mbedtls-manba>']],
+        'fetch' => ['title' => 'HTTP klient (http())', 'detect' => '/(?<![\\w$>:])(http|ws)\\s*\\(\\s*[\'"$]|Phpn\\\\Net\\b/', 'lib' => ['lib/Fetch.php', 'lib/Ws.php', 'lib/kit_fetch.php'],
+            'requires' => ['net', 'url', 'kit']],
+        'i18n' => ['title' => "ko'p tillilik (t(), lang/*.json)", 'detect' => '/(?<![\\w$>:\\\\])t\\(\\s*[\'"]|Phpn\\\\I18n\\b|__tpl_m_(t|date|number)\\s*\\(/',
+            'lib' => ['lib/i18n.php']],
         'tpl' => ['title' => 'shablon modifikatorlari', 'detect' => '/\\b__tpl_(m_\\w+|e)\\s*\\(/', 'lib' => ['lib/tpl.php'], 'requires' => ['url']],
     ];
 
@@ -89,7 +94,7 @@ final class Driver
         if ($m === 'ui') {
             return $this->uiParts()[1];
         }
-        if ($this->target !== 'native' && ($dir = $this->androidModuleDir($m)) !== null) {
+        if (($this->target !== 'native' || $m === 'tls') && ($dir = $this->androidModuleDir($m)) !== null) {
             return ["$dir/" . self::MODULES[$m]['android']['a']];
         }
         return self::MODULES[$m]['libs'] ?? [];
@@ -111,7 +116,7 @@ final class Driver
     {
         foreach (self::MODULES as $name => $m) {
             if (in_array(basename($src), $m['c'] ?? [], true)) {
-                if ($this->target !== 'native' && ($dir = $this->androidModuleDir($name)) !== null) {
+                if (($this->target !== 'native' || $name === 'tls') && ($dir = $this->androidModuleDir($name)) !== null) {
                     return ['-I', "$dir/include"];
                 }
                 return $m['cflags'] ?? [];
@@ -263,6 +268,9 @@ final class Driver
             if ($name === 'fetch' && preg_match('/\\bfunction\\s+http\\s*\\(/i', $text) && !preg_match('/Phpn\\\\Net\\b/', $text)) {
                 continue; // foydalanuvchining o'z http() funksiyasi bor
             }
+            if ($name === 'i18n' && preg_match('/\\bfunction\\s+(t|locale)\\s*\\(/i', $text) && !preg_match('/Phpn\\\\I18n\\b/', $text)) {
+                continue;
+            }
             if (preg_match($m['detect'], $text)) {
                 $this->enableModule($name);
             }
@@ -273,15 +281,17 @@ final class Driver
         $this->useUi = isset($this->modules['ui']);
         if (isset($this->modules['fetch'])) {
             // https:// — libcurl (faqat native), qolgan target'larda faqat http://
-            $tls = $this->target === 'native' && getenv('PHPN_NO_CURL') === false;
-            if ($tls) {
-                $this->enableModule('curl');
+            // https:// transporti: native — libcurl; boshqa target'lar (yoki PHPN_TLS=mbedtls) — mbedTLS; bo'lmasa faqat http://
+            $mbed = $this->target !== 'native' || getenv('PHPN_TLS') === 'mbedtls';
+            $kind = $mbed ? ($this->androidModuleDir('tls') !== null ? 'tls' : 'sock') : 'curl';
+            if ($kind !== 'sock') {
+                $this->enableModule($kind === 'tls' ? 'tls' : 'curl');
             }
-            $prelude = array_merge($prelude, $exp->load($this->root . '/lib/fetch_' . ($tls ? 'curl' : 'sock') . '.php'));
+            $prelude = array_merge($prelude, $exp->load($this->root . '/lib/fetch_' . $kind . '.php'));
         }
         foreach (array_keys($this->modules) as $name) {
             $m = self::MODULES[$name];
-            if (!empty($m['native_only']) && $this->target !== 'native' && $this->androidModuleDir($name) === null) {
+            if (!empty($m['native_only']) && $this->target !== 'native' && $name !== 'tls' && $this->androidModuleDir($name) === null) {
                 $hint = isset($m['android']) ? " — avval yig'ing: PHPN_TARGET={$this->target} {$m['android']['script']}" : '';
                 throw new CompileError("'$name' moduli ({$m['title']}) hozircha {$this->target} uchun mavjud emas$hint");
             }
@@ -415,7 +425,8 @@ final class Driver
             foreach (array_keys($this->modules) as $m) {
                 $libs = array_merge($libs, $this->moduleLibs($m));
             }
-            return array_merge(['-static'], $libs, ['-lws2_32', '-lpthread', '-lm']);
+            $sys = isset($this->modules['tls']) ? ['-lcrypt32', '-lbcrypt'] : [];
+            return array_merge(['-static'], $libs, $sys, ['-lws2_32', '-lpthread', '-lm']);
         }
         $libs = array_merge(['-lm'], PHP_OS_FAMILY === 'Darwin' ? $this->pkgConfig('--libs') : ['-lpcre2-8']);
         foreach (array_keys($this->modules) as $m) {

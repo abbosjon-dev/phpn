@@ -1,0 +1,8 @@
+wait 30
+tap 180 179
+tap 180 94
+wait 30
+tap 180 179
+tap 287 94
+wait 30
+tap 180 179

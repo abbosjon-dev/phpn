@@ -111,6 +111,7 @@ final class Builtins
     public const MODULE_FUNCS = [
         'ui' => self::UI_FUNCS,
         'curl' => ['__curl_perform' => [1, 1], 'curl_version' => [0, 0]],
+        'tls' => ['__tls_connect' => [3, 3], '__tls_write' => [2, 2], '__tls_read' => [2, 2], '__tls_close' => [1, 1]],
         'pdo_sqlite' => [
             '__sqlite_open' => [2, 2], '__sqlite_close' => [1, 1], '__sqlite_exec' => [2, 2], '__sqlite_prepare' => [2, 2],
             '__sqlite_bind' => [3, 3], '__sqlite_step' => [1, 1], '__sqlite_row' => [1, 1], '__sqlite_columns' => [1, 1],

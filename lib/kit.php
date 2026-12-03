@@ -96,3 +96,21 @@ function validate_rules(array $in, array $rules): array
     }
     return [$out, $errors];
 }
+
+/** fon vazifalari (WebSocket va h.k.): UI ilovada har kadrda, boshqa joyda PhpnLoop::run() bilan */
+final class PhpnLoop
+{
+    /** @var list<\Closure(): bool> true qaytarsa — UI qayta chiziladi */
+    public static array $tasks = [];
+
+    public static function run(): bool
+    {
+        $changed = false;
+        foreach (self::$tasks as $t) {
+            if ($t()) {
+                $changed = true;
+            }
+        }
+        return $changed;
+    }
+}

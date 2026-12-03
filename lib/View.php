@@ -289,6 +289,7 @@ final class Dev
         $j = (string)json_encode([
             'stack' => array_map(fn ($e) => $e[0], $h->stack),
             'dark' => $h->dark,
+            'locale' => $h->locale,
             'stores' => $st,
             'comps' => $comps,
         ], JSON_UNESCAPED_UNICODE);
@@ -543,6 +544,7 @@ final class Host
     public array $toasts = [];
     /** @var array<string, true> */
     private array $tasks = [];
+    private string $syncedLocale = '';
     /** navigatsiya animatsiyasi: 1 — oldinga, -1 — orqaga (Root ishlatadi) */
     public int $pending = 0;
 
@@ -558,6 +560,7 @@ final class Host
         public string $transition = 'slide',
     ) {
         self::$cur = $this;
+        \Phpn\I18n::$locale = $this->syncedLocale = $locale;
         Dev::init();
         $this->theme ??= new ThemeData();
         $this->darkTheme ??= $this->theme->darkVariant();
@@ -667,6 +670,9 @@ final class Host
             $changed = true;
         }
         Dev::dump($this, $this->stores);
+        if (Hold::tick() || \PhpnLoop::run()) {
+            $changed = true;
+        }
         $now = microtime(true);
         $n = count($this->toasts);
         $this->toasts = array_values(array_filter($this->toasts, fn ($t) => $t[1] > $now));
@@ -675,6 +681,11 @@ final class Host
 
     public function applyTheme(): void
     {
+        // til: $app->locale (bind) yoki locale('en') — qaysi biri o'zgargan bo'lsa
+        if (\Phpn\I18n::$locale !== $this->syncedLocale) {
+            $this->locale = \Phpn\I18n::$locale;
+        }
+        \Phpn\I18n::$locale = $this->syncedLocale = $this->locale;
         if ($this->appliedDark !== $this->dark) {
             $this->appliedDark = $this->dark;
             Theme::custom(($this->dark ? $this->darkTheme : $this->theme)->palette());
@@ -710,6 +721,9 @@ final class Host
             }
             $this->pending = 0;
             $this->dark = (bool)(Dev::$restore['dark'] ?? false);
+            if (isset(Dev::$restore['locale'])) {
+                $this->locale = (string)Dev::$restore['locale'];
+            }
         }
         if (!$this->stack) {
             $this->go($start);
@@ -930,6 +944,110 @@ abstract class Node extends Widget
     protected function clicked(array $e): bool
     {
         return $e['type'] === 'up' && $this->contains($e['x'], $e['y']);
+    }
+
+    // ---- imo-ishoralar: swipe= (chapga surib harakat), hold= (uzoq bosish)
+    public float $sw = 0;
+    public float $ox = 0;
+    public bool $pressing = false;
+    private ?array $press = null;
+    private bool $swiping = false;
+    private int $swAnim = 0;
+
+    public function callHold(): void
+    {
+        $this->fire('hold');
+    }
+
+    /** null — hodisa imo-ishoraga tegishli emas; bool — ishlandi */
+    protected function gesture(array $e, App $app): ?bool
+    {
+        $sw = isset($this->p['swipe']);
+        $hold = isset($this->p['hold']);
+        if (!$sw && !$hold) {
+            return null;
+        }
+        $t = $e['type'];
+        if ($t === 'down' && $this->contains($e['x'], $e['y'])) {
+            $this->press = [$e['x'], $e['y']];
+            $this->swiping = false;
+            if ($hold) {
+                $this->pressing = true;
+                Hold::$node = $this;
+                Hold::$t0 = microtime(true);
+                Hold::$fired = false;
+                Hold::$scrolls = \Phpn\Ui\Gesture::$scrolls;
+            }
+            return null;
+        }
+        if ($t === 'move' && $this->press !== null) {
+            $dx = $e['x'] - $this->press[0];
+            $dy = $e['y'] - $this->press[1];
+            if ($this->pressing && ($dx * $dx + $dy * $dy) > 64) {
+                $this->pressing = false;
+                Hold::$node = null;
+            }
+            if ($sw && !$this->swiping && abs($dx) > 10 && abs($dx) > abs($dy) * 1.5) {
+                $this->swiping = true;
+                \Phpn\Ui\Gesture::$owner = $this;
+                $app->stop($this->swAnim);
+            }
+            if ($this->swiping) {
+                $this->sw = min(0.0, $dx) + max(0.0, $dx) * 0.15; // o'ngga — qarshilik bilan
+                return true;
+            }
+            return null;
+        }
+        if ($t === 'up' && $this->press !== null) {
+            $this->press = null;
+            $wasHold = Hold::$node === $this && Hold::$fired;
+            if (Hold::$node === $this) {
+                Hold::$node = null;
+            }
+            $this->pressing = false;
+            if ($this->swiping) {
+                $this->swiping = false;
+                \Phpn\Ui\Gesture::$owner = null;
+                $from = $this->sw;
+                if (-$from > $this->w * 0.35) {
+                    $this->swAnim = $app->animate(180, function (float $k) use ($from) {
+                        $this->sw = $from + (-$this->w - 20 - $from) * $k;
+                    }, 'out', function () {
+                        $this->fire('swipe');
+                        $this->sw = 0;
+                    });
+                } else {
+                    $this->swAnim = $app->animate(220, function (float $k) use ($from) {
+                        $this->sw = $from * (1 - $k);
+                    }, 'out');
+                }
+                return true;
+            }
+            if ($wasHold) {
+                return true; // uzoq bosishdan keyin "tap" yo'q
+            }
+        }
+        return null;
+    }
+
+    /** surilganda ostidan ko'rinadigan qizil fon (ikonka + yozuv) */
+    protected function drawSwipeBg(float $r): void
+    {
+        if ($this->sw >= -0.5) {
+            return;
+        }
+        $x = $this->ox;
+        __ui_rect($x, $this->y, $this->w, $this->h, isset($this->p['swipe_color']) ? color($this->p['swipe_color']) : Theme::DANGER, $r);
+        $label = (string)$this->pv('swipe_label', '');
+        $ix = $x + $this->w - 34;
+        $a = min(1.0, -$this->sw / 60);
+        __ui_opacity($a);
+        Icons::draw((string)$this->pv('swipe_icon', 'trash'), $ix, $this->y + $this->h / 2 - ($label !== '' ? 8 : 0), 22, 0xFFFFFF);
+        if ($label !== '') {
+            $lw = __ui_text_width($label, 11, true);
+            __ui_text($ix - $lw / 2, $this->y + $this->h / 2 + 8, $label, 11, 0xFFFFFF, true);
+        }
+        __ui_opacity(1);
     }
 
     /** matn: o'lchamga sig'masa "…" bilan qisqartiriladi */
@@ -1810,6 +1928,63 @@ final class EmptyState extends Node
     }
 }
 
+// ===================================================================== imo-ishoralar
+
+/** tortib yangilash indikatori ({list refresh=...}, {scroll refresh=...}) */
+final class Pull
+{
+    public static function draw(\Phpn\Ui\Scrollable $s): void
+    {
+        if ($s->pull <= 0.5) {
+            return;
+        }
+        $k = min(1.0, $s->pull / 64);
+        $cx = $s->x + $s->w / 2;
+        $cy = $s->y + $s->pull - 22;
+        __ui_opacity(min(1.0, $s->pull / 30));
+        __ui_circle($cx, $cy + 1.5, 19, Theme::mix(Theme::BG, 0x000000, 0.12));
+        __ui_circle($cx, $cy, 19, Theme::SURFACE);
+        $rot = $s->refreshing ? fmod(microtime(true) * 6, 2 * M_PI) : $k * M_PI * 1.5;
+        $n = 10;
+        for ($i = 0; $i < $n; $i++) {
+            if ($i / $n > $k && !$s->refreshing) {
+                break;
+            }
+            $a = $rot + $i * 2 * M_PI / $n;
+            __ui_circle($cx + cos($a) * 10, $cy + sin($a) * 10, 2.1, Theme::mix(Theme::SURFACE, Theme::PRIMARY, 0.3 + 0.7 * $i / $n));
+        }
+        __ui_opacity(1);
+        if ($s->refreshing) {
+            Host::$cur?->ui->invalidate(); // aylanish davom etsin
+        }
+    }
+}
+
+/** uzoq bosish kuzatuvi: Host::tick 0.5 soniyadan keyin hold= harakatini chaqiradi */
+final class Hold
+{
+    public static ?Node $node = null;
+    public static float $t0 = 0;
+    public static bool $fired = false;
+    public static int $scrolls = 0;
+
+    public static function tick(): bool
+    {
+        if (self::$node !== null && self::$scrolls !== \Phpn\Ui\Gesture::$scrolls) {
+            self::$node->pressing = false;
+            self::$node = null; // ro'yxat aylantirildi — uzoq bosish emas
+        }
+        if (self::$node === null || self::$fired || microtime(true) - self::$t0 < 0.5) {
+            return false;
+        }
+        self::$fired = true;
+        $n = self::$node;
+        $n->pressing = false;
+        $n->callHold();
+        return true;
+    }
+}
+
 // ===================================================================== konteynerlar
 
 /** karta: sirt rangi, yumaloq burchak, chegara; tap — bosilganda */
@@ -1818,10 +1993,21 @@ final class Card extends Flex
     protected function vertical(): bool { return !$this->flag('row'); }
     protected function pad(): float { return (float)$this->pv('pad', 14); }
 
+    public function layout(float $x, float $y, float $w, float $h): void
+    {
+        $this->ox = $x;
+        parent::layout($x + $this->sw, $y, $w, $h);
+    }
+
     public function draw(): void
     {
         $r = (float)$this->pv('radius', Host::$cur?->currentTheme()->radius ?? 12);
+        $this->drawSwipeBg($r);
         $bg = isset($this->p['bg']) ? color($this->p['bg']) : (isset($this->p['tap']) && $this->hover ? Theme::HOVER : Theme::SURFACE);
+        if ($this->pressing && isset($this->p['hold'])) {
+            $bg = Theme::mix($bg, Theme::PRIMARY, min(0.12, (microtime(true) - Hold::$t0) * 0.3));
+            Host::$cur?->ui->invalidate();
+        }
         __ui_rect($this->x, $this->y + 1.5, $this->w, $this->h, Theme::mix(Theme::BG, 0x000000, 0.05), $r);
         __ui_rect($this->x, $this->y, $this->w, $this->h, $bg, $r, Theme::BORDER, 1);
         foreach ($this->kids as $k) {
@@ -1831,6 +2017,10 @@ final class Card extends Flex
 
     public function event(array $e, App $app): bool
     {
+        $g = $this->gesture($e, $app);
+        if ($g !== null) {
+            return $g;
+        }
         if (parent::event($e, $app)) {
             return true; // ichidagi tugma/checkbox bosildi — karta emas
         }
@@ -1853,6 +2043,7 @@ final class Scroll extends \Phpn\Ui\Scrollable
 
     public function set(array $p, array $kids): void
     {
+        $this->onRefresh = isset($p['refresh']) ? \Closure::fromCallable($p['refresh']) : null;
         $this->p = $p;
         $this->kids = $kids;
         $this->col->set(['gap' => $p['gap'] ?? 12, 'pad' => $p['pad'] ?? 0], $kids);
@@ -1882,6 +2073,7 @@ final class Scroll extends \Phpn\Ui\Scrollable
         $this->col->draw();
         __ui_unclip();
         $this->drawScrollbar();
+        Pull::draw($this);
     }
 
     protected function childEvent(array $e, App $app): bool
@@ -1915,6 +2107,7 @@ final class VList extends \Phpn\Ui\Scrollable
     public function set(array $p, array $kids): void
     {
         $this->p = $p;
+        $this->onRefresh = isset($p['refresh']) ? \Closure::fromCallable($p['refresh']) : null;
         $this->kids = $kids; // {empty} bolalari
         $this->grow = !empty($p['grow']) || !isset($p['height']);
         $this->height = (float)($p['height'] ?? 0);
@@ -2002,6 +2195,7 @@ final class VList extends \Phpn\Ui\Scrollable
         }
         __ui_unclip();
         $this->drawScrollbar();
+        Pull::draw($this);
     }
 
     protected function childEvent(array $e, App $app): bool
@@ -2875,6 +3069,8 @@ final class ImageCard extends Node
 
     public function layout(float $x, float $y, float $w, float $h): void
     {
+        $this->ox = $x;
+        $x += $this->sw;
         parent::layout($x, $y, $w, $h);
         $ih = $this->imgH($w);
         if ($this->img !== null) {
@@ -2894,6 +3090,7 @@ final class ImageCard extends Node
     {
         $r = (float)$this->pv('radius', Host::$cur?->currentTheme()->radius ?? 14);
         $ih = $this->imgH($this->w);
+        $this->drawSwipeBg($r);
         __ui_rect($this->x, $this->y + 2, $this->w, $this->h, Theme::mix(Theme::BG, 0x000000, 0.06), $r);
         __ui_rect($this->x, $this->y, $this->w, $this->h, isset($this->p['tap']) && $this->hover ? Theme::HOVER : Theme::SURFACE, $r, Theme::BORDER, 1);
         __ui_clip($this->x, $this->y, $this->w, $ih);
@@ -2930,6 +3127,10 @@ final class ImageCard extends Node
 
     public function event(array $e, App $app): bool
     {
+        $g = $this->gesture($e, $app);
+        if ($g !== null) {
+            return $g;
+        }
         if (parent::event($e, $app)) {
             return true;
         }

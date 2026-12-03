@@ -1,0 +1,25 @@
+wait 30
+tap 180 158
+down 180 100
+wait 650
+up 180 100
+wait 30
+down 300 158
+move 280 158
+move 220 159
+move 150 160
+move 60 160
+up 60 160
+wait 350
+down 300 158
+move 285 158
+move 260 158
+up 260 158
+wait 300
+down 180 120
+move 180 140
+move 180 200
+move 180 260
+move 180 300
+up 180 300
+wait 700

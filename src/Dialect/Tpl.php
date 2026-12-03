@@ -246,7 +246,7 @@ final class Expr
     /** Smarty modifikatorlari (lib/tpl.php'da __tpl_m_<nom>) */
     public const MODIFIERS = ['escape', 'upper', 'lower', 'capitalize', 'truncate', 'default', 'date_format', 'ago', 'money',
         'plural', 'nl2br', 'strip_tags', 'replace', 'cat', 'string_format', 'number_format', 'json', 'trim', 'count', 'length',
-        'join', 'raw', 'first', 'last', 'round', 'spacify', 'wordwrap', 'indent', 'regex_replace', 'count_words', 'percent'];
+        'join', 'raw', 'first', 'last', 'round', 'spacify', 'wordwrap', 'indent', 'regex_replace', 'count_words', 'percent', 't', 'date', 'number'];
 
     /** satrni yuqori darajadagi ajratuvchi bo'yicha bo'lish (qavslar va satrlar ichida emas) */
     public static function splitTop(string $s, string $sep): array
@@ -818,7 +818,7 @@ final class TplCompiler
                 default => throw $this->err("{app}: noma'lum atribut '$k' (title, width, height, theme, dark, dark_theme, version, locale, start)", $app['line']),
             };
         }
-        $code = "<?php\n" . $this->requires('app') . "\n\$__app = new \\Phpn\\View\\Host(" . implode(', ', $args) . ");\n" . $after;
+        $code = "<?php\n" . $this->requires('app') . "\n" . $this->langs() . "\$__app = new \\Phpn\\View\\Host(" . implode(', ', $args) . ");\n" . $after;
         foreach ($app['kids'] as $nd) {
             if ($nd['type'] === 'text' && trim($nd['s']) === '') {
                 continue;
@@ -867,6 +867,32 @@ final class TplCompiler
 
     // ------------------------------------------------------------------ {server}
 
+    /** lang/<til>.json tarjimalari dasturga joylanadi (ichma-ich kalitlar nuqta bilan: menu.bosh) */
+    private function langs(): string
+    {
+        $files = glob($this->proj->root . '/lang/*.json') ?: [];
+        if (!$files) {
+            return '';
+        }
+        $all = [];
+        foreach ($files as $f) {
+            $j = json_decode((string)file_get_contents($f), true);
+            if (!is_array($j)) {
+                throw new CompileError("lang: JSON xato — $f: " . json_last_error_msg());
+            }
+            $flat = [];
+            $walk = function (array $a, string $pre) use (&$walk, &$flat) {
+                foreach ($a as $k => $v) {
+                    is_array($v) ? $walk($v, "$pre$k.") : $flat["$pre$k"] = (string)$v;
+                }
+            };
+            $walk($j, '');
+            $all[basename($f, '.json')] = $flat;
+        }
+        $fb = isset($all['uz']) ? 'uz' : (string)array_key_first($all);
+        return '\\Phpn\\I18n::load(' . var_export($all, true) . ', ' . var_export($fb, true) . ");\n";
+    }
+
     private function compileServer(array $srv): string
     {
         [$named] = $this->attrs($srv['args']);
@@ -874,7 +900,7 @@ final class TplCompiler
         $port = isset($named['port']) ? '(int)(getenv(\'PORT\') ?: ' . $this->attrPhp($named['port']) . ')' : "(int)(getenv('PORT') ?: 8080)";
         $workers = isset($named['workers']) ? $this->attrPhp($named['workers']) : '1';
         $max = isset($named['max']) ? $this->attrPhp($named['max']) : 'null';
-        $code = "<?php\n" . $this->requires('server') . "\n\$__srv = new \\Phpn\\Http\\Server();\n";
+        $code = "<?php\n" . $this->requires('server') . "\n" . $this->langs() . "\$__srv = new \\Phpn\\Http\\Server();\n";
         if (isset($named['db'])) {
             $code .= '\\Phpn\\Web\\Db::connect(' . $this->attrPhp($named['db']) . ");\n";
         }

@@ -1,9 +1,13 @@
+use Phpn\Net\Ws
+
 // Holat ombori: ma'lumotlar SQLite'da (db() — avtomatik sxema bilan), server bilan sinxronlash — http()
 class VazifaStore extends Store {
     state array $vazifalar = []
     state string $filtr = 'hammasi'
     state string $server = 'http://127.0.0.1:8080'
     state string $sinxronVaqt = ''
+    state bool $jonli = false
+    private ?Ws $ws = null
 
     fn __construct() {
         db()->table('vazifa', id: 'pk', matn: 'text', tayyor: 'bool = false', yaratilgan: 'now',
@@ -64,6 +68,23 @@ class VazifaStore extends Store {
         $this->sinxronVaqt = date('H:i')
         return "Yuborildi: $yuborildi, olindi: $olindi"
     }
+
+    // WebSocket: serverda o'zgarish bo'lsa — darhol sinxronlash
+    fn jonliAlmashtir(bool $yoq) {
+        $this->jonli = $yoq
+        if (!$yoq) {
+            $this->ws?->close()
+            $this->ws = null
+            return
+        }
+        $url = preg_replace('#^http#', 'ws', $this->server) . '/jonli'
+        $this->ws = ws($url)->on(function ($x) {
+            toast("Server: {$x['tur']}")
+            try { $this->sinxron(); } catch (FetchError $e) {}
+        })
+    }
+
+    fn ulangan(): bool => $this->ws?->connected ?? false
 
     fn top(int $id): ?Vazifa => first($this->vazifalar, fn ($v) => $v->id === $id)
 

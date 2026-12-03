@@ -3,38 +3,39 @@
 {state $ochiq = false}
 
 {scaffold}
-    {appbar title="Vazifalar"}
+    {appbar title=t('ilova')}
         {icon_button icon=settings click={go('/sozlamalar')}}
     {/appbar}
 
     {body}
-        {segmented bind=$vs->filtr options=['hammasi' => 'Hammasi', 'faol' => 'Faol', 'tayyor' => 'Tayyor']}
+        {segmented bind=$vs->filtr options=['hammasi' => t('filtr.hammasi'), 'faol' => t('filtr.faol'), 'tayyor' => t('filtr.tayyor')]}
 
         {row}
-            {text muted size=13}{$vs->qolgan()|plural:'ta vazifa qoldi'}{/text}
+            {text muted size=13}{t('qoldi', n: $vs->qolgan())}{/text}
             {spacer}
             {if $vs->qolgan() < count($vs->vazifalar)}
-                {button ghost small click={$vs->tozala()}}Tayyorlarni tozalash{/button}
+                {button ghost small click={$vs->tozala()}}{'tozalash'|t}{/button}
             {/if}
         {/row}
         {progress value=$vs->foiz()}
 
-        {list $vs->korinadigan() as $v gap=10 animate}
+        {* tortib yangilash — server bilan sinxronlash; kartani chapga surish — o'chirish *}
+        {list $vs->korinadigan() as $v gap=10 animate refresh=yangila}
             {VazifaKarta v=$v}
         {empty}
-            {empty_state icon=check title="Hammasi bajarildi!" subtitle="+ tugmasi bilan yangi vazifa qo'shing"}
+            {empty_state icon=check title=t('bosh.sarlavha') subtitle=t('bosh.izoh')}
         {/list}
     {/body}
 
     {fab icon=plus click={$ochiq = true}}
 
-    {sheet bind=$ochiq title="Yangi vazifa"}
-        {input form=$f name=matn label="Vazifa" hint="Nima qilish kerak?" full}
+    {sheet bind=$ochiq title=t('yangi')}
+        {input form=$f name=matn label=t('vazifa') hint=t('nima') full}
         {row gap=10}
-            {dropdown form=$f name=ustuvorlik label="Ustuvorlik" options=Vazifa::USTUVORLIK grow}
-            {date_picker form=$f name=muddat label="Muddat" hint="Ixtiyoriy" grow}
+            {dropdown form=$f name=ustuvorlik label=t('ustuvorlik') options=Vazifa::USTUVORLIK grow}
+            {date_picker form=$f name=muddat label=t('muddat') hint=t('ixtiyoriy') grow}
         {/row}
-        {button primary full icon=check click={$f->submit(saqla)}}Qo'shish{/button}
+        {button primary full icon=check click={$f->submit(saqla)}}{'qoshish'|t}{/button}
     {/sheet}
 {/scaffold}
 
@@ -44,5 +45,12 @@ fn saqla(array $d) {
     $ochiq = false
     $f->reset(['ustuvorlik' => 'orta'])
     return false
+}
+fn yangila() {
+    try {
+        toast($vs->sinxron())
+    } catch (FetchError $e) {
+        toast("Server: {$e->getMessage()}")
+    }
 }
 {/script}

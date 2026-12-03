@@ -595,9 +595,21 @@ final class App
  * Aylantiriladigan soha asosi: g'ildirak, barmoq bilan surish (inersiya bilan), aylantirish chizig'i.
  * ScrollView va ListView shundan meros oladi.
  */
+/** imo-ishora egasi: gorizontal surish boshlangan vidjet (aylantirish to'xtaydi) */
+final class Gesture
+{
+    public static ?object $owner = null;
+    /** aylantirish boshlangan sari oshadi (uzoq bosishni bekor qilish uchun) */
+    public static int $scrolls = 0;
+}
+
 abstract class Scrollable extends Widget
 {
     public float $offset = 0;
+    /** tortib yangilash: tortilgan masofa va yangilanish holati */
+    public float $pull = 0;
+    public bool $refreshing = false;
+    protected ?\Closure $onRefresh = null;
     protected float $contentH = 0;
     private ?float $dragY = null;
     private float $dragStart = 0;
@@ -653,14 +665,21 @@ abstract class Scrollable extends Widget
             $this->dragging = false;
             $this->velocity = 0;
             $this->lastT = microtime(true);
+        } elseif ($type === 'move' && $this->dragY !== null && Gesture::$owner !== null) {
+            $this->dragY = null; // bola gorizontal surishni egalladi
         } elseif ($type === 'move' && $this->dragY !== null) {
             $dy = $this->dragY - $e['y'];
             if (!$this->dragging && abs($dy) > 6) {
                 $this->dragging = true; // endi bu bosish emas, surish
+                Gesture::$scrolls++;
             }
             if ($this->dragging) {
                 $prev = $this->offset;
-                $this->offset = max(0.0, min($this->maxOffset(), $this->dragStart + $dy));
+                $raw = $this->dragStart + $dy;
+                if ($this->onRefresh !== null && !$this->refreshing) {
+                    $this->pull = $raw < 0 ? min(110.0, -$raw * 0.55) : 0.0;
+                }
+                $this->offset = max(0.0, min($this->maxOffset(), $raw));
                 $now = microtime(true);
                 $dt = max(0.001, $now - $this->lastT);
                 $this->velocity = 0.6 * $this->velocity + 0.4 * (($this->offset - $prev) / $dt);
@@ -671,6 +690,10 @@ abstract class Scrollable extends Widget
             $this->dragY = null;
             if ($this->dragging) {
                 $this->dragging = false;
+                if ($this->pull > 0) {
+                    $this->releasePull($app);
+                    return true;
+                }
                 $v = $this->velocity;
                 if (abs($v) > 200 && microtime(true) - $this->lastT < 0.1) { // inersiya
                     $from = $this->offset;
@@ -687,6 +710,30 @@ abstract class Scrollable extends Widget
             return false;
         }
         return $this->childEvent($e, $app);
+    }
+
+    private function releasePull(App $app): void
+    {
+        $from = $this->pull;
+        if ($from < 64 || $this->onRefresh === null) {
+            $app->animate(200, function (float $t) use ($from) {
+                $this->pull = $from * (1 - $t);
+            });
+            return;
+        }
+        // yangilash: indikator 56px'da turadi, ish bajariladi, keyin yopiladi
+        $this->refreshing = true;
+        $app->animate(180, function (float $t) use ($from) {
+            $this->pull = $from + (56 - $from) * $t;
+        }, 'out', function () use ($app) {
+            ($this->onRefresh)();
+            $app->animate(260, function (float $t) {
+                $this->pull = 56 * (1 - $t);
+            }, 'out', function () {
+                $this->refreshing = false;
+                $this->pull = 0;
+            });
+        });
     }
 
     protected function drawScrollbar(): void

@@ -1,0 +1,7 @@
+ulanmagan: false xato=true
+A: {"tur":"salom","id":1}
+A: {"kimdan":1,"matn":"navbatdagi xabar"}
+B: {"tur":"salom","id":2}
+A: {"kimdan":2,"matn":"salom hammaga"}
+B: {"kimdan":2,"matn":"salom hammaga"}
+server to'xtadi: false
