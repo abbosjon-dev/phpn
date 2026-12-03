@@ -1,0 +1,75 @@
+site_name: phpn
+site_description: PHP sintaksisidagi kodni native dasturga aylantiruvchi kompilyator
+repo_url: https://github.com/abbosjon-dev/phpn
+repo_name: abbosjon-dev/phpn
+edit_uri: edit/main/docs/
+docs_dir: docs
+theme:
+  name: material
+  language: uz
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - content.code.copy
+    - search.highlight
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: deep purple
+      toggle: { icon: material/weather-night, name: Tungi rejim }
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: deep purple
+      toggle: { icon: material/weather-sunny, name: Kunduzgi rejim }
+markdown_extensions:
+  - admonition
+  - tables
+  - toc: { permalink: true }
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.details
+nav:
+  - Bosh sahifa: index.md
+  - Boshlash:
+      - O'rnatish va birinchi dastur: boshlash.md
+      - Buyruqlar (CLI): cli.md
+      - Loyiha tuzilishi: loyiha.md
+  - Til:
+      - PHP qo'llab-quvvatlashi: til/php.md
+      - .phpn dialekti: til/phpn.md
+      - Standart kutubxona: til/stdlib.md
+      - Cheklovlar: til/cheklovlar.md
+  - UI:
+      - Shablonlar (.tpl): ui/tpl.md
+      - Vidjetlar: ui/vidjetlar.md
+      - Holat va store: ui/holat.md
+      - Formalar: ui/formalar.md
+      - Navigatsiya va animatsiya: ui/navigatsiya.md
+      - Imo-ishoralar: ui/imo-ishoralar.md
+      - Ko'p tillilik (i18n): ui/i18n.md
+      - Past daraja (Phpn\Ui): ui/phpn-ui.md
+  - Tarmoq:
+      - HTTP klient: tarmoq/http.md
+      - Offline navbat: tarmoq/navbat.md
+      - WebSocket: tarmoq/websocket.md
+      - HTTPS (TLS): tarmoq/tls.md
+  - Server:
+      - server.tpl: server/server-tpl.md
+      - HTTP server (PHP API): server/http-server.md
+      - Ma'lumotlar bazasi: server/db.md
+  - Platformalar:
+      - Linux: platformalar/linux.md
+      - Android: platformalar/android.md
+      - Windows: platformalar/windows.md
+      - macOS: platformalar/macos.md
+  - Vositalar:
+      - Hot reload: vositalar/hot-reload.md
+      - Testlar: vositalar/testlar.md
+      - Xatolar va stack trace: vositalar/xatolar.md
+      - Paketlar: vositalar/paketlar.md
+      - Muharrir va CI: vositalar/muharrir.md
+  - Ichki tuzilish:
+      - Arxitektura: ichki/arxitektura.md
+      - Runtime: ichki/runtime.md
+      - Modullar: ichki/modullar.md
