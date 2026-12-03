@@ -36,7 +36,7 @@ foreach ($files as $file) {
         $skip++;
         continue;
     }
-    exec('php -d display_errors=stderr '. escapeshellarg($file) . ' 2>/dev/null', $expected, $expCode);
+    exec('php -d xdebug.mode=off -d display_errors=stderr '. escapeshellarg($file) . ' 2>/dev/null', $expected, $expCode);
     $bin = "$tmp/$name";
     exec(PHP_BINARY . ' ' . escapeshellarg("$root/bin/phpn") . ' build ' . escapeshellarg($file) . $targetFlag . ' -o ' . escapeshellarg($bin) . ' 2>&1', $buildOut, $buildCode);
     if ($buildCode !== 0) {

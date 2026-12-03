@@ -15,7 +15,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-sqlite3 php8.3-curl libpcre2-dev libsqlite3-dev libcurl4-openssl-dev gcc
       - name: Testlar
-        run: php tests/run.php
+        run: |
+          sudo phpdismod xdebug || true
+          php tests/run.php
       - name: Testlar (GC stress)
         run: PHPN_GC_STRESS=5 php tests/run.php
       - name: Misollar kompilyatsiyasi
