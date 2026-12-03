@@ -816,7 +816,7 @@ Value phpn_mul_slow(Value a, Value b) {
     return phpn_float(phpn_to_float(x) * phpn_to_float(y));
 }
 
-Value phpn_div(Value a, Value b) {
+Value phpn_div_slow(Value a, Value b) {
     NUM_OPERANDS("/");
     if ((y.t == T_INT && y.i == 0) || (y.t == T_FLOAT && y.f == 0))
         phpn_throwf(&cls_DivisionByZeroError, "Division by zero");
@@ -860,21 +860,21 @@ static int64_t int_operand(Value v, const char *op, Value other, bool left) {
 }
 #define INT_OPERANDS(opstr) int64_t x = int_operand(a, opstr, b, true), y = int_operand(b, opstr, a, false);
 
-Value phpn_band(Value a, Value b) { INT_OPERANDS("&"); return phpn_int(x & y); }
-Value phpn_bor(Value a, Value b) { INT_OPERANDS("|"); return phpn_int(x | y); }
-Value phpn_bxor(Value a, Value b) { INT_OPERANDS("^"); return phpn_int(x ^ y); }
+Value phpn_band_slow(Value a, Value b) { INT_OPERANDS("&"); return phpn_int(x & y); }
+Value phpn_bor_slow(Value a, Value b) { INT_OPERANDS("|"); return phpn_int(x | y); }
+Value phpn_bxor_slow(Value a, Value b) { INT_OPERANDS("^"); return phpn_int(x ^ y); }
 Value phpn_bnot(Value a) {
     if (a.t == T_FLOAT) return phpn_int(~dval_to_lval(a.f));
     if (a.t != T_INT) phpn_throwf(&cls_TypeError, "Cannot perform bitwise not on %s", phpn_type_name(a));
     return phpn_int(~a.i);
 }
-Value phpn_shl(Value a, Value b) {
+Value phpn_shl_slow(Value a, Value b) {
     INT_OPERANDS("<<");
     if (y < 0) phpn_throwf(&cls_ArithmeticError, "Bit shift by negative number");
     if (y >= 64) return phpn_int(0);
     return phpn_int((int64_t)((uint64_t)x << y));
 }
-Value phpn_shr(Value a, Value b) {
+Value phpn_shr_slow(Value a, Value b) {
     INT_OPERANDS(">>");
     if (y < 0) phpn_throwf(&cls_ArithmeticError, "Bit shift by negative number");
     if (y >= 64) return phpn_int(x < 0 ? -1 : 0);
@@ -986,7 +986,7 @@ Value phpn_concat_assign(Value *dst, Value b) {
 /* ================= taqqoslash (PHP 8) ================= */
 
 static int sgn(int64_t x) { return (x > 0) - (x < 0); }
-static int cmp_double(double a, double b) { return (a > b) - (a < b); }
+static int cmp_double(double a, double b) { return a == b ? 0 : (a < b ? -1 : 1); } /* NAN: 1, PHP kabi */
 
 static int cmp_strings(Value a, Value b) {
     size_t n = a.len < b.len ? a.len : b.len;
@@ -1436,3 +1436,8 @@ void phpn_print_r(Value v, int indent, Value *out) {
     Value s = phpn_to_str(v);
     outf(out, s.s->data, s.len);
 }
+
+void phpn_err_mod_zero(void) { phpn_throwf(&cls_DivisionByZeroError, "Modulo by zero"); __builtin_unreachable(); }
+void phpn_err_div_zero(void) { phpn_throwf(&cls_DivisionByZeroError, "Division by zero"); __builtin_unreachable(); }
+void phpn_err_shift_neg(void) { phpn_throwf(&cls_ArithmeticError, "Bit shift by negative number"); __builtin_unreachable(); }
+void phpn_err_intdiv_min(void) { phpn_throwf(&cls_ArithmeticError, "Division of PHP_INT_MIN by -1 is not an integer"); __builtin_unreachable(); }

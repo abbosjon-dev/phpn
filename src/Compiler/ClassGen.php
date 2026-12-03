@@ -304,7 +304,7 @@ trait ClassGen
         }
         foreach ($d->methods as $md) {
             if ($md->body !== null) {
-                $this->genMethod($c, $md);
+                $this->withTypeRetry('m:' . $c->name() . '::' . $md->name, fn () => $this->genMethod($c, $md));
             }
         }
 
@@ -467,6 +467,8 @@ trait ClassGen
             }
         }
         $locals = $this->bindFunctionScope($m->body, $c->name() . '::' . $m->name, $names);
+        $this->inferTypes($m->params, $m->body, 'm:' . $c->name() . '::' . $m->name);
+        $this->typedParamsAlias($m->params);
         foreach ($locals as $l) {
             $this->emit($this->declLine($l));
         }

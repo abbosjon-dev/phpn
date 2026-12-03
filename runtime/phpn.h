@@ -398,22 +398,45 @@ size_t phpn_fmt_int(char *buf, int64_t v);
 Value phpn_add_slow(Value a, Value b);
 Value phpn_sub_slow(Value a, Value b);
 Value phpn_mul_slow(Value a, Value b);
+/* Tezkor yo'llar: int/int (to'lib ketsa — float, PHP kabi) va float/float, float/int aralash */
+#define PHPN_FAST_FLOAT(a, b, op)                                                         \
+    if (a.t == T_FLOAT && b.t == T_FLOAT) return phpn_float(a.f op b.f);                  \
+    if (a.t == T_FLOAT && b.t == T_INT) return phpn_float(a.f op (double)b.i);            \
+    if (a.t == T_INT && b.t == T_FLOAT) return phpn_float((double)a.i op b.f);
 static inline Value phpn_add(Value a, Value b) {
     int64_t r;
-    if (a.t == T_INT && b.t == T_INT && !__builtin_add_overflow(a.i, b.i, &r)) return phpn_int(r);
+    if (__builtin_expect(a.t == T_INT && b.t == T_INT, 1)) {
+        if (!__builtin_add_overflow(a.i, b.i, &r)) return phpn_int(r);
+        return phpn_float((double)a.i + (double)b.i);
+    }
+    PHPN_FAST_FLOAT(a, b, +)
     return phpn_add_slow(a, b);
 }
 static inline Value phpn_sub(Value a, Value b) {
     int64_t r;
-    if (a.t == T_INT && b.t == T_INT && !__builtin_sub_overflow(a.i, b.i, &r)) return phpn_int(r);
+    if (__builtin_expect(a.t == T_INT && b.t == T_INT, 1)) {
+        if (!__builtin_sub_overflow(a.i, b.i, &r)) return phpn_int(r);
+        return phpn_float((double)a.i - (double)b.i);
+    }
+    PHPN_FAST_FLOAT(a, b, -)
     return phpn_sub_slow(a, b);
 }
 static inline Value phpn_mul(Value a, Value b) {
     int64_t r;
-    if (a.t == T_INT && b.t == T_INT && !__builtin_mul_overflow(a.i, b.i, &r)) return phpn_int(r);
+    if (__builtin_expect(a.t == T_INT && b.t == T_INT, 1)) {
+        if (!__builtin_mul_overflow(a.i, b.i, &r)) return phpn_int(r);
+        return phpn_float((double)a.i * (double)b.i);
+    }
+    PHPN_FAST_FLOAT(a, b, *)
     return phpn_mul_slow(a, b);
 }
-Value phpn_div(Value a, Value b);
+Value phpn_div_slow(Value a, Value b);
+static inline Value phpn_div(Value a, Value b) {
+    if (a.t == T_FLOAT && b.t == T_FLOAT && b.f != 0) return phpn_float(a.f / b.f);
+    if (a.t == T_FLOAT && b.t == T_INT && b.i != 0) return phpn_float(a.f / (double)b.i);
+    if (a.t == T_INT && b.t == T_INT && b.i != 0 && b.i != -1 && a.i % b.i == 0) return phpn_int(a.i / b.i);
+    return phpn_div_slow(a, b);
+}
 Value phpn_mod_slow(Value a, Value b);
 static inline Value phpn_mod(Value a, Value b) {
     if (a.t == T_INT && b.t == T_INT && b.i > 0) return phpn_int(a.i % b.i);
@@ -422,21 +445,72 @@ static inline Value phpn_mod(Value a, Value b) {
 Value phpn_pow(Value a, Value b);
 Value phpn_neg(Value a);
 Value phpn_plus(Value a);
-Value phpn_band(Value a, Value b);
-Value phpn_bor(Value a, Value b);
-Value phpn_bxor(Value a, Value b);
+Value phpn_band_slow(Value a, Value b);
+Value phpn_bor_slow(Value a, Value b);
+Value phpn_bxor_slow(Value a, Value b);
 Value phpn_bnot(Value a);
-Value phpn_shl(Value a, Value b);
-Value phpn_shr(Value a, Value b);
+Value phpn_shl_slow(Value a, Value b);
+Value phpn_shr_slow(Value a, Value b);
+static inline Value phpn_band(Value a, Value b) { return a.t == T_INT && b.t == T_INT ? phpn_int(a.i & b.i) : phpn_band_slow(a, b); }
+static inline Value phpn_bor(Value a, Value b) { return a.t == T_INT && b.t == T_INT ? phpn_int(a.i | b.i) : phpn_bor_slow(a, b); }
+static inline Value phpn_bxor(Value a, Value b) { return a.t == T_INT && b.t == T_INT ? phpn_int(a.i ^ b.i) : phpn_bxor_slow(a, b); }
+static inline Value phpn_shl(Value a, Value b) {
+    return a.t == T_INT && b.t == T_INT && b.i >= 0 && b.i < 64 ? phpn_int((int64_t)((uint64_t)a.i << b.i)) : phpn_shl_slow(a, b);
+}
+static inline Value phpn_shr(Value a, Value b) {
+    return a.t == T_INT && b.t == T_INT && b.i >= 0 && b.i < 64 ? phpn_int(a.i >> b.i) : phpn_shr_slow(a, b);
+}
 Value phpn_inc_slow(Value a);
 Value phpn_dec_slow(Value a);
 static inline Value phpn_inc(Value a) {
     if (a.t == T_INT && a.i != INT64_MAX) return phpn_int(a.i + 1);
+    if (a.t == T_FLOAT) return phpn_float(a.f + 1);
     return phpn_inc_slow(a);
 }
 static inline Value phpn_dec(Value a) {
     if (a.t == T_INT && a.i != INT64_MIN) return phpn_int(a.i - 1);
+    if (a.t == T_FLOAT) return phpn_float(a.f - 1);
     return phpn_dec_slow(a);
+}
+
+/* ---- tur chiqarish (type inference) uchun: o'ralmagan int64_t / double amallari ---- */
+__attribute__((noreturn)) void phpn_err_mod_zero(void);
+__attribute__((noreturn)) void phpn_err_div_zero(void);
+__attribute__((noreturn)) void phpn_err_shift_neg(void);
+__attribute__((noreturn)) void phpn_err_intdiv_min(void);
+static inline double phpn_tof(Value v) { return v.t == T_FLOAT ? v.f : v.t == T_INT ? (double)v.i : phpn_to_float(v); }
+static inline Value phpn_add_ii(int64_t a, int64_t b) {
+    int64_t r;
+    return __builtin_add_overflow(a, b, &r) ? phpn_float((double)a + (double)b) : phpn_int(r);
+}
+static inline Value phpn_sub_ii(int64_t a, int64_t b) {
+    int64_t r;
+    return __builtin_sub_overflow(a, b, &r) ? phpn_float((double)a - (double)b) : phpn_int(r);
+}
+static inline Value phpn_mul_ii(int64_t a, int64_t b) {
+    int64_t r;
+    return __builtin_mul_overflow(a, b, &r) ? phpn_float((double)a * (double)b) : phpn_int(r);
+}
+static inline int64_t phpn_mod_ii(int64_t a, int64_t b) {
+    if (__builtin_expect(b == 0, 0)) phpn_err_mod_zero();
+    return b == -1 ? 0 : a % b;
+}
+static inline double phpn_div_ff(double a, double b) {
+    if (__builtin_expect(b == 0, 0)) phpn_err_div_zero();
+    return a / b;
+}
+static inline int64_t phpn_intdiv_ii(int64_t a, int64_t b) {
+    if (__builtin_expect(b == 0, 0)) phpn_err_div_zero();
+    if (__builtin_expect(a == INT64_MIN && b == -1, 0)) phpn_err_intdiv_min();
+    return a / b;
+}
+static inline int64_t phpn_shl_ii(int64_t a, int64_t b) {
+    if (__builtin_expect(b < 0, 0)) phpn_err_shift_neg();
+    return b >= 64 ? 0 : (int64_t)((uint64_t)a << b);
+}
+static inline int64_t phpn_shr_ii(int64_t a, int64_t b) {
+    if (__builtin_expect(b < 0, 0)) phpn_err_shift_neg();
+    return b >= 64 ? (a < 0 ? -1 : 0) : a >> b;
 }
 
 Value phpn_concat(Value a, Value b);
@@ -446,7 +520,10 @@ Value phpn_concat_assign(Value *dst, Value b);
 int phpn_cmp_slow(Value a, Value b);
 static inline int phpn_cmp(Value a, Value b) {
     if (a.t == T_INT && b.t == T_INT) return (a.i > b.i) - (a.i < b.i);
-    if (a.t == T_FLOAT && b.t == T_FLOAT) return (a.f > b.f) - (a.f < b.f);
+    /* float: PHP'dagi ZEND_THREEWAY_COMPARE — NAN bilan natija 1 (< <= > >= hammasi false) */
+    if (a.t == T_FLOAT && b.t == T_FLOAT) return a.f == b.f ? 0 : (a.f < b.f ? -1 : 1);
+    if (a.t == T_FLOAT && b.t == T_INT) { double y = (double)b.i; return a.f == y ? 0 : (a.f < y ? -1 : 1); }
+    if (a.t == T_INT && b.t == T_FLOAT) { double x = (double)a.i; return x == b.f ? 0 : (x < b.f ? -1 : 1); }
     return phpn_cmp_slow(a, b);
 }
 bool phpn_loose_eq_slow(Value a, Value b);

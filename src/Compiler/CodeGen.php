@@ -27,6 +27,10 @@ final class Scope
     public bool $retVoid = false;
     public bool $retNever = false;
     public bool $isGenerator = false;
+    /** tur chiqarish: tiplangan lokallar (nom => 'i'|'f'|'n') va tahlilchi */
+    public array $kinds = [];
+    public ?TypeInfer $ti = null;
+    public string $typeKey = '';
 
     public function __construct(public readonly string $kind, public readonly string $fnName)
     {
@@ -42,6 +46,7 @@ final class CodeGen
 {
     use ClassGen;
     use TypeGen;
+    use NumGen;
 
     private const ARITH = ['+' => 'phpn_add', '-' => 'phpn_sub', '*' => 'phpn_mul', '/' => 'phpn_div', '%' => 'phpn_mod',
         '**' => 'phpn_pow', '&' => 'phpn_band', '|' => 'phpn_bor', '^' => 'phpn_bxor', '<<' => 'phpn_shl', '>>' => 'phpn_shr'];
@@ -125,31 +130,34 @@ final class CodeGen
             $this->prepassRefs($ci->decl->methods);
         }
         // asosiy (global) soha
-        $this->scope = new Scope('main', 'main');
-        $info = $this->collectScope($program);
-        foreach ($info['vars'] as $name => $_) {
-            $this->bindGlobal($name);
-        }
-        foreach ($info['statics'] as $name => $_) {
-            $this->bindStatic($name, 'main');
-        }
-        $this->out = [];
-        $this->indent = 1;
-        foreach ($this->boxedGlobals as $n => $_) {
-            $this->globals[$n] = true;
-            $this->emit('g_' . self::mangle((string)$n) . ' = phpn_box();');
-        }
-        if (isset($info['vars']['argv'])) {
-            $this->emit('g_' . self::mangle('argv') . ' = phpn_argv_value();');
-        }
-        if (isset($info['vars']['argc'])) {
-            $this->emit('g_' . self::mangle('argc') . ' = phpn_int(phpn_argv_value().a->count);');
-        }
-        $this->stmts($program);
-        $mainBody = $this->out;
+        $mainBody = $this->withTypeRetry('main', function () use ($program): array {
+            $this->scope = new Scope('main', 'main');
+            $info = $this->collectScope($program);
+            foreach ($info['vars'] as $name => $_) {
+                $this->bindGlobal($name);
+            }
+            foreach ($info['statics'] as $name => $_) {
+                $this->bindStatic($name, 'main');
+            }
+            $this->out = [];
+            $this->indent = 1;
+            foreach ($this->boxedGlobals as $n => $_) {
+                $this->globals[$n] = true;
+                $this->emit('g_' . self::mangle((string)$n) . ' = phpn_box();');
+            }
+            if (isset($info['vars']['argv'])) {
+                $this->emit('g_' . self::mangle('argv') . ' = phpn_argv_value();');
+            }
+            if (isset($info['vars']['argc'])) {
+                $this->emit('g_' . self::mangle('argc') . ' = phpn_int(phpn_argv_value().a->count);');
+            }
+            $this->inferMain($program);
+            $this->stmts($program);
+            return $this->out;
+        });
 
         foreach ($this->functions as $lc => $fn) {
-            $this->genFunction($lc, $fn);
+            $this->withTypeRetry("fn:$lc", fn () => $this->genFunction($lc, $fn));
         }
         $this->genAllClasses();
 
@@ -383,6 +391,10 @@ final class CodeGen
     /** bindFunctionScope qaytargan nom uchun e'lon qatori */
     private function declLine(string $c): string
     {
+        $typed = $this->typedDecl($c);
+        if ($typed !== null) {
+            return $typed;
+        }
         foreach ($this->scope->vars as $v) {
             if (($v['boxed'] ?? false) && $v['ptr'] === $c) {
                 return "Value *$c = phpn_box();";
@@ -491,6 +503,8 @@ final class CodeGen
             $params[] = $p->byRef ? 'Value *' . $this->bindRefParam($p->name) : 'Value ' . $this->bindLocal($p->name);
         }
         $locals = $this->bindFunctionScope($fn->body, $lc, array_keys($seen));
+        $this->inferTypes($fn->params, $fn->body, "fn:$lc");
+        $typedParams = $this->typedParamsBegin($fn->params, $params);
 
         $sig = "static Value $cname(" . ($params ? implode(', ', $params) : 'void') . ')';
         $this->protos[] = "$sig;";
@@ -501,6 +515,7 @@ final class CodeGen
         }
         $this->emitFrame($fn->name);
         $this->emitParamChecks($fn->params, $fn->name, $fn);
+        $this->typedParamsEnd($typedParams);
         $this->setReturnType($fn->returnType, $fn->name, $fn);
         if (self::containsYield($fn->body)) {
             foreach ($fn->params as $p) {
@@ -673,6 +688,17 @@ final class CodeGen
             // collectScope barcha o'zgaruvchilarni topishi kerak edi
             $this->error("Internal error: unknown variable \$$name");
         }
+        if (isset($this->scope->kinds[$name])) {
+            if ($form !== 'lv') {
+                throw new TypedEscape($this->scope->typeKey, $name);
+            }
+            $c = $this->scope->vars[$name]['lv'];
+            return match ($this->scope->kinds[$name]) {
+                'i' => "phpn_int($c)",
+                'f' => "phpn_float($c)",
+                default => $c,
+            };
+        }
         return $this->scope->vars[$name][$form];
     }
 
@@ -699,7 +725,10 @@ final class CodeGen
             $e instanceof A\PropFetch => self::isPure($e->obj) && is_string($e->name),
             $e instanceof A\StaticPropFetch, $e instanceof A\ClassConstFetch => is_string($e->class),
             $e instanceof A\Instanceof_ => self::isPure($e->expr),
-            $e instanceof A\Binary => self::isPure($e->left) && self::isPure($e->right),
+            // `/ % << >>` exception tashlashi mumkin (nolga bo'lish, manfiy siljitish) — tartib muhim
+            $e instanceof A\Binary => self::isPure($e->left) && self::isPure($e->right)
+                && (!in_array($e->op, ['/', '%', '<<', '>>'], true)
+                    || ($e->right instanceof A\IntLit && $e->right->value > 0) || ($e->right instanceof A\FloatLit && $e->right->value != 0)),
             $e instanceof A\Unary, $e instanceof A\Cast => self::isPure($e->expr),
             $e instanceof A\Interp => array_reduce($e->parts, fn ($c, $p) => $c && self::isPure($p), true),
             $e instanceof A\Ternary => self::isPure($e->cond) && self::isPure($e->then) && self::isPure($e->else),
@@ -1209,6 +1238,9 @@ final class CodeGen
         if ($e->line) {
             $this->curLine = $e->line;
         }
+        if ($this->scope->ti !== null && ($t = $this->typedExpr($e)) !== null) {
+            return $t;
+        }
         switch (true) {
             case $e instanceof A\IntLit:
                 return $e->value === PHP_INT_MIN ? 'phpn_int(INT64_MIN)' : "phpn_int({$e->value}LL)";
@@ -1327,6 +1359,9 @@ final class CodeGen
     /** C mantiqiy (bool) ifoda: if/while va taqqoslashlar uchun */
     private function cond(A\Expr $e): string
     {
+        if ($this->scope->ti !== null && ($t = $this->typedCond($e)) !== null) {
+            return $t;
+        }
         if ($e instanceof A\BoolLit) {
             return $e->value ? 'true' : 'false';
         }
@@ -1837,6 +1872,11 @@ final class CodeGen
 
     private function closure(A\Closure $c): string
     {
+        return $this->withTypeRetry('closure' . ($this->closureN + 1), fn () => $this->closureImpl($c));
+    }
+
+    private function closureImpl(A\Closure $c): string
+    {
         $id = ++$this->closureN;
         $cname = "cl_$id";
         $captures = $this->closureCaptures($c);
@@ -1918,10 +1958,14 @@ final class CodeGen
             }
         }
         if ($c->isArrow) {
+            $this->inferTypes($c->params, $closureBody, "closure$id", $captures);
+            $this->typedParamsAlias($c->params);
             $this->emit('PHPN_STMT(' . (($c->arrowExpr->fileIdx << 24) | ($c->arrowExpr->line ?: $c->line)) . ');');
             $this->emit('return ' . $this->checkReturn($this->copyExpr($c->arrowExpr), $c->arrowExpr) . ';');
         } else {
             $locals = $this->bindFunctionScope($c->body, "closure$id", array_merge($paramNames, $captures));
+            $this->inferTypes($c->params, $c->body, "closure$id", $captures);
+            $this->typedParamsAlias($c->params);
             foreach ($locals as $lc) {
                 $this->emit($this->declLine($lc));
             }
