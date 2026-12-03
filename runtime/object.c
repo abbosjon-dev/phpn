@@ -538,7 +538,7 @@ static void print_uncaught(Value ex) {
     Value s = PHPN_NULL;
     PTry tr;
     PHPN_TRY(tr);
-    if (_setjmp(tr.jb) == 0) {
+    if (PHPN_SETJMP(tr.jb) == 0) {
         s = phpn_to_str(ex);
         phpn_try_top = NULL;
     } else {
@@ -558,7 +558,7 @@ void phpn_throw(Value ex) {
     phpn_exception = ex;
     phpn_depth = phpn_try_top->depth;
     phpn_silence = phpn_try_top->silence;
-    _longjmp(phpn_try_top->jb, 1);
+    PHPN_LONGJMP(phpn_try_top->jb, 1);
 }
 
 void phpn_throwf(PClass *cls, const char *fmt, ...) {

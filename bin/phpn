@@ -12,8 +12,8 @@ const USAGE = <<<TXT
 phpn — PHP sintaksisidagi kodni native dasturga kompilyatsiya qiluvchi vosita
 
 Foydalanish:
-  phpn build <fayl.php> [-o chiqish] [-O0|-O1|-O2|-O3] [--target native|android-arm64] [--ui x11|headless] [--cc kompilyator] [-v]
-  phpn run [--target android-arm64] <fayl.php> [argumentlar...]   (android: qemu-aarch64 orqali)
+  phpn build <fayl.php> [-o chiqish] [-O0|-O1|-O2|-O3] [--target native|android-arm64|windows-x64] [--ui x11|headless|win32|cocoa] [--cc kompilyator] [-v]
+  phpn run [--target android-arm64|windows-x64] <fayl.php> [argumentlar...]   (qemu-aarch64 / wine orqali)
   phpn apk <fayl.php> [-o ilova.apk] [--name "Ilova nomi"]      Android ilovasi (ARM64, imzolangan)
   phpn aab <fayl.php> [-o ilova.aab] ...                        Google Play uchun App Bundle
      apk/aab parametrlari: --package uz.men.ilova  --icon ikonka.png  --version-code 2  --version-name 1.1
@@ -88,8 +88,12 @@ try {
             }
             $file = array_shift($args) ?? fail(USAGE);
             $bin = sys_get_temp_dir() . '/phpn-run-' . getmypid() . '-' . bin2hex(random_bytes(4));
-            $driver->build($file, $bin);
-            $runner = $driver->target === 'android-arm64' ? 'qemu-aarch64-static ' : '';
+            $bin = $driver->build($file, $bin);
+            $runner = match ($driver->target) {
+                'android-arm64' => 'qemu-aarch64-static ',
+                'windows-x64' => 'wine ',
+                default => '',
+            };
             $cmdline = $runner . escapeshellarg($bin) . ' ' . implode(' ', array_map('escapeshellarg', $args));
             passthru($cmdline, $code);
             @unlink($bin);

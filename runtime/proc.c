@@ -8,12 +8,38 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <sys/wait.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
 #define ARG(i) (argv[i])
 
+#ifdef _WIN32
+/* Windows'da fork() yo'q: pcntl_fork -1 qaytaradi (PHP'ning pcntl kengaytmasi ham Windows'da yo'q),
+ * ko'p jarayonli server bitta jarayonda ishlaydi. */
+PHPN_BUILTIN(pcntl_fork) { (void)self_; (void)argc; (void)argv; return phpn_int(-1); }
+PHPN_BUILTIN(__waitpid) {
+    (void)self_; (void)argc; (void)argv;
+    Value out = phpn_arr(2);
+    phpn_arr_push(out.a, phpn_int(-1));
+    phpn_arr_push(out.a, phpn_int(0));
+    return out;
+}
+PHPN_BUILTIN(pcntl_wifexited) { (void)self_; (void)argc; (void)argv; return phpn_bool(true); }
+PHPN_BUILTIN(pcntl_wexitstatus) { (void)self_; (void)argc; return phpn_int(phpn_to_int(argv[0]) & 0xFF); }
+PHPN_BUILTIN(pcntl_wifsignaled) { (void)self_; (void)argc; (void)argv; return phpn_bool(false); }
+PHPN_BUILTIN(pcntl_wtermsig) { (void)self_; (void)argc; (void)argv; return phpn_int(0); }
+PHPN_BUILTIN(posix_kill) { (void)self_; (void)argc; (void)argv; return phpn_bool(false); }
+PHPN_BUILTIN(posix_getpid) { (void)self_; (void)argc; (void)argv; return phpn_int(getpid()); }
+PHPN_BUILTIN(posix_getppid) { (void)self_; (void)argc; (void)argv; return phpn_int(0); }
+PHPN_BUILTIN(__prefork) {
+    (void)self_; (void)argc; (void)argv;
+    fprintf(stderr, "phpn: Windows'da ko'p jarayonli rejim yo'q — bitta jarayonda ishlanadi\n");
+    return phpn_int(1);
+}
+#else
 PHPN_BUILTIN(pcntl_fork) {
     (void)self_; (void)argc; (void)argv;
     fflush(NULL); /* buferdagi chiqish ikki marta yozilmasin */
@@ -112,6 +138,8 @@ PHPN_BUILTIN(__prefork) {
     free(born);
     return phpn_int(0);
 }
+
+#endif
 
 /* __ws_unmask(payload, 4 baytli niqob) — WebSocket mijoz kadrlari XOR bilan niqoblangan */
 PHPN_BUILTIN(__ws_unmask) {

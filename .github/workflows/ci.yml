@@ -71,3 +71,41 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: php tests/run.php --target android-arm64
+
+  windows:
+    name: Testlar (Windows x64, mingw + wine)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bog'liqliklar
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-sqlite3 gcc-mingw-w64-x86-64 wine64
+          sudo mkdir -p /run/user/$(id -u) && sudo chown $(id -u) /run/user/$(id -u)
+      - name: PCRE2 va SQLite (mingw)
+        env: { PHPN_TARGET: windows-x64 }
+        run: |
+          curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz
+          bash tools/build-pcre2-android.sh pcre2-10.44
+          curl -sSLO https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && unzip -q sqlite-amalgamation-3460100.zip
+          bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
+      - name: Testlar
+        env: { WINEDEBUG: -all }
+        run: |
+          wineboot -i || true
+          php tests/run.php --target windows-x64
+      - name: UI (Win32) kompilyatsiyasi
+        run: php bin/phpn build examples/kontaktlar.php --target windows-x64 -o kontaktlar.exe
+
+  macos:
+    name: Testlar (macOS)
+    runs-on: macos-latest
+    continue-on-error: true # macOS port hali yangi
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bog'liqliklar
+        run: brew install php pcre2 pkg-config
+      - name: Testlar
+        run: php tests/run.php --skip 26_pdo_pg_mysql
+      - name: UI (Cocoa) kompilyatsiyasi
+        run: php bin/phpn build examples/kontaktlar.php -o kontaktlar

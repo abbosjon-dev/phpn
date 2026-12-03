@@ -7,7 +7,9 @@
 #include <dirent.h>
 #include <errno.h>
 #if !defined(__ANDROID__) || __ANDROID_API__ >= 28
+#ifndef _WIN32
 #include <glob.h>
+#endif
 #endif
 #include <limits.h>
 #include <locale.h>
@@ -296,7 +298,17 @@ PHPN_BUILTIN(rmdir) { (void)self_; (void)argc; return phpn_bool(rmdir(cstr(ARG(0
 PHPN_BUILTIN(unlink) {
     (void)self_; (void)argc;
     char *p = cstr(ARG(0));
-    if (unlink(p) != 0) { phpn_warn("unlink(%s): %s", p, strerror(errno)); return FALSE_V; }
+    int rc = unlink(p);
+#ifdef _WIN32
+    /* Windows ochiq faylni o'chirmaydi: PHP'da refcount darhol yopadigan resurslar (masalan, $pdo = null)
+     * bu yerda GC'gacha ochiq qoladi — yig'ib, destruktorlarni chaqirib, qayta urinamiz */
+    if (rc != 0 && (errno == EACCES || errno == EPERM)) {
+        phpn_gc_collect();
+        phpn_run_dtors();
+        rc = unlink(p);
+    }
+#endif
+    if (rc != 0) { phpn_warn("unlink(%s): %s", p, strerror(errno)); return FALSE_V; }
     return phpn_bool(true);
 }
 PHPN_BUILTIN(rename) { (void)self_; (void)argc; return phpn_bool(rename(cstr(ARG(0)), cstr(ARG(1))) == 0); }
@@ -342,9 +354,11 @@ PHPN_BUILTIN(scandir) {
     return r;
 }
 
-#if defined(__ANDROID__) && __ANDROID_API__ < 28
+#if (defined(__ANDROID__) && __ANDROID_API__ < 28) || defined(_WIN32)
 /* Android API < 28 da glob() yo'q: oxirgi yo'l qismi bo'yicha fnmatch */
+#ifndef _WIN32
 #include <fnmatch.h>
+#endif
 PHPN_BUILTIN(glob) {
     (void)self_; (void)argc;
     char *pat = cstr(ARG(0));
@@ -395,7 +409,20 @@ PHPN_BUILTIN(realpath) {
 }
 PHPN_BUILTIN(getcwd) { (void)self_; (void)argc; (void)argv; char buf[PATH_MAX]; return getcwd(buf, sizeof buf) ? phpn_str_cstr(buf) : FALSE_V; }
 PHPN_BUILTIN(chdir) { (void)self_; (void)argc; return phpn_bool(chdir(cstr(ARG(0))) == 0); }
-PHPN_BUILTIN(sys_get_temp_dir) { (void)self_; (void)argc; (void)argv; const char *t = getenv("TMPDIR"); return phpn_str_cstr(t ? t : "/tmp"); }
+PHPN_BUILTIN(sys_get_temp_dir) {
+    (void)self_; (void)argc; (void)argv;
+#ifdef _WIN32
+    const char *t = getenv("TEMP");
+    if (!t) t = getenv("TMP");
+    if (!t) return phpn_str_cstr("C:\\Windows\\Temp");
+    size_t n = strlen(t);
+    while (n > 3 && (t[n - 1] == '\\' || t[n - 1] == '/')) n--; /* PHP kabi oxirgi \ siz */
+    return phpn_str(t, n);
+#else
+    const char *t = getenv("TMPDIR");
+    return phpn_str_cstr(t ? t : "/tmp");
+#endif
+}
 PHPN_BUILTIN(tempnam) {
     (void)self_; (void)argc;
     Value dir = S(ARG(0)), pre = S(ARG(1));
@@ -1355,6 +1382,18 @@ PHPN_BUILTIN(date_default_timezone_get) { (void)self_; (void)argc; (void)argv; t
 static const char *DAYS[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
 static const char *MONTHS[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
 
+/* ISO-8601 hafta raqami va yili (strftime %V/%G Windows CRT'da yo'q) */
+static int iso_p(int y) { return (y + y / 4 - y / 100 + y / 400) % 7; }
+static int iso_weeks(int y) { return (iso_p(y) == 4 || iso_p(y - 1) == 3) ? 53 : 52; }
+static int iso_week(const struct tm *tm, int *year) {
+    int y = tm->tm_year + 1900, wd = (tm->tm_wday + 6) % 7;
+    int w = (tm->tm_yday - wd + 10) / 7;
+    if (w < 1) { y--; w = iso_weeks(y); }
+    else if (w > iso_weeks(y)) { y++; w = 1; }
+    *year = y;
+    return w;
+}
+
 static Value format_date(Value fmt, time_t t, bool gmt) {
     tz_init();
     struct tm tm;
@@ -1365,7 +1404,7 @@ static Value format_date(Value fmt, time_t t, bool gmt) {
     for (uint32_t i = 0; i < fmt.len; i++) {
         char c = fmt.s->data[i];
         int n = 0;
-        long off = gmt ? 0 : tm.tm_gmtoff;
+        long off = gmt ? 0 : PHPN_TM_GMTOFF(tm, t);
         switch (c) {
         case 'd': n = snprintf(b, sizeof b, "%02d", tm.tm_mday); break;
         case 'D': n = snprintf(b, sizeof b, "%.3s", DAYS[tm.tm_wday]); break;
@@ -1375,14 +1414,14 @@ static Value format_date(Value fmt, time_t t, bool gmt) {
         case 'S': { int d = tm.tm_mday; const char *s = (d % 10 == 1 && d != 11) ? "st" : (d % 10 == 2 && d != 12) ? "nd" : (d % 10 == 3 && d != 13) ? "rd" : "th"; n = snprintf(b, sizeof b, "%s", s); break; }
         case 'w': n = snprintf(b, sizeof b, "%d", tm.tm_wday); break;
         case 'z': n = snprintf(b, sizeof b, "%d", tm.tm_yday); break;
-        case 'W': n = (int)strftime(b, sizeof b, "%V", &tm); break;
+        case 'W': { int y; n = snprintf(b, sizeof b, "%02d", iso_week(&tm, &y)); break; }
         case 'F': n = snprintf(b, sizeof b, "%s", MONTHS[tm.tm_mon]); break;
         case 'm': n = snprintf(b, sizeof b, "%02d", tm.tm_mon + 1); break;
         case 'M': n = snprintf(b, sizeof b, "%.3s", MONTHS[tm.tm_mon]); break;
         case 'n': n = snprintf(b, sizeof b, "%d", tm.tm_mon + 1); break;
         case 't': { static const int md[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}; int y = tm.tm_year + 1900; int d = md[tm.tm_mon] + (tm.tm_mon == 1 && ((y % 4 == 0 && y % 100) || y % 400 == 0)); n = snprintf(b, sizeof b, "%d", d); break; }
         case 'L': { int y = tm.tm_year + 1900; n = snprintf(b, sizeof b, "%d", (y % 4 == 0 && y % 100) || y % 400 == 0); break; }
-        case 'o': n = (int)strftime(b, sizeof b, "%G", &tm); break;
+        case 'o': { int y; iso_week(&tm, &y); n = snprintf(b, sizeof b, "%d", y); break; }
         case 'Y': n = snprintf(b, sizeof b, "%d", tm.tm_year + 1900); break;
         case 'y': n = snprintf(b, sizeof b, "%02d", (tm.tm_year + 1900) % 100); break;
         case 'a': n = snprintf(b, sizeof b, "%s", tm.tm_hour < 12 ? "am" : "pm"); break;
@@ -1403,7 +1442,7 @@ static Value format_date(Value fmt, time_t t, bool gmt) {
             n = snprintf(b, sizeof b, c == 'O' ? "%c%02ld%02ld" : "%c%02ld:%02ld", off < 0 ? '-' : '+', a / 3600, a % 3600 / 60);
             break;
         }
-        case 'T': n = snprintf(b, sizeof b, "%s", gmt ? "GMT" : tm.tm_zone); break;
+        case 'T': n = snprintf(b, sizeof b, "%s", gmt ? "GMT" : PHPN_TM_ZONE(tm)); break;
         case 'Z': n = snprintf(b, sizeof b, "%ld", off); break;
         case 'c': {
             long a = off < 0 ? -off : off;

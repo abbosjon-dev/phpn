@@ -1,8 +1,8 @@
 # phpn — PHP sintaksisidagi kodni native dasturga aylantiruvchi kompilyator
 
 phpn PHP sintaksisida yozilgan kodni **C kodga**, so'ng **native binary**ga aylantiradi.
-Natijada PHP interpretatori kerak bo'lmaydi. Bitta manbadan Linux desktop dasturi (X11 GUI) va Android
-ilovasi (ARM64, APK) yig'iladi.
+Natijada PHP interpretatori kerak bo'lmaydi. Bitta manbadan **Linux** (X11), **Windows** (Win32, `.exe`),
+**macOS** (Cocoa) desktop dasturi, **Android** ilovasi (ARM64, APK/AAB) va **server** (HTTP, WebSocket, PDO) yig'iladi.
 
 Loyiha boshqa frameworklardan foydalanmay, noldan yozilgan.
 
@@ -25,6 +25,13 @@ php tests/run.php                                 # testlar (haqiqiy PHP bilan s
 ```
 
 Talablar: kompilyator uchun PHP 8.1+, C kompilyator sifatida GCC yoki Clang.
+
+| Target | Buyruq | Natija | Sinov |
+|---|---|---|---|
+| Linux x86_64 | `phpn build app.php` | ELF binary | 27/27 test (+ GC stress) |
+| Android ARM64 | `--target android-arm64`, `phpn apk/aab` | statik binary, `.so`, APK, AAB | 25/25 qemu'da (2 tasi faqat native) |
+| Windows x64 | `--target windows-x64` (mingw-w64) | statik `.exe` | 25/25 wine'da (2 tasi fork talab qiladi) |
+| macOS | `phpn build app.php` (Clang, Homebrew pcre2) | Mach-O binary | faqat CI'da (macos-latest), qo'lda sinalmagan |
 
 ## Arxitektura
 
@@ -53,6 +60,10 @@ Talablar: kompilyator uchun PHP 8.1+, C kompilyator sifatida GCC yoki Clang.
 - Arifmetika PHP 8 qoidalari bo'yicha ishlaydi: int to'lib ketsa float'ga o'tadi, `"5" + 5`,
   `"abc" + 1` bo'lsa TypeError, `==` bo'yicha taqqoslash PHP 8 jadvali asosida.
 - Butun sonlar uchun tezkor yo'llar (`+ - * % < ++`) `static inline` qilib yozilgan.
+- **Tur chiqarish (type inference):** funksiya ichida faqat `int` yoki faqat `float` bo'lib qoladigan lokal
+  o'zgaruvchilar (`$i`, `$sum`, sikl hisoblagichlari) C'da `int64_t`/`double` bo'ladi — `Value` va teg tekshiruvisiz.
+  Tahlil konservativ: havola, `global`, closure `use`, `compact/extract` va to'lib ketishi mumkin bo'lgan
+  amallar o'zgaruvchini oddiy `Value`ga qaytaradi, shuning uchun PHP semantikasi o'zgarmaydi (`emit-c` bilan ko'ring).
 - **Obyektlar** handle orqali uzatiladi (`$b = $a` bitta obyekt). Xossalar slot'larda saqlanadi:
   `$this->x` kompilyatsiya paytida slot raqamiga aylanadi, boshqa murojaatlar esa har bir chaqiruv
   joyidagi **inline-kesh** orqali tezlashtiriladi.
@@ -96,10 +107,11 @@ Talablar: kompilyator uchun PHP 8.1+, C kompilyator sifatida GCC yoki Clang.
 1. `__destruct` darhol emas (GC paytida yoki dastur oxirida) chaqiriladi; obyekt `#id` raqamlari PHP'dan farq qilishi mumkin
 2. Dinamik `include` (yo'l faqat ishlash vaqtida ma'lum bo'lsa), `eval`, o'zgaruvchi-o'zgaruvchilar (`$$x`)
 3. Builtin callback'lar ichidan chaqirilgan funksiyalar uchun stack trace'da `[internal function]` qatori yo'q
-4. **Tur chiqarish (type inference)** yo'q: hamma qiymat `Value` orqali — tezlikning keyingi katta manbai
-5. `Phpn\Ui`: Windows/macOS/iOS backend'lari yo'q; matn kiritishda IME (kompozitsiya) va matnni belgilash yo'q
-6. PDO: faqat SQLite, `bindParam` (havola bilan) yo'q; curl: `CURLOPT_POSTFIELDS` massivi multipart emas,
-   urlencoded yuboriladi; HTTP server bitta oqimli (bir vaqtda bitta so'rov)
+4. Tur chiqarish faqat lokal `int`/`float` uchun; massiv, satr va obyekt turlari hali `Value` orqali
+5. `Phpn\Ui`: iOS backend'i yo'q; matn kiritishda IME (kompozitsiya) va matnni belgilash yo'q
+6. curl: `CURLOPT_POSTFIELDS` massivi multipart emas, urlencoded yuboriladi; Android va Windows'da curl yo'q
+7. HTTP server: WebSocket `broadcast()` faqat o'sha worker jarayonidagi mijozlarga yetadi;
+   Windows'da `fork` yo'q — server bitta jarayonda (event loop) ishlaydi
 
 ## Standart kutubxona
 
@@ -130,7 +142,8 @@ faylga bog'liq; strict bo'lmagan rejimda `"5"` → `5` kabi avtomatik o'zgartiri
   fayllari; ishlatilgan klasslar kompilyatsiya paytida avtomatik qo'shiladi. `phpn install` — path va git bog'liqliklar,
   `phpn.lock`. Misollar: `examples/loyiha`, `examples/matn-kutubxona`
 - **VS Code kengaytmasi** (`editors/vscode`; `.vsix`: `npx @vscode/vsce package`): saqlashda diagnostika, run/build/apk buyruqlari
-- **CI:** `.github/workflows/ci.yml` — native testlar + ARM64 (NDK, qemu)
+- **CI:** `.github/workflows/ci.yml` — native testlar (PostgreSQL/MariaDB servislari bilan), GC stress,
+  ARM64 (NDK, qemu), Windows (mingw + wine), macOS
 
 ## Tarmoq va ma'lumotlar bazasi
 
@@ -139,22 +152,50 @@ Modullar manbada ishlatilganiga qarab avtomatik ulanadi (`Driver::MODULES`):
 | Modul | Nima beradi | C qismi |
 |---|---|---|
 | `net` | `stream_socket_server/accept/client`, `fsockopen`, `stream_select`, `fread/fwrite` soketlarda | `runtime/net.c` |
-| `http` | `Phpn\Http\Server` (marshrutlar `{id}`, middleware, JSON), `Request`, `Response`, `HttpError` — PHP'da (`lib/Http.php`) | net |
+| `http` | `Phpn\Http\Server` (marshrutlar `{id}`, middleware, JSON), `Request`, `Response`, `HttpError`, WebSocket — PHP'da (`lib/Http.php`) | net, proc |
 | `curl` | `curl_init/setopt/exec/getinfo/...` (HTTPS ham) | `runtime/mod_curl.c`, libcurl |
-| `pdo` | `PDO`, `PDOStatement` (SQLite): prepare/bind, fetch rejimlari, tranzaksiyalar, ERRMODE | `runtime/mod_sqlite.c`, libsqlite3 |
+| `pdo` | `PDO`, `PDOStatement`: prepare/bind/`bindParam`, fetch rejimlari, tranzaksiyalar, ERRMODE, SQLSTATE kodlari | `lib/pdo.php` |
+| `pdo_sqlite` | `sqlite:` DSN | `runtime/mod_sqlite.c`, libsqlite3 |
+| `pdo_pgsql` | `pgsql:` DSN — haqiqiy prepared statement (`$1`), `lastInsertId` | `runtime/mod_pgsql.c`, libpq |
+| `pdo_mysql` | `mysql:` DSN — utf8mb4, emulyatsiya qilingan prepare, `MYSQL_ATTR_INIT_COMMAND` | `runtime/mod_mysql.c`, libmariadb |
 
-Misol: `examples/vazifa_api.php` — REST API + SQLite + HTML sahifa, bitta native binary.
+PDO drayveri DSN prefiksidan aniqlanadi va faqat kerakli kutubxona ulanadi. Natijalar haqiqiy PHP bilan baytma-bayt
+solishtirilgan (`tests/cases/26_pdo_pg_mysql.php` — haqiqiy PostgreSQL 16 va MariaDB serverlariga qarshi).
+
+**HTTP server** — `stream_select` asosidagi event loop: keep-alive, bir vaqtda ko'p ulanish, WebSocket (RFC 6455),
+taymerlar va ko'p jarayonli rejim:
+
+```php
+$app = new Phpn\Http\Server();
+$app->get('/api/salom/{ism}', fn (Request $r) => ['salom' => $r->params['ism']]);
+$app->ws('/chat', onMessage: fn (WebSocket $ws, string $m) => $app->broadcast('/chat', $m));
+$app->every(30, fn () => $app->broadcast('/chat', 'ping'));
+$app->listen('0.0.0.0', 8080, workers: 4);   // 4 jarayon (SO_REUSEPORT), yiqilgani qayta ishga tushadi
+```
+
+Misollar: `examples/vazifa_api.php` (REST API + SQLite + HTML), `examples/chat.php` (WebSocket chat).
 
 ## GUI: `Phpn\Ui`
 
 Vidjetlar kutubxonasi **PHP sintaksisida** (`lib/Ui.php`): `App`, `VBox`, `HBox`, `Label`, `Button`, `TextInput`,
-`Checkbox`, `Divider`, `Spacer`; o'z vidjetingiz — `Widget`dan meros olib `measure/draw/event` yozish
-(`examples/kalkulyator.php`). Pastki qatlam (`__ui_*`) uch backend'da:
+`Checkbox`, `Toggle`, `ProgressBar`, `Image`, `ScrollView`, `ListView`, `Divider`, `Spacer`; o'z vidjetingiz —
+`Widget`dan meros olib `measure/draw/event` yozish (`examples/kalkulyator.php`, `examples/kontaktlar.php`).
+
+- **Mavzu:** `Theme::BG`, `Theme::TEXT`, `Theme::PRIMARY`... — rang tokenlari chizish paytida joriy palitradan olinadi,
+  shuning uchun `$app->setDark(true)` / `Theme::custom([...])` butun ilovani darhol qayta bo'yaydi
+- **Animatsiya:** `$app->animate(300, fn ($t) => ..., 'out')`, `$app->every(ms, fn)`; `Ease`: linear, in, out, inOut, back
+- **Aylantirish:** `ScrollView` va virtual `ListView` (10 000 qator — faqat ko'rinadiganlari quriladi): g'ildirak,
+  sudrash, inersiya, scrollbar, `scrollTo()` silliq o'tish; `VBox` ichida `->grow()` qolgan balandlikni oladi
+- **Rasmlar:** `Image` — PNG/JPEG (`stb_image`), `cover/contain/fill`, yumaloq burchaklar
+
+Pastki qatlam (`__ui_*`) besh backend'da:
 
 | Backend | Qayerda | Tavsif |
 |---|---|---|
 | `x11` | Linux desktop (standart) | `runtime/ui_x11.c` — X11 oyna + cairo |
 | `android` | `phpn apk` | `runtime/ui_soft.c` + `ui_android.c` — o'z NativeActivity qatlamimiz (Java'siz): ANativeWindow, sensor (touch), ekran klaviaturasi, zichlik (dpi/160), «orqaga» tugmasi, stdout → logcat |
+| `win32` | `--target windows-x64` | `ui_soft.c` + `ui_win32.c` — Win32 oyna, `SetDIBitsToDevice`, sichqoncha/g'ildirak/klaviatura (UTF-16 → UTF-8), DPI |
+| `cocoa` | macOS (standart) | `ui_soft.c` + `ui_cocoa.m` — NSWindow + CGImage, Retina, trackpad (CI'da kompilyatsiya qilinadi, qo'lda sinalmagan) |
 | `headless` | sinov, server | `ui_soft.c` + `ui_headless.c` — oynasiz, hodisalar skriptdan, natija PNG |
 
 Dasturiy renderer (`ui_soft.c`): SDF anti-aliasing bilan yumaloq to'rtburchak/chiziq/doira, `stb_truetype` shriftlari
@@ -162,8 +203,30 @@ Dasturiy renderer (`ui_soft.c`): SDF anti-aliasing bilan yumaloq to'rtburchak/ch
 
 ```bash
 bin/phpn build examples/kalkulyator.php --ui headless -o kalk
-PHPN_UI_SCALE=2 PHPN_UI_SCRIPT=skript.txt ./kalk     # skript: tap X Y | down/up/move X Y | text "..." | key Enter | shot f.png | close
+PHPN_UI_SCALE=2 PHPN_UI_SCRIPT=skript.txt ./kalk     # skript: tap X Y | down/up/move X Y | scroll X Y DY | wait MS | text ... | key Enter | shot f.png | close
 ```
+
+## Windows
+
+```bash
+apt install gcc-mingw-w64-x86-64 wine64                       # Linux'dan cross-kompilyatsiya
+PHPN_TARGET=windows-x64 tools/build-pcre2-android.sh pcre2-10.44        # preg_* uchun (ixtiyoriy)
+PHPN_TARGET=windows-x64 tools/build-sqlite-android.sh sqlite-amalgamation-3460100   # PDO SQLite uchun
+bin/phpn build --target windows-x64 app.php -o app            # -> app.exe (statik, DLL'siz)
+bin/phpn run --target windows-x64 app.php                     # wine orqali
+php tests/run.php --target windows-x64
+```
+
+Port tafsilotlari: Win64 ABI uchun generatorlar kontekst almashtirishi (rdi/rsi va xmm6–15 saqlanadi), winsock
+(socketlar CRT `FILE` bilan ishlashi uchun overlapped'siz), `compat_win.h` (realpath, fnmatch, memmem, setenv,
+gmtime_r...), `sys_get_temp_dir` → `%TEMP%`. SQLite Windows uchun `FILE_SHARE_DELETE` bilan yig'iladi — ochiq
+baza faylini PHP/POSIX'dagidek o'chirish mumkin. `pcntl_fork` yo'q (`-1` qaytaradi).
+
+## macOS
+
+`brew install php pcre2 pkg-config`, so'ng odatdagidek `bin/phpn build app.php`. Generatorlar ARM64/x86_64 uchun
+Mach-O simvol nomlari bilan, socketlar `accept4`/`SOCK_CLOEXEC`siz yo'l bilan ishlaydi; UI — Cocoa backend.
+**Halol eslatma:** macOS porti faqat CI (macos-latest) orqali tekshiriladi, haqiqiy Mac'da qo'lda sinalmagan.
 
 ## Android
 
@@ -171,24 +234,30 @@ PHPN_UI_SCALE=2 PHPN_UI_SCRIPT=skript.txt ./kalk     # skript: tap X Y | down/up
 bin/phpn build --target android-arm64 app.php -o app      # statik ARM64 binary (NDK)
 bin/phpn run --target android-arm64 app.php               # qemu-aarch64 orqali ishga tushirish
 php tests/run.php --target android-arm64                  # butun test to'plami ARM64'da
-bin/phpn apk app.php -o app.apk --name "Ilova"            # imzolangan APK
+bin/phpn apk app.php -o app.apk --name "Ilova"            # imzolangan APK (debug kalit)
+bin/phpn aab app.php -o app.aab --name "Ilova" --package uz.misol.ilova --icon icon.png \
+    --version-code 3 --version-name 1.2 --keystore release.jks --alias upload   # Google Play uchun AAB
+#   parollar: PHPN_KS_PASS / PHPN_KEY_PASS (buyruq qatorida emas); --permission CAMERA — qo'shimcha ruxsatlar
+tools/build-sqlite-android.sh sqlite-amalgamation-3460100 # PDO SQLite uchun (NDK)
 tools/apk-info.sh app.apk                                 # APK tarkibi va imzosi
 tools/build-pcre2-android.sh pcre2-10.44                  # preg_* uchun PCRE2'ni NDK bilan yig'ish
 ```
 
 `Phpn\Ui` ishlatgan dastur → **NativeActivity APK** (Java/dex yo'q, `libphpnapp.so` + manifest). Konsol dastur →
 Java Activity + JNI (chiqish ekranda). Talablar: `ANDROID_NDK_HOME` (r27), `ANDROID_HOME` (platforms;android-34,
-build-tools;34), JDK. Android'da hozircha `curl` va `pdo` modullari yo'q (kutubxonalar NDK uchun yig'ilmagan).
+build-tools;34), JDK; AAB uchun `bundletool`. Tarmoq ishlatilsa `INTERNET` ruxsati avtomatik qo'shiladi.
+Android'da PDO SQLite bor; `curl`, PostgreSQL va MySQL hozircha yo'q.
 APK'lar `aapt2`/simvollar bilan tekshirilgan, renderer ARM64'da qemu ostida sinovdan o'tgan; haqiqiy qurilmada
 hali ishga tushirib ko'rilmagan.
 
 ## Testlar
 
 `tests/cases/*.php` dagi har bir fayl **haqiqiy PHP** va **phpn** bilan ishga tushiriladi, stdout va exit kod
-baytma-bayt solishtiriladi. `PHPN_GC_STRESS=50 php tests/run.php` — GC sinov rejimi. `// phpn-test: native-only`
-belgisi bor testlar boshqa target'larda o'tkazib yuboriladi.
+baytma-bayt solishtiriladi (phpn'ga xos API uchun — `NAME.expected` fayli). `PHPN_GC_STRESS=5 php tests/run.php` —
+GC sinov rejimi. `// phpn-test: native-only` belgisi bor testlar boshqa target'larda o'tkazib yuboriladi;
+`--skip a,b` — ro'yxatdagilarni o'tkazib yuborish.
 
 ## Litsenziya
 
-[Apache License 2.0](LICENSE). Uchinchi tomon kodi: `runtime/third_party/stb_truetype.h`, `stb_image_write.h` —
+[Apache License 2.0](LICENSE). Uchinchi tomon kodi: `runtime/third_party/stb_truetype.h`, `stb_image.h`, `stb_image_write.h` —
 Sean Barrett, public domain / MIT (fayllar ichida ko'rsatilgan).

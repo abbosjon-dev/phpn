@@ -49,7 +49,12 @@ final class Driver
 
     public function uiBackendName(): string
     {
-        return $this->uiBackend ?? ($this->target === 'android-arm64' ? ($this->shared ? 'android' : 'headless') : 'x11');
+        return $this->uiBackend ?? match (true) {
+            $this->target === 'android-arm64' => $this->shared ? 'android' : 'headless',
+            $this->target === 'windows-x64' => 'win32',
+            PHP_OS_FAMILY === 'Darwin' => 'cocoa',
+            default => 'x11',
+        };
     }
 
     /** @return array{0: string[], 1: string[]} [C fayllar, linker flaglari] */
@@ -59,7 +64,9 @@ final class Driver
             'x11' => [['ui_x11.c', 'ui_image.c'], ['-lX11', '-lcairo']],
             'headless' => [['ui_soft.c', 'ui_image.c', 'ui_headless.c'], []],
             'android' => [['ui_soft.c', 'ui_image.c', 'ui_android.c'], ['-landroid']],
-            default => throw new CompileError("noma'lum UI backend: {$this->uiBackend} (x11, headless, android)"),
+            'win32' => [['ui_soft.c', 'ui_image.c', 'ui_win32.c'], ['-lgdi32', '-luser32', '-mwindows', '-mconsole']],
+            'cocoa' => [['ui_soft.c', 'ui_image.c', 'ui_cocoa.m'], ['-framework', 'Cocoa']],
+            default => throw new CompileError("noma'lum UI backend: {$this->uiBackend} (x11, headless, android, win32, cocoa)"),
         };
     }
 
@@ -79,7 +86,7 @@ final class Driver
         return self::MODULES[$m]['libs'] ?? [];
     }
 
-    /** Android uchun oldindan yig'ilgan modul kutubxonasi papkasi (yo'q bo'lsa null) */
+    /** Cross-target (android-arm64, windows-x64) uchun oldindan yig'ilgan modul kutubxonasi papkasi (yo'q bo'lsa null) */
     private function androidModuleDir(string $m): ?string
     {
         $a = self::MODULES[$m]['android'] ?? null;
@@ -128,10 +135,16 @@ final class Driver
 
     public function setTarget(string $target): void
     {
-        if (!in_array($target, ['native', 'android-arm64'], true)) {
-            throw new CompileError("unknown target: $target (native, android-arm64)");
+        if (!in_array($target, ['native', 'android-arm64', 'windows-x64'], true)) {
+            throw new CompileError("unknown target: $target (native, android-arm64, windows-x64)");
         }
         $this->target = $target;
+        if ($target === 'windows-x64') {
+            $this->cc = getenv('MINGW_CC') ?: 'x86_64-w64-mingw32-gcc';
+            if (trim((string)shell_exec('command -v ' . escapeshellarg($this->cc))) === '') {
+                throw new CompileError("mingw-w64 topilmadi: {$this->cc} (apt install gcc-mingw-w64-x86-64)");
+            }
+        }
         if ($target === 'android-arm64') {
             $clang = $this->ndk() . '/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang';
             if (!is_file($clang)) {
@@ -190,7 +203,7 @@ final class Driver
         foreach (array_keys($this->modules) as $name) {
             $m = self::MODULES[$name];
             if (!empty($m['native_only']) && $this->target !== 'native' && $this->androidModuleDir($name) === null) {
-                $hint = isset($m['android']) ? " — avval yig'ing: {$m['android']['script']}" : '';
+                $hint = isset($m['android']) ? " — avval yig'ing: PHPN_TARGET={$this->target} {$m['android']['script']}" : '';
                 throw new CompileError("'$name' moduli ({$m['title']}) hozircha {$this->target} uchun mavjud emas$hint");
             }
             foreach ($m['lib'] ?? [] as $lib) {
@@ -251,8 +264,12 @@ final class Driver
         return array_merge($extra, $ast);
     }
 
-    public function build(string $file, string $output): void
+    /** @return string haqiqiy chiqish fayli (windows-x64 uchun .exe qo'shiladi) */
+    public function build(string $file, string $output): string
     {
+        if ($this->target === 'windows-x64' && !$this->shared && !str_ends_with(strtolower($output), '.exe')) {
+            $output .= '.exe';
+        }
         $c = $this->compileToC($file);
         $buildDir = $this->cacheDir() . '/build';
         @mkdir($buildDir, 0777, true);
@@ -270,6 +287,7 @@ final class Driver
                 fwrite(STDERR, "phpn: C fayl saqlandi: $cFile\n");
             }
         }
+        return $output;
     }
 
     private function pcreDir(): ?string
@@ -290,6 +308,11 @@ final class Driver
             if ($this->shared) {
                 $f = array_merge($f, ['-fPIC', '-DPHPN_LIB']);
             }
+        } elseif ($this->target === 'windows-x64') {
+            $pcre = $this->pcreDir();
+            $f = array_merge($f, $pcre ? ['-I', "$pcre/include", '-DPCRE2_STATIC'] : ['-DPHPN_NO_PCRE']);
+        } elseif (PHP_OS_FAMILY === 'Darwin') {
+            $f = array_merge($f, $this->pkgConfig('--cflags'));
         }
         return array_merge($f, $this->extraCflags);
     }
@@ -307,11 +330,29 @@ final class Driver
             }
             return array_merge(['-static'], $libs, ['-lm']);
         }
-        $libs = ['-lm', '-lpcre2-8'];
+        if ($this->target === 'windows-x64') {
+            $pcre = $this->pcreDir();
+            $libs = $pcre ? ["$pcre/libpcre2-8.a"] : [];
+            foreach (array_keys($this->modules) as $m) {
+                $libs = array_merge($libs, $this->moduleLibs($m));
+            }
+            return array_merge(['-static'], $libs, ['-lws2_32', '-lpthread', '-lm']);
+        }
+        $libs = array_merge(['-lm'], PHP_OS_FAMILY === 'Darwin' ? $this->pkgConfig('--libs') : ['-lpcre2-8']);
         foreach (array_keys($this->modules) as $m) {
             $libs = array_merge($libs, $this->moduleLibs($m));
         }
         return $libs;
+    }
+
+    /** macOS (Homebrew): PCRE2 yo'llari pkg-config orqali */
+    private function pkgConfig(string $what): array
+    {
+        $out = trim((string)@shell_exec('pkg-config ' . $what . ' libpcre2-8 2>/dev/null'));
+        if ($out !== '') {
+            return preg_split('/\s+/', $out);
+        }
+        return $what === '--libs' ? ['-lpcre2-8'] : [];
     }
 
     private function cacheDir(): string
@@ -341,7 +382,7 @@ final class Driver
         $dir = $this->cacheDir() . "/runtime-$hash";
         $objs = [];
         foreach ($sources as $src) {
-            $obj = $dir . '/' . basename($src, '.c') . '.o';
+            $obj = $dir . '/' . pathinfo($src, PATHINFO_FILENAME) . '.o';
             $objs[] = $obj;
             if (is_file($obj)) {
                 continue;

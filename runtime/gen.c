@@ -4,6 +4,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* ---------- kontekst almashtirish: void phpn_ctx_switch(void **save_sp, void *new_sp) ---------- */
 #if defined(__APPLE__)
@@ -12,7 +13,25 @@
 #define SYM(x) #x
 #endif
 
-#if defined(__x86_64__)
+#if defined(__x86_64__) && defined(_WIN32)
+/* Windows x64 ABI: rcx, rdx argumentlar; rdi, rsi va xmm6-xmm15 ham saqlanadi */
+__asm__(".text\n"
+        ".globl phpn_ctx_switch\n"
+        "phpn_ctx_switch:\n"
+        "  pushq %rbp\n  pushq %rbx\n  pushq %rdi\n  pushq %rsi\n  pushq %r12\n  pushq %r13\n  pushq %r14\n  pushq %r15\n"
+        "  subq $168, %rsp\n"
+        "  movdqu %xmm6, 0(%rsp)\n  movdqu %xmm7, 16(%rsp)\n  movdqu %xmm8, 32(%rsp)\n  movdqu %xmm9, 48(%rsp)\n"
+        "  movdqu %xmm10, 64(%rsp)\n  movdqu %xmm11, 80(%rsp)\n  movdqu %xmm12, 96(%rsp)\n  movdqu %xmm13, 112(%rsp)\n"
+        "  movdqu %xmm14, 128(%rsp)\n  movdqu %xmm15, 144(%rsp)\n"
+        "  movq %rsp, (%rcx)\n"
+        "  movq %rdx, %rsp\n"
+        "  movdqu 0(%rsp), %xmm6\n  movdqu 16(%rsp), %xmm7\n  movdqu 32(%rsp), %xmm8\n  movdqu 48(%rsp), %xmm9\n"
+        "  movdqu 64(%rsp), %xmm10\n  movdqu 80(%rsp), %xmm11\n  movdqu 96(%rsp), %xmm12\n  movdqu 112(%rsp), %xmm13\n"
+        "  movdqu 128(%rsp), %xmm14\n  movdqu 144(%rsp), %xmm15\n"
+        "  addq $168, %rsp\n"
+        "  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rsi\n  popq %rdi\n  popq %rbx\n  popq %rbp\n"
+        "  ret\n");
+#elif defined(__x86_64__)
 __asm__(".text\n"
         ".globl " SYM(phpn_ctx_switch) "\n"
         SYM(phpn_ctx_switch) ":\n"
@@ -61,7 +80,7 @@ static void gen_entry(void) {
     tr.depth = phpn_depth;
     tr.silence = phpn_silence;
     phpn_try_top = &tr;
-    if (_setjmp(tr.jb) == 0) {
+    if (PHPN_SETJMP(tr.jb) == 0) {
         g->retval = g->body(g);
     } else {
         g->exception = phpn_exception;
@@ -88,7 +107,15 @@ Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PC
     g->fi = phpn_depth > 0 ? phpn_frames[phpn_depth - 1].fi : NULL;
     g->stack = phpn_alloc_atomic(GEN_STACK_SIZE);
     g->stack_top = (char *)(((uintptr_t)(g->stack + GEN_STACK_SIZE)) & ~(uintptr_t)15);
-#if defined(__x86_64__)
+#if defined(__x86_64__) && defined(_WIN32)
+    void **sp = (void **)g->stack_top;
+    for (int i = 0; i < 5; i++) *--sp = NULL; /* "shadow space" (32 bayt) + soxta qaytish manzili: kirishda rsp = 8 (mod 16) */
+    *--sp = (void *)gen_entry;  /* ret shu yerga o'tadi */
+    for (int i = 0; i < 8; i++) *--sp = NULL;   /* 8 ta umumiy registr */
+    sp -= 21;                                    /* xmm6-xmm15 (160) + 8 bayt tekislash */
+    memset(sp, 0, 21 * sizeof(void *));
+    g->sp = sp;
+#elif defined(__x86_64__)
     void **sp = (void **)g->stack_top;
     *--sp = NULL;               /* tekislash uchun soxta qaytish manzili */
     *--sp = (void *)gen_entry;  /* ret shu yerga o'tadi */

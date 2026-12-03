@@ -6,18 +6,50 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#ifdef _WIN32
+/* Windows: winsock. Socketlar WSASocket bilan "overlapped"siz yaratiladi — shunda CRT FILE (ReadFile/WriteFile)
+ * ular ustida ishlaydi va fgets/fwrite o'zgarishsiz qoladi. */
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <io.h>
+#define poll(p, n, t) WSAPoll((p), (ULONG)(n), (t))
+typedef ULONG nfds_t;
+#define close(fd) closesocket(fd)
+#define SOCK_CLOEXEC 0
+#define SOCK_NONBLOCK 0
+#define accept4(fd, a, l, f) accept((fd), (a), (l))
+#undef EINPROGRESS
+#define EINPROGRESS WSAEWOULDBLOCK
+#define SOCKERR() WSAGetLastError()
+typedef int socklen_t_;
+static int mksock(int fam, int type, int proto) { return (int)WSASocketW(fam, type, proto, NULL, 0, 0); }
+static void set_nonblock(int fd, bool on) { u_long v = on; ioctlsocket(fd, FIONBIO, &v); }
+#else
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <poll.h>
-#include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <unistd.h>
+#define SOCKERR() errno
+#ifndef SOCK_CLOEXEC /* macOS/BSD: accept4 va SOCK_* bayroqlari yo'q */
+#define SOCK_CLOEXEC 0
+#define SOCK_NONBLOCK 0
+#define PHPN_NO_SOCK_FLAGS 1
+#define accept4(fd, a, l, f) accept((fd), (a), (l))
+#endif
+static int mksock(int fam, int type, int proto) { return socket(fam, type, proto); }
+static void set_nonblock(int fd, bool on) {
+    int fl = fcntl(fd, F_GETFL);
+    fcntl(fd, F_SETFL, on ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK));
+}
+#endif
 
 #define ARG(i) (argv[i])
 #define HAS(i) (argc > (i) && argv[i].t != T_NULL)
@@ -34,7 +66,14 @@ static void set_err(int e, const char *msg) {
 
 static void init_net(void) {
     static bool done = false;
-    if (!done) { signal(SIGPIPE, SIG_IGN); done = true; } /* yopilgan ulanishga yozish dasturni o'ldirmasin */
+    if (done) return;
+    done = true;
+#ifdef _WIN32
+    WSADATA wd;
+    WSAStartup(MAKEWORD(2, 2), &wd);
+#else
+    signal(SIGPIPE, SIG_IGN); /* yopilgan ulanishga yozish dasturni o'ldirmasin */
+#endif
 }
 
 static Value res_value(PRes *r) { Value v; v.t = T_RESOURCE; v.len = 0; v.r = r; return v; }
@@ -45,8 +84,14 @@ static Value sock_res(int fd, int kind) {
     r->kind = kind;
     r->fd = fd;
     if (kind == RES_SOCKET) {
+#ifdef _WIN32
+        r->fp = _fdopen(_open_osfhandle((intptr_t)fd, _O_RDONLY | _O_BINARY), "rb");
+        r->wfp = _fdopen(_open_osfhandle((intptr_t)fd, _O_WRONLY | _O_BINARY), "wb");
+        if (r->fp) setvbuf(r->fp, NULL, _IONBF, 0); /* stream_select buferni ko'ra olmaydi */
+#else
         r->fp = fdopen(fd, "r");
         r->wfp = fdopen(dup(fd), "w");
+#endif
         if (r->wfp) setvbuf(r->wfp, NULL, _IONBF, 0);
     }
     return res_value(r);
@@ -92,7 +137,7 @@ PHPN_BUILTIN(__sock_server) {
     if (rc != 0) { set_err(EINVAL, gai_strerror(rc)); return phpn_bool(false); }
     int fd = -1;
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
-        fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);
+        fd = mksock(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);
         if (fd < 0) continue;
         int one = 1;
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -100,7 +145,7 @@ PHPN_BUILTIN(__sock_server) {
         if (argc > 2 && phpn_truthy(ARG(2))) setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
 #endif
         if (bind(fd, ai->ai_addr, ai->ai_addrlen) == 0 && listen(fd, (int)phpn_to_int(ARG(1))) == 0) break;
-        set_err(errno, NULL);
+        set_err(SOCKERR(), NULL);
         close(fd);
         fd = -1;
     }
@@ -127,7 +172,7 @@ PHPN_BUILTIN(__sock_accept) {
     int rc = wait_fd(s.r->fd, POLLIN, t);
     if (rc == 0) { set_err(ETIMEDOUT, "Accept failed: Connection timed out"); return phpn_bool(false); }
     int fd = accept4(s.r->fd, NULL, NULL, SOCK_CLOEXEC);
-    if (fd < 0) { set_err(errno, NULL); return phpn_bool(false); }
+    if (fd < 0) { set_err(SOCKERR(), NULL); return phpn_bool(false); }
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
     return sock_res(fd, RES_SOCKET);
@@ -147,24 +192,28 @@ PHPN_BUILTIN(__sock_client) {
     if (rc != 0) { set_err(EINVAL, gai_strerror(rc)); return phpn_bool(false); }
     int fd = -1;
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
-        fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, ai->ai_protocol);
+        fd = mksock(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, ai->ai_protocol);
         if (fd < 0) continue;
+#if defined(_WIN32) || defined(PHPN_NO_SOCK_FLAGS)
+        set_nonblock(fd, true);
+#endif
         if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
-        if (errno == EINPROGRESS && wait_fd(fd, POLLOUT, timeout) > 0) {
+        int cerr = SOCKERR();
+        if (cerr == EINPROGRESS && wait_fd(fd, POLLOUT, timeout) > 0) {
             int err = 0;
             socklen_t el = sizeof err;
-            getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el);
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, (void *)&err, &el);
             if (err == 0) break;
             set_err(err, NULL);
         } else {
-            set_err(errno == EINPROGRESS ? ETIMEDOUT : errno, NULL);
+            set_err(cerr == EINPROGRESS ? ETIMEDOUT : cerr, cerr == EINPROGRESS ? "Connection timed out" : NULL);
         }
         close(fd);
         fd = -1;
     }
     freeaddrinfo(res);
     if (fd < 0) return phpn_bool(false);
-    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+    set_nonblock(fd, false);
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
     return sock_res(fd, RES_SOCKET);
@@ -211,16 +260,20 @@ PHPN_BUILTIN(stream_socket_get_name) {
 PHPN_BUILTIN(stream_set_timeout) {
     (void)self_;
     PRes *r = sock_arg(ARG(0), "stream_set_timeout");
+#ifdef _WIN32
+    DWORD ms = (DWORD)(phpn_to_int(ARG(1)) * 1000 + (HAS(2) ? phpn_to_int(ARG(2)) / 1000 : 0));
+    return phpn_bool(setsockopt(r->fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&ms, sizeof ms) == 0);
+#else
     struct timeval tv = { (time_t)phpn_to_int(ARG(1)), HAS(2) ? (suseconds_t)phpn_to_int(ARG(2)) : 0 };
     return phpn_bool(setsockopt(r->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) == 0);
+#endif
 }
 
 PHPN_BUILTIN(stream_set_blocking) {
     (void)self_; (void)argc;
     PRes *r = sock_arg(ARG(0), "stream_set_blocking");
-    int fl = fcntl(r->fd, F_GETFL);
-    fl = phpn_truthy(ARG(1)) ? (fl & ~O_NONBLOCK) : (fl | O_NONBLOCK);
-    return phpn_bool(fcntl(r->fd, F_SETFL, fl) == 0);
+    set_nonblock(r->fd, !phpn_truthy(ARG(1)));
+    return phpn_bool(true);
 }
 
 PHPN_BUILTIN(stream_socket_shutdown) {
@@ -281,11 +334,18 @@ size_t phpn_sock_read(PRes *r, char *buf, size_t n) {
     if (c == EOF) return 0;
     buf[0] = (char)c;
     if (n == 1) return 1;
+#ifdef _WIN32
+    u_long avail = 0;
+    ioctlsocket(r->fd, FIONREAD, &avail);
+    size_t want = n - 1 < avail ? n - 1 : avail;
+    size_t got = want ? fread(buf + 1, 1, want, r->fp) : 0;
+#else
     int fl = fcntl(r->fd, F_GETFL);
     fcntl(r->fd, F_SETFL, fl | O_NONBLOCK);
     size_t got = fread(buf + 1, 1, n - 1, r->fp);
     clearerr(r->fp);
     fcntl(r->fd, F_SETFL, fl);
+#endif
     return got + 1;
 }
 

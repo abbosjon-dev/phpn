@@ -11,6 +11,12 @@
 #ifndef PHPN_H
 #define PHPN_H
 
+#ifdef _WIN32
+#include "compat_win.h"
+#else
+#define PHPN_TM_GMTOFF(tm, t) ((tm).tm_gmtoff)
+#define PHPN_TM_ZONE(tm) ((tm).tm_zone)
+#endif
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -221,6 +227,14 @@ static inline Value phpn_ret(Value v, const PType *t, bool strict, const char *f
 #include <setjmp.h>
 extern int phpn_line;
 extern int phpn_silence; /* @ operatori: > 0 bo'lsa ogohlantirishlar chiqmaydi */
+/* setjmp/longjmp: Windows'da (mingw) SEH unwind'siz variant — generator steklari orasida sakrash uchun */
+#ifdef _WIN32
+#define PHPN_SETJMP(b) _setjmp((b), NULL)
+#define PHPN_LONGJMP(b, v) longjmp((b), (v))
+#else
+#define PHPN_SETJMP(b) _setjmp(b)
+#define PHPN_LONGJMP(b, v) _longjmp((b), (v))
+#endif
 typedef struct PTry { jmp_buf jb; struct PTry *prev; int depth; int silence; } PTry;
 /* Chaqiruvlar steki (stack trace uchun): har bir PHP funksiya/metod kirishda frame qo'shadi */
 typedef struct PFnInfo_ { const char *fn, *cls, *type; } PFnInfo;

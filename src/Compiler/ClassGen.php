@@ -1015,7 +1015,7 @@ trait ClassGen
         $this->emit('{');
         $this->indent++;
         $this->emit("PTry $tr; PHPN_TRY($tr);");
-        $this->emit("if (_setjmp($tr.jb) == 0) {");
+        $this->emit("if (PHPN_SETJMP($tr.jb) == 0) {");
         $this->tryStack[] = ['pop' => "phpn_try_top = $tr.prev;", 'finally' => $t->finally, 'loops' => count($this->loops)];
         $this->body($t->body);
         array_pop($this->tryStack);
@@ -1044,7 +1044,7 @@ trait ClassGen
                 $tr2 = "tr{$n}_$i";
                 $ex2 = "ex{$n}_$i";
                 $this->emit("PTry $tr2; PHPN_TRY($tr2);");
-                $this->emit("if (_setjmp($tr2.jb) == 0) {");
+                $this->emit("if (PHPN_SETJMP($tr2.jb) == 0) {");
                 $this->tryStack[] = ['pop' => "phpn_try_top = $tr2.prev;", 'finally' => $t->finally, 'loops' => count($this->loops)];
                 $this->body($catch->body);
                 array_pop($this->tryStack);

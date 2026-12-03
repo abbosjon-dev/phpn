@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# PCRE2'ni Android ARM64 uchun statik kutubxona qilib yig'ish (preg_* funksiyalari uchun).
+# PCRE2'ni Android ARM64 (yoki PHPN_TARGET=windows-x64) uchun statik kutubxona qilib yig'ish (preg_* funksiyalari uchun).
 # Foydalanish: tools/build-pcre2-android.sh <pcre2-manba-papkasi> [chiqish-papka]
 set -euo pipefail
 SRC=${1:?pcre2 manba papkasi kerak (masalan, pcre2-10.44)}
-OUT=${2:-${PHPN_CACHE:-$HOME/.cache/phpn}/android-arm64/pcre2}
+TARGET=${PHPN_TARGET:-android-arm64}   # yoki windows-x64 (mingw-w64)
+OUT=${2:-${PHPN_CACHE:-$HOME/.cache/phpn}/$TARGET/pcre2}
 NDK=${ANDROID_NDK_HOME:-/root/android/android-ndk-r27c}
-CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
-AR="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+if [ "$TARGET" = windows-x64 ]; then
+  CC=x86_64-w64-mingw32-gcc; AR=x86_64-w64-mingw32-ar
+else
+  CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+  AR="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+fi
 mkdir -p "$OUT/include" "$OUT/obj"
 cp "$SRC/src/config.h.generic" "$OUT/obj/config.h"
 cp "$SRC/src/pcre2.h.generic" "$OUT/include/pcre2.h"
