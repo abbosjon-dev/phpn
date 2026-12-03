@@ -2,7 +2,7 @@
  * Android renderer'ini kompyuterda (va qemu ostida) sinash hamda skrinshotlar uchun.
  *
  * Skript buyruqlari (har qatorda bittadan):
- *   tap X Y | down X Y | up X Y | move X Y | text MATN | key Enter | resize W H | shot fayl.png | close
+ *   tap X Y | down X Y | up X Y | move X Y | scroll X Y DY | wait MS | text MATN | key Enter | resize W H | shot fayl.png | close
  * Skript tugasa — "close". PHPN_UI_SHOT=fayl.png bo'lsa, yopilishda oxirgi kadr saqlanadi.
  * PHPN_UI_SCALE=2 — yuqori zichlik (telefon ekrani kabi). */
 #include "ui_platform.h"
@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static FILE *script = NULL;
 static Value pending; /* tap: "up" hodisasi navbatda */
@@ -52,6 +53,20 @@ Value ui_plat_poll(int timeout_ms) {
             Value e = ui_pointer_event(type, a * ui_scale, b * ui_scale);
             if (!strcmp(cmd, "tap")) { pending = ui_pointer_event("up", a * ui_scale, b * ui_scale); has_pending = true; }
             return e;
+        }
+        if (!strcmp(cmd, "scroll")) { /* scroll X Y DY — sichqoncha g'ildiragi (DY>0 — pastga) */
+            double dy = 1;
+            sscanf(rest, "%lf %lf %lf", &a, &b, &dy);
+            Value e = ui_event("scroll");
+            ui_event_set(e, "x", phpn_float(a));
+            ui_event_set(e, "y", phpn_float(b));
+            ui_event_set(e, "dy", phpn_float(dy));
+            return e;
+        }
+        if (!strcmp(cmd, "wait")) { /* wait MS — animatsiyalar va taymerlar uchun haqiqiy vaqt o'tadi */
+            sscanf(rest, "%lf", &a);
+            usleep((useconds_t)(a * 1000));
+            return PHPN_NULL;
         }
         if (!strcmp(cmd, "text")) {
             Value e = ui_event("key");

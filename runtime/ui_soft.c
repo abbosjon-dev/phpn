@@ -5,6 +5,7 @@
  * Barcha koordinatalar mantiqiy pikselda; ui_scale (masalan, Android zichligi 2.75) bilan fizik pikselga o'tkaziladi. */
 #include "phpn.h"
 #include "ui_platform.h"
+#include "ui_image.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -40,8 +41,13 @@ void ui_resize(int pw, int ph) {
 }
 void ui_logical_size(int *w, int *h) { *w = LW; *h = LH; }
 
+/* kesish to'rtburchagi (fizik piksel): __ui_clip / __ui_unclip — ScrollView va ro'yxatlar uchun */
+#define CLIP_MAX 32
+static int clip_x0 = 0, clip_y0 = 0, clip_x1 = 1 << 30, clip_y1 = 1 << 30;
+static int clip_stack[CLIP_MAX][4], clip_n = 0;
+
 static inline void blend(int x, int y, uint32_t rgb, double a) {
-    if (a <= 0.0 || x < 0 || y < 0 || x >= ui_pw || y >= ui_ph) return;
+    if (a <= 0.0 || x < clip_x0 || y < clip_y0 || x >= clip_x1 || y >= clip_y1 || x < 0 || y < 0 || x >= ui_pw || y >= ui_ph) return;
     if (a > 1.0) a = 1.0;
     uint32_t *p = &ui_px[(size_t)y * (size_t)ui_pw + (size_t)x];
     uint32_t d = *p;
@@ -263,7 +269,7 @@ static void draw_text(double x, double y_top, const unsigned char *s, size_t n, 
 
 /* ---------- __ui_* builtinlar ---------- */
 #define SC(v) (phpn_to_float(v) * ui_scale)
-static uint32_t col(Value v) { return (uint32_t)(phpn_to_int(v) & 0xFFFFFF); }
+static uint32_t col(Value v) { return (uint32_t)(ui_color(v) & 0xFFFFFF); }
 
 PHPN_BUILTIN(__ui_open) {
     (void)self_; (void)argc;
@@ -289,9 +295,9 @@ PHPN_BUILTIN(__ui_rect) {
     (void)self_;
     double x = SC(argv[0]), y = SC(argv[1]), w = SC(argv[2]), h = SC(argv[3]);
     double r = argc > 5 ? SC(argv[5]) : 0;
-    int64_t fill = phpn_to_int(argv[4]);
+    int64_t fill = ui_color(argv[4]);
     if (fill >= 0) fill_rrect(x, y, w, h, r, (uint32_t)fill & 0xFFFFFF);
-    if (argc > 6 && phpn_to_int(argv[6]) >= 0) {
+    if (argc > 6 && ui_color(argv[6]) >= 0) {
         double lw = (argc > 7 ? phpn_to_float(argv[7]) : 1.0) * ui_scale;
         stroke_rrect(x, y, w, h, r, lw, col(argv[6]));
     }
@@ -392,4 +398,86 @@ Value ui_pointer_event(const char *type, double px, double py) {
     ui_event_set(e, "y", phpn_float(py / ui_scale));
     ui_event_set(e, "button", phpn_int(1));
     return e;
+}
+
+/* __ui_clip(x, y, w, h) — keyingi chizishlar shu to'rtburchak ichida (ichma-ich: kesishma) */
+PHPN_BUILTIN(__ui_clip) {
+    (void)self_; (void)argc;
+    if (clip_n < CLIP_MAX) {
+        clip_stack[clip_n][0] = clip_x0; clip_stack[clip_n][1] = clip_y0;
+        clip_stack[clip_n][2] = clip_x1; clip_stack[clip_n][3] = clip_y1;
+        clip_n++;
+    }
+    int x0 = (int)floor(phpn_to_float(argv[0]) * ui_scale), y0 = (int)floor(phpn_to_float(argv[1]) * ui_scale);
+    int x1 = (int)ceil((phpn_to_float(argv[0]) + phpn_to_float(argv[2])) * ui_scale);
+    int y1 = (int)ceil((phpn_to_float(argv[1]) + phpn_to_float(argv[3])) * ui_scale);
+    if (x0 > clip_x0) clip_x0 = x0;
+    if (y0 > clip_y0) clip_y0 = y0;
+    if (x1 < clip_x1) clip_x1 = x1;
+    if (y1 < clip_y1) clip_y1 = y1;
+    return PHPN_NULL;
+}
+
+PHPN_BUILTIN(__ui_unclip) {
+    (void)self_; (void)argc; (void)argv;
+    if (clip_n > 0) {
+        clip_n--;
+        clip_x0 = clip_stack[clip_n][0]; clip_y0 = clip_stack[clip_n][1];
+        clip_x1 = clip_stack[clip_n][2]; clip_y1 = clip_stack[clip_n][3];
+    } else {
+        clip_x0 = clip_y0 = 0; clip_x1 = clip_y1 = 1 << 30;
+    }
+    return PHPN_NULL;
+}
+
+/* __ui_image(id, x, y, w, h, radius=0, alpha=1, cover=false) — bilinear masshtab, yumaloq burchaklar */
+PHPN_BUILTIN(__ui_image) {
+    (void)self_;
+    UiImage *im = ui_image_get(phpn_to_int(argv[0]));
+    if (!im) return phpn_bool(false);
+    double s = ui_scale;
+    double x = phpn_to_float(argv[1]) * s, y = phpn_to_float(argv[2]) * s;
+    double w = phpn_to_float(argv[3]) * s, h = phpn_to_float(argv[4]) * s;
+    double r = argc > 5 ? phpn_to_float(argv[5]) * s : 0, alpha = argc > 6 ? phpn_to_float(argv[6]) : 1.0;
+    bool cover = argc > 7 && phpn_truthy(argv[7]); /* to'ldirish: ortiqchasi kesiladi (markazdan) */
+    if (w <= 0 || h <= 0) return phpn_bool(true);
+    int px0 = (int)floor(x), py0 = (int)floor(y), px1 = (int)ceil(x + w), py1 = (int)ceil(y + h);
+    if (px0 < clip_x0) px0 = clip_x0;
+    if (py0 < clip_y0) py0 = clip_y0;
+    if (px1 > clip_x1) px1 = clip_x1;
+    if (py1 > clip_y1) py1 = clip_y1;
+    if (px0 < 0) px0 = 0;
+    if (py0 < 0) py0 = 0;
+    if (px1 > ui_pw) px1 = ui_pw;
+    if (py1 > ui_ph) py1 = ui_ph;
+    double sx = im->w / w, sy = im->h / h, ox = 0, oy = 0;
+    if (cover) {
+        double k = fmax(w / im->w, h / im->h);
+        sx = sy = 1.0 / k;
+        ox = (im->w - w / k) / 2;
+        oy = (im->h - h / k) / 2;
+    }
+    for (int py = py0; py < py1; py++) {
+        double v = (py + 0.5 - y) * sy + oy - 0.5;
+        int y0i = (int)floor(v);
+        double fy = v - y0i;
+        int ya = y0i < 0 ? 0 : y0i >= im->h ? im->h - 1 : y0i, yb = y0i + 1 >= im->h ? im->h - 1 : y0i + 1 < 0 ? 0 : y0i + 1;
+        for (int px = px0; px < px1; px++) {
+            double cov = 1.0;
+            if (r > 0) cov = clamp01(0.5 - sd_rrect(px + 0.5, py + 0.5, x + w / 2, y + h / 2, w / 2, h / 2, r));
+            if (cov <= 0) continue;
+            double u = (px + 0.5 - x) * sx + ox - 0.5;
+            int x0i = (int)floor(u);
+            double fx = u - x0i;
+            int xa = x0i < 0 ? 0 : x0i >= im->w ? im->w - 1 : x0i, xb = x0i + 1 >= im->w ? im->w - 1 : x0i + 1 < 0 ? 0 : x0i + 1;
+            const unsigned char *p00 = im->rgba + ((size_t)ya * im->w + xa) * 4, *p01 = im->rgba + ((size_t)ya * im->w + xb) * 4;
+            const unsigned char *p10 = im->rgba + ((size_t)yb * im->w + xa) * 4, *p11 = im->rgba + ((size_t)yb * im->w + xb) * 4;
+            double c[4];
+            for (int k = 0; k < 4; k++)
+                c[k] = (p00[k] * (1 - fx) + p01[k] * fx) * (1 - fy) + (p10[k] * (1 - fx) + p11[k] * fx) * fy;
+            uint32_t rgb = ((uint32_t)lround(c[0]) << 16) | ((uint32_t)lround(c[1]) << 8) | (uint32_t)lround(c[2]);
+            blend(px, py, rgb, c[3] / 255.0 * cov * alpha);
+        }
+    }
+    return phpn_bool(true);
 }

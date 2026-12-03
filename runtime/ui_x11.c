@@ -2,6 +2,7 @@
  * Faqat grafik primitivlar; vidjetlar va layout lib/Ui.php da (PHP sintaksisida).
  * Boshqa platformalar (Android, Windows, macOS) shu funksiyalarni o'zicha amalga oshiradi. */
 #include "phpn.h"
+#include "ui_image.h"
 
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -67,7 +68,7 @@ PHPN_BUILTIN(__ui_open) {
     return phpn_bool(true);
 }
 
-PHPN_BUILTIN(__ui_clear) { (void)self_; (void)argc; ensure_backbuffer(); set_color(phpn_to_int(argv[0])); cairo_paint(cr); return PHPN_NULL; }
+PHPN_BUILTIN(__ui_clear) { (void)self_; (void)argc; ensure_backbuffer(); set_color(ui_color(argv[0])); cairo_paint(cr); return PHPN_NULL; }
 
 static void rounded(double x, double y, double w, double h, double r) {
     if (r <= 0) { cairo_rectangle(cr, x, y, w, h); return; }
@@ -86,15 +87,15 @@ PHPN_BUILTIN(__ui_rect) {
     (void)self_;
     double x = phpn_to_float(argv[0]), y = phpn_to_float(argv[1]), w = phpn_to_float(argv[2]), h = phpn_to_float(argv[3]);
     double r = argc > 5 ? phpn_to_float(argv[5]) : 0;
-    int64_t fill = phpn_to_int(argv[4]);
+    int64_t fill = ui_color(argv[4]);
     rounded(x, y, w, h, r);
     if (fill >= 0) {
         set_color(fill);
-        if (argc > 6 && phpn_to_int(argv[6]) >= 0) cairo_fill_preserve(cr); else cairo_fill(cr);
+        if (argc > 6 && ui_color(argv[6]) >= 0) cairo_fill_preserve(cr); else cairo_fill(cr);
     }
-    if (argc > 6 && phpn_to_int(argv[6]) >= 0) {
+    if (argc > 6 && ui_color(argv[6]) >= 0) {
         if (fill < 0) { /* faqat chiziq */ }
-        set_color(phpn_to_int(argv[6]));
+        set_color(ui_color(argv[6]));
         cairo_set_line_width(cr, argc > 7 ? phpn_to_float(argv[7]) : 1.0);
         cairo_stroke(cr);
     }
@@ -106,7 +107,7 @@ PHPN_BUILTIN(__ui_line) {
     (void)self_;
     cairo_move_to(cr, phpn_to_float(argv[0]), phpn_to_float(argv[1]));
     cairo_line_to(cr, phpn_to_float(argv[2]), phpn_to_float(argv[3]));
-    set_color(phpn_to_int(argv[4]));
+    set_color(ui_color(argv[4]));
     cairo_set_line_width(cr, argc > 5 ? phpn_to_float(argv[5]) : 1.0);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
@@ -117,7 +118,7 @@ PHPN_BUILTIN(__ui_line) {
 PHPN_BUILTIN(__ui_circle) {
     (void)self_; (void)argc;
     cairo_arc(cr, phpn_to_float(argv[0]), phpn_to_float(argv[1]), phpn_to_float(argv[2]), 0, 2 * M_PI);
-    set_color(phpn_to_int(argv[3]));
+    set_color(ui_color(argv[3]));
     cairo_fill(cr);
     return PHPN_NULL;
 }
@@ -142,7 +143,7 @@ PHPN_BUILTIN(__ui_text) {
     font(size, argc > 5 && phpn_truthy(argv[5]));
     cairo_font_extents_t fe;
     cairo_font_extents(cr, &fe);
-    set_color(phpn_to_int(argv[4]));
+    set_color(ui_color(argv[4]));
     cairo_move_to(cr, phpn_to_float(argv[0]), phpn_to_float(argv[1]) + fe.ascent);
     cairo_show_text(cr, cs(argv[2]));
     return PHPN_NULL;
@@ -285,3 +286,64 @@ PHPN_BUILTIN(__ui_close) {
 
 /* ekran klaviaturasi faqat mobil platformalarda */
 PHPN_BUILTIN(__ui_keyboard) { (void)self_; (void)argc; (void)argv; return PHPN_NULL; }
+
+/* ---------- kesish va rasmlar (UI 2.0) ---------- */
+
+PHPN_BUILTIN(__ui_clip) {
+    (void)self_; (void)argc;
+    ensure_backbuffer();
+    cairo_save(cr);
+    cairo_rectangle(cr, phpn_to_float(argv[0]), phpn_to_float(argv[1]), phpn_to_float(argv[2]), phpn_to_float(argv[3]));
+    cairo_clip(cr);
+    return PHPN_NULL;
+}
+
+PHPN_BUILTIN(__ui_unclip) {
+    (void)self_; (void)argc; (void)argv;
+    cairo_restore(cr);
+    return PHPN_NULL;
+}
+
+/* __ui_image(id, x, y, w, h, radius=0, alpha=1) */
+PHPN_BUILTIN(__ui_image) {
+    (void)self_;
+    ensure_backbuffer();
+    UiImage *im = ui_image_get(phpn_to_int(argv[0]));
+    if (!im) return phpn_bool(false);
+    if (!im->cache) { /* RGBA -> cairo ARGB32 (premultiplied) */
+        cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, im->w, im->h);
+        unsigned char *d = cairo_image_surface_get_data(s);
+        int stride = cairo_image_surface_get_stride(s);
+        cairo_surface_flush(s);
+        for (int y = 0; y < im->h; y++) {
+            uint32_t *row = (uint32_t *)(d + (size_t)y * stride);
+            for (int x = 0; x < im->w; x++) {
+                const unsigned char *p = im->rgba + ((size_t)y * im->w + x) * 4;
+                uint32_t a = p[3];
+                row[x] = (a << 24) | ((p[0] * a / 255) << 16) | ((p[1] * a / 255) << 8) | (p[2] * a / 255);
+            }
+        }
+        cairo_surface_mark_dirty(s);
+        im->cache = s;
+    }
+    double x = phpn_to_float(argv[1]), y = phpn_to_float(argv[2]), w = phpn_to_float(argv[3]), h = phpn_to_float(argv[4]);
+    double r = argc > 5 ? phpn_to_float(argv[5]) : 0, alpha = argc > 6 ? phpn_to_float(argv[6]) : 1.0;
+    if (w <= 0 || h <= 0) return phpn_bool(true);
+    cairo_save(cr);
+    if (r > 0) rounded(x, y, w, h, r); else cairo_rectangle(cr, x, y, w, h);
+    cairo_clip(cr);
+    if (argc > 7 && phpn_truthy(argv[7])) { /* cover */
+        double k = fmax(w / im->w, h / im->h);
+        cairo_translate(cr, x + w / 2, y + h / 2);
+        cairo_scale(cr, k, k);
+        cairo_set_source_surface(cr, (cairo_surface_t *)im->cache, -im->w / 2.0, -im->h / 2.0);
+    } else {
+        cairo_translate(cr, x, y);
+        cairo_scale(cr, w / im->w, h / im->h);
+        cairo_set_source_surface(cr, (cairo_surface_t *)im->cache, 0, 0);
+    }
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+    cairo_paint_with_alpha(cr, alpha);
+    cairo_restore(cr);
+    return phpn_bool(true);
+}

@@ -56,9 +56,9 @@ final class Driver
     private function uiParts(): array
     {
         return match ($this->uiBackendName()) {
-            'x11' => [['ui_x11.c'], ['-lX11', '-lcairo']],
-            'headless' => [['ui_soft.c', 'ui_headless.c'], []],
-            'android' => [['ui_soft.c', 'ui_android.c'], ['-landroid']],
+            'x11' => [['ui_x11.c', 'ui_image.c'], ['-lX11', '-lcairo']],
+            'headless' => [['ui_soft.c', 'ui_image.c', 'ui_headless.c'], []],
+            'android' => [['ui_soft.c', 'ui_image.c', 'ui_android.c'], ['-landroid']],
             default => throw new CompileError("noma'lum UI backend: {$this->uiBackend} (x11, headless, android)"),
         };
     }
