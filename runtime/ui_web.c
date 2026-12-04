@@ -13,22 +13,26 @@
 /* ---------- JavaScript side ---------- */
 
 EM_JS(void, web_ui_open, (const char *title, int w, int h), {
-    var canvas = Module.canvas || document.getElementById('phpn-canvas');
-    Module.canvas = canvas;
+    var canvas = Module['canvas'] || document.getElementById('phpn-canvas'); /* set by the page: not renamed by Closure */
+    Module['canvas'] = canvas;
     document.title = UTF8ToString(title);
     var q = Module.phpnEvents = [];
     var dpr = window.devicePixelRatio || 1;
     Module.phpnDpr = dpr;
-    // full-window app on small screens, otherwise the requested size
+    // full-window app on small screens and when installed (PWA window), otherwise the requested size
+    var standalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
     var fit = function () {
-        var cw = window.innerWidth < w + 32 ? window.innerWidth : w;
-        var ch = window.innerHeight < h + 32 ? window.innerHeight : h;
+        var full = standalone || window.innerWidth < w + 32;
+        var cw = full ? window.innerWidth : w;
+        var ch = full || window.innerHeight < h + 32 ? window.innerHeight : h;
         canvas.style.width = cw + 'px';
         canvas.style.height = ch + 'px';
         return [cw, ch];
     };
     var size = fit();
     Module.phpnSize = size;
+    // the app lays out at the size it asked for until it gets a resize event
+    if (size[0] !== w || size[1] !== h) q.push([7, size[0], size[1]]);
     var pos = function (e) {
         var r = canvas.getBoundingClientRect();
         return [(e.clientX - r.left) * dpr, (e.clientY - r.top) * dpr];
@@ -87,7 +91,7 @@ EM_JS(void, web_ui_size, (int *w, int *h, double *dpr), {
 });
 
 EM_JS(void, web_ui_present, (uint32_t *px, int w, int h), {
-    var canvas = Module.canvas;
+    var canvas = Module['canvas'];
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     var ctx = Module.phpnCtx || (Module.phpnCtx = canvas.getContext('2d'));
     // ui_px is 0xAARRGGBB (little endian: B G R A in memory) -> RGBA for ImageData

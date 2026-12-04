@@ -21,6 +21,10 @@ final class Driver
     public array $extraCflags = [];
     public bool $verbose = false;
     public bool $useUi = false;
+    /** web: PNG for the installable app's icons (default: phpn.json "icon", then icon.png in the project, then a generated one) */
+    public ?string $webIcon = null;
+    /** web (.html output): the shell page prepared for this build (title, theme color, PWA tags) */
+    private ?string $webShell = null;
     /** @var array<string, true> enabled modules */
     public array $modules = [];
 
@@ -175,6 +179,11 @@ final class Driver
                 throw new CompileError('emscripten not found (emcc): install emsdk — https://emscripten.org/docs/getting_started/downloads.html — or set EMCC');
             }
             $this->cc = $emcc;
+            if ($this->optLevel === '-O2') {
+                // the download size matters more than the last few percent of speed: -Oz makes the .wasm
+                // ~12% smaller (examples/tasks: 7.5 -> 6.6 MB) with no measurable slowdown
+                $this->optLevel = '-Oz';
+            }
         }
         $this->target = $target;
         if ($target === 'windows-x64') {
@@ -396,6 +405,12 @@ final class Driver
         @mkdir($buildDir, 0777, true);
         $cFile = $buildDir . '/' . md5($file . microtime()) . '.c';
         file_put_contents($cFile, $c);
+        $app = null;
+        if ($this->target === 'web' && str_ends_with(strtolower($output), '.html') && !getenv('PHPN_WEB_NODE')) {
+            $app = $this->webAppInfo($file);
+            $this->webShell = $buildDir . '/' . md5($cFile) . '.shell.html';
+            file_put_contents($this->webShell, $this->webShellHtml($app, $this->useUi));
+        }
         try {
             $objs = $this->runtimeObjects();
             $flags = $this->baseFlags();
@@ -405,7 +420,14 @@ final class Driver
             $cmd = array_merge([$this->cc], $flags, ['-w', '-I', $this->root . '/runtime', $cFile], $objs,
                 ['-o', $output], $this->linkFlags());
             $this->run($cmd, 'C compilation failed (this is a phpn bug — please report it with the source file)');
+            if ($app !== null && $this->useUi) {
+                $this->writeWebApp($output, $app);
+            }
         } finally {
+            if ($this->webShell !== null) {
+                @unlink($this->webShell);
+                $this->webShell = null;
+            }
             if (!getenv('PHPN_KEEP_C')) {
                 @unlink($cFile);
             } else {
@@ -493,7 +515,13 @@ final class Driver
         $f = ['-sASYNCIFY', '-sASYNCIFY_STACK_SIZE=65536', '-sALLOW_MEMORY_GROWTH=1', '-sSTACK_SIZE=4194304',
             '-sEXIT_RUNTIME=1', '-sENVIRONMENT=web,node',
             '-sEXPORTED_RUNTIME_METHODS=FS', '-lidbfs.js',
-            '--shell-file', $this->root . '/runtime/web/shell.html', '--pre-js', $this->root . '/runtime/web/pre.js'];
+            '--shell-file', $this->webShell ?? $this->root . '/runtime/web/shell.html', '--pre-js', $this->root . '/runtime/web/pre.js'];
+        if ($this->webShell !== null && !getenv('PHPN_WEB_DEBUG') && ($this->appOptLevel ?? $this->optLevel) !== '-O0') {
+            // the page (.html) runs only in the browser: drop the node support code and minify the JS with
+            // Closure Compiler (index.js 114 -> ~60 KB); not for phpn dev (-O0), where the link has to be fast
+            $f[array_search('-sENVIRONMENT=web,node', $f, true)] = '-sENVIRONMENT=web';
+            $f = array_merge($f, ['--closure', '1']);
+        }
         if ($this->useUi) {
             foreach (['DejaVuSans.ttf', 'DejaVuSans-Bold.ttf'] as $font) {
                 foreach (['/usr/share/fonts/truetype/dejavu', $this->root . '/runtime/web'] as $dir) {
@@ -513,6 +541,188 @@ final class Driver
             $f = array_merge($f, ['-g2', '-sASSERTIONS=2']);
         }
         return $f;
+    }
+
+    /**
+     * Web app metadata, read from the sources without compiling: the window title (new App('Tasks') /
+     * new App(title: 'Tasks')), the theme colors (Theme(primary: '#7C3AED', bg: …)) and the icon.
+     * @return array{title: string, short: string, theme: string, bg: string, icon: ?string}
+     */
+    private function webAppInfo(string $file): array
+    {
+        $src = (string)@file_get_contents($file);
+        $dir = dirname(realpath($file) ?: $file);
+        $project = $dir;
+        while (!is_file("$project/phpn.json") && dirname($project) !== $project) {
+            $project = dirname($project);
+        }
+        if (!is_file("$project/phpn.json")) {
+            $project = $dir;
+        }
+        if (preg_match('/\bnew\s+[\w\\\\]*\bApp\s*\(\s*(?:title\s*:\s*)?([\'"])((?:\\\\.|(?!\1).)+)\1/s', $src, $m)) {
+            $title = stripslashes($m[2]);
+        } else {
+            $base = basename($file) === 'main.php' ? basename($project) : preg_replace('/\.php$/', '', basename($file));
+            $title = ucfirst(str_replace(['-', '_'], ' ', $base));
+        }
+        $color = function (string $key, string $default) use ($src): string {
+            if (!preg_match('/[\'"]?\b' . $key . '\b[\'"]?\s*(?::|=>)\s*[\'"]#([0-9a-f]{6}|[0-9a-f]{3})[\'"]/i', $src, $m)) {
+                return $default;
+            }
+            $h = strlen($m[1]) === 3 ? $m[1][0] . $m[1][0] . $m[1][1] . $m[1][1] . $m[1][2] . $m[1][2] : $m[1];
+            return '#' . strtoupper($h);
+        };
+        $json = is_file("$project/phpn.json") ? json_decode((string)file_get_contents("$project/phpn.json"), true) : null;
+        $icon = $this->webIcon;
+        if ($icon === null && is_array($json) && is_string($json['icon'] ?? null)) {
+            $icon = str_starts_with($json['icon'], '/') ? $json['icon'] : "$project/{$json['icon']}";
+        }
+        if ($icon === null && is_file("$project/icon.png")) {
+            $icon = "$project/icon.png";
+        }
+        if ($icon !== null && !is_file($icon)) {
+            throw new CompileError("icon not found: $icon");
+        }
+        return [
+            'title' => $title,
+            'short' => mb_strlen($title) <= 12 ? $title : mb_substr(preg_split('/[\s—–-]+/u', $title)[0], 0, 12),
+            'theme' => $color('primary', '#4F46E5'), // Theme::LIGHT defaults
+            'bg' => $color('bg', '#F3F4F8'),
+            'icon' => $icon,
+        ];
+    }
+
+    /** runtime/web/shell.html for this app: its title and, for UI apps, the PWA tags (manifest, icons, service worker) */
+    private function webShellHtml(array $app, bool $pwa): string
+    {
+        $html = (string)file_get_contents($this->root . '/runtime/web/shell.html');
+        if (!$pwa) {
+            $html = preg_replace('/[ \t]*<!-- phpn:pwa -->.*?<!-- \/phpn:pwa -->\n?/s', '', $html);
+        }
+        $esc = fn (string $s) => htmlspecialchars($s, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        return strtr($html, ['%PHPN_TITLE%' => $esc($app['title']), '%PHPN_THEME%' => $esc($app['theme'])]);
+    }
+
+    /**
+     * Installable web app (PWA) next to the page: manifest.webmanifest, icons and sw.js — a service worker that
+     * caches the page, .js, .wasm, manifest and icons (cache-first), so the app starts offline. The cache name
+     * contains a hash of those files: a new build installs a new cache and the old one is deleted.
+     */
+    private function writeWebApp(string $output, array $app): void
+    {
+        $dir = dirname($output);
+        $page = basename($output);
+        $base = preg_replace('/\.html$/i', '', $page);
+        $icons = $this->webIcons($dir, $app);
+        $manifest = [
+            'name' => $app['title'],
+            'short_name' => $app['short'],
+            'start_url' => $page === 'index.html' ? './' : "./$page",
+            'scope' => './',
+            'display' => 'standalone',
+            'background_color' => $app['bg'],
+            'theme_color' => $app['theme'],
+            'icons' => $icons,
+        ];
+        file_put_contents("$dir/manifest.webmanifest", json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n");
+        $files = [$page, "$base.js", "$base.wasm", "$base.data", 'manifest.webmanifest', 'apple-touch-icon.png'];
+        foreach ($icons as $i) {
+            $files[] = $i['src'];
+        }
+        $files = array_values(array_filter(array_unique($files), fn ($f) => is_file("$dir/$f")));
+        $hash = md5(implode('', array_map(fn ($f) => $f . md5_file("$dir/$f"), $files)));
+        if ($page === 'index.html') {
+            $files[] = './';
+        }
+        $sw = strtr((string)file_get_contents($this->root . '/runtime/web/sw.js'), [
+            '%PHPN_VERSION%' => substr($hash, 0, 12),
+            '%PHPN_FILES%' => json_encode($files, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+        ]);
+        file_put_contents("$dir/sw.js", $sw);
+    }
+
+    /**
+     * icon-192.png, icon-512.png (+ icon-maskable-512.png when generated) for the manifest, apple-touch-icon.png (180).
+     * From the app's icon (scaled, center-cropped to a square) or, without one, generated: the first letter of
+     * the title on the theme color. Without GD the icon (or phpn's default) is copied as it is.
+     * @return list<array{src: string, sizes: string, type: string, purpose?: string}>
+     */
+    private function webIcons(string $dir, array $app): array
+    {
+        $src = $app['icon'];
+        if (!function_exists('imagecreatetruecolor')) {
+            $src ??= $this->root . '/runtime/android/icon.png';
+            [$w, $h, $type] = @getimagesize($src) ?: [0, 0, 0];
+            if ($type !== IMAGETYPE_PNG) {
+                throw new CompileError("icon must be a PNG file (no GD to convert it): $src");
+            }
+            copy($src, "$dir/icon-192.png");
+            copy($src, "$dir/apple-touch-icon.png");
+            return [['src' => 'icon-192.png', 'sizes' => "{$w}x{$h}", 'type' => 'image/png']];
+        }
+        $save = function ($img, int $size, string $name) use ($dir): void {
+            $out = imagecreatetruecolor($size, $size);
+            imagealphablending($out, false);
+            imagesavealpha($out, true);
+            imagefill($out, 0, 0, imagecolorallocatealpha($out, 0, 0, 0, 127));
+            $sw = imagesx($img);
+            $sh = imagesy($img);
+            $side = min($sw, $sh);
+            imagecopyresampled($out, $img, 0, 0, intdiv($sw - $side, 2), intdiv($sh - $side, 2), $size, $size, $side, $side);
+            imagepng($out, "$dir/$name", 9);
+        };
+        $icons = [];
+        if ($src !== null) {
+            $img = @imagecreatefromstring((string)file_get_contents($src));
+            if ($img === false) {
+                throw new CompileError("icon is not an image (PNG, JPEG, WebP): $src");
+            }
+            imagealphablending($img, false);
+            imagesavealpha($img, true);
+            foreach ([192, 512] as $s) {
+                $save($img, $s, "icon-$s.png");
+                $icons[] = ['src' => "icon-$s.png", 'sizes' => "{$s}x$s", 'type' => 'image/png'];
+            }
+            $save($img, 180, 'apple-touch-icon.png');
+            return $icons;
+        }
+        $font = $this->root . '/runtime/web/DejaVuSans-Bold.ttf';
+        $letter = mb_strtoupper(mb_substr(trim($app['title']) ?: 'P', 0, 1));
+        $rgb = sscanf($app['theme'], '#%02x%02x%02x');
+        $make = function (bool $rounded) use ($font, $letter, $rgb) {
+            $n = 2048; // drawn 4x and scaled down: smooth corners
+            $img = imagecreatetruecolor($n, $n);
+            imagealphablending($img, false);
+            imagesavealpha($img, true);
+            $clear = imagecolorallocatealpha($img, 0, 0, 0, 127);
+            $bg = imagecolorallocate($img, ...$rgb);
+            imagefilledrectangle($img, 0, 0, $n - 1, $n - 1, $rounded ? $clear : $bg);
+            if ($rounded) {
+                $r = (int)($n * 0.22);
+                imagefilledrectangle($img, $r, 0, $n - 1 - $r, $n - 1, $bg);
+                imagefilledrectangle($img, 0, $r, $n - 1, $n - 1 - $r, $bg);
+                foreach ([[$r, $r], [$n - 1 - $r, $r], [$r, $n - 1 - $r], [$n - 1 - $r, $n - 1 - $r]] as [$cx, $cy]) {
+                    imagefilledellipse($img, $cx, $cy, 2 * $r, 2 * $r, $bg);
+                }
+            }
+            imagealphablending($img, true);
+            $size = $n * ($rounded ? 0.40 : 0.32); // maskable: inside the 80% safe zone
+            $b = imagettfbbox($size, 0, $font, $letter);
+            $x = (int)(($n - ($b[2] - $b[0])) / 2 - $b[0]);
+            $y = (int)(($n - ($b[1] - $b[7])) / 2 - $b[7]);
+            imagettftext($img, $size, 0, $x, $y, imagecolorallocate($img, 255, 255, 255), $font, $letter);
+            return $img;
+        };
+        $img = $make(true);
+        foreach ([192, 512] as $s) {
+            $save($img, $s, "icon-$s.png");
+            $icons[] = ['src' => "icon-$s.png", 'sizes' => "{$s}x$s", 'type' => 'image/png'];
+        }
+        $full = $make(false); // iOS rounds the corners itself and fills transparent ones with black
+        $save($full, 512, 'icon-maskable-512.png');
+        $save($full, 180, 'apple-touch-icon.png');
+        $icons[] = ['src' => 'icon-maskable-512.png', 'sizes' => '512x512', 'type' => 'image/png', 'purpose' => 'maskable'];
+        return $icons;
     }
 
     /** macOS (Homebrew): PCRE2 paths via pkg-config */

@@ -1,7 +1,8 @@
 // phpn (web): files persist in IndexedDB. The working directory is /data (IDBFS):
 // it is loaded before main() and written back while the app is idle and when the page is hidden.
-Module.preRun = Module.preRun || [];
-Module.preRun.push(function () {
+// Module['…'] for the properties emscripten reads: Closure Compiler (release builds) renames dotted ones.
+Module['preRun'] = Module['preRun'] || [];
+Module['preRun'].push(function () {
   if (typeof indexedDB === 'undefined' || typeof IDBFS === 'undefined') return; // node: plain MEMFS
   FS.mkdir('/data');
   FS.mount(IDBFS, { autoPersist: false }, '/data');

@@ -3,7 +3,24 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>phpn</title>
+<title>%PHPN_TITLE%</title>
+<!-- phpn:pwa -->
+<meta name="theme-color" content="%PHPN_THEME%">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="%PHPN_TITLE%">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<script>
+  // installable app: the service worker (sw.js) caches the app so it also starts offline (http(s) only, not file://)
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('sw.js').catch(function (e) { console.warn('phpn: service worker not registered', e); });
+    });
+  }
+</script>
+<!-- /phpn:pwa -->
 <style>
   html, body { margin: 0; height: 100%; background: #e5e7eb; }
   body { display: flex; align-items: center; justify-content: center; overflow: hidden; }

@@ -29,7 +29,7 @@ Run and build (defaults to main.php if no file is given):
   phpn dev [-O1] [file.php]                     Rebuild on file change and restart, preserving state (-O0 by default)
   phpn test [filter] [-O0]                      Compile and run the project's tests/*Test.php (or tests/*.php)
   phpn serve-web [dir] [--port 8000] [-o dist]  Build for the browser, serve it, rebuild and reload the page on change
-  phpn build <file.php> [-o output] [-O0|-O1|-O2|-O3] [--target native|android-arm64|windows-x64] [--ui x11|headless|win32|cocoa] [--cc compiler] [-v]
+  phpn build <file.php> [-o output] [-O0|-O1|-O2|-O3] [--target native|android-arm64|windows-x64|web] [--icon icon.png] [--ui x11|headless|win32|cocoa] [--cc compiler] [-v]
   phpn run --target android-arm64|windows-x64 <file.php>     (via qemu-aarch64 / wine)
   phpn apk <file.php> [-o app.apk] [--name "App name"]       Android app (ARM64, signed)
   phpn aab <file.php> [-o app.aab] ...                       App Bundle for Google Play
@@ -205,7 +205,7 @@ function runTests(Driver $driver, array $args): never
 {
     $filter = null;
     foreach ($args as $a) {
-        if (preg_match('/^-O[0-3s]$/', $a)) {
+        if (preg_match('/^-O[0-3sz]$/', $a)) {
             $driver->appOptLevel = $a;
         } else {
             $filter = $a;
@@ -405,7 +405,7 @@ try {
                 $a = array_shift($args);
                 if ($a === '-o') {
                     $out = array_shift($args) ?? fail('-o requires a value');
-                } elseif (preg_match('/^-O[0-3s]$/', $a)) {
+                } elseif (preg_match('/^-O[0-3sz]$/', $a)) {
                     $driver->optLevel = $a;
                 } elseif ($a === '--cc') {
                     $driver->cc = array_shift($args) ?? fail('--cc requires a value');
@@ -415,6 +415,8 @@ try {
                     $driver->setTarget(array_shift($args) ?? fail('--target requires a value'));
                 } elseif ($a === '--ui') {
                     $driver->uiBackend = array_shift($args) ?? fail('--ui requires a value (x11, headless, android)');
+                } elseif ($a === '--icon') {
+                    $driver->webIcon = array_shift($args) ?? fail('--icon requires a value');   // web app (PWA) icon
                 } elseif ($file === null) {
                     $file = $a;
                 } else {
@@ -515,7 +517,7 @@ try {
             break;
 
         case 'dev':
-            if (preg_match('/^-O[0-3s]$/', $args[0] ?? '')) {
+            if (preg_match('/^-O[0-3sz]$/', $args[0] ?? '')) {
                 $driver->appOptLevel = array_shift($args);
             }
             $file = entry(isset($args[0]) && (is_dir($args[0]) || str_ends_with($args[0], '.php')) ? array_shift($args) : null);

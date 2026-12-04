@@ -167,7 +167,7 @@ Full project: [`examples/tasks`](examples/tasks); layout: [Project](docs/project
 | Windows x64 | `--target windows-x64` | static `.exe` | 32/32 (wine) |
 | macOS | `phpn build main.php` | Mach-O | CI |
 | iOS (experimental) | `phpn ios` | Xcode project (XcodeGen), built on a Mac | not yet tested on hardware |
-| Web | `--target web` | `.html` + `.js` + `.wasm` (canvas, IndexedDB) | 30/30 (node) |
+| Web | `--target web` | `.html` + `.js` + `.wasm` (canvas, IndexedDB, installable PWA) | 31/31 (node) |
 
 On ARM64/Windows, 4 tests are native-only (PostgreSQL/MySQL, `fork`); on the web, 5 (also sockets).
 
