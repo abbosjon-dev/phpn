@@ -2,14 +2,21 @@
 
 | Buyruq | Vazifasi |
 |---|---|
-| `phpn run <fayl> [args]` | Kompilyatsiya va ishga tushirish (`.php`, `.phpn`, `.tpl`) |
-| `phpn build <fayl> -o <nom>` | Binary yaratish |
-| `phpn dev [main.tpl]` | Fayl o'zgarsa qayta yig'ish, holatni saqlab qayta ishga tushirish → [Hot reload](vositalar/hot-reload.md) |
+| `phpn new <nom>` | Yangi loyiha: `main.php`, `server.php`, `app/`, `views/`, `lang/` → [Loyiha](loyiha.md) |
+| `phpn make:page <Nom>` | `views/pages/Nom.tpl` |
+| `phpn make:component <Nom>` | `views/components/Nom.tpl` |
+| `phpn make:view <Nom>` | `views/web/Nom.tpl` (HTML) |
+| `phpn make:store <Nom>` | `app/Stores/Nom.php` |
+| `phpn make:controller <Nom>` | `app/Controllers/Nom.php` (`Admin/User` — ichki namespace) |
+| `phpn make:model <Nom>` | `app/Models/Nom.php` |
+| `phpn run [fayl.php] [args]` | Kompilyatsiya va ishga tushirish (fayl berilmasa — `main.php`) |
+| `phpn build [fayl.php] -o <nom>` | Binary yaratish |
+| `phpn dev [fayl.php]` | Fayl o'zgarsa qayta yig'ish, holatni saqlab qayta ishga tushirish → [Hot reload](vositalar/hot-reload.md) |
 | `phpn apk <fayl> -o app.apk` | Imzolangan Android APK |
 | `phpn aab <fayl> -o app.aab` | Google Play uchun App Bundle |
 | `phpn check <fayl> [--format=json]` | Faqat tekshirish (muharrirlar uchun JSON) |
 | `phpn emit-c <fayl>` | Generatsiya qilingan C kod |
-| `phpn emit-php <fayl.tpl\|.phpn>` | `.tpl`/`.phpn` qanday PHP'ga aylanishi |
+| `phpn emit-php <shablon.tpl>` | Shablon qanday PHP'ga aylanishi |
 | `phpn init [nom]` | `phpn.json` yaratish |
 | `phpn install` | Bog'liqliklarni `vendor/`ga o'rnatish |
 

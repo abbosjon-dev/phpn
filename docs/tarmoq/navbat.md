@@ -3,12 +3,14 @@
 `queue: true` bilan yozish so'rovi tarmoq bo'lmasa diskdagi navbatga tushadi va keyin yuboriladi.
 
 ```php
-$api = http($server)
-$api->post('/api/vazifalar', ['matn' => 'Non olish'], queue: true)
-if ($api->queued) toast("Navbatga qo'shildi — tarmoq qaytganda yuboriladi")
+$api = http($server);
+$api->post('/api/vazifalar', ['matn' => 'Non olish'], queue: true);
+if ($api->queued) {
+    toast("Navbatga qo'shildi — tarmoq qaytganda yuboriladi");
+}
 
 // keyinroq (masalan, ilova ochilganda yoki tugma bosilganda)
-$n = $api->flush()   // yuborilganlar soni; -1 — tarmoq hali yo'q
+$n = $api->flush();   // yuborilganlar soni; -1 — tarmoq hali yo'q
 ```
 
 | Xossa / metod | Ma'nosi |

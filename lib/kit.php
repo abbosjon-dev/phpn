@@ -1,5 +1,5 @@
 <?php
-// phpn kit: .tpl/.phpn loyihalari uchun umumiy yordamchi funksiyalar (global nomlar fazosi).
+// phpn kit: loyihalar uchun umumiy yordamchi funksiyalar (global nomlar fazosi).
 
 /** shartga mos elementlar (kalitlar qayta raqamlanadi): filter($vazifalar, fn ($v) => !$v['tayyor']) */
 function filter(array $items, ?callable $fn = null): array

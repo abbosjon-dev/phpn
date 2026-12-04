@@ -1,8 +1,8 @@
 # Android
 
 ```bash
-bin/phpn apk main.tpl -o vazifalar.apk --name "Vazifalar"
-bin/phpn aab main.tpl -o vazifalar.aab --name "Vazifalar" --package uz.misol.vazifalar --icon icon.png \
+bin/phpn apk main.php -o vazifalar.apk --name "Vazifalar"
+bin/phpn aab main.php -o vazifalar.aab --name "Vazifalar" --package uz.misol.vazifalar --icon icon.png \
     --version-code 3 --version-name 1.2 --keystore release.jks --alias upload
 bin/phpn build --target android-arm64 app.php -o app   # statik ARM64 binary
 bin/phpn run --target android-arm64 app.php            # qemu-aarch64 orqali

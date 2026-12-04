@@ -8,7 +8,7 @@ phpn install               # bog'liqliklar → vendor/, phpn.lock
 ```json
 {
   "name": "men/loyiha",
-  "autoload": { "psr-4": { "App\\": "src/" } },
+  "autoload": { "psr-4": { "App\\": "app/" } },
   "require": {
     "men/matn": { "path": "../matn-kutubxona" },
     "men/util": { "git": "https://github.com/men/util", "ref": "v1.2" }

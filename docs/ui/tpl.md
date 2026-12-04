@@ -1,20 +1,13 @@
 # Shablonlar (.tpl)
 
-`.tpl` — UI, server marshrutlari va HTML sahifalar uchun belgilash (markup) fayli. Mantiq `{script}` ichida PHP'da
-yoziladi. Har hodisadan keyin daraxt holatdan qayta quriladi, vidjetlar joyi (yoki `key`) bo'yicha qayta ishlatiladi — fokus, aylantirish va
-animatsiya saqlanadi. Natijani ko'rish: `phpn emit-php fayl.tpl`.
+`.tpl` — ekran tuzilishi: vidjetlar daraxti. Shablonlar `views/` papkasida turadi:
+`views/pages` (sahifalar), `views/components` (komponentlar), `views/web` (HTML, server uchun → [Server](../server/server.md#html-shablonlar)).
+Mantiq — oddiy PHP: `{script}` ichida yoki `app/` dagi klasslarda.
 
-## Ilova kirishi
+Har hodisadan keyin daraxt holatdan qayta quriladi, vidjetlar joyi (yoki `key`) bo'yicha qayta ishlatiladi — fokus,
+aylantirish va animatsiya saqlanadi. Shablon qanday PHP'ga aylanishini ko'rish: `phpn emit-php views/pages/Bosh.tpl`.
 
-```smarty
-{app title="Vazifalar" theme=mavzu() transition=slide}
-    {provide VazifaStore}
-    {route "/"            page=Bosh}
-    {route "/vazifa/{id}" page=Tafsilot}   {* {props int $id} ga uzatiladi *}
-{/app}
-```
-
-`{app}` atributlari: `title`, `width`, `height`, `theme`, `version`, `locale`, `transition` (`slide|fade|none`).
+Sahifa marshrutga `main.php` da ulanadi: `$app->route('/vazifa/{id}', 'pages/Tafsilot')` → [Loyiha](../loyiha.md#mainphp).
 
 ## Sintaksis
 
@@ -35,7 +28,7 @@ animatsiya saqlanadi. Natijani ko'rish: `phpn emit-php fayl.tpl`.
 
 ## Komponent
 
-`components/VazifaKarta.tpl`:
+`views/components/VazifaKarta.tpl`:
 
 ```smarty
 {props Vazifa $v, ?callable $bosildi = null}
@@ -53,11 +46,40 @@ animatsiya saqlanadi. Natijani ko'rish: `phpn emit-php fayl.tpl`.
 |---|---|
 | `{props Tur $x, ?callable $f = null}` | tashqaridan keladigan qiymatlar (tipli) |
 | `{state $a = ''}` | komponentning o'z holati |
-| `{use Store as $s}` | `{provide}` qilingan store |
+| `{use Store as $s}` | `main.php` da `$app->provide(new Store())` qilingan store |
 | `{slot}` | chaqiruvchi ichiga yozgan kontent |
-| `{script}…{/script}` | `.phpn` funksiyalari; `$state` va `$props` o'zgaruvchi sifatida ko'rinadi |
+| `{script}…{/script}` | PHP metodlar; props, state va store'lar `$nom` bilan, boshqa metodlar `nom()` bilan chaqiriladi |
 
 Chaqirish: `{VazifaKarta v=$v}…{/VazifaKarta}`.
+
+Shablonda `app/` klasslari qisqa nomi bilan ishlatiladi (`Vazifa`, `Vazifa::USTUVORLIK`) — `use` avtomatik qo'shiladi.
+
+## {script}
+
+Oddiy PHP: komponent klassining metodlari.
+
+```smarty
+{use VazifaStore as $vs}
+{state $matn = '', $xato = ''}
+
+{input bind=$matn enter=qosh}
+{if $xato}{text color=danger}{$xato}{/text}{/if}
+
+{script}
+function qosh(): void
+{
+    if (mb_strlen($matn) < 2) {
+        $xato = 'Juda qisqa';
+        return;
+    }
+    $vs->qosh($matn);
+    $matn = $xato = '';
+}
+{/script}
+```
+
+`$matn` → `$this->matn`, `$vs` → `$this->vs`, `qosh()` → `$this->qosh()` avtomatik. Kattaroq mantiq store yoki
+`app/` klassiga chiqariladi.
 
 ## Modifikatorlar
 

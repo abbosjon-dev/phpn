@@ -37,7 +37,6 @@ nav:
       - Loyiha tuzilishi: loyiha.md
   - Til:
       - PHP qo'llab-quvvatlashi: til/php.md
-      - .phpn dialekti: til/phpn.md
       - Standart kutubxona: til/stdlib.md
       - Cheklovlar: til/cheklovlar.md
   - UI:
@@ -55,7 +54,7 @@ nav:
       - WebSocket: tarmoq/websocket.md
       - HTTPS (TLS): tarmoq/tls.md
   - Server:
-      - server.tpl: server/server-tpl.md
+      - server.php: server/server.md
       - HTTP server (PHP API): server/http-server.md
       - Ma'lumotlar bazasi: server/db.md
   - Platformalar:

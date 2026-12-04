@@ -1,10 +1,10 @@
 # Hot reload
 
 ```bash
-bin/phpn dev main.tpl
+bin/phpn dev            # main.php
 ```
 
-Loyiha fayli (`.tpl`, `.phpn`, `.php`, `lang/*.json`) o'zgarsa — qayta yig'iladi va holat saqlanib qayta ishga tushadi.
+Loyiha fayli (`.php`, `.tpl`, `lang/*.json`) o'zgarsa — qayta yig'iladi va holat saqlanib qayta ishga tushadi.
 
 | Saqlanadi | |
 |---|---|

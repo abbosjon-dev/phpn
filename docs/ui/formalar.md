@@ -9,8 +9,9 @@
 {button primary full click={$f->submit(saqla)}}Qo'shish{/button}
 
 {script}
-fn saqla(array $d) {
-    $vs->qosh($d['matn'], $d['ustuvorlik'], $d['muddat'])
+function saqla(array $d): void
+{
+    $vs->qosh($d['matn'], $d['ustuvorlik'], $d['muddat']);
 }
 {/script}
 ```
@@ -50,8 +51,10 @@ Serverdagi `$r->validate()` bilan bir xil (`validate_rules()`): bitta qoida ikka
 
 ```php
 try {
-    http($url)->post('/api/vazifalar', $d)
+    http($url)->post('/api/vazifalar', $d);
 } catch (FetchError $e) {
-    if ($e->status === 422) $f->serverErrors($e->fields())
+    if ($e->status === 422) {
+        $f->serverErrors($e->fields());
+    }
 }
 ```

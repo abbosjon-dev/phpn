@@ -2,7 +2,7 @@
 
 ```bash
 brew install php pcre2 pkg-config
-bin/phpn build main.tpl -o ilova
+bin/phpn build main.php -o ilova
 ```
 
 Clang, Mach-O. Generatorlar ARM64 va x86_64 uchun. UI — Cocoa (NSWindow + CGImage, Retina, trackpad).

@@ -1,0 +1,4 @@
+{
+    "name": "test/35_i18n",
+    "autoload": {"psr-4": {"App\\": "app/"}}
+}

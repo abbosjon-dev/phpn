@@ -14,7 +14,7 @@ xato: Call to undefined function strlenn()
   = yordam: balki `strlen()` demoqchisiz?
 ```
 
-`.tpl`/`.phpn` xatolari asl fayl va qatorga ko'rsatiladi. Ranglar: `PHPN_COLOR=1` / `NO_COLOR`.
+Shablon (`.tpl`) xatolari asl fayl va qatorga ko'rsatiladi. Ranglar: `PHPN_COLOR=1` / `NO_COLOR`.
 Muharrir uchun: `phpn check fayl --format=json`.
 
 ## Ishlash vaqtidagi xatolar

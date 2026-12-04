@@ -1,12 +1,12 @@
 # HTTP klient
 
 ```php
-$api = http('https://api.misol.uz')->withToken($token)
+$api = http('https://api.misol.uz')->withToken($token);
 
-$list = $api->get('/vazifalar', ['sahifa' => 2])          // GET ?sahifa=2 → massiv (JSON)
-$v    = $api->post('/vazifalar', ['matn' => 'Non olish'])  // body JSON
-$api->patch("/vazifalar/$id", ['tayyor' => true])
-$api->delete("/vazifalar/$id")
+$list = $api->get('/vazifalar', ['sahifa' => 2]);          // GET ?sahifa=2 → massiv (JSON)
+$v    = $api->post('/vazifalar', ['matn' => 'Non olish']);  // body JSON
+$api->patch("/vazifalar/$id", ['tayyor' => true]);
+$api->delete("/vazifalar/$id");
 ```
 
 `http($base)` bir xil manzil uchun bitta klientni qaytaradi. Javob JSON bo'lsa massivga, aks holda satrga aylanadi.
@@ -38,9 +38,11 @@ $api->delete("/vazifalar/$id")
 ## Offline kesh
 
 ```php
-$list = $api->get('/vazifalar', cache: true)
-if ($api->offline) toast("Tarmoq yo'q — saqlangan ma'lumot")
-$api->cachedAt('/vazifalar')   // keshlangan vaqt (timestamp) yoki null
+$list = $api->get('/vazifalar', cache: true);
+if ($api->offline) {
+    toast("Tarmoq yo'q — saqlangan ma'lumot");
+}
+$api->cachedAt('/vazifalar');   // keshlangan vaqt (timestamp) yoki null
 ```
 
 Muvaffaqiyatli javob diskka yoziladi; tarmoq yo'q bo'lsa oxirgisi qaytadi va `$api->offline === true`.

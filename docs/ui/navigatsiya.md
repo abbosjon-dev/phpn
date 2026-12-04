@@ -2,15 +2,16 @@
 
 ## Marshrutlar
 
-```smarty
-{app transition=slide}
-    {route "/"            page=Bosh}
-    {route "/vazifa/{id}" page=Tafsilot}
-    {route "/sozlamalar"  page=Sozlamalar}
-{/app}
+```php
+// main.php
+$app = new App(title: 'Vazifalar', transition: 'slide');
+$app->route('/', 'pages/Bosh');
+$app->route('/vazifa/{id}', 'pages/Tafsilot');
+$app->route('/sozlamalar', 'pages/Sozlamalar');
+$app->run();
 ```
 
-`{id}` sahifaning `{props int $id}` ga uzatiladi.
+`{id}` sahifaning `{props int $id}` ga uzatiladi (tur bo'yicha o'giriladi).
 
 | Funksiya | Vazifasi |
 |---|---|
@@ -54,7 +55,7 @@ Stekdagi sahifalarning holati (aylantirish, `{state}`, forma) saqlanadi.
 
 | Qayerda | Qanday |
 |---|---|
-| Sahifa o'tishi | `{app transition=slide\|fade\|none}` (300 ms) |
+| Sahifa o'tishi | `new App(transition: 'slide'\|'fade'\|'none')` (300 ms) |
 | Ro'yxat | `{list … animate}` — yangi qatorlar surilib kiradi |
 | Overlay | dialog/sheet/menyu paydo bo'ladi va yo'qoladi |
 | Tablar | ko'rsatkich chizig'i suriladi |

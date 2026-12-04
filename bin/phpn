@@ -9,30 +9,37 @@ use Phpn\CompileError;
 use Phpn\Driver;
 
 const USAGE = <<<TXT
-phpn — PHP sintaksisidagi kodni native dasturga kompilyatsiya qiluvchi vosita
+phpn — PHP kodini native dasturga kompilyatsiya qiluvchi vosita (Linux, Windows, macOS, Android)
 
-Foydalanish:
+Loyiha:
+  phpn new <nom>                Yangi loyiha: main.php, server.php, app/, views/, lang/
+  phpn make:page <Nom>          views/pages/Nom.tpl       (UI sahifa)
+  phpn make:component <Nom>     views/components/Nom.tpl  (UI komponent)
+  phpn make:view <Nom>          views/web/Nom.tpl         (HTML shablon)
+  phpn make:store <Nom>         app/Stores/Nom.php        (holat ombori)
+  phpn make:controller <Nom>    app/Controllers/Nom.php   (server handler'lari)
+  phpn make:model <Nom>         app/Models/Nom.php
+
+Ishga tushirish va yig'ish (fayl berilmasa — main.php):
+  phpn run [fayl.php] [argumentlar...]          Yig'ish va ishga tushirish
+  phpn dev [fayl.php]                           Fayl o'zgarsa — qayta yig'ib, holatni saqlab qayta ishga tushirish
   phpn build <fayl.php> [-o chiqish] [-O0|-O1|-O2|-O3] [--target native|android-arm64|windows-x64] [--ui x11|headless|win32|cocoa] [--cc kompilyator] [-v]
-  phpn run [--target android-arm64|windows-x64] <fayl.php> [argumentlar...]   (qemu-aarch64 / wine orqali)
-  phpn apk <fayl.php> [-o ilova.apk] [--name "Ilova nomi"]      Android ilovasi (ARM64, imzolangan)
-  phpn aab <fayl.php> [-o ilova.aab] ...                        Google Play uchun App Bundle
+  phpn run --target android-arm64|windows-x64 <fayl.php>     (qemu-aarch64 / wine orqali)
+  phpn apk <fayl.php> [-o ilova.apk] [--name "Ilova nomi"]   Android ilovasi (ARM64, imzolangan)
+  phpn aab <fayl.php> [-o ilova.aab] ...                     Google Play uchun App Bundle
      apk/aab parametrlari: --package uz.men.ilova  --icon ikonka.png  --version-code 2  --version-name 1.1
        --permission CAMERA (bir necha marta)  --keystore release.jks --alias kalit  (parol: PHPN_KS_PASS, PHPN_KEY_PASS)
-  phpn emit-c <fayl.php>        Generatsiya qilingan C kodni chiqarish
-  phpn emit-php <fayl.tpl|.phpn> .tpl/.phpn fayl qanday PHP'ga o'girilishini ko'rsatish
-  phpn dev [main.tpl]           Ishga tushirish va fayl o'zgarsa — qayta yig'ib, qayta ishga tushirish
 
-Loyiha (.tpl — UI/server belgilash, .phpn/.php — kod):
-  phpn run main.tpl             ilova (main.tpl: {app}{route ...}{/app})
-  phpn run server.tpl           server (server.tpl: {server port=8080}{get "/x" do=Api::x}{/server})
-  phpn apk main.tpl             Android ilovasi
+Vositalar:
   phpn check <fayl.php> [--format=json]   Faqat tekshirish (json: muharrirlar uchun)
-  phpn init [nom]               Joriy papkada phpn.json yaratish
-  phpn install                  phpn.json'dagi bog'liqliklarni vendor/ ga o'rnatish
+  phpn emit-c <fayl.php>                  Generatsiya qilingan C kod
+  phpn emit-php <shablon.tpl>             Shablon qanday PHP'ga o'girilishi
+  phpn init [nom]                         Joriy papkada phpn.json yaratish
+  phpn install                            phpn.json'dagi bog'liqliklarni vendor/ ga o'rnatish
 
 Muhit o'zgaruvchilari:
-  CC           C kompilyator (standart: cc). Masalan, Android NDK clang.
-  CFLAGS       Qo'shimcha C flaglari (masalan, --target=aarch64-linux-android24)
+  CC           C kompilyator (standart: cc)
+  CFLAGS       Qo'shimcha C flaglari
   PHPN_CACHE   Runtime keshi joylashuvi
   PHPN_KEEP_C  1 bo'lsa, generatsiya qilingan .c fayl o'chirilmaydi
 
@@ -44,16 +51,38 @@ function fail(string $msg, int $code = 1): never
     exit($code);
 }
 
-/** chiqish fayli nomi: main.tpl -> papka nomi, server.tpl -> papka-server, a.php -> a */
+/** chiqish fayli nomi: main.php -> papka nomi, server.php -> papka-server, a.php -> a */
 function outName(string $file): string
 {
     $base = basename($file);
     $dir = basename(dirname(realpath($file) ?: $file));
     return match ($base) {
-        'main.tpl' => $dir,
-        'server.tpl' => "$dir-server",
-        default => preg_replace('/\.(php|phpn|tpl)$/', '', $base),
+        'main.php' => $dir,
+        'server.php' => "$dir-server",
+        default => preg_replace('/\.php$/', '', $base),
     };
+}
+
+/** fayl berilmasa yoki papka berilsa — main.php */
+function entry(?string $file): string
+{
+    if ($file === null || is_dir($file)) {
+        $dir = $file ?? '.';
+        is_file("$dir/main.php") || fail("main.php topilmadi ($dir). Fayl ko'rsating: phpn run server.php\n\n" . USAGE);
+        return "$dir/main.php";
+    }
+    return $file;
+}
+
+/** eng yaqin phpn.json joylashgan papka */
+function projectDir(): string
+{
+    $dir = getcwd();
+    while (!is_file("$dir/phpn.json") && dirname($dir) !== $dir) {
+        $dir = dirname($dir);
+    }
+    is_file("$dir/phpn.json") || fail('phpn.json topilmadi — loyiha ildizida ishga tushiring (yoki: phpn new <nom>)');
+    return $dir;
 }
 
 /** loyiha fayllarining eng so'nggi o'zgarish vaqti */
@@ -62,7 +91,7 @@ function latestMtime(string $root): int
     $max = 0;
     $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
     foreach ($it as $f) {
-        if (preg_match('/\.(php|phpn|tpl|json)$/', $f->getFilename()) && !str_contains($f->getPathname(), '/vendor/')) {
+        if (preg_match('/\.(php|tpl|json)$/', $f->getFilename()) && !str_contains($f->getPathname(), '/vendor/')) {
             $max = max($max, $f->getMTime());
         }
     }
@@ -146,7 +175,7 @@ try {
                     fail("unknown argument: $a");
                 }
             }
-            $file ?? fail(USAGE);
+            $file = entry($file);
             $out ??= outName($file);
             $driver->build($file, $out);
             break;
@@ -161,7 +190,7 @@ try {
                     $driver->uiBackend = $val;
                 }
             }
-            $file = array_shift($args) ?? fail(USAGE);
+            $file = entry(isset($args[0]) && (is_dir($args[0]) || str_ends_with($args[0], '.php')) ? array_shift($args) : null);
             $bin = sys_get_temp_dir() . '/phpn-run-' . getmypid() . '-' . bin2hex(random_bytes(4));
             $bin = $driver->build($file, $bin);
             $runner = match ($driver->target) {
@@ -197,7 +226,7 @@ try {
                     $file = $a;
                 }
             }
-            $file ?? fail(USAGE);
+            $file = entry($file);
             $base = outName($file);
             $out ??= "$base.$cmd";
             $driver->buildApk($file, $out, $name ?? ucfirst($base), $opt);
@@ -211,7 +240,7 @@ try {
             break;
 
         case 'dev':
-            $file = array_shift($args) ?? (is_file('main.tpl') ? 'main.tpl' : (is_file('server.tpl') ? 'server.tpl' : fail(USAGE)));
+            $file = entry(isset($args[0]) && (is_dir($args[0]) || str_ends_with($args[0], '.php')) ? array_shift($args) : null);
             dev($driver, $file, $args);
             break;
 
@@ -242,6 +271,26 @@ try {
             }
             break;
 
+        case 'new':
+            $dir = array_shift($args) ?? fail("phpn new <nom>");
+            $files = Phpn\Scaffold::project($dir);
+            echo "Loyiha yaratildi: $dir\n";
+            foreach ($files as $f) {
+                echo '  ', substr($f, strlen($dir) + 1), "\n";
+            }
+            echo "\n  cd $dir\n  phpn run              # ilova\n  phpn run server.php   # server\n";
+            break;
+
+        case 'make:page':
+        case 'make:component':
+        case 'make:view':
+        case 'make:store':
+        case 'make:controller':
+        case 'make:model':
+            $name = array_shift($args) ?? fail("phpn $cmd <Nom>");
+            echo 'Yaratildi: ', Phpn\Scaffold::make(substr($cmd, 5), $name, projectDir()), "\n";
+            break;
+
         case 'init':
             if (is_file('phpn.json')) {
                 fail('phpn.json allaqachon mavjud');
@@ -249,10 +298,10 @@ try {
             $name = $args[0] ?? (get_current_user() . '/' . basename(getcwd()));
             file_put_contents('phpn.json', json_encode([
                 'name' => $name,
-                'autoload' => ['psr-4' => ['App\\' => 'src/']],
+                'autoload' => ['psr-4' => ['App\\' => 'app/']],
                 'require' => new stdClass(),
             ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
-            @mkdir('src');
+            @mkdir('app');
             echo "phpn.json yaratildi ($name)\n";
             break;
 

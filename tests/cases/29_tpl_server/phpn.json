@@ -1,0 +1,4 @@
+{
+    "name": "test/tpl-server",
+    "autoload": {"psr-4": {"App\\": "app/"}}
+}

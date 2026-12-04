@@ -6,12 +6,12 @@ SQLite ustidagi qisqa API (ilovada ham, serverda ham). Sxema `table()` bilan e'l
 yangi ustunlar keyinroq qo'shilsa — `ALTER TABLE` avtomatik.
 
 ```php
-db()->table('vazifa', id: 'pk', matn: 'text', tayyor: 'bool = false', yaratilgan: 'now', ustuvorlik: "text = 'orta'")
+db()->table('vazifa', id: 'pk', matn: 'text', tayyor: 'bool = false', yaratilgan: 'now', ustuvorlik: "text = 'orta'");
 
-$v = db()->vazifa->create(matn: 'Non olish')
-db()->vazifa->update($v['id'], tayyor: true)
-db()->vazifa->where('tayyor', false)->latest()->page(2)->all()
-db()->vazifa->delete($id)
+$v = db()->vazifa->create(matn: 'Non olish');
+db()->vazifa->update($v['id'], tayyor: true);
+db()->vazifa->where('tayyor', false)->latest()->page(2)->all();
+db()->vazifa->delete($id);
 ```
 
 | Ustun turi | SQLite |
@@ -36,7 +36,7 @@ db()->vazifa->delete($id)
 | `create(...)`, `update($id, ...)`, `delete($id)` | yozish |
 
 Xom SQL: `db()->sql('SELECT … WHERE id = ?', [$id])`. Tranzaksiya: `db()->transaction(fn () => …)`.
-Fayl: serverda `{server db="x.db"}`, aks holda `PHPN_DB` yoki joriy papkadagi `app.db`.
+Fayl: serverda `new Server(db: 'x.db')`, aks holda `PHPN_DB` yoki joriy papkadagi `app.db`.
 
 ## PDO
 

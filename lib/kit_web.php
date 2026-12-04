@@ -1,7 +1,7 @@
 <?php
-// phpn kit (server): db(), abort()
+// phpn kit (server): db(), abort(), view(), broadcast()
 
-/** standart ma'lumotlar bazasi: {server db="..."} yoki PHPN_DB, bo'lmasa app.db (SQLite) */
+/** standart ma'lumotlar bazasi: new Server(db: '...') yoki PHPN_DB, bo'lmasa app.db (SQLite) */
 function db(): \Phpn\Web\Db
 {
     return \Phpn\Web\Db::$default ?? \Phpn\Web\Db::connect(getenv('PHPN_DB') ?: 'app.db');
@@ -22,4 +22,10 @@ function broadcast(string $path, mixed $data): int
 {
     $s = \Phpn\Web\Site::$server;
     return $s === null ? 0 : $s->broadcast($path, is_string($data) ? $data : json_encode($data, JSON_UNESCAPED_UNICODE));
+}
+
+/** HTML javob: return view('web/Bosh', ['vazifalar' => $v]) — views/web/Bosh.tpl */
+function view(string $name, array $data = []): \Phpn\Http\Response
+{
+    return \Phpn\Http\Response::html(\Phpn\Web\Site::view($name, $data));
 }

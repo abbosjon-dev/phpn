@@ -1,6 +1,6 @@
 # HTTP server (PHP API)
 
-`server.tpl` shu API'ga kompilyatsiya qilinadi. To'g'ridan-to'g'ri ham ishlatsa bo'ladi.
+`Phpn\Server` ([server.php](server.md)) shu API ustiga qurilgan. Kontrollersiz, closure'lar bilan to'g'ridan-to'g'ri ham ishlatsa bo'ladi.
 
 ```php
 use Phpn\Http\{Server, Request, WebSocket};

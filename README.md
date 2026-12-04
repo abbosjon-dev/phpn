@@ -1,6 +1,6 @@
 # phpn
 
-PHP sintaksisidagi kodni C orqali **native binary**ga aylantiruvchi kompilyator. Interpretator kerak emas.
+PHP kodini C orqali **native binary**ga aylantiruvchi kompilyator. Interpretator kerak emas.
 Bitta manbadan Linux, Windows, macOS desktop dasturi, Android ilovasi (APK/AAB) va server yig'iladi.
 
 **[Hujjatlar →](docs/index.md)**
@@ -11,18 +11,82 @@ Bitta manbadan Linux, Windows, macOS desktop dasturi, Android ilovasi (APK/AAB) 
 
 ```bash
 git clone https://github.com/abbosjon-dev/phpn && cd phpn
-bin/phpn run examples/salom.php              # konsol dastur
-bin/phpn run examples/vazifalar/main.tpl     # UI ilova
-bin/phpn run examples/vazifalar/server.tpl   # server (http://localhost:8080)
-bin/phpn apk examples/vazifalar/main.tpl     # Android APK
+bin/phpn run examples/salom.php                # konsol dastur
+bin/phpn run examples/vazifalar                # UI ilova (main.php)
+bin/phpn run examples/vazifalar/server.php     # server (http://localhost:8080)
+bin/phpn apk examples/vazifalar/main.php       # Android APK
+bin/phpn new mening-ilovam                     # yangi loyiha
 ```
 
 Talablar: PHP 8.1+, GCC yoki Clang. Batafsil: [O'rnatish](docs/boshlash.md).
 
-## Misol
+## Loyiha
+
+Backend va mantiq — oddiy PHP. Ekranlar — `views/` dagi `.tpl` shablonlar.
+
+```
+mening-ilovam/
+├── phpn.json          autoload: {"psr-4": {"App\\": "app/"}}
+├── main.php           ilova: App, store'lar, marshrutlar
+├── server.php         server: marshrutlar -> kontrollerlar
+├── app/               Models/, Stores/, Controllers/ (PHP klasslar)
+├── views/             pages/, components/ (UI), web/ (HTML)
+└── lang/              uz.json, en.json
+```
+
+```php
+<?php
+// main.php
+
+use App\Stores\VazifaStore;
+use Phpn\App;
+
+$app = new App(title: 'Vazifalar', theme: Theme(primary: '#7C3AED'));
+$app->provide(new VazifaStore());
+$app->route('/', 'pages/Bosh');
+$app->route('/vazifa/{id}', 'pages/Tafsilot');
+$app->run();
+```
+
+```php
+<?php
+// app/Stores/VazifaStore.php
+
+namespace App\Stores;
+
+use Phpn\Store;
+
+class VazifaStore extends Store
+{
+    public array $vazifalar = [];
+
+    public function __construct()
+    {
+        db()->table('vazifa', id: 'pk', matn: 'text', tayyor: 'bool = false');
+        $this->yukla();
+    }
+
+    public function yukla(): void
+    {
+        $this->vazifalar = db()->vazifa->latest()->all();
+    }
+
+    public function qosh(string $matn): void
+    {
+        db()->vazifa->create(matn: $matn);
+        $this->yukla();
+    }
+
+    public function ochir(int $id): void
+    {
+        db()->vazifa->delete($id);
+        $this->yukla();
+    }
+}
+```
 
 ```smarty
-{* pages/Bosh.tpl *}
+{* views/pages/Bosh.tpl *}
 {use VazifaStore as $vs}
 {state $yangi = ''}
 
@@ -37,39 +101,42 @@ Talablar: PHP 8.1+, GCC yoki Clang. Batafsil: [O'rnatish](docs/boshlash.md).
 {/scaffold}
 
 {script}
-fn qosh() {
-    $vs->qosh($yangi)
-    $yangi = ''
+function qosh(): void
+{
+    $vs->qosh($yangi);
+    $yangi = '';
 }
 {/script}
 ```
 
 ```php
-// stores/VazifaStore.phpn
-class VazifaStore extends Store {
-    state array $vazifalar = []
+<?php
+// server.php — kontroller metodlari parametrlari nomi bo'yicha to'ldiriladi ({id}, query, JSON)
 
-    fn __construct() {
-        db()->table('vazifa', id: 'pk', matn: 'text', tayyor: 'bool = false')
-        $this->yukla()
-    }
-    fn yukla() => $this->vazifalar = db()->vazifa->latest()->all()
-    fn qosh(string $matn) => db()->vazifa->create(matn: $matn) && $this->yukla()
-    fn ochir(int $id) => db()->vazifa->delete($id) && $this->yukla()
-}
+use App\Controllers\VazifaController;
+use Phpn\Server;
+
+$server = new Server(port: 8080, db: 'vazifalar.db');
+$server->get('/api/vazifalar', [VazifaController::class, 'index']);
+$server->post('/api/vazifalar', [VazifaController::class, 'store']);
+$server->run();
 ```
 
-Kirish fayli `main.tpl`: `{app}{provide VazifaStore}{route "/" page=Bosh}{/app}`, tarjimalar — `lang/uz.json`.
-To'liq loyiha: [`examples/vazifalar`](examples/vazifalar).
+Generatorlar: `phpn make:page`, `make:component`, `make:view`, `make:store`, `make:controller`, `make:model`.
+To'liq loyiha: [`examples/vazifalar`](examples/vazifalar), tuzilish: [Loyiha](docs/loyiha.md).
+
+![Kod va natija](docs/screenshots/vazifalar-code.png)
 
 ## Target'lar
 
 | Target | Buyruq | Natija | Testlar |
 |---|---|---|---|
-| Linux x86_64 | `phpn build app.php` | ELF | 36/36 (+ GC stress) |
-| Android ARM64 | `phpn apk`, `phpn aab` | APK, AAB, statik binary | 32/32 (qemu) |
-| Windows x64 | `--target windows-x64` | statik `.exe` | 32/32 (wine) |
-| macOS | `phpn build app.php` | Mach-O | CI |
+| Linux x86_64 | `phpn build main.php` | ELF | 35/35 (+ GC stress) |
+| Android ARM64 | `phpn apk`, `phpn aab` | APK, AAB, statik binary | 31/31 (qemu) |
+| Windows x64 | `--target windows-x64` | statik `.exe` | 31/31 (wine) |
+| macOS | `phpn build main.php` | Mach-O | CI |
+| iOS | — | rejada (Mac va Xcode kerak) | — |
+| Web | — | rejada (WebAssembly + canvas) | — |
 
 ARM64/Windows'da 4 ta test faqat native (PostgreSQL/MySQL, `fork`).
 
@@ -78,10 +145,10 @@ ARM64/Windows'da 4 ta test faqat native (PostgreSQL/MySQL, `fork`).
 | Bo'lim | Sahifalar |
 |---|---|
 | Boshlash | [O'rnatish](docs/boshlash.md) · [Buyruqlar](docs/cli.md) · [Loyiha tuzilishi](docs/loyiha.md) |
-| Til | [PHP qo'llab-quvvatlashi](docs/til/php.md) · [.phpn dialekti](docs/til/phpn.md) · [Standart kutubxona](docs/til/stdlib.md) · [Cheklovlar](docs/til/cheklovlar.md) |
+| Til | [PHP qo'llab-quvvatlashi](docs/til/php.md) · [Standart kutubxona](docs/til/stdlib.md) · [Cheklovlar](docs/til/cheklovlar.md) |
 | UI | [Shablonlar](docs/ui/tpl.md) · [Vidjetlar](docs/ui/vidjetlar.md) · [Holat](docs/ui/holat.md) · [Formalar](docs/ui/formalar.md) · [Navigatsiya](docs/ui/navigatsiya.md) · [Imo-ishoralar](docs/ui/imo-ishoralar.md) · [i18n](docs/ui/i18n.md) · [Phpn\Ui](docs/ui/phpn-ui.md) |
 | Tarmoq | [HTTP klient](docs/tarmoq/http.md) · [Offline navbat](docs/tarmoq/navbat.md) · [WebSocket](docs/tarmoq/websocket.md) · [HTTPS](docs/tarmoq/tls.md) |
-| Server | [server.tpl](docs/server/server-tpl.md) · [HTTP server](docs/server/http-server.md) · [Ma'lumotlar bazasi](docs/server/db.md) |
+| Server | [server.php](docs/server/server.md) · [HTTP server](docs/server/http-server.md) · [Ma'lumotlar bazasi](docs/server/db.md) |
 | Platformalar | [Linux](docs/platformalar/linux.md) · [Android](docs/platformalar/android.md) · [Windows](docs/platformalar/windows.md) · [macOS](docs/platformalar/macos.md) |
 | Vositalar | [Hot reload](docs/vositalar/hot-reload.md) · [Testlar](docs/vositalar/testlar.md) · [Xatolar](docs/vositalar/xatolar.md) · [Paketlar](docs/vositalar/paketlar.md) · [VS Code va CI](docs/vositalar/muharrir.md) |
 | Ichki | [Arxitektura](docs/ichki/arxitektura.md) · [Runtime](docs/ichki/runtime.md) · [Modullar](docs/ichki/modullar.md) |

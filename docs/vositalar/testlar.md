@@ -15,8 +15,8 @@ php tests/run.php --skip 26,27
 |---|---|
 | `NAME.php` | haqiqiy PHP chiqishi va exit kodi bilan, baytma-bayt |
 | `NAME.php` + `NAME.expected` | phpn'ga xos API — `.expected` bilan |
-| `NAME.phpn`, `NAME/test.phpn` | `.expected` bilan |
-| `NAME/main.tpl` + `ui.txt` | headless UI skripti, `.expected` bilan |
+| `NAME/test.php` | loyiha papkasidagi test, `.expected` bilan |
+| `NAME/main.php` + `ui.txt` | loyiha (`phpn.json`, `app/`, `views/`), headless UI skripti, `.expected` bilan |
 | `+ dev.txt` | hot reload: holat saqlanib ikkinchi marta ishga tushiriladi |
 
 Fayl boshidagi `// phpn-test: native-only` — boshqa target'larda o'tkazib yuboriladi.
@@ -35,14 +35,16 @@ shot ekran.png    skrinshot
 close             chiqish
 ```
 
-Qo'lda ishga tushirish: `phpn build main.tpl --ui headless -o app && PHPN_UI_SCRIPT=s.txt PHPN_UI_SCALE=2 ./app`.
+Qo'lda ishga tushirish: `phpn build main.php --ui headless -o app && PHPN_UI_SCRIPT=s.txt PHPN_UI_SCALE=2 ./app`.
 
 ## Server testi
 
 ```php
-Site::$testing = true
-require 'server.tpl'
-$r = Site::request('POST', '/api/vazifalar', ['matn' => 'a'])   // tarmoqsiz
+use Phpn\Web\Site;
+
+Site::$testing = true;
+require 'server.php';
+$r = Site::request('POST', '/api/vazifalar', ['matn' => 'a']);   // tarmoqsiz
 ```
 
 ## Holat

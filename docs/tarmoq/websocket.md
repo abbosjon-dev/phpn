@@ -6,11 +6,11 @@
 $ws = ws('ws://192.168.1.5:8080/jonli')
     ->onOpen(fn () => toast('Ulandi'))
     ->on(function ($xabar) {       // JSON bo'lsa massiv, aks holda satr
-        toast($xabar['matn'])
-        $this->notify()
-    })
-$ws->send(['tur' => 'salom'])      // massiv → JSON; ulanmagan bo'lsa navbatda turadi
-$ws->close()
+        toast($xabar['matn']);
+        $this->notify();
+    });
+$ws->send(['tur' => 'salom']);      // massiv → JSON; ulanmagan bo'lsa navbatda turadi
+$ws->close();
 ```
 
 | Xossa / metod | Ma'nosi |
@@ -26,19 +26,19 @@ Uzilsa avtomatik qayta ulanadi; ping'ga pong javob beriladi.
 
 ## Server tomoni
 
-```smarty
-{* server.tpl *}
-{server port=8080}
-    {ws "/jonli"}
-    {post "/api/vazifalar" do=VazifaApi::qosh}
-{/server}
+```php
+// server.php
+$server->ws('/jonli');
+$server->post('/api/vazifalar', [VazifaController::class, 'store']);
 ```
 
 ```php
-fn qosh(Request $r): array {
-    $v = db()->vazifa->create($r->validate(matn: 'required'))
-    broadcast('/jonli', ['tur' => 'yangi', 'matn' => $v['matn']])
-    return $v
+// app/Controllers/VazifaController.php
+public function store(Request $r): array
+{
+    $v = db()->vazifa->create($r->validate(matn: 'required'));
+    broadcast('/jonli', ['tur' => 'yangi', 'matn' => $v['matn']]);
+    return $v;
 }
 ```
 

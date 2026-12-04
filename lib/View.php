@@ -15,6 +15,8 @@ use Phpn\Ui\Widget;
 /** Kalit bo'yicha komponent/vidjet nusxalari: oldingi kadrdagi topilsa — qayta ishlatiladi */
 final class View
 {
+    /** @var array<string, \Closure> sahifalar reyestri: 'pages/Bosh' => fn (array $params, string $key): Widget (bootstrap to'ldiradi) */
+    public static array $pages = [];
     /** @var array<string, object> */
     public static array $prev = [];
     /** @var array<string, object> */
@@ -527,8 +529,8 @@ function color(mixed $v): int
 
 // ===================================================================== ilova
 
-/** Ilova: marshrutlar, navigatsiya steki, store'lar, mavzu, toast'lar. {app} shu klassga kompilyatsiya qilinadi. */
-final class Host
+/** Ilova: marshrutlar, navigatsiya steki, store'lar, mavzu, toast'lar. Foydalanuvchi uchun nomi — Phpn\App. */
+class Host
 {
     public static ?Host $cur = null;
     public App $ui;
@@ -593,14 +595,24 @@ final class Host
     {
         $s = $this->stores[$cls] ?? $this->stores[strtolower($cls)] ?? null;
         if ($s === null) {
-            throw new \RuntimeException("Store topilmadi: $cls — main.tpl'da {provide $cls} yozing");
+            throw new \RuntimeException("Store topilmadi: $cls — main.php'da \$app->provide(new $cls()) yozing");
         }
         return $s;
     }
 
-    /** $build(array $params, string $key): Widget */
-    public function route(string $pattern, \Closure $build): void
+    /**
+     * $app->route('/vazifa/{id}', 'pages/Tafsilot') — views/pages/Tafsilot.tpl, {id} -> props'dagi $id
+     * yoki $build(array $params, string $key): Widget
+     */
+    public function route(string $pattern, \Closure|string $build): void
     {
+        if (is_string($build)) {
+            $name = $build;
+            if (!isset(View::$pages[$name])) {
+                throw new \RuntimeException("Sahifa topilmadi: $name (views/$name.tpl bormi?)");
+            }
+            $build = View::$pages[$name];
+        }
         preg_match_all('/\{(\w+)\}/', $pattern, $m);
         $re = preg_replace('/\{(\w+)\}/', '(?P<$1>[^/]+)', str_replace('#', '\#', $pattern));
         $this->routes[] = ['#^' . $re . '$#', $m[1], $build];

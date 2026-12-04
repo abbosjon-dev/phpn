@@ -4,7 +4,7 @@ Linux'dan cross-kompilyatsiya. Natija — statik `.exe` (DLL'siz); UI — Win32.
 
 ```bash
 apt install gcc-mingw-w64-x86-64 wine64
-bin/phpn build --target windows-x64 main.tpl -o ilova   # -> ilova.exe
+bin/phpn build --target windows-x64 main.php -o ilova   # -> ilova.exe
 bin/phpn run --target windows-x64 app.php               # wine orqali
 ```
 

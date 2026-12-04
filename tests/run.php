@@ -32,15 +32,14 @@ $runner = match ($target) {
 };
 $exe = $target === 'windows-x64' ? '.exe' : '';
 $targetFlag = $target === 'native' ? '' : ' --target ' . escapeshellarg($target);
-// testlar: *.php (PHP bilan solishtiriladi), *.phpn va loyiha papkalari (test.phpn yoki main.tpl + ui.txt) — .expected bilan
-$files = array_merge(glob(__DIR__ . '/cases/*.php'), glob(__DIR__ . '/cases/*.phpn'),
-    glob(__DIR__ . '/cases/*/test.phpn'), glob(__DIR__ . '/cases/*/main.tpl'));
+// testlar: *.php (PHP bilan solishtiriladi) va loyiha papkalari (test.php yoki main.php + ui.txt) — .expected bilan
+$files = array_merge(glob(__DIR__ . '/cases/*.php'), glob(__DIR__ . '/cases/*/test.php'), glob(__DIR__ . '/cases/*/main.php'));
 usort($files, fn ($a, $b) => strcmp(testName($a), testName($b)));
 
 function testName(string $f): string
 {
     $b = basename($f);
-    return in_array($b, ['test.phpn', 'main.tpl'], true) ? basename(dirname($f)) : preg_replace('/\.(php|phpn)$/', '', $b);
+    return in_array($b, ['test.php', 'main.php'], true) ? basename(dirname($f)) : preg_replace('/\.php$/', '', $b);
 }
 $tmp = sys_get_temp_dir() . '/phpn-tests-' . getmypid();
 @mkdir($tmp);
@@ -48,7 +47,7 @@ $tmp = sys_get_temp_dir() . '/phpn-tests-' . getmypid();
 $pass = $fail = $skip = 0;
 foreach ($files as $file) {
     $name = testName($file);
-    $uiScript = basename($file) === 'main.tpl' ? dirname($file) . '/ui.txt' : null;
+    $uiScript = basename($file) === 'main.php' && is_file(dirname($file) . '/ui.txt') ? dirname($file) . '/ui.txt' : null;
     if ($filter !== '' && !str_contains($name, $filter)) {
         continue;
     }
@@ -79,7 +78,7 @@ foreach ($files as $file) {
         continue;
     }
     $env = $uiScript !== null ? 'PHPN_UI_SCRIPT=' . escapeshellarg($uiScript) . ' ' : '';
-    $cd = basename($file) === 'test.phpn' || $uiScript !== null ? 'cd ' . escapeshellarg(dirname($file)) . ' && ' : '';
+    $cd = basename($file) === 'test.php' || $uiScript !== null ? 'cd ' . escapeshellarg(dirname($file)) . ' && ' : '';
     $devScript = $uiScript !== null && is_file(dirname($file) . '/dev.txt') ? dirname($file) . '/dev.txt' : null;
     if ($devScript !== null) {
         // hot reload: birinchi ishga tushirish holatni yozadi, ikkinchisi (dev.txt) uni tiklaydi

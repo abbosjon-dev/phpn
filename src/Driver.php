@@ -42,11 +42,11 @@ final class Driver
             'libs' => ['-lpq'], 'cflags' => ['-I/usr/include/postgresql'], 'requires' => ['pdo'], 'native_only' => true],
         'pdo_mysql' => ['title' => 'PDO MySQL', 'detect' => '/[\'"]mysql:/', 'lib' => ['lib/pdo_mysql.php'], 'c' => ['mod_mysql.c'],
             'libs' => ['-lmariadb'], 'cflags' => ['-I/usr/include/mariadb'], 'requires' => ['pdo'], 'native_only' => true],
-        // .tpl/.phpn loyihalari: umumiy yordamchilar, deklarativ UI, server + ma'lumotlar bazasi
+        // loyihalar (main.php/server.php + views/*.tpl): umumiy yordamchilar, deklarativ UI, server + ma'lumotlar bazasi
         'kit' => ['title' => 'phpn kit', 'detect' => '/\\b(filter|remove_where|group_by)\\s*\\(/', 'lib' => ['lib/kit.php']],
-        'view' => ['title' => 'deklarativ UI (.tpl)', 'detect' => '/Phpn\\\\View\\b|\\bextends\\s+Store\\b/', 'lib' => ['lib/View.php', 'lib/kit_view.php'],
+        'view' => ['title' => 'deklarativ UI (.tpl)', 'detect' => '/Phpn\\\\(View|App|Store)\\b|\\bextends\\s+Store\\b/', 'lib' => ['lib/View.php', 'lib/App.php', 'lib/kit_view.php'],
             'requires' => ['ui', 'kit', 'url', 'i18n']],
-        'web' => ['title' => 'db() va server yordamchilari', 'detect' => '/Phpn\\\\Web\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/kit_web.php'],
+        'web' => ['title' => 'db() va server yordamchilari', 'detect' => '/Phpn\\\\(Web|Server)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Server.php', 'lib/kit_web.php'],
             'requires' => ['http', 'kit', 'pdo', 'pdo_sqlite']],
         // https:// Android/Windows'da (va PHPN_TLS=mbedtls bilan native'da): tools/build-mbedtls.sh
         'tls' => ['title' => 'TLS (mbedTLS)', 'detect' => '/(?!)/', 'c' => ['mod_tls.c'], 'native_only' => true,
@@ -190,10 +190,10 @@ final class Driver
         return $stmts;
     }
 
-    /** @var array<string, string> fayl -> PHP manbasi (.phpn/.tpl uchun — o'girilgan kod) */
+    /** @var array<string, string> fayl -> PHP manbasi (.tpl uchun — o'girilgan kod) */
     private array $sources = [];
 
-    /** Fayl manbasi PHP ko'rinishida: .phpn (dialekt) va .tpl (shablon) avval PHP'ga o'giriladi */
+    /** Fayl manbasi PHP ko'rinishida: .tpl (shablon) avval PHP'ga o'giriladi */
     public function sourceOf(string $file): string
     {
         $real = realpath($file) ?: $file;
@@ -204,57 +204,55 @@ final class Driver
         if ($src === false) {
             throw new CompileError("cannot read file: $file");
         }
-        $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
-        if ($ext === 'phpn') {
-            $src = self::autoUse(\Phpn\Dialect\PhpnSyntax::toPhp($src, $real));
-        } elseif ($ext === 'tpl') {
-            $src = \Phpn\Dialect\Tpl::compileFile($real, $this->projectRoot ?? dirname($real));
+        if (strtolower(pathinfo($file, PATHINFO_EXTENSION)) === 'tpl') {
+            $root = $this->projectRoot ??= self::projectRootFor($real);
+            $src = \Phpn\Dialect\Tpl::compileFile($real, is_dir("$root/views") ? "$root/views" : $root);
         }
         return $this->sources[$real] = $src;
     }
 
-    /** .phpn: Request/Response/HttpError ishlatilsa va import qilinmagan bo'lsa — avtomatik `use` (birinchi qatorga) */
-    private static function autoUse(string $php): string
-    {
-        $uses = '';
-        foreach (['Request' => 'Http', 'Response' => 'Http', 'HttpError' => 'Http', 'FetchError' => 'Net'] as $c => $ns) {
-            if (preg_match('/(?<![\\\\\w$>])' . $c . '\\b/', $php) && !preg_match('/\\buse\\s+[\\\\\w]*\\\\' . $c . '\\s*;/', $php)) {
-                $uses .= "use Phpn\\$ns\\$c; ";
-            }
-        }
-        if ($uses === '') {
-            return $php;
-        }
-        if (preg_match('/^<\\?php\\s+((?:declare\\([^)]*\\);\\s*)?namespace\\s+[\\w\\\\]+\\s*;)/', $php, $m)) {
-            return str_replace($m[1], $m[1] . ' ' . $uses, $php);
-        }
-        return preg_replace('/^<\\?php\\s?/', '<?php ' . $uses, $php, 1);
-    }
-
-    /** .tpl/.phpn loyihasining ildizi (kirish fayli papkasi) */
+    /** loyiha ildizi (phpn.json yoki views/ papkasi bor joy) */
     public ?string $projectRoot = null;
 
-    /** loyiha ildizi: main.tpl / server.tpl / phpn.json bor eng yaqin yuqori papka (bo'lmasa — fayl papkasi) */
+    /** loyiha ildizi: phpn.json yoki views/ bor eng yaqin yuqori papka (bo'lmasa — fayl papkasi) */
     public static function projectRootFor(string $file): string
     {
-        $start = dirname(realpath($file) ?: $file);
+        $start = is_dir($file) ? (realpath($file) ?: $file) : dirname(realpath($file) ?: $file);
         for ($d = $start; $d !== dirname($d); $d = dirname($d)) {
-            foreach (['main.tpl', 'server.tpl', 'phpn.json'] as $m) {
-                if (is_file("$d/$m")) {
-                    return $d;
-                }
+            if (is_file("$d/phpn.json") || is_dir("$d/views")) {
+                return $d;
             }
         }
         return $start;
     }
 
+    /** loyiha kirish fayli (main.php/server.php) uchun bootstrap: shablonlar, reyestrlar, tarjimalar */
+    private function bootstrap(IncludeExpander $exp, string $file): array
+    {
+        $root = self::projectRootFor($file);
+        if (!is_file("$root/phpn.json") && !is_dir("$root/views")) {
+            return [];
+        }
+        $code = \Phpn\Dialect\Bootstrap::generate($file, $root);
+        if ($code === null) {
+            return [];
+        }
+        $this->projectRoot = $root;
+        $dir = $this->cacheDir() . '/boot';
+        @mkdir($dir, 0777, true);
+        $path = "$dir/" . md5($root . "\0" . $file) . '.php';
+        file_put_contents($path, $code);
+        return $exp->load($path);
+    }
+
     public function compileToC(string $file): string
     {
-        if (in_array(strtolower(pathinfo($file, PATHINFO_EXTENSION)), ['tpl', 'phpn'], true)) {
-            $this->projectRoot ??= self::projectRootFor($file);
+        if (strtolower(pathinfo($file, PATHINFO_EXTENSION)) === 'tpl') {
+            throw new CompileError("$file: .tpl — shablon, kirish fayli emas. Ilova: main.php (new Phpn\\App), server: server.php (new Phpn\\Server)");
         }
         $exp = new IncludeExpander(fn (string $f) => $this->parseFile($f));
-        $ast = $exp->load($file);
+        $boot = $this->bootstrap($exp, $file);
+        $ast = array_merge($boot, $exp->load($file));
         $prelude = $exp->load($this->root . '/src/prelude.php');
         $ast = $this->autoload($exp, $file, $ast, $prelude);
         // Modullar: manbada ishlatilgan bo'lsa, PHP kutubxonasi qo'shiladi va C qismi/kutubxonalari ulanadi

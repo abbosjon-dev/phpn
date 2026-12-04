@@ -4,7 +4,7 @@ Standart target. Natija — ELF binary; UI — X11 + cairo oyna.
 
 ```bash
 bin/phpn build app.php -o app
-bin/phpn build main.tpl -o ilova --ui headless   # oynasiz (sinov, server)
+bin/phpn build main.php -o ilova --ui headless   # oynasiz (sinov, server)
 ```
 
 | Kutubxona | Nima uchun |

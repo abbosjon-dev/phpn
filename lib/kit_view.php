@@ -1,5 +1,5 @@
 <?php
-// phpn kit (UI): app(), go(), back(), toast(), Theme(), Store
+// phpn kit (UI): app(), go(), back(), toast(), Theme(), form(), reload()
 
 /** joriy ilova: app()->dark = true; app()->version */
 function app(): \Phpn\View\Host
@@ -42,17 +42,4 @@ function reload(string $prefix = ''): void
 {
     \Phpn\View\View::reload($prefix);
     \Phpn\View\Host::$cur?->ui->invalidate();
-}
-
-/**
- * Holat ombori (Flutter'dagi ChangeNotifier/Provider kabi): {provide VazifaStore} bilan ilovaga beriladi,
- * komponentlarda {use VazifaStore as $vs}. Har hodisadan keyin ekran qayta quriladi, shuning uchun
- * odatda notify() chaqirish shart emas — faqat taymer yoki tarmoq javobidan keyin.
- */
-abstract class Store
-{
-    public function notify(): void
-    {
-        \Phpn\Ui\App::$current?->invalidate();
-    }
 }

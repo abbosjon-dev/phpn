@@ -11,29 +11,44 @@
 
 ## Store
 
-Bir necha sahifa bo'lishadigan holat — oddiy PHP klass.
+Bir necha sahifa bo'lishadigan holat — oddiy PHP klass, `Phpn\Store` dan meros.
 
 ```php
-// stores/SavatStore.phpn
-class SavatStore extends Store {
-    state array $mahsulotlar = []
+<?php
+// app/Stores/SavatStore.php
 
-    fn qosh(array $m) => $this->mahsulotlar[] = $m
-    fn jami(): float => array_sum(array_column($this->mahsulotlar, 'narx'))
+namespace App\Stores;
+
+use Phpn\Store;
+
+class SavatStore extends Store
+{
+    public array $mahsulotlar = [];
+
+    public function qosh(array $m): void
+    {
+        $this->mahsulotlar[] = $m;
+    }
+
+    public function jami(): float
+    {
+        return array_sum(array_column($this->mahsulotlar, 'narx'));
+    }
 }
 ```
 
-```smarty
-{* main.tpl *}
-{app}
-    {provide SavatStore}
-    {route "/" page=Bosh}
-{/app}
+```php
+// main.php
+$app->provide(new SavatStore());
+```
 
-{* pages/Bosh.tpl *}
+```smarty
+{* views/pages/Bosh.tpl *}
 {use SavatStore as $savat}
 {text}{$savat->jami()|money}{/text}
 ```
+
+Store public xossalari — kuzatiladigan holat: `phpn dev` qayta yuklanganda ham saqlanadi.
 
 Har hodisa (bosish, matn kiritish) dan keyin ekran qayta quriladi — `notify()` shart emas. Faqat taymer, tarmoq yoki
 WebSocket javobidan keyin `$this->notify()` chaqiriladi.

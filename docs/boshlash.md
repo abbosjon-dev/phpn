@@ -32,15 +32,23 @@ bin/phpn build salom.php -o salom # binary
 
 ## UI ilova
 
-`main.tpl`:
-
-```smarty
-{app title="Hisoblagich"}
-    {route "/" page=Bosh}
-{/app}
+```bash
+bin/phpn new hisoblagich && cd hisoblagich
 ```
 
-`pages/Bosh.tpl`:
+`main.php`:
+
+```php
+<?php
+
+use Phpn\App;
+
+$app = new App(title: 'Hisoblagich');
+$app->route('/', 'pages/Bosh');
+$app->run();
+```
+
+`views/pages/Bosh.tpl`:
 
 ```smarty
 {state $n = 0}
@@ -48,19 +56,27 @@ bin/phpn build salom.php -o salom # binary
     {appbar title="Hisoblagich"}
     {body}
         {center}{title}{$n}{/title}{/center}
-        {button primary full click={$n++}}+1{/button}
+        {button primary full click=oshir}+1{/button}
     {/body}
 {/scaffold}
+
+{script}
+function oshir(): void
+{
+    $n++;
+}
+{/script}
 ```
 
 ```bash
-bin/phpn run main.tpl       # desktop oyna
-bin/phpn dev main.tpl       # hot reload bilan
-bin/phpn apk main.tpl       # Android APK
+../bin/phpn run          # desktop oyna (main.php)
+../bin/phpn dev          # hot reload bilan
+../bin/phpn apk main.php # Android APK
 ```
 
 ## Keyingi
 
 - [Loyiha tuzilishi](loyiha.md) — to'liq ilova qanday tashkil qilinadi
 - [Shablonlar](ui/tpl.md) — `.tpl` sintaksisi
+- [Server](server/server.md) — `server.php`, kontrollerlar
 - [Buyruqlar](cli.md)

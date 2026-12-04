@@ -150,7 +150,7 @@ final class HttpError extends \RuntimeException
     public array $data = [];
 }
 
-final class Server
+class Server
 {
     /** @var array<int, array{0: string, 1: string, 2: string[], 3: callable}> */
     private array $routes = [];
@@ -159,41 +159,50 @@ final class Server
     public bool $log = true;
     public int $served = 0;
 
-    public function get(string $pattern, callable $handler): static
+    public function get(string $pattern, callable|array $handler): static
     {
         return $this->route('GET', $pattern, $handler);
     }
 
-    public function post(string $pattern, callable $handler): static
+    public function post(string $pattern, callable|array $handler): static
     {
         return $this->route('POST', $pattern, $handler);
     }
 
-    public function put(string $pattern, callable $handler): static
+    public function put(string $pattern, callable|array $handler): static
     {
         return $this->route('PUT', $pattern, $handler);
     }
 
-    public function delete(string $pattern, callable $handler): static
+    public function delete(string $pattern, callable|array $handler): static
     {
         return $this->route('DELETE', $pattern, $handler);
     }
 
-    public function patch(string $pattern, callable $handler): static
+    public function patch(string $pattern, callable|array $handler): static
     {
         return $this->route('PATCH', $pattern, $handler);
     }
 
     /** /vazifa/{id} -> #^/vazifa/(?P<id>[^/]+)$# */
-    public function route(string $method, string $pattern, callable $handler): static
+    public function route(string $method, string $pattern, callable|array $handler): static
     {
         $names = [];
         $re = preg_replace_callback('/\{(\w+)\}/', function ($m) use (&$names) {
             $names[] = $m[1];
             return '(?P<' . $m[1] . '>[^/]+)';
         }, str_replace('#', '\#', $pattern));
-        $this->routes[] = [strtoupper($method), '#^' . $re . '$#', $names, $handler];
+        $this->routes[] = [strtoupper($method), '#^' . $re . '$#', $names, $this->handler($handler)];
         return $this;
+    }
+
+    /** handler'ni callable'ga aylantirish ([Klass::class, 'metod'] — Phpn\Server'da) */
+    protected function handler(callable|array $h): callable
+    {
+        if (is_callable($h)) {
+            return $h;
+        }
+        throw new \InvalidArgumentException('handler callable emas');
     }
 
     /** Oraliq qatlam: fn (Request $r, callable $next): Response */

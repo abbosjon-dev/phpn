@@ -147,7 +147,7 @@ function __tpl_m_number(mixed $v, int $dec = 0): string
     return \Phpn\I18n::number((float)$v, $dec);
 }
 
-/** global t() va locale() — .tpl/.phpn kodida nom maydonisiz */
+/** global t() va locale() — shablonlarda va loyiha kodida nom maydonisiz */
 function t(string $key, mixed ...$args): string
 {
     return \Phpn\I18n::get($key, $args);

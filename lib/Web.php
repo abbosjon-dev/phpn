@@ -335,13 +335,26 @@ final class Query
 }
 
 /**
- * server.tpl'dan yaratilgan server. Testlarda: Site::$testing = true; require 'server.tpl';
+ * server.php'dagi server (Phpn\Server). Testlarda: Site::$testing = true; require 'server.php';
  * keyin Site::$server->handle(new Request('GET', '/api/...')) — tarmoqsiz.
  */
 final class Site
 {
     public static ?\Phpn\Http\Server $server = null;
     public static bool $testing = false;
+    /** @var array<string, \Closure> HTML shablonlar: 'web/Bosh' => fn (array $data): string (bootstrap to'ldiradi) */
+    public static array $views = [];
+    /** @var array<string, \Closure> kontroller metodlari: 'App\Controllers\X::metod' => fn (Request $r): mixed */
+    public static array $handlers = [];
+    /** @var array<string, \Closure> oraliq qatlamlar: 'App\Http\Auth' => fn (Request $r, callable $next) */
+    public static array $middleware = [];
+
+    /** HTML shablonni chizish: Site::view('web/Bosh', ['vazifalar' => ...]) */
+    public static function view(string $name, array $data = []): string
+    {
+        $v = self::$views[$name] ?? self::$views["web/$name"] ?? throw new \RuntimeException("shablon topilmadi: $name (views/$name.tpl)");
+        return $v($data);
+    }
 
     /** testlar uchun qisqa so'rov: Site::request('POST', '/api/x', ['matn' => 'a']) */
     public static function request(string $method, string $path, ?array $json = null): Response

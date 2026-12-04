@@ -74,7 +74,8 @@ trash settings edit moon sun user list info home calendar grid star heart more`.
 ## Mavzu
 
 ```php
-fn mavzu() => Theme(primary: '#7C3AED', radius: 14)
+// main.php
+$app = new App(title: 'Vazifalar', theme: Theme(primary: '#7C3AED', radius: 14));
 ```
 
 Tungi rejim: `{toggle bind=$app->dark}`. Ranglar chizish paytida joriy palitradan olinadi.

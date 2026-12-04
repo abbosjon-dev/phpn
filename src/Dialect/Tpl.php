@@ -7,13 +7,11 @@ namespace Phpn\Dialect;
 use Phpn\CompileError;
 
 /**
- * .tpl -> PHP. Smarty sintaksisi, Flutter arxitekturasi.
+ * .tpl -> PHP. Shablonlar faqat views/ papkasida bo'ladi; kirish fayllari (main.php, server.php) — oddiy PHP.
  *
- * Fayl turlari (avtomatik aniqlanadi):
- *  - ilova kirishi:  {app ...}{provide Store}{route "/" page=Bosh}{/app}
- *  - server kirishi: {server port=8080}{get "/api/x" do=Api::x}{/server}
- *  - HTML shablon:   web/ papkasida yoki HTML teglari bor — {extends}/{block}/{include}, avto-escape
- *  - UI komponent:   qolganlari (pages/, components/) — {props}{state}{use}{script} + vidjetlar daraxti
+ * Shablon turlari (avtomatik aniqlanadi):
+ *  - HTML shablon:   views/web/ papkasida yoki HTML teglari bor — {extends}/{block}/{include}, avto-escape
+ *  - UI komponent:   qolganlari (views/pages, views/components) — {props}{state}{use}{script} + vidjetlar daraxti
  */
 final class Tpl
 {
@@ -35,34 +33,40 @@ final class Tpl
     }
 }
 
-/** Loyiha indeksi: komponentlar (props), .phpn klasslari va metodlari (handler parametrlari uchun) */
+/**
+ * Loyiha indeksi.
+ *  - views/ ichidagi .tpl fayllar (komponentlar va ularning props'lari)
+ *  - app/ ichidagi .php klasslar (namespace bilan): qisqa nom -> to'liq nom, metodlar va parametrlari
+ */
 final class Project
 {
-    /** @var array<string, array{class: string, path: string, props: list<array{type: string, name: string, def: ?string}>, entry: bool}> rel yo'l (kengaytmasiz) -> ma'lumot */
+    /** @var array<string, array{class: string, path: string, props: list<array{type: string, name: string, def: ?string}>}> rel yo'l (kengaytmasiz) -> ma'lumot */
     public array $tpl = [];
-    /** @var list<string> barcha .phpn fayllar */
-    public array $phpn = [];
-    /** @var array<string, array<string, array{static: bool, params: list<array{type: string, name: string, def: ?string}>}>> klass -> metod -> ... */
+    /** @var array<string, string> qisqa klass nomi -> to'liq nom (App\Stores\VazifaStore) */
+    public array $classes = [];
+    /** @var array<string, string> to'liq klass nomi -> fayl */
+    public array $classFiles = [];
+    /** @var array<string, array<string, array{static: bool, public: bool, params: list<array{type: string, name: string, def: ?string}>}>> to'liq klass -> metod -> ... */
     public array $methods = [];
-    /** @var array<string, list<array{type: string, name: string, def: ?string}>> funksiya -> parametrlar */
-    public array $functions = [];
+    /** @var array<string, array<string, string>> fayl -> qisqa nom -> to'liq nom (use importlari) */
+    public array $imports = [];
 
-    public function __construct(public string $root)
+    /** $root — views/ papkasi, $base — loyiha ildizi (app/ shu yerda) */
+    public function __construct(public string $root, public string $base = '')
     {
-        foreach ($this->scan($root) as $f) {
+        $this->base = $base !== '' ? $base : dirname($root);
+        foreach (self::scan($root, 'tpl') as $f) {
             $rel = substr($f, strlen($root) + 1);
-            if (str_ends_with($f, '.phpn')) {
-                $this->phpn[] = $f;
-                $this->indexPhp(PhpnSyntax::toPhp((string)file_get_contents($f), $f));
-            } else {
-                $src = (string)file_get_contents($f);
-                $key = substr($rel, 0, -4);
-                $this->tpl[$key] = [
-                    'class' => self::className($key),
-                    'path' => $f,
-                    'props' => self::propsOf($src),
-                    'entry' => (bool)preg_match('/^\s*(\{\*.*?\*\}\s*)*\{(app|server)\b/s', $src),
-                ];
+            $key = substr($rel, 0, -4);
+            $this->tpl[$key] = [
+                'class' => self::className($key),
+                'path' => $f,
+                'props' => self::propsOf((string)file_get_contents($f)),
+            ];
+        }
+        if (is_dir($this->base . '/app')) {
+            foreach (self::scan($this->base . '/app', 'php') as $f) {
+                $this->indexPhp((string)file_get_contents($f), $f);
             }
         }
     }
@@ -73,7 +77,7 @@ final class Project
     }
 
     /** @return list<string> */
-    private function scan(string $dir): array
+    public static function scan(string $dir, string $ext): array
     {
         $out = [];
         foreach (scandir($dir) ?: [] as $e) {
@@ -82,8 +86,8 @@ final class Project
             }
             $p = "$dir/$e";
             if (is_dir($p)) {
-                array_push($out, ...$this->scan($p));
-            } elseif (preg_match('/\.(tpl|phpn)$/', $e)) {
+                array_push($out, ...self::scan($p, $ext));
+            } elseif (str_ends_with($e, ".$ext")) {
                 $out[] = $p;
             }
         }
@@ -117,13 +121,22 @@ final class Project
         return $out;
     }
 
-    private function indexPhp(string $php): void
+    /** klasslar, metodlar va use importlarini yig'ish (tokenlar bo'yicha, PHP'ni ishga tushirmasdan) */
+    public function indexPhp(string $php, string $file): void
     {
         $toks = token_get_all($php);
         $depth = 0;
+        $ns = '';
         $class = null;
         $classDepth = 0;
         $n = count($toks);
+        $skip = function (int $j) use ($toks, $n): int {
+            while ($j < $n && is_array($toks[$j]) && in_array($toks[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+                $j++;
+            }
+            return $j;
+        };
+        $this->imports[$file] = [];
         for ($i = 0; $i < $n; $i++) {
             $t = $toks[$i];
             if ($t === '{' || (is_array($t) && in_array($t[0], [T_CURLY_OPEN, T_DOLLAR_OPEN_CURLY_BRACES], true))) {
@@ -133,36 +146,50 @@ final class Project
                 if ($class !== null && $depth < $classDepth) {
                     $class = null;
                 }
-            } elseif (is_array($t) && $t[0] === T_CLASS) {
-                $j = $i + 1;
-                while (is_array($toks[$j]) && $toks[$j][0] === T_WHITESPACE) {
-                    $j++;
+            } elseif (is_array($t) && $t[0] === T_NAMESPACE && $depth === 0) {
+                $j = $skip($i + 1);
+                if (is_array($toks[$j]) && in_array($toks[$j][0], [T_STRING, T_NAME_QUALIFIED], true)) {
+                    $ns = $toks[$j][1];
                 }
+            } elseif (is_array($t) && $t[0] === T_USE && $depth === 0) {
+                $j = $skip($i + 1);
+                if (is_array($toks[$j]) && in_array($toks[$j][0], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED], true)) {
+                    $full = ltrim($toks[$j][1], '\\');
+                    $k = $skip($j + 1);
+                    $alias = is_array($toks[$k]) && $toks[$k][0] === T_AS ? $toks[$skip($k + 1)][1] : basename(str_replace('\\', '/', $full));
+                    $this->imports[$file][$alias] = $full;
+                }
+            } elseif (is_array($t) && in_array($t[0], [T_CLASS, T_INTERFACE, T_TRAIT, T_ENUM], true)) {
+                $prev = $i - 1;
+                while ($prev >= 0 && is_array($toks[$prev]) && $toks[$prev][0] === T_WHITESPACE) {
+                    $prev--;
+                }
+                if ($prev >= 0 && is_array($toks[$prev]) && in_array($toks[$prev][0], [T_DOUBLE_COLON, T_NEW], true)) {
+                    continue; // X::class, new class
+                }
+                $j = $skip($i + 1);
                 if (is_array($toks[$j]) && $toks[$j][0] === T_STRING) {
-                    $class = $toks[$j][1];
+                    $class = ($ns !== '' ? "$ns\\" : '') . $toks[$j][1];
                     $classDepth = $depth + 1;
                     $this->methods[$class] ??= [];
+                    $this->classes[$toks[$j][1]] ??= $class;
+                    $this->classFiles[$class] = $file;
                 }
-            } elseif (is_array($t) && $t[0] === T_FUNCTION) {
-                $j = $i + 1;
-                while (is_array($toks[$j]) && $toks[$j][0] === T_WHITESPACE) {
-                    $j++;
-                }
+            } elseif (is_array($t) && $t[0] === T_FUNCTION && $class !== null && $depth === $classDepth) {
+                $j = $skip($i + 1);
                 if (!is_array($toks[$j]) || $toks[$j][0] !== T_STRING) {
-                    continue; // closure
+                    continue;
                 }
                 $name = $toks[$j][1];
-                // static?
                 $static = false;
-                for ($k = $i - 1; $k >= 0 && $k > $i - 8; $k--) {
-                    if (is_array($toks[$k]) && $toks[$k][0] === T_STATIC) {
-                        $static = true;
-                    }
+                $public = true;
+                for ($k = $i - 1; $k >= 0 && $k > $i - 10; $k--) {
                     if (!is_array($toks[$k]) || !in_array($toks[$k][0], [T_WHITESPACE, T_STATIC, T_PUBLIC, T_PRIVATE, T_PROTECTED, T_FINAL, T_ABSTRACT], true)) {
                         break;
                     }
+                    $static = $static || $toks[$k][0] === T_STATIC;
+                    $public = $public && !in_array($toks[$k][0], [T_PRIVATE, T_PROTECTED], true);
                 }
-                // parametrlar
                 while ($toks[$j] !== '(') {
                     $j++;
                 }
@@ -180,14 +207,20 @@ final class Project
                     }
                     $ps .= is_array($tt) ? $tt[1] : $tt;
                 }
-                $params = self::params($ps);
-                if ($class !== null && $depth === $classDepth) {
-                    $this->methods[$class][$name] = ['static' => $static, 'params' => $params];
-                } elseif ($class === null) {
-                    $this->functions[$name] = $params;
-                }
+                $this->methods[$class][$name] = ['static' => $static, 'public' => $public, 'params' => self::params($ps)];
             }
         }
+    }
+
+    /** qisqa yoki to'liq nom -> to'liq nom (topilmasa — o'zi) */
+    public function fqcn(string $name, array $imports = []): string
+    {
+        $name = ltrim($name, '\\');
+        if (str_contains($name, '\\')) {
+            [$head, $rest] = explode('\\', $name, 2);
+            return isset($imports[$head]) ? $imports[$head] . '\\' . $rest : $name;
+        }
+        return $imports[$name] ?? $this->classes[$name] ?? $name;
     }
 
     /** komponent nomini topish: "VazifaKarta" -> components/VazifaKarta, "web/Bosh" -> web/Bosh */
@@ -204,39 +237,6 @@ final class Project
             }
         }
         return null;
-    }
-
-    /**
-     * Kirish fayli uchun kerakli loyiha fayllari (require_once).
-     * Ilova: hammasi, api/ va web/ dan tashqari. Server: api/, models/, web/ va boshqa umumiy fayllar
-     * (pages/, components/, stores/ va mavzu fayllari — yo'q: ular UI uchun).
-     */
-    public function sources(string $except, string $kind = 'app'): array
-    {
-        $out = [];
-        $uiDirs = ['pages', 'components', 'stores'];
-        foreach ($this->phpn as $f) {
-            $top = $this->topDir($f);
-            if ($kind === 'app' ? $top !== 'api' : (!in_array($top, $uiDirs, true) && !preg_match('/\bTheme\s*\(|\bextends\s+Store\b/', (string)file_get_contents($f)))) {
-                $out[] = $f;
-            }
-        }
-        foreach ($this->tpl as $info) {
-            if ($info['entry'] || $info['path'] === $except) {
-                continue;
-            }
-            $top = $this->topDir($info['path']);
-            if ($kind === 'app' ? $top !== 'web' : !in_array($top, $uiDirs, true)) {
-                $out[] = $info['path'];
-            }
-        }
-        return $out;
-    }
-
-    private function topDir(string $f): string
-    {
-        $rel = substr($f, strlen($this->root) + 1);
-        return str_contains($rel, '/') ? substr($rel, 0, strpos($rel, '/')) : '';
     }
 }
 
@@ -320,7 +320,8 @@ final class Expr
             } elseif (in_array($t[0], [')', ']', '}'], true)) {
                 $depth--;
             }
-            if ($depth === 0 && $t[0] === '|' && isset($toks[$i + 1]) && $toks[$i + 1][0] === T_STRING) {
+            // modifikator nomi: identifikator yoki kalit so'z (default, json ...)
+            if ($depth === 0 && $t[0] === '|' && isset($toks[$i + 1]) && is_int($toks[$i + 1][0]) && preg_match('/^[a-z_]\w*$/i', $toks[$i + 1][1])) {
                 $segs[] = [];
                 continue;
             }
@@ -779,279 +780,13 @@ final class TplCompiler
                 break;
             }
         }
-        if ($first !== null && $first['name'] === 'app') {
-            return $this->compileApp($first);
-        }
-        if ($first !== null && $first['name'] === 'server') {
-            return $this->compileServer($first);
+        if ($first !== null && in_array($first['name'], ['app', 'server'], true)) {
+            throw $this->err("{{$first['name']}} endi ishlatilmaydi: kirish fayli oddiy PHP — main.php (new Phpn\\App) yoki server.php (new Phpn\\Server)", $first['line']);
         }
         if (str_starts_with($this->rel, 'web/') || preg_match('/<[a-zA-Z!\/]/', $this->src) || $first !== null && $first['name'] === 'extends') {
             return $this->compileHtml($nodes);
         }
         return $this->compileComponent($nodes);
-    }
-
-    private function requires(string $kind): string
-    {
-        $out = '';
-        foreach ($this->proj->sources($this->path, $kind) as $f) {
-            $out .= 'require_once ' . var_export($f, true) . ";\n";
-        }
-        return $out;
-    }
-
-    // ------------------------------------------------------------------ {app}
-
-    private function compileApp(array $app): string
-    {
-        [$named] = $this->attrs($app['args']);
-        $args = [];
-        $after = '';
-        $start = "'/'";
-        foreach ($named as $k => $v) {
-            $php = $this->attrPhp($v);
-            match ($k) {
-                'title', 'width', 'height', 'theme', 'version', 'locale', 'transition' => $args[] = "$k: $php",
-                'dark_theme' => $args[] = "darkTheme: $php",
-                'dark' => $after .= "\$__app->dark = (bool)($php);\n",
-                'start' => $start = $php,
-                default => throw $this->err("{app}: noma'lum atribut '$k' (title, width, height, theme, dark, dark_theme, version, locale, start)", $app['line']),
-            };
-        }
-        $code = "<?php\n" . $this->requires('app') . "\n" . $this->langs() . "\$__app = new \\Phpn\\View\\Host(" . implode(', ', $args) . ");\n" . $after;
-        foreach ($app['kids'] as $nd) {
-            if ($nd['type'] === 'text' && trim($nd['s']) === '') {
-                continue;
-            }
-            if ($nd['type'] !== 'tag') {
-                throw $this->err('{app} ichida faqat {provide} va {route} bo\'ladi', $nd['line']);
-            }
-            [$na, $pos] = $this->attrs($nd['args']);
-            if ($nd['name'] === 'provide') {
-                $cls = array_shift($pos) ?? throw $this->err('{provide StoreNomi}', $nd['line']);
-                $cargs = array_map(fn ($p) => $this->e($p), $pos);
-                foreach ($na as $k => $v) {
-                    $cargs[] = "$k: " . $this->attrPhp($v);
-                }
-                $code .= "\$__app->provide(new $cls(" . implode(', ', $cargs) . "));\n";
-            } elseif ($nd['name'] === 'route') {
-                $pattern = $pos[0] ?? throw $this->err('{route "/yo\'l" page=Sahifa}', $nd['line']);
-                $page = $na['page'][1] ?? throw $this->err('{route}: page= kerak', $nd['line']);
-                $info = $this->proj->component($page) ?? throw $this->err("sahifa topilmadi: $page", $nd['line']);
-                preg_match_all('/\{(\w+)\}/', trim($pattern, '"\''), $pm);
-                $pargs = [];
-                foreach ($info['props'] as $p) {
-                    if (in_array($p['name'], $pm[1], true)) {
-                        $pargs[] = $p['name'] . ': ' . self::cast($p['type'], "\$__p['{$p['name']}']");
-                    }
-                }
-                $code .= "\$__app->route($pattern, fn (array \$__p, string \$__k) => \\{$info['class']}::__c(\$__k, []"
-                    . ($pargs ? ', ' . implode(', ', $pargs) : '') . "));\n";
-            } else {
-                throw $this->err("{app} ichida noma'lum teg: {{$nd['name']}}", $nd['line']);
-            }
-        }
-        return $code . "\$__app->run($start);\n";
-    }
-
-    private static function cast(string $type, string $e): string
-    {
-        return match (ltrim($type, '?')) {
-            'int' => "(int)$e",
-            'float' => "(float)$e",
-            'bool' => "(bool)$e",
-            'string' => "(string)$e",
-            default => $e,
-        };
-    }
-
-    // ------------------------------------------------------------------ {server}
-
-    /** lang/<til>.json tarjimalari dasturga joylanadi (ichma-ich kalitlar nuqta bilan: menu.bosh) */
-    private function langs(): string
-    {
-        $files = glob($this->proj->root . '/lang/*.json') ?: [];
-        if (!$files) {
-            return '';
-        }
-        $all = [];
-        foreach ($files as $f) {
-            $j = json_decode((string)file_get_contents($f), true);
-            if (!is_array($j)) {
-                throw new CompileError("lang: JSON xato — $f: " . json_last_error_msg());
-            }
-            $flat = [];
-            $walk = function (array $a, string $pre) use (&$walk, &$flat) {
-                foreach ($a as $k => $v) {
-                    is_array($v) ? $walk($v, "$pre$k.") : $flat["$pre$k"] = (string)$v;
-                }
-            };
-            $walk($j, '');
-            $all[basename($f, '.json')] = $flat;
-        }
-        $fb = isset($all['uz']) ? 'uz' : (string)array_key_first($all);
-        return '\\Phpn\\I18n::load(' . var_export($all, true) . ', ' . var_export($fb, true) . ");\n";
-    }
-
-    private function compileServer(array $srv): string
-    {
-        [$named] = $this->attrs($srv['args']);
-        $host = isset($named['host']) ? $this->attrPhp($named['host']) : "'0.0.0.0'";
-        $port = isset($named['port']) ? '(int)(getenv(\'PORT\') ?: ' . $this->attrPhp($named['port']) . ')' : "(int)(getenv('PORT') ?: 8080)";
-        $workers = isset($named['workers']) ? $this->attrPhp($named['workers']) : '1';
-        $max = isset($named['max']) ? $this->attrPhp($named['max']) : 'null';
-        $code = "<?php\n" . $this->requires('server') . "\n" . $this->langs() . "\$__srv = new \\Phpn\\Http\\Server();\n";
-        if (isset($named['db'])) {
-            $code .= '\\Phpn\\Web\\Db::connect(' . $this->attrPhp($named['db']) . ");\n";
-        }
-        if (isset($named['log'])) {
-            $code .= '$__srv->log = (bool)(' . $this->attrPhp($named['log']) . ");\n";
-        }
-        $code .= $this->serverBody($srv['kids'], '', []);
-        return $code . "\\Phpn\\Web\\Site::\$server = \$__srv;\nif (!\\Phpn\\Web\\Site::\$testing) {\n    \$__srv->listen($host, $port, $max, null, $workers);\n}\n";
-    }
-
-    private function middlewareRef(string $name): string
-    {
-        return isset($this->proj->methods[$name]) ? "\\$name::handle" : (in_array($name, ['Cors', 'Log'], true) ? "\\Phpn\\Web\\$name::handle" : "\\$name::handle");
-    }
-
-    /** @param list<string> $mws guruh oraliq qatlamlari */
-    private function serverBody(array $kids, string $prefix, array $mws): string
-    {
-        $code = '';
-        foreach ($kids as $nd) {
-            if ($nd['type'] === 'text' && trim($nd['s']) === '') {
-                continue;
-            }
-            if ($nd['type'] !== 'tag') {
-                throw $this->err('{server} ichida faqat marshrut teglari bo\'ladi', $nd['line']);
-            }
-            [$na, $pos] = $this->attrs($nd['args']);
-            $this->line = $nd['line'];
-            switch ($nd['name']) {
-                case 'middleware':
-                    foreach ($pos as $m) {
-                        $code .= "\$__srv->use(fn (\\Phpn\\Http\\Request \$r, callable \$n) => " . $this->middlewareRef($m) . "(\$r, \$n));\n";
-                    }
-                    break;
-                case 'group':
-                    $p = trim($pos[0] ?? "''", '"\'');
-                    $gm = $mws;
-                    if (isset($na['middleware'])) {
-                        foreach (preg_split('/[\s,]+/', trim($na['middleware'][1], '"\'')) as $m) {
-                            $gm[] = $m;
-                        }
-                    }
-                    $code .= $this->serverBody($nd['kids'], $prefix . $p, $gm);
-                    break;
-                case 'get':
-                case 'post':
-                case 'put':
-                case 'patch':
-                case 'delete':
-                    $pattern = $prefix . trim($pos[0] ?? throw $this->err("{{$nd['name']} \"/yo'l\" do=Klass::metod}"), '"\'');
-                    preg_match_all('/\{(\w+)\}/', $pattern, $pm);
-                    $call = $this->handlerCall($na, $pm[1]);
-                    $h = "fn (\\Phpn\\Http\\Request \$r) => \\Phpn\\Web\\respond(\$r, $call)";
-                    foreach (array_reverse($mws) as $m) {
-                        $h = "fn (\\Phpn\\Http\\Request \$r) => " . $this->middlewareRef($m) . "(\$r, fn (\\Phpn\\Http\\Request \$r) => \\Phpn\\Http\\Server::toResponse(($h)(\$r)))";
-                    }
-                    $code .= "\$__srv->{$nd['name']}(" . var_export($pattern, true) . ", $h);\n";
-                    break;
-                case 'ws':
-                    $path = $prefix . trim($pos[0] ?? "'/ws'", '"\'');
-                    $cb = fn (string $k) => isset($na[$k]) ? $this->callableRef($na[$k]) : 'null';
-                    $code .= "\$__srv->ws(" . var_export($path, true) . ', ' . $cb('message') . ', ' . $cb('open') . ', ' . $cb('close') . ");\n";
-                    break;
-                case 'every':
-                    $sec = $this->e($pos[0] ?? '60');
-                    $code .= "\$__srv->every($sec, " . $this->callableRef($na['do'] ?? throw $this->err('{every 60 do=...}')) . ");\n";
-                    break;
-                default:
-                    throw $this->err("{server} ichida noma'lum teg: {{$nd['name']}}");
-            }
-        }
-        return $code;
-    }
-
-    /** do=Klass::metod | do=funksiya | do={ifoda} -> callable */
-    private function callableRef(array $v): string
-    {
-        [$kind, $code] = $v;
-        if ($kind === 'action') {
-            return "fn (...\$a) => ($code)";
-        }
-        $code = trim($code, '"\'');
-        if (str_contains($code, '::')) {
-            [$c, $m] = explode('::', $code, 2);
-            $static = $this->proj->methods[$c][$m]['static'] ?? true;
-            return $static ? "\\$c::$m(...)" : "(new \\$c())->$m(...)";
-        }
-        return "$code(...)";
-    }
-
-    /** handler chaqiruvi: parametrlar nomi bo'yicha (int $id, Request $r, array $data) */
-    private function handlerCall(array $na, array $pathParams): string
-    {
-        if (isset($na['page'])) {
-            $page = $na['page'][1];
-            $info = $this->proj->component($page) ?? throw $this->err("shablon topilmadi: $page");
-            $with = isset($na['with']) ? $this->withExpr($na['with']) : '[]';
-            return "\\Phpn\\Http\\Response::html((new \\{$info['class']}())->render($with + ['r' => \$r] + \$r->params))";
-        }
-        $do = $na['do'] ?? throw $this->err('marshrutga do=Klass::metod yoki page=shablon kerak');
-        if ($do[0] === 'action') {
-            return '(' . $do[1] . ')';
-        }
-        $ref = trim($do[1], '"\'');
-        if (str_contains($ref, '::')) {
-            [$c, $m] = explode('::', $ref, 2);
-            if (!isset($this->proj->methods[$c][$m])) {
-                throw $this->err("handler topilmadi: $ref (api/*.phpn fayllarida $c klassi va $m metodi bormi?)");
-            }
-            $info = $this->proj->methods[$c][$m];
-            $args = $this->inject($info['params'], $pathParams);
-            return ($info['static'] ? "\\$c::$m" : "(new \\$c())->$m") . '(' . $args . ')';
-        }
-        $params = $this->proj->functions[$ref] ?? throw $this->err("handler funksiyasi topilmadi: $ref");
-        return "$ref(" . $this->inject($params, $pathParams) . ')';
-    }
-
-    private function withExpr(array $v): string
-    {
-        [$kind, $code] = $v;
-        if ($kind !== 'action' && preg_match('/^\\\\?[\\w\\\\]+::\\w+$/', $code)) {
-            return $this->handlerCallFor($code);
-        }
-        return $kind === 'action' ? "($code)" : $code;
-    }
-
-    private function handlerCallFor(string $ref): string
-    {
-        return $this->handlerCall(['do' => ['word', $ref]], []);
-    }
-
-    private function inject(array $params, array $pathParams): string
-    {
-        $args = [];
-        foreach ($params as $p) {
-            $t = ltrim($p['type'], '?\\');
-            $name = $p['name'];
-            if (in_array($t, ['Request', 'Phpn\\Http\\Request'], true)) {
-                $args[] = '$r';
-                continue;
-            }
-            if ($t === 'array' && !in_array($name, $pathParams, true)) {
-                $args[] = '$r->all()';
-                continue;
-            }
-            $src = in_array($name, $pathParams, true)
-                ? "\$r->params['$name']"
-                : "\$r->input('$name'" . ($p['def'] !== null ? ', ' . $p['def'] : '') . ')';
-            $args[] = self::cast($t, $src);
-        }
-        return implode(', ', $args);
     }
 
     // ------------------------------------------------------------------ UI komponent
@@ -1093,13 +828,13 @@ final class TplCompiler
         foreach ($uses as $k => $_) {
             $this->fields[$k] = true;
         }
-        if (preg_match_all('/\bfn\s+(\w+)\s*\(|\bfunction\s+(\w+)\s*\(/', $script, $mm)) {
-            foreach ($mm[1] as $i => $n) {
-                $this->fns[$n ?: $mm[2][$i]] = true;
+        if (preg_match_all('/\bfunction\s+(\w+)\s*\(/', $script, $mm)) {
+            foreach ($mm[1] as $n) {
+                $this->fns[$n] = true;
             }
         }
 
-        $c = "<?php\nfinal class {$this->cls} extends \\Phpn\\View\\Component\n{\n";
+        $c = "<?php\n" . $this->imports() . "final class {$this->cls} extends \\Phpn\\View\\Component\n{\n";
         foreach ($this->fields as $f => $_) {
             $c .= "    public \$$f = null;\n";
         }
@@ -1121,7 +856,7 @@ final class TplCompiler
         }
         $c .= "    }\n\n    public function __build(): \\Phpn\\Ui\\Widget\n    {\n";
         foreach ($uses as $k => $cls) {
-            $c .= "        \$this->$k = \\Phpn\\View\\Host::\$cur->store('" . ltrim($cls, '\\') . "');\n";
+            $c .= "        \$this->$k = \\Phpn\\View\\Host::\$cur->store(\\" . $this->proj->fqcn($cls) . "::class);\n";
         }
         $c .= "        \$__k = \$this->__key;\n        \$__s = '';\n        \$__r = [];\n";
         $this->locals = ['__k' => true, '__s' => true];
@@ -1133,14 +868,13 @@ final class TplCompiler
         return $c . "}\n";
     }
 
-    /** {script} — phpn dialektidagi metodlar; maydonlar $nom bilan, boshqa metodlar nom() bilan chaqiriladi */
+    /**
+     * {script} — oddiy PHP: komponent klassining metodlari (va xossalari).
+     * Qulaylik uchun props/state/use maydonlari $nom bilan, boshqa metodlar nom() bilan chaqiriladi.
+     */
     private function script(string $script): string
     {
-        $php = PhpnSyntax::toPhp("class __S {\n" . $script . "\n}", $this->path);
-        $start = strpos($php, '{') + 1;
-        $end = strrpos($php, '}');
-        $body = substr($php, $start, $end - $start);
-        $toks = Expr::tokens($body);
+        $toks = Expr::tokens($script);
         $out = '';
         $n = count($toks);
         for ($i = 0; $i < $n; $i++) {
@@ -1566,10 +1300,27 @@ final class TplCompiler
 
     // ------------------------------------------------------------------ HTML shablonlar
 
+    /** shablonda qisqa nomi bilan ishlatilgan app/ klasslari va phpn klasslari uchun `use` */
+    private function imports(): string
+    {
+        $known = $this->proj->classes + [
+            'FetchError' => 'Phpn\\Net\\FetchError', 'Request' => 'Phpn\\Http\\Request', 'Response' => 'Phpn\\Http\\Response',
+            'HttpError' => 'Phpn\\Http\\HttpError',
+        ];
+        $out = '';
+        foreach ($known as $short => $full) {
+            if (preg_match('/(?<![\\\\\w$>])' . $short . '\b(?!\s*=)/', $this->src)) {
+                $out .= "use $full;\n";
+            }
+        }
+        return $out;
+    }
+
     private function compileHtml(array $nodes): string
     {
         $this->html = true;
         $parent = null;
+        $parentPath = null;
         foreach ($nodes as $nd) {
             if ($nd['type'] === 'tag' && $nd['name'] === 'extends') {
                 $p = trim($nd['args']);
@@ -1577,11 +1328,13 @@ final class TplCompiler
                 $p = preg_replace('/\.tpl$/', '', trim($p, '"\''));
                 $info = $this->proj->component($p) ?? throw $this->err("{extends}: shablon topilmadi: $p", $nd['line']);
                 $parent = $info['class'];
+                $parentPath = $info['path'];
             }
         }
         $blocks = [];
         $this->locals = [];
-        $c = "<?php\nclass {$this->cls}" . ($parent ? " extends \\$parent" : '') . "\n{\n";
+        $c = "<?php\n" . ($parentPath ? 'require_once ' . var_export($parentPath, true) . ";\n" : '') . $this->imports()
+            . "class {$this->cls}" . ($parent ? " extends \\$parent" : '') . "\n{\n";
         if ($parent === null) {
             $body = $this->html($nodes, 2, $blocks);
             $c .= "    public function render(array \$__v = []): string\n    {\n        \$__o = '';\n"

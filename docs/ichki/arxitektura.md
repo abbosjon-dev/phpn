@@ -1,14 +1,16 @@
 # Arxitektura
 
 ```
-.tpl ──► Tpl ──┐
-.phpn ─► Phpn ─┼─► PHP ──► Lexer ──► Parser ──► AST ──► Resolver ──► CodeGen ──► C ──► cc ──► binary
-.php ──────────┘                                                                  + runtime (libphpn.a)
+.tpl ─► Tpl ─┐
+              ├─► PHP ──► Lexer ──► Parser ──► AST ──► Resolver ──► CodeGen ──► C ──► cc ──► binary
+.php ─────────┘                                                                + runtime (libphpn.a)
 ```
 
 | Qatlam | Fayl | Vazifasi |
 |---|---|---|
-| Dialektlar | `src/Dialect/Tpl.php`, `PhpnSyntax.php` | `.tpl` va `.phpn` → PHP |
+| Shablonlar | `src/Dialect/Tpl.php` | `.tpl` → PHP klass (komponent yoki HTML render) |
+| Bootstrap | `src/Dialect/Bootstrap.php` | loyiha rejimi: `views/` ni ulash, sahifa/shablon/kontroller reyestrlari, `lang/*.json` |
+| Generatorlar | `src/Scaffold.php` | `phpn new`, `make:*` |
 | Lexer | `src/Lexer.php` | tokenlar: `<?php`/`?>`, interpolatsiya, heredoc |
 | Parser | `src/Parser.php` | Pratt-parser, PHP 8 ustuvorligi |
 | AST | `src/Ast.php` | tugunlar |
@@ -22,4 +24,4 @@
 | Runtime | `runtime/*.c` | qiymatlar, GC, obyektlar, stdlib, UI backend'lar |
 | Kutubxonalar | `lib/*.php` | UI, View, HTTP, Fetch, Web, i18n — PHP'da yozilgan |
 
-Kod generatsiyasini ko'rish: `phpn emit-php main.tpl`, `phpn emit-c app.php`.
+Kod generatsiyasini ko'rish: `phpn emit-php views/pages/Bosh.tpl`, `phpn emit-c app.php`.

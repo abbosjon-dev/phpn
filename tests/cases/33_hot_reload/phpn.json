@@ -1,0 +1,4 @@
+{
+    "name": "test/33_hot_reload",
+    "autoload": {"psr-4": {"App\\": "app/"}}
+}
