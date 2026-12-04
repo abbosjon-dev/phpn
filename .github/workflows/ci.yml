@@ -109,3 +109,65 @@ jobs:
         run: php tests/run.php --skip 26_pdo_pg_mysql
       - name: Compile UI (Cocoa)
         run: php bin/phpn build examples/contacts.php -o contacts
+
+  web:
+    name: Tests (Web, emscripten + node)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-gd fonts-dejavu-core
+      - uses: mymindstorm/setup-emsdk@v14
+      - name: PCRE2 and SQLite (wasm)
+        env: { PHPN_TARGET: web }
+        run: |
+          curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz
+          bash tools/build-pcre2-android.sh pcre2-10.44
+          curl -sSLO https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && unzip -q sqlite-amalgamation-3460100.zip
+          bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
+      - name: Tests
+        run: php tests/run.php --target web
+      - name: Build the Tasks app
+        run: php bin/phpn build examples/tasks --target web -o dist/index.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tasks-web
+          path: dist/
+
+  ios:
+    name: iOS (Xcode, simulator)
+    runs-on: macos-15
+    continue-on-error: true # the iOS port is experimental
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: brew install php xcodegen
+      - name: Export the Tasks app
+        run: |
+          curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz
+          php bin/phpn ios examples/tasks -o build/ios-tasks --name Tasks --bundle-id com.example.tasks --pcre2-src pcre2-10.44
+      - name: Build (simulator)
+        working-directory: build/ios-tasks
+        run: |
+          xcodegen
+          xcodebuild -project Tasks.xcodeproj -scheme Tasks -sdk iphonesimulator -configuration Debug \
+            -derivedDataPath dd CODE_SIGNING_ALLOWED=NO build | tail -40
+      - name: Run in the simulator and take a screenshot
+        working-directory: build/ios-tasks
+        run: |
+          udid=$(xcrun simctl list devices available -j | php -r '$d=json_decode(stream_get_contents(STDIN),true)["devices"];foreach($d as $rt=>$l){if(str_contains($rt,"iOS"))foreach($l as $x)if(str_starts_with($x["name"],"iPhone")){echo $x["udid"];exit;}}')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          app=$(find dd/Build/Products -name 'Tasks.app' -maxdepth 3 | head -1)
+          xcrun simctl install "$udid" "$app"
+          xcrun simctl launch "$udid" com.example.tasks
+          sleep 8
+          xcrun simctl io "$udid" screenshot ../../ios-tasks.png
+          xcrun simctl spawn "$udid" log show --last 1m --predicate 'process == "Tasks"' | tail -40 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-tasks
+          path: ios-tasks.png

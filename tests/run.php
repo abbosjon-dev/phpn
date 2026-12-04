@@ -66,6 +66,11 @@ foreach ($files as $file) {
         $skip++;
         continue;
     }
+    if ($target === 'web' && str_contains(file_get_contents($file, false, null, 0, 200), 'phpn-test: no-web')) {
+        echo "skip $name (not in WebAssembly)\n";
+        $skip++;
+        continue;
+    }
     if (is_file(__DIR__ . "/cases/$name.expected")) {
         // phpn-specific APIs (e.g. Phpn\Http) — the expected output is in a file
         $expected = file(__DIR__ . "/cases/$name.expected", FILE_IGNORE_NEW_LINES);

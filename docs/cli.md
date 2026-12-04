@@ -13,6 +13,7 @@
 | `phpn run [file.php] [args]` | Compile and run (defaults to `main.php`) |
 | `phpn build [file.php] -o <name>` | Build a binary (`--target web` → `.html` + `.js` + `.wasm`, see [Web](platforms/web.md)) |
 | `phpn dev [-O1] [file.php]` | Rebuild on file change and restart while keeping state (`-O0` by default) → [Hot reload](tools/hot-reload.md) |
+| `phpn serve-web [dir] [--port 8000] [-o dist]` | Build for the browser, serve on localhost, rebuild and reload the page on change → [Hot reload](tools/hot-reload.md#browser-phpn-serve-web) |
 | `phpn test [filter]` | Compile and run the project's `tests/*Test.php` → [Testing](tools/testing.md#project-tests-phpn-test) |
 | `phpn apk <file> -o app.apk` | Signed Android APK |
 | `phpn aab <file> -o app.aab` | App Bundle for Google Play |

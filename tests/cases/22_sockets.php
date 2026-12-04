@@ -1,5 +1,5 @@
 <?php
-// phpn-test: native-only (sockets are not available in WebAssembly)
+// phpn-test: no-web (sockets are not available in WebAssembly)
 // TCP: server and client in one process (the connection waits in the backlog)
 $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
 var_dump(is_resource($server), $errno);
