@@ -834,13 +834,35 @@ final class Root extends Widget
         foreach (self::$overlays as $o) {
             $o->odraw();
         }
-        $y = $this->y + $this->h - 90;
+        $bottom = $this->y + $this->h - 50;
         foreach (array_reverse($this->host->toasts) as [$msg]) {
-            $tw = __ui_text_width($msg, 14) + 32;
+            // long messages wrap so the toast never gets wider than the screen
+            $maxText = max(80, $this->w - 32 - 32);
+            $lines = [];
+            $line = '';
+            foreach (explode(' ', $msg) as $word) {
+                $try = $line === '' ? $word : "$line $word";
+                if ($line !== '' && __ui_text_width($try, 14) > $maxText) {
+                    $lines[] = $line;
+                    $line = $word;
+                } else {
+                    $line = $try;
+                }
+            }
+            $lines[] = $line;
+            $textW = 0;
+            foreach ($lines as $l) {
+                $textW = max($textW, min($maxText, __ui_text_width($l, 14)));
+            }
+            $tw = $textW + 32;
+            $th = 20 * count($lines) + 20;
             $tx = $this->x + ($this->w - $tw) / 2;
-            __ui_rect($tx, $y, $tw, 40, Theme::isDarkColor() ? 0xE5E7EB : 0x1F2937, 20);
-            __ui_text($tx + 16, $y + 11, $msg, 14, Theme::isDarkColor() ? 0x111827 : 0xFFFFFF);
-            $y -= 48;
+            $y = $bottom - $th;
+            __ui_rect($tx, $y, $tw, $th, Theme::isDarkColor() ? 0xE5E7EB : 0x1F2937, min(20, $th / 2));
+            foreach ($lines as $i => $l) {
+                __ui_text($tx + 16, $y + 11 + 20 * $i, $l, 14, Theme::isDarkColor() ? 0x111827 : 0xFFFFFF);
+            }
+            $bottom = $y - 8;
         }
     }
 
