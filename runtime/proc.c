@@ -58,10 +58,10 @@ PHPN_BUILTIN(__waitpid) {
     return out;
 }
 
-PHPN_BUILTIN(pcntl_wifexited) { (void)self_; (void)argc; return phpn_bool(WIFEXITED((int)phpn_to_int(ARG(0)))); }
-PHPN_BUILTIN(pcntl_wexitstatus) { (void)self_; (void)argc; return phpn_int(WEXITSTATUS((int)phpn_to_int(ARG(0)))); }
-PHPN_BUILTIN(pcntl_wifsignaled) { (void)self_; (void)argc; return phpn_bool(WIFSIGNALED((int)phpn_to_int(ARG(0)))); }
-PHPN_BUILTIN(pcntl_wtermsig) { (void)self_; (void)argc; return phpn_int(WTERMSIG((int)phpn_to_int(ARG(0)))); }
+PHPN_BUILTIN(pcntl_wifexited) { (void)self_; (void)argc; int st = (int)phpn_to_int(ARG(0)); return phpn_bool(WIFEXITED(st)); }
+PHPN_BUILTIN(pcntl_wexitstatus) { (void)self_; (void)argc; int st = (int)phpn_to_int(ARG(0)); return phpn_int(WEXITSTATUS(st)); }
+PHPN_BUILTIN(pcntl_wifsignaled) { (void)self_; (void)argc; int st = (int)phpn_to_int(ARG(0)); return phpn_bool(WIFSIGNALED(st)); }
+PHPN_BUILTIN(pcntl_wtermsig) { (void)self_; (void)argc; int st = (int)phpn_to_int(ARG(0)); return phpn_int(WTERMSIG(st)); }
 PHPN_BUILTIN(posix_kill) {
     (void)self_; (void)argc;
     return phpn_bool(kill((pid_t)phpn_to_int(ARG(0)), (int)phpn_to_int(ARG(1))) == 0);
