@@ -1,0 +1,79 @@
+# Scripted input for the gallery example (examples/gallery) in the iOS simulator and the headless Linux run of the
+# screenshots workflow (.github/workflows/screenshots.yml): PHPN_UI_SCRIPT, coordinates in points
+# (content view = safe area; iPhone 16 Pro: 402x778 — the headless run starts with "resize 402 778").
+# Bottom tabs at y = H-32, x = W/8, 3W/8, 5W/8, 7W/8; the dark mode switch (moon) in every app bar at (W-30, 30).
+# At each "mark NAME" CI takes a simulator screenshot NAME.png (the waits after it leave time for that);
+# "shot NAME.png" writes the same picture in headless and is ignored on iOS. Check changes with:
+#   bin/phpn build examples/gallery --ui headless -o /tmp/x/gallery
+#   (echo "resize 402 778"; cat tools/ios-gallery-demo.txt) > /tmp/x/s.txt
+#   cd /tmp/x && PHPN_UI_SCALE=3 PHPN_UI_SCRIPT=s.txt ./gallery
+wait 1500
+mark basics-light
+shot basics-light.png
+wait 1000
+wait 1000
+wait 1000
+tap 151 746
+wait 300
+wait 300
+wait 300
+mark inputs-light
+shot inputs-light.png
+wait 1000
+wait 1000
+wait 1000
+tap 251 746
+wait 300
+wait 300
+wait 300
+mark overlays-light
+shot overlays-light.png
+wait 1000
+wait 1000
+wait 1000
+tap 352 746
+wait 300
+wait 300
+wait 300
+mark lists-light
+shot lists-light.png
+wait 1000
+wait 1000
+wait 1000
+# dark mode (it applies to every tab)
+tap 372 30
+wait 300
+wait 300
+wait 300
+mark lists-dark
+shot lists-dark.png
+wait 1000
+wait 1000
+wait 1000
+tap 251 746
+wait 300
+wait 300
+wait 300
+mark overlays-dark
+shot overlays-dark.png
+wait 1000
+wait 1000
+wait 1000
+tap 151 746
+wait 300
+wait 300
+wait 300
+mark inputs-dark
+shot inputs-dark.png
+wait 1000
+wait 1000
+wait 1000
+tap 50 746
+wait 300
+wait 300
+wait 300
+mark basics-dark
+shot basics-dark.png
+wait 1000
+wait 1000
+wait 1000

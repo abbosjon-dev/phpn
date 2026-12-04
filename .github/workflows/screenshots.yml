@@ -1,0 +1,296 @@
+# Screenshots of the examples (examples/gallery, examples/tasks) on real platforms, published to the docs site.
+#   android — emulator (x86_64), adb taps:            tools/ci-android-screens.sh
+#   ios     — simulator, scripted UI (PHPN_UI_SCRIPT): tools/ios-gallery-demo.txt, tools/ios-ui-demo.txt
+#   web     — WebAssembly build in headless chromium:  tools/web-screens.js
+#   linux   — headless backend (the baseline):         the same scripts as iOS, "shot" lines
+#   publish — composites (tools/compose-screens.py), force-pushed as a single commit to the `screenshots` branch
+#             (the source of truth) and copied to screens/ on gh-pages, so they are at
+#             https://abbosjon-dev.github.io/phpn/screens/... (docs/screenshots.md). `mkdocs gh-deploy` replaces the
+#             whole gh-pages branch, so docs.yml restores screens/ from the `screenshots` branch on every deploy.
+# Never commits to main (no loops). Platform jobs may fail independently: publish uses whatever arrived and shows
+# "no screenshot" for the rest.
+name: screenshots
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'examples/gallery/**'
+      - 'examples/tasks/**'
+      - 'lib/View.php'
+      - 'lib/Ui.php'
+      - 'runtime/ui_*.c'
+      - 'runtime/ui_*.m'
+      - 'runtime/ui_*.h'
+      - 'tools/ci-android-screens.sh'
+      - 'tools/ios-gallery-demo.txt'
+      - 'tools/ios-ui-demo.txt'
+      - 'tools/web-screens.js'
+      - 'tools/compose-screens.py'
+      - '.github/workflows/screenshots.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: screenshots
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PCRE2_URL: https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz
+  SQLITE_URL: https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip
+
+jobs:
+  linux:
+    name: Linux (headless)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-mbstring libpcre2-dev libsqlite3-dev libcurl4-openssl-dev gcc
+      - name: Build (headless UI)
+        run: |
+          php bin/phpn build examples/gallery --ui headless -o build/gallery
+          php bin/phpn build examples/tasks --ui headless -o build/tasks
+      - name: Screenshots
+        run: |
+          mkdir -p shots/linux run-gallery run-tasks
+          # the iOS scripts at the iPhone's size (402x778 points, 3x), so the two are comparable
+          (echo "resize 402 778"; cat tools/ios-gallery-demo.txt) > run-gallery/script.txt
+          (cd run-gallery && PHPN_UI_SCALE=3 PHPN_UI_SCRIPT=script.txt ../build/gallery)
+          for f in run-gallery/*.png; do cp "$f" "shots/linux/gallery-$(basename "$f")"; done
+          # Tasks: tools/ios-ui-demo.txt up to "mark input" (three tasks, one ticked)
+          { echo "resize 402 778"; sed '/^mark input$/q' tools/ios-ui-demo.txt; echo "wait 500"; echo "shot tasks.png"; } > run-tasks/script.txt
+          (cd run-tasks && PHPN_UI_SCALE=3 PHPN_UI_SCRIPT=script.txt ../build/tasks)
+          cp run-tasks/tasks.png shots/linux/
+          ls -l shots/linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screens-linux
+          path: shots/linux/
+
+  web:
+    name: Web (chromium)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-gd fonts-dejavu-core
+      - uses: mymindstorm/setup-emsdk@v14
+      - name: PCRE2 and SQLite (wasm)
+        env: { PHPN_TARGET: web }
+        run: |
+          curl -sSL "$PCRE2_URL" | tar xz
+          bash tools/build-pcre2-android.sh pcre2-10.44
+          curl -sSLO "$SQLITE_URL" && unzip -q sqlite-amalgamation-3460100.zip
+          bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
+      - name: Build
+        run: |
+          php bin/phpn build examples/gallery --target web -o build/web-gallery/index.html
+          php bin/phpn build examples/tasks --target web -o build/web-tasks/index.html
+      - name: Playwright (chromium)
+        run: |
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" playwright@1.49.1
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Screenshots
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tools/web-screens.js build/web-gallery build/web-tasks shots/web
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens-web
+          path: shots/web/
+          if-no-files-found: ignore
+
+  android:
+    name: Android (emulator)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-gd
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+      - name: PCRE2 and SQLite (Android x86_64)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          PHPN_TARGET: android-x86_64
+        run: |
+          curl -sSL "$PCRE2_URL" | tar xz
+          bash tools/build-pcre2-android.sh pcre2-10.44
+          curl -sSLO "$SQLITE_URL" && unzip -q sqlite-amalgamation-3460100.zip
+          bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
+      - name: APKs (x86_64)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+          php bin/phpn apk examples/gallery --target android-x86_64 -o gallery-x86_64.apk --name Gallery --package com.example.gallery
+          php bin/phpn apk examples/tasks --target android-x86_64 -o tasks-x86_64.apk --name Tasks --package com.example.tasks
+      - name: Screenshots in the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          # one line: the action runs every script line as its own shell command
+          script: bash tools/ci-android-screens.sh gallery-x86_64.apk tasks-x86_64.apk shots/android
+      - name: Keep only the screenshots for publishing
+        if: always()
+        run: |
+          mkdir -p logs-android
+          mv shots/android/*.txt logs-android/ 2>/dev/null || true
+          rm -f shots/android/tasks-empty.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens-android
+          path: shots/android/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-android
+          path: logs-android/
+          if-no-files-found: ignore
+
+  ios:
+    name: iOS (simulator)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: brew install php xcodegen
+      - name: Export the apps
+        run: |
+          curl -sSL "$PCRE2_URL" | tar xz
+          php bin/phpn ios examples/gallery -o build/ios-gallery --name Gallery --bundle-id com.example.gallery --pcre2-src pcre2-10.44
+          php bin/phpn ios examples/tasks -o build/ios-tasks --name Tasks --bundle-id com.example.tasks --pcre2-src pcre2-10.44
+      - name: Build (simulator)
+        run: |
+          set -o pipefail
+          for app in Gallery Tasks; do
+            dir=build/ios-$(echo "$app" | tr '[:upper:]' '[:lower:]')
+            (cd "$dir" && xcodegen && xcodebuild -project "$app.xcodeproj" -scheme "$app" -sdk iphonesimulator \
+              -configuration Debug -derivedDataPath dd CODE_SIGNING_ALLOWED=NO build | tail -20)
+          done
+      - name: Screenshots in the simulator
+        run: |
+          mkdir -p shots/ios
+          OUT="$PWD/shots/ios"
+          # shellcheck disable=SC2016 # php -r code in single quotes
+          # iPhone 16 Pro (the scripts' coordinates: 402x778 points of safe area), else another "iPhone N Pro"
+          udid=$(xcrun simctl list devices available -j | php -r '$d=json_decode(stream_get_contents(STDIN),true)["devices"];$any="";
+            foreach($d as $rt=>$l){if(!str_contains($rt,"iOS"))continue;foreach($l as $x){if($x["name"]==="iPhone 16 Pro"){echo $x["udid"];exit;}
+            if(!$any&&preg_match("/^iPhone \\d+ Pro$/",$x["name"]))$any=$x["udid"];}}echo $any;')
+          echo "simulator: $udid"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl ui "$udid" appearance light || true
+          xcrun simctl status_bar "$udid" override --time 9:41 --dataNetwork wifi --wifiBars 3 --cellularBars 4 \
+            --batteryState charged --batteryLevel 100 || true
+          # run APP (bundle id) with the script, screenshot at each "mark NAME" as PREFIX-NAME.png
+          run() {
+            local bundle=$1 app=$2 script=$3 log=$4
+            shift 4
+            xcrun simctl install "$udid" "$app"
+            SIMCTL_CHILD_PHPN_UI_SCRIPT="$script" xcrun simctl launch --stderr="$log" "$udid" "$bundle"
+            for pair in "$@"; do # "mark=file.png"
+              local mark=${pair%%=*} file=${pair#*=}
+              for _ in $(seq 1 60); do grep -q "mark $mark\$" "$log" 2>/dev/null && break; sleep 1; done
+              sleep 1
+              if grep -q "mark $mark\$" "$log"; then xcrun simctl io "$udid" screenshot "$OUT/$file"; else echo "no mark $mark"; fi
+            done
+            cat "$log" || true
+            xcrun simctl terminate "$udid" "$bundle" || true
+          }
+          gallery=$(find build/ios-gallery/dd/Build/Products -name 'Gallery.app' -maxdepth 3 | head -1)
+          marks=()
+          for m in light dark; do for t in basics inputs overlays lists; do marks+=("$t-$m=gallery-$t-$m.png"); done; done
+          run com.example.gallery "$gallery" "$PWD/tools/ios-gallery-demo.txt" "$PWD/gallery-stderr.txt" "${marks[@]}"
+          tasks=$(find build/ios-tasks/dd/Build/Products -name 'Tasks.app' -maxdepth 3 | head -1)
+          run com.example.tasks "$tasks" "$PWD/tools/ios-ui-demo.txt" "$PWD/tasks-stderr.txt" "input=tasks.png"
+          ls -l shots/ios
+          test -f shots/ios/gallery-basics-light.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens-ios
+          path: shots/ios/
+          if-no-files-found: ignore
+
+  publish:
+    name: Publish (composites -> gh-pages/screens)
+    needs: [linux, web, android, ios]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: gh-pages # shared with docs.yml: one writer of gh-pages at a time
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: screens-*
+          path: shots
+      - name: Composites
+        run: |
+          for d in shots/screens-*; do [ -d "$d" ] && mv "$d" "shots/${d#shots/screens-}"; done
+          ls -R shots
+          pip install --quiet pillow
+          python3 tools/compose-screens.py shots out --commit "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screens-composites
+          path: out/
+      - name: Push to the screenshots branch and gh-pages/screens
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          msg="Screenshots of ${GITHUB_SHA::7}"
+          # the screenshots branch: one orphan commit, force-pushed (no history of binaries)
+          rm -rf "$RUNNER_TEMP/shots-branch" && mkdir "$RUNNER_TEMP/shots-branch"
+          cp -r out/. "$RUNNER_TEMP/shots-branch/"
+          (cd "$RUNNER_TEMP/shots-branch" && git init -q -b screenshots && git add -A && git commit -qm "$msg" &&
+            git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" screenshots)
+          # gh-pages: replace screens/ (served at <site>/screens/); retry if the docs deploy pushed meanwhile
+          for attempt in 1 2 3; do
+            rm -rf "$RUNNER_TEMP/pages"
+            if ! git clone -q --depth 1 --branch gh-pages "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" "$RUNNER_TEMP/pages"; then
+              echo "no gh-pages branch yet: the docs workflow creates it and copies screens/ from the screenshots branch"
+              exit 0
+            fi
+            rm -rf "$RUNNER_TEMP/pages/screens" && mkdir "$RUNNER_TEMP/pages/screens"
+            cp -r out/. "$RUNNER_TEMP/pages/screens/"
+            cd "$RUNNER_TEMP/pages"
+            git add -A screens
+            if git diff --cached --quiet; then echo "gh-pages: screens unchanged"; exit 0; fi
+            git commit -qm "$msg"
+            if git push -q origin gh-pages; then echo "gh-pages: screens/ updated"; exit 0; fi
+            cd "$GITHUB_WORKSPACE"
+            sleep $((attempt * 10))
+          done
+          exit 1

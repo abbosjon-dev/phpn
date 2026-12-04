@@ -64,6 +64,7 @@ nav:
       - macOS: platforms/macos.md
       - iOS (experimental): platforms/ios.md
       - Web (WebAssembly): platforms/web.md
+      - Screenshots (every platform): platform-screenshots.md
   - Tools:
       - Hot reload: tools/hot-reload.md
       - Testing: tools/testing.md

@@ -2,10 +2,13 @@ name: docs
 on:
   push:
     branches: [main]
-    paths: ['docs/**', 'mkdocs.yml']
+    paths: ['docs/**', 'mkdocs.yml', '.github/workflows/docs.yml']
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: gh-pages # shared with the publish job of screenshots.yml: one writer of gh-pages at a time
+  cancel-in-progress: false
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -14,4 +17,15 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - run: pip install mkdocs-material
+      # `mkdocs gh-deploy` replaces the whole gh-pages branch: put the latest screenshots (the `screenshots` branch,
+      # written by screenshots.yml) into the site, so <site>/screens/ survives every docs deploy
+      - name: Screenshots (screens/)
+        run: |
+          if git fetch --depth 1 origin screenshots; then
+            mkdir -p docs/screens
+            git archive FETCH_HEAD | tar -x -C docs/screens
+            ls docs/screens
+          else
+            echo "no screenshots branch yet"
+          fi
       - run: mkdocs gh-deploy --force --strict

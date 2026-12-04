@@ -6,3 +6,4 @@ vendor/
 node_modules/
 examples/**/*.db
 site/
+/docs/screens/
