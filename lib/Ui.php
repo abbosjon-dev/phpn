@@ -1,13 +1,13 @@
 <?php
-// phpn UI — vidjetlar kutubxonasi. To'liq PHP sintaksisida yozilgan va dastur bilan birga
-// native kodga kompilyatsiya qilinadi. Pastki qatlam: __ui_* grafik primitivlari
-// (Linux: runtime/ui_x11.c — X11 + cairo). Boshqa platformaga o'tish uchun faqat o'sha qatlam almashtiriladi.
+// phpn UI — the widget library. Written in plain PHP and compiled to native code
+// together with the program. Lower layer: the __ui_* graphics primitives
+// (Linux: runtime/ui_x11.c — X11 + cairo). Porting to another platform only requires replacing that layer.
 
 namespace Phpn\Ui;
 
 /**
- * Mavzu: rang tokenlari (manfiy sonlar) chizish paytida joriy palitradan olinadi — shuning uchun
- * Theme::dark() butun ilovani darhol qayta bo'yaydi. Oddiy 0xRRGGBB ranglar ham ishlatilaveradi.
+ * Theme: color tokens (negative numbers) are resolved from the current palette at draw time — so
+ * Theme::dark() repaints the whole app instantly. Plain 0xRRGGBB colors work as well.
  */
 final class Theme
 {
@@ -37,7 +37,7 @@ final class Theme
     public static array $palette = self::LIGHT;
     public static bool $isDark = false;
 
-    /** Tungi (true) yoki yorug' (false) mavzu */
+    /** Dark (true) or light (false) theme */
     public static function dark(bool $on = true): void
     {
         self::$isDark = $on;
@@ -45,27 +45,27 @@ final class Theme
         __ui_palette(self::$palette);
     }
 
-    /** O'z palitrangiz: [BG, SURFACE, TEXT, ...] tartibida (LIGHT bilan bir xil tartibda) */
+    /** Custom palette: in [BG, SURFACE, TEXT, ...] order (same order as LIGHT) */
     public static function custom(array $palette): void
     {
         self::$palette = $palette + self::LIGHT;
         __ui_palette(self::$palette);
     }
 
-    /** joriy fon qorongʻimi (palitra bo'yicha) */
+    /** whether the current background is dark (per the palette) */
     public static function isDarkColor(): bool
     {
         $bg = self::$palette[0];
         return (0.299 * (($bg >> 16) & 255) + 0.587 * (($bg >> 8) & 255) + 0.114 * ($bg & 255)) < 128;
     }
 
-    /** Token -> haqiqiy 0xRRGGBB */
+    /** Token -> actual 0xRRGGBB */
     public static function rgb(int $c): int
     {
         return $c <= -100 ? (self::$palette[-100 - $c] ?? 0xFF00FF) : $c;
     }
 
-    /** Ikki rang orasida chiziqli o'tish (animatsiyalar uchun), $t: 0..1 */
+    /** Linear interpolation between two colors (for animations), $t: 0..1 */
     public static function mix(int $a, int $b, float $t): int
     {
         $a = self::rgb($a);
@@ -81,7 +81,7 @@ final class Theme
     }
 }
 
-/** Yumshatish funksiyalari: t (0..1) -> qiymat */
+/** Easing functions: t (0..1) -> value */
 final class Ease
 {
     public static function apply(string $name, float $t): float
@@ -106,7 +106,7 @@ abstract class Widget
     public bool $grow = false;
     public bool $hover = false;
 
-    /** Kerakli o'lcham: [eni, bo'yi] */
+    /** Desired size: [width, height] */
     abstract public function measure(float $maxW): array;
 
     abstract public function draw(): void;
@@ -119,7 +119,7 @@ abstract class Widget
         $this->h = $h;
     }
 
-    /** Hodisani qayta ishlash; true — oynani qayta chizish kerak */
+    /** Handle an event; true — the window needs a redraw */
     public function event(array $e, App $app): bool { return false; }
 
     public function children(): array { return []; }
@@ -129,7 +129,7 @@ abstract class Widget
         return $px >= $this->x && $px < $this->x + $this->w && $py >= $this->y && $py < $this->y + $this->h;
     }
 
-    /** HBox ichida qolgan bo'sh joyni egallasin */
+    /** Fill the remaining free space inside an HBox */
     public function grow(): static
     {
         $this->grow = true;
@@ -223,7 +223,7 @@ class TextInput extends Widget
             $was = $this->focused;
             $this->focused = $this->contains($e['x'], $e['y']);
             if ($was !== $this->focused) {
-                __ui_keyboard($this->focused); // mobil: ekran klaviaturasi
+                __ui_keyboard($this->focused); // mobile: on-screen keyboard
             }
             return $was !== $this->focused;
         }
@@ -297,14 +297,14 @@ class Spacer extends Widget
     public function draw(): void {}
 }
 
-/** Gorizontal chiziq (ajratgich) */
+/** Horizontal line (divider) */
 class Divider extends Widget
 {
     public function measure(float $maxW): array { return [1, 9]; }
     public function draw(): void { __ui_line($this->x, $this->y + 4.5, $this->x + $this->w, $this->y + 4.5, Theme::BORDER, 1); }
 }
 
-/** Konteynerlar uchun umumiy asos */
+/** Common base for containers */
 abstract class Box extends Widget
 {
     public function __construct(
@@ -358,7 +358,7 @@ class VBox extends Box
     {
         parent::layout($x, $y, $w, $h);
         $inner = $w - 2 * $this->pad;
-        // grow() bo'lgan elementlar qolgan balandlikni bo'lishadi (masalan, ScrollView)
+        // grow() children share the remaining height (e.g. ScrollView)
         $sizes = [];
         $fixed = 0;
         $growers = 0;
@@ -420,18 +420,18 @@ class HBox extends Box
     }
 }
 
-/** Ilova: oyna, hodisalar sikli, animatsiyalar va chizish */
+/** App: window, event loop, animations and drawing */
 final class App
 {
     public ?Widget $root = null;
     private bool $dirty = true;
-    /** @var array<int, array{0: float, 1: float, 2: \Closure, 3: string, 4: ?\Closure}> boshlanish, davomiylik(s), qadam, easing, tugash */
+    /** @var array<int, array{0: float, 1: float, 2: \Closure, 3: string, 4: ?\Closure}> start, duration(s), step, easing, done */
     private array $anims = [];
-    /** @var array<int, array{0: float, 1: float, 2: \Closure}> keyingi vaqt, oraliq(s), fn */
+    /** @var array<int, array{0: float, 1: float, 2: \Closure}> next time, interval(s), fn */
     private array $timers = [];
     private int $nextId = 1;
     public static ?App $current = null;
-    /** Android "orqaga" tugmasi: false qaytarsa — ilova yopilmaydi */
+    /** Android "back" button: if it returns false, the app is not closed */
     public ?\Closure $onBack = null;
 
     public function __construct(
@@ -444,8 +444,8 @@ final class App
     }
 
     /**
-     * Animatsiya: $ms davomida $step(float $t) chaqiriladi (t: 0..1, easing qo'llangan), oxirida $done().
-     * @return int identifikator (stop() uchun)
+     * Animation: calls $step(float $t) for $ms (t: 0..1, with easing applied), then $done() at the end.
+     * @return int identifier (for stop())
      */
     public function animate(float $ms, \Closure $step, string $ease = 'out', ?\Closure $done = null): int
     {
@@ -455,7 +455,7 @@ final class App
         return $id;
     }
 
-    /** Davriy taymer: har $ms millisekundda $fn(); true qaytarsa — oyna qayta chiziladi */
+    /** Periodic timer: $fn() every $ms milliseconds; if it returns true, the window is redrawn */
     public function every(float $ms, \Closure $fn): int
     {
         $id = $this->nextId++;
@@ -473,14 +473,14 @@ final class App
         return $this->anims !== [];
     }
 
-    /** Tungi/yorug' mavzu (butun ilova darhol qayta bo'yaladi) */
+    /** Dark/light theme (the whole app is repainted instantly) */
     public function setDark(bool $dark): void
     {
         Theme::dark($dark);
         $this->dirty = true;
     }
 
-    /** animatsiya va taymerlarni bir qadam surish */
+    /** advance animations and timers by one step */
     private function tick(): void
     {
         $now = microtime(true);
@@ -508,7 +508,7 @@ final class App
     private function pollTimeout(): int
     {
         if ($this->anims !== []) {
-            return 16; // ~60 kadr/s
+            return 16; // ~60 fps
         }
         $wait = 100.0;
         $now = microtime(true);
@@ -533,7 +533,7 @@ final class App
                     break;
                 }
                 if ($type === 'back') {
-                    // Android "orqaga" tugmasi: onBack false qaytarsa — ilova ichida ushlandi
+                    // Android "back" button: if onBack returns false, it was handled inside the app
                     if ($this->onBack === null || ($this->onBack)() !== false) {
                         break;
                     }
@@ -571,7 +571,7 @@ final class App
         $this->dirty = false;
     }
 
-    /** Oynaning joriy holatini PNG faylga saqlash */
+    /** Save the current window contents to a PNG file */
     public function screenshot(string $path): bool { return __ui_save_png($path); }
 
     private function updateHover(Widget $w, float $x, float $y): bool
@@ -592,21 +592,21 @@ final class App
 }
 
 /**
- * Aylantiriladigan soha asosi: g'ildirak, barmoq bilan surish (inersiya bilan), aylantirish chizig'i.
- * ScrollView va ListView shundan meros oladi.
+ * Base for scrollable areas: mouse wheel, touch dragging (with inertia), scrollbar.
+ * ScrollView and ListView extend it.
  */
-/** imo-ishora egasi: gorizontal surish boshlangan vidjet (aylantirish to'xtaydi) */
+/** gesture owner: the widget where a horizontal swipe started (scrolling stops) */
 final class Gesture
 {
     public static ?object $owner = null;
-    /** aylantirish boshlangan sari oshadi (uzoq bosishni bekor qilish uchun) */
+    /** incremented each time scrolling starts (used to cancel long presses) */
     public static int $scrolls = 0;
 }
 
 abstract class Scrollable extends Widget
 {
     public float $offset = 0;
-    /** tortib yangilash: tortilgan masofa va yangilanish holati */
+    /** pull-to-refresh: pulled distance and refresh state */
     public float $pull = 0;
     public bool $refreshing = false;
     protected ?\Closure $onRefresh = null;
@@ -620,7 +620,7 @@ abstract class Scrollable extends Widget
 
     public function __construct(public float $height = 0)
     {
-        $this->grow = $height <= 0; // balandlik berilmasa — VBox'dagi bo'sh joyni egallaydi
+        $this->grow = $height <= 0; // no height given — fills the free space in the VBox
     }
 
     public function maxOffset(): float
@@ -628,7 +628,7 @@ abstract class Scrollable extends Widget
         return max(0.0, $this->contentH - $this->h);
     }
 
-    /** Silliq aylantirish (animatsiya bilan) */
+    /** Smooth scrolling (animated) */
     public function scrollTo(float $offset, ?App $app = null): void
     {
         $target = max(0.0, min($this->maxOffset(), $offset));
@@ -644,7 +644,7 @@ abstract class Scrollable extends Widget
         });
     }
 
-    /** bolalarga uzatiladigan hodisa */
+    /** event passed on to children */
     abstract protected function childEvent(array $e, App $app): bool;
 
     public function event(array $e, App $app): bool
@@ -666,11 +666,11 @@ abstract class Scrollable extends Widget
             $this->velocity = 0;
             $this->lastT = microtime(true);
         } elseif ($type === 'move' && $this->dragY !== null && Gesture::$owner !== null) {
-            $this->dragY = null; // bola gorizontal surishni egalladi
+            $this->dragY = null; // a child took over the horizontal swipe
         } elseif ($type === 'move' && $this->dragY !== null) {
             $dy = $this->dragY - $e['y'];
             if (!$this->dragging && abs($dy) > 6) {
-                $this->dragging = true; // endi bu bosish emas, surish
+                $this->dragging = true; // this is now a drag, not a click
                 Gesture::$scrolls++;
             }
             if ($this->dragging) {
@@ -695,17 +695,17 @@ abstract class Scrollable extends Widget
                     return true;
                 }
                 $v = $this->velocity;
-                if (abs($v) > 200 && microtime(true) - $this->lastT < 0.1) { // inersiya
+                if (abs($v) > 200 && microtime(true) - $this->lastT < 0.1) { // inertia
                     $from = $this->offset;
                     $dist = max(-3000.0, min(3000.0, $v * 0.35));
                     $this->fling = $app->animate(650, function (float $t) use ($from, $dist) {
                         $this->offset = max(0.0, min($this->maxOffset(), $from + $dist * $t));
                     });
                 }
-                return true; // surishdan keyin "bosish" bolaga bormaydi
+                return true; // after a drag the "click" is not passed to children
             }
         }
-        // kesilgan (ko'rinmaydigan) joydagi bosishlar bolalarga bormaydi
+        // clicks in the clipped (invisible) area are not passed to children
         if (isset($e['x']) && !$inside && ($type === 'down' || $type === 'up')) {
             return false;
         }
@@ -721,7 +721,7 @@ abstract class Scrollable extends Widget
             });
             return;
         }
-        // yangilash: indikator 56px'da turadi, ish bajariladi, keyin yopiladi
+        // refresh: the indicator stays at 56px while the work runs, then collapses
         $this->refreshing = true;
         $app->animate(180, function (float $t) use ($from) {
             $this->pull = $from + (56 - $from) * $t;
@@ -747,7 +747,7 @@ abstract class Scrollable extends Widget
     }
 }
 
-/** Ichidagi bitta vidjetni (odatda VBox) aylantiradi */
+/** Scrolls a single child widget (usually a VBox) */
 class ScrollView extends Scrollable
 {
     public function __construct(public Widget $child, float $height = 0)
@@ -786,14 +786,14 @@ class ScrollView extends Scrollable
 }
 
 /**
- * Virtual ro'yxat: faqat ko'rinib turgan qatorlar yaratiladi va chiziladi — 100 000 qator ham tez.
- * $builder(int $i): Widget — i-qator vidjeti. Ma'lumot o'zgarsa: $list->refresh($yangiSoni).
+ * Virtual list: only visible rows are created and drawn — fast even with 100 000 rows.
+ * $builder(int $i): Widget — the widget for row i. When data changes: $list->refresh($newCount).
  */
 class ListView extends Scrollable
 {
     /** @var array<int, Widget> */
     private array $rows = [];
-    /** yaratilgan qator vidjetlari soni (statistika) */
+    /** number of row widgets created (statistics) */
     public int $built = 0;
 
     public function __construct(public int $count, public float $rowHeight, public \Closure $builder, float $height = 0, public float $gap = 0)
@@ -809,7 +809,7 @@ class ListView extends Scrollable
         $this->rows = [];
     }
 
-    /** @return array{0: int, 1: int} ko'rinadigan qatorlar [birinchi, oxirgi] */
+    /** @return array{0: int, 1: int} visible rows [first, last] */
     public function visibleRange(): array
     {
         $step = $this->rowHeight + $this->gap;
@@ -842,7 +842,7 @@ class ListView extends Scrollable
             $row->layout($x, $y + $i * $step - $this->offset, $w - 8, $this->rowHeight);
             $keep[$i] = $row;
         }
-        $this->rows = $keep; // ko'rinmay qolganlari tashlanadi (GC yig'adi)
+        $this->rows = $keep; // rows no longer visible are dropped (collected by GC)
     }
 
     public function draw(): void
@@ -867,7 +867,7 @@ class ListView extends Scrollable
     }
 }
 
-/** Rasm: PNG/JPEG/BMP/GIF fayldan (yoki baytlardan: Image::fromBytes). fit: 'cover' | 'contain' | 'fill' */
+/** Image: from a PNG/JPEG/BMP/GIF file (or from bytes: Image::fromBytes). fit: 'cover' | 'contain' | 'fill' */
 class Image extends Widget
 {
     private int $id = 0;
@@ -914,7 +914,7 @@ class Image extends Widget
 
     public function draw(): void
     {
-        if (!$this->id) { // yuklanmagan: bo'sh joy
+        if (!$this->id) { // not loaded: empty space
             __ui_rect($this->x, $this->y, $this->w, $this->h, Theme::HOVER, $this->radius, Theme::BORDER, 1);
             return;
         }
@@ -933,7 +933,7 @@ class Image extends Widget
     }
 }
 
-/** Yoqish/o'chirish tugmasi (animatsiyali). PHP'da `switch` kalit so'z bo'lgani uchun nomi Toggle. */
+/** On/off switch (animated). Named Toggle because `switch` is a keyword in PHP. */
 class Toggle extends Widget
 {
     private float $pos;
@@ -977,7 +977,7 @@ class Toggle extends Widget
     }
 }
 
-/** Jarayon chizig'i: value 0..1 (null — cheksiz animatsiya) */
+/** Progress bar: value 0..1 (null — indeterminate animation) */
 class ProgressBar extends Widget
 {
     private float $phase = 0;

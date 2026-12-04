@@ -1,6 +1,6 @@
 <?php
-// phpn: WebSocket mijoz — ws('ws://127.0.0.1:8080/jonli')->on(fn ($xabar) => ...)->send(['tur' => 'salom'])
-// Bloklamaydi: UI ilovada har kadrda tekshiriladi; uzilsa — avtomatik qayta ulanadi.
+// phpn: WebSocket client — ws('ws://127.0.0.1:8080/live')->on(fn ($message) => ...)->send(['type' => 'hello'])
+// Non-blocking: polled every frame in a UI app; reconnects automatically when dropped.
 
 namespace Phpn\Net;
 
@@ -15,7 +15,7 @@ final class Ws
     private float $retryAt = 0;
     private array $outbox = [];
     public bool $connected = false;
-    /** qayta ulanish oralig'i (soniya); 0 — qayta ulanmaydi */
+    /** reconnect interval (seconds); 0 — never reconnect */
     public float $retry = 2.0;
     public string $error = '';
     private static array $all = [];
@@ -30,21 +30,21 @@ final class Ws
         }
     }
 
-    /** xabar kelganda: JSON bo'lsa massiv, aks holda matn */
+    /** on message: an array for JSON, otherwise text */
     public function on(\Closure $fn): Ws
     {
         $this->handlers[] = $fn;
         return $this;
     }
 
-    /** ulanganda (qayta ulanganda ham) */
+    /** on connect (also on reconnect) */
     public function onOpen(\Closure $fn): Ws
     {
         $this->onOpen[] = $fn;
         return $this;
     }
 
-    /** yuborish: ulanmagan bo'lsa — navbatda turadi */
+    /** send: queued while not connected */
     public function send(mixed $data): Ws
     {
         $s = is_string($data) ? $data : json_encode($data, JSON_UNESCAPED_UNICODE);
@@ -78,7 +78,7 @@ final class Ws
         return $changed;
     }
 
-    /** $sec soniya davomida xabarlarni kutish (UI'siz dasturlar uchun) */
+    /** wait for messages for $sec seconds (for programs without a UI) */
     public function wait(float $sec): void
     {
         $end = microtime(true) + $sec;
@@ -89,7 +89,7 @@ final class Ws
         }
     }
 
-    /** bloklamasdan: ulanish, o'qish, xabarlarni tarqatish; true — biror narsa o'zgardi */
+    /** non-blocking: connect, read, dispatch messages; true — something changed */
     public function poll(): bool
     {
         if ($this->sock === null) {
@@ -105,7 +105,7 @@ final class Ws
         while (@stream_select($r, $w, $e, 0, 0) > 0) {
             $chunk = @fread($this->sock, 65536);
             if ($chunk === false || $chunk === '') {
-                $this->lost('ulanish uzildi');
+                $this->lost('connection lost');
                 return true;
             }
             $this->buf .= $chunk;
@@ -117,7 +117,7 @@ final class Ws
                 return false;
             }
             if (!preg_match('#^HTTP/1\.1 101#', $this->buf)) {
-                $this->lost('handshake rad etildi');
+                $this->lost('handshake rejected');
                 return true;
             }
             $this->buf = substr($this->buf, $p + 4);
@@ -136,7 +136,7 @@ final class Ws
         while (($m = $this->nextFrame()) !== null) {
             [$op, $payload] = $m;
             if ($op === 8) {
-                $this->lost('server yopdi');
+                $this->lost('closed by server');
                 return true;
             }
             if ($op === 9) {
@@ -164,7 +164,7 @@ final class Ws
     {
         $u = parse_url($this->url);
         if (!is_array($u) || !isset($u['host']) || ($u['scheme'] ?? '') !== 'ws') {
-            $this->error = "faqat ws:// qo'llab-quvvatlanadi: {$this->url}";
+            $this->error = "only ws:// is supported: {$this->url}";
             $this->retryAt = PHP_FLOAT_MAX;
             return false;
         }
@@ -175,7 +175,7 @@ final class Ws
         $es = '';
         $s = @stream_socket_client("tcp://$host:$port", $en, $es, 3.0);
         if (!$s) {
-            $this->lost("ulanib bo'lmadi: $host:$port");
+            $this->lost("cannot connect: $host:$port");
             return false;
         }
         $key = base64_encode(random_bytes(16));
@@ -202,11 +202,11 @@ final class Ws
     private function write(string $bytes): void
     {
         if ($this->sock !== null && @fwrite($this->sock, $bytes) === false) {
-            $this->lost('yozib bo\'lmadi');
+            $this->lost('write failed');
         }
     }
 
-    /** buferdan bitta to'liq freym: [opcode, payload] */
+    /** one complete frame from the buffer: [opcode, payload] */
     private function nextFrame(): ?array
     {
         $b = $this->buf;
@@ -240,7 +240,7 @@ final class Ws
         return [$op, (string)substr($b, $off, $len)];
     }
 
-    /** mijoz freymi (niqoblangan) */
+    /** client frame (masked) */
     public static function frame(int $op, string $payload): string
     {
         $len = strlen($payload);

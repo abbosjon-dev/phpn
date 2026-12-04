@@ -7,12 +7,12 @@ namespace Phpn;
 use Phpn\Ast as A;
 
 /**
- * Pratt-parser: tokenlardan AST quradi.
- * Operator ustuvorligi PHP 8 jadvaliga mos.
+ * Pratt parser: builds the AST from tokens.
+ * Operator precedence follows the PHP 8 table.
  */
 final class Parser
 {
-    /** infiks operatorlar: [ustuvorlik, o'ngga-assotsiativmi] */
+    /** infix operators: [precedence, right-associative?] */
     private const BINARY = [
         'or' => [1, false], 'xor' => [2, false], 'and' => [3, false],
         '??' => [7, true],
@@ -24,7 +24,7 @@ final class Parser
         '<<' => [16, false], '>>' => [16, false],
         '+' => [17, false], '-' => [17, false],
         '*' => [18, false], '/' => [18, false], '%' => [18, false],
-        // 19: '!' operandi, 20: unar - + ~ cast, 21: **
+        // 19: '!' operand, 20: unary - + ~ cast, 21: **
         '**' => [21, true],
     ];
     private const TERNARY_BP = 6;
@@ -41,7 +41,7 @@ final class Parser
     private int $p = 0;
     /** declare(strict_types=1) */
     public bool $strictTypes = false;
-    /** oxirgi parseArgs() `(...)` ni ko'rdi */
+    /** the last parseArgs() saw `(...)` */
     private bool $fccPending = false;
     private int $anonCount = 0;
 
@@ -69,7 +69,7 @@ final class Parser
         return $stmts;
     }
 
-    /** Satr interpolatsiyasidagi kod parchasi uchun */
+    /** For a code fragment inside string interpolation */
     public function parseStandaloneExpr(): A\Expr
     {
         $e = $this->parseExpr();
@@ -79,7 +79,7 @@ final class Parser
         return $e;
     }
 
-    /* ---------------- yordamchilar ---------------- */
+    /* ---------------- helpers ---------------- */
 
     private function peek(int $o = 0): Token
     {
@@ -184,7 +184,7 @@ final class Parser
         return $n;
     }
 
-    /* ---------------- statementlar ---------------- */
+    /* ---------------- statements ---------------- */
 
     private function parseStatement(): A\Stmt
     {
@@ -390,7 +390,7 @@ final class Parser
         return [$this->parseStatement()];
     }
 
-    /** Oddiy body yoki muqobil sintaksis: `while (...): ... endwhile;` */
+    /** Plain body or alternative syntax: `while (...): ... endwhile;` */
     private function parseBody(string $endKw): array
     {
         if ($this->acceptOp(':')) {
@@ -415,7 +415,7 @@ final class Parser
         $line = $this->next()->line;
         $cond = $this->parseParenExpr();
         if ($this->acceptOp(':')) {
-            // muqobil sintaksis
+            // alternative syntax
             $then = $this->parseStatementsUntil([], ['elseif', 'else', 'endif']);
             $elseifs = [];
             $else = null;
@@ -505,7 +505,7 @@ final class Parser
 
     private function parseForeachTarget(): A\Expr
     {
-        // Foreach nishoni: o'zgaruvchi, indeks yoki [list]
+        // Foreach target: variable, index or [list]
         return $this->parseUnary();
     }
 
@@ -609,7 +609,7 @@ final class Parser
         }
         $parts = [];
         do {
-            if ($this->acceptOp('(')) { // DNF turlari: (A&B)|null
+            if ($this->acceptOp('(')) { // DNF types: (A&B)|null
                 while (!$this->acceptOp(')')) {
                     $this->p++;
                 }
@@ -633,7 +633,7 @@ final class Parser
         return null;
     }
 
-    /* ---------------- ifodalar (Pratt) ---------------- */
+    /* ---------------- expressions (Pratt) ---------------- */
 
     public function parseExpr(int $minBp = 0): A\Expr
     {
@@ -704,7 +704,7 @@ final class Parser
                 case '~':
                     $this->p++;
                     $operand = $this->parseExpr(20);
-                    // manfiy literallarni darhol hisoblash
+                    // fold negative literals right away
                     if ($tok->value === '-' && $operand instanceof A\IntLit) {
                         return $this->at(new A\IntLit(-$operand->value), $line);
                     }
@@ -836,7 +836,7 @@ final class Parser
             break;
         }
 
-        // O'zlashtirish: chap tomon lvalue bo'lsa, darhol o'ng tomonni o'qiymiz.
+        // Assignment: if the left side is an lvalue, parse the right side right away.
         $tok = $this->peek();
         if ($tok->type === 'op' && array_key_exists($tok->value, self::ASSIGN_OPS)) {
             $isList = $e instanceof A\ArrayLit;
@@ -883,7 +883,7 @@ final class Parser
             $line = $this->peek()->line;
             $argName = null;
             if ($this->peek()->type === 'ident' && $this->isOp(':', 1) && !$this->isOp('::', 1)) {
-                $argName = $this->next()->value; // named argument: nom: qiymat
+                $argName = $this->next()->value; // named argument: name: value
                 $this->p++;
             }
             if ($this->acceptOp('...')) {
@@ -1137,9 +1137,9 @@ final class Parser
         return $this->at(new A\Match_($subject, $arms), $line);
     }
 
-    /* ---------------- klasslar ---------------- */
+    /* ---------------- classes ---------------- */
 
-    /** `->` dan keyingi nom: identifikator, $o'zgaruvchi yoki {ifoda} */
+    /** Name after `->`: identifier, $variable or {expression} */
     private function parseMemberName(): string|A\Expr
     {
         $tok = $this->peek();
@@ -1159,7 +1159,7 @@ final class Parser
         $this->error("syntax error, unexpected {$tok->describe()}, expecting identifier or variable");
     }
 
-    /** `Klass::` dan keyingi qism */
+    /** The part after `Class::` */
     private function parseStaticMember(string|A\Expr $class, int $line): A\Expr
     {
         $tok = $this->peek();
@@ -1179,7 +1179,7 @@ final class Parser
         $this->error("syntax error, unexpected {$tok->describe()} after \"::\"");
     }
 
-    /** instanceof / catch uchun klass nomi yoki ifoda */
+    /** Class name or expression for instanceof / catch */
     private function parseClassRef(): string|A\Expr
     {
         $tok = $this->peek();
@@ -1217,10 +1217,10 @@ final class Parser
     private function parseNew(int $line): A\Expr
     {
         if ($this->acceptKw('class')) {
-            // anonim klass: nomi "class@anonymous" (NUL'dan keyingi qism faqat ichki farqlash uchun)
+            // anonymous class: named "class@anonymous" (the part after NUL is only for internal disambiguation)
             $args = $this->isOp('(') ? $this->parseArgs() : [];
             $decl = $this->parseClass("class@anonymous\0" . $this->file . ':' . $line . '#' . (++$this->anonCount));
-            // PHP: "OtaKlass@anonymous" yoki "Interfeys@anonymous" yoki "class@anonymous"
+            // PHP: "ParentClass@anonymous" or "Interface@anonymous" or "class@anonymous"
             $base = $decl->parent ?? ($decl->interfaces[0] ?? 'class');
             $decl->name = ltrim($base, '\\') . '@anonymous' . substr($decl->name, strlen('class@anonymous'));
             $n = $this->at(new A\New_($decl->name, $args), $line);
@@ -1309,7 +1309,7 @@ final class Parser
                 } while ($this->acceptOp(','));
                 if ($this->acceptOp('{')) {
                     while (!$this->acceptOp('}')) {
-                        // [Trait::]metod insteadof A, B;   yoki   [Trait::]metod as [ko'rinish] [yangi_nom];
+                        // [Trait::]method insteadof A, B;   or   [Trait::]method as [visibility] [new_name];
                         $first = $this->expectIdent();
                         $trait = null;
                         $method = $first;
@@ -1356,7 +1356,7 @@ final class Parser
             $vis = in_array('private', $mods, true) ? A\Vis::PRIVATE : (in_array('protected', $mods, true) ? A\Vis::PROTECTED : A\Vis::PUBLIC);
             $isStatic = in_array('static', $mods, true);
             if ($this->acceptKw('const')) {
-                // ixtiyoriy tur: const int X = 1;
+                // optional type: const int X = 1;
                 if ($this->peek()->type === 'ident' && $this->peek(1)->type === 'ident') {
                     $this->p++;
                 }
@@ -1402,7 +1402,7 @@ final class Parser
                 $methods[] = $md;
                 continue;
             }
-            // xossa: [tur] $nom [= qiymat], ...
+            // property: [type] $name [= value], ...
             $type = null;
             if ($this->peek()->type !== 'var') {
                 $type = $this->parseOptionalType();
@@ -1460,7 +1460,7 @@ final class Parser
         do {
             $name = ltrim($this->expectIdent(), '\\');
             if ($this->acceptOp('\\')) {
-                // guruhli: use A\{B, C as D, function f};
+                // grouped: use A\{B, C as D, function f};
                 $this->expectOp('{');
                 while (!$this->isOp('}')) {
                     $k = $kind;

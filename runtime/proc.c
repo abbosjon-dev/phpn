@@ -1,5 +1,5 @@
-/* phpn runtime: jarayonlar (pcntl_fork, pcntl_waitpid, posix_kill) va ko'p jarayonli server
- * uchun nazoratchi (__prefork). Shuningdek WebSocket kadr niqobini olib tashlash (__ws_unmask). */
+/* phpn runtime: processes (pcntl_fork, pcntl_waitpid, posix_kill) and a supervisor for the
+ * multi-process server (__prefork). Also WebSocket frame unmasking (__ws_unmask). */
 #define _GNU_SOURCE
 #include "phpn.h"
 
@@ -17,8 +17,8 @@
 #define ARG(i) (argv[i])
 
 #ifdef _WIN32
-/* Windows'da fork() yo'q: pcntl_fork -1 qaytaradi (PHP'ning pcntl kengaytmasi ham Windows'da yo'q),
- * ko'p jarayonli server bitta jarayonda ishlaydi. */
+/* Windows has no fork(): pcntl_fork returns -1 (PHP's pcntl extension doesn't exist on Windows either),
+ * the multi-process server runs in a single process. */
 PHPN_BUILTIN(pcntl_fork) { (void)self_; (void)argc; (void)argv; return phpn_int(-1); }
 PHPN_BUILTIN(__waitpid) {
     (void)self_; (void)argc; (void)argv;
@@ -36,17 +36,17 @@ PHPN_BUILTIN(posix_getpid) { (void)self_; (void)argc; (void)argv; return phpn_in
 PHPN_BUILTIN(posix_getppid) { (void)self_; (void)argc; (void)argv; return phpn_int(0); }
 PHPN_BUILTIN(__prefork) {
     (void)self_; (void)argc; (void)argv;
-    fprintf(stderr, "phpn: Windows'da ko'p jarayonli rejim yo'q — bitta jarayonda ishlanadi\n");
+    fprintf(stderr, "phpn: multi-process mode is not available on Windows — running in a single process\n");
     return phpn_int(1);
 }
 #else
 PHPN_BUILTIN(pcntl_fork) {
     (void)self_; (void)argc; (void)argv;
-    fflush(NULL); /* buferdagi chiqish ikki marta yozilmasin */
+    fflush(NULL); /* so buffered output isn't written twice */
     return phpn_int((int64_t)fork());
 }
 
-/* __waitpid(pid, flags) -> [natija, status] */
+/* __waitpid(pid, flags) -> [result, status] */
 PHPN_BUILTIN(__waitpid) {
     (void)self_; (void)argc;
     int st = 0;
@@ -69,9 +69,9 @@ PHPN_BUILTIN(posix_kill) {
 PHPN_BUILTIN(posix_getpid) { (void)self_; (void)argc; (void)argv; return phpn_int(getpid()); }
 PHPN_BUILTIN(posix_getppid) { (void)self_; (void)argc; (void)argv; return phpn_int(getppid()); }
 
-/* ---------- __prefork(n): n ta ishchi jarayon ----------
- * Ishchida 1..n qaytaradi. Nazoratchi (asosiy jarayon) ishchilarni kuzatadi: biri o'lsa qayta ishga
- * tushiradi; SIGINT/SIGTERM kelganda hammasini to'xtatib 0 qaytaradi. */
+/* ---------- __prefork(n): n worker processes ----------
+ * Returns 1..n in a worker. The supervisor (main process) watches the workers: restarts one if it
+ * dies; on SIGINT/SIGTERM stops them all and returns 0. */
 static volatile sig_atomic_t stop_sig;
 static void on_stop(int s) { stop_sig = s; }
 
@@ -94,7 +94,7 @@ PHPN_BUILTIN(__prefork) {
     time_t *born = calloc((size_t)n, sizeof *born);
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
-    sa.sa_handler = on_stop; /* SA_RESTART yo'q: waitpid uzilsin */
+    sa.sa_handler = on_stop; /* no SA_RESTART: let waitpid be interrupted */
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
     int me = 0;
@@ -104,7 +104,7 @@ PHPN_BUILTIN(__prefork) {
         pids[i] = p;
         born[i] = time(NULL);
     }
-    if (argc > 1 && argv[1].t != T_NULL) phpn_call_value(argv[1], 0, NULL); /* ishchilar tayyor: nazoratchi chaqiruvi */
+    if (argc > 1 && argv[1].t != T_NULL) phpn_call_value(argv[1], 0, NULL); /* workers ready: supervisor callback */
     while (!stop_sig) {
         int st;
         pid_t p = waitpid(-1, &st, 0);
@@ -116,10 +116,10 @@ PHPN_BUILTIN(__prefork) {
             if (pids[i] != p) continue;
             pids[i] = 0;
             if (stop_sig) break;
-            if (WIFEXITED(st) && WEXITSTATUS(st) == 0) break; /* toza chiqdi (masalan, maxRequests) */
-            if (time(NULL) - born[i] < 1) usleep(200000); /* tez-tez qulasa — sekinlashtirish */
-            fprintf(stderr, "phpn: ishchi %d (pid %d) %s, qayta ishga tushirilmoqda\n", i + 1, (int)p,
-                    WIFSIGNALED(st) ? strsignal(WTERMSIG(st)) : "xato bilan chiqdi");
+            if (WIFEXITED(st) && WEXITSTATUS(st) == 0) break; /* clean exit (e.g. maxRequests) */
+            if (time(NULL) - born[i] < 1) usleep(200000); /* crashing too often — slow down */
+            fprintf(stderr, "phpn: worker %d (pid %d) %s, restarting\n", i + 1, (int)p,
+                    WIFSIGNALED(st) ? strsignal(WTERMSIG(st)) : "exited with an error");
             pid_t q = spawn(i + 1, &me);
             if (q == 0) { free(pids); free(born); return phpn_int(me); }
             pids[i] = q;
@@ -141,7 +141,7 @@ PHPN_BUILTIN(__prefork) {
 
 #endif
 
-/* __ws_unmask(payload, 4 baytli niqob) — WebSocket mijoz kadrlari XOR bilan niqoblangan */
+/* __ws_unmask(payload, 4-byte mask) — WebSocket client frames are XOR-masked */
 PHPN_BUILTIN(__ws_unmask) {
     (void)self_; (void)argc;
     Value p = ARG(0).t == T_STRING ? ARG(0) : phpn_to_str(ARG(0));

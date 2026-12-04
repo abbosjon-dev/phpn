@@ -1,5 +1,5 @@
 <?php
-// phpn: curl funksiyalari. So'rovning o'zi C'da (runtime/mod_curl.c, libcurl) — __curl_perform().
+// phpn: curl functions. The request itself runs in C (runtime/mod_curl.c, libcurl) — __curl_perform().
 
 final class CurlHandle
 {
@@ -21,7 +21,7 @@ function curl_init(?string $url = null): CurlHandle
 function curl_setopt(CurlHandle $handle, int $option, mixed $value): bool
 {
     if ($option === CURLOPT_POSTFIELDS && is_array($value)) {
-        $value = http_build_query($value); // eslatma: PHP massivni multipart sifatida yuboradi
+        $value = http_build_query($value); // note: PHP itself sends an array as multipart
     }
     if ($option === CURLOPT_POSTFIELDS && !isset($handle->__opts[CURLOPT_CUSTOMREQUEST])) {
         $handle->__opts[CURLOPT_POST] = 1;

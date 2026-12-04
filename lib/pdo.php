@@ -1,13 +1,13 @@
 <?php
-// phpn: PDO yadrosi. Drayverlar alohida: lib/pdo_sqlite.php, lib/pdo_pgsql.php, lib/pdo_mysql.php
-// (C qismi runtime/mod_sqlite.c, mod_pgsql.c, mod_mysql.c). Drayver DSN prefiksi bo'yicha
-// kompilyatsiya vaqtida aniqlanadi va faqat ishlatilganlari ulanadi.
+// phpn: PDO core. Drivers live separately: lib/pdo_sqlite.php, lib/pdo_pgsql.php, lib/pdo_mysql.php
+// (C side: runtime/mod_sqlite.c, mod_pgsql.c, mod_mysql.c). The driver is detected from the DSN prefix
+// at compile time and only the drivers in use are linked.
 
 class PDOException extends RuntimeException
 {
     public ?array $errorInfo = null;
 
-    /** @internal SQLSTATE satri */
+    /** @internal SQLSTATE string */
     public function __setCode(string|int $code): static
     {
         $this->code = $code;
@@ -15,7 +15,7 @@ class PDOException extends RuntimeException
     }
 }
 
-/** @internal drayver ulanishi */
+/** @internal driver connection */
 abstract class __PdoDriver
 {
     abstract public function name(): string;
@@ -35,20 +35,20 @@ abstract class __PdoDriver
     }
 }
 
-/** @internal drayver so'rovi */
+/** @internal driver statement */
 abstract class __PdoDriverStmt
 {
-    /** @param array<int|string, array{0: mixed, 1: int}> $args kalit: 1.. yoki nom; qiymat: [qiymat, PARAM_*] */
+    /** @param array<int|string, array{0: mixed, 1: int}> $args key: 1.. or a name; value: [value, PARAM_*] */
     abstract public function execute(array $args): bool;
     abstract public function columns(): array;
-    /** @return array|null|false navbatdagi qator, null — tugadi, false — xato */
+    /** @return array|null|false the next row, null — done, false — error */
     abstract public function next(): array|null|false;
     abstract public function rowCount(): int;
     abstract public function reset(): void;
     abstract public function close(): void;
 }
 
-/** @internal natijani to'liq oladigan drayverlar (pgsql, mysql) uchun umumiy so'rov */
+/** @internal shared statement for drivers that fetch the whole result at once (pgsql, mysql) */
 abstract class __PdoBufferedStmt extends __PdoDriverStmt
 {
     protected array $chunks;
@@ -63,7 +63,7 @@ abstract class __PdoBufferedStmt extends __PdoDriverStmt
         [$this->chunks, $this->marks] = __pdo_placeholders($sql);
     }
 
-    /** bog'langan qiymatlarni joy belgilari tartibida: [[qiymat, tur], ...] yoki xato matni */
+    /** bound values in placeholder order: [[value, type], ...] or an error message */
     protected function ordered(array $args): array|string
     {
         $out = [];
@@ -125,8 +125,8 @@ abstract class __PdoBufferedStmt extends __PdoDriverStmt
 }
 
 /**
- * @internal SQL'dagi joy belgilarini (? va :nom) topadi; satrlar, izohlar va `::` turi o'tkazib yuboriladi.
- * @return array{0: list<string>, 1: list<int|string>} bo'laklar (n+1) va belgilar (n)
+ * @internal finds the placeholders (? and :name) in SQL; strings, comments and `::` casts are skipped.
+ * @return array{0: list<string>, 1: list<int|string>} chunks (n+1) and placeholders (n)
  */
 function __pdo_placeholders(string $sql): array
 {
@@ -205,7 +205,7 @@ function __pdo_dsn(string $s): array
     return $out;
 }
 
-/** @internal SQLSTATE izohi (PHP'ning pdo_sqlstate jadvalidan) */
+/** @internal SQLSTATE description (from PHP's pdo_sqlstate table) */
 function __pdo_sqlstate_desc(string $state): string
 {
     static $t = null;
@@ -298,7 +298,7 @@ class PDO
         return $out;
     }
 
-    /** @internal xatoni ERRMODE bo'yicha qayta ishlash */
+    /** @internal handle an error according to ERRMODE */
     public function __fail(): bool
     {
         [$state, $code, $msg] = $this->__drv->error();
@@ -471,7 +471,7 @@ class PDOStatement implements IteratorAggregate
         return true;
     }
 
-    /** @internal navbatdagi xom qator (raqamli massiv) */
+    /** @internal the next raw row (numeric array) */
     private function nextRaw(): ?array
     {
         if (!$this->active) {

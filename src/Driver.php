@@ -7,58 +7,65 @@ namespace Phpn;
 use Phpn\Compiler\CodeGen;
 
 /**
- * Kompilyatsiya quvuri: manba -> tokenlar -> AST -> C -> native binary.
- * Target'lar: native (joriy kompyuter), android-arm64 (NDK: statik binary, .so yoki .apk).
+ * Compilation pipeline: source -> tokens -> AST -> C -> native binary.
+ * Targets: native (current machine), android-arm64 (NDK: static binary, .so or .apk).
  */
 final class Driver
 {
     public string $cc;
     public string $optLevel = '-O2';
+    /** optimization level for the generated program C only (runtime objects keep optLevel and stay cached); phpn dev uses -O0 */
+    public ?string $appOptLevel = null;
+    /** phpn test: always link lib/Test.php (and the server test helpers when the program uses the server) */
+    public bool $testMode = false;
     public array $extraCflags = [];
     public bool $verbose = false;
     public bool $useUi = false;
-    /** @var array<string, true> yoqilgan modullar */
+    /** @var array<string, true> enabled modules */
     public array $modules = [];
 
     /**
-     * Ixtiyoriy modullar: faqat dastur ishlatsa qo'shiladi.
-     * detect — manbada qidiriladigan regex; lib — PHP'da yozilgan qismi; c — runtime C fayllari; libs — linker flaglari.
+     * Optional modules: added only if the program uses them.
+     * detect — regex searched for in the source; lib — part written in PHP; c — runtime C files; libs — linker flags.
      */
     private const MODULES = [
-        // C fayllari va kutubxonalari backend'ga bog'liq — uiParts()
+        // C files and libraries depend on the backend — uiParts()
         'ui' => ['title' => 'Phpn\\Ui GUI', 'detect' => '/Phpn\\\\Ui\\b/', 'lib' => ['lib/Ui.php']],
-        'net' => ['title' => 'socketlar', 'detect' => '/\\b(stream_socket_\\w+|fsockopen|stream_select)\\s*\\(|Phpn\\\\Http\\b/', 'lib' => ['lib/net.php']],
-        'url' => ['title' => 'URL funksiyalari', 'detect' => '/\\b(parse_str|parse_url|rawurl(en|de)code)\\s*\\(|PHP_URL_/', 'lib' => ['lib/url.php']],
+        'net' => ['title' => 'sockets', 'detect' => '/\\b(stream_socket_\\w+|fsockopen|stream_select)\\s*\\(|Phpn\\\\Http\\b/', 'lib' => ['lib/net.php']],
+        'url' => ['title' => 'URL functions', 'detect' => '/\\b(parse_str|parse_url|rawurl(en|de)code)\\s*\\(|PHP_URL_/', 'lib' => ['lib/url.php']],
         'http' => ['title' => 'HTTP server', 'detect' => '/Phpn\\\\Http\\b/', 'lib' => ['lib/Http.php'], 'requires' => ['net', 'url', 'kit']],
         'curl' => ['title' => 'curl (libcurl)', 'detect' => '/\\bcurl_\\w+\\s*\\(/', 'lib' => ['lib/curl.php'], 'c' => ['mod_curl.c'],
             'libs' => ['-lcurl'], 'native_only' => true],
         'pdo' => ['title' => 'PDO', 'detect' => '/\\bPDO(Statement|Exception)?\\b/', 'lib' => ['lib/pdo.php']],
-        // PDO drayverlari: DSN prefiksi bo'yicha; PDO ishlatilib, drayver topilmasa — sqlite
+        // PDO drivers: by DSN prefix; if PDO is used but no driver is found — sqlite
         'pdo_sqlite' => ['title' => 'PDO SQLite', 'detect' => '/[\'"]sqlite:/', 'lib' => ['lib/pdo_sqlite.php'], 'c' => ['mod_sqlite.c'], 'libs' => ['-lsqlite3'],
             'requires' => ['pdo'], 'native_only' => true,
-            // Android: NDK bilan yig'ilgan statik kutubxona (tools/build-sqlite-android.sh)
+            // Android: static library built with the NDK (tools/build-sqlite-android.sh)
             'android' => ['dir' => 'sqlite', 'a' => 'libsqlite3.a', 'script' => 'tools/build-sqlite-android.sh <sqlite-amalgamation>']],
         'pdo_pgsql' => ['title' => 'PDO PostgreSQL', 'detect' => '/[\'"]pgsql:/', 'lib' => ['lib/pdo_pgsql.php'], 'c' => ['mod_pgsql.c'],
             'libs' => ['-lpq'], 'cflags' => ['-I/usr/include/postgresql'], 'requires' => ['pdo'], 'native_only' => true],
         'pdo_mysql' => ['title' => 'PDO MySQL', 'detect' => '/[\'"]mysql:/', 'lib' => ['lib/pdo_mysql.php'], 'c' => ['mod_mysql.c'],
             'libs' => ['-lmariadb'], 'cflags' => ['-I/usr/include/mariadb'], 'requires' => ['pdo'], 'native_only' => true],
-        // loyihalar (main.php/server.php + views/*.tpl): umumiy yordamchilar, deklarativ UI, server + ma'lumotlar bazasi
+        // projects (main.php/server.php + views/*.tpl): common helpers, declarative UI, server + database
         'kit' => ['title' => 'phpn kit', 'detect' => '/\\b(filter|remove_where|group_by)\\s*\\(/', 'lib' => ['lib/kit.php']],
-        'view' => ['title' => 'deklarativ UI (.tpl)', 'detect' => '/Phpn\\\\(View|App|Store)\\b|\\bextends\\s+Store\\b/', 'lib' => ['lib/View.php', 'lib/App.php', 'lib/kit_view.php'],
+        'view' => ['title' => 'declarative UI (.tpl)', 'detect' => '/Phpn\\\\(View|App|Store)\\b|\\bextends\\s+Store\\b/', 'lib' => ['lib/View.php', 'lib/App.php', 'lib/kit_view.php'],
             'requires' => ['ui', 'kit', 'url', 'i18n']],
-        'web' => ['title' => 'db() va server yordamchilari', 'detect' => '/Phpn\\\\(Web|Server)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Server.php', 'lib/kit_web.php'],
+        'web' => ['title' => 'db() and server helpers', 'detect' => '/Phpn\\\\(Web|Server|Model|Migration)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Model.php', 'lib/Server.php', 'lib/kit_web.php'],
             'requires' => ['http', 'kit', 'pdo', 'pdo_sqlite']],
-        // https:// Android/Windows'da (va PHPN_TLS=mbedtls bilan native'da): tools/build-mbedtls.sh
+        // https:// on Android/Windows (and on native with PHPN_TLS=mbedtls): tools/build-mbedtls.sh
         'tls' => ['title' => 'TLS (mbedTLS)', 'detect' => '/(?!)/', 'c' => ['mod_tls.c'], 'native_only' => true,
-            'android' => ['dir' => 'mbedtls', 'a' => 'libmbedtls_all.a', 'script' => 'tools/build-mbedtls.sh <mbedtls-manba>']],
-        'fetch' => ['title' => 'HTTP klient (http())', 'detect' => '/(?<![\\w$>:])(http|ws)\\s*\\(\\s*[\'"$]|Phpn\\\\Net\\b/', 'lib' => ['lib/Fetch.php', 'lib/Ws.php', 'lib/kit_fetch.php'],
+            'android' => ['dir' => 'mbedtls', 'a' => 'libmbedtls_all.a', 'script' => 'tools/build-mbedtls.sh <mbedtls-source>']],
+        'fetch' => ['title' => 'HTTP client (http())', 'detect' => '/(?<![\\w$>:])(http|ws)\\s*\\(\\s*[\'"$]|Phpn\\\\Net\\b/', 'lib' => ['lib/Fetch.php', 'lib/Ws.php', 'lib/kit_fetch.php'],
             'requires' => ['net', 'url', 'kit']],
-        'i18n' => ['title' => "ko'p tillilik (t(), lang/*.json)", 'detect' => '/(?<![\\w$>:\\\\])t\\(\\s*[\'"]|Phpn\\\\I18n\\b|__tpl_m_(t|date|number)\\s*\\(/',
+        'i18n' => ['title' => "internationalization (t(), lang/*.json)", 'detect' => '/(?<![\\w$>:\\\\])t\\(\\s*[\'"]|Phpn\\\\I18n\\b|__tpl_m_(t|date|number)\\s*\\(/',
             'lib' => ['lib/i18n.php']],
-        'tpl' => ['title' => 'shablon modifikatorlari', 'detect' => '/\\b__tpl_(m_\\w+|e)\\s*\\(/', 'lib' => ['lib/tpl.php'], 'requires' => ['url']],
+        // phpn test: expect(), test() (lib/Test.php); with a server — in-process get()/post() ... (Site::$testing = true)
+        'test' => ['title' => 'tests (expect())', 'detect' => '/(?<![\\w$>:\\\\])(expect|beforeEach)\\s*\\(|Phpn\\\\Test\\b/', 'lib' => ['lib/Test.php', 'lib/kit_test.php']],
+        'test_web' => ['title' => 'server tests', 'detect' => '/(?!)/', 'lib' => ['lib/kit_test_web.php'], 'requires' => ['test', 'web']],
+        'tpl' => ['title' => 'template modifiers', 'detect' => '/\\b__tpl_(m_\\w+|e)\\s*\\(/', 'lib' => ['lib/tpl.php'], 'requires' => ['url']],
     ];
 
-    /** UI backend: x11 (desktop, cairo), headless (dasturiy renderer + PNG), android (NativeActivity) */
+    /** UI backend: x11 (desktop, cairo), headless (software renderer + PNG), android (NativeActivity) */
     public ?string $uiBackend = null;
 
     public function uiBackendName(): string
@@ -66,12 +73,14 @@ final class Driver
         return $this->uiBackend ?? match (true) {
             $this->target === 'android-arm64' => $this->shared ? 'android' : 'headless',
             $this->target === 'windows-x64' => 'win32',
+            $this->target === 'web' => 'web',
+            $this->target === 'ios' => 'ios', // phpn ios (Xcode project export)
             PHP_OS_FAMILY === 'Darwin' => 'cocoa',
             default => 'x11',
         };
     }
 
-    /** @return array{0: string[], 1: string[]} [C fayllar, linker flaglari] */
+    /** @return array{0: string[], 1: string[]} [C files, linker flags] */
     private function uiParts(): array
     {
         return match ($this->uiBackendName()) {
@@ -80,7 +89,9 @@ final class Driver
             'android' => [['ui_soft.c', 'ui_image.c', 'ui_android.c'], ['-landroid']],
             'win32' => [['ui_soft.c', 'ui_image.c', 'ui_win32.c'], ['-lgdi32', '-luser32', '-mwindows', '-mconsole']],
             'cocoa' => [['ui_soft.c', 'ui_image.c', 'ui_cocoa.m'], ['-framework', 'Cocoa']],
-            default => throw new CompileError("noma'lum UI backend: {$this->uiBackend} (x11, headless, android, win32, cocoa)"),
+            'web' => [['ui_soft.c', 'ui_image.c', 'ui_web.c'], []],
+            'ios' => [['ui_soft.c', 'ui_image.c', 'ui_ios.m'], ['-framework', 'UIKit', '-framework', 'QuartzCore']],
+            default => throw new CompileError("unknown UI backend: {$this->uiBackend} (x11, headless, android, win32, cocoa, web, ios)"),
         };
     }
 
@@ -100,7 +111,7 @@ final class Driver
         return self::MODULES[$m]['libs'] ?? [];
     }
 
-    /** Cross-target (android-arm64, windows-x64) uchun oldindan yig'ilgan modul kutubxonasi papkasi (yo'q bo'lsa null) */
+    /** Directory of prebuilt module libraries for cross targets (android-arm64, windows-x64) (null if missing) */
     private function androidModuleDir(string $m): ?string
     {
         $a = self::MODULES[$m]['android'] ?? null;
@@ -111,7 +122,7 @@ final class Driver
         return is_file("$d/{$a['a']}") ? $d : null;
     }
 
-    /** modul C fayliga xos qo'shimcha flaglar (masalan, -I/usr/include/postgresql) */
+    /** extra flags specific to a module's C file (e.g. -I/usr/include/postgresql) */
     private function srcCflags(string $src): array
     {
         foreach (self::MODULES as $name => $m) {
@@ -133,9 +144,9 @@ final class Driver
         $this->modules[$name] = true;
     }
     public string $target = 'native';
-    /** true: dastur o'rniga umumiy kutubxona (.so) — Android ilovasi uchun */
+    /** true: shared library (.so) instead of an executable — for Android apps */
     public bool $shared = false;
-    /** @var array<string, true> declare(strict_types=1) bo'lgan fayllar */
+    /** @var array<string, true> files with declare(strict_types=1) */
     private array $strictFiles = [];
 
     public function __construct(private readonly string $root)
@@ -149,20 +160,33 @@ final class Driver
 
     public function setTarget(string $target): void
     {
-        if (!in_array($target, ['native', 'android-arm64', 'windows-x64'], true)) {
-            throw new CompileError("unknown target: $target (native, android-arm64, windows-x64)");
+        if (!in_array($target, ['native', 'android-arm64', 'windows-x64', 'web'], true)) {
+            throw new CompileError("unknown target: $target (native, android-arm64, windows-x64, web)");
+        }
+        if ($target === 'web') {
+            // WebAssembly via emscripten: emcc from PATH, $EMSDK or /opt/emsdk
+            $emcc = getenv('EMCC') ?: trim((string)shell_exec('command -v emcc 2>/dev/null'));
+            foreach ([getenv('EMSDK') ?: '', '/opt/emsdk', (getenv('HOME') ?: '') . '/emsdk'] as $sdk) {
+                if ($emcc === '' && $sdk !== '' && is_file("$sdk/upstream/emscripten/emcc")) {
+                    $emcc = "$sdk/upstream/emscripten/emcc";
+                }
+            }
+            if ($emcc === '') {
+                throw new CompileError('emscripten not found (emcc): install emsdk — https://emscripten.org/docs/getting_started/downloads.html — or set EMCC');
+            }
+            $this->cc = $emcc;
         }
         $this->target = $target;
         if ($target === 'windows-x64') {
             $this->cc = getenv('MINGW_CC') ?: 'x86_64-w64-mingw32-gcc';
             if (trim((string)shell_exec('command -v ' . escapeshellarg($this->cc))) === '') {
-                throw new CompileError("mingw-w64 topilmadi: {$this->cc} (apt install gcc-mingw-w64-x86-64)");
+                throw new CompileError("mingw-w64 not found: {$this->cc} (apt install gcc-mingw-w64-x86-64)");
             }
         }
         if ($target === 'android-arm64') {
             $clang = $this->ndk() . '/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang';
             if (!is_file($clang)) {
-                throw new CompileError("Android NDK topilmadi: $clang (ANDROID_NDK_HOME ni o'rnating)");
+                throw new CompileError("Android NDK not found: $clang (set ANDROID_NDK_HOME)");
             }
             $this->cc = $clang;
         }
@@ -190,10 +214,10 @@ final class Driver
         return $stmts;
     }
 
-    /** @var array<string, string> fayl -> PHP manbasi (.tpl uchun — o'girilgan kod) */
+    /** @var array<string, string> file -> PHP source (for .tpl — the translated code) */
     private array $sources = [];
 
-    /** Fayl manbasi PHP ko'rinishida: .tpl (shablon) avval PHP'ga o'giriladi */
+    /** File source as PHP: a .tpl (template) is translated to PHP first */
     public function sourceOf(string $file): string
     {
         $real = realpath($file) ?: $file;
@@ -211,10 +235,10 @@ final class Driver
         return $this->sources[$real] = $src;
     }
 
-    /** loyiha ildizi (phpn.json yoki views/ papkasi bor joy) */
+    /** project root (where phpn.json or the views/ directory is) */
     public ?string $projectRoot = null;
 
-    /** loyiha ildizi: phpn.json yoki views/ bor eng yaqin yuqori papka (bo'lmasa — fayl papkasi) */
+    /** project root: nearest parent directory with phpn.json or views/ (otherwise — the file's directory) */
     public static function projectRootFor(string $file): string
     {
         $start = is_dir($file) ? (realpath($file) ?: $file) : dirname(realpath($file) ?: $file);
@@ -226,7 +250,7 @@ final class Driver
         return $start;
     }
 
-    /** loyiha kirish fayli (main.php/server.php) uchun bootstrap: shablonlar, reyestrlar, tarjimalar */
+    /** bootstrap for the project entry file (main.php/server.php): templates, registries, translations */
     private function bootstrap(IncludeExpander $exp, string $file): array
     {
         $root = self::projectRootFor($file);
@@ -248,14 +272,14 @@ final class Driver
     public function compileToC(string $file): string
     {
         if (strtolower(pathinfo($file, PATHINFO_EXTENSION)) === 'tpl') {
-            throw new CompileError("$file: .tpl — shablon, kirish fayli emas. Ilova: main.php (new Phpn\\App), server: server.php (new Phpn\\Server)");
+            throw new CompileError("$file: .tpl is a template, not an entry file. App: main.php (new Phpn\\App), server: server.php (new Phpn\\Server)");
         }
         $exp = new IncludeExpander(fn (string $f) => $this->parseFile($f));
         $boot = $this->bootstrap($exp, $file);
         $ast = array_merge($boot, $exp->load($file));
         $prelude = $exp->load($this->root . '/src/prelude.php');
         $ast = $this->autoload($exp, $file, $ast, $prelude);
-        // Modullar: manbada ishlatilgan bo'lsa, PHP kutubxonasi qo'shiladi va C qismi/kutubxonalari ulanadi
+        // Modules: if used in the source, the PHP library is added and the C part/libraries are linked
         $this->modules = [];
         $text = '';
         foreach ($exp->files as $f) {
@@ -264,7 +288,7 @@ final class Driver
         }
         foreach (self::MODULES as $name => $m) {
             if ($name === 'fetch' && preg_match('/\\bfunction\\s+http\\s*\\(/i', $text) && !preg_match('/Phpn\\\\Net\\b/', $text)) {
-                continue; // foydalanuvchining o'z http() funksiyasi bor
+                continue; // the user has their own http() function
             }
             if ($name === 'i18n' && preg_match('/\\bfunction\\s+(t|locale)\\s*\\(/i', $text) && !preg_match('/Phpn\\\\I18n\\b/', $text)) {
                 continue;
@@ -273,13 +297,16 @@ final class Driver
                 $this->enableModule($name);
             }
         }
+        if ($this->testMode) {
+            $this->enableModule(isset($this->modules['web']) ? 'test_web' : 'test');
+        }
         if (isset($this->modules['pdo']) && !isset($this->modules['pdo_pgsql']) && !isset($this->modules['pdo_mysql'])) {
-            $this->enableModule('pdo_sqlite'); // DSN o'zgaruvchida bo'lsa ham eski xatti-harakat saqlanadi
+            $this->enableModule('pdo_sqlite'); // keeps the old behavior even when the DSN is in a variable
         }
         $this->useUi = isset($this->modules['ui']);
         if (isset($this->modules['fetch'])) {
-            // https:// — libcurl (faqat native), qolgan target'larda faqat http://
-            // https:// transporti: native — libcurl; boshqa target'lar (yoki PHPN_TLS=mbedtls) — mbedTLS; bo'lmasa faqat http://
+            // https:// — libcurl (native only), other targets get http:// only
+            // https:// transport: native — libcurl; other targets (or PHPN_TLS=mbedtls) — mbedTLS; otherwise http:// only
             $mbed = $this->target !== 'native' || getenv('PHPN_TLS') === 'mbedtls';
             $kind = $mbed ? ($this->androidModuleDir('tls') !== null ? 'tls' : 'sock') : 'curl';
             if ($kind !== 'sock') {
@@ -289,9 +316,10 @@ final class Driver
         }
         foreach (array_keys($this->modules) as $name) {
             $m = self::MODULES[$name];
-            if (!empty($m['native_only']) && $this->target !== 'native' && $name !== 'tls' && $this->androidModuleDir($name) === null) {
-                $hint = isset($m['android']) ? " — avval yig'ing: PHPN_TARGET={$this->target} {$m['android']['script']}" : '';
-                throw new CompileError("'$name' moduli ({$m['title']}) hozircha {$this->target} uchun mavjud emas$hint");
+            if (!empty($m['native_only']) && $this->target !== 'native' && $name !== 'tls' && $this->androidModuleDir($name) === null
+                && !($this->target === 'ios' && isset(self::IOS_SYSTEM_LIBS[$name]))) {
+                $hint = isset($m['android']) ? " — build it first: PHPN_TARGET={$this->target} {$m['android']['script']}" : '';
+                throw new CompileError("module '$name' ({$m['title']}) is not yet available for {$this->target}$hint");
             }
             foreach ($m['lib'] ?? [] as $lib) {
                 $prelude = array_merge($prelude, $exp->load($this->root . '/' . $lib));
@@ -309,8 +337,8 @@ final class Driver
     }
 
     /**
-     * Kompilyatsiya vaqtidagi autoload: phpn.json/composer.json'dagi "files" va
-     * kodda ishlatilgan, lekin e'lon qilinmagan klasslar uchun PSR-4 fayllari.
+     * Compile-time autoload: "files" from phpn.json/composer.json and
+     * PSR-4 files for classes used in the code but not declared.
      */
     private function autoload(IncludeExpander $exp, string $file, array $ast, array $prelude): array
     {
@@ -351,11 +379,17 @@ final class Driver
         return array_merge($extra, $ast);
     }
 
-    /** @return string haqiqiy chiqish fayli (windows-x64 uchun .exe qo'shiladi) */
+    /** @return string actual output file (.exe is appended for windows-x64) */
     public function build(string $file, string $output): string
     {
         if ($this->target === 'windows-x64' && !$this->shared && !str_ends_with(strtolower($output), '.exe')) {
             $output .= '.exe';
+        }
+        if ($this->target === 'web' && !preg_match('/\.(html|js)$/i', $output)) {
+            $output .= '.html'; // + .js and .wasm next to it
+        }
+        if ($this->target === 'web') {
+            @mkdir(dirname($output), 0777, true);
         }
         $c = $this->compileToC($file);
         $buildDir = $this->cacheDir() . '/build';
@@ -364,14 +398,18 @@ final class Driver
         file_put_contents($cFile, $c);
         try {
             $objs = $this->runtimeObjects();
-            $cmd = array_merge([$this->cc], $this->baseFlags(), ['-w', '-I', $this->root . '/runtime', $cFile], $objs,
+            $flags = $this->baseFlags();
+            if ($this->appOptLevel !== null) {
+                $flags[1] = $this->appOptLevel;
+            }
+            $cmd = array_merge([$this->cc], $flags, ['-w', '-I', $this->root . '/runtime', $cFile], $objs,
                 ['-o', $output], $this->linkFlags());
             $this->run($cmd, 'C compilation failed (this is a phpn bug — please report it with the source file)');
         } finally {
             if (!getenv('PHPN_KEEP_C')) {
                 @unlink($cFile);
             } else {
-                fwrite(STDERR, "phpn: C fayl saqlandi: $cFile\n");
+                fwrite(STDERR, "phpn: C file kept: $cFile\n");
             }
         }
         return $output;
@@ -395,6 +433,9 @@ final class Driver
             if ($this->shared) {
                 $f = array_merge($f, ['-fPIC', '-DPHPN_LIB']);
             }
+        } elseif ($this->target === 'web') {
+            $pcre = $this->pcreDir();
+            $f = array_merge($f, $pcre ? ['-I', "$pcre/include", '-DPCRE2_STATIC'] : ['-DPHPN_NO_PCRE']);
         } elseif ($this->target === 'windows-x64') {
             $pcre = $this->pcreDir();
             $f = array_merge($f, $pcre ? ['-I', "$pcre/include", '-DPCRE2_STATIC'] : ['-DPHPN_NO_PCRE']);
@@ -417,6 +458,14 @@ final class Driver
             }
             return array_merge(['-static'], $libs, ['-lm']);
         }
+        if ($this->target === 'web') {
+            $pcre = $this->pcreDir();
+            $libs = $pcre ? ["$pcre/libpcre2-8.a"] : [];
+            foreach (array_keys($this->modules) as $m) {
+                $libs = array_merge($libs, $this->moduleLibs($m));
+            }
+            return array_merge($libs, $this->webLinkFlags());
+        }
         if ($this->target === 'windows-x64') {
             $pcre = $this->pcreDir();
             $libs = $pcre ? ["$pcre/libpcre2-8.a"] : [];
@@ -433,7 +482,40 @@ final class Driver
         return $libs;
     }
 
-    /** macOS (Homebrew): PCRE2 yo'llari pkg-config orqali */
+    /**
+     * WebAssembly: the blocking PHP event loop is kept as is (ASYNCIFY: poll() sleeps with
+     * emscripten_sleep, unwinding the wasm stack so the browser can run; generators are emscripten fibers),
+     * the GC scans the wasm locals via emscripten_scan_registers (the stack is unwound into an asyncify buffer);
+     * fonts are embedded, files live in memory (MEMFS), the database persists in IndexedDB (/data).
+     */
+    private function webLinkFlags(): array
+    {
+        $f = ['-sASYNCIFY', '-sASYNCIFY_STACK_SIZE=65536', '-sALLOW_MEMORY_GROWTH=1', '-sSTACK_SIZE=4194304',
+            '-sEXIT_RUNTIME=1', '-sENVIRONMENT=web,node',
+            '-sEXPORTED_RUNTIME_METHODS=FS', '-lidbfs.js',
+            '--shell-file', $this->root . '/runtime/web/shell.html', '--pre-js', $this->root . '/runtime/web/pre.js'];
+        if ($this->useUi) {
+            foreach (['DejaVuSans.ttf', 'DejaVuSans-Bold.ttf'] as $font) {
+                foreach (['/usr/share/fonts/truetype/dejavu', $this->root . '/runtime/web'] as $dir) {
+                    if (is_file("$dir/$font")) {
+                        $f = array_merge($f, ['--embed-file', "$dir/$font@/usr/share/fonts/truetype/dejavu/$font"]);
+                        break;
+                    }
+                }
+            }
+        }
+        if (getenv('PHPN_WEB_NODE')) {
+            // tests: run under node with the host file system (no shell page, no IndexedDB)
+            $f = array_merge(array_slice($f, 0, array_search('--shell-file', $f, true)), ['-sNODERAWFS=1', '-sENVIRONMENT=node']);
+            $f = array_values(array_filter($f, fn ($x) => $x !== '-sENVIRONMENT=web,node' && $x !== '-lidbfs.js'));
+        }
+        if (getenv('PHPN_WEB_DEBUG')) {
+            $f = array_merge($f, ['-g2', '-sASSERTIONS=2']);
+        }
+        return $f;
+    }
+
+    /** macOS (Homebrew): PCRE2 paths via pkg-config */
     private function pkgConfig(string $what): array
     {
         $out = trim((string)@shell_exec('pkg-config ' . $what . ' libpcre2-8 2>/dev/null'));
@@ -448,7 +530,7 @@ final class Driver
         return getenv('PHPN_CACHE') ?: (getenv('XDG_CACHE_HOME') ?: (getenv('HOME') ?: sys_get_temp_dir()) . '/.cache') . '/phpn';
     }
 
-    /** Runtime fayllarini bir marta kompilyatsiya qilib keshlaydi */
+    /** Compiles the runtime files once and caches them */
     private function runtimeObjects(): array
     {
         $sources = array_values(array_filter(glob($this->root . '/runtime/*.c'),
@@ -485,18 +567,18 @@ final class Driver
     }
 
     /**
-     * Android ilovasi (.apk): PHP kodi -> libphpnapp.so (ARM64) + Java Activity, imzolangan.
+     * Android app (.apk): PHP code -> libphpnapp.so (ARM64) + Java Activity, signed.
      */
     /**
-     * Android ilovasi: .apk (o'rnatishga tayyor) yoki .aab (Google Play uchun App Bundle).
+     * Android app: .apk (ready to install) or .aab (App Bundle for Google Play).
      * $opt: package, icon (PNG), versionCode, versionName, permissions (string[]),
-     *       keystore, alias (release imzo; parollar PHPN_KS_PASS / PHPN_KEY_PASS muhit o'zgaruvchilarida)
+     *       keystore, alias (release signing; passwords in the PHPN_KS_PASS / PHPN_KEY_PASS environment variables)
      */
     public function buildApk(string $file, string $output, string $appName, array $opt = []): void
     {
         $package = $opt['package'] ?? 'uz.phpn.app';
         if (!preg_match('/^[a-zA-Z][\w]*(\.[a-zA-Z][\w]*)+$/', $package)) {
-            throw new CompileError("noto'g'ri paket nomi: $package (masalan, uz.mening.ilovam)");
+            throw new CompileError("invalid package name: $package (e.g. com.example.myapp)");
         }
         $aab = str_ends_with(strtolower($output), '.aab');
         $this->setTarget('android-arm64');
@@ -504,13 +586,13 @@ final class Driver
         $sdk = $this->sdk();
         $bt = glob("$sdk/build-tools/*");
         rsort($bt);
-        $bt = $bt[0] ?? throw new CompileError("Android SDK build-tools topilmadi ($sdk)");
+        $bt = $bt[0] ?? throw new CompileError("Android SDK build-tools not found ($sdk)");
         $plat = glob("$sdk/platforms/android-*/android.jar");
         rsort($plat);
-        $androidJar = $plat[0] ?? throw new CompileError("Android SDK platformasi topilmadi ($sdk)");
+        $androidJar = $plat[0] ?? throw new CompileError("Android SDK platform not found ($sdk)");
         $icon = $opt['icon'] ?? $this->root . '/runtime/android/icon.png';
         if (!is_file($icon) || @getimagesize($icon)[2] !== IMAGETYPE_PNG) {
-            throw new CompileError("ikonka PNG fayl bo'lishi kerak: $icon");
+            throw new CompileError("icon must be a PNG file: $icon");
         }
 
         $work = $this->cacheDir() . '/apk-' . md5($file . microtime());
@@ -523,9 +605,9 @@ final class Driver
             $this->build($file, "$work/lib/arm64-v8a/libphpnapp.so");
 
             $tpl = $this->root . '/runtime/android';
-            // UI ilovasi: Java kodsiz NativeActivity (ui_android.c); aks holda konsol uchun Java Activity + JNI
+            // UI app: NativeActivity without Java code (ui_android.c); otherwise a Java Activity + JNI for console
             $native = isset($this->modules['ui']) && $this->uiBackendName() === 'android';
-            // ruxsatlar: tarmoq modullari ishlatilsa INTERNET avtomatik qo'shiladi
+            // permissions: INTERNET is added automatically if network modules are used
             $perms = $opt['permissions'] ?? [];
             if (array_intersect(array_keys($this->modules), ['net', 'http', 'curl', 'pdo_pgsql', 'pdo_mysql'])) {
                 array_push($perms, 'INTERNET', 'ACCESS_NETWORK_STATE');
@@ -556,7 +638,7 @@ final class Driver
             }
             [$ks, $alias, $ksPass, $keyPass] = $this->signingKey($opt);
             if ($aab) {
-                // App Bundle moduli: manifest/, dex/, lib/, res/, resources.pb
+                // App Bundle module: manifest/, dex/, lib/, res/, resources.pb
                 $mod = "$work/module";
                 @mkdir("$mod/manifest", 0777, true);
                 $this->run(['unzip', '-q', '-o', "$work/base.apk", '-d', $mod], 'unzip failed');
@@ -589,16 +671,386 @@ final class Driver
         }
     }
 
-    /** @return array{0: string, 1: string, 2: string, 3: string} keystore, alias, keystore paroli, kalit paroli */
+    /** iOS: modules whose library ships with the iOS SDK (linked as -l<name>, no prebuilt library needed) */
+    private const IOS_SYSTEM_LIBS = ['pdo_sqlite' => 'sqlite3'];
+
+    /** iOS SDK -> cache directory of prebuilt libraries (PHPN_TARGET=ios|ios-simulator tools/build-*.sh) */
+    private const IOS_SDKS = ['iphoneos' => 'ios', 'iphonesimulator' => 'ios-simulator'];
+
+    /**
+     * iOS app (EXPERIMENTAL, not yet tested on a real device or simulator): writes an Xcode-ready folder —
+     * the generated C (compiled with -DPHPN_LIB: entry point phpn_app_main), the runtime sources, the UIKit host
+     * (runtime/ios/main.m) and UI layer (runtime/ui_ios.m), fonts, the app icon, Info.plist and an XcodeGen spec
+     * (project.yml). It only writes files, so it runs on any OS; building needs macOS + Xcode (+ xcodegen).
+     * $opt: name (display name), bundleId, icon (PNG), versionName, versionCode
+     * @return string[] written files (relative to $outDir, sorted)
+     */
+    public function exportIos(string $file, string $outDir, array $opt = []): array
+    {
+        $display = trim((string)($opt['name'] ?? '')) ?: 'App';
+        $target = preg_replace('/[^A-Za-z0-9]/', '', $display);
+        if ($target === '' || ctype_digit($target[0])) {
+            $target = 'App' . $target;
+        }
+        $bundleId = $opt['bundleId'] ?? 'com.example.' . strtolower($target);
+        if (!preg_match('/^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$/', $bundleId)) {
+            throw new CompileError("invalid bundle id: $bundleId (e.g. com.example.myapp)");
+        }
+        $icon = $opt['icon'] ?? $this->root . '/runtime/android/icon.png';
+        if (!is_file($icon) || @getimagesize($icon)[2] !== IMAGETYPE_PNG) {
+            throw new CompileError("icon must be a PNG file: $icon");
+        }
+        $versionName = (string)($opt['versionName'] ?? '1.0');
+        $versionCode = (string)(int)($opt['versionCode'] ?? 1);
+
+        $this->target = 'ios';
+        $this->shared = false;
+        $c = $this->compileToC($file);
+        $ui = isset($this->modules['ui']);
+        $rt = $this->root . '/runtime';
+
+        /** @var array<string, string|array{copy: string}> $files relative path -> content or a file to copy */
+        $files = ['Sources/App/app.c' => $c];
+        $sources = array_values(array_filter(glob("$rt/*.c"),
+            fn ($f) => !str_starts_with(basename($f), 'ui_') && !str_starts_with(basename($f), 'mod_')));
+        foreach (array_keys($this->modules) as $m) {
+            foreach ($this->moduleC($m) as $src) {
+                $sources[] = "$rt/$src";
+            }
+        }
+        $sources[] = "$rt/ios/main.m";
+        foreach (array_merge($sources, glob("$rt/*.h")) as $src) {
+            $files['Sources/phpn/' . basename($src)] = ['copy' => $src];
+        }
+        foreach (glob("$rt/third_party/*.h") as $src) {
+            $files['Sources/phpn/third_party/' . basename($src)] = ['copy' => $src];
+        }
+        if ($ui) {
+            foreach (['DejaVuSans.ttf', 'DejaVuSans-Bold.ttf', 'DejaVu-LICENSE.txt'] as $font) {
+                $files["Resources/$font"] = ['copy' => "$rt/web/$font"];
+            }
+        }
+        $files['Resources/Assets.xcassets/Contents.json'] = self::json(['info' => ['author' => 'xcode', 'version' => 1]]);
+        $files['Resources/Assets.xcassets/AppIcon.appiconset/Contents.json'] = self::json([
+            'images' => [['filename' => 'icon-1024.png', 'idiom' => 'universal', 'platform' => 'ios', 'size' => '1024x1024']],
+            'info' => ['author' => 'xcode', 'version' => 1],
+        ]);
+        $files['Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png'] = self::iosIcon($icon);
+
+        // PCRE2 (preg_*): compiled from source inside the Xcode project (--pcre2-src / PHPN_PCRE2_SRC, works for
+        // device and simulator alike) or prebuilt static libraries per SDK; mbedTLS (https:// in http()): prebuilt only
+        $vendor = [];
+        $defs = array_merge(['$(inherited)', 'PHPN_LIB=1', 'PHPN_IOS=1'], $ui ? ['PHPN_IOS_UI=1'] : []);
+        $inc = ['$(inherited)', '$(SRCROOT)/Sources/phpn'];
+        $extraSources = [];
+        $pcreSrc = $opt['pcre2Src'] ?? (getenv('PHPN_PCRE2_SRC') ?: null);
+        if ($pcreSrc !== null) {
+            $files = array_merge($files, self::iosPcre2Sources($pcreSrc));
+            $defs[] = 'PCRE2_STATIC=1';
+            $inc[] = '$(SRCROOT)/Vendor/pcre2/include';
+            $extraSources[] = ['path' => 'Vendor/pcre2/src', 'compilerFlags' => ['-w', '-DHAVE_CONFIG_H', '-DPCRE2_CODE_UNIT_WIDTH=8', '-DSUPPORT_UNICODE']];
+        } else {
+            $vendor['pcre2'] = 'libpcre2-8.a';
+        }
+        if (isset($this->modules['tls'])) {
+            $vendor['mbedtls'] = self::MODULES['tls']['android']['a'];
+        }
+        $sdkSettings = [];
+        $missing = isset($this->modules['fetch']) && !isset($this->modules['tls']) ? ['mbedtls (https:// in http())'] : [];
+        foreach (self::IOS_SDKS as $sdk => $cacheName) {
+            $sDefs = $defs;
+            $sLibs = ['$(inherited)'];
+            $sInc = $inc;
+            foreach ($vendor as $lib => $a) {
+                $d = $this->cacheDir() . "/$cacheName/$lib";
+                if (!is_file("$d/$a")) {
+                    $missing[] = "$lib ($sdk)";
+                    if ($lib === 'pcre2') {
+                        $sDefs[] = 'PHPN_NO_PCRE=1';
+                    }
+                    continue;
+                }
+                $files["Vendor/$sdk/$lib/$a"] = ['copy' => "$d/$a"];
+                $it = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator("$d/include", \FilesystemIterator::SKIP_DOTS));
+                foreach ($it as $h) {
+                    $files["Vendor/$sdk/$lib/include/" . substr($h->getPathname(), strlen("$d/include/"))] = ['copy' => $h->getPathname()];
+                }
+                $sInc[] = "\$(SRCROOT)/Vendor/$sdk/$lib/include";
+                $sLibs[] = "\$(SRCROOT)/Vendor/$sdk/$lib/$a";
+                if ($lib === 'pcre2') {
+                    $sDefs[] = 'PCRE2_STATIC=1';
+                }
+            }
+            $sdkSettings["GCC_PREPROCESSOR_DEFINITIONS[sdk=$sdk*]"] = $sDefs;
+            $sdkSettings["HEADER_SEARCH_PATHS[sdk=$sdk*]"] = $sInc;
+            $sdkSettings["OTHER_LDFLAGS[sdk=$sdk*]"] = $sLibs;
+        }
+
+        $frameworks = $ui ? ['UIKit', 'QuartzCore'] : ['UIKit'];
+        $deps = array_map(fn ($f) => ['sdk' => "$f.framework"], $frameworks);
+        foreach (array_keys($this->modules) as $m) {
+            if (isset(self::IOS_SYSTEM_LIBS[$m])) {
+                $deps[] = ['sdk' => 'lib' . self::IOS_SYSTEM_LIBS[$m] . '.tbd'];
+            }
+        }
+        $spec = [
+            'name' => $target,
+            'options' => ['bundleIdPrefix' => preg_replace('/\.[^.]+$/', '', $bundleId), 'deploymentTarget' => ['iOS' => '15.0'],
+                'createIntermediateGroups' => true],
+            'targets' => [$target => [
+                'type' => 'application',
+                'platform' => 'iOS',
+                'deploymentTarget' => '15.0',
+                'sources' => [
+                    ['path' => 'Sources/App', 'compilerFlags' => ['-w']], // generated code: no warnings
+                    ['path' => 'Sources/phpn'],
+                    ['path' => 'Resources'],
+                    ...$extraSources,
+                ],
+                'dependencies' => $deps,
+                'settings' => [
+                    'base' => array_merge([
+                        'PRODUCT_NAME' => $target,
+                        'PRODUCT_BUNDLE_IDENTIFIER' => $bundleId,
+                        'INFOPLIST_FILE' => 'Info.plist',
+                        'GENERATE_INFOPLIST_FILE' => 'NO',
+                        'MARKETING_VERSION' => $versionName,
+                        'CURRENT_PROJECT_VERSION' => $versionCode,
+                        'TARGETED_DEVICE_FAMILY' => '1,2',
+                        'ARCHS[sdk=iphoneos*]' => 'arm64',
+                        'GCC_C_LANGUAGE_STANDARD' => 'gnu11',
+                        'CLANG_ENABLE_OBJC_ARC' => 'YES',
+                        'ASSETCATALOG_COMPILER_APPICON_NAME' => 'AppIcon',
+                        'CODE_SIGN_STYLE' => 'Automatic',
+                        'ENABLE_BITCODE' => 'NO',
+                    ], $sdkSettings),
+                    'configs' => ['Release' => ['GCC_OPTIMIZATION_LEVEL' => '2']], // like phpn build -O2
+                ],
+            ]],
+            'schemes' => [$target => ['build' => ['targets' => [$target => 'all']], 'run' => ['config' => 'Debug'],
+                'archive' => ['config' => 'Release']]],
+        ];
+        $files['project.yml'] = "# XcodeGen spec written by `phpn ios` — regenerate the project with: xcodegen\n"
+            . self::yaml($spec);
+        $files['Info.plist'] = self::iosInfoPlist($display, (bool)array_intersect(array_keys($this->modules), ['net', 'http', 'fetch']));
+        $files['README.md'] = self::iosReadme($target, $display, $bundleId, basename($file), array_keys($this->modules), $missing);
+
+        // write (only the folders this exporter owns are replaced; an existing .xcodeproj is regenerated by xcodegen)
+        if (!is_dir($outDir) && !@mkdir($outDir, 0777, true)) {
+            throw new CompileError("cannot create directory: $outDir");
+        }
+        foreach (['Sources', 'Resources', 'Vendor'] as $d) {
+            if (is_dir("$outDir/$d")) {
+                exec('rm -rf ' . escapeshellarg("$outDir/$d"));
+            }
+        }
+        ksort($files);
+        foreach ($files as $rel => $content) {
+            @mkdir(dirname("$outDir/$rel"), 0777, true);
+            $ok = is_array($content) ? copy($content['copy'], "$outDir/$rel") : file_put_contents("$outDir/$rel", $content) !== false;
+            if (!$ok) {
+                throw new CompileError("cannot write $outDir/$rel");
+            }
+        }
+        return array_keys($files);
+    }
+
+    /** PCRE2 sources for an Xcode build without JIT (JIT is not allowed on iOS): src/ is compiled, include/ is only included */
+    private static function iosPcre2Sources(string $dir): array
+    {
+        $s = rtrim($dir, '/') . '/src';
+        if (!is_file("$s/pcre2_compile.c") || !is_file("$s/config.h.generic")) {
+            throw new CompileError("PCRE2 source not found: $dir (expected src/pcre2_compile.c, e.g. pcre2-10.44)");
+        }
+        $files = [
+            'Vendor/pcre2/include/config.h' => ['copy' => "$s/config.h.generic"],
+            'Vendor/pcre2/include/pcre2.h' => ['copy' => "$s/pcre2.h.generic"],
+            'Vendor/pcre2/src/pcre2_chartables.c' => ['copy' => "$s/pcre2_chartables.c.dist"],
+        ];
+        foreach (glob("$s/pcre2_*.h") as $h) {
+            $files['Vendor/pcre2/include/' . basename($h)] = ['copy' => $h];
+        }
+        // #included by other units (not compiled on their own)
+        foreach (['ucptables', 'printint', 'jit_match', 'jit_misc'] as $f) {
+            if (is_file("$s/pcre2_$f.c")) {
+                $files["Vendor/pcre2/include/pcre2_$f.c"] = ['copy' => "$s/pcre2_$f.c"];
+            }
+        }
+        // same list as tools/build-pcre2-android.sh
+        foreach (['auto_possess', 'chkdint', 'compile', 'config', 'context', 'convert', 'dfa_match', 'error', 'extuni',
+            'find_bracket', 'jit_compile', 'maketables', 'match', 'match_data', 'newline', 'ord2utf', 'pattern_info',
+            'script_run', 'serialize', 'string_utils', 'study', 'substitute', 'substring', 'tables', 'ucd', 'valid_utf',
+            'xclass'] as $f) {
+            if (is_file("$s/pcre2_$f.c")) {
+                $files["Vendor/pcre2/src/pcre2_$f.c"] = ['copy' => "$s/pcre2_$f.c"];
+            }
+        }
+        foreach (['LICENCE', 'LICENCE.md'] as $l) {
+            if (is_file("$dir/$l")) {
+                $files["Vendor/pcre2/$l"] = ['copy' => "$dir/$l"];
+            }
+        }
+        return $files;
+    }
+
+    private static function json(array $v): string
+    {
+        return json_encode($v, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
+    }
+
+    /** minimal YAML writer (block maps/lists, JSON-quoted scalars — valid YAML) */
+    private static function yaml(array $v, int $indent = 0): string
+    {
+        $pad = str_repeat('  ', $indent);
+        $out = '';
+        $list = array_is_list($v);
+        foreach ($v as $k => $item) {
+            $head = $list ? "$pad-" : $pad . (preg_match('/^[A-Za-z0-9_.-]+$/', (string)$k) ? $k : json_encode((string)$k)) . ':';
+            if (is_array($item) && $item !== []) {
+                if ($list && !array_is_list($item)) {
+                    // "- key: value" with the following keys aligned under the first one
+                    $inner = self::yaml($item, $indent + 1);
+                    $out .= "$pad- " . ltrim($inner);
+                } else {
+                    $out .= "$head\n" . self::yaml($item, $indent + 1);
+                }
+            } else {
+                $s = is_array($item) ? '[]' : (is_bool($item) ? ($item ? 'true' : 'false') : json_encode((string)$item, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+                $out .= "$head $s\n";
+            }
+        }
+        return $out;
+    }
+
+    /** 1024x1024 opaque PNG for the asset catalog (App Store icons must not have alpha); without GD — copied as is */
+    private static function iosIcon(string $png): string
+    {
+        if (!function_exists('imagecreatefrompng') || !($src = @imagecreatefrompng($png))) {
+            return (string)file_get_contents($png);
+        }
+        $dst = imagecreatetruecolor(1024, 1024);
+        imagefill($dst, 0, 0, imagecolorallocate($dst, 255, 255, 255));
+        imagecopyresampled($dst, $src, 0, 0, 0, 0, 1024, 1024, imagesx($src), imagesy($src));
+        ob_start();
+        imagepng($dst, null, 9);
+        return (string)ob_get_clean();
+    }
+
+    private static function iosInfoPlist(string $display, bool $net): string
+    {
+        $e = fn (string $s) => htmlspecialchars($s, ENT_XML1 | ENT_QUOTES);
+        $orient = "\t<array>\n\t\t<string>UIInterfaceOrientationPortrait</string>\n\t\t<string>UIInterfaceOrientationLandscapeLeft</string>\n"
+            . "\t\t<string>UIInterfaceOrientationLandscapeRight</string>\n\t</array>\n";
+        $orientPad = "\t<array>\n\t\t<string>UIInterfaceOrientationPortrait</string>\n\t\t<string>UIInterfaceOrientationPortraitUpsideDown</string>\n"
+            . "\t\t<string>UIInterfaceOrientationLandscapeLeft</string>\n\t\t<string>UIInterfaceOrientationLandscapeRight</string>\n\t</array>\n";
+        return '<?xml version="1.0" encoding="UTF-8"?>' . "\n"
+            . '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' . "\n"
+            . "<plist version=\"1.0\">\n<dict>\n"
+            . "\t<key>CFBundleDevelopmentRegion</key>\n\t<string>en</string>\n"
+            . "\t<key>CFBundleDisplayName</key>\n\t<string>{$e($display)}</string>\n"
+            . "\t<key>CFBundleExecutable</key>\n\t<string>\$(EXECUTABLE_NAME)</string>\n"
+            . "\t<key>CFBundleIdentifier</key>\n\t<string>\$(PRODUCT_BUNDLE_IDENTIFIER)</string>\n"
+            . "\t<key>CFBundleInfoDictionaryVersion</key>\n\t<string>6.0</string>\n"
+            . "\t<key>CFBundleName</key>\n\t<string>\$(PRODUCT_NAME)</string>\n"
+            . "\t<key>CFBundlePackageType</key>\n\t<string>APPL</string>\n"
+            . "\t<key>CFBundleShortVersionString</key>\n\t<string>\$(MARKETING_VERSION)</string>\n"
+            . "\t<key>CFBundleVersion</key>\n\t<string>\$(CURRENT_PROJECT_VERSION)</string>\n"
+            . "\t<key>ITSAppUsesNonExemptEncryption</key>\n\t<false/>\n"
+            . "\t<key>LSRequiresIPhoneOS</key>\n\t<true/>\n"
+            . ($net ? "\t<key>NSLocalNetworkUsageDescription</key>\n\t<string>{$e($display)} connects to servers on your local network.</string>\n" : '')
+            . "\t<key>UIApplicationSceneManifest</key>\n\t<dict>\n"
+            . "\t\t<key>UIApplicationSupportsMultipleScenes</key>\n\t\t<false/>\n"
+            . "\t\t<key>UISceneConfigurations</key>\n\t\t<dict>\n"
+            . "\t\t\t<key>UIWindowSceneSessionRoleApplication</key>\n\t\t\t<array>\n\t\t\t\t<dict>\n"
+            . "\t\t\t\t\t<key>UISceneConfigurationName</key>\n\t\t\t\t\t<string>Default</string>\n"
+            . "\t\t\t\t\t<key>UISceneDelegateClassName</key>\n\t\t\t\t\t<string>PhpnSceneDelegate</string>\n"
+            . "\t\t\t\t</dict>\n\t\t\t</array>\n\t\t</dict>\n\t</dict>\n"
+            . "\t<key>UILaunchScreen</key>\n\t<dict/>\n"
+            . "\t<key>UIRequiredDeviceCapabilities</key>\n\t<array>\n\t\t<string>arm64</string>\n\t</array>\n"
+            . "\t<key>UIStatusBarStyle</key>\n\t<string>UIStatusBarStyleDefault</string>\n"
+            . "\t<key>UISupportedInterfaceOrientations</key>\n" . $orient
+            . "\t<key>UISupportedInterfaceOrientations~ipad</key>\n" . $orientPad
+            . "</dict>\n</plist>\n";
+    }
+
+    private static function iosReadme(string $target, string $display, string $bundleId, string $entry, array $modules, array $missing): string
+    {
+        sort($modules);
+        $mods = $modules ? implode(', ', $modules) : 'none';
+        $miss = '';
+        if ($missing) {
+            $miss = "\n## Missing libraries\n\nNot found when this folder was exported: " . implode(', ', $missing) . ".\n"
+                . "Without PCRE2 the `preg_*` functions throw at run time (the database layer and many apps use them);\n"
+                . "without mbedTLS `http()` only supports `http://`.\n\n"
+                . "PCRE2 is easiest to add from source — it is then compiled by Xcode for device and simulator alike:\n\n"
+                . "```bash\ncurl -LO https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.bz2 && tar xf pcre2-10.44.tar.bz2\n"
+                . "phpn ios $entry --pcre2-src pcre2-10.44 ...   # or PHPN_PCRE2_SRC=pcre2-10.44\n```\n\n"
+                . "Or build static libraries on a Mac (output goes to `~/.cache/phpn/ios` and `~/.cache/phpn/ios-simulator`) and export again:\n\n"
+                . "```bash\nPHPN_TARGET=ios tools/build-pcre2-android.sh pcre2-10.44\n"
+                . "PHPN_TARGET=ios-simulator tools/build-pcre2-android.sh pcre2-10.44\n"
+                . "PHPN_TARGET=ios tools/build-mbedtls.sh mbedtls-3.6.2\n"
+                . "PHPN_TARGET=ios-simulator tools/build-mbedtls.sh mbedtls-3.6.2\n```\n";
+        }
+        return <<<MD
+        # $display — iOS project (generated by `phpn ios`)
+
+        > **Experimental.** The iOS backend of phpn has not been tested on a real device or simulator yet.
+        > Please report what works and what does not.
+
+        Entry file: `$entry` · bundle id: `$bundleId` · phpn modules: $mods
+
+        ## Build
+
+        Requirements: macOS with Xcode 15 or newer, and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+
+        ```bash
+        brew install xcodegen
+        xcodegen                     # creates $target.xcodeproj from project.yml
+        open $target.xcodeproj       # pick a simulator or a device, set your Team under Signing, Run
+        ```
+
+        Command line (simulator):
+
+        ```bash
+        xcodegen
+        xcodebuild -project $target.xcodeproj -scheme $target -sdk iphonesimulator -configuration Debug build
+        ```
+
+        For a device, choose your development team in Xcode (Signing & Capabilities) or pass
+        `DEVELOPMENT_TEAM=XXXXXXXXXX` to `xcodebuild -sdk iphoneos`.
+
+        ## Layout
+
+        | Path | Contents |
+        |---|---|
+        | `Sources/App/app.c` | the PHP program compiled to C (entry point `phpn_app_main`, `-DPHPN_LIB`) |
+        | `Sources/phpn/` | phpn runtime (C), `main.m` (UIKit app host), `ui_ios.m` (UI layer) |
+        | `Resources/` | fonts (DejaVu Sans), `Assets.xcassets` (app icon) |
+        | `Vendor/` | PCRE2 sources (`--pcre2-src`) or prebuilt static libraries per SDK (PCRE2, mbedTLS), if available |
+        | `Info.plist`, `project.yml` | app metadata, XcodeGen spec |
+
+        Do not edit these files by hand: change the PHP code, run `phpn ios` again (it replaces
+        `Sources/`, `Resources/` and `Vendor/`), then run `xcodegen` again.
+
+        ## Runtime notes
+
+        - The PHP program runs on a background thread; UIKit stays on the main thread.
+        - Working directory: the app's Documents folder (`app.db` and other files persist).
+        - Output of `echo` goes to the Xcode console (console programs also show it on screen).
+        $miss
+        MD;
+    }
+
+    /** @return array{0: string, 1: string, 2: string, 3: string} keystore, alias, keystore password, key password */
     private function signingKey(array $opt): array
     {
         if (isset($opt['keystore'])) {
             if (!is_file($opt['keystore'])) {
-                throw new CompileError("keystore topilmadi: {$opt['keystore']}");
+                throw new CompileError("keystore not found: {$opt['keystore']}");
             }
             $pass = getenv('PHPN_KS_PASS');
             if ($pass === false || $pass === '') {
-                throw new CompileError('release imzo uchun PHPN_KS_PASS (va kerak bo\'lsa PHPN_KEY_PASS) muhit o\'zgaruvchisini o\'rnating');
+                throw new CompileError('set the PHPN_KS_PASS (and if needed PHPN_KEY_PASS) environment variable for release signing');
             }
             return [$opt['keystore'], $opt['alias'] ?? 'release', $pass, getenv('PHPN_KEY_PASS') ?: $pass];
         }
@@ -617,11 +1069,11 @@ final class Driver
                 return $j;
             }
         }
-        throw new CompileError("bundletool topilmadi. Yuklab oling: https://github.com/google/bundletool/releases va\n"
-            . '  ' . $this->cacheDir() . '/bundletool.jar ga qo\'ying (yoki PHPN_BUNDLETOOL=... o\'rnating)');
+        throw new CompileError("bundletool not found. Download it from https://github.com/google/bundletool/releases and\n"
+            . '  put it at ' . $this->cacheDir() . '/bundletool.jar (or set PHPN_BUNDLETOOL=...)');
     }
 
-    /** $ksPass/$keyPass — imzo parollari buyruq qatorida ko'rinmasligi uchun muhit orqali uzatiladi */
+    /** $ksPass/$keyPass — signing passwords are passed via the environment so they don't show up on the command line */
     private function run(array $cmd, string $errorMsg, ?string $ksPass = null, ?string $keyPass = null): void
     {
         $line = implode(' ', array_map('escapeshellarg', $cmd));

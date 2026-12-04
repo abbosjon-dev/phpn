@@ -1,7 +1,7 @@
-/* phpn UI: macOS platforma qatlami — NSWindow + dasturiy renderer (ui_soft.c).
- * Kadr ARGB32 buferda chiziladi va CGImage sifatida NSView'ga chiqariladi (Retina: backingScaleFactor = ui_scale).
- * Hodisalar: sichqoncha, trackpad/g'ildirak, klaviatura, o'lcham o'zgarishi, yopish.
- * ARC'siz kompilyatsiya qilinadi (oyna va view dastur oxirigacha yashaydi). */
+/* phpn UI: macOS platform layer — NSWindow + software renderer (ui_soft.c).
+ * The frame is drawn into an ARGB32 buffer and shown in an NSView as a CGImage (Retina: backingScaleFactor = ui_scale).
+ * Events: mouse, trackpad/wheel, keyboard, resize, close.
+ * Compiled without ARC (the window and view live until program exit). */
 #import <Cocoa/Cocoa.h>
 
 #include "ui_platform.h"
@@ -38,7 +38,7 @@ static void push_simple(const char *type) {
 }
 
 static void push_pointer(const char *type, NSPoint p) {
-    double x = p.x * ui_scale, y = p.y * ui_scale; /* fizik piksel */
+    double x = p.x * ui_scale, y = p.y * ui_scale; /* physical pixels */
     if (!strcmp(type, "move") && q_len > 0) {
         MacEv *last = &queue[(q_head + q_len - 1) % QMAX];
         if (!strcmp(last->type, "move")) { last->x = x; last->y = y; return; }
@@ -71,7 +71,7 @@ static const char *key_name(unsigned short code) {
 @end
 
 @implementation PhpnView
-- (BOOL)isFlipped { return YES; } /* y pastga o'sadi — qolgan backend'lar kabi */
+- (BOOL)isFlipped { return YES; } /* y grows downwards — like the other backends */
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
 
@@ -79,13 +79,13 @@ static const char *key_name(unsigned short code) {
     (void)dirty;
     if (!ui_px) return;
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    /* 0xAARRGGBB little-endian xotirada B,G,R,A */
+    /* 0xAARRGGBB is B,G,R,A in little-endian memory */
     CGContextRef bm = CGBitmapContextCreate(ui_px, (size_t)ui_pw, (size_t)ui_ph, 8, (size_t)ui_pw * 4, cs,
                                             kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
     CGImageRef img = CGBitmapContextCreateImage(bm);
     CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
     CGContextSaveGState(ctx);
-    /* flipped view: rasmni teskari aylantiramiz */
+    /* flipped view: flip the image */
     CGContextTranslateCTM(ctx, 0, self.bounds.size.height);
     CGContextScaleCTM(ctx, 1, -1);
     CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
@@ -118,7 +118,7 @@ static const char *key_name(unsigned short code) {
     strcpy(m.type, "scroll");
     m.x = p.x * ui_scale;
     m.y = p.y * ui_scale;
-    /* trackpad: aniq piksel deltalari; g'ildirak: qatorlar. X11 bilan bir xil yo'nalish (pastga = +) */
+    /* trackpad: precise pixel deltas; wheel: lines. Same direction as X11 (down = +) */
     m.dy = e.hasPreciseScrollingDeltas ? -e.scrollingDeltaY / 40.0 : -e.scrollingDeltaY;
     if (m.dy != 0) push(m);
 }
@@ -194,7 +194,7 @@ static void pump(NSDate *until) {
         NSEvent *e;
         while ((e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES])) {
             [NSApp sendEvent:e];
-            until = [NSDate distantPast]; /* birinchisidan keyin — faqat tayyorlarini olamiz */
+            until = [NSDate distantPast]; /* after the first one — take only the ready ones */
         }
     }
 }

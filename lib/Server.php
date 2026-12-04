@@ -11,24 +11,24 @@ use Phpn\Web\Site;
 /**
  * Server (server.php):
  *
- *   $server = new Server(port: 8080, db: 'vazifalar.db');
+ *   $server = new Server(port: 8080, db: 'tasks.db');
  *   $server->middleware(Cors::class);
  *   $server->group('/api', function (Server $s) {
- *       $s->get('/vazifalar', [VazifaController::class, 'index']);
- *       $s->post('/vazifalar', [VazifaController::class, 'store']);
+ *       $s->get('/tasks', [TaskController::class, 'index']);
+ *       $s->post('/tasks', [TaskController::class, 'store']);
  *   });
- *   $server->get('/', [SahifaController::class, 'bosh']);   // return view('web/Bosh', [...])
- *   $server->ws('/jonli');
+ *   $server->get('/', [PageController::class, 'home']);   // return view('web/Home', [...])
+ *   $server->ws('/live');
  *   $server->run();
  *
- * Kontroller metodlari parametrlari nomi bo'yicha to'ldiriladi: Request $r, yo'l parametri ({id}),
- * query yoki JSON maydoni (int $sahifa = 1), array $data — butun tana. Qaytgan qiymat:
- * massiv/obyekt -> JSON (POST'da 201), null -> 404, true -> 204, string -> HTML, Response — o'zi.
+ * Controller method parameters are filled by name: Request $r, a route parameter ({id}),
+ * a query or JSON field (int $page = 1), array $data — the whole body. Return value:
+ * array/object -> JSON (201 for POST), null -> 404, true -> 204, string -> HTML, Response — as is.
  */
 class Server extends Http\Server
 {
     private string $prefix = '';
-    /** @var list<string|callable> joriy guruh oraliq qatlamlari */
+    /** @var list<string|callable> middleware of the current group */
     private array $groupMw = [];
 
     public function __construct(
@@ -46,7 +46,7 @@ class Server extends Http\Server
         Site::$server = $this;
     }
 
-    /** Oraliq qatlam(lar): middleware(Cors::class, Auth::class) yoki fn (Request $r, callable $next) */
+    /** Middleware: middleware(Cors::class, Auth::class) or fn (Request $r, callable $next) */
     public function middleware(string|callable ...$mws): static
     {
         foreach ($mws as $m) {
@@ -55,7 +55,7 @@ class Server extends Http\Server
         return $this;
     }
 
-    /** Marshrutlar guruhi: umumiy prefiks va oraliq qatlamlar */
+    /** Route group: shared prefix and middleware */
     public function group(string $prefix, callable $routes, array $middleware = []): static
     {
         $oldP = $this->prefix;
@@ -87,12 +87,12 @@ class Server extends Http\Server
     {
         if (is_array($h) && count($h) === 2 && is_string($h[0])) {
             $key = ltrim($h[0], '\\') . '::' . $h[1];
-            return Site::$handlers[$key] ?? throw new \RuntimeException("handler topilmadi: $key");
+            return Site::$handlers[$key] ?? throw new \RuntimeException("handler not found: $key");
         }
         return parent::handler($h);
     }
 
-    /** Cors::class, 'Cors', App\Http\Auth::class yoki callable -> oraliq qatlam */
+    /** Cors::class, 'Cors', App\Http\Auth::class or callable -> middleware */
     private static function mw(string|callable $m): callable
     {
         if (!is_string($m)) {
@@ -102,15 +102,15 @@ class Server extends Http\Server
         return match ($m) {
             'Phpn\Web\Cors', 'Cors' => fn (Request $r, callable $n) => Web\Cors::handle($r, $n),
             'Phpn\Web\Log', 'Log' => fn (Request $r, callable $n) => Web\Log::handle($r, $n),
-            default => Site::$middleware[$m] ?? throw new \RuntimeException("middleware topilmadi: $m"),
+            default => Site::$middleware[$m] ?? throw new \RuntimeException("middleware not found: $m"),
         };
     }
 
-    /** Ishga tushirish (testlarda — Site::$testing = true bo'lsa tinglamaydi) */
+    /** Start the server (in tests — does not listen when Site::$testing = true or under `phpn test`, PHPN_TEST=1) */
     public function run(): void
     {
         Site::$server = $this;
-        if (!Site::$testing) {
+        if (!Site::$testing && getenv('PHPN_TEST') !== '1') {
             $this->listen($this->host, (int)(getenv('PORT') ?: $this->port), $this->max, null, $this->workers);
         }
     }

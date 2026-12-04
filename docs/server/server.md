@@ -1,66 +1,66 @@
 # Server (server.php)
 
-Server — oddiy PHP: `server.php` marshrutlarni kontrollerlarga ulaydi, kontrollerlar `app/Controllers` da.
+The server is plain PHP: `server.php` maps routes to controllers, and controllers live in `app/Controllers`.
 
 ```php
 <?php
 
-use App\Controllers\SahifaController;
-use App\Controllers\VazifaController;
+use App\Controllers\PageController;
+use App\Controllers\TaskController;
 use App\Http\Auth;
 use Phpn\Server;
 use Phpn\Web\Cors;
 use Phpn\Web\Log;
 
-$server = new Server(port: 8080, db: 'vazifalar.db', workers: 4);
+$server = new Server(port: 8080, db: 'tasks.db', workers: 4);
 $server->middleware(Cors::class, Log::class);
 
 $server->group('/api', function (Server $s) {
-    $s->get('/vazifalar', [VazifaController::class, 'index']);
-    $s->post('/vazifalar', [VazifaController::class, 'store']);
-    $s->get('/vazifalar/{id}', [VazifaController::class, 'show']);
-    $s->patch('/vazifalar/{id}', [VazifaController::class, 'toggle']);
-    $s->delete('/vazifalar/{id}', [VazifaController::class, 'destroy']);
+    $s->get('/tasks', [TaskController::class, 'index']);
+    $s->post('/tasks', [TaskController::class, 'store']);
+    $s->get('/tasks/{id}', [TaskController::class, 'show']);
+    $s->patch('/tasks/{id}', [TaskController::class, 'toggle']);
+    $s->delete('/tasks/{id}', [TaskController::class, 'destroy']);
 }, middleware: [Auth::class]);
 
-$server->ws('/jonli');                                     // broadcast() uchun
-$server->every(60, fn () => db()->vazifa->where('tayyor', true)->delete());
-$server->get('/', [SahifaController::class, 'bosh']);      // HTML
+$server->ws('/live');                                         // for broadcast()
+$server->every(60, fn () => db()->tasks->where('done', true)->delete());
+$server->get('/', [PageController::class, 'home']);           // HTML
 
 $server->run();
 ```
 
 ```bash
-phpn run server.php          # PORT muhit o'zgaruvchisi port'ni almashtiradi
-phpn build server.php        # -> loyiha-server (UI kodi va X11 kirmaydi)
+phpn run server.php          # the PORT environment variable overrides the port
+phpn build server.php        # -> project-server (no UI code, no X11)
 ```
 
 ## `new Server(...)`
 
-| Parametr | Standart | Ma'nosi |
+| Parameter | Default | Meaning |
 |---|---|---|
-| `port` | 8080 | `PORT` muhit o'zgaruvchisi ustun |
+| `port` | 8080 | the `PORT` environment variable takes precedence |
 | `host` | `0.0.0.0` | |
-| `db` | — | `db()` uchun SQLite fayli yoki DSN (`pgsql:…`, `mysql:…`) |
-| `workers` | 1 | jarayonlar soni (`SO_REUSEPORT`, yiqilgani qayta ishga tushadi) |
-| `max` | — | shuncha so'rovdan keyin to'xtash |
-| `log` | true | so'rovlar logi |
+| `db` | — | SQLite file or DSN (`pgsql:…`, `mysql:…`) for `db()` |
+| `workers` | 1 | number of processes (`SO_REUSEPORT`; a crashed worker is restarted) |
+| `max` | — | stop after this many requests |
+| `log` | true | request log |
 
-## Metodlar
+## Methods
 
-| Metod | Ma'nosi |
+| Method | Meaning |
 |---|---|
-| `get\|post\|put\|patch\|delete('/yol/{id}', $handler)` | marshrut; `$handler` — `[Klass::class, 'metod']` yoki closure |
-| `group('/prefiks', fn (Server $s) => …, middleware: [...])` | guruh |
-| `middleware(Cors::class, Auth::class)` | global oraliq qatlam |
-| `ws('/yol', $onMessage, $onOpen, $onClose)` | WebSocket; handler'siz ham bo'ladi (faqat `broadcast` uchun) |
-| `every(60, fn () => …)` | taymer (soniya) |
-| `run()` | tinglash (testda `Site::$testing = true` bo'lsa — yo'q) |
+| `get\|post\|put\|patch\|delete('/path/{id}', $handler)` | route; `$handler` is `[Class::class, 'method']` or a closure |
+| `group('/prefix', fn (Server $s) => …, middleware: [...])` | route group |
+| `middleware(Cors::class, Auth::class)` | global middleware |
+| `ws('/path', $onMessage, $onOpen, $onClose)` | WebSocket; handlers are optional (e.g. only for `broadcast`) |
+| `every(60, fn () => …)` | timer (seconds) |
+| `run()` | start listening (skipped when `Site::$testing = true` in tests) |
 
-## Kontroller
+## Controllers
 
-Parametrlar **nomi bo'yicha** keladi: `{id}` — yo'ldan, qolgani query yoki JSON tanadan, `array $data` — butun tana,
-`Request $r` — so'rovning o'zi. Turlar (`int`, `float`, `bool`) avtomatik o'giriladi.
+Parameters are bound **by name**: `{id}` from the path, the rest from the query or JSON body, `array $data` receives the whole body,
+`Request $r` receives the request itself. Types (`int`, `float`, `bool`) are converted automatically.
 
 ```php
 <?php
@@ -69,44 +69,44 @@ namespace App\Controllers;
 
 use Phpn\Http\Request;
 
-class VazifaController
+class TaskController
 {
-    // GET /api/vazifalar?sahifa=2&q=non
-    public function index(int $sahifa = 1, string $q = ''): array
+    // GET /api/tasks?page=2&q=milk
+    public function index(int $page = 1, string $q = ''): array
     {
-        return db()->vazifa->search('matn', $q)->page($sahifa)->all();
+        return db()->tasks->search('title', $q)->latest()->page($page)->all();
     }
 
-    // POST /api/vazifalar {"matn": "..."} -> 201
+    // POST /api/tasks {"title": "..."} -> 201
     public function store(Request $r): array
     {
-        return db()->vazifa->create($r->validate(matn: 'required|max:200'));
+        return db()->tasks->create(...$r->validate(title: 'required|max:200'));
     }
 
     public function show(int $id): ?array
     {
-        return db()->vazifa->find($id);       // null -> 404
+        return db()->tasks->find($id);        // null -> 404
     }
 
     public function destroy(int $id): bool
     {
-        db()->vazifa->delete($id) || abort(404);
+        db()->tasks->delete($id) || abort(404);
         return true;                          // -> 204
     }
 }
 ```
 
-| Qaytgan qiymat | Javob |
+| Return value | Response |
 |---|---|
-| massiv / obyekt | 200 JSON (`POST` → 201) |
-| `null` | 404 |
+| array / object | 200 JSON (`POST` → 201) |
+| `null` | 404 `{"error": "Not found", "path": …}` |
 | `true` | 204 |
-| satr | 200 HTML/matn |
-| `view('web/Bosh', [...])`, `Response` | o'zi |
-| `validate` xatosi | 422 `{"xato": …, "maydonlar": {…}}` |
-| `abort(403, 'matn')` | 403 |
+| string | 200 HTML/text |
+| `view('web/Home', [...])`, `Response` | returned as is |
+| `validate` failure | 422 `{"error": "Validation failed", "errors": {"title": "title is required"}}` |
+| `abort(403, 'message')` | 403 `{"error": "message"}` |
 
-Kontroller klassi va parametrlari kompilyatsiya vaqtida tekshiriladi: metod topilmasa — yig'ishda xato.
+The controller class and its parameters are checked at compile time: a missing method is a build error.
 
 ## Middleware
 
@@ -129,16 +129,16 @@ class Auth
 }
 ```
 
-Tayyorlari: `Phpn\Web\Cors`, `Phpn\Web\Log`. `bearer($r)` — `Authorization: Bearer` qiymati.
+Built in: `Phpn\Web\Cors`, `Phpn\Web\Log`. `bearer($r)` returns the `Authorization: Bearer` value.
 
-## HTML shablonlar
+## HTML templates
 
-Kontroller `view()` qaytaradi:
+A controller returns `view()`:
 
 ```php
-public function bosh(): Response
+public function home(): Response
 {
-    return view('web/Bosh', ['vazifalar' => db()->vazifa->latest()->all()]);
+    return view('web/Home', ['tasks' => db()->tasks->latest()->all()]);
 }
 ```
 
@@ -146,22 +146,22 @@ public function bosh(): Response
 {* views/web/Layout.tpl *}
 <html><body><main>{block content}{/block}</main></body></html>
 
-{* views/web/Bosh.tpl *}
+{* views/web/Home.tpl *}
 {extends "web/Layout"}
 {block content}
-  {foreach $vazifalar as $v}
-    <li>{$v@iteration}. {$v.matn|truncate:60} — {$v.yaratilgan|ago}</li>
+  {foreach $tasks as $t}
+    <li>{$t@iteration}. {$t.title|truncate:60} — {$t.created|ago}</li>
   {foreachelse}
-    <li>Bo'sh</li>
+    <li>Empty</li>
   {/foreach}
 {/block}
 ```
 
-Chiqish avtomatik escape qilinadi; xom HTML: `{$html nofilter}`. `{include "web/x" a=1}`, `{literal}…{/literal}`.
+Output is escaped automatically; raw HTML: `{$html nofilter}`. Also `{include "web/x" a=1}`, `{literal}…{/literal}`.
 
-![Server](../screenshots/vazifalar-server.png)
+![Server](../screenshots/tasks-server.png)
 
-## Tarmoqsiz test
+## Testing without a network
 
 ```php
 <?php
@@ -171,8 +171,8 @@ use Phpn\Web\Site;
 Site::$testing = true;
 require __DIR__ . '/../server.php';
 
-$r = Site::request('POST', '/api/vazifalar', ['matn' => 'Non olish']);
+$r = Site::request('POST', '/api/tasks', ['title' => 'Buy bread']);
 echo $r->status, ' ', $r->body, "\n";
 ```
 
-Quyi darajadagi API (marshrutlar closure bilan, `Request`/`Response`): [HTTP server](http-server.md).
+Lower-level API (routes as closures, `Request`/`Response`): [HTTP server](http-server.md).

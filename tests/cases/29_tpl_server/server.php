@@ -1,7 +1,7 @@
 <?php
 
-use App\Controllers\KitobController;
-use App\Http\Kalit;
+use App\Controllers\BookController;
+use App\Http\ApiKey;
 use Phpn\Server;
 use Phpn\Web\Cors;
 
@@ -9,17 +9,17 @@ $server = new Server(port: 8080, db: 'sqlite::memory:', log: false);
 $server->middleware(Cors::class);
 
 $server->group('/api', function (Server $s) {
-    $s->get('/kitoblar', [KitobController::class, 'royxat']);
-    $s->post('/kitoblar', [KitobController::class, 'qosh']);
-    $s->get('/kitoblar/{id}', [KitobController::class, 'bitta']);
-    $s->patch('/kitoblar/{id}', [KitobController::class, 'oqildi']);
-    $s->delete('/kitoblar/{id}', [KitobController::class, 'ochir']);
+    $s->get('/books', [BookController::class, 'index']);
+    $s->post('/books', [BookController::class, 'store']);
+    $s->get('/books/{id}', [BookController::class, 'show']);
+    $s->patch('/books/{id}', [BookController::class, 'toggleFinished']);
+    $s->delete('/books/{id}', [BookController::class, 'destroy']);
 });
 
 $server->group('/admin', function (Server $s) {
-    $s->get('/statistika', [KitobController::class, 'statistika']);
-}, middleware: [Kalit::class]);
+    $s->get('/stats', [BookController::class, 'stats']);
+}, middleware: [ApiKey::class]);
 
-$server->get('/', [KitobController::class, 'sahifa']);
+$server->get('/', [BookController::class, 'home']);
 
 $server->run();

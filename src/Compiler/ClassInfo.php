@@ -6,18 +6,18 @@ namespace Phpn\Compiler;
 
 use Phpn\Ast as A;
 
-/** Kompilyatsiya paytidagi klass modeli (meros hisobga olingan) */
+/** Compile-time class model (with inheritance resolved) */
 final class ClassInfo
 {
-    public string $cname;          // C'dagi PClass nomi: cls_X
+    public string $cname;          // name of the PClass in C: cls_X
     public ?ClassInfo $parent = null;
-    /** @var ClassInfo[] to'g'ridan-to'g'ri interfeyslar */
+    /** @var ClassInfo[] directly implemented interfaces */
     public array $directIfaces = [];
-    /** @var array<string, ClassInfo> barcha interfeyslar (kichik harfli nom => info) */
+    /** @var array<string, ClassInfo> all interfaces (lowercase name => info) */
     public array $allIfaces = [];
 
     /**
-     * Instance xossalar slot tartibida.
+     * Instance properties in slot order.
      * @var array<int, array{name: string, vis: int, decl: ClassInfo, default: ?A\Expr, type: ?string, readonly: bool, promoted: bool}>
      */
     public array $props = [];
@@ -26,7 +26,7 @@ final class ClassInfo
     public array $statics = [];
 
     /**
-     * Metodlar (meros bilan), kichik harfli nom => info
+     * Methods (including inherited), lowercase name => info
      * @var array<string, array{name: string, vis: int, decl: ClassInfo, static: bool, abstract: bool, final: bool, node: A\MethodDecl, cfn: string}>
      */
     public array $methods = [];
@@ -72,7 +72,7 @@ final class ClassInfo
     }
 
     /**
-     * Joriy klass ($scope) dan ko'rinadigan instance xossani topadi.
+     * Finds an instance property visible from the current class ($scope).
      * @return array{0: int, 1: array}|null [slot, info]
      */
     public function findProp(string $name, ?ClassInfo $scope): ?array

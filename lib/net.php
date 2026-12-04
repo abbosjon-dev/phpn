@@ -1,5 +1,5 @@
 <?php
-// phpn: socket funksiyalarining PHP qismi (havola argumentlari bilan). C qismi: runtime/net.c
+// phpn: PHP side of the socket functions (those with by-reference arguments). C side: runtime/net.c
 
 function stream_socket_server(string $address, &$error_code = null, &$error_message = null, int $flags = 12, $context = null)
 {

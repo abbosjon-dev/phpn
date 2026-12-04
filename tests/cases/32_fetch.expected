@@ -1,11 +1,11 @@
-navbat: null queued=true pending=3 flush=-1
-flush: 2 pending=0 rad etildi=1 (Ma'lumotlar noto'g'ri)
-GET: {"vazifalar":["Non olish","Oflayn 1","Oflayn 2"],"q":"non"} offline=false
-POST: {"id":4,"matn":"Kitob o‘qish","tayyor":false}
-422: 422 Ma'lumotlar noto'g'ri {"matn":"matn kamida 3 belgi"}
+queue: null queued=true pending=3 flush=-1
+flush: 2 pending=0 rejected=1 (Validation failed)
+GET: {"tasks":["Buy bread","Offline 1","Offline 2"],"q":"bread"} offline=false
+POST: {"id":4,"text":"Read a book ✓","done":false}
+422: 422 Validation failed {"text":"text must be at least 3 characters"}
 DELETE: null
-404: 404 Topilmadi
-matn: oddiy matn
+404: 404 Not found
+text: plain text
 request: 404 ok=false
-offline GET: 3 ta, offline=true
-keshsiz: offline=true
+offline GET: 3 items, offline=true
+uncached: offline=true

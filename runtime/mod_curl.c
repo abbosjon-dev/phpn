@@ -1,5 +1,5 @@
-/* phpn moduli: curl (libcurl). PHP qismi — lib/curl.php (CurlHandle, curl_init/setopt/exec ...).
- * C tomonda bitta funksiya: __curl_perform(array $opts) so'rovni to'liq bajaradi. */
+/* phpn module: curl (libcurl). PHP side — lib/curl.php (CurlHandle, curl_init/setopt/exec ...).
+ * One function on the C side: __curl_perform(array $opts) performs the whole request. */
 #include "phpn.h"
 
 #include <curl/curl.h>
@@ -70,7 +70,7 @@ PHPN_BUILTIN(__curl_perform) {
             break;
         }
         case CURLOPT_HEADER: include_header = phpn_truthy(v); break;
-        case 19913: break; /* CURLOPT_RETURNTRANSFER — PHP tomonda */
+        case 19913: break; /* CURLOPT_RETURNTRANSFER — handled on the PHP side */
         default:
             if (opt >= CURLOPTTYPE_OBJECTPOINT && opt < CURLOPTTYPE_FUNCTIONPOINT) {
                 curl_easy_setopt(c, (CURLoption)opt, cstr_of(v));

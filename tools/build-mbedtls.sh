@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# mbedTLS'ni https:// (http() klient, TLS moduli) uchun statik kutubxona qilib yig'ish.
-# Foydalanish: PHPN_TARGET=android-arm64|windows-x64|native tools/build-mbedtls.sh <mbedtls-manba-papkasi> [chiqish-papka]
+# Build mbedTLS as a static library for https:// (the http() client, TLS module).
+# Usage: PHPN_TARGET=android-arm64|windows-x64|native tools/build-mbedtls.sh <mbedtls-source-dir> [output-dir]
 #   curl -LO https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.2/mbedtls-3.6.2.tar.bz2 && tar xf mbedtls-3.6.2.tar.bz2
 set -euo pipefail
-SRC=${1:?mbedtls manba papkasi kerak}
+SRC=${1:?mbedtls source directory required}
 TARGET=${PHPN_TARGET:-android-arm64}
 OUT=${2:-${PHPN_CACHE:-$HOME/.cache/phpn}/$TARGET/mbedtls}
 NDK=${ANDROID_NDK_HOME:-/root/android/android-ndk-r27c}
@@ -23,4 +23,4 @@ wait
 rm -f "$OUT/libmbedtls_all.a"
 "$AR" rcs "$OUT/libmbedtls_all.a" "$OUT"/obj/*.o
 rm -rf "$OUT/obj"
-echo "tayyor: $OUT/libmbedtls_all.a"
+echo "done: $OUT/libmbedtls_all.a"

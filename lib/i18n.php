@@ -1,17 +1,17 @@
 <?php
-// phpn: ko'p tillilik — t('salom', ism: $ism), {$n|t:'vazifa'}, {$sana|date:'long'}, {$x|number:2}
-// Tarjimalar loyihadagi lang/<til>.json fayllaridan kompilyatsiya vaqtida dasturga joylanadi.
+// phpn: internationalization — t('hello', name: $name), {$n|t:'task'}, {$date|date:'long'}, {$x|number:2}
+// Translations from the project's lang/<locale>.json files are embedded into the program at compile time.
 
 namespace Phpn {
 
 final class I18n
 {
-    /** @var array<string, array<string, string>> til => kalit => matn */
+    /** @var array<string, array<string, string>> locale => key => text */
     public static array $data = [];
-    public static string $locale = 'uz';
-    public static string $fallback = 'uz';
+    public static string $locale = 'en';
+    public static string $fallback = 'en';
 
-    /** @var array<string, array{0: list<string>, 1: list<string>, 2: string, 3: string, 4: string}> oylar, qisqa oylar, kasr, minglik, valyuta */
+    /** @var array<string, array{0: list<string>, 1: list<string>, 2: string, 3: string, 4: string}> months, short months, decimal point, thousands separator, currency */
     private const FMT = [
         'uz' => [['yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun', 'iyul', 'avgust', 'sentabr', 'oktabr', 'noyabr', 'dekabr'],
             ['yan', 'fev', 'mar', 'apr', 'may', 'iyn', 'iyl', 'avg', 'sen', 'okt', 'noy', 'dek'], ',', ' ', "so'm"],
@@ -31,7 +31,7 @@ final class I18n
         }
     }
 
-    /** mavjud tillar */
+    /** available locales */
     public static function locales(): array
     {
         return array_keys(self::$data);
@@ -57,7 +57,7 @@ final class I18n
         return $s;
     }
 
-    /** ko'plik shakli: en — 2 ta (1 | boshqa), ru — 3 ta (1, 2-4, 5+) */
+    /** plural form: en — 2 forms (1 | other), ru — 3 forms (1, 2-4, 5+) */
     public static function pluralIndex(int $n, int $forms): int
     {
         $n = abs($n);
@@ -89,7 +89,7 @@ final class I18n
         return in_array($cur, ['$', '€', '£'], true) ? $cur . $s : "$s $cur";
     }
 
-    /** short: 03.12.2026; medium: 3 dek 2026; long: 3 dekabr 2026 (en: December 3, 2026) */
+    /** en — short: 12/03/2026; medium: Dec 3, 2026; long: December 3, 2026 (uz: 03.12.2026, 3 dek 2026, 3 dekabr 2026) */
     public static function date(int $ts, string $style = 'medium'): string
     {
         $f = self::fmt();
@@ -106,13 +106,13 @@ final class I18n
     }
 }
 
-/** tarjima: t('salom', ism: 'Ali') — "Salom, {ism}!" -> "Salom, Ali!"; n: — ko'plik shakli */
+/** translate: t('hello', name: 'Ali') — "Hello, {name}!" -> "Hello, Ali!"; n: — selects the plural form */
 function t(string $key, mixed ...$args): string
 {
     return I18n::get($key, $args);
 }
 
-/** joriy til yoki uni almashtirish: locale('en') */
+/** current locale, or switch it: locale('en') */
 function locale(?string $set = null): string
 {
     if ($set !== null) {
@@ -127,7 +127,7 @@ namespace {
 
 function __tpl_m_t(mixed $v, ?string $key = null): string
 {
-    // {'salom'|t} — kalit; {$n|t:'vazifa_soni'} — son va kalit (n: $n)
+    // {'hello'|t} — a key; {$n|t:'task_count'} — a number and a key (n: $n)
     return $key === null ? \Phpn\I18n::get((string)$v) : \Phpn\I18n::get($key, ['n' => $v]);
 }
 
@@ -147,7 +147,7 @@ function __tpl_m_number(mixed $v, int $dec = 0): string
     return \Phpn\I18n::number((float)$v, $dec);
 }
 
-/** global t() va locale() — shablonlarda va loyiha kodida nom maydonisiz */
+/** global t() and locale() — usable in templates and project code without a namespace */
 function t(string $key, mixed ...$args): string
 {
     return \Phpn\I18n::get($key, $args);

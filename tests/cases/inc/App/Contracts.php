@@ -6,4 +6,4 @@ interface HasName
     public function name(): string;
 }
 
-echo "[Contracts.php yuklandi]\n";
+echo "[Contracts.php loaded]\n";

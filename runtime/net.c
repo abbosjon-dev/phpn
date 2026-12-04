@@ -1,6 +1,6 @@
-/* phpn runtime: TCP socketlar (stream_socket_*, fsockopen asosi).
- * Socket resursi PHP oqimi kabi ishlaydi: o'qish — buferlangan FILE (fgets, fread),
- * yozish — buferlanmagan alohida FILE (fwrite darhol yuboradi). Faqat libc. */
+/* phpn runtime: TCP sockets (stream_socket_*, basis for fsockopen).
+ * A socket resource behaves like a PHP stream: reading — a buffered FILE (fgets, fread),
+ * writing — a separate unbuffered FILE (fwrite sends immediately). libc only. */
 #define _GNU_SOURCE
 #include "phpn.h"
 
@@ -12,8 +12,8 @@
 #include <string.h>
 #include <unistd.h>
 #ifdef _WIN32
-/* Windows: winsock. Socketlar WSASocket bilan "overlapped"siz yaratiladi — shunda CRT FILE (ReadFile/WriteFile)
- * ular ustida ishlaydi va fgets/fwrite o'zgarishsiz qoladi. */
+/* Windows: winsock. Sockets are created with WSASocket without "overlapped" — so the CRT FILE (ReadFile/WriteFile)
+ * works on them and fgets/fwrite stay unchanged. */
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <io.h>
@@ -38,7 +38,7 @@ static void set_nonblock(int fd, bool on) { u_long v = on; ioctlsocket(fd, FIONB
 #include <sys/socket.h>
 #include <sys/time.h>
 #define SOCKERR() errno
-#ifndef SOCK_CLOEXEC /* macOS/BSD: accept4 va SOCK_* bayroqlari yo'q */
+#ifndef SOCK_CLOEXEC /* macOS/BSD: no accept4 and SOCK_* flags */
 #define SOCK_CLOEXEC 0
 #define SOCK_NONBLOCK 0
 #define PHPN_NO_SOCK_FLAGS 1
@@ -72,7 +72,7 @@ static void init_net(void) {
     WSADATA wd;
     WSAStartup(MAKEWORD(2, 2), &wd);
 #else
-    signal(SIGPIPE, SIG_IGN); /* yopilgan ulanishga yozish dasturni o'ldirmasin */
+    signal(SIGPIPE, SIG_IGN); /* writing to a closed connection must not kill the program */
 #endif
 }
 
@@ -87,7 +87,7 @@ static Value sock_res(int fd, int kind) {
 #ifdef _WIN32
         r->fp = _fdopen(_open_osfhandle((intptr_t)fd, _O_RDONLY | _O_BINARY), "rb");
         r->wfp = _fdopen(_open_osfhandle((intptr_t)fd, _O_WRONLY | _O_BINARY), "wb");
-        if (r->fp) setvbuf(r->fp, NULL, _IONBF, 0); /* stream_select buferni ko'ra olmaydi */
+        if (r->fp) setvbuf(r->fp, NULL, _IONBF, 0); /* stream_select cannot see the buffer */
 #else
         r->fp = fdopen(fd, "r");
         r->wfp = fdopen(dup(fd), "w");
@@ -123,7 +123,7 @@ static bool parse_addr(Value a, char *host, size_t hn, char *port, size_t pn) {
     return true;
 }
 
-/* __sock_server("tcp://0.0.0.0:8080", backlog, reuseport) — reuseport: ko'p jarayonli serverda har bir ishchiga alohida navbat */
+/* __sock_server("tcp://0.0.0.0:8080", backlog, reuseport) — reuseport: a separate queue per worker in a multi-process server */
 PHPN_BUILTIN(__sock_server) {
     (void)self_;
     init_net();
@@ -162,7 +162,7 @@ static int wait_fd(int fd, short ev, double timeout) {
     return rc;
 }
 
-/* __sock_accept($server, timeout) — timeout < 0: cheksiz kutish */
+/* __sock_accept($server, timeout) — timeout < 0: wait forever */
 PHPN_BUILTIN(__sock_accept) {
     (void)self_; (void)argc;
     Value s = ARG(0);
@@ -283,7 +283,7 @@ PHPN_BUILTIN(stream_socket_shutdown) {
     return phpn_bool(shutdown(r->fd, (int)phpn_to_int(ARG(1))) == 0);
 }
 
-/* __sock_poll([kalit => res], [kalit => res], timeout) -> [[o'qishga tayyor kalitlar], [yozishga tayyor kalitlar]] */
+/* __sock_poll([key => res], [key => res], timeout) -> [[keys ready to read], [keys ready to write]] */
 PHPN_BUILTIN(__sock_poll) {
     (void)self_; (void)argc;
     PArr *ra = ARG(0).t == T_ARRAY ? ARG(0).a : NULL, *wa = ARG(1).t == T_ARRAY ? ARG(1).a : NULL;
@@ -305,7 +305,7 @@ PHPN_BUILTIN(__sock_poll) {
             p[k].fd = fd;
             p[k].events = pass ? POLLOUT : POLLIN;
             keys[k] = e->key;
-            /* FILE buferida o'qilmagan ma'lumot bo'lsa — darhol tayyor */
+            /* unread data in the FILE buffer — ready immediately */
 #ifdef __GLIBC__
             if (!pass && v.r->fp && v.r->fp->_IO_read_ptr < v.r->fp->_IO_read_end) { buffered[k] = true; ready_buf++; }
 #endif
@@ -328,7 +328,7 @@ PHPN_BUILTIN(__sock_poll) {
     return out;
 }
 
-/* fread() socketda: kamida 1 bayt kutadi, so'ng faqat mavjudini oladi (PHP xatti-harakati) */
+/* fread() on a socket: waits for at least 1 byte, then takes only what is available (PHP behavior) */
 size_t phpn_sock_read(PRes *r, char *buf, size_t n) {
     int c = fgetc(r->fp);
     if (c == EOF) return 0;
@@ -369,7 +369,7 @@ PHPN_BUILTIN(trigger_error) {
 }
 PHPN_BUILTIN(user_error) { return phpn_b_trigger_error(self_, argc, argv); }
 
-/* kutubxona funksiyalari uchun: ogohlantirish chaqiruvchi qatori bilan (PHP ichki funksiyalari kabi) */
+/* for library functions: warning with the caller's line (like PHP internal functions) */
 PHPN_BUILTIN(__warn_caller) {
     (void)self_; (void)argc;
     report(512, ARG(0), phpn_depth > 0 ? phpn_frames[phpn_depth - 1].line : phpn_line);
@@ -384,7 +384,7 @@ PHPN_BUILTIN(get_resource_type) {
 }
 PHPN_BUILTIN(getmypid) { (void)self_; (void)argc; (void)argv; return phpn_int((int64_t)getpid()); }
 
-/* ctype_*: faqat satrlar (PHP 8.1+ da int argument eskirgan; bu yerda false) */
+/* ctype_*: strings only (int arguments are deprecated in PHP 8.1+; false here) */
 #include <ctype.h>
 #define CTYPE_FN(name, test)                                                              \
     PHPN_BUILTIN(name) {                                                                  \

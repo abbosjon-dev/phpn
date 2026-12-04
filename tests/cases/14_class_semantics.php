@@ -1,65 +1,65 @@
 <?php
-class Konfig
+class Config
 {
-    private array $data = ['bor' => 1];
-    private $yashirin = 'sir';
+    private array $data = ['present' => 1];
+    private $hidden = 'secret';
     public function __get($name) { echo "[get $name]"; return $this->data[$name] ?? null; }
     public function __set($name, $value) { echo "[set $name]"; $this->data[$name] = $value; }
     public function __isset($name) { return isset($this->data[$name]); }
     public function __unset($name) { echo "[unset $name]"; unset($this->data[$name]); }
 }
-$k = new Konfig;
-$k->rang = 'qizil';
-echo $k->rang, " ", $k->bor, " ", var_export($k->yoq, true), " ", $k->yashirin, "\n";
-var_dump(isset($k->rang), isset($k->yoq), empty($k->bor));
-unset($k->rang);
-var_dump(isset($k->rang));
+$k = new Config;
+$k->color = 'red';
+echo $k->color, " ", $k->present, " ", var_export($k->missing, true), " ", $k->hidden, "\n";
+var_dump(isset($k->color), isset($k->missing), empty($k->present));
+unset($k->color);
+var_dump(isset($k->color));
 
-class Ota
+class Base
 {
-    private $p = 'ota-private';
-    protected $q = 'ota-protected';
+    private $p = 'base-private';
+    protected $q = 'base-protected';
     public static function create(): static { return new static(); }
-    public static function nomi(): string { return static::class . '/' . self::class . '/' . get_called_class(); }
-    public function salom() { return 'Ota:' . $this->ichki(); }
-    private function ichki() { return 'ota-ichki'; }
+    public static function name(): string { return static::class . '/' . self::class . '/' . get_called_class(); }
+    public function hello() { return 'Base:' . $this->inner(); }
+    private function inner() { return 'base-inner'; }
     public function p() { return $this->p; }
 }
-class Bola extends Ota
+class Child extends Base
 {
-    private $p = 'bola-private';
-    public function ichki() { return 'bola-ichki'; }
+    private $p = 'child-private';
+    public function inner() { return 'child-inner'; }
     public function q() { return $this->q; }
 }
-$b = Bola::create();
-echo get_class($b), " ", Bola::nomi(), " ", Ota::nomi(), " ", $b->salom(), " ", $b->p(), " ", $b->q(), "\n";
+$b = Child::create();
+echo get_class($b), " ", Child::name(), " ", Base::name(), " ", $b->hello(), " ", $b->p(), " ", $b->q(), "\n";
 
-$xatolar = [
-    fn() => (new Ota)->p,
-    fn() => (new Bola)->q,
-    function () { $k = new Konfig; return $k->data2 = 5; },
+$errors = [
+    fn() => (new Base)->p,
+    fn() => (new Child)->q,
+    function () { $k = new Config; return $k->data2 = 5; },
     fn() => (new class_test)->x,
 ];
 class class_test { public int $x; public readonly int $ro; public function __construct() { } public function setRo() { $this->ro = 1; $this->ro = 2; } }
-foreach ($xatolar as $i => $f) {
+foreach ($errors as $i => $f) {
     try { $r = $f(); echo "$i: ok ", json_encode($r), "\n"; }
     catch (Error $e) { echo "$i: ", get_class($e), ": ", $e->getMessage(), "\n"; }
 }
 try { (new class_test)->setRo(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
 try { $t = new class_test; $t->ro = 5; } catch (Error $e) { echo $e->getMessage(), "\n"; }
-try { (new Ota)->ichki(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
-try { $c = "Bola"; $c::yoq(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
-try { $s = 'Shakl'; abstract class Shakl {} new $s; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { (new Base)->inner(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { $c = "Child"; $c::missing(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { $s = 'Shape2'; abstract class Shape2 {} new $s; } catch (Error $e) { echo $e->getMessage(), "\n"; }
 
-class Royxat implements IteratorAggregate, Countable, JsonSerializable
+class ItemList implements IteratorAggregate, Countable, JsonSerializable
 {
     private array $items = [];
     public function add($x): static { $this->items[] = $x; return $this; }
-    public function getIterator(): Iterator { return new RoyxatIterator($this->items); }
+    public function getIterator(): Iterator { return new ListIterator2($this->items); }
     public function count(): int { return count($this->items); }
     public function jsonSerialize(): mixed { return ['items' => $this->items, 'n' => count($this)]; }
 }
-class RoyxatIterator implements Iterator
+class ListIterator2 implements Iterator
 {
     private int $i = 0;
     public function __construct(private array $a) {}
@@ -69,11 +69,11 @@ class RoyxatIterator implements Iterator
     public function rewind(): void { $this->i = 0; }
     public function valid(): bool { return $this->i < count($this->a); }
 }
-$r = (new Royxat)->add('a')->add('b')->add('c');
+$r = (new ItemList)->add('a')->add('b')->add('c');
 foreach ($r as $k => $v) echo "$k=$v ";
 echo count($r), " ", json_encode($r), "\n";
 
-class Sanoq implements Iterator
+class Squares implements Iterator
 {
     private $n = 0;
     public function __construct(private int $max) {}
@@ -83,7 +83,7 @@ class Sanoq implements Iterator
     public function rewind(): void { $this->n = 1; }
     public function valid(): bool { return $this->n <= $this->max; }
 }
-foreach (new Sanoq(5) as $k => $v) { if ($k == 4) break; echo "$k:$v "; }
+foreach (new Squares(5) as $k => $v) { if ($k == 4) break; echo "$k:$v "; }
 echo "\n";
 
 abstract class Model
@@ -106,7 +106,7 @@ class User extends Model { protected static function table(): string { return 'u
 class Post extends Model { protected static function table(): string { return 'posts'; } }
 User::make(['name' => 'Ali']);
 User::make(['name' => 'Vali']);
-$p = Post::make(['title' => 'Salom']);
+$p = Post::make(['title' => 'Hello']);
 echo User::count(), " ", Post::count(), " ", $p->title, " ", json_encode($p->toArray()), "\n";
 
 interface Shape { public function area(): float; }
@@ -128,15 +128,15 @@ $s = [];
 for ($c = $head; $c !== null; $c = $c->next) $s[] = $c->val;
 echo implode("->", $s), " ", $head?->next?->next?->val, " ", var_export($head->next->next->next->next->next?->val, true), "\n";
 
-class Temp { public $v = 1; public function __clone() { $this->v = 'klon'; } }
+class Temp { public $v = 1; public function __clone() { $this->v = 'clone'; } }
 $t1 = new Temp; $t2 = clone $t1;
 echo $t1->v, " ", $t2->v, "\n";
 $arr = ['o' => new Temp];
 $arr2 = $arr;
 $arr2['o']->v = 'shared';
 echo $arr['o']->v, "\n";
-$o = (object)['ism' => 'Ali', 'yosh' => 30];
-print_r($o); var_dump($o->ism); print_r((object)null); print_r((object)'x'); var_dump((array)(object)['a' => 1]);
-$o->yangi = true;
+$o = (object)['name' => 'Ali', 'age' => 30];
+print_r($o); var_dump($o->name); print_r((object)null); print_r((object)'x'); var_dump((array)(object)['a' => 1]);
+$o->fresh = true;
 foreach ($o as $k => $v) echo "$k=", var_export($v, true), "\n";
 echo json_encode($o), "\n";

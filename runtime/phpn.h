@@ -1,12 +1,12 @@
 /*
- * phpn runtime — PHP-sintaksisli tildan kompilyatsiya qilingan kod uchun
- * dinamik qiymatlar (Value), massivlar, satrlar va amallar.
+ * phpn runtime — dynamic values (Value), arrays, strings and operations
+ * for code compiled from a PHP-syntax language.
  *
- * Qoidalar:
- *  - Satrlar o'zgarmas (immutable). Buferni bir nechta Value bo'lishishi mumkin;
- *    `.=` faqat buferning oxiri shu qiymatga tegishli bo'lsa joyida yoziladi.
- *  - Massivlar copy-on-write: `rc` (reference count) > 1 bo'lsa, yozishdan
- *    oldin nusxa olinadi (phpn_sep). Hozircha xotira bo'shatilmaydi (GC yo'q).
+ * Rules:
+ *  - Strings are immutable. Several Values may share a buffer;
+ *    `.=` writes in place only if the end of the buffer belongs to this value.
+ *  - Arrays are copy-on-write: if `rc` (reference count) > 1, a copy is made
+ *    before writing (phpn_sep). Memory is not freed yet (no GC).
  */
 #ifndef PHPN_H
 #define PHPN_H
@@ -24,8 +24,8 @@
 #include <setjmp.h>
 
 enum { T_NULL = 0, T_BOOL, T_INT, T_FLOAT, T_STRING, T_ARRAY, T_CLOSURE, T_OBJECT, T_RESOURCE,
-       T_UNDEF, /* ichki: qiymat berilmagan typed xossa / named args'da "standart qiymat" belgisi */
-       T_REF    /* ichki: chaqiruvda havola (&) orqali uzatilgan argument (faqat argv ichida) */ };
+       T_UNDEF, /* internal: marker for an uninitialized typed property / "default value" in named args */
+       T_REF    /* internal: argument passed by reference (&) in a call (only inside argv) */ };
 
 typedef struct PBuf { size_t cap; size_t used; char data[]; } PBuf;
 typedef struct PArr PArr;
@@ -36,21 +36,21 @@ typedef struct PRes PRes;
 
 typedef struct Value {
     uint32_t t;
-    uint32_t len; /* faqat satrlar uchun */
+    uint32_t len; /* strings only */
     union { int64_t i; double f; PBuf *s; PArr *a; PClosure *c; PObj *o; PRes *r; struct Value *p; };
 } Value;
 
-/* o'chirilgan element: key.t == T_UNDEF (alohida maydon yo'q — element 40 bayt) */
+/* deleted element: key.t == T_UNDEF (no separate field — element is 40 bytes) */
 typedef struct PEntry { Value key; Value val; uint64_t h; } PEntry;
 
 struct PArr {
     int64_t rc;
-    uint32_t used;  /* e[] da band qilingan joylar (o'chirilganlar bilan) */
-    uint32_t count; /* tirik elementlar */
+    uint32_t used;  /* slots used in e[] (including deleted ones) */
+    uint32_t count; /* live elements */
     uint32_t cap;
-    uint32_t mask;  /* idx jadvali hajmi - 1 */
-    bool packed;    /* kalitlar 0..used-1: idx yo'q, e[k] to'g'ridan-to'g'ri */
-    uint32_t *idx;  /* 0 = bo'sh, aks holda entry indeksi + 1 */
+    uint32_t mask;  /* idx table size - 1 */
+    bool packed;    /* keys 0..used-1: no idx, e[k] directly */
+    uint32_t *idx;  /* 0 = empty, otherwise entry index + 1 */
     PEntry *e;
     int64_t next_index;
 };
@@ -59,30 +59,30 @@ typedef Value (*PCallFn)(PClosure *self, int argc, Value *argv);
 struct PClosure {
     PCallFn fn;
     const char *name;
-    Value this_;     /* metod ichida yaratilgan closure uchun $this */
-    PClass *scope;   /* ko'rinish (visibility) tekshiruvi uchun klass */
-    PClass *called;  /* static:: uchun */
+    Value this_;     /* $this for a closure created inside a method */
+    PClass *scope;   /* class for visibility checks */
+    PClass *called;  /* for static:: */
     int n;
     Value cap[];
 };
 
-/* ---------- resurslar (fayl oqimlari) ---------- */
+/* ---------- resources (file streams) ---------- */
 #include <stdio.h>
 struct PRes { uint32_t id; int kind; FILE *fp; bool closed; bool is_std; FILE *wfp; int fd; };
 enum { RES_STREAM = 1, RES_SOCKET, RES_SERVER };
-/* runtime/net.c: socketdan o'qish (PHP kabi: mavjud baytlar, to'ldirishni kutmaydi) */
+/* runtime/net.c: read from a socket (like PHP: available bytes, does not wait to fill) */
 size_t phpn_sock_read(PRes *r, char *buf, size_t n);
 Value phpn_res_new(FILE *fp, bool is_std);
 Value phpn_res_stdin(void);
 Value phpn_res_stdout(void);
 Value phpn_res_stderr(void);
 
-/* ---------- klasslar va obyektlar ---------- */
+/* ---------- classes and objects ---------- */
 enum { VIS_PUBLIC = 1, VIS_PROTECTED = 2, VIS_PRIVATE = 4 };
 enum { CLS_ABSTRACT = 1, CLS_INTERFACE = 2, CLS_FINAL = 4, CLS_ENUM = 8, CLS_TRAIT = 16, CLS_HIDDEN_PROPS = 32 };
 
 typedef Value (*PMethodFn)(Value self, PClass *called, int argc, Value *argv);
-/* tur deskriptori (runtime/types.c) */
+/* type descriptor (runtime/types.c) */
 enum { TY_NULL = 1u << T_NULL, TY_BOOL = 1u << T_BOOL, TY_INT = 1u << T_INT, TY_FLOAT = 1u << T_FLOAT, TY_STRING = 1u << T_STRING,
        TY_ARRAY = 1u << T_ARRAY, TY_CLOSURE = 1u << T_CLOSURE, TY_OBJECT = 1u << T_OBJECT, TY_RESOURCE = 1u << T_RESOURCE,
        TY_FALSE = 1u << 16, TY_TRUE = 1u << 17, TY_CALLABLE = 1u << 18, TY_MIXED = 1u << 20 };
@@ -96,8 +96,8 @@ typedef struct { const char *name; Value (*get)(void); int vis; PClass *decl; } 
 struct PClass {
     const char *name;
     PClass *parent;
-    PClass **ifaces; int n_ifaces;          /* barcha interfeyslar (meros bilan) */
-    const PPropInfo *props; int n_props;    /* instance xossalar, tartib = slot */
+    PClass **ifaces; int n_ifaces;          /* all interfaces (including inherited) */
+    const PPropInfo *props; int n_props;    /* instance properties, order = slot */
     void (*init_props)(Value *props);
     const PMethodInfo *methods; int n_methods;
     const PStaticInfo *statics; int n_statics;
@@ -118,7 +118,7 @@ typedef struct { const char *name; PClass *cls; } PClassEntry;
 extern const PClassEntry phpn_class_table[];
 extern const int phpn_class_table_len;
 
-/* prelude'dagi standart klasslar (generatsiya qilingan kodda aniqlanadi) */
+/* standard classes from the prelude (defined in generated code) */
 extern PClass cls_Throwable, cls_Exception, cls_Error, cls_TypeError, cls_ValueError, cls_ArithmeticError,
     cls_DivisionByZeroError, cls_ArgumentCountError, cls_UnhandledMatchError, cls_JsonException, cls_stdClass;
 
@@ -160,7 +160,7 @@ static inline Value phpn_slot_get_quiet(Value obj, int slot) {
     return v;
 }
 
-/* ---------- foreach iteratsiyasi (massiv, obyekt, Iterator) ---------- */
+/* ---------- foreach iteration (array, object, Iterator) ---------- */
 typedef struct { int kind; PArr *a; uint32_t i; Value obj; bool started; } PIter;
 void phpn_iter_begin(PIter *it, Value v, PClass *scope);
 bool phpn_iter_next_obj(PIter *it, Value *k, Value *v);
@@ -180,7 +180,7 @@ static inline bool phpn_iter_next(PIter *it, Value *k, Value *v) {
 }
 static inline void phpn_iter_end(PIter *it) { if (it->kind == 1 && it->a->rc > 1) it->a->rc--; }
 
-/* ---------- generatorlar (runtime/gen.c) ---------- */
+/* ---------- generators (runtime/gen.c) ---------- */
 typedef struct PGen {
     void *sp, *caller_sp;
     char *stack, *stack_top;
@@ -196,7 +196,10 @@ typedef struct PGen {
     Value *argv;
     Value cur_key, cur_val, sent, retval, exception, pending_throw, obj;
     int64_t largest_key;
-    const struct PFnInfo_ *fi; /* stack trace uchun: generator funksiyasi */
+    const struct PFnInfo_ *fi; /* for stack traces: the generator function */
+#ifdef __EMSCRIPTEN__
+    void *fiber, *caller_fiber; /* emscripten_fiber_t: WebAssembly has no stack switching in assembly */
+#endif
 } PGen;
 extern PGen *phpn_cur_gen;
 extern PGen **phpn_gens;
@@ -207,7 +210,7 @@ Value phpn_gen_yield(PGen *g, Value key, Value val);
 Value phpn_gen_yield_auto(PGen *g, Value val);
 Value phpn_gen_yield_from(PGen *g, Value src);
 
-/* ---------- tur tekshiruvi ---------- */
+/* ---------- type checks ---------- */
 Value phpn_param_slow(Value v, const PType *t, bool strict, const char *fn, int argn, const char *pname);
 Value phpn_ret_slow(Value v, const PType *t, bool strict, const char *fn);
 __attribute__((noreturn)) void phpn_ret_none(const PType *t, const char *fn);
@@ -223,11 +226,11 @@ static inline Value phpn_ret(Value v, const PType *t, bool strict, const char *f
     return phpn_ret_slow(v, t, strict, fn);
 }
 
-/* ---------- exception'lar ---------- */
+/* ---------- exceptions ---------- */
 #include <setjmp.h>
 extern int phpn_line;
-extern int phpn_silence; /* @ operatori: > 0 bo'lsa ogohlantirishlar chiqmaydi */
-/* setjmp/longjmp: Windows'da (mingw) SEH unwind'siz variant — generator steklari orasida sakrash uchun */
+extern int phpn_silence; /* @ operator: warnings are suppressed when > 0 */
+/* setjmp/longjmp: on Windows (mingw) a variant without SEH unwind — for jumping between generator stacks */
 #ifdef _WIN32
 #define PHPN_SETJMP(b) _setjmp((b), NULL)
 #define PHPN_LONGJMP(b, v) longjmp((b), (v))
@@ -236,7 +239,7 @@ extern int phpn_silence; /* @ operatori: > 0 bo'lsa ogohlantirishlar chiqmaydi *
 #define PHPN_LONGJMP(b, v) _longjmp((b), (v))
 #endif
 typedef struct PTry { jmp_buf jb; struct PTry *prev; int depth; int silence; } PTry;
-/* Chaqiruvlar steki (stack trace uchun): har bir PHP funksiya/metod kirishda frame qo'shadi */
+/* Call stack (for stack traces): every PHP function/method pushes a frame on entry */
 typedef struct PFnInfo_ { const char *fn, *cls, *type; } PFnInfo;
 typedef struct { const PFnInfo *fi; int line; } PFrame;
 #define PHPN_MAX_DEPTH 100000
@@ -259,26 +262,26 @@ extern PTry *phpn_try_top;
 extern Value phpn_exception;
 extern int phpn_line;
 extern const char *phpn_file;
-extern const char *const phpn_files[]; /* generatsiya qilinadi; phpn_line = fayl<<24 | qator */
+extern const char *const phpn_files[]; /* generated; phpn_line = file<<24 | line */
 extern const bool phpn_files_strict[];  /* declare(strict_types=1) */
 __attribute__((noreturn)) void phpn_throw(Value ex);
 __attribute__((noreturn)) void phpn_throwf(PClass *cls, const char *fmt, ...);
 
 typedef struct { const char *name; PCallFn fn; } PFuncEntry;
-/* Kompilyator tomonidan generatsiya qilinadi */
+/* Generated by the compiler */
 extern const PFuncEntry phpn_func_table[];
 extern const int phpn_func_table_len;
 
-/* ---------- konstruktorlar ---------- */
+/* ---------- constructors ---------- */
 static inline Value phpn_null(void) { Value v; v.t = T_NULL; v.len = 0; v.i = 0; return v; }
 static inline Value phpn_bool(bool b) { Value v; v.t = T_BOOL; v.len = 0; v.i = b ? 1 : 0; return v; }
 static inline Value phpn_int(int64_t i) { Value v; v.t = T_INT; v.len = 0; v.i = i; return v; }
 static inline Value phpn_float(double f) { Value v; v.t = T_FLOAT; v.len = 0; v.f = f; return v; }
 #define PHPN_NULL phpn_null()
 
-/* ---------- xotira (runtime/gc.c) ---------- */
-void *phpn_alloc(size_t n);          /* ichi skanerlanadigan, nollangan blok */
-void *phpn_alloc_atomic(size_t n);   /* ichida ko'rsatkich yo'q (satrlar va h.k.) */
+/* ---------- memory (runtime/gc.c) ---------- */
+void *phpn_alloc(size_t n);          /* scanned, zeroed block */
+void *phpn_alloc_atomic(size_t n);   /* contains no pointers (strings etc.) */
 void *phpn_realloc(void *p, size_t n);
 void phpn_free(void *p);
 void phpn_gc_init(void);
@@ -295,15 +298,15 @@ extern size_t phpn_gc_freed_last;
 extern volatile int phpn_dtor_pending;
 extern void *phpn_gc_stack_bottom_hint;
 extern int phpn_line;
-/* har bir statement boshida: qator raqami va kutilayotgan __destruct'lar */
+/* at the start of every statement: line number and pending __destruct calls */
 #define PHPN_STMT(l) do { phpn_line = (l); if (__builtin_expect(phpn_dtor_pending, 0)) phpn_run_dtors(); } while (0)
 
 Value phpn_str(const char *s, size_t n);
 Value phpn_str_cstr(const char *s);
-Value phpn_str_alloc(size_t n, char **out); /* uzunligi n bo'lgan yozsa bo'ladigan satr */
+Value phpn_str_alloc(size_t n, char **out); /* writable string of length n */
 static inline const char *phpn_sdata(Value v) { return v.s->data; }
 
-/* ---------- massivlar ---------- */
+/* ---------- arrays ---------- */
 PArr *phpn_arr_new(uint32_t cap);
 Value phpn_arr(uint32_t cap);
 static inline Value phpn_arr_value(PArr *a) { Value v; v.t = T_ARRAY; v.len = 0; v.a = a; return v; }
@@ -315,21 +318,21 @@ void phpn_arr_push(PArr *a, Value val);
 bool phpn_arr_del(PArr *a, Value key);
 Value phpn_key_norm(Value k);
 
-/* literal quruvchilar */
+/* literal builders */
 void phpn_lit_set(Value *arr, Value key, Value val);
 void phpn_lit_push(Value *arr, Value val);
 void phpn_lit_spread(Value *arr, Value src);
 void phpn_args_spread(Value *arr, Value src);
-/* nomli argumentlar variadic parametrga: massiv len maydonida shu belgi bilan uzatiladi */
+/* named arguments to a variadic parameter: passed with this marker in the array's len field */
 #define PHPN_NAMED_BAG 0x4E414D45u
 void phpn_variadic_push(Value *arr, Value v);
 Value *phpn_args_buf(Value arr);
 
-/* ---------- havolalar (&) ---------- */
-Value *phpn_box(void);                            /* havola uchun yangi "quti" */
+/* ---------- references (&) ---------- */
+Value *phpn_box(void);                            /* new "box" for a reference */
 static inline Value phpn_mkref(Value *p) { Value v; v.t = T_REF; v.len = 0; v.p = p; return v; }
 static inline Value phpn_deref(Value v) { return v.t == T_REF ? *v.p : v; }
-/* argv[i] dan havola parametri: T_REF bo'lsa chaqiruvchining xotirasi, aks holda argv'ning o'zi */
+/* reference parameter from argv[i]: the caller's storage if T_REF, otherwise argv itself */
 Value *phpn_ref_arg(int argc, Value *argv, int i);
 Value phpn_closure_from_callable(Value callable);
 
@@ -344,9 +347,9 @@ static inline Value phpn_assign(Value *dst, Value v) {
     return v;
 }
 
-/* indeks bilan ishlash */
+/* index access */
 Value phpn_dim_get_slow(Value base, Value key);
-/* $a[$i] o'qish: packed massiv + int kalit uchun inline yo'l */
+/* $a[$i] read: inline path for a packed array + int key */
 static inline Value phpn_dim_get(Value base, Value key) {
     if (base.t == T_ARRAY && key.t == T_INT && base.a->packed && (uint64_t)key.i < base.a->used) return base.a->e[key.i].val;
     return phpn_dim_get_slow(base, key);
@@ -355,7 +358,7 @@ Value phpn_dim_get_quiet(Value base, Value key);
 Value *phpn_dim_w_slow(Value *base, Value key);
 Value phpn_dim_assign_slow(Value *base, Value key, Value v, bool append);
 Value *phpn_dim_append_w_slow(Value *base);
-/* $a[$i] = v: packed, nusxa olish shart bo'lmagan massiv uchun inline */
+/* $a[$i] = v: inline for a packed array that needs no copy */
 static inline Value *phpn_dim_w(Value *base, Value key) {
     if (base->t == T_ARRAY && key.t == T_INT) {
         PArr *a = base->a;
@@ -363,7 +366,7 @@ static inline Value *phpn_dim_w(Value *base, Value key) {
     }
     return phpn_dim_w_slow(base, key);
 }
-/* $a[] = v: packed massiv oxiriga, joy bo'lsa inline */
+/* $a[] = v: append to a packed array, inline if there is room */
 static inline Value *phpn_dim_append_w(Value *base) {
     if (base->t == T_ARRAY) {
         PArr *a = base->a;
@@ -380,7 +383,7 @@ static inline Value *phpn_dim_append_w(Value *base) {
     }
     return phpn_dim_append_w_slow(base);
 }
-/* $x[k] = v / $x[] = v (massiv yoki ArrayAccess obyekt) */
+/* $x[k] = v / $x[] = v (array or ArrayAccess object) */
 static inline Value phpn_dim_assign(Value *base, Value key, Value v) {
     if (base->t != T_OBJECT) return phpn_assign(phpn_dim_w(base, key), v);
     return phpn_dim_assign_slow(base, key, v, false);
@@ -392,7 +395,7 @@ static inline Value phpn_dim_append_assign(Value *base, Value v) {
 bool phpn_isset_dim(Value base, Value key);
 void phpn_unset_dim(Value *base, Value key);
 
-/* ---------- konvertatsiyalar ---------- */
+/* ---------- conversions ---------- */
 bool phpn_truthy_slow(Value v);
 static inline bool phpn_truthy(Value v) {
     switch (v.t) {
@@ -411,11 +414,11 @@ const char *phpn_type_name(Value v);
 size_t phpn_fmt_double(char *buf, double d, int precision);
 size_t phpn_fmt_int(char *buf, int64_t v);
 
-/* ---------- amallar ---------- */
+/* ---------- operations ---------- */
 Value phpn_add_slow(Value a, Value b);
 Value phpn_sub_slow(Value a, Value b);
 Value phpn_mul_slow(Value a, Value b);
-/* Tezkor yo'llar: int/int (to'lib ketsa — float, PHP kabi) va float/float, float/int aralash */
+/* Fast paths: int/int (overflows to float, like PHP), float/float and mixed float/int */
 #define PHPN_FAST_FLOAT(a, b, op)                                                         \
     if (a.t == T_FLOAT && b.t == T_FLOAT) return phpn_float(a.f op b.f);                  \
     if (a.t == T_FLOAT && b.t == T_INT) return phpn_float(a.f op (double)b.i);            \
@@ -490,7 +493,7 @@ static inline Value phpn_dec(Value a) {
     return phpn_dec_slow(a);
 }
 
-/* ---- tur chiqarish (type inference) uchun: o'ralmagan int64_t / double amallari ---- */
+/* ---- for type inference: unboxed int64_t / double operations ---- */
 __attribute__((noreturn)) void phpn_err_mod_zero(void);
 __attribute__((noreturn)) void phpn_err_div_zero(void);
 __attribute__((noreturn)) void phpn_err_shift_neg(void);
@@ -537,7 +540,7 @@ Value phpn_concat_assign(Value *dst, Value b);
 int phpn_cmp_slow(Value a, Value b);
 static inline int phpn_cmp(Value a, Value b) {
     if (a.t == T_INT && b.t == T_INT) return (a.i > b.i) - (a.i < b.i);
-    /* float: PHP'dagi ZEND_THREEWAY_COMPARE — NAN bilan natija 1 (< <= > >= hammasi false) */
+    /* float: PHP's ZEND_THREEWAY_COMPARE — result is 1 with NAN (< <= > >= all false) */
     if (a.t == T_FLOAT && b.t == T_FLOAT) return a.f == b.f ? 0 : (a.f < b.f ? -1 : 1);
     if (a.t == T_FLOAT && b.t == T_INT) { double y = (double)b.i; return a.f == y ? 0 : (a.f < y ? -1 : 1); }
     if (a.t == T_INT && b.t == T_FLOAT) { double x = (double)a.i; return x == b.f ? 0 : (x < b.f ? -1 : 1); }
@@ -552,7 +555,7 @@ bool phpn_strict_eq(Value a, Value b);
 
 Value phpn_cast(Value v, int type);
 
-/* ---------- chaqiriladigan qiymatlar ---------- */
+/* ---------- callable values ---------- */
 Value phpn_closure_new(PCallFn fn, const char *name, int n, Value *caps);
 Value phpn_closure_bound(PCallFn fn, Value this_, PClass *scope, PClass *called, int n, Value *caps);
 typedef struct { PCallFn fn; PClosure *self; const PMethodInfo *m; Value this_; PClass *called; } PCallable;
@@ -561,12 +564,12 @@ static inline Value phpn_invoke(PCallable c, int argc, Value *argv) { return c.m
 Value phpn_call_value(Value callee, int argc, Value *argv);
 void phpn_argc_check(const char *fname, int argc, int min, int max);
 
-/* ---------- I/O va xatolar ---------- */
+/* ---------- I/O and errors ---------- */
 void phpn_echo(Value v);
 void phpn_write(const char *s, size_t n);
 __attribute__((noreturn)) void phpn_fatal(const char *fmt, ...);
 __attribute__((noreturn)) void phpn_exit(Value v);
-/* jarayonni tugatish; kutubxona rejimida (Android) chaqiruvchiga longjmp bilan qaytadi */
+/* terminate the process; in library mode (Android) returns to the caller via longjmp */
 __attribute__((noreturn)) void phpn_terminate(int code);
 extern jmp_buf *phpn_exit_jmp;
 extern int phpn_exit_code;
@@ -576,12 +579,12 @@ Value phpn_argv_value(void);
 __attribute__((noreturn)) void phpn_match_error(Value v);
 void phpn_shutdown(void);
 
-/* ---------- debug chiqarish ---------- */
+/* ---------- debug output ---------- */
 void phpn_var_dump(Value v, int level);
 void phpn_print_r(Value v, int indent, Value *out);
 void phpn_obj_props_each(Value obj, PClass *scope, bool all, void (*cb)(void *ctx, Value key, Value val, int vis, PClass *decl), void *ctx);
 
-/* builtin funksiya prototipi */
+/* builtin function prototype */
 #define PHPN_BUILTIN(name) Value phpn_b_##name(PClosure *self_, int argc, Value *argv)
 #define PHPN_BUILTIN_REF(name) Value phpn_br_##name(Value *ref, int argc, Value *argv)
 

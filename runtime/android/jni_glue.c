@@ -1,4 +1,4 @@
-/* phpn Android qatlami: Java'dan (JNI) PHP dasturini ishga tushiradi va uning chiqishini qaytaradi. */
+/* phpn Android layer: runs the PHP program from Java (JNI) and returns its output. */
 #include <fcntl.h>
 #include <jni.h>
 #include <setjmp.h>
@@ -14,17 +14,17 @@ extern int phpn_exit_code;
 static char *cached;
 static size_t cached_len;
 
-/* Dastur bir jarayonda faqat bir marta ishga tushadi (runtime holati global) */
+/* The program runs only once per process (runtime state is global) */
 JNIEXPORT jbyteArray JNICALL Java_uz_phpn_app_MainActivity_runPhpn(JNIEnv *env, jclass cls, jstring dir) {
     (void)cls;
     if (!cached) {
         const char *d = (*env)->GetStringUTFChars(env, dir, NULL);
         char path[1024];
         snprintf(path, sizeof path, "%s/phpn_out.txt", d);
-        setenv("TMPDIR", d, 1); /* sys_get_temp_dir() ilovaning shaxsiy papkasini qaytarsin */
+        setenv("TMPDIR", d, 1); /* so sys_get_temp_dir() returns the app's private folder */
         (*env)->ReleaseStringUTFChars(env, dir, d);
 
-        /* stdout/stderr'ni faylga yo'naltiramiz */
+        /* redirect stdout/stderr to a file */
         fflush(stdout);
         fflush(stderr);
         int saved_out = dup(1), saved_err = dup(2);

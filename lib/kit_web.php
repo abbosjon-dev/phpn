@@ -1,30 +1,30 @@
 <?php
 // phpn kit (server): db(), abort(), view(), broadcast()
 
-/** standart ma'lumotlar bazasi: new Server(db: '...') yoki PHPN_DB, bo'lmasa app.db (SQLite) */
+/** default database: new Server(db: '...') or PHPN_DB, otherwise app.db (SQLite) */
 function db(): \Phpn\Web\Db
 {
     return \Phpn\Web\Db::$default ?? \Phpn\Web\Db::connect(getenv('PHPN_DB') ?: 'app.db');
 }
 
-/** so'rovni xato bilan to'xtatish: abort(404), abort(403, 'Ruxsat yo\'q') */
+/** stop the request with an error: abort(404), abort(403, 'Access denied') */
 function abort(int $code, string $message = ''): void
 {
     $default = match ($code) {
-        400 => "Noto'g'ri so'rov", 401 => 'Avtorizatsiya kerak', 403 => "Ruxsat yo'q", 404 => 'Topilmadi',
-        409 => 'Ziddiyat', 422 => "Ma'lumotlar noto'g'ri", 429 => "Juda ko'p so'rov", default => 'Xato',
+        400 => 'Bad request', 401 => 'Unauthorized', 403 => 'Forbidden', 404 => 'Not found', 405 => 'Method not allowed',
+        409 => 'Conflict', 422 => 'Validation failed', 429 => 'Too many requests', 500 => 'Internal server error', default => 'Error',
     };
     throw new \Phpn\Http\HttpError($message !== '' ? $message : $default, $code);
 }
 
-/** WebSocket mijozlariga xabar: broadcast('/jonli', ['tur' => 'yangilandi']) — yuborilganlar soni */
+/** message to WebSocket clients: broadcast('/live', ['type' => 'updated']) — returns the number sent */
 function broadcast(string $path, mixed $data): int
 {
     $s = \Phpn\Web\Site::$server;
     return $s === null ? 0 : $s->broadcast($path, is_string($data) ? $data : json_encode($data, JSON_UNESCAPED_UNICODE));
 }
 
-/** HTML javob: return view('web/Bosh', ['vazifalar' => $v]) — views/web/Bosh.tpl */
+/** HTML response: return view('web/Home', ['tasks' => $t]) — views/web/Home.tpl */
 function view(string $name, array $data = []): \Phpn\Http\Response
 {
     return \Phpn\Http\Response::html(\Phpn\Web\Site::view($name, $data));

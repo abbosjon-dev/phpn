@@ -1,19 +1,19 @@
 <?php
-// Xotira: keraksiz ma'lumotlar bo'shatilishi kerak (aks holda ~1 GB dan oshadi)
-class Resurs
+// Memory: garbage must be freed (otherwise usage exceeds ~1 GB)
+class Resource
 {
-    public function __construct(public string $nom) { echo "ochildi {$this->nom}\n"; }
-    public function __destruct() { echo "yopildi {$this->nom}\n"; }
+    public function __construct(public string $name) { echo "opened {$this->name}\n"; }
+    public function __destruct() { echo "closed {$this->name}\n"; }
 }
-$a = new Resurs('a');
-$b = new Resurs('b');
+$a = new Resource('a');
+$b = new Resource('b');
 
 function churn(int $n): string
 {
     $last = '';
     for ($i = 0; $i < $n; $i++) {
         $s = str_repeat('x', 200) . $i;
-        $arr = [$i, $s, ['ichki' => [1, 2, 3]], range(1, 10)];
+        $arr = [$i, $s, ['inner' => [1, 2, 3]], range(1, 10)];
         $o = new stdClass;
         $o->data = $arr;
         $last = $o->data[1];
@@ -22,7 +22,7 @@ function churn(int $n): string
 }
 echo churn(2000000), "\n";
 
-// sikl (aylanma) havolalar ham tozalanadi
+// reference cycles are collected too
 for ($i = 0; $i < 500000; $i++) {
     $x = new stdClass;
     $y = new stdClass;
@@ -31,7 +31,7 @@ for ($i = 0; $i < 500000; $i++) {
     $x->pad = str_repeat('y', 100);
 }
 
-// katta massivlar qayta-qayta yaratiladi
+// large arrays are created over and over
 $sum = 0;
 for ($k = 0; $k < 30; $k++) {
     $big = range(0, 100000);
@@ -39,4 +39,4 @@ for ($k = 0; $k < 30; $k++) {
 }
 echo $sum, "\n";
 var_dump(memory_get_peak_usage() < 128 * 1024 * 1024);
-echo "oxiri\n";
+echo "end\n";

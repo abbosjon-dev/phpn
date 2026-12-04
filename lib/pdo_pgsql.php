@@ -1,5 +1,5 @@
 <?php
-// phpn: PDO PostgreSQL drayveri (runtime/mod_pgsql.c, libpq). Haqiqiy prepare (PQexecParams), turlar PHP bilan bir xil.
+// phpn: PDO PostgreSQL driver (runtime/mod_pgsql.c, libpq). Real prepares (PQexecParams), types match PHP.
 
 /** @internal */
 class __PdoDrv_pgsql extends __PdoDriver
@@ -100,7 +100,7 @@ class __PdoPgsqlStmt extends __PdoBufferedStmt
     public function __construct(private __PdoDrv_pgsql $drv, string $sql)
     {
         parent::__construct($sql);
-        // joy belgilari -> $1, $2, ...
+        // placeholders -> $1, $2, ...
         $out = $this->chunks[0];
         foreach ($this->marks as $i => $m) {
             $out .= '$' . ($i + 1) . $this->chunks[$i + 1];

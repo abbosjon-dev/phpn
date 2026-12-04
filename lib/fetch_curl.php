@@ -1,5 +1,5 @@
 <?php
-// phpn: http() transporti — https:// libcurl orqali, http:// socket orqali.
+// phpn: http() transport — https:// via libcurl, http:// via sockets.
 
 namespace Phpn\Net;
 
@@ -26,7 +26,7 @@ function __fetch_send(string $method, string $url, array $headers, ?string $body
     if ($raw === false) {
         $e = curl_error($h);
         curl_close($h);
-        throw new FetchError("Tarmoq xatosi: $e", 0);
+        throw new FetchError("Network error: $e", 0);
     }
     $status = (int)curl_getinfo($h, CURLINFO_RESPONSE_CODE);
     $hs = (int)curl_getinfo($h, CURLINFO_HEADER_SIZE);

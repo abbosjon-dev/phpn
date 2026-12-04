@@ -1,5 +1,5 @@
 <?php
-// phpn: PDO SQLite drayveri (runtime/mod_sqlite.c, libsqlite3)
+// phpn: PDO SQLite driver (runtime/mod_sqlite.c, libsqlite3)
 
 /** @internal */
 class __PdoDrv_sqlite extends __PdoDriver
@@ -34,7 +34,7 @@ class __PdoDrv_sqlite extends __PdoDriver
     public function error(): array
     {
         [$code, $msg] = __sqlite_error($this->db);
-        // SQLite kodlarini SQLSTATE'ga: 19 (CONSTRAINT) -> 23000, qolganlari HY000
+        // SQLite codes to SQLSTATE: 19 (CONSTRAINT) -> 23000, everything else HY000
         return [$code === 19 ? '23000' : 'HY000', $code, $msg];
     }
 

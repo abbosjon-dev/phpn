@@ -1,0 +1,34 @@
+<?php
+// phpn test  — model unit tests (plain classes, no server)
+
+use App\Models\Task;
+
+test('new task is open with normal priority', function () {
+    $task = new Task(title: 'Buy milk');
+    expect($task->done)->toBeFalse();
+    expect($task->priority)->toBe('normal');
+    expect($task->status())->toBe('status.open');
+});
+
+test('priority maps to a theme color', function () {
+    expect((new Task(title: 'a', priority: 'high'))->color())->toBe('danger');
+    expect((new Task(title: 'a', priority: 'low'))->color())->toBe('muted');
+    expect(Task::PRIORITIES)->toHaveCount(3)->toContain('high');
+});
+
+test('only open tasks with a past due date are overdue', function () {
+    expect((new Task(title: 'a', due: '2000-01-01'))->overdue())->toBeTrue();
+    expect((new Task(title: 'a', done: true, due: '2000-01-01'))->overdue())->toBeFalse();
+    expect((new Task(title: 'a'))->overdue())->toBeFalse();
+});
+
+test('saves, finds and deletes through the database', function () {
+    $task = Task::create(title: 'Saved', priority: 'low');
+    expect($task->id)->toBeGreaterThan(0);
+    expect(Task::find($task->id)->title)->toBe('Saved');
+    $task->update(done: true);
+    expect(Task::where('done', true)->count())->toBe(1);
+    expect(Task::all())->toHaveCount(1);
+    expect($task->delete())->toBeTrue();
+    expect(Task::find($task->id))->toBeNull();
+});

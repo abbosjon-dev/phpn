@@ -7,30 +7,30 @@ namespace Phpn;
 use Phpn\Ast as A;
 
 /**
- * Paketlar va kompilyatsiya vaqtidagi autoload.
+ * Packages and compile-time autoload.
  *
- * Loyiha ildizi — dastur faylidan yuqoriga qarab birinchi phpn.json (yoki composer.json) topilgan papka.
+ * Project root — the first directory, walking up from the program file, that contains phpn.json (or composer.json).
  *
  *   phpn.json:
  *   {
- *     "name": "ali/dokon",
+ *     "name": "acme/shop",
  *     "autoload": { "psr-4": { "App\\": "src/" }, "files": ["src/helpers.php"] },
  *     "require": {
- *       "ali/utils":   { "path": "../utils" },
+ *       "acme/utils":  { "path": "../utils" },
  *       "vendor/lib":  { "git": "https://github.com/vendor/lib.git", "ref": "v1.2.0" }
  *     }
  *   }
  *
- * `phpn install` bog'liqliklarni vendor/<nom>/ ga yuklaydi (rekursiv) va phpn.lock yozadi.
- * Kompilyatsiyada: kodda uchragan, lekin e'lon qilinmagan klass nomlari PSR-4 bo'yicha faylga aylantiriladi
- * va o'sha fayl dasturga qo'shiladi (PHP'dagi autoload'ning statik varianti — ishlash vaqtida qidiruv yo'q).
- * Composer bilan o'rnatilgan vendor/ (vendor/composer/autoload_psr4.php) ham o'qiladi.
+ * `phpn install` fetches dependencies into vendor/<name>/ (recursively) and writes phpn.lock.
+ * At compile time: class names used in the code but not declared are mapped to files via PSR-4
+ * and those files are added to the program (a static variant of PHP's autoload — no lookup at runtime).
+ * A Composer-installed vendor/ (vendor/composer/autoload_psr4.php) is read as well.
  */
 final class Packages
 {
-    /** @var array<string, string[]> namespace prefiksi => papkalar */
+    /** @var array<string, string[]> namespace prefix => directories */
     public array $psr4 = [];
-    /** @var string[] har doim qo'shiladigan fayllar (autoload.files) */
+    /** @var string[] files that are always included (autoload.files) */
     public array $files = [];
     public ?string $root = null;
 
@@ -50,13 +50,13 @@ final class Packages
             $dir = $up;
         }
         $p->loadPackage($p->root);
-        // phpn install bilan o'rnatilganlar
+        // installed with phpn install
         foreach (glob($p->root . '/vendor/*/*', GLOB_ONLYDIR) ?: [] as $pkg) {
             if (is_file("$pkg/phpn.json") || is_file("$pkg/composer.json")) {
                 $p->loadPackage($pkg);
             }
         }
-        // composer install bilan o'rnatilganlar
+        // installed with composer install
         $cmp = $p->root . '/vendor/composer/autoload_psr4.php';
         if (is_file($cmp)) {
             foreach ((static fn () => require $cmp)() as $prefix => $dirs) {
@@ -80,7 +80,7 @@ final class Packages
         $f = is_file("$dir/phpn.json") ? "$dir/phpn.json" : "$dir/composer.json";
         $data = json_decode((string)@file_get_contents($f), true);
         if (!is_array($data)) {
-            throw new CompileError('JSON xatosi: ' . json_last_error_msg(), $f);
+            throw new CompileError('JSON error: ' . json_last_error_msg(), $f);
         }
         return $data;
     }
@@ -128,8 +128,8 @@ final class Packages
     }
 
     /**
-     * AST'dagi klass havolalari (new, ::, instanceof, extends, implements, use trait, catch, tur e'lonlari).
-     * @return array<string, true> kichik harfli to'liq nomlar
+     * Class references in the AST (new, ::, instanceof, extends, implements, use trait, catch, type declarations).
+     * @return array<string, true> lowercase fully-qualified names
      */
     public static function classRefs(mixed $node, array &$out = []): array
     {
@@ -164,7 +164,7 @@ final class Packages
         return $out;
     }
 
-    /** @return array<string, true> e'lon qilingan klasslar (kichik harfda) */
+    /** @return array<string, true> declared classes (lowercase) */
     public static function classDecls(mixed $node, array &$out = []): array
     {
         if (is_array($node)) {
@@ -188,7 +188,7 @@ final class Packages
 
     /* ======================= phpn install ======================= */
 
-    /** @return string[] bajarilgan ishlar jurnali */
+    /** @return string[] log of actions performed */
     public static function install(string $root, bool $verbose = false): array
     {
         $log = [];
@@ -203,17 +203,17 @@ final class Packages
                 }
                 $seen[$name] = true;
                 if (!preg_match('#^[a-z0-9_.-]+/[a-z0-9_.-]+$#i', $name)) {
-                    throw new CompileError("paket nomi noto'g'ri: $name (kutilgan: muallif/nom)");
+                    throw new CompileError("invalid package name: $name (expected: vendor/name)");
                 }
                 if (!is_array($spec)) {
-                    throw new CompileError("$name: faqat {\"path\": ...} yoki {\"git\": ..., \"ref\": ...} qo'llab-quvvatlanadi (Packagist hali yo'q)");
+                    throw new CompileError("$name: only {\"path\": ...} or {\"git\": ..., \"ref\": ...} is supported (no Packagist yet)");
                 }
                 $target = "$root/vendor/$name";
                 @mkdir(dirname($target), 0777, true);
                 if (isset($spec['path'])) {
                     $src = realpath(str_starts_with($spec['path'], '/') ? $spec['path'] : "$dir/{$spec['path']}");
                     if ($src === false) {
-                        throw new CompileError("$name: papka topilmadi: {$spec['path']}");
+                        throw new CompileError("$name: directory not found: {$spec['path']}");
                     }
                     if (is_link($target) || is_file($target)) {
                         unlink($target);
@@ -240,7 +240,7 @@ final class Packages
                     $lock[$name] = ['git' => $spec['git'], 'ref' => $ref, 'commit' => $commit];
                     $log[] = "  + $name  ($spec[git]" . ($ref ? "@$ref" : '') . ', ' . substr($commit, 0, 8) . ')';
                 } else {
-                    throw new CompileError("$name: \"path\" yoki \"git\" ko'rsatilmagan");
+                    throw new CompileError("$name: neither \"path\" nor \"git\" specified");
                 }
                 if (is_file("$target/phpn.json") || is_file("$target/composer.json")) {
                     $queue[] = [$target, self::readManifest($target)];
@@ -256,7 +256,7 @@ final class Packages
     {
         exec(implode(' ', array_map('escapeshellarg', $cmd)) . ' 2>&1', $out, $code);
         if ($code !== 0) {
-            throw new CompileError("$what muvaffaqiyatsiz:\n" . implode("\n", $out));
+            throw new CompileError("$what failed:\n" . implode("\n", $out));
         }
     }
 }

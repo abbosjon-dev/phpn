@@ -1,0 +1,129 @@
+# Testing
+
+## Project tests (`phpn test`)
+
+```bash
+phpn test              # every tests/*Test.php (or tests/*.php)
+phpn test Api          # only files whose path contains "Api"
+phpn test -O2          # optimized build (default -O0: faster compile)
+```
+
+Each file is compiled and run in a fresh temporary directory (so `app.db` / `tasks.db` start empty). The API is
+Pest-style — `test()` runs a closure, `expect()` asserts:
+
+```php
+<?php
+use App\Models\Task;
+
+test('new task is open', function () {
+    $task = new Task(title: 'Buy milk');
+    expect($task->done)->toBeFalse();
+    expect($task->status())->toBe('status.open');
+});
+
+test('saves to the database', function () {
+    $task = Task::create(title: 'Saved');
+    expect(Task::find($task->id)->title)->toBe('Saved');
+    expect(Task::all())->toHaveCount(1);
+});
+```
+
+Server tests: `require` the entry file — under `phpn test` the server does not listen, and `get()`, `post()`, `put()`,
+`patch()`, `delete()`, `call()` send requests to it in-process:
+
+```php
+<?php
+require __DIR__ . '/../server.php';
+
+test('creates a task', function () {
+    expect(post('/api/tasks', ['title' => 'Write tests']))
+        ->toHaveStatus(201)
+        ->toHaveJson(['title' => 'Write tests', 'done' => false]);
+});
+
+test('validates input', function () {
+    expect(post('/api/tasks', []))->toHaveStatus(422)->toHaveJson(['errors' => ['title' => 'title is required']]);
+});
+```
+
+| Expectation | |
+|---|---|
+| `toBe($v)`, `toEqual($v)` | `===`, `==` |
+| `toBeTrue()`, `toBeFalse()`, `toBeNull()`, `toBeEmpty()` | |
+| `toBeGreaterThan($n)`, `toBeLessThan($n)`, `toBeInstanceOf(X::class)` | |
+| `toHaveCount($n)`, `toContain($v)`, `toHaveKey($k)`, `toMatch('/re/')` | arrays and strings |
+| `toThrow(X::class, 'message part')` | for `expect(fn () => …)` |
+| `toHaveStatus(201)`, `toHaveJson([...])` | HTTP responses (`toHaveJson` checks a subset) |
+| `not()` | negates the next expectation: `expect($x)->not()->toBe(0)` |
+
+`beforeEach(fn () => …)` runs before every following test. `phpn new` creates `tests/HelloTest.php`.
+
+```
+tests/ApiTest.php
+  ✓ creates a task
+  ✓ validates input
+tests/TaskTest.php
+  ✓ new task is open
+  ✓ saves to the database
+
+Tests: 4 passed, 0 failed (2.7s)
+```
+
+## The phpn test suite (`tests/run.php`)
+
+```bash
+php tests/run.php                          # native
+php tests/run.php 32_fetch                 # filter by name
+PHPN_GC_STRESS=5 php tests/run.php         # GC on every 5th allocation
+php tests/run.php --target android-arm64   # qemu-aarch64
+php tests/run.php --target windows-x64     # wine
+php tests/run.php --target web             # emscripten + node
+php tests/run.php --skip 26,27
+```
+
+## Test kinds (`tests/cases/`)
+
+| Form | Compared against |
+|---|---|
+| `NAME.php` | real PHP output and exit code, byte for byte |
+| `NAME.php` + `NAME.expected` | phpn-specific APIs — against `.expected` |
+| `NAME/test.php` | a test inside a project directory, against `.expected` |
+| `NAME/main.php` + `ui.txt` | a project (`phpn.json`, `app/`, `views/`) with a headless UI script, against `.expected` |
+| `+ dev.txt` | hot reload: run a second time with state preserved |
+
+A `// phpn-test: native-only` line at the top of a file skips it on other targets.
+
+## UI script
+
+```
+wait 300          wait (ms)
+tap 180 120       tap (x y, dp)
+down/move/up X Y  drag
+scroll X Y DY     mouse wheel
+text Hello        type text
+key Enter         key press
+back              Android back
+shot screen.png   screenshot
+close             exit
+```
+
+Run manually: `phpn build main.php --ui headless -o app && PHPN_UI_SCRIPT=s.txt PHPN_UI_SCALE=2 ./app`.
+
+## Server tests
+
+```php
+use Phpn\Web\Site;
+
+Site::$testing = true;
+require 'server.php';
+$r = Site::request('POST', '/api/tasks', ['title' => 'a']);   // no network
+```
+
+## Status
+
+| Target | Result |
+|---|---|
+| Linux x86_64 | 36/36 (+ GC stress 36/36) |
+| Android ARM64 (qemu) | 32/32, 4 are native-only (PostgreSQL/MySQL, fork) |
+| Windows x64 (wine) | 32/32, 4 are native-only |
+| macOS | CI (`macos-latest`) |

@@ -7,24 +7,24 @@ namespace Phpn\Compiler;
 use Phpn\Ast as A;
 
 /**
- * Klasslar, obyektlar va exception'lar uchun kod generatsiyasi.
- * CodeGen ichida ishlatiladi.
+ * Code generation for classes, objects and exceptions.
+ * Used from within CodeGen.
  */
 trait ClassGen
 {
-    /** @var array<string, ClassInfo> kichik harfli nom => info */
+    /** @var array<string, ClassInfo> lowercase name => info */
     private array $classes = [];
-    /** @var string[] klass strukturalari va jadvallari */
+    /** @var string[] class structures and tables */
     private array $classDefs = [];
-    /** @var string[] global inline-kesh e'lonlari */
+    /** @var string[] global inline-cache declarations */
     private array $cacheDecls = [];
     private int $cacheN = 0;
-    /** @var string[] dastur boshida ishlaydigan kod (static xossalar) */
+    /** @var string[] code run at program start (static properties) */
     private array $classInit = [];
     /** @var array<array{pop: string, finally: ?array, loops: int}> */
     private array $tryStack = [];
 
-    /* ======================= klass modeli ======================= */
+    /* ======================= class model ======================= */
 
     private function registerClass(A\ClassDecl $d): void
     {
@@ -197,7 +197,7 @@ trait ClassGen
                 'cfn' => $m->abstract ? 'NULL' : 'm_' . self::mangle($d->name) . '_' . self::mangle($lc)];
         }
 
-        // __toString bo'lgan klass avtomatik Stringable (PHP 8)
+        // a class with __toString is automatically Stringable (PHP 8)
         if (isset($c->methods['__tostring']) && isset($this->classes['stringable']) && $c->lc() !== 'stringable') {
             $str = $this->classes['stringable'];
             $c->allIfaces['stringable'] = $str;
@@ -218,7 +218,7 @@ trait ClassGen
         $c->built = true;
     }
 
-    /** self/static/parent yoki nomni klassga aylantirish (static -> null: runtime) */
+    /** resolve self/static/parent or a name to a class (static -> null: runtime) */
     private function resolveClassName(string $name, A\Node $node, bool $allowStatic = true): ?ClassInfo
     {
         $lc = strtolower(ltrim($name, '\\'));
@@ -264,7 +264,7 @@ trait ClassGen
         return "&$n";
     }
 
-    /* ======================= klass kodi ======================= */
+    /* ======================= class code ======================= */
 
     private function genAllClasses(): void
     {
@@ -295,7 +295,7 @@ trait ClassGen
         $d = $c->decl;
         $m = self::mangle($d->name);
         if ($d->flags & A\ClassDecl::TRAIT) {
-            // trait'ning o'zi uchun kod yo'q — metodlari ishlatuvchi klasslarga ko'chiriladi
+            // no code for the trait itself — its methods are copied into the classes using it
             $this->classDefs[] = "PClass {$c->cname} = {" . $this->cStr($d->name) . ', NULL, NULL, 0, NULL, 0, NULL, NULL, 0, NULL, 0, NULL, 0, NULL, NULL, NULL, CLS_TRAIT | CLS_ABSTRACT, NULL};';
             return;
         }
@@ -308,7 +308,7 @@ trait ClassGen
             }
         }
 
-        // konstantalar (lazy getter'lar)
+        // constants (lazy getters)
         foreach ($c->consts as $name => $k) {
             if ($k['decl'] !== $c) {
                 continue;
@@ -326,7 +326,7 @@ trait ClassGen
                 . "    if (!{$g}_i) { {$g}_i = true; {$g}_v = $val; }\n    return {$g}_v;\n}\n";
         }
 
-        // static xossalar
+        // static properties
         foreach ($c->statics as $s) {
             if ($s['decl'] !== $c) {
                 continue;
@@ -337,7 +337,7 @@ trait ClassGen
             $this->classInit[] = "    {$s['cvar']} = $val;";
         }
 
-        // xossalar va standart qiymatlar
+        // properties and default values
         $propRows = [];
         $init = [];
         foreach ($c->props as $slot => $p) {
@@ -459,7 +459,7 @@ trait ClassGen
             $this->genGeneratorBody($gb, $m->params, $m->body, $c, !$m->static, true, [], $display);
             return;
         }
-        // konstruktor parametrlarini xossaga aylantirish
+        // constructor property promotion
         foreach ($m->params as $p) {
             if ($p->promote) {
                 [$slot] = $c->findProp($p->name, $c);
@@ -481,7 +481,7 @@ trait ClassGen
         [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack] = $saved;
     }
 
-    /** try/catch bo'lgan funksiyada lokal o'zgaruvchilar xotirada bo'lishi shart (setjmp/longjmp) */
+    /** in a function with try/catch, local variables must live in memory (setjmp/longjmp) */
     private function escapeIfTry(array $body, array $params): void
     {
         $has = false;
@@ -516,12 +516,12 @@ trait ClassGen
         }
     }
 
-    /* ======================= ifodalar ======================= */
+    /* ======================= expressions ======================= */
 
     /**
-     * Chaqiruv argumentlari: chapdan o'ngga hisoblanadi, `...$arr` yoyish qo'llab-quvvatlanadi.
+     * Call arguments: evaluated left to right, `...$arr` unpacking is supported.
      * @param A\Arg[] $args
-     * @param A\Expr[] $leading argumentlardan oldin hisoblanadigan ifodalar (masalan, obyekt)
+     * @param A\Expr[] $leading expressions evaluated before the arguments (e.g. the object)
      * @return array{pre: string, lead: string[], argc: string, argv: string, n: ?int}
      */
     private function callArgs(array $args, array $leading = [], array $refPos = []): array
@@ -533,7 +533,7 @@ trait ClassGen
                 $this->error('Named arguments are not supported for this call (target is not known at compile time)', $a);
             }
         }
-        // havola (&) parametriga yoziladigan argument: T_REF orqali chaqiruvchi xotirasini uzatamiz
+        // argument for a by-reference (&) parameter: pass the caller's storage via T_REF
         $argC = function (int $i, A\Expr $x) use ($refPos): string {
             if (isset($refPos[$i]) && self::isWritable($x)) {
                 return 'phpn_mkref(' . $this->lvalPtr($x) . ')';
@@ -566,7 +566,7 @@ trait ClassGen
         return ['pre' => $pre, 'lead' => $lead, 'argc' => "(int)$arr.a->count", 'argv' => "phpn_args_buf($arr)", 'n' => null];
     }
 
-    /** Metod nomi bo'yicha (barcha klasslarda) havola parametrlari pozitsiyalari */
+    /** Positions of by-reference parameters by method name (across all classes) */
     private function methodRefPos(string $lc): array
     {
         $pos = [];
@@ -596,8 +596,8 @@ trait ClassGen
     }
 
     /**
-     * Named arguments'ni pozitsion tartibga keltirish.
-     * Bo'shliqlar: $direct (C parametrli funksiya) bo'lsa standart qiymat ifodasi, aks holda DefaultArg (T_UNDEF).
+     * Reorder named arguments into positional order.
+     * Gaps: the default value expression if $direct (function with C parameters), otherwise DefaultArg (T_UNDEF).
      * @param A\Arg[] $args
      * @param A\Param[] $params
      * @return A\Arg[]
@@ -630,7 +630,7 @@ trait ClassGen
         $last = count($positional) - 1;
         $np = count($params);
         if ($named && $np > 0 && $params[$np - 1]->variadic && count($positional) >= $np) {
-            // pozitsion argumentlar variadic'gacha yetib kelgan: nomlilar ham variadic massivga (kalit bilan)
+            // positional arguments have reached the variadic: named ones also go into the variadic array (with keys)
             $items = [];
             foreach ($named as $nm => $a) {
                 $items[] = new A\ArrayItem(new A\StrLit($nm), $a->value);
@@ -642,7 +642,7 @@ trait ClassGen
             $p = $params[$i];
             if ($p->variadic) {
                 if ($named) {
-                    // qolgan nomli argumentlar variadic massivga kalit bilan tushadi (PHP 8.1): belgilangan massiv uzatiladi
+                    // remaining named arguments go into the variadic array with keys (PHP 8.1): a keyed array is passed
                     $items = [];
                     foreach ($named as $nm => $a) {
                         $items[] = new A\ArrayItem(new A\StrLit($nm), $a->value);
@@ -755,7 +755,7 @@ trait ClassGen
         return $e instanceof A\Variable && $e->name === 'this';
     }
 
-    /** $this->x uchun kompilyatsiya paytida ma'lum slot (yoki null) */
+    /** slot known at compile time for $this->x (or null) */
     private function thisSlot(A\PropFetch $e, bool $forWrite): ?int
     {
         if (!$this->isThis($e->obj) || !is_string($e->name) || $e->nullsafe || !$this->scope->cls || $this->scope->thisC === null) {
@@ -817,7 +817,7 @@ trait ClassGen
         return "({ Value $o = " . $this->expr($e->obj) . "; {$pre}phpn_prop_w($o, $n, $len, $cache, " . $this->scopeC() . '); })';
     }
 
-    /** $obj->x = v (__set qo'llab-quvvatlanadi) */
+    /** $obj->x = v (__set is supported) */
     private function propAssign(A\PropFetch $e, string $cval): string
     {
         if ($e->nullsafe) {
@@ -831,7 +831,7 @@ trait ClassGen
             . $this->scopeC() . ", $v); })";
     }
 
-    /** Metod chaqiruvi uchun parametrlar ro'yxati (named args uchun) — kompilyatsiya paytida aniq bo'lsa */
+    /** Parameter list for a method call (for named args) — if it is known at compile time */
     private function methodSignature(A\MethodCall $e): ?array
     {
         if (!is_string($e->name)) {
@@ -841,7 +841,7 @@ trait ClassGen
         if ($this->isThis($e->obj) && $this->scope->cls && isset($this->scope->cls->methods[$lc])) {
             return $this->scope->cls->methods[$lc]['node']->params;
         }
-        // faqat ishlatilgan nomli argumentlarni qabul qiladigan metodlar nomzod bo'ladi
+        // only methods that accept all the named arguments used are candidates
         $used = [];
         $npos = 0;
         foreach ($e->args as $a) {
@@ -856,10 +856,10 @@ trait ClassGen
             $names = array_map(fn ($p) => $p->name, $m['node']->params);
             $variadic = $m['node']->params && end($m['node']->params)->variadic;
             if (!$variadic && (array_diff($used, $names) || $npos > count($names))) {
-                continue; // bu klass metodi bunday chaqiruvni qabul qilmaydi
+                continue; // this class's method does not accept such a call
             }
             if ($sig !== null && array_map(fn ($p) => $p->name, $sig) !== $names) {
-                return null; // turli klasslarda turli parametr nomlari
+                return null; // different parameter names in different classes
             }
             $sig = $m['node']->params;
         }
@@ -928,7 +928,7 @@ trait ClassGen
                 if ($a['n'] !== null) {
                     $this->checkMethodArgs($mi, $a['n'], $e, "{$info->name()}::{$mi['name']}");
                 }
-                // self::/parent:: static:: ma'lumotini uzatadi; Nom:: esa yangi "called" klass
+                // self::/parent:: forward the static:: info; Name:: sets a new "called" class
                 $forward = in_array($lc, ['self', 'parent'], true) && $this->scope->calledC !== null;
                 $called = $forward ? $this->scope->calledC : '&' . $info->cname;
                 if ($mi['static']) {
@@ -952,7 +952,7 @@ trait ClassGen
             . ', ' . $this->thisOrNull() . ", $argc, $argv)");
     }
 
-    /** Static xossaga ko'rsatkich (Value*) */
+    /** Pointer to a static property (Value*) */
     private function staticPropPtr(A\StaticPropFetch $e): string
     {
         if (is_string($e->class)) {
@@ -996,7 +996,7 @@ trait ClassGen
         return "phpn_class_const(phpn_class_of_value($v), " . $this->cStr($e->name) . ')';
     }
 
-    /** instanceof uchun C mantiqiy ifoda */
+    /** C boolean expression for instanceof */
     private function instanceofCond(A\Instanceof_ $e): string
     {
         $v = $this->expr($e->expr);
@@ -1008,7 +1008,7 @@ trait ClassGen
                 return "phpn_instanceof($v, $cls)";
             }
             if (!isset($this->classes[$lc])) {
-                return "((void)$v, false)"; // noma'lum klass: PHP xato bermaydi, false
+                return "((void)$v, false)"; // unknown class: PHP does not error, false
             }
             return "phpn_instanceof($v, &{$this->classes[$lc]->cname})";
         }
@@ -1102,7 +1102,7 @@ trait ClassGen
         $this->emit('}');
     }
 
-    /** return/break/continue try bloklaridan chiqishda: handler'ni olib tashlash va finally'ni bajarish */
+    /** when return/break/continue leaves try blocks: pop the handler and run finally */
     private function unwindTry(int $toLoops = -1): void
     {
         $stack = $this->tryStack;
@@ -1120,9 +1120,9 @@ trait ClassGen
         $this->tryStack = $stack;
     }
 
-    /* ======================= trait'lar ======================= */
+    /* ======================= traits ======================= */
 
-    /** Trait a'zolarini (ichki trait'lar bilan) yig'ish */
+    /** Collect trait members (including nested traits) */
     private function traitMembers(ClassInfo $t, array $stack): array
     {
         if (!($t->decl->flags & A\ClassDecl::TRAIT)) {
@@ -1228,7 +1228,7 @@ trait ClassGen
             if (isset($ownMethods[$lc])) {
                 continue;
             }
-            // abstract trait metodi ota-klassdagi tayyor metodni yopmasin
+            // an abstract trait method must not override a concrete method from the parent class
             if ($md->abstract && isset($c->methods[$lc]) && !$c->methods[$lc]['abstract']) {
                 continue;
             }
@@ -1238,7 +1238,7 @@ trait ClassGen
         }
     }
 
-    /* ======================= enum'lar ======================= */
+    /* ======================= enums ======================= */
 
     private function prepareEnum(ClassInfo $c): void
     {
@@ -1281,7 +1281,7 @@ trait ClassGen
             $c->consts[$cname] = ['decl' => $c, 'node' => $node, 'vis' => A\Vis::PUBLIC, 'case' => [$cname, $cval],
                 'getter' => 'cc_' . self::mangle($d->name) . '_' . self::mangle($cname)];
         }
-        // avtomatik static metodlar
+        // automatic static methods
         $mk = function (string $mname, array $params) use ($c, $d): void {
             $md = new A\MethodDecl($mname, $params, [], A\Vis::PUBLIC, true, false, false);
             $c->methods[strtolower($mname)] = ['name' => $mname, 'vis' => A\Vis::PUBLIC, 'decl' => $c, 'static' => true,
@@ -1343,7 +1343,7 @@ trait ClassGen
         }
     }
 
-    /* ======================= generatorlar ======================= */
+    /* ======================= generators ======================= */
 
     private static function containsYield(mixed $node): bool
     {
@@ -1370,7 +1370,7 @@ trait ClassGen
     }
 
     /**
-     * Generator tanasi: alohida C funksiya, o'z stekida ishlaydi.
+     * Generator body: a separate C function that runs on its own stack.
      * @param A\Param[] $params
      */
     private function genGeneratorBody(string $gbName, array $params, array $body, ?ClassInfo $cls, bool $hasThis, bool $hasCalled,

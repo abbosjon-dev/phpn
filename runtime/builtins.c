@@ -1,4 +1,4 @@
-/* phpn standart kutubxonasi: PHP'ning eng ko'p ishlatiladigan funksiyalari */
+/* phpn standard library: PHP's most commonly used functions */
 #include "phpn.h"
 
 #include <ctype.h>
@@ -23,7 +23,7 @@ static Value require_array(Value v, const char *fn, int n) {
 #define ARR(i, fn) require_array(argv[i], fn, (i) + 1).a
 #define FOREACH(A_, E_) for (PEntry *E_ = (A_)->e, *E_##_end = (A_)->e + (A_)->used; E_ < E_##_end; E_++) if ((E_->key.t != T_UNDEF))
 
-/* ===================== satr funksiyalari ===================== */
+/* ===================== string functions ===================== */
 
 PHPN_BUILTIN(strlen) { (void)self_; (void)argc; return phpn_int(S(ARG(0)).len); }
 
@@ -328,7 +328,7 @@ static void pad_into(Value *out, const char *s, size_t n, int width, bool left, 
     phpn_concat_assign(out, phpn_str(s, n));
 }
 
-/* PHP eksponentasi: "1.5e+3" (nol bilan to'ldirilmagan) */
+/* PHP exponent: "1.5e+3" (not zero-padded) */
 static size_t fix_exp(char *buf, size_t n) {
     char *e = memchr(buf, 'e', n);
     if (!e) e = memchr(buf, 'E', n);
@@ -443,14 +443,14 @@ Value phpn_sprintf(int argc, Value *argv) {
 PHPN_BUILTIN(sprintf) { (void)self_; return phpn_sprintf(argc, argv); }
 PHPN_BUILTIN(printf) { (void)self_; Value s = phpn_sprintf(argc, argv); phpn_echo(s); return phpn_int(s.len); }
 
-/* ===================== matematika ===================== */
+/* ===================== math ===================== */
 
 static double php_round(double value, int64_t places) {
     if (!isfinite(value) || value == 0.0) return value;
     double f = pow(10.0, (double)(places < 0 ? -places : places));
     double tmp = places >= 0 ? value * f : value / f;
     if (fabs(tmp) >= 1e15) return value;
-    /* 15 xonagacha oldindan yaxlitlash (PHP kabi: round(1.005, 2) == 1.01) */
+    /* pre-round to 15 digits (like PHP: round(1.005, 2) == 1.01) */
     char buf[64];
     snprintf(buf, sizeof buf, "%.15e", tmp);
     tmp = strtod(buf, NULL);
@@ -596,7 +596,7 @@ PHPN_BUILTIN(hrtime) {
 }
 PHPN_BUILTIN(usleep) { (void)self_; (void)argc; usleep((useconds_t)phpn_to_int(ARG(0))); return PHPN_NULL; }
 
-/* ===================== turlar ===================== */
+/* ===================== types ===================== */
 
 PHPN_BUILTIN(intval) {
     (void)self_;
@@ -638,7 +638,7 @@ PHPN_BUILTIN(is_callable) {
     return phpn_bool(false);
 }
 
-/* ===================== obyekt funksiyalari ===================== */
+/* ===================== object functions ===================== */
 
 PHPN_BUILTIN(is_object) { (void)self_; (void)argc; return phpn_bool(ARG(0).t == T_OBJECT || ARG(0).t == T_CLOSURE); }
 
@@ -747,7 +747,7 @@ PHPN_BUILTIN(print_r) {
     return phpn_bool(true);
 }
 
-/* ===================== massiv funksiyalari ===================== */
+/* ===================== array functions ===================== */
 
 PHPN_BUILTIN(count) {
     (void)self_; (void)argc;
@@ -930,14 +930,14 @@ PHPN_BUILTIN(array_map) {
         }
         return r;
     }
-    /* bir nechta massiv: indeks bo'yicha birlashtirish */
+    /* multiple arrays: merge by index */
     int na = argc - 1;
     uint32_t maxn = 0;
     for (int i = 0; i < na; i++) { PArr *a = ARR(i + 1, "array_map"); if (a->count > maxn) maxn = a->count; }
     Value r = phpn_arr(maxn);
     Value *args = phpn_alloc(sizeof(Value) * (size_t)na);
     uint32_t *pos = phpn_alloc_atomic(sizeof(uint32_t) * (size_t)(na > 0 ? na : 1));
-    memset(pos, 0, sizeof(uint32_t) * (size_t)(na > 0 ? na : 1)); /* atomic bloklar nollanmaydi */
+    memset(pos, 0, sizeof(uint32_t) * (size_t)(na > 0 ? na : 1)); /* atomic blocks are not zeroed */
     for (uint32_t k = 0; k < maxn; k++) {
         for (int i = 0; i < na; i++) {
             PArr *a = ARG(i + 1).a;
@@ -1075,7 +1075,7 @@ PHPN_BUILTIN(array_column) {
     return r;
 }
 
-/* ---------- saralash (barqaror merge sort) ---------- */
+/* ---------- sorting (stable merge sort) ---------- */
 
 typedef struct { int mode; bool by_key; bool reverse; PCallable cb; } SortCtx;
 
@@ -1196,7 +1196,7 @@ PHPN_BUILTIN_REF(array_pop) {
         e->key.t = T_UNDEF;
         a->count--;
         a->used = (uint32_t)i;
-        /* used kamaytirilgani uchun indeks jadvalini qayta qurish shart */
+        /* used was decreased, so the index table must be rebuilt */
         PArr *r = phpn_arr_dup(a);
         r->next_index = a->next_index;
         *ref = phpn_arr_value(r);
@@ -1230,7 +1230,7 @@ PHPN_BUILTIN_REF(array_unshift) {
     return phpn_int(r->count);
 }
 
-/* ===================== funksiyalar ===================== */
+/* ===================== functions ===================== */
 
 PHPN_BUILTIN(call_user_func) { (void)self_; return phpn_call_value(ARG(0), argc - 1, argv + 1); }
 
@@ -1347,7 +1347,7 @@ static void json_enc(Value *out, Value v, int64_t flags, int depth) {
         }
         if (o->dyn) for (uint32_t i = 0; i < o->dyn->used; i++) if ((o->dyn->e[i].key.t != T_UNDEF)) phpn_arr_set(arr.a, o->dyn->e[i].key, o->dyn->e[i].val);
         if (arr.a->count == 0) { phpn_concat_assign(out, phpn_str("{}", 2)); return; }
-        /* massiv list bo'lsa ham obyekt sifatida chiqarish */
+        /* output as an object even if the array is a list */
         phpn_concat_assign(out, phpn_str("{", 1));
         bool first = true;
         FOREACH(arr.a, e) {
@@ -1428,7 +1428,7 @@ PHPN_BUILTIN(var_export) {
     return PHPN_NULL;
 }
 
-/* ===================== fayl yo'llari ===================== */
+/* ===================== file paths ===================== */
 
 PHPN_BUILTIN(basename) {
     (void)self_;
@@ -1458,7 +1458,7 @@ PHPN_BUILTIN(dirname) {
     return phpn_str(d, (size_t)end);
 }
 
-/* ===================== xotira ===================== */
+/* ===================== memory ===================== */
 
 PHPN_BUILTIN(memory_get_usage) { (void)self_; (void)argc; (void)argv; return phpn_int((int64_t)phpn_gc_live()); }
 PHPN_BUILTIN(memory_get_peak_usage) { (void)self_; (void)argc; (void)argv; return phpn_int((int64_t)phpn_gc_peak()); }

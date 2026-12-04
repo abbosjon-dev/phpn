@@ -9,39 +9,43 @@ use Phpn\CompileError;
 use Phpn\Driver;
 
 const USAGE = <<<TXT
-phpn — PHP kodini native dasturga kompilyatsiya qiluvchi vosita (Linux, Windows, macOS, Android)
+phpn — a tool that compiles PHP code into native programs (Linux, Windows, macOS, Android)
 
-Loyiha:
-  phpn new <nom>                Yangi loyiha: main.php, server.php, app/, views/, lang/
-  phpn make:page <Nom>          views/pages/Nom.tpl       (UI sahifa)
-  phpn make:component <Nom>     views/components/Nom.tpl  (UI komponent)
-  phpn make:view <Nom>          views/web/Nom.tpl         (HTML shablon)
-  phpn make:store <Nom>         app/Stores/Nom.php        (holat ombori)
-  phpn make:controller <Nom>    app/Controllers/Nom.php   (server handler'lari)
-  phpn make:model <Nom>         app/Models/Nom.php
+Project:
+  phpn new <name>               New project: main.php, server.php, app/, views/, lang/
+  phpn make:page <Name>         views/pages/Name.tpl       (UI page)
+  phpn make:component <Name>    views/components/Name.tpl  (UI component)
+  phpn make:view <Name>         views/web/Name.tpl         (HTML template)
+  phpn make:store <Name>        app/Stores/Name.php        (state store)
+  phpn make:controller <Name>   app/Controllers/Name.php   (server handlers)
+  phpn make:model <Name>        app/Models/Name.php        (Phpn\Model: Name::all(), find(), create(), save())
+  phpn make:migration <name>    database/migrations/<date>_<name>.php  (runs once when the database opens)
 
-Ishga tushirish va yig'ish (fayl berilmasa — main.php):
-  phpn run [fayl.php] [argumentlar...]          Yig'ish va ishga tushirish
-  phpn dev [fayl.php]                           Fayl o'zgarsa — qayta yig'ib, holatni saqlab qayta ishga tushirish
-  phpn build <fayl.php> [-o chiqish] [-O0|-O1|-O2|-O3] [--target native|android-arm64|windows-x64] [--ui x11|headless|win32|cocoa] [--cc kompilyator] [-v]
-  phpn run --target android-arm64|windows-x64 <fayl.php>     (qemu-aarch64 / wine orqali)
-  phpn apk <fayl.php> [-o ilova.apk] [--name "Ilova nomi"]   Android ilovasi (ARM64, imzolangan)
-  phpn aab <fayl.php> [-o ilova.aab] ...                     Google Play uchun App Bundle
-     apk/aab parametrlari: --package uz.men.ilova  --icon ikonka.png  --version-code 2  --version-name 1.1
-       --permission CAMERA (bir necha marta)  --keystore release.jks --alias kalit  (parol: PHPN_KS_PASS, PHPN_KEY_PASS)
+Run and build (defaults to main.php if no file is given):
+  phpn run [file.php] [args...]                 Build and run
+  phpn dev [-O1] [file.php]                     Rebuild on file change and restart, preserving state (-O0 by default)
+  phpn test [filter] [-O0]                      Compile and run the project's tests/*Test.php (or tests/*.php)
+  phpn build <file.php> [-o output] [-O0|-O1|-O2|-O3] [--target native|android-arm64|windows-x64] [--ui x11|headless|win32|cocoa] [--cc compiler] [-v]
+  phpn run --target android-arm64|windows-x64 <file.php>     (via qemu-aarch64 / wine)
+  phpn apk <file.php> [-o app.apk] [--name "App name"]       Android app (ARM64, signed)
+  phpn aab <file.php> [-o app.aab] ...                       App Bundle for Google Play
+     apk/aab options: --package com.example.app  --icon icon.png  --version-code 2  --version-name 1.1
+       --permission CAMERA (repeatable)  --keystore release.jks --alias key  (passwords: PHPN_KS_PASS, PHPN_KEY_PASS)
+  phpn ios <file.php> [-o Dir] [--name "App"] [--bundle-id com.example.app]   Xcode project (experimental, needs a Mac)
+     ios options: --icon icon.png  --version-code 2  --version-name 1.1  --pcre2-src pcre2-10.44 (preg_* support)
 
-Vositalar:
-  phpn check <fayl.php> [--format=json]   Faqat tekshirish (json: muharrirlar uchun)
-  phpn emit-c <fayl.php>                  Generatsiya qilingan C kod
-  phpn emit-php <shablon.tpl>             Shablon qanday PHP'ga o'girilishi
-  phpn init [nom]                         Joriy papkada phpn.json yaratish
-  phpn install                            phpn.json'dagi bog'liqliklarni vendor/ ga o'rnatish
+Tools:
+  phpn check <file.php> [--format=json]   Check only (json: for editors)
+  phpn emit-c <file.php>                  Show the generated C code
+  phpn emit-php <template.tpl>            Show the PHP a template compiles to
+  phpn init [name]                        Create phpn.json in the current directory
+  phpn install                            Install phpn.json dependencies into vendor/
 
-Muhit o'zgaruvchilari:
-  CC           C kompilyator (standart: cc)
-  CFLAGS       Qo'shimcha C flaglari
-  PHPN_CACHE   Runtime keshi joylashuvi
-  PHPN_KEEP_C  1 bo'lsa, generatsiya qilingan .c fayl o'chirilmaydi
+Environment variables:
+  CC           C compiler (default: cc)
+  CFLAGS       Extra C flags
+  PHPN_CACHE   Runtime cache location
+  PHPN_KEEP_C  If 1, the generated .c file is not deleted
 
 TXT;
 
@@ -51,7 +55,7 @@ function fail(string $msg, int $code = 1): never
     exit($code);
 }
 
-/** chiqish fayli nomi: main.php -> papka nomi, server.php -> papka-server, a.php -> a */
+/** output file name: main.php -> directory name, server.php -> directory-server, a.php -> a */
 function outName(string $file): string
 {
     $base = basename($file);
@@ -63,29 +67,29 @@ function outName(string $file): string
     };
 }
 
-/** fayl berilmasa yoki papka berilsa — main.php */
+/** if no file or a directory is given — main.php */
 function entry(?string $file): string
 {
     if ($file === null || is_dir($file)) {
         $dir = $file ?? '.';
-        is_file("$dir/main.php") || fail("main.php topilmadi ($dir). Fayl ko'rsating: phpn run server.php\n\n" . USAGE);
+        is_file("$dir/main.php") || fail("main.php not found ($dir). Specify a file: phpn run server.php\n\n" . USAGE);
         return "$dir/main.php";
     }
     return $file;
 }
 
-/** eng yaqin phpn.json joylashgan papka */
+/** the nearest directory containing phpn.json */
 function projectDir(): string
 {
     $dir = getcwd();
     while (!is_file("$dir/phpn.json") && dirname($dir) !== $dir) {
         $dir = dirname($dir);
     }
-    is_file("$dir/phpn.json") || fail('phpn.json topilmadi — loyiha ildizida ishga tushiring (yoki: phpn new <nom>)');
+    is_file("$dir/phpn.json") || fail('phpn.json not found — run this from the project root (or: phpn new <name>)');
     return $dir;
 }
 
-/** loyiha fayllarining eng so'nggi o'zgarish vaqti */
+/** latest modification time of the project files */
 function latestMtime(string $root): int
 {
     $max = 0;
@@ -98,17 +102,17 @@ function latestMtime(string $root): int
     return $max;
 }
 
-/** phpn dev: yig'ish, ishga tushirish, o'zgarishda qayta yig'ish */
+/** phpn dev: build, run, rebuild on change */
 function dev(Driver $driver, string $file, array $args): never
 {
     $root = Driver::projectRootFor($file);
     $bin = sys_get_temp_dir() . '/phpn-dev-' . getmypid();
-    // UI ilovalar holati (sahifalar, store'lar, komponent state) shu faylda — qayta yig'ilganda tiklanadi
+    // UI app state (pages, stores, component state) lives in this file — restored after a rebuild
     $state = sys_get_temp_dir() . '/phpn-dev-state-' . md5($root) . '.json';
     @unlink($state);
     $proc = null;
     $seen = -1;
-    fwrite(STDERR, "phpn dev: $root kuzatilmoqda (Ctrl+C — chiqish)\n");
+    fwrite(STDERR, "phpn dev: watching $root (Ctrl+C to quit)\n");
     while (true) {
         $m = latestMtime($root);
         if ($m !== $seen) {
@@ -122,11 +126,12 @@ function dev(Driver $driver, string $file, array $args): never
             try {
                 $d = new Driver(dirname(__DIR__));
                 $d->uiBackend = $driver->uiBackend;
+                $d->appOptLevel = $driver->appOptLevel ?? '-O0'; // fast rebuilds; runtime objects stay -O2 (cached)
                 $d->build($file, $bin);
-                fwrite(STDERR, sprintf("\033[32m✓ yig'ildi (%.1fs)\033[0m\n", microtime(true) - $t));
+                fwrite(STDERR, sprintf("\033[32m✓ built (%.1fs)\033[0m\n", microtime(true) - $t));
                 $proc = proc_open(array_merge([$bin], $args), [STDIN, STDOUT, STDERR], $pipes, null, getenv() + ['PHPN_DEV_STATE' => $state]);
                 if (is_file($state)) {
-                    fwrite(STDERR, "\033[36m↻ holat tiklandi\033[0m\n");
+                    fwrite(STDERR, "\033[36m↻ state restored\033[0m\n");
                 }
             } catch (CompileError $e) {
                 fwrite(STDERR, "\033[31m" . $e->getMessage() . "\033[0m\n");
@@ -135,10 +140,87 @@ function dev(Driver $driver, string $file, array $args): never
         if ($proc !== null && !proc_get_status($proc)['running']) {
             proc_close($proc);
             $proc = null;
-            fwrite(STDERR, "(dastur tugadi — fayl o'zgarishini kutyapman)\n");
+            fwrite(STDERR, "(program exited — waiting for file changes)\n");
         }
         usleep(400000);
     }
+}
+
+/** phpn test: every tests/.../*Test.php (or tests/*.php) is compiled and run in a fresh temporary directory */
+function runTests(Driver $driver, array $args): never
+{
+    $filter = null;
+    foreach ($args as $a) {
+        if (preg_match('/^-O[0-3s]$/', $a)) {
+            $driver->appOptLevel = $a;
+        } else {
+            $filter = $a;
+        }
+    }
+    $root = is_file(getcwd() . '/phpn.json') || !is_dir(getcwd() . '/tests') ? projectDir() : getcwd();
+    is_dir("$root/tests") || fail("no tests/ directory in $root");
+    $files = [];
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator("$root/tests", FilesystemIterator::SKIP_DOTS));
+    foreach ($it as $f) {
+        if (str_ends_with($f->getFilename(), 'Test.php')) {
+            $files[] = $f->getPathname();
+        }
+    }
+    if (!$files) {
+        $files = glob("$root/tests/*.php") ?: [];
+    }
+    sort($files);
+    if ($filter !== null) {
+        $files = array_values(array_filter($files, fn ($f) => stripos(substr($f, strlen($root) + 1), $filter) !== false));
+    }
+    $files || fail('no test files found (tests/*Test.php)');
+    $color = getenv('NO_COLOR') === false && stream_isatty(STDOUT);
+    $paint = fn (string $code, string $s) => $color ? "\033[{$code}m$s\033[0m" : $s;
+    $passed = $failed = $broken = 0;
+    $t0 = microtime(true);
+    foreach ($files as $file) {
+        $rel = substr($file, strlen($root) + 1);
+        echo $paint('1', $rel), "\n";
+        $work = sys_get_temp_dir() . '/phpn-test-' . getmypid() . '-' . md5($file);
+        @mkdir($work, 0777, true);
+        $bin = "$work/test.bin";
+        try {
+            $d = new Driver(dirname(__DIR__));
+            $d->appOptLevel = $driver->appOptLevel ?? '-O0';
+            $d->uiBackend = 'headless';
+            $d->testMode = true;
+            $d->build($file, $bin);
+        } catch (CompileError $e) {
+            $broken++;
+            echo $paint('31', $e->pretty(false)), "\n";
+            continue;
+        }
+        $proc = proc_open([$bin], [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $work,
+            getenv() + ['PHPN_TEST' => '1', 'PHPN_PROJECT' => $root]);
+        $out = stream_get_contents($pipes[1]);
+        $err = stream_get_contents($pipes[2]);
+        $code = proc_close($proc);
+        foreach (explode("\n", rtrim($out)) as $line) {
+            if (str_starts_with($line, "  \u{2713}")) {
+                $passed++;
+                echo $paint('32', $line), "\n";
+            } elseif (str_starts_with($line, "  \u{2717}")) {
+                $failed++;
+                echo $paint('31', $line), "\n";
+            } elseif ($line !== '') {
+                echo $line, "\n";
+            }
+        }
+        if ($code !== 0) {
+            $broken++;
+            echo $paint('31', "  crashed (exit $code)" . ($err !== '' ? ":\n" . rtrim($err) : '')), "\n";
+        }
+        @unlink($bin);
+        exec('rm -rf ' . escapeshellarg($work));
+    }
+    $summary = sprintf("\nTests: %d passed, %d failed%s (%.1fs)\n", $passed, $failed, $broken ? ", $broken file(s) broken" : '', microtime(true) - $t0);
+    echo $paint($failed || $broken ? '31' : '32', $summary);
+    exit($failed || $broken ? 1 : 0);
 }
 
 $args = array_slice($argv, 1);
@@ -233,6 +315,35 @@ try {
             echo strtoupper(pathinfo($out, PATHINFO_EXTENSION)), ': ', $out, "\n";
             break;
 
+        case 'ios':
+            // Xcode project export (experimental: builds on macOS with Xcode, not yet tested on hardware)
+            $opt = [];
+            $file = null;
+            $out = null;
+            while ($args) {
+                $a = array_shift($args);
+                if ($a === '-o') {
+                    $out = array_shift($args) ?? fail('-o requires a value');
+                } elseif (in_array($a, ['--name', '--bundle-id', '--icon', '--version-code', '--version-name', '--pcre2-src'], true)) {
+                    $key = lcfirst(str_replace('-', '', ucwords(substr($a, 2), '-')));
+                    $opt[$key] = array_shift($args) ?? fail("$a requires a value");
+                } elseif ($a === '-v') {
+                    $driver->verbose = true;
+                } elseif ($file === null) {
+                    $file = $a;
+                } else {
+                    fail("unknown argument: $a");
+                }
+            }
+            $file = entry($file);
+            $base = outName($file);
+            $opt['name'] ??= ucfirst($base);
+            $out ??= "$base-ios";
+            $written = $driver->exportIos($file, $out, $opt);
+            echo "iOS project: $out (" . count($written) . " files)\n";
+            echo "  next, on a Mac: cd " . escapeshellarg($out) . " && xcodegen && open *.xcodeproj   (see README.md there)\n";
+            break;
+
         case 'emit-php':
             $file = array_shift($args) ?? fail(USAGE);
             $driver->projectRoot = Driver::projectRootFor($file);
@@ -240,9 +351,15 @@ try {
             break;
 
         case 'dev':
+            if (preg_match('/^-O[0-3s]$/', $args[0] ?? '')) {
+                $driver->appOptLevel = array_shift($args);
+            }
             $file = entry(isset($args[0]) && (is_dir($args[0]) || str_ends_with($args[0], '.php')) ? array_shift($args) : null);
             dev($driver, $file, $args);
             break;
+
+        case 'test':
+            runTests($driver, $args);
 
         case 'emit-c':
             $file = array_shift($args) ?? fail(USAGE);
@@ -272,13 +389,13 @@ try {
             break;
 
         case 'new':
-            $dir = array_shift($args) ?? fail("phpn new <nom>");
+            $dir = array_shift($args) ?? fail("phpn new <name>");
             $files = Phpn\Scaffold::project($dir);
-            echo "Loyiha yaratildi: $dir\n";
+            echo "Project created: $dir\n";
             foreach ($files as $f) {
                 echo '  ', substr($f, strlen($dir) + 1), "\n";
             }
-            echo "\n  cd $dir\n  phpn run              # ilova\n  phpn run server.php   # server\n";
+            echo "\n  cd $dir\n  phpn run              # app\n  phpn run server.php   # server\n";
             break;
 
         case 'make:page':
@@ -287,13 +404,14 @@ try {
         case 'make:store':
         case 'make:controller':
         case 'make:model':
-            $name = array_shift($args) ?? fail("phpn $cmd <Nom>");
-            echo 'Yaratildi: ', Phpn\Scaffold::make(substr($cmd, 5), $name, projectDir()), "\n";
+        case 'make:migration':
+            $name = array_shift($args) ?? fail("phpn $cmd <Name>");
+            echo 'Created: ', Phpn\Scaffold::make(substr($cmd, 5), $name, projectDir()), "\n";
             break;
 
         case 'init':
             if (is_file('phpn.json')) {
-                fail('phpn.json allaqachon mavjud');
+                fail('phpn.json already exists');
             }
             $name = $args[0] ?? (get_current_user() . '/' . basename(getcwd()));
             file_put_contents('phpn.json', json_encode([
@@ -302,7 +420,7 @@ try {
                 'require' => new stdClass(),
             ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
             @mkdir('app');
-            echo "phpn.json yaratildi ($name)\n";
+            echo "phpn.json created ($name)\n";
             break;
 
         case 'install':
@@ -310,10 +428,10 @@ try {
             while (!is_file("$dir/phpn.json") && dirname($dir) !== $dir) {
                 $dir = dirname($dir);
             }
-            is_file("$dir/phpn.json") || fail('phpn.json topilmadi (phpn init bilan yarating)');
+            is_file("$dir/phpn.json") || fail('phpn.json not found (create one with phpn init)');
             $log = Phpn\Packages::install($dir);
-            echo $log ? "O'rnatildi:\n" . implode("\n", $log) . "\n" : "Bog'liqliklar yo'q\n";
-            echo "phpn.lock yangilandi\n";
+            echo $log ? "Installed:\n" . implode("\n", $log) . "\n" : "No dependencies\n";
+            echo "phpn.lock updated\n";
             break;
 
         default:

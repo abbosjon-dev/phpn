@@ -1,22 +1,27 @@
 /*
- * phpn xotira boshqaruvchisi: konservativ mark & sweep GC.
+ * phpn memory manager: conservative mark & sweep GC.
  *
- *  - Kichik bloklar (<= 2048 bayt) 64 KB'li sahifalarda, o'lcham sinflari bo'yicha.
- *  - Katta bloklar alohida (malloc), manzil bo'yicha tartiblangan ro'yxatda.
- *  - Ildizlar: ro'yxatdan o'tgan global o'zgaruvchilar, C steki va registrlar.
- *  - "Atomic" bloklar (satr baytlari, indeks jadvallari) ichi skanerlanmaydi.
- *  - Ichki ko'rsatkichlar (blok o'rtasiga) ham blokni tirik saqlaydi.
- *  - __destruct: GC topgan keraksiz obyektlar keyingi statement boshida, qolganlari dastur oxirida.
+ *  - Small blocks (<= 2048 bytes) live in 64 KB pages, by size class.
+ *  - Large blocks are separate (malloc), in a list sorted by address.
+ *  - Roots: registered global variables, the C stack and registers.
+ *  - "Atomic" blocks (string bytes, index tables) are not scanned.
+ *  - Interior pointers (into the middle of a block) also keep the block alive.
+ *  - __destruct: garbage objects found by the GC run at the start of the next statement, the rest at program exit.
  */
 #include "phpn.h"
 
 #include <setjmp.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#include <emscripten/fiber.h>
+#include <emscripten/stack.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 
 #define PAGE_SIZE ((uintptr_t)65536)
 #define MAX_SMALL 2048
-#define SLACK 8 /* "oxiridan keyingi" ko'rsatkichlar ham blok ichida qolsin */
+#define SLACK 8 /* so "one past the end" pointers still land inside the block */
 
 static const uint32_t size_classes[] = {16, 32, 48, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 1536, 2048};
 #define N_CLASSES ((int)(sizeof size_classes / sizeof size_classes[0]))
@@ -25,9 +30,9 @@ typedef struct Page {
     char *base;
     uint32_t size, nblocks, nfree;
     bool atomic;
-    uint32_t cursor;   /* bo'sh blok qidirish boshlanadigan so'z (64 bit) */
+    uint32_t cursor;   /* word (64 bits) where the free-block search starts */
     uint32_t nwords;
-    struct Page *next_avail; /* bo'sh joyi bor sahifalar ro'yxati */
+    struct Page *next_avail; /* list of pages with free space */
     bool in_avail;
     uint64_t alloc_bits[PAGE_SIZE / 16 / 64];
     uint64_t mark_bits[PAGE_SIZE / 16 / 64];
@@ -35,7 +40,7 @@ typedef struct Page {
 
 typedef struct { char *start; size_t size; bool atomic, marked; } Large;
 
-/* sahifa manzili -> Page (open addressing) */
+/* page address -> Page (open addressing) */
 static Page **page_tab;
 static size_t page_tab_cap, n_pages;
 static Page *avail[N_CLASSES][2];
@@ -54,11 +59,11 @@ static void *stack_bottom;
 static size_t live_bytes, peak_bytes, since_gc, threshold = MIN_THRESHOLD;
 static int gc_disabled;
 static bool gc_running;
-static long stress_every; /* PHPN_GC_STRESS=N: har N ta ajratishda GC (sinov uchun) */
+static long stress_every; /* PHPN_GC_STRESS=N: GC on every N allocations (for testing) */
 static long alloc_counter;
 size_t phpn_gc_runs, phpn_gc_freed_last;
 
-/* __destruct uchun */
+/* for __destruct */
 static PObj **finalizable;
 static size_t n_final, cap_final;
 static PObj **pending;
@@ -75,7 +80,7 @@ static void oom(size_t n) {
 static void *xmalloc(size_t n) { void *p = malloc(n ? n : 1); if (!p) oom(n); return p; }
 static void *xrealloc(void *p, size_t n) { p = realloc(p, n ? n : 1); if (!p) oom(n); return p; }
 
-/* ---------------- sahifa jadvali ---------------- */
+/* ---------------- page table ---------------- */
 
 static inline size_t page_hash(uintptr_t base) { return (size_t)((base >> 16) * 0x9E3779B97F4A7C15ULL); }
 
@@ -123,7 +128,7 @@ static Page *new_page(int cls, bool atomic) {
     pg->nblocks = (uint32_t)(PAGE_SIZE / pg->size);
     pg->atomic = atomic;
     pg->nwords = (pg->nblocks + 63) / 64;
-    /* sahifa oxiridagi mavjud bo'lmagan bloklarni "band" deb belgilaymiz */
+    /* mark the nonexistent blocks at the end of the page as "used" */
     if (pg->nblocks % 64) pg->alloc_bits[pg->nwords - 1] = ~0ULL << (pg->nblocks % 64);
     pg->nfree = pg->nblocks;
     page_tab_insert(pg);
@@ -132,10 +137,10 @@ static Page *new_page(int cls, bool atomic) {
     return pg;
 }
 
-/* ---------------- katta bloklar ---------------- */
+/* ---------------- large blocks ---------------- */
 
 static size_t large_search(uintptr_t p) {
-    /* start <= p bo'lgan oxirgi elementning indeksi + 1 */
+    /* index of the last element with start <= p, + 1 */
     size_t lo = 0, hi = n_large;
     while (lo < hi) {
         size_t mid = (lo + hi) / 2;
@@ -167,7 +172,7 @@ static Large *large_find(uintptr_t p) {
     return p < (uintptr_t)l->start + l->size ? l : NULL;
 }
 
-/* ---------------- ajratish ---------------- */
+/* ---------------- allocation ---------------- */
 
 static int8_t class_lut[MAX_SMALL / 16 + 1];
 static bool lut_ready;
@@ -215,7 +220,7 @@ static void *gc_alloc(size_t n, bool atomic) {
         pg->nfree--;
         size_t idx = (size_t)w * 64 + bit;
         p = pg->base + idx * pg->size;
-        if (!atomic) memset(p, 0, pg->size); /* eski ko'rsatkichlar "tirik" ko'rinmasin */
+        if (!atomic) memset(p, 0, pg->size); /* so stale pointers don't look "live" */
         live_bytes += pg->size;
     }
     if (live_bytes > peak_bytes) peak_bytes = live_bytes;
@@ -265,12 +270,12 @@ void *phpn_realloc(void *p, size_t n) {
     bool atomic = false;
     size_t old = block_size(p, &atomic);
     if (old && n + SLACK <= old) return p;
-    /* katta blok -> katta blok: libc realloc (ko'pincha mremap, nusxasiz) */
+    /* large block -> large block: libc realloc (often mremap, no copy) */
     Large *l = large_find((uintptr_t)p);
     if (l && (uintptr_t)l->start == (uintptr_t)p && class_of(n + SLACK) < 0) {
         size_t need = n + SLACK;
         maybe_collect(need > l->size ? need - l->size : 0);
-        l = large_find((uintptr_t)p); /* GC jadvalni o'zgartirgan bo'lishi mumkin */
+        l = large_find((uintptr_t)p); /* the GC may have changed the table */
         bool at = l->atomic;
         size_t oldsz = l->size;
         size_t i = (size_t)(l - larges);
@@ -294,7 +299,7 @@ void *phpn_realloc(void *p, size_t n) {
     return q;
 }
 
-/* ---------------- ildizlar ---------------- */
+/* ---------------- roots ---------------- */
 
 void phpn_gc_add_root(void *p, size_t n) {
     if (n_roots == cap_roots) {
@@ -307,13 +312,16 @@ void phpn_gc_add_root(void *p, size_t n) {
 void phpn_gc_init(void) {
     init_class_lut();
     stack_bottom = phpn_gc_stack_bottom_hint;
+#ifdef __EMSCRIPTEN__
+    stack_bottom = (void *)emscripten_stack_get_base();
+#endif
     const char *s = getenv("PHPN_GC_STRESS");
     if (s) stress_every = atol(s);
     phpn_gc_add_root(&phpn_exception, sizeof(Value));
     phpn_gc_add_root(&phpn_cur_gen, sizeof(void *));
 }
 
-/* ---------------- belgilash (mark) ---------------- */
+/* ---------------- mark ---------------- */
 
 typedef struct { char *p; size_t n; } Range;
 static Range *mstack;
@@ -327,7 +335,7 @@ static inline void push_range(char *p, size_t n) {
     mstack[n_mstack++] = (Range){p, n};
 }
 
-/* w — ehtimoliy ko'rsatkich: bizning blok bo'lsa belgilaymiz */
+/* w — a possible pointer: mark it if it is one of our blocks */
 static inline void mark_word(uintptr_t w) {
     if (w < heap_lo || w >= heap_hi) return;
     Page *pg = page_find(w & ~(PAGE_SIZE - 1));
@@ -378,7 +386,7 @@ static void scan_between(char *lo, char *hi) {
     scan_range(lo, (size_t)(hi - lo));
 }
 
-/* joriy stek + generatorlarni davom ettirgan chaqiruvchilar zanjiri */
+/* current stack + the chain of callers that resumed generators */
 __attribute__((noinline)) static void scan_stack(void) {
     volatile char here;
     PGen *g = phpn_cur_gen;
@@ -388,7 +396,7 @@ __attribute__((noinline)) static void scan_stack(void) {
         scan_between((char *)g->caller_sp, g->caller_gen ? g->caller_gen->stack_top : (char *)stack_bottom);
 }
 
-/* to'xtatilgan (yield'da turgan) tirik generatorlarning steklarini skanerlash — barqarorlikkacha */
+/* scan the stacks of live suspended generators (sitting at a yield) — until a fixed point */
 static void scan_suspended_gens(void) {
     for (size_t i = 0; i < phpn_n_gens; i++) phpn_gens[i]->scanned = false;
     bool changed = true;
@@ -403,16 +411,19 @@ static void scan_suspended_gens(void) {
             changed = true;
         }
     }
-    /* keraksiz generatorlarni ro'yxatdan chiqarish (ular sweep'da bo'shatiladi) */
+    /* drop garbage generators from the list (they are freed in sweep) */
     size_t j = 0;
     for (size_t i = 0; i < phpn_n_gens; i++) {
         PGen *g = phpn_gens[i];
         if (is_marked(g) || g == phpn_cur_gen) phpn_gens[j++] = g;
+#ifdef __EMSCRIPTEN__
+        else { free(g->fiber); free(g->caller_fiber); }
+#endif
     }
     phpn_n_gens = j;
 }
 
-/* ---------------- tozalash (sweep) ---------------- */
+/* ---------------- sweep ---------------- */
 
 static size_t sweep(void) {
     size_t freed = 0;
@@ -456,10 +467,37 @@ static size_t sweep(void) {
     return freed;
 }
 
+#ifdef __EMSCRIPTEN__
+/* WebAssembly: pointers can live in wasm locals, invisible in linear memory. emscripten_scan_registers (ASYNCIFY)
+ * unwinds the stack, which writes every live local into an asyncify buffer, and hands us that buffer to scan.
+ * Suspended generators (fibers) and the callers of running generators keep their locals in their own buffers. */
+static void scan_asyncify_cb(void *begin, void *end) { scan_between((char *)begin, (char *)end); }
+
+static void scan_fiber_buffer(void *fiber) {
+    emscripten_fiber_t *f = (emscripten_fiber_t *)fiber;
+    if (!f) return;
+    char *start = (char *)fiber + sizeof(emscripten_fiber_t);
+    char *used = (char *)f->asyncify_data.stack_ptr;
+    if (used > start && used <= start + 64 * 1024) scan_between(start, used);
+}
+
+static void scan_wasm_locals(void) {
+    emscripten_scan_registers(scan_asyncify_cb);
+    for (size_t i = 0; i < phpn_n_gens; i++) {
+        PGen *g = phpn_gens[i];
+        if (g->state == 1 /* SUSPENDED */) scan_fiber_buffer(g->fiber);
+        if (g->state == 2 /* RUNNING */) scan_fiber_buffer(g->caller_fiber);
+    }
+}
+#endif
+
 void phpn_gc_collect(void) {
     if (gc_running || !stack_bottom) return;
     gc_running = true;
-    jmp_buf regs; /* registrlardagi ko'rsatkichlar stekka tushadi */
+#ifdef __EMSCRIPTEN__
+    scan_wasm_locals();
+#endif
+    jmp_buf regs; /* pointers held in registers get spilled to the stack */
     __builtin_unwind_init();
     setjmp(regs);
     for (size_t i = 0; i < n_roots; i++) scan_range(roots[i].p, roots[i].n);
@@ -469,7 +507,7 @@ void phpn_gc_collect(void) {
     drain();
     scan_suspended_gens();
 
-    /* keraksiz bo'lgan __destruct'li obyektlarni "tiriltirib" navbatga qo'yamiz */
+    /* "resurrect" garbage objects that have __destruct and queue them */
     size_t j = 0;
     for (size_t i = 0; i < n_final; i++) {
         PObj *o = finalizable[i];
@@ -504,7 +542,7 @@ static void call_dtor(PObj *o) {
 void phpn_run_dtors(void) {
     phpn_dtor_pending = 0;
     while (n_pending) {
-        /* yaratilish tartibida (id bo'yicha) chaqirish */
+        /* call in creation order (by id) */
         size_t best = 0;
         for (size_t i = 1; i < n_pending; i++) if (pending[i]->id < pending[best]->id) best = i;
         PObj *o = pending[best];
@@ -518,7 +556,7 @@ void phpn_gc_shutdown(void) {
         fprintf(stderr, "[gc] runs=%zu live=%zuKB peak=%zuKB pages=%zu large=%zu\n", phpn_gc_runs, live_bytes >> 10,
                 peak_bytes >> 10, n_pages, n_large);
     phpn_run_dtors();
-    /* dastur oxirida tirik qolgan obyektlar — PHP kabi teskari tartibda (oxirgi yaratilgan birinchi) */
+    /* objects still alive at program exit — in reverse order like PHP (last created first) */
     while (n_final) {
         size_t best = 0;
         for (size_t i = 1; i < n_final; i++) if (finalizable[i]->id > finalizable[best]->id) best = i;
@@ -529,7 +567,7 @@ void phpn_gc_shutdown(void) {
     }
 }
 
-/* ---------------- statistika ---------------- */
+/* ---------------- statistics ---------------- */
 
 size_t phpn_gc_live(void) { return live_bytes; }
 size_t phpn_gc_peak(void) { return peak_bytes; }

@@ -22,4 +22,4 @@ $t2 = microtime(true);
 try { $s = 0; for ($i = 0; $i < 200000; $i++) { try { if ($i % 2) throw new RuntimeException("x"); $s++; } catch (RuntimeException $e) { $s += 2; } } } finally {}
 $t3 = microtime(true);
 printf("counter=%d len=%.1f s=%d\n", $c->get(), $v->len(), $s);
-printf("  metod chaqiruv  %.3fs\n  obyekt yaratish %.3fs\n  exception'lar   %.3fs\n", $t1 - $t0, $t2 - $t1, $t3 - $t2);
+printf("  method calls    %.3fs\n  object creation %.3fs\n  exceptions      %.3fs\n", $t1 - $t0, $t2 - $t1, $t3 - $t2);

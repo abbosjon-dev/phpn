@@ -1,5 +1,5 @@
 <?php
-// phpn: .tpl shablon modifikatorlari ({$x|upper}, {$narx|money}, {$vaqt|ago}) va HTML escape.
+// phpn: .tpl template modifiers ({$x|upper}, {$price|money}, {$time|ago}) and HTML escaping.
 
 function __tpl_e(mixed $v): string
 {
@@ -52,14 +52,14 @@ function __tpl_m_trim(mixed $v): string
     return trim(__tpl_str($v));
 }
 
-/** {$matn|truncate:40} yoki {$matn|truncate:40:'...'} */
+/** {$text|truncate:40} or {$text|truncate:40:'...'} */
 function __tpl_m_truncate(mixed $v, int $len = 80, string $end = '…'): string
 {
     $s = __tpl_str($v);
     return mb_strlen($s) > $len ? rtrim(mb_substr($s, 0, max(0, $len - mb_strlen($end)))) . $end : $s;
 }
 
-/** {$ism|default:'mehmon'} */
+/** {$name|default:'guest'} */
 function __tpl_m_default(mixed $v, mixed $def = ''): mixed
 {
     return $v === null || $v === '' || $v === [] ? $def : $v;
@@ -77,39 +77,71 @@ function __tpl_ts(mixed $v): int
     return $t === false ? 0 : $t;
 }
 
-/** {$vaqt|date_format:'d.m.Y H:i'} */
+/** {$time|date_format:'d.m.Y H:i'} */
 function __tpl_m_date_format(mixed $v, string $fmt = 'd.m.Y H:i'): string
 {
     return date($fmt, __tpl_ts($v));
 }
 
-/** {$vaqt|ago} -> "hozirgina", "5 daqiqa oldin", "2 kun oldin" */
+/** current locale (from i18n when the project uses it), otherwise 'en' */
+function __tpl_locale(): string
+{
+    $f = 'Phpn\\locale';
+    return function_exists($f) ? (string)$f() : 'en';
+}
+
+/** ru plural form: 1 минута, 2 минуты, 5 минут */
+function __tpl_ru_plural(int $n, string $one, string $few, string $many): string
+{
+    if ($n % 10 === 1 && $n % 100 !== 11) {
+        return $one;
+    }
+    return $n % 10 >= 2 && $n % 10 <= 4 && ($n % 100 < 10 || $n % 100 >= 20) ? $few : $many;
+}
+
+/** {$time|ago} -> "just now", "5 minutes ago", "2 days ago" (uz/ru locales: localized) */
 function __tpl_m_ago(mixed $v): string
 {
     $d = time() - __tpl_ts($v);
-    return match (true) {
-        $d < 45 => 'hozirgina',
-        $d < 3600 => intdiv($d + 30, 60) . ' daqiqa oldin',
-        $d < 86400 => intdiv($d + 1800, 3600) . ' soat oldin',
-        $d < 86400 * 30 => intdiv($d + 43200, 86400) . ' kun oldin',
-        $d < 86400 * 365 => intdiv($d, 86400 * 30) . ' oy oldin',
-        default => intdiv($d, 86400 * 365) . ' yil oldin',
+    [$n, $unit] = match (true) {
+        $d < 45 => [0, 'now'],
+        $d < 3600 => [intdiv($d + 30, 60), 'minute'],
+        $d < 86400 => [intdiv($d + 1800, 3600), 'hour'],
+        $d < 86400 * 30 => [intdiv($d + 43200, 86400), 'day'],
+        $d < 86400 * 365 => [intdiv($d, 86400 * 30), 'month'],
+        default => [intdiv($d, 86400 * 365), 'year'],
     };
+    $loc = __tpl_locale();
+    if ($loc === 'uz') {
+        $w = ['minute' => 'daqiqa', 'hour' => 'soat', 'day' => 'kun', 'month' => 'oy', 'year' => 'yil'];
+        return $unit === 'now' ? 'hozirgina' : "$n {$w[$unit]} oldin";
+    }
+    if ($loc === 'ru') {
+        $w = ['minute' => ['минуту', 'минуты', 'минут'], 'hour' => ['час', 'часа', 'часов'], 'day' => ['день', 'дня', 'дней'],
+            'month' => ['месяц', 'месяца', 'месяцев'], 'year' => ['год', 'года', 'лет']];
+        return $unit === 'now' ? 'только что' : "$n " . __tpl_ru_plural($n, $w[$unit][0], $w[$unit][1], $w[$unit][2]) . ' назад';
+    }
+    return $unit === 'now' ? 'just now' : "$n $unit" . ($n === 1 ? '' : 's') . ' ago';
 }
 
-/** {$narx|money} -> "12 500 so'm"; {$narx|money:'$'} */
-function __tpl_m_money(mixed $v, string $cur = "so'm", int $dec = 0): string
+/** {$price|money} -> "12,500"; {$price|money:'$'} -> "$12,500"; {$price|money:'EUR':2} -> "12,500.00 EUR" (uz: "12 500 so'm") */
+function __tpl_m_money(mixed $v, ?string $cur = null, int $dec = 0): string
 {
-    $s = number_format((float)$v, $dec, ',', ' ');
+    $loc = __tpl_locale();
+    $cur ??= $loc === 'uz' ? "so'm" : '';
+    $s = in_array($loc, ['uz', 'ru'], true) ? number_format((float)$v, $dec, ',', ' ') : number_format((float)$v, $dec);
+    if ($cur === '') {
+        return $s;
+    }
     return in_array($cur, ['$', '€', '£'], true) ? $cur . $s : "$s $cur";
 }
 
-function __tpl_m_number_format(mixed $v, int $dec = 0, string $point = ',', string $sep = ' '): string
+function __tpl_m_number_format(mixed $v, int $dec = 0, string $point = '.', string $sep = ','): string
 {
     return number_format((float)$v, $dec, $point, $sep);
 }
 
-/** {$n|plural:'ta vazifa'} -> "3 ta vazifa"; {$n|plural:'item':'items'} -> "1 item" / "2 items" */
+/** {$n|plural:'item':'items'} -> "1 item" / "2 items"; {$n|plural:'items'} -> "3 items" (one form for any count) */
 function __tpl_m_plural(mixed $n, string $one, ?string $many = null): string
 {
     $n = (int)$n;

@@ -1,0 +1,28 @@
+# Offline queue
+
+With `queue: true`, a write request made without a network goes into an on-disk queue and is sent later.
+
+```php
+$api = http($server);
+$api->post('/api/tasks', ['title' => 'Buy bread'], queue: true);
+if ($api->queued) {
+    toast('Queued — will be sent when the network is back');
+}
+
+// later (for example, on app start or a button press)
+$n = $api->flush();   // number of requests sent; -1 means still offline
+```
+
+| Property / method | Meaning |
+|---|---|
+| `queued` | whether the last request was queued |
+| `pending()` | number of queued requests |
+| `flush()` | send the queue in order |
+| `failed` | requests the server rejected during `flush()`: `[[method, path, data, error], ...]` |
+
+Rules:
+
+- A network error (`status 0`) queues the request; a server error (4xx/5xx) throws `FetchError` immediately.
+- If the queue is not empty, a new `queue: true` request runs `flush()` first, so order is preserved.
+- The queue is a JSON file in `cacheDir` (one per base URL); it survives app restarts.
+- `flush()` removes sent requests from the queue and moves rejected ones to `failed`.

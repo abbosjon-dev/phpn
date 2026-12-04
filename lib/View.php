@@ -1,8 +1,8 @@
 <?php
-// phpn View — deklarativ UI qatlami (.tpl komponentlari shu yerga kompilyatsiya qilinadi).
-// Flutter'dagidek: har hodisadan keyin ekran holatdan qayta quriladi; vidjet va komponentlar
-// kalit (shablondagi joyi) bo'yicha qayta ishlatiladi — shuning uchun fokus, aylantirish va
-// animatsiyalar saqlanib qoladi. Pastki qatlam: Phpn\Ui (Theme, App, __ui_* primitivlari).
+// phpn View — the declarative UI layer (.tpl components are compiled down to this).
+// Like Flutter: after every event the screen is rebuilt from state; widgets and components
+// are reused by key (their position in the template), so focus, scrolling and
+// animations are preserved. Lower layer: Phpn\Ui (Theme, App, __ui_* primitives).
 
 namespace Phpn\View;
 
@@ -10,18 +10,18 @@ use Phpn\Ui\App;
 use Phpn\Ui\Theme;
 use Phpn\Ui\Widget;
 
-// ===================================================================== registr
+// ===================================================================== registry
 
-/** Kalit bo'yicha komponent/vidjet nusxalari: oldingi kadrdagi topilsa — qayta ishlatiladi */
+/** Component/widget instances by key: if found in the previous frame, they are reused */
 final class View
 {
-    /** @var array<string, \Closure> sahifalar reyestri: 'pages/Bosh' => fn (array $params, string $key): Widget (bootstrap to'ldiradi) */
+    /** @var array<string, \Closure> page registry: 'pages/Home' => fn (array $params, string $key): Widget (filled by bootstrap) */
     public static array $pages = [];
     /** @var array<string, object> */
     public static array $prev = [];
     /** @var array<string, object> */
     public static array $next = [];
-    /** @var array<string, array{0: string, 1: mixed, 2: ?\Throwable, 3: ?\Closure}> await holatlari */
+    /** @var array<string, array{0: string, 1: mixed, 2: ?\Throwable, 3: ?\Closure}> await states */
     public static array $awaits = [];
     public static array $awaitsNext = [];
     public static bool $building = false;
@@ -33,7 +33,7 @@ final class View
         self::$building = true;
     }
 
-    /** stekdagi (ko'rinmayotgan) sahifalar kalitlari: ularning holati saqlanadi */
+    /** keys of pages on the stack (not visible): their state is preserved */
     public static array $keep = [];
 
     public static function end(): void
@@ -47,7 +47,7 @@ final class View
         self::$building = false;
     }
 
-    /** ro'yxat elementi kaliti: id bo'lsa — u (o'chirish/qo'shishda holat to'g'ri qatorda qoladi), aks holda indeks */
+    /** list item key: its id if present (so state stays on the right row on insert/delete), otherwise the index */
     public static function keyOf(mixed $item, int|string $index): string
     {
         if (is_array($item) && isset($item['id'])) {
@@ -84,7 +84,7 @@ final class View
         return $o;
     }
 
-    /** vidjet: type — klass nomi, p — xossalar, kids — bolalar */
+    /** widget: type — class name, p — properties, kids — children */
     public static function w(string $cls, string $key, array $p, array $kids = []): Widget
     {
         $w = self::inst($cls, $key);
@@ -92,7 +92,7 @@ final class View
         return $w;
     }
 
-    /** {await}: [holat, qiymat, xato] — 'loading' | 'done' | 'error' */
+    /** {await}: [state, value, error] — 'loading' | 'done' | 'error' */
     public static function await(string $key, \Closure $task): array
     {
         $a = self::$awaits[$key] ?? ['loading', null, null, $task];
@@ -103,7 +103,7 @@ final class View
         return $a;
     }
 
-    /** navbatdagi await vazifasini bajarish */
+    /** run the next pending await task */
     public static function runAwait(string $key): void
     {
         $a = self::$awaitsNext[$key] ?? self::$awaits[$key] ?? null;
@@ -120,7 +120,7 @@ final class View
         self::$awaitsNext[$key] = $a;
     }
 
-    /** {await} qayta ishga tushirish (masalan, "Qayta urinish" tugmasi) */
+    /** restart an {await} (e.g. a "Retry" button) */
     public static function reload(string $prefix = ''): void
     {
         foreach (self::$awaits as $k => $a) {
@@ -131,14 +131,14 @@ final class View
     }
 }
 
-/** .tpl komponentlarining asosi. Kompilyator props/state/use/script'dan meros klass yaratadi. */
+/** Base of .tpl components. The compiler generates a subclass from props/state/use/script. */
 abstract class Component
 {
     public string $__key = '';
     public array $__slot = [];
     public bool $__mounted = false;
 
-    /** birinchi marta ko'rsatilganda: {state} boshlang'ich qiymatlari, {use} store'lar */
+    /** on first display: initial {state} values, {use} stores */
     public function __mount(): void {}
 
     abstract public function __build(): Widget;
@@ -162,7 +162,7 @@ abstract class Component
         return $c;
     }
 
-    /** bir nechta vidjet (masalan, slot yoki ildiz) — bittasi bo'lsa o'zi, aks holda ustun */
+    /** several widgets (e.g. a slot or root) — a single one is returned as is, otherwise wrapped in a column */
     public static function __one(array $kids, string $key): Widget
     {
         if (count($kids) === 1) {
@@ -175,8 +175,8 @@ abstract class Component
 // ===================================================================== hot reload
 
 /**
- * phpn dev: ilova holati PHPN_DEV_STATE fayliga yozib boriladi va qayta yig'ilgandan keyin tiklanadi —
- * ochiq sahifalar, tungi rejim, store'larning ochiq xossalari, komponentlar {state}'i va formalar.
+ * phpn dev: app state is written to the PHPN_DEV_STATE file and restored after a rebuild —
+ * open pages, dark mode, public store properties, component {state} and forms.
  */
 final class Dev
 {
@@ -198,7 +198,7 @@ final class Dev
         }
     }
 
-    /** obyektlarsiz qiymat (forma — qiymatlari bilan) */
+    /** value without objects (a form — as its values) */
     public static function plain(mixed $v, int $depth = 0): mixed
     {
         if ($v instanceof Form) {
@@ -211,7 +211,7 @@ final class Dev
             $o = [];
             foreach ($v as $k => $x) {
                 if (is_object($x) && !($x instanceof Form)) {
-                    return null; // obyektli massiv (modellar) — saqlanmaydi
+                    return null; // array of objects (models) — not saved
                 }
                 $o[$k] = self::plain($x, $depth + 1);
             }
@@ -248,19 +248,19 @@ final class Dev
                     $o->$k = $v;
                 }
             } catch (\Throwable $e) {
-                // turi o'zgargan xossa — tashlab ketiladi
+                // property whose type changed — skipped
             }
         }
     }
 
-    /** komponent birinchi marta qurilganda */
+    /** when a component is built for the first time */
     public static function component(Component $c): void
     {
         $s = self::$restore['comps'][$c->__key] ?? null;
         if ($s !== null && $s['cls'] === get_class($c)) {
             self::apply($c, $s['v']);
         }
-        unset(self::$restore['comps'][$c->__key]); // faqat bir marta
+        unset(self::$restore['comps'][$c->__key]); // only once
     }
 
     public static function store(object $s): void
@@ -302,12 +302,12 @@ final class Dev
     }
 }
 
-// ===================================================================== forma
+// ===================================================================== form
 
 /**
- * Forma holati: qiymatlar, qoidalar, xatolar. {state $f = form(matn: 'required|max:200')}
- * Vidjetlar: {input form=$f name=matn label="Matn"} — qiymat, bog'lash va xato avtomatik.
- * Yuborish: click={$f->submit(fn ($d) => $vs->qosh($d))}
+ * Form state: values, rules, errors. {state $f = form(text: 'required|max:200')}
+ * Widgets: {input form=$f name=text label="Text"} — value, binding and error are automatic.
+ * Submit: click={$f->submit(fn ($d) => $ts->add($d))}
  */
 final class Form
 {
@@ -339,7 +339,7 @@ final class Form
         }
     }
 
-    /** maydondan chiqildi — endi xatosi ko'rsatiladi */
+    /** field was left (blurred) — its error is shown from now on */
     public function touch(string $name): void
     {
         $this->touched[$name] = true;
@@ -364,7 +364,7 @@ final class Form
         return $this->errors[$name] ?? null;
     }
 
-    /** hammasini tekshirish (xatolar ko'rsatiladi) */
+    /** validate everything (errors are shown) */
     public function valid(): bool
     {
         $this->submitted = true;
@@ -372,13 +372,13 @@ final class Form
         return !$this->errors;
     }
 
-    /** tozalangan (turga keltirilgan) qiymatlar */
+    /** cleaned (type-cast) values */
     public function data(): array
     {
         return validate_rules($this->values, $this->rules)[0] + $this->values;
     }
 
-    /** tekshirib, to'g'ri bo'lsa $fn(data) chaqiriladi va forma tozalanadi ($fn false qaytarsa — tozalanmaydi) */
+    /** validates; if valid, calls $fn(data) and clears the form (not cleared if $fn returns false) */
     public function submit(\Closure $fn, bool $reset = true): bool
     {
         if (!$this->valid()) {
@@ -390,7 +390,7 @@ final class Form
         return true;
     }
 
-    /** server 422 javobidagi xatolar: $f->serverErrors($javob['maydonlar']) */
+    /** errors from a server 422 response: $f->serverErrors($response['fields']) */
     public function serverErrors(array $errors): void
     {
         $this->submitted = true;
@@ -410,7 +410,7 @@ final class Form
         return $this->values !== [];
     }
 
-    /** boshlang'ich qiymatlar: form(...)->fill(['sana' => '2026-05-10']) */
+    /** initial values: form(...)->fill(['date' => '2026-05-10']) */
     public function fill(array $values): Form
     {
         $this->values = $values + $this->values;
@@ -418,9 +418,9 @@ final class Form
     }
 }
 
-// ===================================================================== mavzu
+// ===================================================================== theme
 
-/** Ilova mavzusi: bir nechta asosiy rang beriladi, qolganlari (hover, yumshoq fon...) hisoblanadi */
+/** App theme: a few base colors are given, the rest (hover, soft background...) are derived */
 final class ThemeData
 {
     public array $c = [];
@@ -438,8 +438,7 @@ final class ThemeData
         $this->apply($v);
     }
 
-    private const ALIASES = ['fon' => 'bg', 'background' => 'bg', 'sirt' => 'surface', 'matn' => 'text', 'xira' => 'muted',
-        'chegara' => 'border', 'asosiy' => 'primary', 'xavf' => 'danger', 'muvaffaqiyat' => 'success'];
+    private const ALIASES = ['background' => 'bg'];
 
     private function apply(array $v): void
     {
@@ -447,7 +446,7 @@ final class ThemeData
             $k = self::ALIASES[$k] ?? $k;
             if ($k === 'radius') {
                 $this->radius = (float)$val;
-            } elseif ($k === 'font' || $k === 'shrift') {
+            } elseif ($k === 'font') {
                 $this->font = (string)$val;
             } else {
                 $this->c[$k] = color($val);
@@ -455,7 +454,7 @@ final class ThemeData
         }
     }
 
-    /** nusxa, ba'zi ranglari o'zgartirilgan: Mavzu::yorug()->with(fon: '#000') */
+    /** a copy with some colors changed: Theme()->with(bg: '#000') */
     public function with(...$v): ThemeData
     {
         $t = clone $this;
@@ -463,7 +462,7 @@ final class ThemeData
         return $t;
     }
 
-    /** shu mavzuning tungi varianti: asosiy rang saqlanadi (biroz yorqinroq), fon va matn qorong'i palitradan */
+    /** dark variant of this theme: primary color is kept (slightly brighter), background and text come from the dark palette */
     public function darkVariant(): ThemeData
     {
         $t = new ThemeData([], true);
@@ -479,7 +478,7 @@ final class ThemeData
         return (0.299 * (($bg >> 16) & 255) + 0.587 * (($bg >> 8) & 255) + 0.114 * ($bg & 255)) < 128;
     }
 
-    /** Phpn\Ui palitrasi tartibida (16 ta rang) */
+    /** in Phpn\Ui palette order (16 colors) */
     public function palette(): array
     {
         $c = $this->c;
@@ -499,7 +498,7 @@ final class ThemeData
     }
 }
 
-/** '#RRGGBB', '#RGB', 0xRRGGBB yoki mavzu nomi ('primary', 'muted', 'danger'...) -> rang */
+/** '#RRGGBB', '#RGB', 0xRRGGBB or a theme color name ('primary', 'muted', 'danger'...) -> color */
 function color(mixed $v): int
 {
     if (is_int($v)) {
@@ -514,29 +513,29 @@ function color(mixed $v): int
         return (int)hexdec($h);
     }
     return match ($s) {
-        'primary', 'asosiy' => Theme::PRIMARY,
-        'muted', 'xira' => Theme::MUTED,
-        'danger', 'xavf' => Theme::DANGER,
-        'success', 'muvaffaqiyat' => Theme::SUCCESS,
-        'surface', 'sirt' => Theme::SURFACE,
-        'bg', 'fon' => Theme::BG,
-        'border', 'chegara' => Theme::BORDER,
-        'white', 'oq' => 0xFFFFFF,
-        'black', 'qora' => 0x000000,
+        'primary' => Theme::PRIMARY,
+        'muted' => Theme::MUTED,
+        'danger' => Theme::DANGER,
+        'success' => Theme::SUCCESS,
+        'surface' => Theme::SURFACE,
+        'bg', 'background' => Theme::BG,
+        'border' => Theme::BORDER,
+        'white' => 0xFFFFFF,
+        'black' => 0x000000,
         default => Theme::TEXT,
     };
 }
 
-// ===================================================================== ilova
+// ===================================================================== app
 
-/** Ilova: marshrutlar, navigatsiya steki, store'lar, mavzu, toast'lar. Foydalanuvchi uchun nomi — Phpn\App. */
+/** App: routes, navigation stack, stores, theme, toasts. Exposed to users as Phpn\App. */
 class Host
 {
     public static ?Host $cur = null;
     public App $ui;
     /** @var list<array{0: string, 1: list<string>, 2: \Closure}> */
     private array $routes = [];
-    /** @var list<array{0: string, 1: array, 2: int}> [yo'l, parametrlar, marshrut] */
+    /** @var list<array{0: string, 1: array, 2: int}> [path, params, route] */
     public array $stack = [];
     /** @var array<string, object> */
     private array $stores = [];
@@ -547,7 +546,7 @@ class Host
     /** @var array<string, true> */
     private array $tasks = [];
     private string $syncedLocale = '';
-    /** navigatsiya animatsiyasi: 1 — oldinga, -1 — orqaga (Root ishlatadi) */
+    /** navigation animation: 1 — forward, -1 — back (used by Root) */
     public int $pending = 0;
 
     public function __construct(
@@ -557,8 +556,8 @@ class Host
         public ?ThemeData $theme = null,
         public ?ThemeData $darkTheme = null,
         public string $version = '1.0',
-        public string $locale = 'uz',
-        /** sahifa o'tishi: slide | fade | none */
+        public string $locale = 'en',
+        /** page transition: slide | fade | none */
         public string $transition = 'slide',
     ) {
         self::$cur = $this;
@@ -568,7 +567,7 @@ class Host
         $this->darkTheme ??= $this->theme->darkVariant();
         $this->ui = new App($title, $width, $height);
         $this->ui->onBack = function (): bool {
-            // Android "orqaga" / oynani yopish: avval oldingi sahifaga
+            // Android "back" / window close: go to the previous page first
             if (Root::$overlays) {
                 Root::$overlays[count(Root::$overlays) - 1]->dismiss();
                 $this->ui->invalidate();
@@ -595,21 +594,21 @@ class Host
     {
         $s = $this->stores[$cls] ?? $this->stores[strtolower($cls)] ?? null;
         if ($s === null) {
-            throw new \RuntimeException("Store topilmadi: $cls — main.php'da \$app->provide(new $cls()) yozing");
+            throw new \RuntimeException("Store not found: $cls — add \$app->provide(new $cls()) in main.php");
         }
         return $s;
     }
 
     /**
-     * $app->route('/vazifa/{id}', 'pages/Tafsilot') — views/pages/Tafsilot.tpl, {id} -> props'dagi $id
-     * yoki $build(array $params, string $key): Widget
+     * $app->route('/task/{id}', 'pages/Detail') — views/pages/Detail.tpl, {id} -> $id in props
+     * or $build(array $params, string $key): Widget
      */
     public function route(string $pattern, \Closure|string $build): void
     {
         if (is_string($build)) {
             $name = $build;
             if (!isset(View::$pages[$name])) {
-                throw new \RuntimeException("Sahifa topilmadi: $name (views/$name.tpl bormi?)");
+                throw new \RuntimeException("Page not found: $name (does views/$name.tpl exist?)");
             }
             $build = View::$pages[$name];
         }
@@ -634,7 +633,7 @@ class Host
                 return;
             }
         }
-        $this->toast("Sahifa topilmadi: $path");
+        $this->toast("Page not found: $path");
     }
 
     public function back(): void
@@ -646,7 +645,7 @@ class Host
         }
     }
 
-    /** sahifani almashtirish (orqaga qaytib bo'lmaydi) */
+    /** replace the current page (cannot go back) */
     public function replace(string $path): void
     {
         array_pop($this->stack);
@@ -660,7 +659,7 @@ class Host
 
     public function toast(string $msg, float $seconds = 2.4): void
     {
-        $this->toasts = [[$msg, microtime(true) + $seconds]]; // yangisi eskisining o'rnini egallaydi
+        $this->toasts = [[$msg, microtime(true) + $seconds]]; // the new one replaces the old one
         $this->ui->invalidate();
     }
 
@@ -669,7 +668,7 @@ class Host
         $this->tasks[$awaitKey] = true;
     }
 
-    /** kadrdan keyin: await vazifalari va eskirgan toast'lar; true — qayta chizish kerak */
+    /** after a frame: await tasks and expired toasts; true — needs a redraw */
     public function tick(): bool
     {
         $changed = false;
@@ -693,7 +692,7 @@ class Host
 
     public function applyTheme(): void
     {
-        // til: $app->locale (bind) yoki locale('en') — qaysi biri o'zgargan bo'lsa
+        // language: $app->locale (bind) or locale('en') — whichever has changed
         if (\Phpn\I18n::$locale !== $this->syncedLocale) {
             $this->locale = \Phpn\I18n::$locale;
         }
@@ -713,7 +712,7 @@ class Host
     public function build(): Widget
     {
         if (!$this->stack) {
-            return View::w(Center::class, 'empty', [], [View::w(Text::class, 'empty.t', ['text' => 'Marshrut yo\'q', 'muted' => true])]);
+            return View::w(Center::class, 'empty', [], [View::w(Text::class, 'empty.t', ['text' => 'No routes', 'muted' => true])]);
         }
         $top = count($this->stack) - 1;
         View::$keep = [];
@@ -727,7 +726,7 @@ class Host
     public function run(string $start = '/'): void
     {
         if (!$this->stack && !empty(Dev::$restore['stack'])) {
-            // hot reload: oldingi sahifalar steki
+            // hot reload: stack of previous pages
             foreach (Dev::$restore['stack'] as $p) {
                 $this->go((string)$p);
             }
@@ -747,16 +746,16 @@ class Host
     }
 }
 
-/** Ildiz: har kadrda joriy sahifani qayta quradi, toast'larni chizadi */
+/** Root: rebuilds the current page every frame, draws toasts */
 final class Root extends Widget
 {
     private ?Widget $page = null;
-    /** o'tish paytida eski sahifa (keyingi kadrlarda qayta qurilmaydi) */
+    /** old page during a transition (not rebuilt in subsequent frames) */
     private ?Widget $old = null;
     private int $dir = 0;
     private float $t = 1.0;
     private int $anim = 0;
-    /** ochiq overlay'lar (dialog, sheet, dropdown) — sahifa ustida chiziladi */
+    /** open overlays (dialog, sheet, dropdown) — drawn above the page */
     public static array $overlays = [];
 
     public function __construct(private Host $host) {}
@@ -774,7 +773,7 @@ final class Root extends Widget
         parent::layout($x, $y, $w, $h);
         $this->host->applyTheme();
         if ($this->host->pending !== 0 && $this->page !== null && $this->host->transition !== 'none') {
-            // yangi o'tish: joriy daraxt "eski sahifa" bo'lib qoladi
+            // new transition: the current tree becomes the "old page"
             $this->old = $this->page;
             $this->dir = $this->host->pending;
             $this->t = 0.0;
@@ -793,7 +792,7 @@ final class Root extends Widget
         $slide = $this->old !== null && $this->host->transition === 'slide';
         $off = $slide ? ($this->dir > 0 ? $w * (1 - $this->t) : -$w * 0.3 * (1 - $this->t)) : 0;
         $this->page->layout($x + $off, $y, $w, $h);
-        // menyu/kalendar (ichki popup) — o'z dialogi/sheet'idan keyin joylanadi va ustida chiziladi
+        // menu/calendar (nested popup) — laid out after its own dialog/sheet and drawn above it
         $base = [];
         $pops = [];
         foreach (self::$overlays as $o) {
@@ -813,7 +812,7 @@ final class Root extends Widget
     public function draw(): void
     {
         if ($this->old !== null) {
-            // ustidagi sahifa: oldinga — yangi, orqaga — eski
+            // page on top: forward — the new one, back — the old one
             [$below, $above, $k] = $this->dir > 0 ? [$this->old, $this->page, $this->t] : [$this->page, $this->old, 1 - $this->t];
             __ui_clip($this->x, $this->y, $this->w, $this->h);
             $below->draw();
@@ -823,7 +822,7 @@ final class Root extends Widget
                 __ui_opacity(1);
             } else {
                 __ui_rect($this->x, $this->y, $this->w, $this->h, self::argb(0x000000, 0.22 * $k));
-                for ($i = 1; $i <= 6; $i++) { // chekka soyasi
+                for ($i = 1; $i <= 6; $i++) { // edge shadow
                     __ui_rect($above->x - $i * 2, $this->y, 2, $this->h, self::argb(0x000000, 0.05 * (7 - $i) / 6 * $k));
                 }
                 $above->draw();
@@ -845,7 +844,7 @@ final class Root extends Widget
         }
     }
 
-    /** rang + shaffoflik (0..1) -> 0xAARRGGBB */
+    /** color + opacity (0..1) -> 0xAARRGGBB */
     public static function argb(int $rgb, float $a): int
     {
         $al = max(1, min(255, (int)round($a * 255)));
@@ -855,10 +854,10 @@ final class Root extends Widget
     public function event(array $e, App $app): bool
     {
         if ($this->old !== null && in_array($e['type'], ['down', 'up', 'key'], true)) {
-            return false; // o'tish paytida bosishlar e'tiborsiz
+            return false; // clicks are ignored during a transition
         }
         if (self::$overlays) {
-            // modal: faqat eng ustidagi overlay hodisa oladi
+            // modal: only the topmost overlay receives events
             return self::$overlays[count(self::$overlays) - 1]->oevent($e, $app) || $e['type'] === 'move';
         }
         if ($e['type'] === 'key' && ($e['key'] ?? '') === 'Escape' && count($this->host->stack) > 1) {
@@ -869,9 +868,9 @@ final class Root extends Widget
     }
 }
 
-// ===================================================================== vidjet asosi
+// ===================================================================== widget base
 
-/** Barcha deklarativ vidjetlarning asosi: xossalar ($p) va bolalar ($kids) har kadrda yangilanadi */
+/** Base of all declarative widgets: properties ($p) and children ($kids) are updated every frame */
 abstract class Node extends Widget
 {
     public array $p = [];
@@ -881,7 +880,7 @@ abstract class Node extends Widget
     public function set(array $p, array $kids): void
     {
         if (isset($p['form'], $p['name']) && $p['form'] instanceof Form) {
-            // forma maydoni: qiymat, bog'lash, xato va "chiqildi" — formadan
+            // form field: value, binding, error and "touched" — taken from the form
             $f = $p['form'];
             $n = (string)$p['name'];
             $p['value'] = $f->get($n) ?? ($p['value'] ?? null);
@@ -902,7 +901,7 @@ abstract class Node extends Widget
 
     public function children(): array { return $this->kids; }
 
-    /** maydon ostidagi xato matni (input, checkbox, dropdown...) */
+    /** error text below a field (input, checkbox, dropdown...) */
     protected function errorH(): float
     {
         return !empty($this->p['error']) ? 20 : 0;
@@ -958,7 +957,7 @@ abstract class Node extends Widget
         return $e['type'] === 'up' && $this->contains($e['x'], $e['y']);
     }
 
-    // ---- imo-ishoralar: swipe= (chapga surib harakat), hold= (uzoq bosish)
+    // ---- gestures: swipe= (swipe-left action), hold= (long press)
     public float $sw = 0;
     public float $ox = 0;
     public bool $pressing = false;
@@ -971,7 +970,7 @@ abstract class Node extends Widget
         $this->fire('hold');
     }
 
-    /** null — hodisa imo-ishoraga tegishli emas; bool — ishlandi */
+    /** null — the event is not part of a gesture; bool — handled */
     protected function gesture(array $e, App $app): ?bool
     {
         $sw = isset($this->p['swipe']);
@@ -1005,7 +1004,7 @@ abstract class Node extends Widget
                 $app->stop($this->swAnim);
             }
             if ($this->swiping) {
-                $this->sw = min(0.0, $dx) + max(0.0, $dx) * 0.15; // o'ngga — qarshilik bilan
+                $this->sw = min(0.0, $dx) + max(0.0, $dx) * 0.15; // to the right — with resistance
                 return true;
             }
             return null;
@@ -1036,13 +1035,13 @@ abstract class Node extends Widget
                 return true;
             }
             if ($wasHold) {
-                return true; // uzoq bosishdan keyin "tap" yo'q
+                return true; // no "tap" after a long press
             }
         }
         return null;
     }
 
-    /** surilganda ostidan ko'rinadigan qizil fon (ikonka + yozuv) */
+    /** red background revealed underneath when swiped (icon + label) */
     protected function drawSwipeBg(float $r): void
     {
         if ($this->sw >= -0.5) {
@@ -1062,7 +1061,7 @@ abstract class Node extends Widget
         __ui_opacity(1);
     }
 
-    /** matn: o'lchamga sig'masa "…" bilan qisqartiriladi */
+    /** text: truncated with "…" if it does not fit */
     protected static function fit(string $s, float $size, bool $bold, float $w): string
     {
         if ($w <= 0 || __ui_text_width($s, $size, $bold) <= $w) {
@@ -1076,7 +1075,7 @@ abstract class Node extends Widget
     }
 }
 
-/** ustun yoki qator: gap, pad, align, bg, radius, border */
+/** column or row: gap, pad, align, bg, radius, border */
 abstract class Flex extends Node
 {
     abstract protected function vertical(): bool;
@@ -1173,7 +1172,7 @@ final class Row extends Flex
     protected function vertical(): bool { return false; }
 }
 
-/** butun sahifa tanasi: ustun, standart pad=16, gap=12, bo'sh joyni egallaydi */
+/** full page body: a column, default pad=16, gap=12, fills the free space */
 final class Body extends Flex
 {
     protected function vertical(): bool { return true; }
@@ -1187,7 +1186,7 @@ final class Body extends Flex
     }
 }
 
-/** bolani markazga joylaydi */
+/** centers its child */
 final class Center extends Node
 {
     public function measure(float $maxW): array
@@ -1213,7 +1212,7 @@ final class Center extends Node
     }
 }
 
-/** bo'sh joy: size berilsa — qat'iy, aks holda qolgan joyni egallaydi */
+/** spacer: fixed if size is given, otherwise fills the remaining space */
 final class Spacer extends Node
 {
     public function set(array $p, array $kids): void
@@ -1240,7 +1239,7 @@ final class Divider extends Node
     }
 }
 
-// ===================================================================== matn
+// ===================================================================== text
 
 class Text extends Node
 {
@@ -1261,7 +1260,7 @@ class Text extends Node
         return $this->flag('muted') ? Theme::MUTED : Theme::TEXT;
     }
 
-    /** wrap: so'zlar bo'yicha qatorlarga bo'lish */
+    /** wrap: split into lines at word boundaries */
     protected function lines(float $w): array
     {
         $s = $this->str();
@@ -1327,14 +1326,14 @@ final class Title extends Text
     protected function bold(): bool { return true; }
 }
 
-// ===================================================================== ikonkalar
+// ===================================================================== icons
 
-/** Ikonkalar chiziqlardan chiziladi (shrift kerak emas) */
+/** Icons are drawn from lines (no font needed) */
 final class Icons
 {
     public static function draw(string $name, float $cx, float $cy, float $s, int $c): void
     {
-        $u = $s / 24; // 24 birlikli to'r
+        $u = $s / 24; // 24-unit grid
         $l = function (float $x1, float $y1, float $x2, float $y2, float $w = 2) use ($cx, $cy, $u, $c) {
             __ui_line($cx + ($x1 - 12) * $u, $cy + ($y1 - 12) * $u, $cx + ($x2 - 12) * $u, $cy + ($y2 - 12) * $u, $c, $w * $u);
         };
@@ -1508,7 +1507,7 @@ final class Icon extends Node
     }
 }
 
-// ===================================================================== tugmalar
+// ===================================================================== buttons
 
 final class Button extends Node
 {
@@ -1581,7 +1580,7 @@ final class IconButton extends Node
     }
 }
 
-/** suzuvchi tugma: scaffold o'ng pastki burchakka joylaydi */
+/** floating action button: scaffold places it in the bottom-right corner */
 final class Fab extends Node
 {
     public function measure(float $maxW): array { return [56, 56]; }
@@ -1599,24 +1598,24 @@ final class Fab extends Node
     }
 }
 
-// ===================================================================== kiritish
+// ===================================================================== input
 
-/** matn maydoni: bind (ikki tomonlama), hint, label, enter, change, password */
+/** text field: bind (two-way), hint, label, enter, change, password */
 final class Input extends Node
 {
     public string $value = '';
     public bool $focused = false;
 
-    /** oxirgi marta bind orqali yuborilgan qiymat */
+    /** value last sent through bind */
     private ?string $sent = null;
 
     public function set(array $p, array $kids): void
     {
         parent::set($p, $kids);
-        $p = $this->p; // forma bog'lashidan keyingi xossalar
+        $p = $this->p; // properties after form binding
         if (array_key_exists('value', $p)) {
             $v = (string)$p['value'];
-            // tashqaridan o'zgargan (masalan, yuborilgandan keyin tozalangan) qiymat
+            // value changed from outside (e.g. cleared after submit)
             if (!$this->focused || ($this->sent !== null && $v !== $this->sent)) {
                 $this->value = $v;
                 $this->sent = $v;
@@ -1648,7 +1647,7 @@ final class Input extends Node
             __ui_text($this->x + 14, $ty, (string)$this->pv('hint', ''), 14, Theme::PLACEHOLDER);
         } else {
             $tw = __ui_text_width($shown, 14);
-            $shift = max(0.0, $tw - ($this->w - 30)); // uzun matn: oxiri ko'rinsin
+            $shift = max(0.0, $tw - ($this->w - 30)); // long text: keep the end visible
             __ui_text($this->x + 14 - $shift, $ty, $shown, 14, Theme::TEXT);
             if ($this->focused) {
                 $cx = $this->x + 15 + $tw - $shift;
@@ -1780,7 +1779,7 @@ final class Toggle extends Node
     }
 }
 
-/** bir nechta variantdan biri: options = [qiymat => yozuv] */
+/** one of several options: options = [value => label] */
 final class Segmented extends Node
 {
     public function measure(float $maxW): array { return [$maxW, 38]; }
@@ -1829,7 +1828,7 @@ final class Segmented extends Node
     }
 }
 
-// ===================================================================== ko'rsatkichlar
+// ===================================================================== indicators
 
 final class Progress extends Node
 {
@@ -1846,7 +1845,7 @@ final class Progress extends Node
     }
 }
 
-/** aylanayotgan yuklanish belgisi */
+/** spinning loading indicator */
 final class Spinner extends Node
 {
     private int $timer = 0;
@@ -1864,7 +1863,7 @@ final class Spinner extends Node
         $app = App::$current;
         if ($this->timer === 0 && $app !== null) {
             $this->timer = $app->every(50, function () use ($app) {
-                if (microtime(true) - $this->drawn > 0.3) { // ekrandan olib tashlangan
+                if (microtime(true) - $this->drawn > 0.3) { // removed from the screen
                     $app->stop($this->timer);
                     $this->timer = 0;
                     return false;
@@ -1919,7 +1918,7 @@ final class Image extends Node
     public function draw(): void { $this->img?->draw(); }
 }
 
-/** bo'sh holat: ikonka, sarlavha, izoh */
+/** empty state: icon, title, description */
 final class EmptyState extends Node
 {
     public function measure(float $maxW): array { return [$maxW, 150]; }
@@ -1940,9 +1939,9 @@ final class EmptyState extends Node
     }
 }
 
-// ===================================================================== imo-ishoralar
+// ===================================================================== gestures
 
-/** tortib yangilash indikatori ({list refresh=...}, {scroll refresh=...}) */
+/** pull-to-refresh indicator ({list refresh=...}, {scroll refresh=...}) */
 final class Pull
 {
     public static function draw(\Phpn\Ui\Scrollable $s): void
@@ -1967,12 +1966,12 @@ final class Pull
         }
         __ui_opacity(1);
         if ($s->refreshing) {
-            Host::$cur?->ui->invalidate(); // aylanish davom etsin
+            Host::$cur?->ui->invalidate(); // keep spinning
         }
     }
 }
 
-/** uzoq bosish kuzatuvi: Host::tick 0.5 soniyadan keyin hold= harakatini chaqiradi */
+/** long-press tracking: Host::tick fires the hold= action after 0.5 seconds */
 final class Hold
 {
     public static ?Node $node = null;
@@ -1984,7 +1983,7 @@ final class Hold
     {
         if (self::$node !== null && self::$scrolls !== \Phpn\Ui\Gesture::$scrolls) {
             self::$node->pressing = false;
-            self::$node = null; // ro'yxat aylantirildi — uzoq bosish emas
+            self::$node = null; // the list was scrolled — not a long press
         }
         if (self::$node === null || self::$fired || microtime(true) - self::$t0 < 0.5) {
             return false;
@@ -1997,9 +1996,9 @@ final class Hold
     }
 }
 
-// ===================================================================== konteynerlar
+// ===================================================================== containers
 
-/** karta: sirt rangi, yumaloq burchak, chegara; tap — bosilganda */
+/** card: surface color, rounded corners, border; tap — on click */
 final class Card extends Flex
 {
     protected function vertical(): bool { return !$this->flag('row'); }
@@ -2034,13 +2033,13 @@ final class Card extends Flex
             return $g;
         }
         if (parent::event($e, $app)) {
-            return true; // ichidagi tugma/checkbox bosildi — karta emas
+            return true; // an inner button/checkbox was clicked — not the card
         }
         return isset($this->p['tap']) && $this->clicked($e) && $this->fire('tap');
     }
 }
 
-/** aylantiriladigan ustun */
+/** scrollable column */
 final class Scroll extends \Phpn\Ui\Scrollable
 {
     public array $p = [];
@@ -2095,8 +2094,8 @@ final class Scroll extends \Phpn\Ui\Scrollable
 }
 
 /**
- * Virtual ro'yxat: faqat ko'rinib turgan qatorlar quriladi ({list $items as $v} ... {empty} ... {/list}).
- * Qator balandligi birinchi qatordan o'lchanadi (yoki row_height=...).
+ * Virtual list: only visible rows are built ({list $items as $v} ... {empty} ... {/list}).
+ * Row height is measured from the first row (or row_height=...).
  */
 final class VList extends \Phpn\Ui\Scrollable
 {
@@ -2106,7 +2105,7 @@ final class VList extends \Phpn\Ui\Scrollable
     private array $rows = [];
     private float $rowH = 0;
     private ?Column $emptyCol = null;
-    /** {list animate}: yangi paydo bo'lgan qatorlar (obyekt id -> 0..1) */
+    /** {list animate}: newly appeared rows (object id -> 0..1) */
     private array $appear = [];
     private array $seen = [];
     private bool $first = true;
@@ -2120,7 +2119,7 @@ final class VList extends \Phpn\Ui\Scrollable
     {
         $this->p = $p;
         $this->onRefresh = isset($p['refresh']) ? \Closure::fromCallable($p['refresh']) : null;
-        $this->kids = $kids; // {empty} bolalari
+        $this->kids = $kids; // {empty} children
         $this->grow = !empty($p['grow']) || !isset($p['height']);
         $this->height = (float)($p['height'] ?? 0);
         $this->rows = [];
@@ -2222,15 +2221,15 @@ final class VList extends \Phpn\Ui\Scrollable
     }
 }
 
-// ===================================================================== overlay'lar
+// ===================================================================== overlays
 
 /**
- * Sahifa ustida chiqadigan qatlam (dialog, sheet, menyu). Daraxtda 0x0 joy egallaydi,
- * ochiq bo'lsa Root::$overlays'ga yoziladi va Root uni sahifa ustida chizadi.
+ * A layer shown above the page (dialog, sheet, menu). Takes 0x0 space in the tree;
+ * when open it is registered in Root::$overlays and Root draws it above the page.
  */
 abstract class Overlay extends Node
 {
-    /** paydo bo'lish animatsiyasi 0..1 */
+    /** appear animation 0..1 */
     public float $k = 1.0;
     private bool $shown = false;
     private int $anim = 0;
@@ -2255,7 +2254,7 @@ abstract class Overlay extends Node
             }
         }
         if (!$open && $this->shown) {
-            self::closePopups($kids); // yopilgan panel ichidagi ochiq menyu/kalendar ham yopiladi
+            self::closePopups($kids); // an open menu/calendar inside a closed panel is closed too
         }
         $this->shown = $open;
     }
@@ -2276,7 +2275,7 @@ abstract class Overlay extends Node
 
     protected function isOpen(): bool { return (bool)$this->pv('value', $this->pv('open', false)); }
 
-    /** yopish: bind(false) / close */
+    /** close: bind(false) / close */
     public function dismiss(): void
     {
         $this->fire('bind', false);
@@ -2292,7 +2291,7 @@ abstract class Overlay extends Node
     abstract public function olayout(float $x, float $y, float $w, float $h): void;
     abstract public function odraw(): void;
 
-    /** panel (oq qism) chegarasi: tashqarisiga bosish — yopish */
+    /** panel (white area) bounds: clicking outside closes it */
     protected array $box = [0, 0, 0, 0];
     private bool $downOut = false;
 
@@ -2342,7 +2341,7 @@ abstract class Overlay extends Node
         __ui_rect($x, $y, $w, $h, Root::argb(0x000000, 0.4 * $this->k));
     }
 
-    /** bolalarni ustun qilib joylash; balandlikni qaytaradi */
+    /** lay out children as a column; returns the height */
     protected function stack(float $x, float $y, float $w, bool $place = true): float
     {
         $cy = $y;
@@ -2365,7 +2364,7 @@ abstract class Overlay extends Node
     }
 }
 
-/** {dialog bind=$ochiq title="O'chirilsinmi?"}...{row}{button}...{/row}{/dialog} */
+/** {dialog bind=$open title="Delete?"}...{row}{button}...{/row}{/dialog} */
 final class Dialog extends Overlay
 {
     private float $th = 0;
@@ -2398,7 +2397,7 @@ final class Dialog extends Overlay
     }
 }
 
-/** pastdan chiqadigan panel: {sheet bind=$ochiq title="Saralash"}...{/sheet} */
+/** bottom sheet panel: {sheet bind=$open title="Sort"}...{/sheet} */
 final class Sheet extends Overlay
 {
     protected function animMs(): float { return 280; }
@@ -2429,7 +2428,7 @@ final class Sheet extends Overlay
     }
 }
 
-/** variantlar ro'yxati (dropdown menyusi) — Dropdown o'zi yaratadi */
+/** options list (dropdown menu) — created by Dropdown itself */
 final class Menu extends Overlay
 {
     public ?Dropdown $owner = null;
@@ -2508,7 +2507,7 @@ final class Menu extends Overlay
     }
 }
 
-/** maydon ko'rinishidagi tanlash asosi (dropdown, date_picker): label, hint, error */
+/** base for field-style pickers (dropdown, date_picker): label, hint, error */
 abstract class Field extends Node
 {
     public function measure(float $maxW): array
@@ -2533,7 +2532,7 @@ abstract class Field extends Node
         __ui_rect($this->x, $y, $this->w, 46, $this->hover && !$on ? Theme::HOVER : Theme::SURFACE, 10, $err ? Theme::DANGER : ($on ? Theme::PRIMARY : Theme::BORDER), $on || $err ? 2 : 1);
         $txt = $this->shown();
         $ph = $txt === '';
-        $txt = $ph ? (string)$this->pv('hint', 'Tanlang') : $txt;
+        $txt = $ph ? (string)$this->pv('hint', 'Select') : $txt;
         __ui_text($this->x + 14, $y + 14, self::fit($txt, 15, false, $this->w - 54), 15, $ph ? Theme::PLACEHOLDER : Theme::TEXT);
         Icons::draw($this->icon(), $this->x + $this->w - 24, $y + 23, 18, Theme::MUTED);
         $this->drawError();
@@ -2546,7 +2545,7 @@ abstract class Field extends Node
     }
 }
 
-/** {dropdown bind=$shahar options=$shaharlar label="Shahar" hint="Tanlang"} */
+/** {dropdown bind=$city options=$cities label="City" hint="Select"} */
 final class Dropdown extends Field
 {
     public bool $open = false;
@@ -2606,7 +2605,7 @@ final class Dropdown extends Field
     }
 }
 
-/** {date_picker bind=$muddat label="Muddat"} — qiymat 'Y-m-d' satr */
+/** {date_picker bind=$due label="Due date"} — value is a 'Y-m-d' string */
 final class DatePicker extends Field
 {
     public bool $open = false;
@@ -2618,11 +2617,11 @@ final class DatePicker extends Field
         if ($this->open) {
             $this->cal ??= new Calendar((string)($this->p['value'] ?? ''));
             $this->cal->owner = $this;
-            $this->cal->set(['value' => true, 'title' => $p['label'] ?? 'Sana'], []);
+            $this->cal->set(['value' => true, 'title' => $p['label'] ?? 'Date'], []);
         }
     }
 
-    public const OYLAR = ['Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun', 'Iyul', 'Avgust', 'Sentabr', 'Oktabr', 'Noyabr', 'Dekabr'];
+    public const OYLAR = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
     protected function shown(): string
     {
@@ -2630,7 +2629,7 @@ final class DatePicker extends Field
         if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})/', $v, $m)) {
             return $v;
         }
-        return (int)$m[3] . ' ' . mb_strtolower(self::OYLAR[(int)$m[2] - 1]) . ' ' . $m[1];
+        return (int)$m[3] . ' ' . self::OYLAR[(int)$m[2] - 1] . ' ' . $m[1];
     }
 
     protected function icon(): string { return 'calendar'; }
@@ -2662,7 +2661,7 @@ final class DatePicker extends Field
     }
 }
 
-/** oylik kalendar (date_picker dialogi) */
+/** monthly calendar (date_picker dialog) */
 final class Calendar extends Overlay
 {
     public ?DatePicker $owner = null;
@@ -2688,12 +2687,12 @@ final class Calendar extends Overlay
 
     private function first(): int { return (int)strtotime(sprintf('%04d-%02d-01', $this->y0, $this->m0)); }
 
-    /** [kun, x, y] katakchalar */
+    /** [day, x, y] cells */
     private function cells(): array
     {
         [$bx, $by, $bw] = $this->box;
         $ts = $this->first();
-        $lead = (int)date('N', $ts) - 1; // dushanbadan
+        $lead = (int)date('N', $ts) - 1; // weeks start on Monday
         $days = (int)date('t', $ts);
         $cw = ($bw - 24) / 7;
         $out = [];
@@ -2717,7 +2716,7 @@ final class Calendar extends Overlay
         Icons::draw('chevron-left', $bx + 30, $by + 29, 20, Theme::TEXT);
         Icons::draw('chevron-right', $bx + $bw - 30, $by + 29, 20, Theme::TEXT);
         $cw = ($bw - 24) / 7;
-        foreach (['Du', 'Se', 'Ch', 'Pa', 'Ju', 'Sh', 'Ya'] as $i => $wd) {
+        foreach (['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'] as $i => $wd) {
             $ww = __ui_text_width($wd, 12, true);
             __ui_text($bx + 12 + $i * $cw + ($cw - $ww) / 2, $by + 62, $wd, 12, $i >= 5 ? Theme::DANGER : Theme::MUTED, true);
         }
@@ -2783,15 +2782,15 @@ final class Calendar extends Overlay
     }
 }
 
-// ===================================================================== tablar va navigatsiya
+// ===================================================================== tabs and navigation
 
-/** {tab "Bosh" icon=home}...{/tab} — tabs/bottom_nav bolasi */
+/** {tab "Home" icon=home}...{/tab} — child of tabs/bottom_nav */
 final class Tab extends Flex
 {
     protected function vertical(): bool { return true; }
 }
 
-/** {tabs bind=$i}{tab "Barchasi"}...{/tab}{tab "Bajarilgan"}...{/tab}{/tabs} — qiymat: tab indeksi yoki value= */
+/** {tabs bind=$i}{tab "All"}...{/tab}{tab "Done"}...{/tab}{/tabs} — value: tab index or value= */
 final class Tabs extends Node
 {
     private int $sel = 0;
@@ -2903,8 +2902,8 @@ final class Tabs extends Node
 }
 
 /**
- * Pastki navigatsiya: {bottom_nav bind=$bolim}{nav_item "Bosh" icon=home value=bosh}...{/bottom_nav}
- * nav_item to="/yo'l" bo'lsa — sahifa almashtiriladi (replace). Scaffold uni eng pastga joylaydi.
+ * Bottom navigation: {bottom_nav bind=$section}{nav_item "Home" icon=home value=home}...{/bottom_nav}
+ * If a nav_item has to="/path", the page is replaced (replace). Scaffold places it at the very bottom.
  */
 final class BottomNav extends Node
 {
@@ -2984,16 +2983,16 @@ final class BottomNav extends Node
     }
 }
 
-/** bottom_nav elementi (o'zi chizilmaydi) */
+/** bottom_nav item (not drawn itself) */
 final class NavItem extends Node
 {
     public function measure(float $maxW): array { return [0, 0]; }
     public function draw(): void {}
 }
 
-// ===================================================================== to'r va rasmli karta
+// ===================================================================== grid and image card
 
-/** {grid cols=2 gap=12}...{/grid} yoki {grid min=160} — kenglikka qarab ustunlar soni */
+/** {grid cols=2 gap=12}...{/grid} or {grid min=160} — column count depends on the width */
 final class Grid extends Node
 {
     private function cols(float $w): int
@@ -3006,7 +3005,7 @@ final class Grid extends Node
 
     private function gap(): float { return (float)$this->pv('gap', 12); }
 
-    /** har qator balandligi */
+    /** height of each row */
     private function rows(float $w): array
     {
         $n = $this->cols($w);
@@ -3044,7 +3043,7 @@ final class Grid extends Node
     }
 }
 
-/** {image_card src="..." title="..." subtitle="..." badge="Yangi" tap=...} — rasm tepada, matn pastda */
+/** {image_card src="..." title="..." subtitle="..." badge="New" tap=...} — image on top, text below */
 final class ImageCard extends Node
 {
     private ?\Phpn\Ui\Image $img = null;
@@ -3110,7 +3109,7 @@ final class ImageCard extends Node
             __ui_rect($this->x, $this->y, $this->w, $ih + $r, Theme::HOVER, $r);
             $this->img->draw();
         } else {
-            // rasm yo'q: rangli fon + bosh harf
+            // no image: colored background + initial letter
             $seed = crc32((string)$this->pv('title', ''));
             $hue = [0x6366F1, 0x0EA5E9, 0x10B981, 0xF59E0B, 0xEF4444, 0x8B5CF6][$seed % 6];
             __ui_rect($this->x, $this->y, $this->w, $ih + $r, isset($this->p['color']) ? color($this->p['color']) : $hue, $r);
@@ -3150,7 +3149,7 @@ final class ImageCard extends Node
     }
 }
 
-/** sahifa sarlavhasi: title, back (orqaga tugmasi), bolalar — o'ngdagi amallar */
+/** page header: title, back (back button), children — actions on the right */
 final class AppBar extends Node
 {
     public function measure(float $maxW): array { return [$maxW, 60]; }
@@ -3209,7 +3208,7 @@ final class AppBar extends Node
     }
 }
 
-/** sahifa karkasi: appbar tepada, qolgani to'ldiradi, fab o'ng pastda */
+/** page scaffold: appbar on top, the rest fills the space, fab at bottom right */
 final class Scaffold extends Node
 {
     public function set(array $p, array $kids): void
@@ -3245,7 +3244,7 @@ final class Scaffold extends Node
                 $rest[] = $k;
             }
         }
-        // qolganlari ustun bo'lib joylashadi
+        // the rest is laid out as a column
         $col = View::$building ? null : null;
         $fixed = 0.0;
         $growers = 0;
@@ -3265,7 +3264,7 @@ final class Scaffold extends Node
     public function draw(): void
     {
         __ui_rect($this->x, $this->y, $this->w, $this->h, Theme::BG);
-        // fab oxirida (ustida) chiziladi
+        // fab is drawn last (on top)
         foreach ($this->kids as $k) {
             if (!($k instanceof Fab) && !($k instanceof AppBar) && !($k instanceof BottomNav)) {
                 $k->draw();
@@ -3280,7 +3279,7 @@ final class Scaffold extends Node
 
     public function event(array $e, App $app): bool
     {
-        // ustidagi (fab, appbar) avval
+        // topmost first (fab, appbar)
         foreach ($this->kids as $k) {
             if (($k instanceof Fab || $k instanceof AppBar || $k instanceof BottomNav) && $k->event($e, $app)) {
                 if ($e['type'] !== 'move') {

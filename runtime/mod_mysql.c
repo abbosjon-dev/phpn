@@ -1,6 +1,6 @@
-/* phpn moduli: MySQL/MariaDB (libmariadb). PHP qismi — lib/pdo_mysql.php (PDO drayveri).
- * PHP'ning pdo_mysql (mysqlnd, emulyatsiya qilingan prepare) turlari bilan bir xil:
- * butun sonlar -> int, FLOAT/DOUBLE -> float, DECIMAL va qolganlari -> satr. */
+/* phpn module: MySQL/MariaDB (libmariadb). PHP side — lib/pdo_mysql.php (PDO driver).
+ * Same types as PHP's pdo_mysql (mysqlnd, emulated prepares):
+ * integers -> int, FLOAT/DOUBLE -> float, DECIMAL and the rest -> string. */
 #include "phpn.h"
 
 #include <mysql.h>
@@ -39,7 +39,7 @@ static Value err_triple(MYSQL *m) {
     return phpn_arr_value(r);
 }
 
-/* __my_connect(host, user, pass, db, port, socket, charset) -> int | [sqlstate, errno, xabar] */
+/* __my_connect(host, user, pass, db, port, socket, charset) -> int | [sqlstate, errno, message] */
 PHPN_BUILTIN(__my_connect) {
     (void)self_; (void)argc;
     MYSQL *m = mysql_init(NULL);
@@ -115,7 +115,7 @@ PHPN_BUILTIN(__my_query) {
         if (mysql_field_count(m)) return phpn_bool(false);
         affected = (int64_t)mysql_affected_rows(m);
     }
-    /* qolgan natijalarni (masalan, CALL) o'tkazib yuborish */
+    /* skip the remaining results (e.g. CALL) */
     while (mysql_more_results(m) && mysql_next_result(m) == 0) {
         MYSQL_RES *x = mysql_store_result(m);
         if (x) mysql_free_result(x);

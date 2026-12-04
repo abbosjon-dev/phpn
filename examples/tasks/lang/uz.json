@@ -1,0 +1,66 @@
+{
+  "app": {
+    "title": "Vazifalar"
+  },
+  "filter": {
+    "all": "Hammasi",
+    "active": "Faol",
+    "done": "Tayyor"
+  },
+  "home": {
+    "remaining": "{n} ta vazifa qoldi",
+    "clear": "Tayyorlarni tozalash",
+    "empty": "Hammasi bajarildi!",
+    "empty_hint": "+ tugmasi bilan yangi vazifa qo'shing"
+  },
+  "new": {
+    "title": "Yangi vazifa",
+    "task": "Vazifa",
+    "hint": "Nima qilish kerak?",
+    "due": "Muddat",
+    "optional": "Ixtiyoriy",
+    "add": "Qo'shish"
+  },
+  "priority": {
+    "label": "Ustuvorlik",
+    "low": "Past",
+    "normal": "O'rta",
+    "high": "Yuqori"
+  },
+  "status": {
+    "open": "Jarayonda",
+    "done": "Bajarildi"
+  },
+  "detail": {
+    "title": "Vazifa #{id}",
+    "not_found": "Vazifa topilmadi",
+    "confirm": "O'chirilsinmi?",
+    "confirm_hint": "Bu vazifani qaytarib bo'lmaydi."
+  },
+  "delete": "O'chirish",
+  "cancel": "Bekor",
+  "overdue": "kechikdi",
+  "toast": {
+    "added": "Qo'shildi: {title}",
+    "deleted": "O'chirildi"
+  },
+  "settings": {
+    "title": "Sozlamalar",
+    "dark": "Tungi rejim",
+    "language": "Til",
+    "total": "Jami vazifalar",
+    "version": "Ilova versiyasi"
+  },
+  "sync": {
+    "title": "Server bilan sinxronlash",
+    "address": "Server manzili",
+    "button": "Sinxronlash",
+    "live": "Jonli yangilanish (WebSocket)",
+    "connected": "ulangan",
+    "disconnected": "ulanmagan",
+    "offline": "Tarmoq yo'q — keshdagi {n} ta vazifa ko'rsatildi",
+    "done": "Yuborildi: {sent}, olindi: {received}",
+    "unreachable": "Serverga ulanib bo'lmadi",
+    "error": "Xato: {message}"
+  }
+}

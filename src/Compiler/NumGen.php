@@ -6,7 +6,7 @@ namespace Phpn\Compiler;
 
 use Phpn\Ast as A;
 
-/** Tiplangan o'zgaruvchi manzili kerak bo'lib qoldi: shu soha bu o'zgaruvchisiz qayta generatsiya qilinadi */
+/** The address of a typed variable turned out to be needed: the scope is regenerated without typing it */
 final class TypedEscape extends \RuntimeException
 {
     public function __construct(public readonly string $key, public readonly string $name)
@@ -16,18 +16,18 @@ final class TypedEscape extends \RuntimeException
 }
 
 /**
- * Tur chiqarish natijasidan foydalanib o'ralmagan (unboxed) C kod generatsiyasi.
- *   'i' o'zgaruvchi -> int64_t, 'f' -> double, 'n' -> manzili olinmaydigan Value.
- * numI()/numF() — C int64_t / double ifoda qaytaradi; typedExpr() — Value ifoda (yoki null: odatiy yo'l).
+ * Unboxed C code generation using the results of type inference.
+ *   'i' variable -> int64_t, 'f' -> double, 'n' -> a Value whose address is never taken.
+ * numI()/numF() — return a C int64_t / double expression; typedExpr() — a Value expression (or null: the regular path).
  */
 trait NumGen
 {
-    /** @var array<string, array<string, true>> soha kaliti => tiplanmaydigan o'zgaruvchilar (qayta urinishlar) */
+    /** @var array<string, array<string, true>> scope key => variables not to type (retries) */
     private array $typeExcl = [];
-    /** @var list<string>|null o'zgaruvchan xossalar nomlari (snapshot uchun) */
+    /** @var list<string>|null names of mutable properties (for snapshots) */
     private static ?array $mutableProps = null;
 
-    /** Soha uchun tur chiqarish; tiplangan lokallar Scope::$kinds ga yoziladi */
+    /** Type inference for a scope; typed locals are recorded in Scope::$kinds */
     private function inferTypes(array $params, array $body, string $key, array $extraExcl = [], bool $globals = false): void
     {
         $this->scope->typeKey = $key;
@@ -55,8 +55,8 @@ trait NumGen
     }
 
     /**
-     * Asosiy soha: global o'zgaruvchi hech bir funksiyada `global $x` bilan ishlatilmasa va $GLOBALS bo'lmasa,
-     * u aslida phpn_main() ning lokal o'zgaruvchisi — tiplash mumkin (C'da global'ni soya qiluvchi lokal).
+     * Main scope: if a global variable is never used via `global $x` in any function and there is no $GLOBALS,
+     * it is effectively a local of phpn_main() — it can be typed (a C local shadowing the global).
      */
     private function inferMain(array $program): void
     {
@@ -101,7 +101,7 @@ trait NumGen
         }
     }
 
-    /** Foydalanuvchi funksiyasi chaqiruvi: e'lon qilingan qaytish turi ('i'/'f'/null); builtin bo'lsa false */
+    /** User function call: the declared return type ('i'/'f'/null); false for builtins */
     private function userCallKind(A\Call $c): string|null|false
     {
         $lc = strtolower(ltrim($c->name, '\\'));
@@ -122,7 +122,7 @@ trait NumGen
         };
     }
 
-    /** Tiplangan parametrlar: imzoda `Value pv_x`, tekshiruvdan keyin `int64_t v_x = pv_x.i` */
+    /** Typed parameters: `Value pv_x` in the signature, `int64_t v_x = pv_x.i` after the check */
     private function typedParamsBegin(array $params, array &$sig): array
     {
         $out = [];
@@ -152,7 +152,7 @@ trait NumGen
         }
     }
 
-    /** Metod/closure: parametr allaqachon `Value v_x` — tekshiruvdan keyin tiplangan nusxa `int64_t tv_x` */
+    /** Method/closure: the parameter is already `Value v_x` — after the check, a typed copy `int64_t tv_x` */
     private function typedParamsAlias(array $params): void
     {
         foreach ($params as $p) {
@@ -168,7 +168,7 @@ trait NumGen
         }
     }
 
-    /** C e'lon qatori tiplangan lokal uchun (null — tiplanmagan) */
+    /** C declaration line for a typed local (null — not typed) */
     private function typedDecl(string $c): ?string
     {
         foreach ($this->scope->kinds as $name => $k) {
@@ -183,7 +183,7 @@ trait NumGen
         return null;
     }
 
-    /** Sohani generatsiya qilish; tiplangan o'zgaruvchi qochsa — holatni tiklab, usiz qayta */
+    /** Generate a scope; if a typed variable escapes — restore the state and retry without it */
     private function withTypeRetry(string $key, \Closure $gen): mixed
     {
         if (self::$mutableProps === null) {
@@ -236,7 +236,7 @@ trait NumGen
         return $k !== null && ($only === null || str_contains($only, $k));
     }
 
-    /** Ikki operand: hisoblash tartibi PHP'dagidek (chapdan o'ngga) saqlanadi */
+    /** Two operands: evaluation order is kept as in PHP (left to right) */
     private function seq2(A\Expr $l, A\Expr $r, string $lc, string $rc, string $lt, string $rt, \Closure $f): string
     {
         if (self::isPure($l) && self::isPure($r)) {
@@ -247,7 +247,7 @@ trait NumGen
         return "({ $lt $a = $lc; $rt $b = $rc; " . $f($a, $b) . '; })';
     }
 
-    /** Value ifoda (o'ralgan) yoki null — odatiy generatsiya */
+    /** Value expression (boxed) or null — regular generation */
     private function typedExpr(A\Expr $e): ?string
     {
         if ($this->scope->ti === null) {
@@ -270,7 +270,7 @@ trait NumGen
             if ($vk === 'f') {
                 return 'phpn_float(' . $this->numF($e) . ')';
             }
-            // 'n': oddiy tayinlash — manzilsiz; qolganlari (op=, ++) odatiy yo'l bilan lv orqali
+            // 'n': plain assignment — no address; the rest (op=, ++) go the regular way via lv
             if ($e instanceof A\Assign && $e->op === null) {
                 return '(' . $this->rawVar($e->target->name) . ' = ' . $this->numValue($e->value) . ')';
             }
@@ -291,7 +291,7 @@ trait NumGen
         return null;
     }
 
-    /** Sonli ifodaning Value ko'rinishi (nusxa kerak emas — sonlar) */
+    /** Value form of a numeric expression (no copy needed — numbers) */
     private function numValue(A\Expr $e): string
     {
         return match ($this->kindOf($e)) {
@@ -301,7 +301,7 @@ trait NumGen
         };
     }
 
-    /** C int64_t ifoda; shart: kindOf($e) === 'i' */
+    /** C int64_t expression; requires kindOf($e) === 'i' */
     private function numI(A\Expr $e): string
     {
         switch (true) {
@@ -330,7 +330,7 @@ trait NumGen
                     return "($v = " . $this->numI($e->value) . ')';
                 }
                 if ($e->op === '+' || $e->op === '-') {
-                    // faqat chegaralangan sikl qadami (tahlil 'i' deb topgan): to'lib ketmaydi
+                    // only a bounded loop step (analysis found it 'i'): cannot overflow
                     return "($v {$e->op}= " . $this->numI($e->value) . ')';
                 }
                 return "($v = " . $this->numI(new A\Binary($e->op, $e->target, $e->value)) . ')';
@@ -344,7 +344,7 @@ trait NumGen
         $this->error('Internal error: numI(' . get_class($e) . ')', $e);
     }
 
-    /** C double ifoda; kindOf($e) — 'i', 'f' yoki 'n' */
+    /** C double expression; kindOf($e) is 'i', 'f' or 'n' */
     private function numF(A\Expr $e): string
     {
         $k = $this->kindOf($e);
@@ -402,7 +402,7 @@ trait NumGen
         return self::wrap($pre, "phpn_pow($l, $r)");
     }
 
-    /** Taqqoslash (C bool) yoki null — odatiy yo'l */
+    /** Comparison (C bool) or null — the regular path */
     private function typedCond(A\Expr $e): ?string
     {
         if ($this->scope->ti === null) {
@@ -435,7 +435,7 @@ trait NumGen
                 fn ($a, $b) => "($a $op $b)");
         }
         if ($kl !== $kr && ($e->op === '===' || $e->op === '!==')) {
-            return null; // int === float: har doim false — odatiy yo'l yon ta'sirlarni saqlaydi
+            return null; // int === float: always false — the regular path preserves side effects
         }
         return $this->seq2($e->left, $e->right, $this->numF($e->left), $this->numF($e->right), 'double', 'double',
             fn ($a, $b) => "($a $op $b)");

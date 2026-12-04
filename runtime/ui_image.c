@@ -1,5 +1,5 @@
-/* phpn UI: rasmlarni yuklash (stb_image: PNG, JPEG, BMP, GIF birinchi kadr). Barcha backendlar uchun umumiy.
- * Rasm jadvalda saqlanadi; chizish backendga xos (ui_soft.c, ui_x11.c — __ui_image). */
+/* phpn UI: image loading (stb_image: PNG, JPEG, BMP, GIF first frame). Shared by all backends.
+ * Images are kept in a table; drawing is backend-specific (ui_soft.c, ui_x11.c — __ui_image). */
 #include "phpn.h"
 #include "ui_image.h"
 
@@ -39,7 +39,7 @@ static Value add(unsigned char *rgba, int w, int h) {
     return result(n_imgs);
 }
 
-/* __ui_image_load(yo'l) -> [id, eni, bo'yi] | false */
+/* __ui_image_load(path) -> [id, width, height] | false */
 PHPN_BUILTIN(__ui_image_load) {
     (void)self_; (void)argc;
     Value p = argv[0].t == T_STRING ? argv[0] : phpn_to_str(argv[0]);
@@ -51,7 +51,7 @@ PHPN_BUILTIN(__ui_image_load) {
     return add(d, w, h);
 }
 
-/* __ui_image_from(baytlar) -> [id, eni, bo'yi] | false — xotiradagi PNG/JPEG (masalan, HTTP javobidan) */
+/* __ui_image_from(bytes) -> [id, width, height] | false — PNG/JPEG in memory (e.g. from an HTTP response) */
 PHPN_BUILTIN(__ui_image_from) {
     (void)self_; (void)argc;
     Value p = argv[0].t == T_STRING ? argv[0] : phpn_to_str(argv[0]);
@@ -61,7 +61,7 @@ PHPN_BUILTIN(__ui_image_from) {
     return add(d, w, h);
 }
 
-/* ---------- mavzu palitrasi: token (-100 - i) -> rang ---------- */
+/* ---------- theme palette: token (-100 - i) -> color ---------- */
 #define PALETTE_MAX 64
 static int64_t palette[PALETTE_MAX];
 static int n_palette;
@@ -75,7 +75,7 @@ int64_t ui_color(Value v) {
     return c;
 }
 
-/* __ui_palette([rang, ...]) — joriy mavzu (yorug'/tungi) */
+/* __ui_palette([color, ...]) — the current theme (light/dark) */
 PHPN_BUILTIN(__ui_palette) {
     (void)self_; (void)argc;
     Value a = phpn_deref(argv[0]);

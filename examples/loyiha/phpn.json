@@ -1,7 +1,0 @@
-{
-    "name": "phpn/loyiha",
-    "autoload": { "psr-4": { "App\\": "src/" } },
-    "require": {
-        "phpn/matn": { "path": "../matn-kutubxona" }
-    }
-}

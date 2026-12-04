@@ -1,4 +1,4 @@
-/* phpn: Windows (mingw-w64) uchun POSIX moslik qatlami. phpn.h orqali faqat _WIN32 da ulanadi. */
+/* phpn: POSIX compatibility layer for Windows (mingw-w64). Included via phpn.h only on _WIN32. */
 #ifndef PHPN_COMPAT_WIN_H
 #define PHPN_COMPAT_WIN_H
 #ifdef _WIN32
@@ -13,7 +13,7 @@
 #define PATH_MAX 4096
 #endif
 
-/* fnmatch: * va ? (glob() o'rnida ishlatiladi) */
+/* fnmatch: * and ? (used in place of glob()) */
 #define FNM_NOMATCH 1
 static inline int fnmatch(const char *p, const char *s, int flags) {
     (void)flags;
@@ -28,7 +28,7 @@ static inline int fnmatch(const char *p, const char *s, int flags) {
     return *p ? FNM_NOMATCH : 0;
 }
 
-/* random()/srandom(): glibc'dagi kabi 31 bitli (xorshift64*) */
+/* random()/srandom(): 31-bit like glibc (xorshift64*) */
 static unsigned long long phpn_win_rng = 0x9E3779B97F4A7C15ull;
 static inline void srandom(unsigned int seed) { phpn_win_rng = seed * 0x9E3779B97F4A7C15ull + 1; }
 static inline long random(void) {

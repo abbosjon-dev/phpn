@@ -1,4 +1,4 @@
-/* phpn runtime: obyektlar, klasslar va exception'lar */
+/* phpn runtime: objects, classes and exceptions */
 #include "phpn.h"
 
 #include <stdarg.h>
@@ -14,11 +14,11 @@ int phpn_depth = 0;
 int phpn_silence = 0;
 
 void phpn_depth_overflow(void) {
-    phpn_depth = PHPN_MAX_DEPTH - 50; /* Error obyektini yaratish uchun joy */
+    phpn_depth = PHPN_MAX_DEPTH - 50; /* room to create the Error object */
     phpn_throwf(&cls_Error, "Maximum call stack size of %d frames reached. Infinite recursion?", PHPN_MAX_DEPTH);
 }
 
-/* Joriy chaqiruvlar stekidan PHP getTrace() formatidagi massiv */
+/* An array in PHP getTrace() format from the current call stack */
 Value phpn_build_trace(void) {
     PArr *arr = phpn_arr_new(phpn_depth > 0 ? (uint32_t)phpn_depth : 1);
     for (int i = phpn_depth - 1; i >= 0; i--) {
@@ -39,7 +39,7 @@ Value phpn_build_trace(void) {
 const char *phpn_file = "";
 uint32_t phpn_next_obj_id = 1;
 
-/* ===================== klass ierarxiyasi ===================== */
+/* ===================== class hierarchy ===================== */
 
 bool phpn_instanceof_cls(PClass *c, PClass *target) {
     for (PClass *k = c; k; k = k->parent) {
@@ -79,9 +79,9 @@ PClass *phpn_class_of_value(Value v) {
 
 Value phpn_class_name(PClass *c) { return phpn_str_cstr(c->name); }
 
-/* ===================== obyekt yaratish ===================== */
+/* ===================== object creation ===================== */
 
-/* enum case obyekti (faqat generatsiya qilingan getter'lardan) */
+/* enum case object (only from generated getters) */
 Value phpn_enum_case_new(PClass *c) {
     PObj *o = phpn_alloc(sizeof(PObj) + sizeof(Value) * (size_t)c->n_props);
     o->cls = c;
@@ -149,9 +149,9 @@ Value phpn_clone(Value v) {
     return r;
 }
 
-/* ===================== xossalar ===================== */
+/* ===================== properties ===================== */
 
-/* __get/__set rekursiyasini oldini olish: (obyekt, nom, tur) juftligi */
+/* prevent __get/__set recursion: (object, name, kind) tuple */
 typedef struct { PObj *o; const char *name; uint32_t len; int kind; } MagicGuard;
 static MagicGuard magic_guards[64];
 static int n_magic_guards = 0;
@@ -164,7 +164,7 @@ static bool guard_active(PObj *o, const char *name, uint32_t len, int kind) {
     return false;
 }
 
-/* sehrli metod mavjud bo'lsa va rekursiya bo'lmasa chaqiradi */
+/* calls the magic method if it exists and there is no recursion */
 static bool call_magic(PObj *o, const char *mname, int kind, const char *name, uint32_t len, int argc, Value *extra, Value *out) {
     const PMethodInfo *m = phpn_find_method(o->cls, mname, strlen(mname));
     if (!m || guard_active(o, name, len, kind) || n_magic_guards >= 64) return false;
@@ -177,7 +177,7 @@ static bool call_magic(PObj *o, const char *mname, int kind, const char *name, u
     return true;
 }
 
-/* Xossa slotini topadi: -1 = e'lon qilinmagan (dinamik), -2 = ruxsat yo'q */
+/* Finds the property slot: -1 = undeclared (dynamic), -2 = access denied */
 static int find_prop(PClass *c, const char *name, uint32_t len, PClass *scope, int *denied_slot) {
     *denied_slot = -1;
     if (scope) {
@@ -189,7 +189,7 @@ static int find_prop(PClass *c, const char *name, uint32_t len, PClass *scope, i
     for (int i = c->n_props - 1; i >= 0; i--) {
         const PPropInfo *p = &c->props[i];
         if (p->len != len || memcmp(p->name, name, len) != 0) continue;
-        if (p->vis == VIS_PRIVATE && p->decl != c && p->decl != scope) continue; /* ota-klassning yashirin xossasi */
+        if (p->vis == VIS_PRIVATE && p->decl != c && p->decl != scope) continue; /* parent class's private property */
         if (!can_access(p->vis, p->decl, scope)) { *denied_slot = i; return -2; }
         return i;
     }
@@ -338,7 +338,7 @@ void phpn_prop_unset(Value obj, const char *name, uint32_t len, PClass *scope) {
     if (o->dyn) phpn_arr_del(o->dyn, phpn_key_norm(phpn_str(name, len)));
 }
 
-/* Barcha ko'rinadigan xossalarni aylanib chiqish (var_dump, foreach, get_object_vars uchun) */
+/* Iterate over all visible properties (for var_dump, foreach, get_object_vars) */
 void phpn_obj_props_each(Value obj, PClass *scope, bool all, void (*cb)(void *ctx, Value key, Value val, int vis, PClass *decl), void *ctx) {
     PObj *o = obj.o;
     PClass *c = o->cls;
@@ -359,7 +359,7 @@ void phpn_obj_props_each(Value obj, PClass *scope, bool all, void (*cb)(void *ct
     }
 }
 
-/* ===================== metodlar ===================== */
+/* ===================== methods ===================== */
 
 const PMethodInfo *phpn_find_method(PClass *c, const char *name, size_t len) {
     for (int i = 0; i < c->n_methods; i++) {
@@ -371,7 +371,7 @@ const PMethodInfo *phpn_find_method(PClass *c, const char *name, size_t len) {
 
 static const PMethodInfo *resolve_method(PClass *c, const char *name, size_t len, PClass *scope, bool *denied) {
     *denied = false;
-    /* chaqiruvchi klassning private metodi ustun turadi */
+    /* the calling class's private method takes precedence */
     if (scope && scope != c && phpn_instanceof_cls(c, scope)) {
         const PMethodInfo *pm = phpn_find_method(scope, name, len);
         if (pm && pm->vis == VIS_PRIVATE && pm->decl == scope) return pm;
@@ -460,7 +460,7 @@ Value phpn_obj_to_str(Value v) {
     return s;
 }
 
-/* ===================== yordamchilar ===================== */
+/* ===================== helpers ===================== */
 
 void phpn_escape(void *p) { __asm__ volatile("" : : "r"(p) : "memory"); }
 
@@ -483,7 +483,7 @@ void phpn_iter_begin(PIter *it, Value v, PClass *scope) {
             return;
         }
         if (v.t == T_OBJECT && v.o->cls == &cls_Generator) {
-            it->kind = 3; /* generator: to'g'ridan-to'g'ri, metod chaqiruvlarisiz */
+            it->kind = 3; /* generator: directly, without method calls */
             it->obj = v;
             return;
         }
@@ -525,7 +525,7 @@ bool phpn_iter_next_obj(PIter *it, Value *k, Value *v) {
     return true;
 }
 
-/* ===================== exception'lar ===================== */
+/* ===================== exceptions ===================== */
 
 static void print_uncaught(Value ex) {
     fflush(stdout);
@@ -534,7 +534,7 @@ static void print_uncaught(Value ex) {
     phpn_try_top = NULL;
     Value file = phpn_to_str(phpn_prop_get_quiet(ex, "file", 4, NULL, base));
     long long line = (long long)phpn_to_int(phpn_prop_get_quiet(ex, "line", 4, NULL, base));
-    /* PHP kabi: "Uncaught " + (string)$ex — __toString (previous zanjiri bilan) */
+    /* like PHP: "Uncaught " + (string)$ex — __toString (with the previous chain) */
     Value s = PHPN_NULL;
     PTry tr;
     PHPN_TRY(tr);

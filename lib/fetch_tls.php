@@ -1,5 +1,5 @@
 <?php
-// phpn: http() transporti — https:// mbedTLS orqali (Android, Windows), http:// socket orqali.
+// phpn: http() transport — https:// via mbedTLS (Android, Windows), http:// via sockets.
 
 namespace Phpn\Net;
 

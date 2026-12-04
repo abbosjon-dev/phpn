@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tur chiqarish (type inference) uchun fuzz: tasodifiy sonli dasturlar PHP va phpn bilan solishtiriladi.
-#   tests/fuzz.sh [soni]
+# Type inference fuzzing: random numeric programs are compared between PHP and phpn.
+#   tests/fuzz.sh [count]
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
@@ -14,9 +14,9 @@ for s in $(seq 1 "$n"); do
     fi
     "$tmp/t" > "$tmp/act.txt" 2>/dev/null
     if ! cmp -s "$tmp/exp.txt" "$tmp/act.txt"; then
-        echo "seed $s: farq"; diff "$tmp/exp.txt" "$tmp/act.txt" | head -8; fails=$((fails + 1))
+        echo "seed $s: mismatch"; diff "$tmp/exp.txt" "$tmp/act.txt" | head -8; fails=$((fails + 1))
     fi
 done
 rm -rf "$tmp"
-echo "$n ta dastur, $fails ta farq"
+echo "$n programs, $fails mismatches"
 [ "$fails" -eq 0 ]

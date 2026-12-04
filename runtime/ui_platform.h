@@ -1,20 +1,20 @@
-/* phpn UI: dasturiy renderer (ui_soft.c) va platforma qatlami (ui_headless.c, ui_android.c) orasidagi interfeys */
+/* phpn UI: interface between the software renderer (ui_soft.c) and the platform layer (ui_headless.c, ui_android.c) */
 #ifndef PHPN_UI_PLATFORM_H
 #define PHPN_UI_PLATFORM_H
 #include "phpn.h"
 
-extern uint32_t *ui_px;     /* fizik piksellar, 0xAARRGGBB */
-extern int ui_pw, ui_ph;    /* fizik o'lcham */
-extern double ui_scale;     /* mantiqiy -> fizik (ekran zichligi) */
+extern uint32_t *ui_px;     /* physical pixels, 0xAARRGGBB */
+extern int ui_pw, ui_ph;    /* physical size */
+extern double ui_scale;     /* logical -> physical (screen density) */
 
 void ui_resize(int pw, int ph);
 void ui_logical_size(int *w, int *h);
 bool ui_write_png(const char *path);
 Value ui_event(const char *type);
 void ui_event_set(Value e, const char *k, Value v);
-Value ui_pointer_event(const char *type, double px, double py); /* fizik koordinatalar */
+Value ui_pointer_event(const char *type, double px, double py); /* physical coordinates */
 
-/* platforma amalga oshiradi */
+/* implemented by the platform */
 bool ui_plat_open(const char *title, int w, int h);
 void ui_plat_present(void);
 Value ui_plat_poll(int timeout_ms);

@@ -1,6 +1,6 @@
 <?php
-// phpn: HTTP klient — http('https://api.example.com')->get('/vazifalar', cache: true)
-// JSON avtomatik; xato javoblar FetchError bo'lib otiladi; cache: true — tarmoq yo'q bo'lsa oxirgi javob qaytadi.
+// phpn: HTTP client — http('https://api.example.com')->get('/tasks', cache: true)
+// JSON is automatic; error responses are thrown as FetchError; cache: true — returns the last response when offline.
 
 namespace Phpn\Net;
 
@@ -24,7 +24,7 @@ final class Reply
         return str_contains($ct, 'json') || ($b !== '' && ($b[0] === '{' || $b[0] === '['));
     }
 
-    /** JSON bo'lsa — massiv, aks holda matn */
+    /** an array for JSON, otherwise text */
     public function data(): mixed
     {
         if ($this->status === 204 || $this->body === '') {
@@ -34,7 +34,7 @@ final class Reply
     }
 }
 
-/** HTTP xatosi: status 0 — tarmoq yo'q; 422 bo'lsa $e->fields() — maydon xatolari */
+/** HTTP error: status 0 — no network; on 422 $e->fields() — per-field errors */
 final class FetchError extends \RuntimeException
 {
     public function __construct(string $message, public int $status = 0, public mixed $data = null)
@@ -44,16 +44,16 @@ final class FetchError extends \RuntimeException
 
     public function offline(): bool { return $this->status === 0; }
 
-    /** server validatsiya xatolari: ['nom' => 'nom majburiy'] */
+    /** server validation errors: ['name' => 'name is required'] */
     public function fields(): array
     {
-        return is_array($this->data) ? (array)($this->data['maydonlar'] ?? $this->data['errors'] ?? []) : [];
+        return is_array($this->data) ? (array)($this->data['errors'] ?? []) : [];
     }
 }
 
 final class Client
 {
-    /** oxirgi so'rov keshdan qaytdimi (tarmoq yo'q edi) */
+    /** whether the last request was served from cache (network was down) */
     public bool $offline = false;
     private static array $all = [];
 
@@ -95,7 +95,7 @@ final class Client
         return $this->send('GET', $this->url($path, $query), null, $cache);
     }
 
-    /** queue: true — tarmoq yo'q bo'lsa so'rov navbatga yoziladi (null qaytadi), keyin flush() yuboradi */
+    /** queue: true — when offline the request is queued (returns null) and sent later by flush() */
     public function post(string $path, mixed $data = null, bool $queue = false): mixed
     {
         return $this->write('POST', $path, $data, $queue);
@@ -116,9 +116,9 @@ final class Client
         return $this->write('DELETE', $path, null, $queue);
     }
 
-    /** oxirgi yozish navbatga tushdimi */
+    /** whether the last write was queued */
     public bool $queued = false;
-    /** flush() paytida server rad etgan so'rovlar: [[metod, yo'l, data, xato], ...] */
+    /** requests the server rejected during flush(): [[method, path, data, error], ...] */
     public array $failed = [];
     private bool $flushing = false;
 
@@ -126,7 +126,7 @@ final class Client
     {
         $this->queued = false;
         if ($queue && $this->pending() > 0 && $this->flush() === -1) {
-            // navbatdagilar hali yuborilmadi — tartib buzilmasin
+            // queued requests not sent yet — keep the order
             $this->enqueue($method, $path, $data);
             return null;
         }
@@ -143,7 +143,7 @@ final class Client
 
     private function queuePath(): string
     {
-        return dirname($this->cachePath('')) . '/navbat-' . md5($this->base) . '.json';
+        return dirname($this->cachePath('')) . '/queue-' . md5($this->base) . '.json';
     }
 
     private function queue(): array
@@ -172,13 +172,13 @@ final class Client
         $this->offline = true;
     }
 
-    /** navbatdagi so'rovlar soni */
+    /** number of queued requests */
     public function pending(): int
     {
         return count($this->queue());
     }
 
-    /** navbatni yuborish: yuborilganlar soni, tarmoq hali yo'q bo'lsa -1 */
+    /** send the queue: number sent, or -1 if still offline */
     public function flush(): int
     {
         if ($this->flushing) {
@@ -209,7 +209,7 @@ final class Client
         return $sent;
     }
 
-    /** xom so'rov: Reply qaytaradi, xato statusda otmaydi */
+    /** raw request: returns a Reply, does not throw on error statuses */
     public function request(string $method, string $path, mixed $data = null): Reply
     {
         [$body, $h] = $this->encode($data);
@@ -249,12 +249,12 @@ final class Client
                 $this->offline = true;
                 return $c;
             }
-            throw new FetchError($err !== '' ? $err : "Tarmoq xatosi: $url", 0);
+            throw new FetchError($err !== '' ? $err : "Network error: $url", 0);
         }
         $r = new Reply($st, $hd, $b);
         $d = $r->data();
         if (!$r->ok()) {
-            $msg = is_array($d) ? (string)($d['xato'] ?? $d['error'] ?? $d['message'] ?? "HTTP $st") : "HTTP $st";
+            $msg = is_array($d) ? (string)($d['error'] ?? $d['message'] ?? "HTTP $st") : "HTTP $st";
             throw new FetchError($msg, $st, $d);
         }
         if ($cache) {
@@ -274,7 +274,7 @@ final class Client
 
     private function cacheWrite(string $url, mixed $data): void
     {
-        @file_put_contents($this->cachePath($url), json_encode(['url' => $url, 'vaqt' => time(), 'data' => $data], JSON_UNESCAPED_UNICODE));
+        @file_put_contents($this->cachePath($url), json_encode(['url' => $url, 'time' => time(), 'data' => $data], JSON_UNESCAPED_UNICODE));
     }
 
     private function cacheRead(string $url): mixed
@@ -287,20 +287,20 @@ final class Client
         return is_array($j) && array_key_exists('data', $j) ? $j['data'] : null;
     }
 
-    /** kesh vaqti (unix) yoki null */
+    /** cache time (unix) or null */
     public function cachedAt(string $path, array $query = []): ?int
     {
         $p = $this->cachePath($this->url($path, $query));
-        return is_file($p) ? (int)(json_decode((string)file_get_contents($p), true)['vaqt'] ?? 0) : null;
+        return is_file($p) ? (int)(json_decode((string)file_get_contents($p), true)['time'] ?? 0) : null;
     }
 }
 
-/** HTTP/1.0 so'rov matni va [host, port] */
+/** HTTP/1.0 request text and [host, port] */
 function __fetch_build(string $method, string $url, array $headers, ?string $body, int $defPort): array
 {
     $u = parse_url($url);
     if (!is_array($u) || !isset($u['host'])) {
-        throw new FetchError("Noto'g'ri URL: $url", 0);
+        throw new FetchError("Invalid URL: $url", 0);
     }
     $host = (string)$u['host'];
     $port = (int)($u['port'] ?? $defPort);
@@ -315,12 +315,12 @@ function __fetch_build(string $method, string $url, array $headers, ?string $bod
     return [$host, $port, $req . "\r\n" . ($body ?? '')];
 }
 
-/** xom javob -> [status, sarlavhalar, tana] */
+/** raw response -> [status, headers, body] */
 function __fetch_parse(string $raw, string $url): array
 {
     $p = strpos($raw, "\r\n\r\n");
     if ($p === false) {
-        throw new FetchError("Javob noto'g'ri: $url", 0);
+        throw new FetchError("Invalid response: $url", 0);
     }
     $lines = explode("\r\n", substr($raw, 0, $p));
     $status = preg_match('#^HTTP/\S+\s+(\d+)#', $lines[0], $m) ? (int)$m[1] : 0;
@@ -348,7 +348,7 @@ function __fetch_parse(string $raw, string $url): array
     return [$status, $hd, $b];
 }
 
-/** socket orqali oddiy HTTP/1.0 so'rov (http:// uchun, barcha platformalarda) */
+/** plain HTTP/1.0 request over a socket (for http://, on all platforms) */
 function __fetch_sock(string $method, string $url, array $headers, ?string $body, float $timeout): array
 {
     [$host, $port, $req] = __fetch_build($method, $url, $headers, $body, 80);
@@ -356,7 +356,7 @@ function __fetch_sock(string $method, string $url, array $headers, ?string $body
     $es = '';
     $s = @stream_socket_client("tcp://$host:$port", $en, $es, $timeout);
     if (!$s) {
-        throw new FetchError("Ulanib bo'lmadi: $host:$port" . ($es !== '' ? " ($es)" : ''), 0);
+        throw new FetchError("Cannot connect: $host:$port" . ($es !== '' ? " ($es)" : ''), 0);
     }
     fwrite($s, $req);
     $raw = '';

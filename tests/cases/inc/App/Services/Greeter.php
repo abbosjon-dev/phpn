@@ -10,7 +10,7 @@ namespace App\Services {
         public function greet(Named $who): string
         {
             $role = $who instanceof User ? $who->role : '-';
-            return sprintf("Salom, %s (%s) v%s | %s | %s", $who->name(), $role, VERSION, helper(), strtoupper('ok'));
+            return sprintf("Hello, %s (%s) v%s | %s | %s", $who->name(), $role, VERSION, helper(), strtoupper('ok'));
         }
 
         public static function make(): static { return new static(); }

@@ -1,12 +1,12 @@
 site_name: phpn
-site_description: PHP sintaksisidagi kodni native dasturga aylantiruvchi kompilyator
+site_description: A compiler that turns PHP code into native programs
 repo_url: https://github.com/abbosjon-dev/phpn
 repo_name: abbosjon-dev/phpn
 edit_uri: edit/main/docs/
 docs_dir: docs
 theme:
   name: material
-  language: uz
+  language: en
   features:
     - navigation.sections
     - navigation.top
@@ -17,11 +17,11 @@ theme:
     - media: "(prefers-color-scheme: light)"
       scheme: default
       primary: deep purple
-      toggle: { icon: material/weather-night, name: Tungi rejim }
+      toggle: { icon: material/weather-night, name: Dark mode }
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
       primary: deep purple
-      toggle: { icon: material/weather-sunny, name: Kunduzgi rejim }
+      toggle: { icon: material/weather-sunny, name: Light mode }
 markdown_extensions:
   - admonition
   - tables
@@ -30,45 +30,46 @@ markdown_extensions:
   - pymdownx.superfences
   - pymdownx.details
 nav:
-  - Bosh sahifa: index.md
-  - Boshlash:
-      - O'rnatish va birinchi dastur: boshlash.md
-      - Buyruqlar (CLI): cli.md
-      - Loyiha tuzilishi: loyiha.md
-  - Til:
-      - PHP qo'llab-quvvatlashi: til/php.md
-      - Standart kutubxona: til/stdlib.md
-      - Cheklovlar: til/cheklovlar.md
+  - Home: index.md
+  - Getting started:
+      - Installation and first program: getting-started.md
+      - Commands (CLI): cli.md
+      - Project structure: project.md
+  - Language:
+      - PHP support: language/php.md
+      - Standard library: language/stdlib.md
+      - Limitations: language/limitations.md
   - UI:
-      - Shablonlar (.tpl): ui/tpl.md
-      - Vidjetlar: ui/vidjetlar.md
-      - Holat va store: ui/holat.md
-      - Formalar: ui/formalar.md
-      - Navigatsiya va animatsiya: ui/navigatsiya.md
-      - Imo-ishoralar: ui/imo-ishoralar.md
-      - Ko'p tillilik (i18n): ui/i18n.md
-      - Past daraja (Phpn\Ui): ui/phpn-ui.md
-  - Tarmoq:
-      - HTTP klient: tarmoq/http.md
-      - Offline navbat: tarmoq/navbat.md
-      - WebSocket: tarmoq/websocket.md
-      - HTTPS (TLS): tarmoq/tls.md
+      - Templates (.tpl): ui/templates.md
+      - Widgets: ui/widgets.md
+      - State and stores: ui/state.md
+      - Forms: ui/forms.md
+      - Navigation and animation: ui/navigation.md
+      - Gestures: ui/gestures.md
+      - Internationalization (i18n): ui/i18n.md
+      - Low level (Phpn\Ui): ui/phpn-ui.md
+  - Network:
+      - HTTP client: network/http.md
+      - Offline queue: network/queue.md
+      - WebSocket: network/websocket.md
+      - HTTPS (TLS): network/tls.md
   - Server:
       - server.php: server/server.md
       - HTTP server (PHP API): server/http-server.md
-      - Ma'lumotlar bazasi: server/db.md
-  - Platformalar:
-      - Linux: platformalar/linux.md
-      - Android: platformalar/android.md
-      - Windows: platformalar/windows.md
-      - macOS: platformalar/macos.md
-  - Vositalar:
-      - Hot reload: vositalar/hot-reload.md
-      - Testlar: vositalar/testlar.md
-      - Xatolar va stack trace: vositalar/xatolar.md
-      - Paketlar: vositalar/paketlar.md
-      - Muharrir va CI: vositalar/muharrir.md
-  - Ichki tuzilish:
-      - Arxitektura: ichki/arxitektura.md
-      - Runtime: ichki/runtime.md
-      - Modullar: ichki/modullar.md
+      - Database: server/database.md
+  - Platforms:
+      - Linux: platforms/linux.md
+      - Android: platforms/android.md
+      - Windows: platforms/windows.md
+      - macOS: platforms/macos.md
+      - Web (WebAssembly): platforms/web.md
+  - Tools:
+      - Hot reload: tools/hot-reload.md
+      - Testing: tools/testing.md
+      - Errors and stack traces: tools/errors.md
+      - Packages: tools/packages.md
+      - Editor and CI: tools/editor.md
+  - Internals:
+      - Architecture: internals/architecture.md
+      - Runtime: internals/runtime.md
+      - Modules: internals/modules.md

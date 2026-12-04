@@ -6,7 +6,7 @@ on:
 
 jobs:
   native:
-    name: Testlar (Linux x86_64)
+    name: Tests (Linux x86_64)
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -21,33 +21,33 @@ jobs:
         options: --health-cmd "healthcheck.sh --connect" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - name: Bog'liqliklar
+      - name: Dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-sqlite3 php8.3-curl php8.3-pgsql php8.3-mysql \
             libpcre2-dev libsqlite3-dev libcurl4-openssl-dev libpq-dev libmariadb-dev gcc
-      - name: Testlar
+      - name: Tests
         run: |
           sudo phpdismod xdebug || true
           php tests/run.php
-      - name: Testlar (GC stress)
+      - name: Tests (GC stress)
         run: PHPN_GC_STRESS=5 php tests/run.php
-      - name: Misollar kompilyatsiyasi
+      - name: Compile examples
         run: |
           for f in examples/*.php; do
             case "$f" in *gui*) continue;; esac
             php bin/phpn check "$f"
           done
-          (cd examples/loyiha && php ../../bin/phpn install && php ../../bin/phpn run main.php)
-      - name: VS Code kengaytmasi
+          (cd examples/project && php ../../bin/phpn install && php ../../bin/phpn run main.php)
+      - name: VS Code extension
         run: node --check editors/vscode/extension.js
 
   android:
-    name: Testlar (Android ARM64, qemu)
+    name: Tests (Android ARM64, qemu)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Bog'liqliklar
+      - name: Dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y php8.3-cli php8.3-mbstring qemu-user-static
@@ -67,45 +67,45 @@ jobs:
         run: |
           curl -sSLO https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && unzip -q sqlite-amalgamation-3460100.zip
           bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
-      - name: Testlar
+      - name: Tests
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: php tests/run.php --target android-arm64
 
   windows:
-    name: Testlar (Windows x64, mingw + wine)
+    name: Tests (Windows x64, mingw + wine)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Bog'liqliklar
+      - name: Dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-sqlite3 gcc-mingw-w64-x86-64 wine64
           sudo mkdir -p /run/user/$(id -u) && sudo chown $(id -u) /run/user/$(id -u)
-      - name: PCRE2 va SQLite (mingw)
+      - name: PCRE2 and SQLite (mingw)
         env: { PHPN_TARGET: windows-x64 }
         run: |
           curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz
           bash tools/build-pcre2-android.sh pcre2-10.44
           curl -sSLO https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && unzip -q sqlite-amalgamation-3460100.zip
           bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
-      - name: Testlar
+      - name: Tests
         env: { WINEDEBUG: -all }
         run: |
           wineboot -i || true
           php tests/run.php --target windows-x64
-      - name: UI (Win32) kompilyatsiyasi
-        run: php bin/phpn build examples/kontaktlar.php --target windows-x64 -o kontaktlar.exe
+      - name: Compile UI (Win32)
+        run: php bin/phpn build examples/contacts.php --target windows-x64 -o contacts.exe
 
   macos:
-    name: Testlar (macOS)
+    name: Tests (macOS)
     runs-on: macos-latest
-    continue-on-error: true # macOS port hali yangi
+    continue-on-error: true # the macOS port is still new
     steps:
       - uses: actions/checkout@v4
-      - name: Bog'liqliklar
+      - name: Dependencies
         run: brew install php pcre2 pkg-config
-      - name: Testlar
+      - name: Tests
         run: php tests/run.php --skip 26_pdo_pg_mysql
-      - name: UI (Cocoa) kompilyatsiyasi
-        run: php bin/phpn build examples/kontaktlar.php -o kontaktlar
+      - name: Compile UI (Cocoa)
+        run: php bin/phpn build examples/contacts.php -o contacts

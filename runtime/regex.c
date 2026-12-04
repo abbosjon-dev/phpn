@@ -1,4 +1,4 @@
-/* phpn: preg_* funksiyalari (PCRE2 asosida, PHP bilan bir xil sintaksis) */
+/* phpn: preg_* functions (based on PCRE2, same syntax as PHP) */
 #include "phpn.h"
 
 #ifdef PHPN_NO_PCRE
@@ -31,7 +31,7 @@ typedef struct {
     pcre2_code *code;
     uint32_t ncap;
     bool utf;
-    /* nomlangan guruhlar: indeks -> nom */
+    /* named groups: index -> name */
     char **names;
 } Regex;
 
@@ -44,7 +44,7 @@ static uint64_t hashb(const char *s, size_t n) {
     return h;
 }
 
-/* "/naqsh/bayroqlar" ni kompilyatsiya qilish (kesh bilan) */
+/* compile "/pattern/flags" (with a cache) */
 static Regex *compile(Value pat, const char *fn) {
     pat = S(pat);
     uint64_t h = hashb(pat.s->data, pat.len) % CACHE_SIZE;
@@ -116,7 +116,7 @@ static Regex *compile(Value pat, const char *fn) {
         uint32_t idx = (uint32_t)e[0] << 8 | e[1];
         if (idx <= c->ncap) c->names[idx] = strdup((const char *)e + 2);
     }
-    if (cache[h]) { /* eski yozuvni almashtiramiz (oddiy kesh) */ }
+    if (cache[h]) { /* replace the old entry (simple cache) */ }
     cache[h] = c;
     return c;
 }
@@ -134,7 +134,7 @@ static int run(Regex *re, Value subj, size_t off, uint32_t opts, Match *m) {
     return m->rc;
 }
 
-/* bitta guruh qiymati (OFFSET_CAPTURE / UNMATCHED_AS_NULL bilan) */
+/* a single group value (with OFFSET_CAPTURE / UNMATCHED_AS_NULL) */
 static Value group_val(Value subj, Match *m, uint32_t g, int64_t flags) {
     PCRE2_SIZE s = m->ov[2 * g], e = m->ov[2 * g + 1];
     Value v;
@@ -150,7 +150,7 @@ static Value group_val(Value subj, Match *m, uint32_t g, int64_t flags) {
     return v;
 }
 
-/* PHP: oxiridagi mos kelmagan guruhlar tashlanadi (UNMATCHED_AS_NULL bo'lmasa) */
+/* PHP: trailing unmatched groups are dropped (unless UNMATCHED_AS_NULL) */
 static Value match_array(Regex *re, Value subj, Match *m, int64_t flags) {
     Value arr = phpn_arr(re->ncap + 1);
     uint32_t last = re->ncap;
@@ -197,7 +197,7 @@ PHPN_BUILTIN_REF(preg_match_all) {
     int64_t off = argc > 3 ? phpn_to_int(argv[3]) : 0;
     Match m = {0};
     Value result = phpn_arr(8);
-    /* PATTERN_ORDER: har bir guruh uchun massiv */
+    /* PATTERN_ORDER: an array per group */
     if (!set_order) {
         for (uint32_t g = 0; g <= re->ncap; g++) {
             if (re->names[g]) phpn_arr_set(result.a, phpn_str_cstr(re->names[g]), phpn_arr(8));
@@ -231,7 +231,7 @@ PHPN_BUILTIN_REF(preg_match_all) {
     return phpn_int(count);
 }
 
-/* almashtirish satri: $1, ${1}, \1 */
+/* replacement string: $1, ${1}, \1 */
 static void append_replacement(Value *out, Value rep, Value subj, Match *m) {
     const char *r = rep.s->data;
     uint32_t n = rep.len, i = 0, run = 0;
@@ -258,7 +258,7 @@ static void append_replacement(Value *out, Value rep, Value subj, Match *m) {
     phpn_concat_assign(out, phpn_str(r + run, n - run));
 }
 
-/* bitta naqsh bilan bitta satrni almashtirish; cb != NULL bo'lsa callback */
+/* replace in one string with one pattern; a callback if cb != NULL */
 static Value replace_one(Regex *re, Value subj, Value rep, PCallable *cb, int64_t limit, int64_t *count) {
     Match m = {0};
     Value out = phpn_str("", 0);

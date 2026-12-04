@@ -1,5 +1,5 @@
-/* phpn moduli: SQLite (libsqlite3). PHP qismi — lib/pdo.php (PDO, PDOStatement, PDOException).
- * Ulanish va so'rovlar butun son identifikatorlar orqali (jadval indeksi) beriladi. */
+/* phpn module: SQLite (libsqlite3). PHP side — lib/pdo.php (PDO, PDOStatement, PDOException).
+ * Connections and statements are passed around as integer handles (table index). */
 #include "phpn.h"
 
 #include <sqlite3.h>
@@ -41,7 +41,7 @@ static char *cstr(Value v) {
     return s;
 }
 
-/* __sqlite_open(path, flags) -> int | string (xato matni) */
+/* __sqlite_open(path, flags) -> int | string (error message) */
 PHPN_BUILTIN(__sqlite_open) {
     (void)self_; (void)argc;
     sqlite3 *db = NULL;
@@ -68,7 +68,7 @@ PHPN_BUILTIN(__sqlite_close) {
     return PHPN_NULL;
 }
 
-/* __sqlite_exec(db, sql) -> o'zgargan qatorlar soni | false */
+/* __sqlite_exec(db, sql) -> number of changed rows | false */
 PHPN_BUILTIN(__sqlite_exec) {
     (void)self_; (void)argc;
     sqlite3 *db = db_arg(ARG(0));
@@ -84,11 +84,11 @@ PHPN_BUILTIN(__sqlite_prepare) {
     Value sql = S(ARG(1));
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db, sql.s->data, (int)sql.len, &st, NULL) != SQLITE_OK) return phpn_bool(false);
-    if (!st) return phpn_bool(false); /* bo'sh so'rov */
+    if (!st) return phpn_bool(false); /* empty statement */
     return phpn_int((int64_t)add_ptr((void ***)&stmts, &n_stmts, &cap_stmts, st));
 }
 
-/* __sqlite_bind(stmt, 1 | ":nom", qiymat) */
+/* __sqlite_bind(stmt, 1 | ":name", value) */
 PHPN_BUILTIN(__sqlite_bind) {
     (void)self_; (void)argc;
     sqlite3_stmt *st = st_arg(ARG(0));
@@ -118,7 +118,7 @@ PHPN_BUILTIN(__sqlite_bind) {
     return phpn_bool(rc == SQLITE_OK);
 }
 
-/* 1 — qator bor, 0 — tugadi, false — xato */
+/* 1 — row available, 0 — done, false — error */
 PHPN_BUILTIN(__sqlite_step) {
     (void)self_; (void)argc;
     int rc = sqlite3_step(st_arg(ARG(0)));
@@ -175,7 +175,7 @@ PHPN_BUILTIN(__sqlite_finalize) {
     return PHPN_NULL;
 }
 
-/* __sqlite_error(db) -> [kod, matn] */
+/* __sqlite_error(db) -> [code, message] */
 PHPN_BUILTIN(__sqlite_error) {
     (void)self_; (void)argc;
     sqlite3 *db = db_arg(ARG(0));

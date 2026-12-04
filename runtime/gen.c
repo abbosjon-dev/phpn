@@ -1,12 +1,12 @@
-/* phpn: generatorlar (yield). Har bir generator o'z stekida ishlaydi;
- * kontekst almashtirish assemblerda yozilgan (x86_64 va aarch64 — Linux, Android, macOS/iOS). */
+/* phpn: generators (yield). Each generator runs on its own stack;
+ * the context switch is written in assembly (x86_64 and aarch64 — Linux, Android, macOS/iOS). */
 #include "phpn.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* ---------- kontekst almashtirish: void phpn_ctx_switch(void **save_sp, void *new_sp) ---------- */
+/* ---------- context switch: void phpn_ctx_switch(void **save_sp, void *new_sp) ---------- */
 #if defined(__APPLE__)
 #define SYM(x) "_" #x
 #else
@@ -14,7 +14,7 @@
 #endif
 
 #if defined(__x86_64__) && defined(_WIN32)
-/* Windows x64 ABI: rcx, rdx argumentlar; rdi, rsi va xmm6-xmm15 ham saqlanadi */
+/* Windows x64 ABI: rcx, rdx are arguments; rdi, rsi and xmm6-xmm15 are also callee-saved */
 __asm__(".text\n"
         ".globl phpn_ctx_switch\n"
         "phpn_ctx_switch:\n"
@@ -40,7 +40,7 @@ __asm__(".text\n"
         "  movq %rsi, %rsp\n"
         "  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rbx\n  popq %rbp\n"
         "  ret\n");
-#define CTX_FRAME 7 /* 6 ta registr + qaytish manzili (so'zlarda) */
+#define CTX_FRAME 7 /* 6 registers + return address (in words) */
 #elif defined(__aarch64__)
 __asm__(".text\n"
         ".globl " SYM(phpn_ctx_switch) "\n"
@@ -57,23 +57,49 @@ __asm__(".text\n"
         "  ldp d8, d9, [sp, #96]\n  ldp d10, d11, [sp, #112]\n  ldp d12, d13, [sp, #128]\n  ldp d14, d15, [sp, #144]\n"
         "  add sp, sp, #160\n"
         "  ret\n");
+#elif defined(__EMSCRIPTEN__)
+/* WebAssembly: emscripten fibers (needs -sASYNCIFY); sp/caller_sp only keep stack addresses for the GC */
+#include <emscripten/fiber.h>
+#include <emscripten/stack.h>
+#define ASYNC_STACK_SIZE (64 * 1024)
 #else
-#error "phpn generatorlari bu arxitekturada hali qo'llab-quvvatlanmaydi"
+#error "phpn generators are not supported on this architecture yet"
 #endif
 
+#ifdef __EMSCRIPTEN__
+/* to the generator (from = caller) or back to the caller (from = generator) */
+static void gen_switch_in(PGen *g) {
+    g->caller_sp = (void *)emscripten_stack_get_current();
+    emscripten_fiber_init_from_current_context((emscripten_fiber_t *)g->caller_fiber,
+        (char *)g->caller_fiber + sizeof(emscripten_fiber_t), ASYNC_STACK_SIZE);
+    emscripten_fiber_swap((emscripten_fiber_t *)g->caller_fiber, (emscripten_fiber_t *)g->fiber);
+}
+static void gen_switch_out(PGen *g) {
+    g->sp = (void *)emscripten_stack_get_current();
+    emscripten_fiber_swap((emscripten_fiber_t *)g->fiber, (emscripten_fiber_t *)g->caller_fiber);
+}
+#else
 void phpn_ctx_switch(void **save_sp, void *new_sp);
+#define gen_switch_in(g) phpn_ctx_switch(&(g)->caller_sp, (g)->sp)
+#define gen_switch_out(g) phpn_ctx_switch(&(g)->sp, (g)->caller_sp)
+#endif
 
 #define GEN_STACK_SIZE (256 * 1024)
 enum { GEN_NEW = 0, GEN_SUSPENDED, GEN_RUNNING, GEN_DONE };
 
 PGen *phpn_cur_gen = NULL;
 
-/* GC uchun barcha generatorlar ro'yxati (zaif havolalar) */
+/* list of all generators for the GC (weak references) */
 PGen **phpn_gens = NULL;
 size_t phpn_n_gens = 0;
 static size_t cap_gens = 0;
 
+#ifdef __EMSCRIPTEN__
+static void gen_entry(void *arg) {
+    (void)arg;
+#else
 static void gen_entry(void) {
+#endif
     PGen *g = phpn_cur_gen;
     PTry tr;
     tr.prev = NULL;
@@ -89,8 +115,8 @@ static void gen_entry(void) {
     phpn_try_top = NULL;
     g->state = GEN_DONE;
     g->cur_key = g->cur_val = PHPN_NULL;
-    phpn_ctx_switch(&g->sp, g->caller_sp);
-    abort(); /* bu yerga hech qachon qaytmaydi */
+    gen_switch_out(g);
+    abort(); /* never returns here */
 }
 
 Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PClass *called, PClosure *closure) {
@@ -107,18 +133,25 @@ Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PC
     g->fi = phpn_depth > 0 ? phpn_frames[phpn_depth - 1].fi : NULL;
     g->stack = phpn_alloc_atomic(GEN_STACK_SIZE);
     g->stack_top = (char *)(((uintptr_t)(g->stack + GEN_STACK_SIZE)) & ~(uintptr_t)15);
-#if defined(__x86_64__) && defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+    /* fiber struct + asyncify buffer in one malloc block (not scanned: the spilled pointers live on the C stack) */
+    g->fiber = malloc(sizeof(emscripten_fiber_t) + ASYNC_STACK_SIZE);
+    g->caller_fiber = malloc(sizeof(emscripten_fiber_t) + ASYNC_STACK_SIZE);
+    emscripten_fiber_init((emscripten_fiber_t *)g->fiber, gen_entry, NULL, g->stack, GEN_STACK_SIZE,
+        (char *)g->fiber + sizeof(emscripten_fiber_t), ASYNC_STACK_SIZE);
+    g->sp = g->stack_top;
+#elif defined(__x86_64__) && defined(_WIN32)
     void **sp = (void **)g->stack_top;
-    for (int i = 0; i < 5; i++) *--sp = NULL; /* "shadow space" (32 bayt) + soxta qaytish manzili: kirishda rsp = 8 (mod 16) */
-    *--sp = (void *)gen_entry;  /* ret shu yerga o'tadi */
-    for (int i = 0; i < 8; i++) *--sp = NULL;   /* 8 ta umumiy registr */
-    sp -= 21;                                    /* xmm6-xmm15 (160) + 8 bayt tekislash */
+    for (int i = 0; i < 5; i++) *--sp = NULL; /* "shadow space" (32 bytes) + fake return address: rsp = 8 (mod 16) on entry */
+    *--sp = (void *)gen_entry;  /* ret jumps here */
+    for (int i = 0; i < 8; i++) *--sp = NULL;   /* 8 general-purpose registers */
+    sp -= 21;                                    /* xmm6-xmm15 (160) + 8 bytes alignment */
     memset(sp, 0, 21 * sizeof(void *));
     g->sp = sp;
 #elif defined(__x86_64__)
     void **sp = (void **)g->stack_top;
-    *--sp = NULL;               /* tekislash uchun soxta qaytish manzili */
-    *--sp = (void *)gen_entry;  /* ret shu yerga o'tadi */
+    *--sp = NULL;               /* fake return address for alignment */
+    *--sp = (void *)gen_entry;  /* ret jumps here */
     for (int i = 0; i < 6; i++) *--sp = NULL;
     g->sp = sp;
 #else
@@ -133,7 +166,7 @@ Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PC
     }
     phpn_gens[phpn_n_gens++] = g;
     Value obj = phpn_new(&cls_Generator);
-    obj.o->props[0] = phpn_int((int64_t)(intptr_t)g); /* konservativ GC buni ko'rsatkich sifatida ko'radi */
+    obj.o->props[0] = phpn_int((int64_t)(intptr_t)g); /* the conservative GC sees this as a pointer */
     g->obj = obj;
     return obj;
 }
@@ -148,8 +181,8 @@ static void resume(PGen *g) {
     phpn_try_top = g->try_top;
     phpn_cur_gen = g;
     if (g->fi) phpn_frame_push(g->fi, phpn_line);
-    phpn_ctx_switch(&g->caller_sp, g->sp);
-    /* generator yield qildi yoki tugadi */
+    gen_switch_in(g);
+    /* the generator yielded or finished */
     phpn_cur_gen = g->caller_gen;
     g->try_top = phpn_try_top;
     phpn_try_top = caller_try;
@@ -164,8 +197,8 @@ static void resume(PGen *g) {
 static Value do_yield(PGen *g) {
     g->state = GEN_SUSPENDED;
     g->sent = PHPN_NULL;
-    phpn_ctx_switch(&g->sp, g->caller_sp);
-    /* qayta davom ettirildi */
+    gen_switch_out(g);
+    /* resumed */
     if (g->throw_in) {
         g->throw_in = false;
         Value e = g->pending_throw;
@@ -238,7 +271,7 @@ Value phpn_gen_yield_from(PGen *g, Value src) {
     phpn_throwf(&cls_Error, "Can use \"yield from\" only with arrays and Traversables");
 }
 
-/* Generator klassining metodlari (prelude) shu funksiyani chaqiradi */
+/* Methods of the Generator class (prelude) call this function */
 PHPN_BUILTIN(__phpn_gen) {
     (void)self_;
     int op = (int)argv[0].i;
@@ -264,7 +297,7 @@ PHPN_BUILTIN(__phpn_gen) {
         if (g->moved) phpn_throwf(&cls_Exception, "Cannot rewind a generator that was already run");
         ensure_started(g);
         return PHPN_NULL;
-    case 5: /* send: birinchi yield'gacha yurgizadi, qiymatni yield natijasi qilib davom ettiradi */
+    case 5: /* send: runs to the first yield, resumes with the value as the yield result */
         ensure_started(g);
         if (g->state == GEN_DONE) return PHPN_NULL;
         g->moved = true;
@@ -287,7 +320,7 @@ PHPN_BUILTIN(__phpn_gen) {
     return PHPN_NULL;
 }
 
-/* foreach ($gen as $k => $v) uchun tezkor yo'l */
+/* fast path for foreach ($gen as $k => $v) */
 bool phpn_gen_iter_next(PIter *it, Value *k, Value *v) {
     PGen *g = gen_of(it->obj);
     if (!it->started) {

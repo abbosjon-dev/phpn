@@ -1,8 +1,8 @@
 <?php
-// phpn Web: ma'lumotlar bazasi (so'rov quruvchi + avtomatik sxema) va server yordamchilari.
-//   db()->table('vazifa', id: 'pk', matn: 'text', tayyor: 'bool = false', yaratilgan: 'now');
-//   db()->vazifa->where('tayyor', false)->latest()->page(2)->all();
-//   db()->vazifa->create(matn: 'Non olish');   db()->vazifa->update(3, tayyor: true);
+// phpn Web: database (query builder + automatic schema) and server helpers.
+//   db()->table('task', id: 'pk', text: 'text', done: 'bool = false', created: 'now');
+//   db()->task->where('done', false)->latest()->page(2)->all();
+//   db()->task->create(text: 'Buy bread');   db()->task->update(3, done: true);
 
 namespace Phpn\Web;
 
@@ -14,7 +14,7 @@ final class Db
 {
     public static ?Db $default = null;
     public \PDO $pdo;
-    /** @var array<string, array<string, string>> jadval -> ustun -> tur (o'qishda turga keltirish uchun) */
+    /** @var array<string, array<string, string>> table -> column -> type (used to cast values on read) */
     public array $types = [];
 
     public function __construct(public string $dsn)
@@ -26,15 +26,17 @@ final class Db
     public static function connect(string $dsn): Db
     {
         if (!str_contains($dsn, ':')) {
-            $dsn = 'sqlite:' . $dsn; // faqat fayl nomi berilsa — SQLite
+            $dsn = 'sqlite:' . $dsn; // only a file name given — SQLite
         }
-        return self::$default = new Db($dsn);
+        self::$default = new Db($dsn);
+        \Phpn\Migrator::migrate(self::$default); // database/migrations/*.php that have not run yet
+        return self::$default;
     }
 
     /**
-     * Jadval sxemasi: yo'q bo'lsa yaratiladi, yangi ustunlar qo'shiladi.
-     * Turlar: pk, text, int, float, bool, json, now (yaratilgan vaqt, unix soniya); "?text" — null bo'lishi mumkin;
-     * "bool = false", "int = 0", "text = 'yangi'" — standart qiymat.
+     * Table schema: created if missing, new columns are added.
+     * Types: pk, text, int, float, bool, json, now (creation time, unix seconds); "?text" — nullable;
+     * "bool = false", "int = 0", "text = 'new'" — default value.
      */
     public function table(string $name, ...$cols): Query
     {
@@ -51,9 +53,11 @@ final class Db
             $types[$col] = $type;
             $sql = match ($type) {
                 'pk' => 'INTEGER PRIMARY KEY AUTOINCREMENT',
-                'int', 'bool' => 'INTEGER',
+                'int' => 'INTEGER',
+                'bool' => 'BOOLEAN',
                 'float' => 'REAL',
-                'now' => 'INTEGER',
+                'now' => 'TIMESTAMP',
+                'json' => 'JSON TEXT',
                 default => 'TEXT',
             };
             if ($type !== 'pk') {
@@ -71,7 +75,7 @@ final class Db
         }
         $this->types[$name] = $types;
         $this->pdo->exec("CREATE TABLE IF NOT EXISTS \"$name\" (" . implode(', ', $defs) . ')');
-        // migratsiya: keyin qo'shilgan ustunlar
+        // migration: columns added later
         $have = [];
         foreach ($this->pdo->query("PRAGMA table_info(\"$name\")")->fetchAll(\PDO::FETCH_ASSOC) as $c) {
             $have[$c['name']] = true;
@@ -82,6 +86,38 @@ final class Db
             }
         }
         return new Query($this, $name);
+    }
+
+    /** drop a table (migrations: down()) */
+    public function drop(string $name): void
+    {
+        $this->pdo->exec("DROP TABLE IF EXISTS \"$name\"");
+        unset($this->types[$name]);
+    }
+
+    /** column types of an existing table (from its declared SQL types) — used to cast values on read */
+    public function typesOf(string $name): array
+    {
+        if (!isset($this->types[$name])) {
+            $types = [];
+            foreach ($this->pdo->query("PRAGMA table_info(\"$name\")")->fetchAll(\PDO::FETCH_ASSOC) as $c) {
+                $t = strtoupper((string)$c['type']);
+                $types[$c['name']] = match (true) {
+                    (int)$c['pk'] === 1 => 'pk',
+                    $t === 'BOOLEAN' => 'bool',
+                    $t === 'TIMESTAMP' => 'now',
+                    $t === 'JSON TEXT' => 'json',
+                    str_contains($t, 'INT') => 'int',
+                    $t === 'REAL' || str_contains($t, 'FLOA') || str_contains($t, 'DOUB') => 'float',
+                    default => 'text',
+                };
+            }
+            if (!$types) {
+                return [];
+            }
+            $this->types[$name] = $types;
+        }
+        return $this->types[$name];
     }
 
     private static function literal(string $type, string $v): string
@@ -103,7 +139,7 @@ final class Db
         return new Query($this, $table);
     }
 
-    /** xom SQL: db()->sql('SELECT ... WHERE id = ?', [3]) */
+    /** raw SQL: db()->sql('SELECT ... WHERE id = ?', [3]) */
     public function sql(string $sql, array $args = []): array
     {
         $st = $this->pdo->prepare($sql);
@@ -111,7 +147,7 @@ final class Db
         return $st->fetchAll(\PDO::FETCH_ASSOC);
     }
 
-    /** bir nechta amal bitta tranzaksiyada */
+    /** run several operations in one transaction */
     public function transaction(\Closure $fn): mixed
     {
         $this->pdo->beginTransaction();
@@ -126,7 +162,7 @@ final class Db
     }
 }
 
-/** So'rov quruvchi: har bir usul yangi nusxa qaytaradi */
+/** Query builder: every method returns a new copy */
 final class Query
 {
     private const NONE = "\0phpn:none";
@@ -140,7 +176,7 @@ final class Query
     {
     }
 
-    /** where('tayyor', false) | where('narx', '>', 100) | where(['a' => 1, 'b' => 2]) */
+    /** where('done', false) | where('price', '>', 100) | where(['a' => 1, 'b' => 2]) */
     public function where(string|array $col, mixed $op = null, mixed $val = self::NONE): Query
     {
         $q = clone $this;
@@ -162,7 +198,7 @@ final class Query
         return $q;
     }
 
-    /** matn bo'yicha qidiruv (LIKE %s%) */
+    /** text search (LIKE %s%) */
     public function search(string $col, string $text): Query
     {
         return $text === '' ? $this : $this->where($col, 'LIKE', '%' . $text . '%');
@@ -193,7 +229,7 @@ final class Query
         return $q;
     }
 
-    /** sahifalash: page(2) — 21..40-yozuvlar */
+    /** pagination: page(2) — records 21..40 */
     public function page(int $n, int $per = 20): Query
     {
         return $this->limit($per, max(0, $n - 1) * $per);
@@ -211,11 +247,11 @@ final class Query
         return $st;
     }
 
-    /** o'qilgan qatorni sxemadagi turlarga keltirish */
+    /** cast a fetched row to the schema types */
     private function cast(array $row): array
     {
-        $types = $this->db->types[$this->table] ?? null;
-        if ($types === null) {
+        $types = $this->db->typesOf($this->table);
+        if (!$types) {
             return $row;
         }
         foreach ($row as $k => $v) {
@@ -257,10 +293,10 @@ final class Query
         return $this->where('id', $id)->first();
     }
 
-    /** topilmasa — 404 */
+    /** 404 if not found */
     public function findOrFail(int|string $id): array
     {
-        return $this->find($id) ?? throw new HttpError('Topilmadi', 404);
+        return $this->find($id) ?? throw new HttpError('Not found', 404);
     }
 
     public function count(): int
@@ -275,7 +311,7 @@ final class Query
 
     private function values(array $data): array
     {
-        $types = $this->db->types[$this->table] ?? [];
+        $types = $this->db->typesOf($this->table);
         foreach ($data as $k => $v) {
             if (is_bool($v)) {
                 $data[$k] = (int)$v;
@@ -286,7 +322,7 @@ final class Query
         return $data;
     }
 
-    /** yangi yozuv: create(matn: 'Non') yoki create(['matn' => 'Non']); yaratilgan qatorni qaytaradi */
+    /** new record: create(text: 'Bread') or create(['text' => 'Bread']); returns the created row */
     public function create(...$data): array
     {
         if (count($data) === 1 && isset($data[0]) && is_array($data[0])) {
@@ -301,7 +337,7 @@ final class Query
         return $this->find((int)$this->db->pdo->lastInsertId()) ?? $data;
     }
 
-    /** update(3, tayyor: true) — id bo'yicha; yoki where(...)->update(tayyor: true). O'zgargan qatorlar soni */
+    /** update(3, done: true) — by id; or where(...)->update(done: true). Returns the number of changed rows */
     public function update(...$data): int
     {
         $q = $this;
@@ -320,14 +356,14 @@ final class Query
         return $q->run("UPDATE \"{$this->table}\" SET $set" . $q->whereSql(), array_merge(array_values($data), $q->args))->rowCount();
     }
 
-    /** delete(3) — id bo'yicha; yoki where(...)->delete() */
+    /** delete(3) — by id; or where(...)->delete() */
     public function delete(int|string|null $id = null): int
     {
         $q = $id === null ? $this : $this->where('id', $id);
         return $q->run("DELETE FROM \"{$this->table}\"" . $q->whereSql(), $q->args)->rowCount();
     }
 
-    /** bitta ustun qiymatlari: pluck('matn') */
+    /** values of one column: pluck('text') */
     public function pluck(string $col): array
     {
         return array_column($this->all(), $col);
@@ -335,41 +371,48 @@ final class Query
 }
 
 /**
- * server.php'dagi server (Phpn\Server). Testlarda: Site::$testing = true; require 'server.php';
- * keyin Site::$server->handle(new Request('GET', '/api/...')) — tarmoqsiz.
+ * The server from server.php (Phpn\Server). In tests: Site::$testing = true; require 'server.php';
+ * then Site::$server->handle(new Request('GET', '/api/...')) — no network needed.
  */
 final class Site
 {
     public static ?\Phpn\Http\Server $server = null;
     public static bool $testing = false;
-    /** @var array<string, \Closure> HTML shablonlar: 'web/Bosh' => fn (array $data): string (bootstrap to'ldiradi) */
+    /** @var array<string, \Closure> HTML templates: 'web/Home' => fn (array $data): string (filled in by bootstrap) */
     public static array $views = [];
-    /** @var array<string, \Closure> kontroller metodlari: 'App\Controllers\X::metod' => fn (Request $r): mixed */
+    /** @var array<string, \Closure> controller methods: 'App\Controllers\X::method' => fn (Request $r): mixed */
     public static array $handlers = [];
-    /** @var array<string, \Closure> oraliq qatlamlar: 'App\Http\Auth' => fn (Request $r, callable $next) */
+    /** @var array<string, \Closure> middleware: 'App\Http\Auth' => fn (Request $r, callable $next) */
     public static array $middleware = [];
 
-    /** HTML shablonni chizish: Site::view('web/Bosh', ['vazifalar' => ...]) */
+    /** render an HTML template: Site::view('web/Home', ['tasks' => ...]) */
     public static function view(string $name, array $data = []): string
     {
-        $v = self::$views[$name] ?? self::$views["web/$name"] ?? throw new \RuntimeException("shablon topilmadi: $name (views/$name.tpl)");
+        $v = self::$views[$name] ?? self::$views["web/$name"] ?? throw new \RuntimeException("template not found: $name (views/$name.tpl)");
         return $v($data);
     }
 
-    /** testlar uchun qisqa so'rov: Site::request('POST', '/api/x', ['matn' => 'a']) */
-    public static function request(string $method, string $path, ?array $json = null): Response
+    /** shorthand request for tests: Site::request('POST', '/api/x', ['text' => 'a']) */
+    public static function request(string $method, string $path, ?array $json = null, array $headers = []): Response
     {
+        if (self::$server === null) {
+            throw new \RuntimeException('no server: require server.php first (Site::$testing must be true)');
+        }
         $q = [];
         if (str_contains($path, '?')) {
             [$path, $qs] = explode('?', $path, 2);
             parse_str($qs, $q);
         }
-        $headers = $json !== null ? ['content-type' => 'application/json'] : [];
+        $h = $json !== null ? ['content-type' => 'application/json'] : [];
+        foreach ($headers as $k => $v) {
+            $h[strtolower($k)] = $v;
+        }
+        $headers = $h;
         return self::$server->handle(new Request($method, $path, $q, $headers, $json !== null ? json_encode($json) : ''));
     }
 }
 
-/** Oraliq qatlamlar: {middleware Cors Log} */
+/** Middleware: {middleware Cors Log} */
 final class Cors
 {
     public static function handle(Request $r, callable $next): Response
@@ -396,16 +439,16 @@ final class Log
     }
 }
 
-/** handler natijasini javobga: POST + massiv -> 201, null -> 404, true -> 204 */
+/** handler result to response: POST + array/model -> 201, null -> 404, true -> 204 */
 function respond(Request $r, mixed $v): mixed
 {
-    if (is_array($v) && $r->method === 'POST') {
+    if ((is_array($v) || $v instanceof \JsonSerializable) && $r->method === 'POST') {
         return Response::json($v, 201);
     }
     return $v;
 }
 
-/** Bearer token tekshiruvi uchun yordamchi: {group "/api" middleware=Auth} — Auth::handle o'zingiz yozasiz */
+/** helper for Bearer token checks: {group "/api" middleware=Auth} — you write Auth::handle yourself */
 function bearer(Request $r): ?string
 {
     $h = (string)$r->header('authorization', '');

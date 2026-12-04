@@ -1,7 +1,7 @@
 <?php
-// Tur chiqarish (type inference) chegaraviy holatlari: natija PHP bilan bir xil bo'lishi kerak
+// Type inference edge cases: the output must match PHP
 
-// 1) int to'lib ketishi float'ga o'tadi (tiplangan o'zgaruvchi 'n' bo'lishi kerak)
+// 1) int overflow turns into float (the typed variable must become 'n')
 function overflow(): void
 {
     $x = PHP_INT_MAX - 2;
@@ -18,7 +18,7 @@ function overflow(): void
 }
 overflow();
 
-// 2) chegaralangan sikl o'zgaruvchisi: <= va > bilan
+// 2) bounded loop variable: with <= and >
 function bounds(int $n): int
 {
     $s = 0;
@@ -35,7 +35,7 @@ function bounds(int $n): int
 }
 var_dump(bounds(7));
 
-// 3) float semantikasi: NAN, INF, bo'lish, aralash taqqoslash
+// 3) float semantics: NAN, INF, division, mixed comparison
 function floats(float $a, float $b): void
 {
     $q = $a / $b;
@@ -56,9 +56,9 @@ function floats(float $a, float $b): void
     var_dump($c);
 }
 floats(5.0, 2.0);
-floats(5, 2); // int -> float parametr
+floats(5, 2); // int -> float parameter
 
-// 4) xatolar tiplangan kodda ham bir xil
+// 4) errors are the same in typed code
 function errs(int $a, int $b): void
 {
     try {
@@ -101,11 +101,11 @@ try {
     echo $e->getMessage(), "\n";
 }
 
-// 5) turi o'zgaradigan o'zgaruvchi — tiplanmasligi kerak
+// 5) a variable whose type changes must not be typed
 function mixed_(): void
 {
     $v = 1;
-    $v = 'satr';
+    $v = 'string';
     var_dump($v);
     $w = 1;
     $w .= '2';
@@ -119,7 +119,7 @@ function mixed_(): void
 }
 mixed_();
 
-// 6) havola orqali o'zgartirish (qayta generatsiya himoyasi)
+// 6) modification by reference (regeneration guard)
 function addOne(int &$n): void
 {
     $n++;
@@ -135,12 +135,12 @@ function viaRef(): int
 }
 var_dump(viaRef());
 
-// 7) closure: qiymat bo'yicha va havola bo'yicha olish
+// 7) closure: capture by value and by reference
 function closures(): void
 {
     $n = 3;
     $f = fn ($x) => $x * $n;
-    $n = 100; // $f ga ta'sir qilmaydi
+    $n = 100; // does not affect $f
     $acc = 0;
     $g = function ($x) use (&$acc) {
         $acc += $x;
@@ -152,18 +152,18 @@ function closures(): void
 }
 closures();
 
-// 8) boshlang'ich qiymatsiz o'zgaruvchi (aniqlanmagan) — tiplanmasligi kerak
+// 8) a variable without an initial value (undefined) must not be typed
 function maybe(bool $c): void
 {
     if ($c) {
         $z = 5;
     }
-    var_dump(isset($z) ? $z + 1 : 'yo\'q');
+    var_dump(isset($z) ? $z + 1 : 'none');
 }
 maybe(true);
 maybe(false);
 
-// 9) int -> float parametr, int qaytaruvchi funksiya, aralash ifodalar
+// 9) int -> float parameter, int-returning function, mixed expressions
 function half(int $x): float
 {
     return $x / 2;
@@ -175,7 +175,7 @@ function sq(int $x): int
 function mix(): void
 {
     $a = half(7) + sq(3);
-    $b = sq(4) % 5 + strlen('salom') + count([1, 2]);
+    $b = sq(4) % 5 + strlen('hello') + count([1, 2]);
     $c = (int)'42abc' + (int)3.99;
     $d = (float)'1.5e3' / 3;
     $e = abs(-5) + abs(-2.5);
@@ -186,7 +186,7 @@ function mix(): void
 }
 mix();
 
-// 10) string interpolatsiyasi va echo tiplangan qiymatlar bilan
+// 10) string interpolation and echo with typed values
 function fmt(): void
 {
     $x = 0.1 * 3;
@@ -197,7 +197,7 @@ function fmt(): void
 }
 fmt();
 
-// 11) rekursiya va ko'p parametrli tiplangan funksiya
+// 11) recursion and a typed function with several parameters
 function ack(int $m, int $n): int
 {
     if ($m === 0) {
@@ -233,15 +233,15 @@ for ($y = -1.0; $y <= 1.0; $y += 0.5) {
 }
 echo implode("\n", $rows), "\n";
 
-// 12) asosiy sohadagi o'zgaruvchi funksiyada `global` bilan ishlatilsa — tiplanmaydi
-$hisob = 0;
-function oshir(): void
+// 12) a global-scope variable used via `global` in a function is not typed
+$total = 0;
+function bump(): void
 {
-    global $hisob;
-    $hisob .= '!';
+    global $total;
+    $total .= '!';
 }
 for ($q = 0; $q < 3; $q++) {
-    $hisob++;
+    $total++;
 }
-oshir();
-var_dump($hisob, $q);
+bump();
+var_dump($total, $q);

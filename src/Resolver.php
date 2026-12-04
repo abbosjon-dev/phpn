@@ -7,17 +7,17 @@ namespace Phpn;
 use Phpn\Ast as A;
 
 /**
- * Namespace nomlarini to'liq nomlarga aylantiradi (PHP qoidalari bo'yicha):
- *  - klasslar: use alias'lari, so'ng joriy namespace prefiksi
- *  - funksiya/doimiylar: namespace ichida avval ns\nom, topilmasa global nom (fallback)
+ * Resolves namespaced names to fully-qualified names (following PHP's rules):
+ *  - classes: use aliases, then the current namespace prefix
+ *  - functions/constants: inside a namespace first ns\name, otherwise the global name (fallback)
  */
 final class NameResolver
 {
     private string $ns = '';
-    /** @var array<string, string> kichik harfli alias => to'liq nom */
+    /** @var array<string, string> lowercase alias => fully-qualified name */
     private array $useClass = [];
     private array $useFn = [];
-    /** @var array<string, string> doimiylar alias'i registrga sezgir */
+    /** @var array<string, string> constant aliases are case-sensitive */
     private array $useConst = [];
 
     public function __construct(private readonly string $file)
@@ -26,7 +26,7 @@ final class NameResolver
 
     /**
      * @param A\Stmt[] $stmts
-     * @return A\Stmt[] namespace bloklari ochilgan ro'yxat
+     * @return A\Stmt[] list with namespace blocks flattened
      */
     public function resolve(array $stmts): array
     {
@@ -109,7 +109,7 @@ final class NameResolver
         return $this->prefix($name);
     }
 
-    /** @return array{0: string, 1: ?string} [nom, fallback] */
+    /** @return array{0: string, 1: ?string} [name, fallback] */
     private function resolveFn(string $name, bool $isConst): array
     {
         if ($name[0] === '\\') {
@@ -231,12 +231,12 @@ final class NameResolver
 }
 
 /**
- * include/require'larni kompilyatsiya paytida ochadi: fayl kodi chaqiruv joyiga qo'yiladi.
- * Shunday qilib butun dastur bitta native binary bo'ladi.
+ * Expands include/require at compile time: the file's code is inlined at the call site.
+ * This way the whole program becomes a single native binary.
  */
 final class IncludeExpander
 {
-    /** @var string[] fayl indeksi => to'liq yo'l */
+    /** @var string[] file index => full path */
     public array $files = [];
     /** @var array<string, A\Stmt[]> */
     private array $cache = [];
@@ -257,7 +257,7 @@ final class IncludeExpander
         return $i;
     }
 
-    /** Faylni o'qish, nomlarni aniqlash va include'larni ochish */
+    /** Read a file, resolve names and expand includes */
     public function load(string $path, array $stack = []): array
     {
         $real = realpath($path) ?: $path;
@@ -341,7 +341,7 @@ final class IncludeExpander
         return $b;
     }
 
-    /** include yo'li kompilyatsiya paytida hisoblanishi kerak */
+    /** the include path must be computable at compile time */
     private function evalPath(A\Expr $e, string $file): string
     {
         if ($e instanceof A\StrLit) {

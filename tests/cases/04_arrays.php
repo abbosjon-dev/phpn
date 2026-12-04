@@ -1,23 +1,23 @@
 <?php
-// copy-on-write semantikasi
+// copy-on-write semantics
 $a = [1, 2, 3];
 $b = $a;
 $b[] = 4;
 echo count($a), " ", count($b), "\n";
-function ozgartir($arr) { $arr[0] = 'X'; return $arr; }
-$c = ozgartir($a);
+function modify($arr) { $arr[0] = 'X'; return $arr; }
+$c = modify($a);
 echo $a[0], " ", $c[0], "\n";
-$nested = ['ichki' => [1, 2]];
+$nested = ['inner' => [1, 2]];
 $copy = $nested;
-$copy['ichki'][] = 3;
-echo count($nested['ichki']), " ", count($copy['ichki']), "\n";
+$copy['inner'][] = 3;
+echo count($nested['inner']), " ", count($copy['inner']), "\n";
 $m = [];
 $m['a']['b']['c'] = 1;
 $m['a']['b']['d'] = 2;
 $m['x'][] = 'p';
 $m['x'][] = 'q';
 print_r($m);
-foreach ($a as $k => $v) { $a[] = $v; } // asl nusxa bo'yicha aylanadi
+foreach ($a as $k => $v) { $a[] = $v; } // iterates over the original copy
 echo implode(",", $a), "\n";
 $keys = [5 => 'a', 'b', '10' => 'c', 'd', '07' => 'e', true => 'f', 1.7 => 'g', null => 'h'];
 var_dump($keys);
@@ -33,14 +33,14 @@ echo "$p$q\n";
 echo "$second $n1 $n2\n";
 list($l1, $l2) = ['L1', 'L2'];
 echo "$l1 $l2\n";
-foreach ([[1, 'bir'], [2, 'ikki']] as [$num, $word]) echo "$num=$word ";
+foreach ([[1, 'one'], [2, 'two']] as [$num, $word]) echo "$num=$word ";
 echo "\n";
 $spread = [...[1, 2], ...['k' => 'v'], 3];
 print_r($spread);
 $s = [5, 3, 8, 1, 9, 2];
 sort($s); echo implode(",", $s), " ";
 rsort($s); echo implode(",", $s), "\n";
-$assoc = ['banan' => 3, 'olma' => 1, 'gilos' => 2];
+$assoc = ['banana' => 3, 'apple' => 1, 'cherry' => 2];
 asort($assoc); echo json_encode($assoc), " ";
 arsort($assoc); echo json_encode($assoc), " ";
 ksort($assoc); echo json_encode($assoc), " ";
@@ -64,7 +64,7 @@ var_dump(in_array("1", [1, 2]), in_array("1", [1, 2], true), array_search(2, [1,
 echo implode(",", array_unique([1, "1", 2, 2.0, "a", "a"])), " ", json_encode(array_flip(['a', 'b'])), "\n";
 echo json_encode(array_combine(['x', 'y'], [1, 2])), " ", json_encode(array_fill(5, 3, 'v')), " ", json_encode(array_chunk([1, 2, 3, 4, 5], 2)), "\n";
 echo array_key_first(['q' => 1, 'w' => 2]), array_key_last(['q' => 1, 'w' => 2]), " ", max([1, 5, 3]), min(4, 2, 8), " ", max('apple', 'banana'), "\n";
-var_dump(array_is_list([1, 2]), array_is_list([1 => 1]), isset($assoc['olma']), isset($assoc['nok']), empty($assoc['olma']), empty([]));
+var_dump(array_is_list([1, 2]), array_is_list([1 => 1]), isset($assoc['apple']), isset($assoc['pear']), empty($assoc['apple']), empty([]));
 echo count([1, [2, 3]], COUNT_RECURSIVE), " ", array_sum([1, 2.5, "3"]), " ", array_product([2, 3]), "\n";
 $matrix = [];
 for ($i = 0; $i < 3; $i++) for ($j = 0; $j < 3; $j++) $matrix[$i][$j] = $i * $j;
@@ -84,7 +84,7 @@ for ($i = 0; $i < 50000; $i++) $h["k$i"] = $i;
 for ($i = 0; $i < 50000; $i += 2) unset($h["k$i"]);
 echo count($h), " ", $h['k49999'], " ", array_key_first($h), "\n";
 
-// array_map: bir nechta massiv va null callback
+// array_map: multiple arrays and null callback
 $q = ['A', 'Bb'];
 var_dump(array_map(fn ($c, $i) => "$c$i", $q, array_keys($q)));
 var_dump(array_map(null, [1, 2], ['a']));

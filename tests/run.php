@@ -3,13 +3,14 @@
 declare(strict_types=1);
 
 /**
- * Differensial testlar: har bir tests/cases/*.php fayli haqiqiy PHP va phpn
- * bilan ishga tushiriladi, stdout va exit kodi solishtiriladi.
+ * Differential tests: every tests/cases/*.php file is run with real PHP and with phpn,
+ * and stdout and the exit code are compared.
  *
- *   php tests/run.php            # hammasi
- *   php tests/run.php strings    # nomida "strings" bo'lganlar
+ *   php tests/run.php            # all
+ *   php tests/run.php strings    # those with "strings" in the name
  *   php tests/run.php --target windows-x64          # mingw + wine
- *   php tests/run.php --skip 26_pdo_pg_mysql        # vergul bilan ajratilgan ro'yxat
+ *   php tests/run.php --target web                  # emscripten + node
+ *   php tests/run.php --skip 26_pdo_pg_mysql        # comma-separated list
  */
 
 $root = dirname(__DIR__);
@@ -28,11 +29,15 @@ $filter = $args[0] ?? '';
 $runner = match ($target) {
     'android-arm64' => 'qemu-aarch64-static ',
     'windows-x64' => 'WINEDEBUG=-all wine ',
+    'web' => 'node ',
     default => '',
 };
-$exe = $target === 'windows-x64' ? '.exe' : '';
+$exe = match ($target) { 'windows-x64' => '.exe', 'web' => '.js', default => '' };
+if ($target === 'web') {
+    putenv('PHPN_WEB_NODE=1'); // node with direct access to the host file system (NODERAWFS)
+}
 $targetFlag = $target === 'native' ? '' : ' --target ' . escapeshellarg($target);
-// testlar: *.php (PHP bilan solishtiriladi) va loyiha papkalari (test.php yoki main.php + ui.txt) — .expected bilan
+// tests: *.php (compared against PHP) and project folders (test.php or main.php + ui.txt) — compared against .expected
 $files = array_merge(glob(__DIR__ . '/cases/*.php'), glob(__DIR__ . '/cases/*/test.php'), glob(__DIR__ . '/cases/*/main.php'));
 usort($files, fn ($a, $b) => strcmp(testName($a), testName($b)));
 
@@ -57,12 +62,12 @@ foreach ($files as $file) {
         continue;
     }
     if ($target !== 'native' && str_contains(file_get_contents($file, false, null, 0, 200), 'phpn-test: native-only')) {
-        echo "skip $name (faqat native)\n";
+        echo "skip $name (native only)\n";
         $skip++;
         continue;
     }
     if (is_file(__DIR__ . "/cases/$name.expected")) {
-        // phpn'ga xos API (masalan, Phpn\Http) — kutilgan natija faylda
+        // phpn-specific APIs (e.g. Phpn\Http) — the expected output is in a file
         $expected = file(__DIR__ . "/cases/$name.expected", FILE_IGNORE_NEW_LINES);
         $expCode = 0;
     } else {
@@ -81,7 +86,7 @@ foreach ($files as $file) {
     $cd = basename($file) === 'test.php' || $uiScript !== null ? 'cd ' . escapeshellarg(dirname($file)) . ' && ' : '';
     $devScript = $uiScript !== null && is_file(dirname($file) . '/dev.txt') ? dirname($file) . '/dev.txt' : null;
     if ($devScript !== null) {
-        // hot reload: birinchi ishga tushirish holatni yozadi, ikkinchisi (dev.txt) uni tiklaydi
+        // hot reload: the first run saves the state, the second (dev.txt) restores it
         $state = "$tmp/$name.state.json";
         @unlink($state);
         $env .= 'PHPN_DEV_STATE=' . escapeshellarg($state) . ' ';
@@ -89,7 +94,7 @@ foreach ($files as $file) {
     exec($cd . $env . $runner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
     if ($devScript !== null && $actCode === 0) {
         $env2 = str_replace('PHPN_UI_SCRIPT=' . escapeshellarg($uiScript), 'PHPN_UI_SCRIPT=' . escapeshellarg($devScript), $env);
-        $actual[] = '--- qayta yuklash ---';
+        $actual[] = '--- reload ---';
         exec($cd . $env2 . $runner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
     }
     if ($expected === $actual && $expCode === $actCode) {

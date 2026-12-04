@@ -1,26 +1,26 @@
 # HTTP server (PHP API)
 
-`Phpn\Server` ([server.php](server.md)) shu API ustiga qurilgan. Kontrollersiz, closure'lar bilan to'g'ridan-to'g'ri ham ishlatsa bo'ladi.
+`Phpn\Server` ([server.php](server.md)) is built on this API. It can also be used directly, with closures instead of controllers.
 
 ```php
 use Phpn\Http\{Server, Request, WebSocket};
 
 $app = new Server();
-$app->get('/api/salom/{ism}', fn (Request $r) => ['salom' => $r->params['ism']]);
+$app->get('/api/hello/{name}', fn (Request $r) => ['hello' => $r->params['name']]);
 $app->ws('/chat', onMessage: fn (WebSocket $ws, string $m) => $app->broadcast('/chat', $m));
 $app->every(30, fn () => $app->broadcast('/chat', 'ping'));
 $app->listen('0.0.0.0', 8080, workers: 4);
 ```
 
-| Imkoniyat | Izoh |
+| Feature | Note |
 |---|---|
-| Event loop | `stream_select`: keep-alive, ko'p ulanish bir vaqtda |
-| Marshrutlar | `get/post/put/patch/delete`, `{param}`, `use()` middleware |
+| Event loop | `stream_select`: keep-alive, many concurrent connections |
+| Routes | `get/post/put/patch/delete`, `{param}`, `use()` middleware |
 | WebSocket | RFC 6455, `broadcast()`, `open/message/close` |
-| Taymerlar | `every(sec, fn)` |
-| Ko'p jarayon | `workers: N` — `SO_REUSEPORT`, yiqilgan worker qayta ishga tushadi |
+| Timers | `every(sec, fn)` |
+| Multi-process | `workers: N` — `SO_REUSEPORT`; a crashed worker is restarted |
 | `Request` | `method`, `path`, `params`, `query`, `headers`, `body`, `json()`, `validate()` |
 
-`broadcast()` faqat o'sha worker jarayonidagi mijozlarga yetadi. Windows'da `fork` yo'q — bitta jarayon.
+`broadcast()` reaches only clients of the same worker process. Windows has no `fork` — single process.
 
-Misollar: `examples/vazifa_api.php` (REST + SQLite + HTML), `examples/chat.php` (WebSocket chat).
+Examples: `examples/task_api.php` (REST + SQLite + HTML), `examples/chat.php` (WebSocket chat).

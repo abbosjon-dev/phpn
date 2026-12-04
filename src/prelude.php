@@ -1,6 +1,6 @@
 <?php
-// phpn standart klasslari. Bu fayl PHP sintaksisida yozilgan va har bir dastur
-// bilan birga kompilyatsiya qilinadi (runtime C kodi ularga cls_* nomlari orqali murojaat qiladi).
+// phpn standard classes. This file is written in PHP syntax and compiled together
+// with every program (the runtime C code refers to them by their cls_* names).
 
 interface Stringable {}
 interface Traversable {}
@@ -101,7 +101,7 @@ class ArgumentCountError extends TypeError {}
 class AssertionError extends Error {}
 class UnhandledMatchError extends Error {}
 
-/** Generator — metodlari runtime/gen.c dagi __phpn_gen() orqali ishlaydi */
+/** Generator — its methods work via __phpn_gen() in runtime/gen.c */
 final class Generator implements Iterator
 {
     private $h;

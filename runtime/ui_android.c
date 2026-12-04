@@ -1,11 +1,11 @@
-/* phpn UI: Android platformasi (NativeActivity, Java kodsiz).
+/* phpn UI: Android platform (NativeActivity, no Java code).
  *
- * Arxitektura (o'zimizniki, android_native_app_glue'siz):
- *   - asosiy (UI) oqim: ANativeActivity callback'lari — oyna/kiritish navbati keldi-ketdi, pauza, yo'q qilish;
- *   - ilova oqimi: PHP dasturi (phpn_app_main). __ui_poll() shu oqimdagi ALooper orqali buyruq quvuri va
- *     kiritish navbatini kutadi; __ui_present() dasturiy renderer buferini ANativeWindow'ga ko'chiradi.
- * Oyna/navbat ko'rsatkichlari mutex ostida: asosiy oqim ularni NULL qilgach, ilova oqimi ularga tegmaydi.
- * Koordinatalar: fizik piksel / zichlik (dpi/160) = mantiqiy piksel (desktop bilan bir xil o'lchamlar). */
+ * Architecture (our own, without android_native_app_glue):
+ *   - main (UI) thread: ANativeActivity callbacks — window/input queue created/destroyed, pause, destroy;
+ *   - app thread: the PHP program (phpn_app_main). __ui_poll() waits on the command pipe and the
+ *     input queue via this thread's ALooper; __ui_present() copies the software renderer buffer to the ANativeWindow.
+ * Window/queue pointers are under a mutex: once the main thread sets them to NULL, the app thread won't touch them.
+ * Coordinates: physical pixel / density (dpi/160) = logical pixel (same sizes as desktop). */
 #include "ui_platform.h"
 
 #include <android/configuration.h>
@@ -37,18 +37,18 @@ enum { CMD_WINDOW = 1, CMD_RESIZE, CMD_REDRAW, CMD_DESTROY, CMD_PAUSE, CMD_RESUM
 static ANativeActivity *g_act;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
-static ANativeWindow *g_win;       /* mu ostida */
-static AInputQueue *g_queue;       /* mu ostida */
-static ALooper *g_looper;          /* ilova oqimining looper'i (mu ostida o'rnatiladi) */
+static ANativeWindow *g_win;       /* under mu */
+static AInputQueue *g_queue;       /* under mu */
+static ALooper *g_looper;          /* the app thread's looper (set under mu) */
 static int cmd_pipe[2] = {-1, -1};
 static bool app_running, app_finished, destroyed;
 static JNIEnv *app_env;
 static Value pending;
 static bool has_pending;
 
-/* ---------- asosiy oqim -> ilova oqimi ---------- */
+/* ---------- main thread -> app thread ---------- */
 static void send_cmd(char c) {
-    if (cmd_pipe[1] >= 0 && write(cmd_pipe[1], &c, 1) != 1) LOGI("buyruq yuborilmadi: %d", c);
+    if (cmd_pipe[1] >= 0 && write(cmd_pipe[1], &c, 1) != 1) LOGI("failed to send command: %d", c);
 }
 
 static void on_window_created(ANativeActivity *a, ANativeWindow *w) {
@@ -63,7 +63,7 @@ static void on_window_created(ANativeActivity *a, ANativeWindow *w) {
 
 static void on_window_destroyed(ANativeActivity *a, ANativeWindow *w) {
     (void)a; (void)w;
-    pthread_mutex_lock(&mu); /* present() tugashini kutadi */
+    pthread_mutex_lock(&mu); /* waits for present() to finish */
     g_win = NULL;
     pthread_mutex_unlock(&mu);
 }
@@ -95,7 +95,7 @@ static void on_destroy(ANativeActivity *a) {
     (void)a;
     destroyed = true;
     send_cmd(CMD_DESTROY);
-    /* PHP dasturi tugagan bo'lsa, jarayonni yopamiz: keyingi ochilishda runtime toza holatdan boshlansin */
+    /* if the PHP program has finished, exit the process: the runtime starts from a clean state next launch */
     if (app_finished) exit(0);
 }
 
@@ -133,7 +133,7 @@ static void redirect_stdio(void) {
     pthread_detach(t);
 }
 
-/* ---------- ilova oqimi ---------- */
+/* ---------- app thread ---------- */
 static void *app_thread(void *arg) {
     (void)arg;
     jmp_buf jb;
@@ -165,21 +165,21 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     act->callbacks->onResume = on_resume;
     act->callbacks->onDestroy = on_destroy;
     destroyed = false;
-    if (app_running) return; /* runtime holati global — dastur jarayonda bir marta ishlaydi */
+    if (app_running) return; /* runtime state is global — the program runs once per process */
     app_running = true;
     if (pipe(cmd_pipe) != 0) LOGI("pipe: %s", strerror(errno));
     if (act->internalDataPath) setenv("TMPDIR", act->internalDataPath, 1);
     redirect_stdio();
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 16 << 20); /* chuqur rekursiya uchun 16 MB */
+    pthread_attr_setstacksize(&attr, 16 << 20); /* 16 MB for deep recursion */
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_t t;
     pthread_create(&t, &attr, app_thread, NULL);
     pthread_attr_destroy(&attr);
 }
 
-/* ---------- platforma interfeysi (ilova oqimida) ---------- */
+/* ---------- platform interface (on the app thread) ---------- */
 static void sync_size(void) {
     pthread_mutex_lock(&mu);
     if (g_win) ui_resize(ANativeWindow_getWidth(g_win), ANativeWindow_getHeight(g_win));
@@ -202,7 +202,7 @@ bool ui_plat_open(const char *title, int w, int h) {
     pthread_mutex_lock(&mu);
     g_looper = lp;
     if (g_queue) AInputQueue_attachLooper(g_queue, lp, ID_INPUT, NULL, NULL);
-    /* oyna hali yaratilmagan bo'lishi mumkin — 10 soniyagacha kutamiz */
+    /* the window may not exist yet — wait up to 10 seconds */
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     ts.tv_sec += 10;
@@ -211,7 +211,7 @@ bool ui_plat_open(const char *title, int w, int h) {
     pthread_mutex_unlock(&mu);
     sync_size();
     if (!ui_px) ui_resize((int)(w * ui_scale), (int)(h * ui_scale));
-    LOGI("UI: %dx%d piksel, zichlik %.2f", ui_pw, ui_ph, ui_scale);
+    LOGI("UI: %dx%d pixels, density %.2f", ui_pw, ui_ph, ui_scale);
     return ok;
 }
 
@@ -225,7 +225,7 @@ void ui_plat_present(void) {
                 uint32_t *dst = (uint32_t *)b.bits + (size_t)y * (size_t)b.stride;
                 const uint32_t *src = ui_px + (size_t)y * (size_t)ui_pw;
                 for (int x = 0; x < w; x++) {
-                    uint32_t p = src[x]; /* 0xAARRGGBB -> xotirada R,G,B,A */
+                    uint32_t p = src[x]; /* 0xAARRGGBB -> R,G,B,A in memory */
                     dst[x] = 0xFF000000u | ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF);
                 }
             }
@@ -262,7 +262,7 @@ static Value key_event(const char *name, const char *text) {
     return e;
 }
 
-/* bitta kiritish hodisasi -> PHP hodisasi (yoki NULL), *handled — tizimga qaytarish uchun */
+/* one input event -> PHP event (or NULL), *handled — for returning to the system */
 static bool convert_input(AInputEvent *ev, Value *out, int *handled) {
     *handled = 0;
     if (AInputEvent_getType(ev) == AINPUT_EVENT_TYPE_MOTION) {
@@ -272,7 +272,7 @@ static bool convert_input(AInputEvent *ev, Value *out, int *handled) {
         if (action == AMOTION_EVENT_ACTION_DOWN) { *out = ui_pointer_event("down", x, y); return true; }
         if (action == AMOTION_EVENT_ACTION_UP) {
             *out = ui_pointer_event("up", x, y);
-            pending = ui_pointer_event("move", -1000, -1000); /* barmoq ko'tarildi: hover yo'q */
+            pending = ui_pointer_event("move", -1000, -1000); /* finger lifted: no hover */
             has_pending = true;
             return true;
         }
@@ -344,7 +344,7 @@ Value ui_plat_poll(int timeout_ms) {
             pthread_mutex_lock(&mu);
             AInputEvent *ev = NULL;
             while (!got && g_queue && AInputQueue_getEvent(g_queue, &ev) >= 0) {
-                if (AInputQueue_preDispatchEvent(g_queue, ev)) continue; /* IME o'zi qayta ishladi */
+                if (AInputQueue_preDispatchEvent(g_queue, ev)) continue; /* the IME handled it itself */
                 int handled = 0;
                 got = convert_input(ev, &out, &handled);
                 AInputQueue_finishEvent(g_queue, ev, handled);
@@ -352,7 +352,7 @@ Value ui_plat_poll(int timeout_ms) {
             pthread_mutex_unlock(&mu);
             if (got) return out;
         }
-        timeout_ms = 0; /* qolgan tayyor manbalarni kutmasdan tekshiramiz */
+        timeout_ms = 0; /* check the remaining ready sources without waiting */
     }
     return PHPN_NULL;
 }

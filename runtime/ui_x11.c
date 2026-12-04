@@ -1,6 +1,6 @@
-/* phpn UI: Linux desktop backend (X11 oyna + cairo chizish).
- * Faqat grafik primitivlar; vidjetlar va layout lib/Ui.php da (PHP sintaksisida).
- * Boshqa platformalar (Android, Windows, macOS) shu funksiyalarni o'zicha amalga oshiradi. */
+/* phpn UI: Linux desktop backend (X11 window + cairo drawing).
+ * Graphics primitives only; widgets and layout live in lib/Ui.php (in PHP syntax).
+ * Other platforms (Android, Windows, macOS) implement these functions in their own way. */
 #include "phpn.h"
 #include "ui_image.h"
 
@@ -22,7 +22,7 @@ static Atom wm_delete;
 static XIM xim;
 static XIC xic;
 static int W, H;
-static cairo_surface_t *back;   /* ikki buferli chizish: avval rasmga, keyin oynaga */
+static cairo_surface_t *back;   /* double-buffered drawing: first to an image, then to the window */
 static cairo_t *cr;
 static cairo_surface_t *xsurf;
 static const char *font_regular = "Inter";
@@ -48,7 +48,7 @@ PHPN_BUILTIN(__ui_open) {
     W = (int)phpn_to_int(argv[1]);
     H = (int)phpn_to_int(argv[2]);
     dpy = XOpenDisplay(NULL);
-    if (!dpy) phpn_throwf(&cls_Error, "UI: X11 displey ochilmadi (DISPLAY o'rnatilganmi?)");
+    if (!dpy) phpn_throwf(&cls_Error, "UI: failed to open X11 display (is DISPLAY set?)");
     int scr = DefaultScreen(dpy);
     win = XCreateSimpleWindow(dpy, RootWindow(dpy, scr), 0, 0, (unsigned)W, (unsigned)H, 0, 0, 0xFFFFFF);
     char *t = phpn_alloc_atomic(title.len + 1);
@@ -90,7 +90,7 @@ static void rounded(double x, double y, double w, double h, double r) {
     cairo_close_path(cr);
 }
 
-/* __ui_rect(x, y, w, h, rang, radius = 0, chiziq_rangi = -1, chiziq_qalinligi = 1) */
+/* __ui_rect(x, y, w, h, color, radius = 0, border_color = -1, border_width = 1) */
 PHPN_BUILTIN(__ui_rect) {
     (void)self_;
     double x = phpn_to_float(argv[0]), y = phpn_to_float(argv[1]), w = phpn_to_float(argv[2]), h = phpn_to_float(argv[3]);
@@ -102,7 +102,7 @@ PHPN_BUILTIN(__ui_rect) {
         if (argc > 6 && ui_color(argv[6]) >= 0) cairo_fill_preserve(cr); else cairo_fill(cr);
     }
     if (argc > 6 && ui_color(argv[6]) >= 0) {
-        if (fill < 0) { /* faqat chiziq */ }
+        if (fill < 0) { /* border only */ }
         set_color(ui_color(argv[6]));
         cairo_set_line_width(cr, argc > 7 ? phpn_to_float(argv[7]) : 1.0);
         cairo_stroke(cr);
@@ -144,7 +144,7 @@ static char *cs(Value v) {
     return p;
 }
 
-/* __ui_text(x, y, matn, o'lcham, rang, qalin = false) — y: matnning yuqori chegarasi */
+/* __ui_text(x, y, text, size, color, bold = false) — y: top edge of the text */
 PHPN_BUILTIN(__ui_text) {
     (void)self_;
     double size = phpn_to_float(argv[3]);
@@ -216,7 +216,7 @@ static const char *key_name(KeySym ks) {
     }
 }
 
-/* __ui_poll(timeout_ms) — keyingi hodisa (massiv) yoki null */
+/* __ui_poll(timeout_ms) — the next event (array) or null */
 PHPN_BUILTIN(__ui_poll) {
     (void)self_; (void)argc;
     int64_t timeout = phpn_to_int(argv[0]);
@@ -292,10 +292,10 @@ PHPN_BUILTIN(__ui_close) {
     return PHPN_NULL;
 }
 
-/* ekran klaviaturasi faqat mobil platformalarda */
+/* the on-screen keyboard exists only on mobile platforms */
 PHPN_BUILTIN(__ui_keyboard) { (void)self_; (void)argc; (void)argv; return PHPN_NULL; }
 
-/* ---------- kesish va rasmlar (UI 2.0) ---------- */
+/* ---------- clipping and images (UI 2.0) ---------- */
 
 PHPN_BUILTIN(__ui_clip) {
     (void)self_; (void)argc;

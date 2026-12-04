@@ -1,15 +1,15 @@
 <?php
-// phpn: PHP'da yozilgan HTTP/1.1 + WebSocket server (socketlar ustida, hodisalar sikli, ixtiyoriy ko'p jarayon).
-// Foydalanish:
+// phpn: HTTP/1.1 + WebSocket server written in PHP (on raw sockets, event loop, optional multi-process).
+// Usage:
 //   $app = new Phpn\Http\Server();
-//   $app->get('/salom/{ism}', fn (Request $r) => ['salom' => $r->params['ism']]);
+//   $app->get('/hello/{name}', fn (Request $r) => ['hello' => $r->params['name']]);
 //   $app->listen('127.0.0.1', 8080);
 
 namespace Phpn\Http;
 
 final class Request
 {
-    /** @var array<string, string> yo'l parametrlari: /vazifa/{id} */
+    /** @var array<string, string> route parameters: /task/{id} */
     public array $params = [];
 
     public function __construct(
@@ -32,7 +32,7 @@ final class Request
         return json_decode($this->body, true);
     }
 
-    /** query, form (x-www-form-urlencoded) yoki JSON tanasidan qiymat */
+    /** value from the query, form (x-www-form-urlencoded) or JSON body */
     public function input(string $key, mixed $default = null): mixed
     {
         if (array_key_exists($key, $this->query)) {
@@ -47,20 +47,20 @@ final class Request
         return $form[$key] ?? $default;
     }
 
-    /** Content-Type ko'rsatilmagan, lekin tana JSON ko'rinishida (curl -d '{...}') */
+    /** no Content-Type given, but the body looks like JSON (curl -d '{...}') */
     private function looksJson(): bool
     {
         $b = ltrim($this->body);
         return $b !== '' && ($b[0] === '{' || $b[0] === '[') && !str_contains((string)$this->header('content-type', ''), 'multipart');
     }
 
-    /** query satridan qiymat: $r->query('sahifa', 1) */
+    /** value from the query string: $r->query('page', 1) */
     public function query(string $key, mixed $default = null): mixed
     {
         return $this->query[$key] ?? $default;
     }
 
-    /** barcha kiritilgan ma'lumotlar (query + forma/JSON tanasi) */
+    /** all input (query + form/JSON body) */
     public function all(): array
     {
         $type = (string)$this->header('content-type', '');
@@ -74,16 +74,16 @@ final class Request
     }
 
     /**
-     * Tekshiruv: $r->validate(matn: 'required|max:200', tayyor: 'bool').
-     * Xato bo'lsa — 422 va maydonlar bo'yicha xabarlar; aks holda tozalangan qiymatlar.
-     * Qoidalar: required, string, int, float, bool, email, min:N, max:N, in:a,b,c
+     * Validation: $r->validate(text: 'required|max:200', done: 'bool').
+     * On failure — 422 with per-field messages; otherwise the cleaned values.
+     * Rules: required, string, int, float, bool, email, min:N, max:N, in:a,b,c
      */
     public function validate(...$rules): array
     {
         [$out, $errors] = validate_rules($this->all(), $rules);
         if ($errors) {
-            $e = new HttpError("Ma'lumotlar noto'g'ri", 422);
-            $e->data = ['maydonlar' => $errors];
+            $e = new HttpError('Validation failed', 422);
+            $e->data = ['errors' => $errors];
             throw $e;
         }
         return $out;
@@ -146,7 +146,7 @@ final class Response
 
 final class HttpError extends \RuntimeException
 {
-    /** javobga qo'shiladigan qo'shimcha maydonlar */
+    /** extra fields added to the response */
     public array $data = [];
 }
 
@@ -184,7 +184,7 @@ class Server
         return $this->route('PATCH', $pattern, $handler);
     }
 
-    /** /vazifa/{id} -> #^/vazifa/(?P<id>[^/]+)$# */
+    /** /task/{id} -> #^/task/(?P<id>[^/]+)$# */
     public function route(string $method, string $pattern, callable|array $handler): static
     {
         $names = [];
@@ -196,23 +196,23 @@ class Server
         return $this;
     }
 
-    /** handler'ni callable'ga aylantirish ([Klass::class, 'metod'] — Phpn\Server'da) */
+    /** turn a handler into a callable ([Klass::class, 'method'] — handled in Phpn\Server) */
     protected function handler(callable|array $h): callable
     {
         if (is_callable($h)) {
             return $h;
         }
-        throw new \InvalidArgumentException('handler callable emas');
+        throw new \InvalidArgumentException('handler is not callable');
     }
 
-    /** Oraliq qatlam: fn (Request $r, callable $next): Response */
+    /** Middleware: fn (Request $r, callable $next): Response */
     public function use(callable $mw): static
     {
         $this->middleware[] = $mw;
         return $this;
     }
 
-    /** So'rovni qayta ishlash (tarmoqsiz ham chaqirsa bo'ladi — testlar uchun qulay) */
+    /** Handle a request (can be called without the network — handy for tests) */
     public function handle(Request $req): Response
     {
         $core = function (Request $req): Response {
@@ -231,9 +231,9 @@ class Server
                 return self::toResponse($handler($req));
             }
             if ($allowed) {
-                return Response::json(['xato' => 'Metod ruxsat etilmagan'], 405)->header('Allow', implode(', ', array_unique($allowed)));
+                return Response::json(['error' => 'Method not allowed'], 405)->header('Allow', implode(', ', array_unique($allowed)));
             }
-            return Response::json(['xato' => 'Topilmadi', 'yol' => $req->path], 404);
+            return Response::json(['error' => 'Not found', 'path' => $req->path], 404);
         };
         $chain = $core;
         foreach (array_reverse($this->middleware) as $mw) {
@@ -243,10 +243,10 @@ class Server
         try {
             return $chain($req);
         } catch (HttpError $e) {
-            return Response::json(['xato' => $e->getMessage()] + $e->data, $e->getCode() ?: 400);
+            return Response::json(['error' => $e->getMessage()] + $e->data, $e->getCode() ?: 400);
         } catch (\Throwable $e) {
             fwrite(STDERR, get_class($e) . ': ' . $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
-            return Response::json(['xato' => 'Server ichki xatosi'], 500);
+            return Response::json(['error' => 'Internal server error'], 500);
         }
     }
 
@@ -256,7 +256,7 @@ class Server
             return $r;
         }
         if ($r === null) {
-            return Response::json(['xato' => 'Topilmadi'], 404);
+            return Response::json(['error' => 'Not found'], 404);
         }
         if ($r === true) {
             return new Response('', 204, []);
@@ -267,20 +267,20 @@ class Server
         return Response::html((string)$r);
     }
 
-    /** @var array<string, array{0: ?callable, 1: ?callable, 2: ?callable}> WebSocket yo'llari */
+    /** @var array<string, array{0: ?callable, 1: ?callable, 2: ?callable}> WebSocket routes */
     private array $wsRoutes = [];
-    /** @var array<int, Conn> ochiq ulanishlar */
+    /** @var array<int, Conn> open connections */
     private array $conns = [];
-    /** @var list<array{0: float, 1: float, 2: callable}> davriy vazifalar: [keyingi vaqt, oraliq, fn] */
+    /** @var list<array{0: float, 1: float, 2: callable}> periodic tasks: [next run, interval, fn] */
     private array $timers = [];
-    /** ko'p jarayonli rejimda shu ishchining raqami (1..n), aks holda 0 */
+    /** this worker's number (1..n) in multi-process mode, otherwise 0 */
     public int $worker = 0;
-    /** bitta keep-alive ulanishda eng ko'p so'rov va kutish vaqti (soniya) */
+    /** max requests per keep-alive connection and idle timeout (seconds) */
     public int $keepAliveMax = 1000;
     public int $idleTimeout = 15;
 
     /**
-     * WebSocket yo'li: $onMessage(WebSocket $ws, string $xabar), $onOpen(WebSocket $ws), $onClose(WebSocket $ws, int $kod)
+     * WebSocket route: $onMessage(WebSocket $ws, string $message), $onOpen(WebSocket $ws), $onClose(WebSocket $ws, int $code)
      */
     public function ws(string $path, ?callable $onMessage = null, ?callable $onOpen = null, ?callable $onClose = null): static
     {
@@ -288,7 +288,7 @@ class Server
         return $this;
     }
 
-    /** @return list<WebSocket> shu ishchidagi ochiq WebSocket ulanishlar (yo'l bo'yicha filtr) */
+    /** @return list<WebSocket> open WebSocket connections in this worker (optionally filtered by path) */
     public function clients(?string $path = null): array
     {
         $out = [];
@@ -300,7 +300,7 @@ class Server
         return $out;
     }
 
-    /** Hammaga yuborish (shu ishchi ichida) */
+    /** Send to everyone (within this worker) */
     public function broadcast(string $path, string $message, ?WebSocket $except = null): int
     {
         $n = 0;
@@ -312,7 +312,7 @@ class Server
         return $n;
     }
 
-    /** Davriy vazifa: har $seconds soniyada $fn() */
+    /** Periodic task: $fn() every $seconds seconds */
     public function every(float $seconds, callable $fn): static
     {
         $this->timers[] = [microtime(true) + $seconds, $seconds, $fn];
@@ -320,40 +320,40 @@ class Server
     }
 
     /**
-     * Tinglash (hodisalar sikli: keep-alive, bir vaqtda ko'p ulanish, WebSocket).
-     * $maxRequests — shuncha HTTP so'rovdan keyin to'xtash (null — cheksiz; ko'p jarayonda — har bir ishchi uchun).
-     * $onReady($address) — tayyor bo'lganda. $workers > 1 — shuncha jarayon bitta portni birga tinglaydi
-     * (asosiy jarayon nazoratchi: qulagan ishchini qayta ishga tushiradi, Ctrl+C da hammasini to'xtatadi).
+     * Listen (event loop: keep-alive, many concurrent connections, WebSocket).
+     * $maxRequests — stop after this many HTTP requests (null — unlimited; in multi-process mode — per worker).
+     * $onReady($address) — called when ready. $workers > 1 — that many processes share one port
+     * (the main process supervises: restarts crashed workers, stops them all on Ctrl+C).
      */
     public function listen(string $host = '127.0.0.1', int $port = 8080, ?int $maxRequests = null, ?callable $onReady = null, int $workers = 1): void
     {
         $multi = $workers > 1 && function_exists('__prefork');
         $server = $multi ? __sock_server("tcp://$host:$port", 511, true) : stream_socket_server("tcp://$host:$port", $errno, $errstr);
         if ($server === false) {
-            throw new \RuntimeException("Tinglab bo'lmadi $host:$port" . ($multi ? '' : " — $errstr"));
+            throw new \RuntimeException("Cannot listen on $host:$port" . ($multi ? '' : " — $errstr"));
         }
         $addr = stream_socket_get_name($server, false);
         if ($onReady !== null) {
             $onReady($addr);
         } elseif ($this->log) {
-            fwrite(STDERR, "phpn http: http://$addr da tinglanmoqda" . ($workers > 1 ? " ($workers ta jarayon)" : '') . "\n");
+            fwrite(STDERR, "phpn http: listening on http://$addr" . ($workers > 1 ? " ($workers processes)" : '') . "\n");
         }
         if ($multi) {
-            // har bir ishchi o'z SO_REUSEPORT socketini ochadi: yadro ulanishlarni teng taqsimlaydi
-            // ("thundering herd" yo'q); nazoratchi o'zinikini ishchilar ishga tushgach yopadi
+            // each worker opens its own SO_REUSEPORT socket: the kernel balances connections evenly
+            // (no "thundering herd"); the supervisor closes its own once the workers have started
             $real = (int)substr($addr, strrpos($addr, ':') + 1);
             $bindHost = str_contains($host, ':') && !str_starts_with($host, '[') ? "[$host]" : $host;
             $this->worker = __prefork($workers, fn () => fclose($server));
             if ($this->worker === 0) {
-                return; // nazoratchi: ishchilar tugadi
+                return; // supervisor: workers have finished
             }
             if (is_resource($server)) {
-                fclose($server); // qayta tug'ilgan ishchida u allaqachon yopiq
+                fclose($server); // already closed in a respawned worker
             }
             $server = __sock_server("tcp://$bindHost:$real", 511, true);
             if ($server === false) {
                 [, $msg] = __sock_error();
-                throw new \RuntimeException("Ishchi {$this->worker}: tinglab bo'lmadi — $msg");
+                throw new \RuntimeException("Worker {$this->worker}: cannot listen — $msg");
             }
         }
         stream_set_blocking($server, false);
@@ -430,7 +430,7 @@ class Server
         @fclose($c->sock);
     }
 
-    /** foydalanuvchi kodidagi xato butun serverni yiqitmasin */
+    /** an error in user code must not bring down the whole server */
     private function guard(callable $fn): void
     {
         try {
@@ -459,7 +459,7 @@ class Server
             }
             $len = (int)($headers['content-length'] ?? 0);
             if (strlen($c->buf) < $end + 4 + $len) {
-                return; // tana hali to'liq kelmadi
+                return; // body not fully received yet
             }
             $body = substr($c->buf, $end + 4, $len);
             $c->buf = (string)substr($c->buf, $end + 4 + $len);
@@ -513,7 +513,7 @@ class Server
         @fwrite($c->sock, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n");
         $c->ws = new WebSocket($c->id, $req, $c->sock);
         if ($this->log) {
-            fwrite(STDERR, ($this->worker ? "[{$this->worker}] " : '') . "WS {$req->path} ochildi ({$c->peer})\n");
+            fwrite(STDERR, ($this->worker ? "[{$this->worker}] " : '') . "WS {$req->path} opened ({$c->peer})\n");
         }
         $cb = $this->wsRoutes[$req->path][0] ?? null;
         if ($cb !== null) {
@@ -575,7 +575,7 @@ class Server
             $c->buf = (string)substr($b, $off + $len);
             $fin = ($b0 & 0x80) !== 0;
             $op = $b0 & 0x0F;
-            if ($op === 0x8) { // yopish
+            if ($op === 0x8) { // close
                 $code = strlen($payload) >= 2 ? (ord($payload[0]) << 8) | ord($payload[1]) : 1005;
                 $ws->closeCode = $code;
                 $ws->close($code === 1005 ? 1000 : $code);
@@ -613,7 +613,7 @@ class Server
     }
 }
 
-/** @internal bitta TCP ulanish holati */
+/** @internal state of a single TCP connection */
 final class Conn
 {
     public string $buf = '';
@@ -627,11 +627,11 @@ final class Conn
     }
 }
 
-/** WebSocket ulanishi (RFC 6455, server tomoni) */
+/** WebSocket connection (RFC 6455, server side) */
 final class WebSocket
 {
     public const MAX_MESSAGE = 16777216;
-    /** foydalanuvchi ma'lumotlari (masalan, ism) */
+    /** user data (e.g. a name) */
     public array $data = [];
     public bool $open = true;
     public ?int $closeCode = null;
@@ -662,7 +662,7 @@ final class WebSocket
         return @fwrite($this->sock, $bytes) === strlen($bytes);
     }
 
-    /** server kadri (niqobsiz) */
+    /** server frame (unmasked) */
     public static function frame(int $op, string $payload): string
     {
         $len = strlen($payload);

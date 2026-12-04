@@ -8,20 +8,20 @@ class ValidationError extends InvalidArgumentException
     public function getField(): string { return $this->field; }
 }
 
-function tekshir(array $user): void
+function validate(array $user): void
 {
-    if (!isset($user['ism'])) throw new ValidationError("Ism kerak", 'ism');
-    if ($user['yosh'] < 18) throw new RangeException("Yosh kichik: {$user['yosh']}");
-    echo "OK: {$user['ism']}\n";
+    if (!isset($user['name'])) throw new ValidationError("Name is required", 'name');
+    if ($user['age'] < 18) throw new RangeException("Too young: {$user['age']}");
+    echo "OK: {$user['name']}\n";
 }
 
-foreach ([['ism' => 'Ali', 'yosh' => 20], ['yosh' => 30], ['ism' => 'Vali', 'yosh' => 10]] as $u) {
+foreach ([['name' => 'Ali', 'age' => 20], ['age' => 30], ['name' => 'Vali', 'age' => 10]] as $u) {
     try {
-        tekshir($u);
+        validate($u);
     } catch (ValidationError $e) {
         echo get_class($e), ": ", $e->getMessage(), " (", $e->getField(), ", ", $e->getCode(), ")\n";
     } catch (LogicException | RuntimeException $e) {
-        echo "Boshqa: ", get_class($e), " - ", $e->getMessage(), "\n";
+        echo "Other: ", get_class($e), " - ", $e->getMessage(), "\n";
     } finally {
         echo "finally\n";
     }
@@ -29,40 +29,40 @@ foreach ([['ism' => 'Ali', 'yosh' => 20], ['yosh' => 30], ['ism' => 'Vali', 'yos
 
 function f($n) {
     try {
-        if ($n == 0) return "nol";
-        if ($n == 1) throw new Exception("bir");
-        return "boshqa";
+        if ($n == 0) return "zero";
+        if ($n == 1) throw new Exception("one");
+        return "other";
     } catch (Exception $e) {
-        return "ushlandi: " . $e->getMessage();
+        return "caught: " . $e->getMessage();
     } finally {
         echo "[f($n) finally] ";
     }
 }
 echo f(0), "\n", f(1), "\n", f(2), "\n";
 
-// ichma-ich va qayta otish
+// nested and rethrow
 try {
     try {
-        throw new RuntimeException("ichki", 5);
+        throw new RuntimeException("inner", 5);
     } catch (RuntimeException $e) {
-        echo "ichki ushlandi\n";
-        throw new LogicException("tashqi", 0, $e);
+        echo "inner caught\n";
+        throw new LogicException("outer", 0, $e);
     } finally {
-        echo "ichki finally\n";
+        echo "inner finally\n";
     }
 } catch (Exception $e) {
     echo $e->getMessage(), " <- ", $e->getPrevious()->getMessage(), " ", $e->getPrevious()->getCode(), "\n";
 }
 
-// runtime xatolar ham exception
+// runtime errors are exceptions too
 try { echo intdiv(1, 0); } catch (DivisionByZeroError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
 try { echo 1 % 0; } catch (DivisionByZeroError $e) { echo $e->getMessage(), "\n"; }
-try { $x = null; $x->metod(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { $x = null; $x->method(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
 try { echo "abc" * 2; } catch (TypeError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
 try { echo match(99) { 1 => 'a' }; } catch (\UnhandledMatchError $e) { echo $e->getMessage(), "\n"; }
-try { $cls = "DateTimeYoq"; new $cls(); } catch (Error $e) { echo "Error: ", $e->getMessage(), "\n"; } catch (Throwable $t) { echo "throwable\n"; }
+try { $cls = "DateTimeMissing"; new $cls(); } catch (Error $e) { echo "Error: ", $e->getMessage(), "\n"; } catch (Throwable $t) { echo "throwable\n"; }
 
-// sikl ichida break/continue bilan finally
+// finally with break/continue inside a loop
 for ($i = 0; $i < 4; $i++) {
     try {
         if ($i == 1) continue;
@@ -74,36 +74,36 @@ for ($i = 0; $i < 4; $i++) {
 }
 echo "\n";
 
-// throw ifoda sifatida
-function ism(?string $s): string { return $s ?? throw new InvalidArgumentException("null"); }
-try { echo ism("Ali"), " "; echo ism(null); } catch (InvalidArgumentException $e) { echo "xato: ", $e->getMessage(), "\n"; }
+// throw as an expression
+function name(?string $s): string { return $s ?? throw new InvalidArgumentException("null"); }
+try { echo name("Ali"), " "; echo name(null); } catch (InvalidArgumentException $e) { echo "error: ", $e->getMessage(), "\n"; }
 
-// exception obyekti
-$e = new Exception("xabar", 42);
+// exception object
+$e = new Exception("message", 42);
 echo $e->getMessage(), " ", $e->getCode(), " ", $e->getLine(), " ", basename($e->getFile()), " ", $e instanceof Throwable ? "throwable" : "", "\n";
 $lines = explode("\n", (string)$e);
 echo str_replace(__FILE__, 'FILE', $lines[0]), "\n";
 
-class Resurs
+class Resource
 {
     public static array $log = [];
-    public function __construct(private string $nom) { self::$log[] = "ochildi:$nom"; }
-    public function ishlat(bool $xato) { if ($xato) throw new RuntimeException("$this->nom buzildi"); return "$this->nom ishladi"; }
+    public function __construct(private string $name) { self::$log[] = "opened:$name"; }
+    public function use(bool $fail) { if ($fail) throw new RuntimeException("$this->name failed"); return "$this->name worked"; }
 }
-function ishlov(bool $xato) {
-    $r = new Resurs($xato ? 'B' : 'A');
+function process(bool $fail) {
+    $r = new Resource($fail ? 'B' : 'A');
     try {
-        return $r->ishlat($xato);
+        return $r->use($fail);
     } finally {
-        Resurs::$log[] = "yopildi";
+        Resource::$log[] = "closed";
     }
 }
-echo ishlov(false), "\n";
-try { ishlov(true); } catch (RuntimeException $e) { echo $e->getMessage(), "\n"; }
-echo implode(",", Resurs::$log), "\n";
+echo process(false), "\n";
+try { process(true); } catch (RuntimeException $e) { echo $e->getMessage(), "\n"; }
+echo implode(",", Resource::$log), "\n";
 
 $count = 0;
-function rekursiv($n) { global $count; $count++; if ($n == 0) throw new OverflowException("tub"); try { rekursiv($n - 1); } finally { } }
-try { rekursiv(50); } catch (OverflowException $e) { echo "chuqurlik $count\n"; }
-echo "oxiri\n";
-throw new LogicException("ushlanmagan");
+function recurse($n) { global $count; $count++; if ($n == 0) throw new OverflowException("bottom"); try { recurse($n - 1); } finally { } }
+try { recurse(50); } catch (OverflowException $e) { echo "depth $count\n"; }
+echo "end\n";
+throw new LogicException("uncaught");

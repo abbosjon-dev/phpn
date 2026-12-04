@@ -1,0 +1,338 @@
+<?php
+// phpn models (Active Record on top of db()) and migrations.
+//
+//   class Task extends Model                  // table: tasks (or const TABLE = '...')
+//   {
+//       public int $id = 0;
+//       public string $title = '';
+//       public bool $done = false;
+//   }
+//
+//   Task::all();  Task::find(3);  Task::where('done', false)->latest()->get();
+//   $t = Task::create(title: 'Buy milk');  $t->done = true;  $t->save();  $t->delete();
+//
+// Migrations: database/migrations/2026_12_04_000001_create_tasks_table.php (phpn make:migration create_tasks_table)
+//   class CreateTasksTable extends Migration
+//   {
+//       public function up(Db $db): void { $db->table('tasks', id: 'pk', title: 'text', done: 'bool = false'); }
+//       public function down(Db $db): void { $db->drop('tasks'); }
+//   }
+// Pending migrations run automatically when the database is opened (db(), new Server(db: ...)).
+
+namespace Phpn;
+
+use Phpn\Http\HttpError;
+use Phpn\Web\Db;
+use Phpn\Web\Query;
+
+abstract class Model implements \JsonSerializable
+{
+    /** table name; '' — the class name in snake_case plural (Task -> tasks, OrderItem -> order_items) */
+    const TABLE = '';
+
+    public int $id = 0;
+
+    /** new Task(title: 'Buy milk') — not saved until save() */
+    public function __construct(...$attributes)
+    {
+        $this->fill($attributes);
+    }
+
+    public static function table(): string
+    {
+        if (static::TABLE !== '') {
+            return static::TABLE;
+        }
+        $short = substr((string)strrchr('\\' . static::class, '\\'), 1);
+        $snake = strtolower((string)preg_replace('/(?<=[a-z0-9])([A-Z])/', '_$1', $short));
+        return match (true) {
+            str_ends_with($snake, 'y') && !preg_match('/[aeiou]y$/', $snake) => substr($snake, 0, -1) . 'ies',
+            (bool)preg_match('/(s|x|z|ch|sh)$/', $snake) => $snake . 'es',
+            default => $snake . 's',
+        };
+    }
+
+    public static function query(): ModelQuery
+    {
+        return new ModelQuery(static::class, db()->from(static::table()));
+    }
+
+    /** @return list<static> */
+    public static function all(): array
+    {
+        return static::query()->get();
+    }
+
+    public static function find(int|string $id): ?static
+    {
+        return static::query()->where('id', $id)->first();
+    }
+
+    /** 404 if not found */
+    public static function findOrFail(int|string $id): static
+    {
+        return static::find($id) ?? throw new HttpError('Not found', 404);
+    }
+
+    public static function where(string|array $col, mixed $op = null, mixed $val = "\0phpn:none"): ModelQuery
+    {
+        return static::query()->where($col, $op, $val);
+    }
+
+    public static function latest(string $col = 'id'): ModelQuery
+    {
+        return static::query()->latest($col);
+    }
+
+    public static function count(): int
+    {
+        return static::query()->count();
+    }
+
+    /** Task::create(title: 'Buy milk') — inserts and returns the saved model */
+    public static function create(...$data): static
+    {
+        if (count($data) === 1 && isset($data[0]) && is_array($data[0])) {
+            $data = $data[0];
+        }
+        return static::hydrate(db()->from(static::table())->create($data));
+    }
+
+    /** row (array) -> model; unknown columns are ignored, values are cast to the property types */
+    public static function hydrate(array $row): static
+    {
+        $cls = static::class;
+        $m = new $cls();
+        return $m->fill($row);
+    }
+
+    public function fill(array $data): static
+    {
+        foreach ($data as $k => $v) {
+            if (!property_exists($this, $k)) {
+                continue;
+            }
+            $cur = $this->$k;
+            $this->$k = match (true) {
+                $v === null => $v,
+                is_bool($cur) => (bool)$v,
+                is_int($cur) => (int)$v,
+                is_float($cur) => (float)$v,
+                is_string($cur) => is_array($v) ? json_encode($v) : (string)$v,
+                is_array($cur) => is_array($v) ? $v : (json_decode((string)$v, true) ?? []),
+                default => $v,
+            };
+        }
+        return $this;
+    }
+
+    /** insert (id = 0) or update; returns $this with fresh values from the database */
+    public function save(): static
+    {
+        $data = $this->toArray();
+        unset($data['id']);
+        $q = db()->from(static::table());
+        if ($this->id === 0) {
+            return $this->fill($q->create($data));
+        }
+        $q->update($this->id, $data);
+        return $this;
+    }
+
+    public function update(...$data): static
+    {
+        if (count($data) === 1 && isset($data[0]) && is_array($data[0])) {
+            $data = $data[0];
+        }
+        return $this->fill($data)->save();
+    }
+
+    public function delete(): bool
+    {
+        return $this->id !== 0 && db()->from(static::table())->delete($this->id) > 0;
+    }
+
+    /** reload from the database */
+    public function refresh(): static
+    {
+        $row = db()->from(static::table())->find($this->id);
+        return $row !== null ? $this->fill($row) : $this;
+    }
+
+    /** public properties as an array (also what json_encode / API responses use) */
+    public function toArray(): array
+    {
+        return get_object_vars($this);
+    }
+
+    public function jsonSerialize(): mixed
+    {
+        return $this->toArray();
+    }
+}
+
+/** Query builder that returns models: Task::where('done', false)->latest()->page(2)->get() */
+final class ModelQuery
+{
+    public function __construct(private string $model, private Query $q)
+    {
+    }
+
+    private function with(Query $q): ModelQuery
+    {
+        return new ModelQuery($this->model, $q);
+    }
+
+    public function where(string|array $col, mixed $op = null, mixed $val = "\0phpn:none"): ModelQuery
+    {
+        return $this->with($this->q->where($col, $op, $val));
+    }
+
+    public function search(string $col, string $text): ModelQuery
+    {
+        return $this->with($this->q->search($col, $text));
+    }
+
+    public function orderBy(string $col, string $dir = 'asc'): ModelQuery
+    {
+        return $this->with($this->q->orderBy($col, $dir));
+    }
+
+    public function latest(string $col = 'id'): ModelQuery
+    {
+        return $this->with($this->q->latest($col));
+    }
+
+    public function oldest(string $col = 'id'): ModelQuery
+    {
+        return $this->with($this->q->oldest($col));
+    }
+
+    public function limit(int $n, int $offset = 0): ModelQuery
+    {
+        return $this->with($this->q->limit($n, $offset));
+    }
+
+    public function page(int $n, int $per = 20): ModelQuery
+    {
+        return $this->with($this->q->page($n, $per));
+    }
+
+    /** @return list<Model> */
+    public function get(): array
+    {
+        $cls = $this->model;
+        $out = [];
+        foreach ($this->q->all() as $row) {
+            $out[] = $cls::hydrate($row);
+        }
+        return $out;
+    }
+
+    public function all(): array
+    {
+        return $this->get();
+    }
+
+    public function first(): ?Model
+    {
+        $row = $this->q->first();
+        $cls = $this->model;
+        return $row === null ? null : $cls::hydrate($row);
+    }
+
+    public function count(): int
+    {
+        return $this->q->count();
+    }
+
+    public function exists(): bool
+    {
+        return $this->q->exists();
+    }
+
+    public function update(...$data): int
+    {
+        return $this->q->update(...$data);
+    }
+
+    public function delete(): int
+    {
+        return $this->q->delete();
+    }
+
+    public function pluck(string $col): array
+    {
+        return $this->q->pluck($col);
+    }
+}
+
+/** one schema change; files in database/migrations/ run in name order, each only once */
+abstract class Migration
+{
+    abstract public function up(Db $db): void;
+
+    public function down(Db $db): void
+    {
+    }
+}
+
+final class Migrator
+{
+    /** @var array<string, \Closure(): Migration> name -> factory (filled by the project bootstrap) */
+    public static array $migrations = [];
+
+    /** runs pending migrations; returns the names that ran */
+    public static function migrate(Db $db): array
+    {
+        if (!self::$migrations) {
+            return [];
+        }
+        $done = self::applied($db);
+        $batch = (int)($db->sql('SELECT MAX(batch) AS b FROM migrations')[0]['b'] ?? 0) + 1;
+        $ran = [];
+        $names = array_keys(self::$migrations);
+        sort($names);
+        foreach ($names as $name) {
+            if (isset($done[$name])) {
+                continue;
+            }
+            $db->transaction(function (Db $db) use ($name, $batch) {
+                (self::$migrations[$name])()->up($db);
+                $db->sql('INSERT INTO migrations (name, batch) VALUES (?, ?)', [$name, $batch]);
+            });
+            $ran[] = $name;
+        }
+        return $ran;
+    }
+
+    /** undoes the last batch; returns the names that were rolled back */
+    public static function rollback(Db $db): array
+    {
+        self::applied($db);
+        $rows = $db->sql('SELECT name FROM migrations WHERE batch = (SELECT MAX(batch) FROM migrations) ORDER BY name DESC');
+        $out = [];
+        foreach ($rows as $r) {
+            $name = $r['name'];
+            $db->transaction(function (Db $db) use ($name) {
+                if (isset(self::$migrations[$name])) {
+                    (self::$migrations[$name])()->down($db);
+                }
+                $db->sql('DELETE FROM migrations WHERE name = ?', [$name]);
+            });
+            $out[] = $name;
+        }
+        return $out;
+    }
+
+    /** @return array<string, int> applied migration -> batch */
+    public static function applied(Db $db): array
+    {
+        $db->pdo->exec('CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY, batch INTEGER NOT NULL, ran INTEGER NOT NULL DEFAULT (strftime(\'%s\',\'now\')))');
+        $out = [];
+        foreach ($db->sql('SELECT name, batch FROM migrations') as $r) {
+            $out[$r['name']] = (int)$r['batch'];
+        }
+        return $out;
+    }
+}

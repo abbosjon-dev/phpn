@@ -1,43 +1,43 @@
 <?php
 // phpn kit (UI): app(), go(), back(), toast(), Theme(), form(), reload()
 
-/** joriy ilova: app()->dark = true; app()->version */
+/** current app: app()->dark = true; app()->version */
 function app(): \Phpn\View\Host
 {
     return \Phpn\View\Host::$cur;
 }
 
-/** sahifaga o'tish: go("/vazifa/3") */
+/** navigate to a page: go("/task/3") */
 function go(string $path): void
 {
     \Phpn\View\Host::$cur->go($path);
 }
 
-/** oldingi sahifaga qaytish */
+/** go back to the previous page */
 function back(): void
 {
     \Phpn\View\Host::$cur->back();
 }
 
-/** qisqa xabar ekran pastida */
+/** short message at the bottom of the screen */
 function toast(string $msg): void
 {
     \Phpn\View\Host::$cur?->toast($msg);
 }
 
-/** ilova mavzusi: Theme(primary: '#7C3AED', radius: 14)->with(fon: '#FAFAFF') */
+/** app theme: Theme(primary: '#7C3AED', radius: 14)->with(bg: '#FAFAFF') */
 function Theme(...$v): \Phpn\View\ThemeData
 {
     return new \Phpn\View\ThemeData($v);
 }
 
-/** forma: form(matn: 'required|max:200', email: 'email') */
+/** form: form(text: 'required|max:200', email: 'email') */
 function form(...$rules): \Phpn\View\Form
 {
     return new \Phpn\View\Form($rules);
 }
 
-/** {await} bloklarini qayta yuklash */
+/** reload {await} blocks */
 function reload(string $prefix = ''): void
 {
     \Phpn\View\View::reload($prefix);

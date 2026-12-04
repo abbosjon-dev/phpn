@@ -1,160 +1,191 @@
 # phpn
 
-PHP kodini C orqali **native binary**ga aylantiruvchi kompilyator. Interpretator kerak emas.
-Bitta manbadan Linux, Windows, macOS desktop dasturi, Android ilovasi (APK/AAB) va server yig'iladi.
+A compiler that turns PHP code into a **native binary** via C. No interpreter is needed.
+One codebase builds a Linux, Windows or macOS desktop app, an Android app (APK/AAB), a web app (WebAssembly) and a server.
 
-**[Hujjatlar →](docs/index.md)**
+**[Documentation →](docs/index.md)**
 
-![Vazifalar ilovasi](docs/screenshots/vazifalar-v2.png)
+![Tasks app](docs/screenshots/tasks-app.png)
 
-## Tez boshlash
+## Quick start
 
 ```bash
 git clone https://github.com/abbosjon-dev/phpn && cd phpn
-bin/phpn run examples/salom.php                # konsol dastur
-bin/phpn run examples/vazifalar                # UI ilova (main.php)
-bin/phpn run examples/vazifalar/server.php     # server (http://localhost:8080)
-bin/phpn apk examples/vazifalar/main.php       # Android APK
-bin/phpn new mening-ilovam                     # yangi loyiha
+bin/phpn run examples/hello.php            # console program
+bin/phpn run examples/tasks                # UI app (main.php)
+bin/phpn run examples/tasks/server.php     # server (http://localhost:8080)
+bin/phpn apk examples/tasks/main.php       # Android APK
+bin/phpn build examples/tasks --target web -o dist/index.html   # browser (WebAssembly)
+bin/phpn new my-app                        # new project
 ```
 
-Talablar: PHP 8.1+, GCC yoki Clang. Batafsil: [O'rnatish](docs/boshlash.md).
+Requirements: PHP 8.1+, GCC or Clang. Details: [Installation](docs/getting-started.md).
 
-## Loyiha
+## Project
 
-Backend va mantiq — oddiy PHP. Ekranlar — `views/` dagi `.tpl` shablonlar.
+Backend and logic are plain PHP. Screens are `.tpl` templates in `views/`.
 
 ```
-mening-ilovam/
+my-app/
 ├── phpn.json          autoload: {"psr-4": {"App\\": "app/"}}
-├── main.php           ilova: App, store'lar, marshrutlar
-├── server.php         server: marshrutlar -> kontrollerlar
-├── app/               Models/, Stores/, Controllers/ (PHP klasslar)
+├── main.php           app: App, stores, routes
+├── server.php         server: routes -> controllers
+├── app/               Models/, Stores/, Controllers/ (PHP classes)
 ├── views/             pages/, components/ (UI), web/ (HTML)
-└── lang/              uz.json, en.json
+├── database/          migrations/ (run automatically once)
+├── lang/              en.json, uz.json
+└── tests/             *Test.php (phpn test)
 ```
 
 ```php
 <?php
 // main.php
 
-use App\Stores\VazifaStore;
+use App\Stores\TaskStore;
 use Phpn\App;
 
-$app = new App(title: 'Vazifalar', theme: Theme(primary: '#7C3AED'));
-$app->provide(new VazifaStore());
-$app->route('/', 'pages/Bosh');
-$app->route('/vazifa/{id}', 'pages/Tafsilot');
+$app = new App(title: 'Tasks', theme: Theme(primary: '#7C3AED'));
+$app->provide(new TaskStore());
+$app->route('/', 'pages/Home');
+$app->route('/task/{id}', 'pages/Detail');
 $app->run();
 ```
 
 ```php
 <?php
-// app/Stores/VazifaStore.php
+// app/Models/Task.php — the table comes from database/migrations/*_create_tasks_table.php
+
+namespace App\Models;
+
+use Phpn\Model;
+
+class Task extends Model
+{
+    public string $title = '';
+    public bool $done = false;
+}
+```
+
+```php
+<?php
+// app/Stores/TaskStore.php
 
 namespace App\Stores;
 
+use App\Models\Task;
 use Phpn\Store;
 
-class VazifaStore extends Store
+class TaskStore extends Store
 {
-    public array $vazifalar = [];
+    /** @var list<Task> */
+    public array $tasks = [];
 
     public function __construct()
     {
-        db()->table('vazifa', id: 'pk', matn: 'text', tayyor: 'bool = false');
-        $this->yukla();
+        $this->load();
     }
 
-    public function yukla(): void
+    public function load(): void
     {
-        $this->vazifalar = db()->vazifa->latest()->all();
+        $this->tasks = Task::latest()->get();
     }
 
-    public function qosh(string $matn): void
+    public function add(string $title): void
     {
-        db()->vazifa->create(matn: $matn);
-        $this->yukla();
+        Task::create(title: $title);
+        $this->load();
     }
 
-    public function ochir(int $id): void
+    public function remove(int $id): void
     {
-        db()->vazifa->delete($id);
-        $this->yukla();
+        Task::find($id)?->delete();
+        $this->load();
     }
 }
 ```
 
 ```smarty
-{* views/pages/Bosh.tpl *}
-{use VazifaStore as $vs}
-{state $yangi = ''}
+{* views/pages/Home.tpl *}
+{use TaskStore as $store}
+{state $title = ''}
 
 {scaffold}
-    {appbar title=t('ilova')}
+    {appbar title=t('app.title')}
     {body}
-        {input bind=$yangi hint=t('nima') enter=qosh}
-        {list $vs->vazifalar as $v refresh={$vs->yukla()}}
-            {card swipe={$vs->ochir($v.id)}}{text}{$v.matn}{/text}{/card}
+        {input bind=$title hint=t('new.hint') enter=add}
+        {list $store->tasks as $t refresh={$store->load()}}
+            {card swipe={$store->remove($t->id)}}{text}{$t->title}{/text}{/card}
         {/list}
     {/body}
 {/scaffold}
 
 {script}
-function qosh(): void
+function add(): void
 {
-    $vs->qosh($yangi);
-    $yangi = '';
+    $store->add($title);
+    $title = '';
 }
 {/script}
 ```
 
 ```php
 <?php
-// server.php — kontroller metodlari parametrlari nomi bo'yicha to'ldiriladi ({id}, query, JSON)
+// server.php — controller method parameters are bound by name ({id}, query, JSON)
 
-use App\Controllers\VazifaController;
+use App\Controllers\TaskController;
 use Phpn\Server;
 
-$server = new Server(port: 8080, db: 'vazifalar.db');
-$server->get('/api/vazifalar', [VazifaController::class, 'index']);
-$server->post('/api/vazifalar', [VazifaController::class, 'store']);
+$server = new Server(port: 8080, db: 'tasks.db');
+$server->get('/api/tasks', [TaskController::class, 'index']);
+$server->post('/api/tasks', [TaskController::class, 'store']);
 $server->run();
 ```
 
-Generatorlar: `phpn make:page`, `make:component`, `make:view`, `make:store`, `make:controller`, `make:model`.
-To'liq loyiha: [`examples/vazifalar`](examples/vazifalar), tuzilish: [Loyiha](docs/loyiha.md).
+```php
+<?php
+// tests/ApiTest.php — phpn test
 
-![Kod va natija](docs/screenshots/vazifalar-code.png)
+require __DIR__ . '/../server.php';
 
-## Target'lar
+test('creates a task', function () {
+    expect(post('/api/tasks', ['title' => 'Write tests']))->toHaveStatus(201)->toHaveJson(['done' => false]);
+});
+```
 
-| Target | Buyruq | Natija | Testlar |
+Generators: `phpn make:page`, `make:component`, `make:view`, `make:store`, `make:controller`, `make:model`,
+`make:migration`. Tests: `phpn test`. Hot reload: `phpn dev`.
+Full project: [`examples/tasks`](examples/tasks); layout: [Project](docs/project.md).
+
+![Code and result](docs/screenshots/tasks-code.png)
+
+## Targets
+
+| Target | Command | Output | Tests |
 |---|---|---|---|
 | Linux x86_64 | `phpn build main.php` | ELF | 35/35 (+ GC stress) |
-| Android ARM64 | `phpn apk`, `phpn aab` | APK, AAB, statik binary | 31/31 (qemu) |
-| Windows x64 | `--target windows-x64` | statik `.exe` | 31/31 (wine) |
+| Android ARM64 | `phpn apk`, `phpn aab` | APK, AAB, static binary | 31/31 (qemu) |
+| Windows x64 | `--target windows-x64` | static `.exe` | 31/31 (wine) |
 | macOS | `phpn build main.php` | Mach-O | CI |
-| iOS | — | rejada (Mac va Xcode kerak) | — |
-| Web | — | rejada (WebAssembly + canvas) | — |
+| iOS | — | planned (requires a Mac and Xcode) | — |
+| Web | `--target web` | `.html` + `.js` + `.wasm` (canvas, IndexedDB) | WEBTESTS (node) |
 
-ARM64/Windows'da 4 ta test faqat native (PostgreSQL/MySQL, `fork`).
+On ARM64/Windows, 4 tests are native-only (PostgreSQL/MySQL, `fork`).
 
-## Hujjatlar
+## Documentation
 
-| Bo'lim | Sahifalar |
+| Section | Pages |
 |---|---|
-| Boshlash | [O'rnatish](docs/boshlash.md) · [Buyruqlar](docs/cli.md) · [Loyiha tuzilishi](docs/loyiha.md) |
-| Til | [PHP qo'llab-quvvatlashi](docs/til/php.md) · [Standart kutubxona](docs/til/stdlib.md) · [Cheklovlar](docs/til/cheklovlar.md) |
-| UI | [Shablonlar](docs/ui/tpl.md) · [Vidjetlar](docs/ui/vidjetlar.md) · [Holat](docs/ui/holat.md) · [Formalar](docs/ui/formalar.md) · [Navigatsiya](docs/ui/navigatsiya.md) · [Imo-ishoralar](docs/ui/imo-ishoralar.md) · [i18n](docs/ui/i18n.md) · [Phpn\Ui](docs/ui/phpn-ui.md) |
-| Tarmoq | [HTTP klient](docs/tarmoq/http.md) · [Offline navbat](docs/tarmoq/navbat.md) · [WebSocket](docs/tarmoq/websocket.md) · [HTTPS](docs/tarmoq/tls.md) |
-| Server | [server.php](docs/server/server.md) · [HTTP server](docs/server/http-server.md) · [Ma'lumotlar bazasi](docs/server/db.md) |
-| Platformalar | [Linux](docs/platformalar/linux.md) · [Android](docs/platformalar/android.md) · [Windows](docs/platformalar/windows.md) · [macOS](docs/platformalar/macos.md) |
-| Vositalar | [Hot reload](docs/vositalar/hot-reload.md) · [Testlar](docs/vositalar/testlar.md) · [Xatolar](docs/vositalar/xatolar.md) · [Paketlar](docs/vositalar/paketlar.md) · [VS Code va CI](docs/vositalar/muharrir.md) |
-| Ichki | [Arxitektura](docs/ichki/arxitektura.md) · [Runtime](docs/ichki/runtime.md) · [Modullar](docs/ichki/modullar.md) |
+| Getting started | [Installation](docs/getting-started.md) · [Commands](docs/cli.md) · [Project structure](docs/project.md) |
+| Language | [PHP support](docs/language/php.md) · [Standard library](docs/language/stdlib.md) · [Limitations](docs/language/limitations.md) |
+| UI | [Templates](docs/ui/templates.md) · [Widgets](docs/ui/widgets.md) · [State](docs/ui/state.md) · [Forms](docs/ui/forms.md) · [Navigation](docs/ui/navigation.md) · [Gestures](docs/ui/gestures.md) · [i18n](docs/ui/i18n.md) · [Phpn\Ui](docs/ui/phpn-ui.md) |
+| Network | [HTTP client](docs/network/http.md) · [Offline queue](docs/network/queue.md) · [WebSocket](docs/network/websocket.md) · [HTTPS](docs/network/tls.md) |
+| Server | [server.php](docs/server/server.md) · [HTTP server](docs/server/http-server.md) · [Database](docs/server/database.md) |
+| Platforms | [Linux](docs/platforms/linux.md) · [Android](docs/platforms/android.md) · [Windows](docs/platforms/windows.md) · [macOS](docs/platforms/macos.md) |
+| Tools | [Hot reload](docs/tools/hot-reload.md) · [Testing](docs/tools/testing.md) · [Errors](docs/tools/errors.md) · [Packages](docs/tools/packages.md) · [VS Code and CI](docs/tools/editor.md) |
+| Internals | [Architecture](docs/internals/architecture.md) · [Runtime](docs/internals/runtime.md) · [Modules](docs/internals/modules.md) |
 
-Sayt sifatida: `pip install mkdocs-material && mkdocs serve`.
+To view as a site: `pip install mkdocs-material && mkdocs serve`.
 
-## Litsenziya
+## License
 
-[Apache 2.0](LICENSE). Uchinchi tomon: `stb_truetype.h`, `stb_image.h`, `stb_image_write.h` (Sean Barrett, public domain / MIT).
+[Apache 2.0](LICENSE). Third-party: `stb_truetype.h`, `stb_image.h`, `stb_image_write.h` (Sean Barrett, public domain / MIT).

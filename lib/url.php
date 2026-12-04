@@ -1,5 +1,5 @@
 <?php
-// phpn: URL funksiyalari (PHP'da yozilgan). Faqat ishlatilganda dasturga qo'shiladi.
+// phpn: URL functions (written in PHP). Only linked into the program when used.
 
 function rawurldecode(string $string): string
 {
@@ -19,7 +19,7 @@ function parse_str(string $string, &$result): void
         if ($key === '') {
             continue;
         }
-        // a[b][]=1 ko'rinishidagi kalitlar
+        // keys of the form a[b][]=1
         $p = strpos($key, '[');
         if ($p === false || $p === 0 || !str_ends_with($key, ']')) {
             $result[str_replace(['.', ' '], '_', $key)] = $val;

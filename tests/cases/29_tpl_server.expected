@@ -1,31 +1,31 @@
-POST /api/kitoblar -> 201 {"id":1,"nom":"O'tkan kunlar","muallif":"Abdulla Qodiriy","sahifa":1270,"oqildi":false}
-POST /api/kitoblar -> 201 {"id":2,"nom":"Mehrobdan chayon","muallif":"Abdulla Qodiriy","sahifa":420,"oqildi":false}
-POST /api/kitoblar -> 201 {"id":3,"nom":"Sariq devni minib","muallif":"Xudoyberdi To‘xtaboyev","sahifa":0,"oqildi":false}
-POST /api/kitoblar -> 422 {"xato":"Ma'lumotlar noto'g'ri","maydonlar":{"nom":"nom majburiy","sahifa":"sahifa butun son bo'lishi kerak"}}
-PATCH /api/kitoblar/2 -> 200 {"id":2,"nom":"Mehrobdan chayon","muallif":"Abdulla Qodiriy","sahifa":420,"oqildi":true}
-GET /api/kitoblar -> 200 [{"id":1,"nom":"O'tkan kunlar","muallif":"Abdulla Qodiriy","sahifa":1270,"oqildi":false},{"id":2,"nom":"Mehrobdan chayon","muallif":"Abdulla Qodiriy","sahifa":420,"oqildi":true}]
-GET /api/kitoblar?sahifa=2 -> 200 [{"id":3,"nom":"Sariq devni minib","muallif":"Xudoyberdi To‘xtaboyev","sahifa":0,"oqildi":false}]
-GET /api/kitoblar?q=chayon -> 200 [{"id":2,"nom":"Mehrobdan chayon","muallif":"Abdulla Qodiriy","sahifa":420,"oqildi":true}]
-GET /api/kitoblar/9 -> 404 {"xato":"Topilmadi"}
-DELETE /api/kitoblar/3 -> 204
-DELETE /api/kitoblar/3 -> 404 {"xato":"Topilmadi"}
-GET /admin/statistika -> 401 {"xato":"Avtorizatsiya kerak"}
-kalit bilan -> 200 {"jami":2,"oqilgan":1}
+POST /api/books -> 201 {"id":1,"title":"Gulliver's Travels","author":"Jonathan Swift","pages":1270,"finished":false}
+POST /api/books -> 201 {"id":2,"title":"A Tale of a Tub","author":"Jonathan Swift","pages":420,"finished":false}
+POST /api/books -> 201 {"id":3,"title":"The Little Prince","author":"Antoine de Saint‑Exupéry","pages":0,"finished":false}
+POST /api/books -> 422 {"error":"Validation failed","errors":{"title":"title is required","pages":"pages must be an integer"}}
+PATCH /api/books/2 -> 200 {"id":2,"title":"A Tale of a Tub","author":"Jonathan Swift","pages":420,"finished":true}
+GET /api/books -> 200 [{"id":1,"title":"Gulliver's Travels","author":"Jonathan Swift","pages":1270,"finished":false},{"id":2,"title":"A Tale of a Tub","author":"Jonathan Swift","pages":420,"finished":true}]
+GET /api/books?page=2 -> 200 [{"id":3,"title":"The Little Prince","author":"Antoine de Saint‑Exupéry","pages":0,"finished":false}]
+GET /api/books?q=Tub -> 200 [{"id":2,"title":"A Tale of a Tub","author":"Jonathan Swift","pages":420,"finished":true}]
+GET /api/books/9 -> 404 {"error":"Not found"}
+DELETE /api/books/3 -> 204
+DELETE /api/books/3 -> 404 {"error":"Not found"}
+GET /admin/stats -> 401 {"error":"Unauthorized"}
+with key -> 200 {"total":2,"finished":1}
 200 text/html; charset=utf-8 cors=*
-<html><head><title>Kitoblar &lt;ro&#039;yxati&gt;</title></head>
+<html><head><title>Books &lt;reader&#039;s list&gt;</title></head>
 <body>
-<h1>Kitoblar &lt;ro&#039;yxati&gt;</h1>
+<h1>Books &lt;reader&#039;s list&gt;</h1>
 
-<p>2 ta kitob — oz</p>
+<p>2 books — a few</p>
 <ul>
 
-<li class="birinchi">1/2 O&#039;tkan kunl… (Abdulla Qodiriy, 1 270 b.)</li>
+<li class="first">1/2 Gulliver&#039;s… (Jonathan Swift, 1,270 p.)</li>
 
-<li>2/2 Mehrobdan c… (Abdulla Qodiriy, 420 b.) ✓</li>
+<li>2/2 A Tale of a… (Jonathan Swift, 420 p.) ✓</li>
 
 </ul>
 <style>p { color: red }</style>
 <script>let x = 2;</script>
-<footer>© 2026 · KITOBLAR </footer>
+<footer>© 2026 · BOOKS </footer>
 </body></html>
 

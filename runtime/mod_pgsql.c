@@ -1,6 +1,6 @@
-/* phpn moduli: PostgreSQL (libpq). PHP qismi — lib/pdo_pgsql.php (PDO drayveri).
- * So'rov natijasi to'liq olinadi va PHP massiviga aylantiriladi (PDO pgsql turlari bilan bir xil:
- * int2/int4/int8 -> int, bool -> bool, qolganlari -> satr). */
+/* phpn module: PostgreSQL (libpq). PHP side — lib/pdo_pgsql.php (PDO driver).
+ * The query result is fetched in full and converted to a PHP array (same types as PDO pgsql:
+ * int2/int4/int8 -> int, bool -> bool, the rest -> string). */
 #include "phpn.h"
 
 #include <libpq-fe.h>
@@ -53,7 +53,7 @@ static void set_err(PgHandle *h, const char *state, int status, const char *msg)
     h->msg[n] = 0;
 }
 
-/* __pg_connect(conninfo) -> int | [sqlstate, kod, xabar] */
+/* __pg_connect(conninfo) -> int | [sqlstate, code, message] */
 PHPN_BUILTIN(__pg_connect) {
     (void)self_; (void)argc;
     PGconn *c = PQconnectdb(cstr(ARG(0)));
@@ -88,7 +88,7 @@ PHPN_BUILTIN(__pg_close) {
     return PHPN_NULL;
 }
 
-/* PostgreSQL tur OID'lari (pg_type.h) */
+/* PostgreSQL type OIDs (pg_type.h) */
 enum { OID_BOOL = 16, OID_INT8 = 20, OID_INT2 = 21, OID_INT4 = 23, OID_OID = 26 };
 
 static Value cell(PGresult *res, int row, int col) {
@@ -156,7 +156,7 @@ PHPN_BUILTIN(__pg_query) {
     return phpn_arr_value(out);
 }
 
-/* __pg_error(h) -> [sqlstate, kod, xabar] */
+/* __pg_error(h) -> [sqlstate, code, message] */
 PHPN_BUILTIN(__pg_error) {
     (void)self_; (void)argc;
     PgHandle *h = h_arg(ARG(0));

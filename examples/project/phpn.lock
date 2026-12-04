@@ -1,0 +1,7 @@
+{
+    "packages": {
+        "phpn/text": {
+            "path": "/home/user/phpn/examples/text-lib"
+        }
+    }
+}

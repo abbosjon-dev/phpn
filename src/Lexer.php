@@ -37,11 +37,11 @@ final class CompileError extends \RuntimeException
         parent::__construct($message);
     }
 
-    /** Xato matni + manba qatori va ^ ko'rsatkichi (rustc/clang uslubida) */
+    /** Error message + source line and a ^ marker (rustc/clang style) */
     public function pretty(bool $color = false): string
     {
         [$red, $blue, $bold, $cyan, $off] = $color ? ["\e[31m", "\e[34m", "\e[1m", "\e[36m", "\e[0m"] : ['', '', '', '', ''];
-        $out = "{$bold}{$red}xato{$off}{$bold}: {$this->getMessage()}{$off}\n";
+        $out = "{$bold}{$red}error{$off}{$bold}: {$this->getMessage()}{$off}\n";
         if ($this->srcFile === '') {
             return rtrim($out);
         }
@@ -60,12 +60,12 @@ final class CompileError extends \RuntimeException
             $out .= "{$blue}{$pad} |{$off} " . str_repeat(' ', $from) . $red . $bold . '^' . str_repeat('~', max(0, $len - 1)) . $off . "\n";
         }
         if ($this->hint !== '') {
-            $out .= "{$blue}{$pad} ={$off} {$cyan}yordam{$off}: {$this->hint}\n";
+            $out .= "{$blue}{$pad} ={$off} {$cyan}help{$off}: {$this->hint}\n";
         }
         return rtrim($out);
     }
 
-    /** @return array{0: int, 1: int} 1 dan boshlanuvchi [ustun, uzunlik] (muharrirlar uchun) */
+    /** @return array{0: int, 1: int} 1-based [column, length] (for editors) */
     public function columnSpan(): array
     {
         $lines = $this->srcLine > 0 && is_file($this->srcFile) ? file($this->srcFile, FILE_IGNORE_NEW_LINES) : false;
@@ -76,7 +76,7 @@ final class CompileError extends \RuntimeException
         return [$from + 1, $len];
     }
 
-    /** Qatorning qaysi qismini belgilash: ustun ma'lum bo'lsa — o'sha token, aks holda xabardagi nom */
+    /** Which part of the line to mark: the token at the column if known, otherwise the name from the message */
     private function span(string $text): array
     {
         if ($this->srcCol > 0) {
@@ -101,9 +101,9 @@ final class CompileError extends \RuntimeException
 }
 
 /**
- * PHP manba kodini tokenlarga ajratadi.
- * Qo'llab-quvvatlanadi: <?php / <?= / ?>, izohlar, raqamlar (hex/oct/bin, _),
- * '...' va "..." satrlar (interpolatsiya bilan), heredoc/nowdoc.
+ * Splits PHP source code into tokens.
+ * Supported: <?php / <?= / ?>, comments, numbers (hex/oct/bin, _),
+ * '...' and "..." strings (with interpolation), heredoc/nowdoc.
  */
 final class Lexer
 {
@@ -159,7 +159,7 @@ final class Lexer
         $this->tokens[] = new Token($type, $value, $line ?? $this->line, $line === null || $line === $this->line ? $this->colOf($this->tokStart) : 0);
     }
 
-    /** HTML rejimi: <?php gacha bo'lgan matn inline_html bo'ladi */
+    /** HTML mode: text up to <?php becomes inline_html */
     private function lexHtml(): void
     {
         $start = $this->pos;
@@ -194,7 +194,7 @@ final class Lexer
         $c = $s[$this->pos];
         $this->tokStart = $this->pos;
 
-        // bo'sh joylar
+        // whitespace
         if ($c === "\n") {
             $this->line++;
             $this->pos++;
@@ -205,7 +205,7 @@ final class Lexer
             return;
         }
 
-        // izohlar
+        // comments
         if ($c === '#' || ($c === '/' && ($s[$this->pos + 1] ?? '') === '/')) {
             if ($c === '#' && ($s[$this->pos + 1] ?? '') === '[') {
                 $this->skipAttribute();
@@ -213,7 +213,7 @@ final class Lexer
             }
             while ($this->pos < $this->len && $s[$this->pos] !== "\n") {
                 if ($s[$this->pos] === '?' && ($s[$this->pos + 1] ?? '') === '>') {
-                    return; // yopuvchi teg bir qatorli izohni tugatadi
+                    return; // the closing tag ends a single-line comment
                 }
                 $this->pos++;
             }
@@ -229,7 +229,7 @@ final class Lexer
             return;
         }
 
-        // yopuvchi teg
+        // closing tag
         if ($c === '?' && ($s[$this->pos + 1] ?? '') === '>') {
             $this->push('op', ';');
             $this->pos += 2;
@@ -244,17 +244,17 @@ final class Lexer
             return;
         }
 
-        // o'zgaruvchi
+        // variable
         if ($c === '$' && $this->isIdentStart($s[$this->pos + 1] ?? '')) {
             $this->pos++;
             $this->push('var', $this->readIdent());
             return;
         }
 
-        // identifikator / kalit so'z (namespace prefikslari bilan)
+        // identifier / keyword (with namespace prefixes)
         if ($this->isIdentStart($c) || ($c === '\\' && $this->isIdentStart($s[$this->pos + 1] ?? ''))) {
             $name = '';
-            if ($c === '\\') { // to'liq nom (\Foo\Bar) — boshidagi \ saqlanadi
+            if ($c === '\\') { // fully-qualified name (\Foo\Bar) — the leading \ is kept
                 $this->pos++;
                 $name = '\\';
             }
@@ -267,7 +267,7 @@ final class Lexer
             return;
         }
 
-        // raqamlar
+        // numbers
         if (ctype_digit($c) || ($c === '.' && ctype_digit($s[$this->pos + 1] ?? ''))) {
             $this->lexNumber();
             return;
@@ -289,7 +289,7 @@ final class Lexer
             $this->error('Backtick (shell) operator is not supported');
         }
 
-        // operatorlar
+        // operators
         foreach ([self::OPS3, self::OPS2] as $ops) {
             $n = strlen($ops[0]);
             $chunk = substr($s, $this->pos, $n);
@@ -304,7 +304,7 @@ final class Lexer
             $this->pos++;
             return;
         }
-        if ($c === '\\') { // guruhli use: use A\{B, C};
+        if ($c === '\\') { // grouped use: use A\{B, C};
             $this->push('op', '\\');
             $this->pos++;
             return;
@@ -381,7 +381,7 @@ final class Lexer
         }
         $this->pos += strlen($m[0]);
         $txt = str_replace('_', '', $m[0]);
-        $num = $txt + 0; // PHP o'zi int yoki float (to'lib ketsa) qaytaradi
+        $num = $txt + 0; // PHP itself returns int or float (on overflow)
         if (preg_match('/[.eE]/', $txt)) {
             $num = (float)$txt;
         }
@@ -416,7 +416,7 @@ final class Lexer
         $this->push('string', $out, $line);
     }
 
-    /** "..." oxirini topadi; {$...} ichidagi qo'shtirnoqlarni ham hisobga oladi */
+    /** Finds the end of "..."; also accounts for double quotes inside {$...} */
     private function lexDoubleQuoted(): void
     {
         $line = $this->line;
@@ -446,7 +446,7 @@ final class Lexer
         $this->pushInterpolated($raw, $line, false);
     }
 
-    /** {$ ... } blokini o'tkazib yuboradi, $i '{' da turibdi; '}' dan keyingi pozitsiyani qaytaradi */
+    /** Skips a {$ ... } block, $i is at '{'; returns the position after '}' */
     private function skipBraced(int $i): int
     {
         $s = $this->src;
@@ -511,7 +511,7 @@ final class Lexer
     }
 
     /**
-     * Qo'shtirnoqli satrni qismlarga ajratadi: ['s', matn] yoki ['e', php-kod, qator].
+     * Splits a double-quoted string into parts: ['s', text] or ['e', php-code, line].
      */
     private function pushInterpolated(string $raw, int $line, bool $heredoc): void
     {
@@ -568,7 +568,7 @@ final class Lexer
                     $j++;
                 }
                 $code = substr($raw, $i, $j - $i);
-                // "$a[0]", "$a[key]", "$a[$k]" ko'rinishlari
+                // "$a[0]", "$a[key]", "$a[$k]" forms
                 if ($j < $n && $raw[$j] === '[' && preg_match('/\G\[(-?[0-9]+|[A-Za-z_][A-Za-z0-9_]*|\$[A-Za-z_][A-Za-z0-9_]*)\]/', $raw, $m, 0, $j)) {
                     $k = $m[1];
                     if ($k[0] !== '$' && !preg_match('/^-?[0-9]+$/', $k)) {
@@ -577,7 +577,7 @@ final class Lexer
                     $code .= '[' . $k . ']';
                     $j += strlen($m[0]);
                 }
-                // "$obj->xossa" va "$obj?->xossa" ko'rinishlari (bir daraja)
+                // "$obj->prop" and "$obj?->prop" forms (one level)
                 elseif ($j < $n && preg_match('/\G(\??->)([A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*)/', $raw, $m, 0, $j)) {
                     $code .= $m[1] . $m[2];
                     $j += strlen($m[0]);

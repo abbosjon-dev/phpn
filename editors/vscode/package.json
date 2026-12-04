@@ -1,7 +1,7 @@
 {
   "name": "phpn",
-  "displayName": "phpn — PHP native kompilyator",
-  "description": "phpn bilan PHP kodini native dasturga kompilyatsiya qilish: run/build/check buyruqlari va saqlashda xatolarni ko'rsatish",
+  "displayName": "phpn — PHP native compiler",
+  "description": "Compile PHP code into native programs with phpn: run/build/check commands and errors shown on save",
   "version": "0.1.0",
   "publisher": "phpn",
   "license": "Apache-2.0",
@@ -11,10 +11,10 @@
   "main": "./extension.js",
   "contributes": {
     "commands": [
-      { "command": "phpn.run", "title": "phpn: Ishga tushirish (run)", "icon": "$(play)" },
-      { "command": "phpn.build", "title": "phpn: Native dastur yasash (build)" },
-      { "command": "phpn.check", "title": "phpn: Tekshirish (check)" },
-      { "command": "phpn.apk", "title": "phpn: Android APK yasash" }
+      { "command": "phpn.run", "title": "phpn: Run", "icon": "$(play)" },
+      { "command": "phpn.build", "title": "phpn: Build native program" },
+      { "command": "phpn.check", "title": "phpn: Check" },
+      { "command": "phpn.apk", "title": "phpn: Build Android APK" }
     ],
     "menus": {
       "editor/title/run": [
@@ -30,18 +30,18 @@
         "phpn.path": {
           "type": "string",
           "default": "phpn",
-          "description": "phpn buyrug'iga yo'l (masalan /home/ali/phpn/bin/phpn)"
+          "description": "Path to the phpn command (e.g. /home/user/phpn/bin/phpn)"
         },
         "phpn.checkOnSave": {
           "type": "boolean",
           "default": true,
-          "description": "Fayl saqlanganda `phpn check` ishga tushsin va xatolar Problems panelida ko'rsatilsin"
+          "description": "Run `phpn check` on save and show errors in the Problems panel"
         },
         "phpn.buildArgs": {
           "type": "array",
           "items": { "type": "string" },
           "default": ["-O2"],
-          "description": "phpn build uchun qo'shimcha argumentlar"
+          "description": "Extra arguments for phpn build"
         }
       }
     },
@@ -51,7 +51,7 @@
         "owner": "phpn",
         "fileLocation": "absolute",
         "pattern": [
-          { "regexp": "^xato: (.*)$", "message": 1 },
+          { "regexp": "^error: (.*)$", "message": 1 },
           { "regexp": "^\\s+--> (.+?):(\\d+)(?::(\\d+))?$", "file": 1, "line": 2, "column": 3 }
         ]
       }

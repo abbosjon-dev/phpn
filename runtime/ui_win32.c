@@ -1,7 +1,7 @@
-/* phpn UI: Windows platforma qatlami — Win32 oyna + dasturiy renderer (ui_soft.c).
- * Kadr ARGB32 buferda chiziladi va SetDIBitsToDevice bilan oynaga ko'chiriladi (GDI, qo'shimcha kutubxonasiz).
- * Hodisalar: sichqoncha, g'ildirak, klaviatura (WM_CHAR -> UTF-8), o'lcham o'zgarishi, yopish.
- * Yuqori DPI: ekran zichligi (96 dpi = 1.0) ui_scale sifatida olinadi; PHPN_UI_SCALE bilan almashtiriladi. */
+/* phpn UI: Windows platform layer — Win32 window + software renderer (ui_soft.c).
+ * The frame is drawn into an ARGB32 buffer and copied to the window with SetDIBitsToDevice (GDI, no extra libraries).
+ * Events: mouse, wheel, keyboard (WM_CHAR -> UTF-8), resize, close.
+ * High DPI: the screen density (96 dpi = 1.0) is used as ui_scale; overridden by PHPN_UI_SCALE. */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* WndProc ichida PHP qiymatlari yaratilmaydi — oddiy C navbat, ui_plat_poll'da Value'ga aylanadi */
+/* No PHP values are created inside WndProc — a plain C queue, converted to Values in ui_plat_poll */
 typedef struct {
     char type[8];
     double x, y, dy;
@@ -30,7 +30,7 @@ static HWND hwnd = NULL;
 static bool closed = false;
 
 static void push(WinEv e) {
-    if (q_len == QMAX) { q_head = (q_head + 1) % QMAX; q_len--; } /* eng eskisini tashlaymiz */
+    if (q_len == QMAX) { q_head = (q_head + 1) % QMAX; q_len--; } /* drop the oldest */
     queue[(q_head + q_len) % QMAX] = e;
     q_len++;
 }
@@ -42,7 +42,7 @@ static void push_simple(const char *type) {
 }
 
 static void push_pointer(const char *type, double x, double y) {
-    /* ketma-ket "move" hodisalarini birlashtiramiz (sekin kadrlar paytida navbat to'lib ketmasin) */
+    /* coalesce consecutive "move" events (so the queue doesn't overflow during slow frames) */
     if (!strcmp(type, "move") && q_len > 0) {
         WinEv *last = &queue[(q_head + q_len - 1) % QMAX];
         if (!strcmp(last->type, "move")) { last->x = x; last->y = y; return; }
@@ -85,9 +85,9 @@ static void blit(HDC dc) {
     BITMAPINFO bi = {0};
     bi.bmiHeader.biSize = sizeof bi.bmiHeader;
     bi.bmiHeader.biWidth = ui_pw;
-    bi.bmiHeader.biHeight = -ui_ph; /* yuqoridan pastga */
+    bi.bmiHeader.biHeight = -ui_ph; /* top-down */
     bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;   /* 0xAARRGGBB xotirada B,G,R,A — DIB aynan shuni kutadi */
+    bi.bmiHeader.biBitCount = 32;   /* 0xAARRGGBB is B,G,R,A in memory — exactly what DIB expects */
     bi.bmiHeader.biCompression = BI_RGB;
     SetDIBitsToDevice(dc, 0, 0, (DWORD)ui_pw, (DWORD)ui_ph, 0, 0, 0, (UINT)ui_ph, ui_px, &bi, DIB_RGB_COLORS);
 }
@@ -104,7 +104,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         EndPaint(h, &ps);
         return 0;
     }
-    case WM_ERASEBKGND: return 1; /* miltillamasin */
+    case WM_ERASEBKGND: return 1; /* no flicker */
     case WM_SIZE: {
         int w = LOWORD(lp), hh = HIWORD(lp);
         if (wp == SIZE_MINIMIZED || w <= 0 || hh <= 0) return 0;
@@ -119,13 +119,13 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONUP: ReleaseCapture(); push_pointer("up", GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
     case WM_MOUSELEAVE: push_pointer("move", -1000, -1000); return 0;
     case WM_MOUSEWHEEL: {
-        POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; /* ekran koordinatalari */
+        POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; /* screen coordinates */
         ScreenToClient(h, &p);
         WinEv e = {0};
         strcpy(e.type, "scroll");
         e.x = p.x;
         e.y = p.y;
-        e.dy = -(double)GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA; /* X11 bilan bir xil: pastga = +1 */
+        e.dy = -(double)GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA; /* same as X11: down = +1 */
         push(e);
         return 0;
     }
@@ -142,7 +142,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             c = 0x10000 + ((hi_surrogate - 0xD800) << 10) + (c - 0xDC00);
             hi_surrogate = 0;
         }
-        if (c < 32 || c == 127) return 0; /* Enter/Tab/Backspace — WM_KEYDOWN'da */
+        if (c < 32 || c == 127) return 0; /* Enter/Tab/Backspace — in WM_KEYDOWN */
         char t[5] = {0};
         if (c < 0x80) t[0] = (char)c;
         else if (c < 0x800) { t[0] = (char)(0xC0 | (c >> 6)); t[1] = (char)(0x80 | (c & 63)); }
@@ -196,7 +196,7 @@ bool ui_plat_open(const char *title, int w, int h) {
     ui_resize(pw, ph);
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
-    q_len = 0; /* ochilishdagi WM_SIZE — boshlang'ich o'lcham allaqachon ma'lum */
+    q_len = 0; /* WM_SIZE on open — the initial size is already known */
     return true;
 }
 

@@ -7,16 +7,16 @@ namespace Phpn\Compiler;
 use Phpn\Ast as A;
 
 /**
- * Tur deklaratsiyalari: int, ?string, int|float, Foo, self, iterable, callable, mixed ...
- * Har bir turdan C'da `static const PType ty_N` yasaladi va ishlash vaqtida tekshiriladi.
+ * Type declarations: int, ?string, int|float, Foo, self, iterable, callable, mixed ...
+ * Each type becomes a `static const PType ty_N` in C and is checked at runtime.
  */
 trait TypeGen
 {
     /** @var string[] */
     private array $typeDefs = [];
-    /** @var array<string, string> kalit => C ifoda */
+    /** @var array<string, string> key => C expression */
     private array $typeCache = [];
-    /** @var array<int, true> strict_types=1 bo'lgan fayllar indeksi */
+    /** @var array<int, true> indexes of files with strict_types=1 */
     public array $strictFiles = [];
 
     private const TY_BITS = [
@@ -25,7 +25,7 @@ trait TypeGen
         'object' => 'TY_OBJECT | TY_CLOSURE',
     ];
 
-    /** Stack trace uchun frame: funksiya boshida (cleanup atributi qaytishda olib tashlaydi) */
+    /** Frame for the stack trace: at function entry (the cleanup attribute pops it on return) */
     private function emitFrame(string $fn, ?string $cls = null, string $type = '->'): void
     {
         $n = count($this->typeDefs);
@@ -40,8 +40,8 @@ trait TypeGen
     }
 
     /**
-     * Tur satridan PType (C ifoda). $nullDefault: `int $x = null` -> ?int.
-     * @return ?string null — tur yo'q
+     * PType (C expression) from a type string. $nullDefault: `int $x = null` -> ?int.
+     * @return ?string null — no type
      */
     private function typeC(?string $type, bool $nullDefault = false): ?string
     {
@@ -56,7 +56,7 @@ trait TypeGen
         $nullable = str_starts_with($type, '?');
         $parts = explode('|', ltrim($type, '?'));
         $bits = [];
-        $classes = []; // C ifodalar
+        $classes = []; // C expressions
         $classNames = [];
         $kw = [];
         foreach ($parts as $p) {
@@ -118,7 +118,7 @@ trait TypeGen
         return $this->typeCache[$key] = "&$c";
     }
 
-    /** PHP'dagi kabi: klasslar, so'ng static callable object array string int float bool void never, null */
+    /** As in PHP: classes, then static callable object array string int float bool void never, null */
     private function typeDisplay(array $classNames, array $kw): string
     {
         if (isset($kw['mixed'])) {
@@ -152,7 +152,7 @@ trait TypeGen
     }
 
     /**
-     * Parametrlarni tekshirish kodi (funksiya/metod/closure boshida).
+     * Parameter checking code (at function/method/closure entry).
      * @param A\Param[] $params
      */
     private function emitParamChecks(array $params, string $fnDisplay, A\Node $node): void
@@ -177,7 +177,7 @@ trait TypeGen
         }
     }
 
-    /** Joriy funksiyaning return turi haqida ma'lumotni Scope'ga yozish */
+    /** Record the current function's return type info in the Scope */
     private function setReturnType(?string $type, string $fnDisplay, A\Node $node): void
     {
         $this->scope->retDisplay = $fnDisplay;
@@ -197,7 +197,7 @@ trait TypeGen
         $this->scope->retType = $this->typeC($type);
     }
 
-    /** return qiymatini tekshirish */
+    /** check the return value */
     private function checkReturn(string $val, ?A\Node $expr): string
     {
         $s = $this->scope;
@@ -210,7 +210,7 @@ trait TypeGen
         return "phpn_ret($val, {$s->retType}, " . ($s->retStrict ? 'true' : 'false') . ', ' . $this->cStr($s->retDisplay) . ')';
     }
 
-    /** Funksiya oxiriga yetib kelganda (return'siz) */
+    /** When the end of the function is reached (without return) */
     private function implicitReturn(): string
     {
         $s = $this->scope;

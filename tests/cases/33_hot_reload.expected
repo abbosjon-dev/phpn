@@ -1,4 +1,4 @@
-id=7 n=2 tarix=+1+1 izoh=tahrirlangan
---- qayta yuklash ---
-id=7 n=2 tarix=+1+1 izoh=tahrirlangan
-id=7 n=2 tarix=+1+1 izoh=yangi
+id=7 n=2 history=+1+1 note=edited
+--- reload ---
+id=7 n=2 history=+1+1 note=edited
+id=7 n=2 history=+1+1 note=new

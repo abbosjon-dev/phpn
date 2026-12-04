@@ -1,6 +1,6 @@
-/* phpn moduli: TLS mijoz (mbedTLS) — http() klientning https:// transporti (Android, Windows; native'da ixtiyoriy).
- * Sertifikat tekshiruvi yoqilgan: CA ro'yxati PHPN_CA_FILE, tizim fayllari, Android cacerts papkasi
- * yoki Windows "ROOT" do'konidan olinadi. PHPN_TLS_INSECURE=1 — tekshiruvsiz (faqat sinov uchun). */
+/* phpn module: TLS client (mbedTLS) — https:// transport for the http() client (Android, Windows; optional on native).
+ * Certificate verification is enabled: the CA list comes from PHPN_CA_FILE, system files, the Android cacerts folder
+ * or the Windows "ROOT" store. PHPN_TLS_INSECURE=1 — no verification (testing only). */
 #include "phpn.h"
 
 #include <stdlib.h>
@@ -71,11 +71,11 @@ static Value tls_err(const char *what, int rc) {
 
 static Tls *conn_arg(Value v) {
     int64_t i = phpn_to_int(v);
-    if (i < 1 || (size_t)i > n_conns || !conns[i - 1]) phpn_throwf(&cls_Error, "TLS: yopiq ulanish");
+    if (i < 1 || (size_t)i > n_conns || !conns[i - 1]) phpn_throwf(&cls_Error, "TLS: closed connection");
     return conns[i - 1];
 }
 
-/* __tls_connect(host, port, timeout) -> int (ulanish) | string (xato matni) */
+/* __tls_connect(host, port, timeout) -> int (connection) | string (error message) */
 PHPN_BUILTIN(__tls_connect) {
     (void)self_; (void)argc;
     load_cas();
@@ -89,7 +89,7 @@ PHPN_BUILTIN(__tls_connect) {
     mbedtls_ssl_init(&t->ssl);
     mbedtls_ssl_config_init(&t->conf);
     int rc = mbedtls_net_connect(&t->net, host, port, MBEDTLS_NET_PROTO_TCP);
-    if (rc) { free(t); return tls_err("ulanish", rc); }
+    if (rc) { free(t); return tls_err("connect", rc); }
     mbedtls_ssl_config_defaults(&t->conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
     const char *ins = getenv("PHPN_TLS_INSECURE");
     if (ins && *ins == '1') {
@@ -106,7 +106,7 @@ PHPN_BUILTIN(__tls_connect) {
     while ((rc = mbedtls_ssl_handshake(&t->ssl)) != 0) {
         if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) {
             Value e = rc == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED && !ca_count
-                ? phpn_str_cstr("TLS: CA sertifikatlari topilmadi (PHPN_CA_FILE)") : tls_err("handshake", rc);
+                ? phpn_str_cstr("TLS: CA certificates not found (PHPN_CA_FILE)") : tls_err("handshake", rc);
             mbedtls_ssl_free(&t->ssl); mbedtls_ssl_config_free(&t->conf); mbedtls_net_free(&t->net); free(t);
             return e;
         }
@@ -131,7 +131,7 @@ PHPN_BUILTIN(__tls_write) {
     return phpn_int((int64_t)off);
 }
 
-/* __tls_read(conn, max) -> string ('' — oxiri) | false */
+/* __tls_read(conn, max) -> string ('' — end) | false */
 PHPN_BUILTIN(__tls_read) {
     (void)self_; (void)argc;
     Tls *t = conn_arg(ARG(0));

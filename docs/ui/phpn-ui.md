@@ -1,11 +1,11 @@
-# Past daraja: Phpn\Ui
+# Low level: Phpn\Ui
 
-`.tpl` vidjetlari shu kutubxona ustida qurilgan. Oddiy PHP'da imperativ UI yozish uchun.
+The `.tpl` widgets are built on top of this library. Use it to write imperative UI in plain PHP.
 
 ```php
 use Phpn\Ui\{App, VBox, Label, Button};
 
-$app = new App('Hisoblagich', 360, 200);
+$app = new App('Counter', 360, 200);
 $n = 0;
 $label = new Label('0', 32);
 $app->run(new VBox([
@@ -14,31 +14,31 @@ $app->run(new VBox([
 ]));
 ```
 
-| Vidjet | |
+| Widget | |
 |---|---|
-| `VBox`, `HBox` | `new VBox([...], gap: 8, pad: 0)`; `->grow()` qolgan joyni oladi |
-| `Label`, `Button`, `TextInput`, `Checkbox`, `Toggle`, `ProgressBar`, `Image` | asosiy |
-| `ScrollView`, `ListView` | aylantirish: g'ildirak, sudrash, inersiya, scrollbar, `scrollTo()`; `ListView` virtual |
+| `VBox`, `HBox` | `new VBox([...], gap: 8, pad: 0)`; `->grow()` takes the remaining space |
+| `Label`, `Button`, `TextInput`, `Checkbox`, `Toggle`, `ProgressBar`, `Image` | basic |
+| `ScrollView`, `ListView` | scrolling: wheel, drag, inertia, scrollbar, `scrollTo()`; `ListView` is virtual |
 | `Spacer`, `Divider` | |
 
-O'z vidjetingiz: `Widget`dan meros olib `measure()`, `draw()`, `event()` yozing.
-Misollar: `examples/kalkulyator.php`, `examples/kontaktlar.php`, `examples/vazifalar_gui.php`.
+Custom widgets: extend `Widget` and implement `measure()`, `draw()`, `event()`.
+Examples: `examples/calculator.php`, `examples/contacts.php`, `examples/tasks_gui.php`.
 
-| Imkoniyat | API |
+| Feature | API |
 |---|---|
-| Mavzu | `Theme::PRIMARY`, `Theme::BG`…; `$app->setDark(true)`, `Theme::custom([...])` |
-| Animatsiya | `$app->animate(300, fn ($t) => …, 'out')`; `Ease`: linear, in, out, inOut, back |
-| Taymer | `$app->every(ms, fn)` |
-| Rasm | PNG/JPEG (`stb_image`), `cover/contain/fill`, yumaloq burchak |
+| Theme | `Theme::PRIMARY`, `Theme::BG`…; `$app->setDark(true)`, `Theme::custom([...])` |
+| Animation | `$app->animate(300, fn ($t) => …, 'out')`; `Ease`: linear, in, out, inOut, back |
+| Timers | `$app->every(ms, fn)` |
+| Images | PNG/JPEG (`stb_image`), `cover/contain/fill`, rounded corners |
 
-## Backend'lar
+## Backends
 
-| Backend | Qayerda | Asos |
+| Backend | Where | Based on |
 |---|---|---|
 | `x11` | Linux | X11 + cairo |
-| `android` | APK | dasturiy renderer + NativeActivity |
-| `win32` | Windows | dasturiy renderer + `SetDIBitsToDevice` |
-| `cocoa` | macOS | dasturiy renderer + NSWindow/CGImage |
-| `headless` | test, server | dasturiy renderer, hodisalar skriptdan, natija PNG |
+| `android` | APK | software renderer + NativeActivity |
+| `win32` | Windows | software renderer + `SetDIBitsToDevice` |
+| `cocoa` | macOS | software renderer + NSWindow/CGImage |
+| `headless` | tests, server | software renderer, events from a script, output as PNG |
 
-Dasturiy renderer (`runtime/ui_soft.c`): SDF anti-aliasing, `stb_truetype` shriftlar, glif keshi, DPI masshtabi.
+Software renderer (`runtime/ui_soft.c`): SDF anti-aliasing, `stb_truetype` fonts, glyph cache, DPI scaling.

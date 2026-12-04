@@ -7,7 +7,7 @@ namespace Phpn\Ast;
 abstract class Node
 {
     public int $line = 0;
-    /** qaysi fayldan (Driver::$files indeksi) */
+    /** which file it came from (index into Driver::$files) */
     public int $fileIdx = 0;
 }
 
@@ -19,7 +19,7 @@ abstract class Stmt extends Node
 {
 }
 
-/* ======================= ifodalar ======================= */
+/* ======================= expressions ======================= */
 
 final class IntLit extends Expr { public function __construct(public int $value) {} }
 final class FloatLit extends Expr { public function __construct(public float $value) {} }
@@ -27,12 +27,12 @@ final class StrLit extends Expr { public function __construct(public string $val
 final class BoolLit extends Expr { public function __construct(public bool $value) {} }
 final class NullLit extends Expr {}
 
-/** "Salom $ism!" — qismlar: StrLit yoki istalgan Expr */
+/** "Hello $name!" — parts: StrLit or any Expr */
 final class Interp extends Expr { /** @param Expr[] $parts */ public function __construct(public array $parts) {} }
 
 final class Variable extends Expr { public function __construct(public string $name) {} }
 
-/** $a[key] yoki $a[] (key === null) */
+/** $a[key] or $a[] (key === null) */
 final class Index extends Expr { public function __construct(public Expr $base, public ?Expr $key) {} }
 
 final class ArrayItem extends Node
@@ -40,7 +40,7 @@ final class ArrayItem extends Node
     public function __construct(public ?Expr $key, public Expr $value, public bool $unpack = false) {}
 }
 
-/** [..] yoki array(..); destrukturizatsiyada elementlar null bo'lishi mumkin */
+/** [..] or array(..); in destructuring, elements may be null */
 final class ArrayLit extends Expr { /** @param (ArrayItem|null)[] $items */ public function __construct(public array $items, public bool $isList = false) {} }
 
 /** $x = v, $x += v ($op = '+'), ... */
@@ -55,7 +55,7 @@ final class Ternary extends Expr { public function __construct(public Expr $cond
 final class Arg extends Node { public function __construct(public Expr $value, public bool $unpack = false, public ?string $name = null) {} }
 
 /** $a = &$b */
-/** named arguments'da o'tkazib yuborilgan parametr: chaqirilgan tomon standart qiymatni oladi */
+/** parameter skipped with named arguments: the callee uses the default value */
 final class DefaultArg extends Expr {}
 
 final class AssignRef extends Expr { public function __construct(public Expr $target, public Expr $source) {} }
@@ -63,14 +63,14 @@ final class AssignRef extends Expr { public function __construct(public Expr $ta
 /** strlen(...), $obj->m(...), Foo::bar(...) — first-class callable */
 final class FirstClassCallable extends Expr { public function __construct(public Expr $call) {} }
 
-/** nom bilan chaqiruv: foo(1, 2) */
+/** call by name: foo(1, 2) */
 final class Call extends Expr
 {
-    /** @param Arg[] $args @param ?string $fallback namespace ichida topilmasa global nom */
+    /** @param Arg[] $args @param ?string $fallback global name if not found in the namespace */
     public function __construct(public string $name, public array $args, public ?string $fallback = null) {}
 }
 
-/** qiymat orqali chaqiruv: $f(1, 2) */
+/** call through a value: $f(1, 2) */
 final class CallValue extends Expr { /** @param Arg[] $args */ public function __construct(public Expr $callee, public array $args) {} }
 
 final class ConstFetch extends Expr { public function __construct(public string $name, public ?string $fallback = null) {} }
@@ -87,7 +87,7 @@ final class Param extends Node
         public bool $byRef = false,
         public bool $variadic = false,
         public ?string $type = null,
-        public int $promote = 0,          // konstruktorda xossaga aylantirish: VIS_* (0 = yo'q)
+        public int $promote = 0,          // constructor property promotion: VIS_* (0 = none)
         public bool $promoteReadonly = false,
     ) {}
 }
@@ -97,7 +97,7 @@ final class ClosureUse extends Node { public function __construct(public string 
 final class Closure extends Expr
 {
     public ?string $returnType = null;
-    /** stack trace uchun: e'lon qilingan namespace */
+    /** for stack traces: the declaring namespace */
     public string $ns = '';
 
     /**
@@ -118,7 +118,7 @@ final class Closure extends Expr
 final class MatchArm extends Node { /** @param Expr[]|null $conds null = default */ public function __construct(public ?array $conds, public Expr $body) {} }
 final class Match_ extends Expr { /** @param MatchArm[] $arms */ public function __construct(public Expr $subject, public array $arms) {} }
 
-/* ======================= operatorlar (statement) ======================= */
+/* ======================= statements ======================= */
 
 final class Echo_ extends Stmt { /** @param Expr[] $exprs */ public function __construct(public array $exprs) {} }
 final class ExprStmt extends Stmt { public function __construct(public Expr $expr) {} }
@@ -170,7 +170,7 @@ final class Global_ extends Stmt { /** @param string[] $names */ public function
 final class StaticVar extends Stmt { /** @param array<array{0: string, 1: ?Expr}> $vars */ public function __construct(public array $vars) {} }
 final class ConstDecl extends Stmt { /** @param array<array{0: string, 1: Expr}> $consts */ public function __construct(public array $consts) {} }
 
-/* ======================= klasslar ======================= */
+/* ======================= classes ======================= */
 
 final class Vis
 {
@@ -223,11 +223,11 @@ final class ClassDecl extends Stmt
     public const TRAIT = 16;
     public const ENUM = 32;
 
-    /** @var string[] ishlatilgan trait'lar */
+    /** @var string[] used traits */
     public array $traits = [];
-    /** @var array insteadof/as qoidalari */
+    /** @var array insteadof/as rules */
     public array $traitRules = [];
-    /** @var array<array{0: string, 1: ?Expr, 2: int}> enum case'lari */
+    /** @var array<array{0: string, 1: ?Expr, 2: int}> enum cases */
     public array $cases = [];
     public ?string $enumType = null;
 
@@ -249,7 +249,7 @@ final class ClassDecl extends Stmt
     ) {}
 }
 
-/** Klassga havola: nom (self/static/parent ham) yoki dinamik ifoda */
+/** Class reference: a name (incl. self/static/parent) or a dynamic expression */
 final class New_ extends Expr
 {
     public ?ClassDecl $anonClass = null;
@@ -266,11 +266,11 @@ final class StaticCall extends Expr { /** @param Arg[] $args */ public function 
 final class StaticPropFetch extends Expr { public function __construct(public string|Expr $class, public string $name) {} }
 final class ClassConstFetch extends Expr { public function __construct(public string|Expr $class, public string $name) {} }
 final class Instanceof_ extends Expr { public function __construct(public Expr $expr, public string|Expr $class) {} }
-/** @ifoda — ogohlantirishlarni o'chirish */
+/** @expr — suppress warnings */
 final class Silence extends Expr { public function __construct(public Expr $expr) {} }
 final class Clone_ extends Expr { public function __construct(public Expr $expr) {} }
 final class Throw_ extends Expr { public function __construct(public Expr $expr) {} }
-/** __CLASS__, __FUNCTION__, __METHOD__ — kompilyator kontekstidan aniqlanadi */
+/** __CLASS__, __FUNCTION__, __METHOD__ — resolved from the compiler context */
 final class MagicConst extends Expr { public function __construct(public string $name, public ?string $resolved = null) {} }
 
 final class CatchClause extends Node { /** @param string[] $types @param Stmt[] $body */ public function __construct(public array $types, public ?string $var, public array $body) {} }
@@ -280,25 +280,25 @@ final class Try_ extends Stmt
     public function __construct(public array $body, public array $catches, public ?array $finally) {}
 }
 
-/* ======================= namespace va include ======================= */
+/* ======================= namespace and include ======================= */
 
-/** namespace A\B; (body === null) yoki namespace A\B { ... } */
+/** namespace A\B; (body === null) or namespace A\B { ... } */
 final class Namespace_ extends Stmt { /** @param Stmt[]|null $body */ public function __construct(public string $name, public ?array $body) {} }
 
-/** use A\B as C; use function ...; use const ...; — elementlar: [nom, alias, tur] */
+/** use A\B as C; use function ...; use const ...; — items: [name, alias, kind] */
 final class Use_ extends Stmt { /** @param array<array{0: string, 1: string, 2: string}> $items */ public function __construct(public array $items) {} }
 
-/** include/require/include_once/require_once ifodasi (kompilyatsiya paytida ochiladi) */
+/** include/require/include_once/require_once expression (expanded at compile time) */
 final class Include_ extends Expr { public function __construct(public Expr $path, public string $kind) {} }
 
-/** Ochilgan include: fayl kodi joyiga qo'yiladi (o'zgaruvchilar sohasi umumiy) */
+/** Expanded include: the file's code is inlined (variable scope is shared) */
 final class IncludeBlock extends Expr
 {
-    /** @param Stmt[] $stmts @param ?int $onceId _once uchun global bayroq raqami */
+    /** @param Stmt[] $stmts @param ?int $onceId global flag number for _once */
     public function __construct(public array $stmts, public ?int $onceId, public string $path, public bool $guardOnly = false) {}
 }
 
-/* ======================= generatorlar ======================= */
+/* ======================= generators ======================= */
 
 final class Yield_ extends Expr { public function __construct(public ?Expr $key, public ?Expr $value) {} }
 final class YieldFrom extends Expr { public function __construct(public Expr $expr) {} }

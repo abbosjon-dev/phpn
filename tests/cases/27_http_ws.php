@@ -1,6 +1,6 @@
 <?php
-// phpn-test: native-only (fork + TCP). Kutilgan natija: 27_http_ws.expected
-// HTTP keep-alive, POST/HEAD/404, WebSocket (echo, ping, broadcast, yopish) va ko'p jarayonli rejim.
+// phpn-test: native-only (fork + TCP). Expected output: 27_http_ws.expected
+// HTTP keep-alive, POST/HEAD/404, WebSocket (echo, ping, broadcast, close) and multi-process mode.
 
 use Phpn\Http\Request;
 use Phpn\Http\Server;
@@ -17,10 +17,10 @@ function connect(int $port)
         }
         usleep(10000);
     }
-    exit("ulanib bo'lmadi\n");
+    exit("could not connect\n");
 }
 
-/** @return array{0: string, 1: array, 2: string} status qatori, sarlavhalar, tana */
+/** @return array{0: string, 1: array, 2: string} status line, headers, body */
 function http($c, string $method, string $path, string $body = '', array $h = []): array
 {
     $req = "$method $path HTTP/1.1\r\nHost: test\r\n";
@@ -99,27 +99,27 @@ function wsRecv($c): array
     return [ord($h[0]) & 0x0F, $len ? readN($c, $len) : ''];
 }
 
-// ---------- 1) bitta jarayon: HTTP + WebSocket ----------
+// ---------- 1) single process: HTTP + WebSocket ----------
 $pid = pcntl_fork();
 if ($pid === 0) {
     $app = new Server();
     $app->log = false;
-    $app->get('/salom/{ism}', fn (Request $r) => ['salom' => $r->params['ism'], 'q' => $r->query]);
-    $app->post('/qosh', fn (Request $r) => ['yigindi' => array_sum($r->json()['sonlar'] ?? [])]);
+    $app->get('/hello/{name}', fn (Request $r) => ['hello' => $r->params['name'], 'q' => $r->query]);
+    $app->post('/sum', fn (Request $r) => ['sum' => array_sum($r->json()['numbers'] ?? [])]);
     $app->ws('/chat',
         onMessage: function (WebSocket $ws, string $msg) use ($app) {
-            if ($msg === 'kim') {
-                $ws->send('siz #' . count($app->clients('/chat')) . ' ta mijozdan birisiz');
+            if ($msg === 'who') {
+                $ws->send('you are one of ' . count($app->clients('/chat')) . ' clients');
                 return;
             }
-            $app->broadcast('/chat', "[{$ws->data['ism']}] $msg", $ws);
+            $app->broadcast('/chat', "[{$ws->data['name']}] $msg", $ws);
             $ws->send("ok: $msg");
         },
         onOpen: function (WebSocket $ws) {
-            $ws->data['ism'] = 'mijoz' . $ws->id;
+            $ws->data['name'] = 'client' . $ws->id;
         },
         onClose: function (WebSocket $ws, int $code) {
-            fwrite(STDERR, "yopildi $code\n");
+            fwrite(STDERR, "closed $code\n");
         },
     );
     $app->listen('127.0.0.1', $port, maxRequests: 6);
@@ -127,44 +127,44 @@ if ($pid === 0) {
 }
 
 $c = connect($port);
-[$st, $h, $b] = http($c, 'GET', '/salom/Ali?x=1');
+[$st, $h, $b] = http($c, 'GET', '/hello/Ali?x=1');
 echo "$st | {$h['connection']} | $b\n";
-[$st, $h, $b] = http($c, 'GET', '/salom/Vali'); // o'sha ulanish (keep-alive)
+[$st, $h, $b] = http($c, 'GET', '/hello/Vali'); // same connection (keep-alive)
 echo "$st | {$h['connection']} | $b\n";
-[$st, $h, $b] = http($c, 'POST', '/qosh', json_encode(['sonlar' => [1, 2, 3.5]]), ['Content-Type' => 'application/json']);
+[$st, $h, $b] = http($c, 'POST', '/sum', json_encode(['numbers' => [1, 2, 3.5]]), ['Content-Type' => 'application/json']);
 echo "$st | $b\n";
-[$st, $h, $b] = http($c, 'HEAD', '/salom/Ali');
-echo "$st | len={$h['content-length']} | tana='" . $b . "'\n";
-[$st, $h, $b] = http($c, 'GET', '/yoq');
+[$st, $h, $b] = http($c, 'HEAD', '/hello/Ali');
+echo "$st | len={$h['content-length']} | body='" . $b . "'\n";
+[$st, $h, $b] = http($c, 'GET', '/missing');
 echo "$st | $b\n";
 
 $a = wsOpen($port, '/chat');
 $bb = wsOpen($port, '/chat');
-wsSend($a, 'kim');
+wsSend($a, 'who');
 [$op, $msg] = wsRecv($a);
 echo "A <- $op $msg\n";
-wsSend($a, 'salom hammaga');
+wsSend($a, 'hello everyone');
 [$op, $msg] = wsRecv($bb);
 echo "B <- $op $msg\n";
 [$op, $msg] = wsRecv($a);
 echo "A <- $op $msg\n";
-wsSend($bb, str_repeat('uzun ', 60)); // 300 bayt — 16 bitli uzunlik
+wsSend($bb, str_repeat('long ', 60)); // 300 bytes — 16-bit length
 [$op, $msg] = wsRecv($bb);
 echo 'B <- ', $op, ' ', strlen($msg), "\n";
 wsRecv($a);
 wsSend($a, 'ping!', 0x9);
 [$op, $msg] = wsRecv($a);
 echo "A <- pong=$op $msg\n";
-wsSend($a, chr(0x03) . chr(0xE8), 0x8); // yopish 1000
+wsSend($a, chr(0x03) . chr(0xE8), 0x8); // close 1000
 [$op, $msg] = wsRecv($a);
-echo 'A <- close=', $op, ' kod=', (ord($msg[0]) << 8) | ord($msg[1]), "\n";
+echo 'A <- close=', $op, ' code=', (ord($msg[0]) << 8) | ord($msg[1]), "\n";
 fclose($bb);
-[$st, $h, $b] = http($c, 'GET', '/salom/oxirgi', '', ['Connection' => 'close']);
+[$st, $h, $b] = http($c, 'GET', '/hello/last', '', ['Connection' => 'close']);
 echo "$st | {$h['connection']} | $b\n";
 pcntl_waitpid($pid, $status);
-echo 'server chiqdi: ', pcntl_wexitstatus($status), "\n";
+echo 'server exited: ', pcntl_wexitstatus($status), "\n";
 
-// ---------- 2) ko'p jarayonli rejim ----------
+// ---------- 2) multi-process mode ----------
 $port++;
 $pid = pcntl_fork();
 if ($pid === 0) {
@@ -172,7 +172,7 @@ if ($pid === 0) {
     $app->log = false;
     $app->get('/pid', fn () => Phpn\Http\Response::text((string)getmypid()));
     $app->listen('127.0.0.1', $port, workers: 4);
-    exit(3); // nazoratchi SIGTERM'dan keyin shu yerga keladi
+    exit(3); // the supervisor ends up here after SIGTERM
 }
 $pids = [];
 $ok = 0;
@@ -183,7 +183,7 @@ for ($i = 0; $i < 40; $i++) {
     $pids[$b] = true;
     fclose($c);
 }
-echo "200 javoblar: $ok/40, server pid emas: ", var_export(!isset($pids[(string)$pid]), true), "\n";
+echo "200 responses: $ok/40, not the server pid: ", var_export(!isset($pids[(string)$pid]), true), "\n";
 posix_kill($pid, SIGTERM);
 pcntl_waitpid($pid, $status);
-echo 'nazoratchi chiqdi: ', pcntl_wexitstatus($status), "\n";
+echo 'supervisor exited: ', pcntl_wexitstatus($status), "\n";

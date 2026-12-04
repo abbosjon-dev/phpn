@@ -1,5 +1,0 @@
-{
-    "name": "phpn/vazifalar",
-    "description": "Vazifalar: desktop/Android ilova + REST API server",
-    "autoload": {"psr-4": {"App\\": "app/"}}
-}

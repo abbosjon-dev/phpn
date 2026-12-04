@@ -1,5 +1,5 @@
 /examples/bench
-/examples/salom
+/examples/hello
 *.o
 /dist/
 vendor/

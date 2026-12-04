@@ -5,22 +5,23 @@ declare(strict_types=1);
 namespace Phpn;
 
 /**
- * Loyiha generatorlari:
- *   phpn new <nom>                yangi loyiha (main.php, server.php, app/, views/, lang/)
- *   phpn make:page <Nom>          views/pages/Nom.tpl
- *   phpn make:component <Nom>     views/components/Nom.tpl
- *   phpn make:view <Nom>          views/web/Nom.tpl (HTML)
- *   phpn make:store <Nom>         app/Stores/Nom.php
- *   phpn make:controller <Nom>    app/Controllers/Nom.php
- *   phpn make:model <Nom>         app/Models/Nom.php
+ * Project generators:
+ *   phpn new <name>               new project (main.php, server.php, app/, views/, lang/)
+ *   phpn make:page <Name>         views/pages/Name.tpl
+ *   phpn make:component <Name>    views/components/Name.tpl
+ *   phpn make:view <Name>         views/web/Name.tpl (HTML)
+ *   phpn make:store <Name>        app/Stores/Name.php
+ *   phpn make:controller <Name>   app/Controllers/Name.php
+ *   phpn make:model <Name>        app/Models/Name.php
+ *   phpn make:migration <name>    database/migrations/<date>_<name>.php
  */
 final class Scaffold
 {
-    /** @return list<string> yaratilgan fayllar */
+    /** @return list<string> created files */
     public static function project(string $dir): array
     {
         if (file_exists($dir) && (scandir($dir) ?: []) !== ['.', '..']) {
-            throw new CompileError("$dir allaqachon mavjud va bo'sh emas");
+            throw new CompileError("$dir already exists and is not empty");
         }
         $name = basename($dir);
         $title = ucfirst(str_replace(['-', '_'], ' ', $name));
@@ -34,9 +35,9 @@ final class Scaffold
             '.gitignore' => "/build/\n/vendor/\n*.db\n*.apk\n*.aab\n",
             'main.php' => <<<PHP
                 <?php
-                // Ilova: phpn run main.php  |  phpn dev  |  phpn apk main.php
+                // App: phpn run main.php  |  phpn dev  |  phpn apk main.php
 
-                use App\Stores\HisobStore;
+                use App\Stores\CounterStore;
                 use Phpn\App;
 
                 \$app = new App(
@@ -46,10 +47,10 @@ final class Scaffold
                     theme: Theme(primary: '#4F46E5', radius: 12),
                 );
 
-                \$app->provide(new HisobStore());
+                \$app->provide(new CounterStore());
 
-                \$app->route('/', 'pages/Bosh');
-                \$app->route('/haqida/{nom}', 'pages/Haqida');
+                \$app->route('/', 'pages/Home');
+                \$app->route('/about/{name}', 'pages/About');
 
                 \$app->run();
 
@@ -58,7 +59,7 @@ final class Scaffold
                 <?php
                 // Server: phpn run server.php  ->  http://localhost:8080
 
-                use App\Controllers\SalomController;
+                use App\Controllers\HelloController;
                 use Phpn\Server;
                 use Phpn\Web\Cors;
 
@@ -66,150 +67,177 @@ final class Scaffold
                 $server->middleware(Cors::class);
 
                 $server->group('/api', function (Server $s) {
-                    $s->get('/salom/{ism}', [SalomController::class, 'salom']);
+                    $s->get('/hello/{name}', [HelloController::class, 'hello']);
                 });
 
-                $server->get('/', [SalomController::class, 'sahifa']);
+                $server->get('/', [HelloController::class, 'page']);
 
                 $server->run();
 
                 PHP,
-            'app/Stores/HisobStore.php' => <<<'PHP'
+            'app/Stores/CounterStore.php' => <<<'PHP'
                 <?php
 
                 namespace App\Stores;
 
                 use Phpn\Store;
 
-                /** Ilova holati: sahifalarda {use HisobStore as $hisob} */
-                class HisobStore extends Store
+                /** App state: in pages use {use CounterStore as $counter} */
+                class CounterStore extends Store
                 {
                     public int $n = 0;
 
-                    public function oshir(int $qadam = 1): void
+                    public function increment(int $step = 1): void
                     {
-                        $this->n += $qadam;
+                        $this->n += $step;
                     }
 
-                    public function nol(): void
+                    public function reset(): void
                     {
                         $this->n = 0;
-                        toast(t('nollandi'));
+                        toast(t('counter.wasReset'));
                     }
                 }
 
                 PHP,
-            'app/Controllers/SalomController.php' => <<<'PHP'
+            'app/Controllers/HelloController.php' => <<<'PHP'
                 <?php
 
                 namespace App\Controllers;
 
                 use Phpn\Http\Response;
 
-                /** Parametrlar nomi bo'yicha keladi: {ism} — yo'ldan, qolganlari — query yoki JSON tanadan */
-                class SalomController
+                /** Parameters are injected by name: {name} from the path, the rest from the query or JSON body */
+                class HelloController
                 {
-                    // GET /api/salom/Ali?til=en -> {"xabar": "Hello, Ali!"}
-                    public function salom(string $ism, string $til = 'uz'): array
+                    // GET /api/hello/Ali?lang=uz -> {"message": "Salom, Ali!"}
+                    public function hello(string $name, string $lang = 'en'): array
                     {
-                        return ['xabar' => $til === 'en' ? "Hello, $ism!" : "Salom, $ism!"];
+                        return ['message' => $lang === 'uz' ? "Salom, $name!" : "Hello, $name!"];
                     }
 
-                    // GET / -> views/web/Bosh.tpl
-                    public function sahifa(): Response
+                    // GET / -> views/web/Home.tpl
+                    public function page(): Response
                     {
-                        return view('web/Bosh', ['sarlavha' => 'phpn server', 'vaqt' => date('H:i')]);
+                        return view('web/Home', ['title' => 'phpn server', 'time' => date('H:i')]);
                     }
                 }
 
                 PHP,
-            'views/pages/Bosh.tpl' => <<<'TPL'
-                {use HisobStore as $hisob}
-                {state $ism = ''}
+            'views/pages/Home.tpl' => <<<'TPL'
+                {use CounterStore as $counter}
+                {state $name = ''}
 
                 {scaffold}
-                    {appbar title=t('ilova')}
+                    {appbar title=t('app.title')}
                     {body gap=12}
-                        {Karta sarlavha=t('hisob')}
+                        {Card title=t('counter.title')}
                             {row}
-                                {title}{$hisob->n}{/title}
+                                {title}{$counter->n}{/title}
                                 {spacer}
-                                {button click={$hisob->nol()}}{'nol'|t}{/button}
-                                {button primary click={$hisob->oshir()}}+1{/button}
+                                {button click={$counter->reset()}}{'counter.reset'|t}{/button}
+                                {button primary click={$counter->increment()}}+1{/button}
                             {/row}
-                        {/Karta}
-                        {input bind=$ism hint=t('ism') enter=salomlash}
-                        {button full icon=info click=salomlash}{'ochish'|t}{/button}
+                        {/Card}
+                        {input bind=$name hint=t('home.name') enter=greet}
+                        {button full icon=info click=greet}{'home.open'|t}{/button}
                     {/body}
                 {/scaffold}
 
                 {script}
-                function salomlash(): void
+                function greet(): void
                 {
-                    go('/haqida/' . rawurlencode($ism !== '' ? $ism : 'mehmon'));
+                    go('/about/' . rawurlencode($name !== '' ? $name : 'guest'));
                 }
                 {/script}
 
                 TPL,
-            'views/pages/Haqida.tpl' => <<<'TPL'
-                {props string $nom}
+            'views/pages/About.tpl' => <<<'TPL'
+                {props string $name}
 
                 {scaffold}
-                    {appbar title=t('haqida') back}
+                    {appbar title=t('about.title') back}
                     {body}
                         {center}
-                            {title}{t('salom', ism: $nom)}{/title}
+                            {title}{t('about.hello', name: $name)}{/title}
                         {/center}
                     {/body}
                 {/scaffold}
 
                 TPL,
-            'views/components/Karta.tpl' => <<<'TPL'
-                {props string $sarlavha}
+            'views/components/Card.tpl' => <<<'TPL'
+                {props string $title}
 
                 {card gap=8}
-                    {text size=13 muted bold}{$sarlavha}{/text}
+                    {text size=13 muted bold}{$title}{/text}
                     {slot}
                 {/card}
 
                 TPL,
-            'views/web/Bosh.tpl' => <<<'TPL'
+            'views/web/Home.tpl' => <<<'TPL'
                 <!doctype html>
-                <html lang="uz">
-                <head><meta charset="utf-8"><title>{$sarlavha}</title></head>
+                <html lang="en">
+                <head><meta charset="utf-8"><title>{$title}</title></head>
                 <body>
-                  <h1>{$sarlavha}</h1>
-                  <p>Server vaqti: {$vaqt}. API: <a href="/api/salom/Ali">/api/salom/Ali</a></p>
+                  <h1>{$title}</h1>
+                  <p>Server time: {$time}. API: <a href="/api/hello/Ali">/api/hello/Ali</a></p>
                 </body>
                 </html>
 
                 TPL,
-            'lang/uz.json' => json_encode([
-                'ilova' => $title, 'hisob' => 'Hisoblagich', 'nol' => 'Nol', 'nollandi' => 'Nolga tushirildi',
-                'ism' => 'Ismingiz', 'ochish' => 'Ochish', 'haqida' => 'Haqida', 'salom' => 'Salom, {ism}!',
-            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) . "\n",
             'lang/en.json' => json_encode([
-                'ilova' => $title, 'hisob' => 'Counter', 'nol' => 'Reset', 'nollandi' => 'Reset to zero',
-                'ism' => 'Your name', 'ochish' => 'Open', 'haqida' => 'About', 'salom' => 'Hello, {ism}!',
+                'app' => ['title' => $title],
+                'counter' => ['title' => 'Counter', 'reset' => 'Reset', 'wasReset' => 'Reset to zero'],
+                'home' => ['name' => 'Your name', 'open' => 'Open'],
+                'about' => ['title' => 'About', 'hello' => 'Hello, {name}!'],
             ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) . "\n",
+            'lang/uz.json' => json_encode([
+                'app' => ['title' => $title],
+                'counter' => ['title' => 'Hisoblagich', 'reset' => 'Nol', 'wasReset' => 'Nolga tushirildi'],
+                'home' => ['name' => 'Ismingiz', 'open' => 'Ochish'],
+                'about' => ['title' => 'Haqida', 'hello' => 'Salom, {name}!'],
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) . "\n",
+            'tests/HelloTest.php' => <<<'PHP'
+                <?php
+                // phpn test — every tests/*Test.php is compiled and run; server.php is called in-process
+
+                use App\Stores\CounterStore;
+
+                require __DIR__ . '/../server.php';
+
+                test('says hello', function () {
+                    expect(get('/api/hello/Ali'))->toHaveStatus(200)->toHaveJson(['message' => 'Hello, Ali!']);
+                    expect(get('/api/hello/Ali?lang=uz'))->toHaveJson(['message' => 'Salom, Ali!']);
+                });
+
+                test('counter store', function () {
+                    $c = new CounterStore();
+                    $c->increment(5);
+                    expect($c->n)->toBe(5);
+                });
+
+                PHP,
             'README.md' => <<<MD
                 # $title
 
                 ```bash
-                phpn run main.php      # ilova (desktop)
+                phpn run main.php      # app (desktop)
                 phpn dev               # hot reload
                 phpn apk main.php      # Android
                 phpn run server.php    # server: http://localhost:8080
+                phpn test              # tests/*Test.php
                 ```
 
-                | Papka | Nima |
+                | Path | What |
                 |---|---|
-                | `main.php` | ilova: App, store'lar, marshrutlar |
-                | `server.php` | server: marshrutlar -> kontrollerlar |
-                | `app/` | PHP klasslar (`App\\` namespace): Models, Stores, Controllers |
-                | `views/pages`, `views/components` | UI shablonlar (.tpl) |
-                | `views/web` | HTML shablonlar (server) |
-                | `lang/` | tarjimalar |
+                | `main.php` | app: App, stores, routes |
+                | `server.php` | server: routes -> controllers |
+                | `app/` | PHP classes (`App\\` namespace): Models, Stores, Controllers |
+                | `views/pages`, `views/components` | UI templates (.tpl) |
+                | `views/web` | HTML templates (server) |
+                | `lang/` | translations |
+                | `database/migrations/` | schema changes (`phpn make:migration create_x_table`) |
+                | `tests/` | `phpn test` |
 
                 MD,
         ];
@@ -221,13 +249,25 @@ final class Scaffold
         return $out;
     }
 
-    /** make:* — loyiha ildizida (phpn.json) fayl yaratish */
+    /** make:* — create a file in the project root (phpn.json) */
     public static function make(string $kind, string $name, string $root): string
     {
-        if (!preg_match('/^[A-Z][A-Za-z0-9_]*(\/[A-Z][A-Za-z0-9_]*)*$/', $name)) {
-            throw new CompileError("nom PascalCase bo'lishi kerak: $name (masalan, VazifaKarta)");
+        if ($kind === 'migration') {
+            // make:migration create_tasks_table | add_due_to_tasks_table
+            if (!preg_match('/^[a-z][a-z0-9_]*$/', $name)) {
+                throw new CompileError("migration name must be snake_case: $name (e.g. create_tasks_table)");
+            }
+            $snake = $name;
+            $studly = str_replace('_', '', ucwords($name, '_'));
+            $migTable = preg_match('/^create_(\w+?)_table$/', $name, $mm) || preg_match('/_(?:to|from|in)_(\w+?)(?:_table)?$/', $name, $mm) ? $mm[1] : 'items';
+            foreach (glob("$root/database/migrations/*_$name.php") ?: [] as $dup) {
+                throw new CompileError('migration already exists: ' . basename($dup));
+            }
+        } elseif (!preg_match('/^[A-Z][A-Za-z0-9_]*(\/[A-Z][A-Za-z0-9_]*)*$/', $name)) {
+            throw new CompileError("name must be PascalCase: $name (e.g. TaskCard)");
         }
         $short = basename($name);
+        $table = self::table($short);
         $sub = str_contains($name, '/') ? '\\' . str_replace('/', '\\', dirname($name)) : '';
         [$rel, $content] = match ($kind) {
             'page' => ["views/pages/$name.tpl", <<<TPL
@@ -236,13 +276,13 @@ final class Scaffold
                 {scaffold}
                     {appbar title="$short" back}
                     {body}
-                        {text}$short sahifasi: {\$n}{/text}
-                        {button primary click=oshir}+1{/button}
+                        {text}$short page: {\$n}{/text}
+                        {button primary click=increment}+1{/button}
                     {/body}
                 {/scaffold}
 
                 {script}
-                function oshir(): void
+                function increment(): void
                 {
                     \$n++;
                 }
@@ -250,20 +290,20 @@ final class Scaffold
 
                 TPL],
             'component' => ["views/components/$name.tpl", <<<TPL
-                {props string \$sarlavha = '$short'}
+                {props string \$title = '$short'}
 
                 {card}
-                    {text bold}{\$sarlavha}{/text}
+                    {text bold}{\$title}{/text}
                     {slot}
                 {/card}
 
                 TPL],
             'view' => ["views/web/$name.tpl", <<<TPL
                 <!doctype html>
-                <html lang="uz">
-                <head><meta charset="utf-8"><title>{\$sarlavha|default:'$short'}</title></head>
+                <html lang="en">
+                <head><meta charset="utf-8"><title>{\$title|default:'$short'}</title></head>
                 <body>
-                  <h1>{\$sarlavha|default:'$short'}</h1>
+                  <h1>{\$title|default:'$short'}</h1>
                 </body>
                 </html>
 
@@ -275,12 +315,12 @@ final class Scaffold
 
                 use Phpn\\Store;
 
-                /** main.php: \$app->provide(new $short());  shablonda: {use $short as \$s} */
+                /** main.php: \$app->provide(new $short());  in templates: {use $short as \$s} */
                 class $short extends Store
                 {
                     public array \$items = [];
 
-                    public function qosh(string \$item): void
+                    public function add(string \$item): void
                     {
                         \$this->items[] = \$item;
                     }
@@ -294,17 +334,17 @@ final class Scaffold
 
                 use Phpn\\Http\\Request;
 
-                /** server.php: \$server->get('/yol', [$short::class, 'index']); */
+                /** server.php: \$server->get('/path', [$short::class, 'index']); */
                 class $short
                 {
-                    public function index(int \$sahifa = 1): array
+                    public function index(int \$page = 1): array
                     {
-                        return ['sahifa' => \$sahifa];
+                        return ['page' => \$page];
                     }
 
                     public function store(Request \$r): array
                     {
-                        return \$r->validate(nom: 'required|max:100');
+                        return \$r->validate(name: 'required|max:100');
                     }
                 }
 
@@ -314,29 +354,56 @@ final class Scaffold
 
                 namespace App\\Models$sub;
 
-                class $short
+                use Phpn\\Model;
+
+                /** table: {$table}  —  $short::all(), $short::find(\$id), $short::create(name: '...'), \$m->save() */
+                class $short extends Model
                 {
-                    public function __construct(
-                        public int \$id,
-                        public string \$nom,
-                    ) {
+                    public string \$name = '';
+                    public int \$created = 0;
+                }
+
+                PHP],
+            'migration' => ['database/migrations/' . date('Y_m_d_His') . "_$snake.php", <<<PHP
+                <?php
+
+                use Phpn\\Migration;
+                use Phpn\\Web\\Db;
+
+                /** runs once, when the database is opened (column types: pk, text, int, float, bool, json, now; "?text" nullable; "int = 0" default) */
+                class $studly extends Migration
+                {
+                    public function up(Db \$db): void
+                    {
+                        \$db->table('$migTable', id: 'pk', name: 'text', created: 'now');
                     }
 
-                    public static function from(array \$r): $short
+                    public function down(Db \$db): void
                     {
-                        return new $short(\$r['id'], \$r['nom']);
+                        \$db->drop('$migTable');
                     }
                 }
 
                 PHP],
-            default => throw new CompileError("make:$kind — noma'lum (page, component, view, store, controller, model)"),
+            default => throw new CompileError("make:$kind — unknown (page, component, view, store, controller, model, migration)"),
         };
         $path = "$root/$rel";
         if (file_exists($path)) {
-            throw new CompileError("$rel allaqachon mavjud");
+            throw new CompileError("$rel already exists");
         }
         self::write($path, $content);
         return $rel;
+    }
+
+    /** class -> table name, as Phpn\Model::table() does it: Task -> tasks, OrderItem -> order_items */
+    private static function table(string $class): string
+    {
+        $snake = strtolower((string)preg_replace('/(?<=[a-z0-9])([A-Z])/', '_$1', $class));
+        return match (true) {
+            str_ends_with($snake, 'y') && !preg_match('/[aeiou]y$/', $snake) => substr($snake, 0, -1) . 'ies',
+            (bool)preg_match('/(s|x|z|ch|sh)$/', $snake) => $snake . 'es',
+            default => $snake . 's',
+        };
     }
 
     private static function write(string $path, string $content): void

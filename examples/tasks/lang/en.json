@@ -1,0 +1,66 @@
+{
+  "app": {
+    "title": "Tasks"
+  },
+  "filter": {
+    "all": "All",
+    "active": "Active",
+    "done": "Done"
+  },
+  "home": {
+    "remaining": "{n} task left|{n} tasks left",
+    "clear": "Clear completed",
+    "empty": "All done!",
+    "empty_hint": "Add a task with the + button"
+  },
+  "new": {
+    "title": "New task",
+    "task": "Task",
+    "hint": "What needs to be done?",
+    "due": "Due date",
+    "optional": "Optional",
+    "add": "Add"
+  },
+  "priority": {
+    "label": "Priority",
+    "low": "Low",
+    "normal": "Normal",
+    "high": "High"
+  },
+  "status": {
+    "open": "In progress",
+    "done": "Done"
+  },
+  "detail": {
+    "title": "Task #{id}",
+    "not_found": "Task not found",
+    "confirm": "Delete this task?",
+    "confirm_hint": "This cannot be undone."
+  },
+  "delete": "Delete",
+  "cancel": "Cancel",
+  "overdue": "overdue",
+  "toast": {
+    "added": "Added: {title}",
+    "deleted": "Deleted"
+  },
+  "settings": {
+    "title": "Settings",
+    "dark": "Dark mode",
+    "language": "Language",
+    "total": "Total tasks",
+    "version": "App version"
+  },
+  "sync": {
+    "title": "Sync with server",
+    "address": "Server address",
+    "button": "Sync",
+    "live": "Live updates (WebSocket)",
+    "connected": "connected",
+    "disconnected": "not connected",
+    "offline": "Offline — showing {n} cached tasks",
+    "done": "Sent: {sent}, received: {received}",
+    "unreachable": "Could not reach the server",
+    "error": "Error: {message}"
+  }
+}

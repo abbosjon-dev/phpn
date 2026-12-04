@@ -1,57 +1,59 @@
-# Buyruqlar (CLI)
+# Commands (CLI)
 
-| Buyruq | Vazifasi |
+| Command | Purpose |
 |---|---|
-| `phpn new <nom>` | Yangi loyiha: `main.php`, `server.php`, `app/`, `views/`, `lang/` → [Loyiha](loyiha.md) |
-| `phpn make:page <Nom>` | `views/pages/Nom.tpl` |
-| `phpn make:component <Nom>` | `views/components/Nom.tpl` |
-| `phpn make:view <Nom>` | `views/web/Nom.tpl` (HTML) |
-| `phpn make:store <Nom>` | `app/Stores/Nom.php` |
-| `phpn make:controller <Nom>` | `app/Controllers/Nom.php` (`Admin/User` — ichki namespace) |
-| `phpn make:model <Nom>` | `app/Models/Nom.php` |
-| `phpn run [fayl.php] [args]` | Kompilyatsiya va ishga tushirish (fayl berilmasa — `main.php`) |
-| `phpn build [fayl.php] -o <nom>` | Binary yaratish |
-| `phpn dev [fayl.php]` | Fayl o'zgarsa qayta yig'ish, holatni saqlab qayta ishga tushirish → [Hot reload](vositalar/hot-reload.md) |
-| `phpn apk <fayl> -o app.apk` | Imzolangan Android APK |
-| `phpn aab <fayl> -o app.aab` | Google Play uchun App Bundle |
-| `phpn check <fayl> [--format=json]` | Faqat tekshirish (muharrirlar uchun JSON) |
-| `phpn emit-c <fayl>` | Generatsiya qilingan C kod |
-| `phpn emit-php <shablon.tpl>` | Shablon qanday PHP'ga aylanishi |
-| `phpn init [nom]` | `phpn.json` yaratish |
-| `phpn install` | Bog'liqliklarni `vendor/`ga o'rnatish |
+| `phpn new <name>` | New project: `main.php`, `server.php`, `app/`, `views/`, `lang/` → [Project](project.md) |
+| `phpn make:page <Name>` | `views/pages/Name.tpl` |
+| `phpn make:component <Name>` | `views/components/Name.tpl` |
+| `phpn make:view <Name>` | `views/web/Name.tpl` (HTML) |
+| `phpn make:store <Name>` | `app/Stores/Name.php` |
+| `phpn make:controller <Name>` | `app/Controllers/Name.php` (`Admin/User` — nested namespace) |
+| `phpn make:model <Name>` | `app/Models/Name.php` (`Phpn\Model`) → [Database](server/database.md#models) |
+| `phpn make:migration <name>` | `database/migrations/<date>_<name>.php` → [Migrations](server/database.md#migrations) |
+| `phpn run [file.php] [args]` | Compile and run (defaults to `main.php`) |
+| `phpn build [file.php] -o <name>` | Build a binary (`--target web` → `.html` + `.js` + `.wasm`, see [Web](platforms/web.md)) |
+| `phpn dev [-O1] [file.php]` | Rebuild on file change and restart while keeping state (`-O0` by default) → [Hot reload](tools/hot-reload.md) |
+| `phpn test [filter]` | Compile and run the project's `tests/*Test.php` → [Testing](tools/testing.md#project-tests-phpn-test) |
+| `phpn apk <file> -o app.apk` | Signed Android APK |
+| `phpn aab <file> -o app.aab` | App Bundle for Google Play |
+| `phpn check <file> [--format=json]` | Check only (JSON output for editors) |
+| `phpn emit-c <file>` | Print the generated C code |
+| `phpn emit-php <template.tpl>` | Show the PHP a template compiles to |
+| `phpn init [name]` | Create `phpn.json` |
+| `phpn install` | Install dependencies into `vendor/` |
 
-## `build` / `run` parametrlari
+## `build` / `run` options
 
-| Parametr | Qiymatlar |
+| Option | Values |
 |---|---|
-| `--target` | `native` (standart), `android-arm64`, `windows-x64` |
-| `--ui` | `x11`, `headless`, `win32`, `cocoa` |
-| `-O0` … `-O3` | C optimizatsiya darajasi |
-| `--cc` | C kompilyator |
-| `-v` | Bajarilgan buyruqlarni ko'rsatish |
+| `--target` | `native` (default), `android-arm64`, `windows-x64`, `web` |
+| `--ui` | `x11`, `headless`, `win32`, `cocoa`, `web` |
+| `-O0` … `-O3` | C optimization level |
+| `--cc` | C compiler |
+| `-v` | Print executed commands |
 
-`run --target android-arm64` qemu-aarch64 orqali, `run --target windows-x64` wine orqali ishga tushiradi.
+`run --target android-arm64` runs the binary through qemu-aarch64, `run --target windows-x64` through wine.
 
-## `apk` / `aab` parametrlari
+## `apk` / `aab` options
 
-| Parametr | Misol |
+| Option | Example |
 |---|---|
-| `--name` | `"Vazifalar"` |
-| `--package` | `uz.misol.vazifalar` |
+| `--name` | `"Tasks"` |
+| `--package` | `com.example.tasks` |
 | `--icon` | `icon.png` |
 | `--version-code`, `--version-name` | `3`, `1.2` |
-| `--permission` | `CAMERA` (bir necha marta) |
-| `--keystore`, `--alias` | `release.jks`, `upload` (parollar: `PHPN_KS_PASS`, `PHPN_KEY_PASS`) |
+| `--permission` | `CAMERA` (repeatable) |
+| `--keystore`, `--alias` | `release.jks`, `upload` (passwords: `PHPN_KS_PASS`, `PHPN_KEY_PASS`) |
 
-## Muhit o'zgaruvchilari
+## Environment variables
 
-| O'zgaruvchi | Vazifasi |
+| Variable | Purpose |
 |---|---|
-| `CC`, `CFLAGS` | C kompilyator va flaglar |
-| `PHPN_CACHE` | Runtime keshi (standart `~/.cache/phpn`) |
-| `PHPN_KEEP_C=1` | Generatsiya qilingan `.c` faylni saqlash |
-| `PHPN_TLS=mbedtls` | Native'da curl o'rniga mbedTLS → [TLS](tarmoq/tls.md) |
-| `PHPN_CA_FILE` | CA sertifikatlar fayli |
-| `PHPN_GC_STRESS=N`, `PHPN_GC_DEBUG=1` | GC sinov rejimi / statistika |
-| `PHPN_UI_SCALE`, `PHPN_UI_SCRIPT`, `PHPN_UI_FONT` | UI masshtabi, headless skript, shrift |
-| `PHPN_COLOR=1`, `NO_COLOR` | Xato chiqishi ranglari |
+| `CC`, `CFLAGS` | C compiler and flags |
+| `PHPN_CACHE` | Runtime cache (default `~/.cache/phpn`) |
+| `PHPN_KEEP_C=1` | Keep the generated `.c` file |
+| `PHPN_TLS=mbedtls` | Use mbedTLS instead of curl on native → [TLS](network/tls.md) |
+| `PHPN_CA_FILE` | CA certificates file |
+| `PHPN_GC_STRESS=N`, `PHPN_GC_DEBUG=1` | GC stress mode / statistics |
+| `PHPN_UI_SCALE`, `PHPN_UI_SCRIPT`, `PHPN_UI_FONT` | UI scale, headless script, font |
+| `PHPN_COLOR=1`, `NO_COLOR` | Colored error output |

@@ -5,32 +5,32 @@ declare(strict_types=1);
 namespace Phpn\Compiler;
 
 /**
- * Runtime'dagi (runtime/builtins.c) funksiyalar ro'yxati.
- * Yangi funksiya qo'shish: C'da PHPN_BUILTIN(nom) yozing va shu yerga qo'shing.
+ * List of functions implemented in the runtime (runtime/builtins.c).
+ * To add a new function: write PHPN_BUILTIN(name) in C and add it here.
  */
 final class Builtins
 {
-    /** nom => [min argumentlar, max argumentlar (-1 = cheksiz)] */
+    /** name => [min arguments, max arguments (-1 = unlimited)] */
     public const FUNCS = [
-        // satrlar
+        // strings
         'strlen' => [1, 1], 'strtoupper' => [1, 1], 'strtolower' => [1, 1], 'ucfirst' => [1, 1], 'lcfirst' => [1, 1],
         'ucwords' => [1, 1], 'trim' => [1, 2], 'ltrim' => [1, 2], 'rtrim' => [1, 2], 'str_repeat' => [2, 2],
         'substr' => [2, 3], 'strpos' => [2, 3], 'stripos' => [2, 3], 'strrpos' => [2, 2], 'str_contains' => [2, 2],
         'str_starts_with' => [2, 2], 'str_ends_with' => [2, 2], 'str_replace' => [3, 3], 'strrev' => [1, 1],
         'str_split' => [1, 2], 'explode' => [2, 3], 'implode' => [1, 2], 'ord' => [1, 1], 'chr' => [1, 1],
         'str_pad' => [2, 4], 'strcmp' => [2, 2], 'sprintf' => [1, -1], 'printf' => [1, -1], 'number_format' => [1, 4],
-        // matematika
+        // math
         'round' => [1, 2], 'floor' => [1, 1], 'ceil' => [1, 1], 'sqrt' => [1, 1], 'sin' => [1, 1], 'cos' => [1, 1],
         'tan' => [1, 1], 'log' => [1, 2], 'exp' => [1, 1], 'pi' => [0, 0], 'fmod' => [2, 2], 'is_nan' => [1, 1],
         'is_infinite' => [1, 1], 'is_finite' => [1, 1], 'abs' => [1, 1], 'intdiv' => [2, 2], 'pow' => [2, 2],
         'max' => [1, -1], 'min' => [1, -1], 'rand' => [0, 2], 'random_int' => [2, 2],
         'microtime' => [0, 1], 'time' => [0, 0], 'hrtime' => [0, 1], 'usleep' => [1, 1],
-        // turlar
+        // types
         'intval' => [1, 2], 'floatval' => [1, 1], 'strval' => [1, 1], 'boolval' => [1, 1], 'is_int' => [1, 1],
         'is_float' => [1, 1], 'is_string' => [1, 1], 'is_bool' => [1, 1], 'is_array' => [1, 1], 'is_null' => [1, 1],
         'is_callable' => [1, 1], 'is_numeric' => [1, 1], 'gettype' => [1, 1], 'get_debug_type' => [1, 1],
         'var_dump' => [1, -1], 'print_r' => [1, 2], 'var_export' => [1, 2],
-        // massivlar
+        // arrays
         'count' => [1, 2], 'array_keys' => [1, 1], 'array_values' => [1, 1], 'in_array' => [2, 3],
         'array_search' => [2, 3], 'array_key_exists' => [2, 2], 'array_key_first' => [1, 1], 'array_key_last' => [1, 1],
         'array_is_list' => [1, 1], 'array_sum' => [1, 1], 'array_product' => [1, 1], 'array_reverse' => [1, 2],
@@ -38,22 +38,22 @@ final class Builtins
         'array_filter' => [1, 3], 'array_reduce' => [2, 3], 'array_flip' => [1, 1], 'array_unique' => [1, 2],
         'array_fill' => [3, 3], 'array_fill_keys' => [2, 2], 'array_combine' => [2, 2], 'array_chunk' => [2, 3],
         'array_column' => [2, 3],
-        // funksiyalar
+        // functions
         'call_user_func' => [1, -1], 'call_user_func_array' => [2, 2], 'function_exists' => [1, 1],
         // json
         'json_encode' => [1, 3],
-        // obyektlar
+        // objects
         'is_object' => [1, 1], 'get_class' => [1, 1], 'get_parent_class' => [1, 1], 'method_exists' => [2, 2],
         'property_exists' => [2, 2], 'class_exists' => [1, 2], 'interface_exists' => [1, 2], 'is_a' => [2, 3],
         'is_subclass_of' => [2, 3], 'spl_object_id' => [1, 1], 'iterator_to_array' => [1, 2],
         'basename' => [1, 2], 'dirname' => [1, 2],
-        // fayllar va oqimlar
+        // files and streams
         'fopen' => [2, 4], 'fclose' => [1, 1], 'fgets' => [1, 2], 'fgetc' => [1, 1], 'fread' => [2, 2], 'fwrite' => [2, 3],
         'feof' => [1, 1], 'fflush' => [1, 1], 'rewind' => [1, 1], 'ftell' => [1, 1], 'fseek' => [2, 3],
         'stream_get_contents' => [1, 3],
-        // socketlar (runtime/net.c; PHP qismi lib/net.php)
+        // sockets (runtime/net.c; PHP part in lib/net.php)
         'getmypid' => [0, 0], 'ctype_digit' => [1, 1], 'ctype_alpha' => [1, 1], 'ctype_alnum' => [1, 1], 'ctype_space' => [1, 1], 'ctype_upper' => [1, 1], 'ctype_lower' => [1, 1], 'ctype_xdigit' => [1, 1], 'ctype_punct' => [1, 1], 'ctype_cntrl' => [1, 1], 'ctype_print' => [1, 1], 'ctype_graph' => [1, 1], 'is_resource' => [1, 1], 'get_resource_type' => [1, 1], 'trigger_error' => [1, 2], 'user_error' => [1, 2], '__warn_caller' => [1, 1],
-        // jarayonlar (runtime/proc.c; pcntl_waitpid — lib/prelude)
+        // processes (runtime/proc.c; pcntl_waitpid — lib/prelude)
         'pcntl_fork' => [0, 0], '__waitpid' => [2, 2], 'pcntl_wifexited' => [1, 1], 'pcntl_wexitstatus' => [1, 1],
         'pcntl_wifsignaled' => [1, 1], 'pcntl_wtermsig' => [1, 1], 'posix_kill' => [2, 2], 'posix_getpid' => [0, 0],
         'posix_getppid' => [0, 0], '__prefork' => [1, 2], '__ws_unmask' => [2, 2], '__named_bag' => [1, 1],
@@ -68,7 +68,7 @@ final class Builtins
         // regex
         'preg_replace' => [3, 5], 'preg_replace_callback' => [3, 6], 'preg_split' => [2, 4], 'preg_quote' => [1, 2],
         'preg_grep' => [2, 3],
-        // satrlar (qo'shimcha)
+        // strings (extra)
         'substr_count' => [2, 4], 'strstr' => [2, 3], 'stristr' => [2, 3], 'strrchr' => [2, 3], 'strtr' => [2, 3],
         'str_ireplace' => [3, 4], 'wordwrap' => [1, 4], 'nl2br' => [1, 2], 'htmlspecialchars' => [1, 4], 'strip_tags' => [1, 2],
         'addslashes' => [1, 1], 'vsprintf' => [2, 2], 'strcasecmp' => [2, 2], 'strncasecmp' => [3, 3], 'strncmp' => [3, 3],
@@ -76,29 +76,29 @@ final class Builtins
         'similar_text' => [2, 2], 'base64_encode' => [1, 1], 'base64_decode' => [1, 2], 'bin2hex' => [1, 1], 'hex2bin' => [1, 1],
         'urlencode' => [1, 1], 'rawurlencode' => [1, 1], 'urldecode' => [1, 1], 'http_build_query' => [1, 4],
         'md5' => [1, 2], 'sha1' => [1, 2], 'crc32' => [1, 1], 'hash' => [2, 4], 'random_bytes' => [1, 1], 'uniqid' => [0, 2],
-        // massivlar (qo'shimcha)
+        // arrays (extra)
         'array_diff' => [1, -1], 'array_diff_key' => [1, -1], 'array_intersect' => [1, -1], 'array_intersect_key' => [1, -1],
         'array_pad' => [3, 3], 'array_count_values' => [1, 1], 'array_rand' => [1, 2],
-        // matematika (qo'shimcha)
+        // math (extra)
         'atan' => [1, 1], 'atan2' => [2, 2], 'asin' => [1, 1], 'acos' => [1, 1], 'log10' => [1, 1], 'log2' => [1, 1],
         'hypot' => [2, 2], 'deg2rad' => [1, 1], 'rad2deg' => [1, 1], 'mt_srand' => [0, 2], 'mt_getrandmax' => [0, 0],
         'bindec' => [1, 1], 'hexdec' => [1, 1], 'octdec' => [1, 1], 'decbin' => [1, 1], 'dechex' => [1, 1], 'decoct' => [1, 1],
         'base_convert' => [3, 3],
-        // json, sana, UTF-8
+        // json, date, UTF-8
         'json_decode' => [1, 4], 'json_last_error' => [0, 0], 'json_last_error_msg' => [0, 0],
         'date' => [1, 2], 'gmdate' => [1, 2], 'mktime' => [0, 6], 'checkdate' => [3, 3], 'strtotime' => [1, 2],
         'date_default_timezone_set' => [1, 1], 'date_default_timezone_get' => [0, 0],
         'mb_strlen' => [1, 2], 'mb_substr' => [2, 4], 'mb_str_split' => [1, 3], 'mb_strtoupper' => [1, 2],
         'mb_strtolower' => [1, 2], 'mb_convert_case' => [2, 3], 'mb_strpos' => [2, 4], 'mb_substr_count' => [2, 3],
         'mb_str_pad' => [2, 5], 'mb_internal_encoding' => [0, 1],
-        // ichki: generator amallari (prelude'dagi Generator klassi uchun)
+        // internal: generator operations (for the Generator class in the prelude)
         '__phpn_gen' => [2, 3],
-        // xotira
+        // memory
         'memory_get_usage' => [0, 1], 'memory_get_peak_usage' => [0, 1], 'gc_collect_cycles' => [0, 0],
         'gc_enable' => [0, 0], 'gc_disable' => [0, 0], 'gc_enabled' => [0, 0],
     ];
 
-    /** Grafik primitivlar (runtime/ui_x11.c) — faqat Phpn\Ui ishlatilganda */
+    /** Graphics primitives (runtime/ui_x11.c) — only when Phpn\Ui is used */
     public const UI_FUNCS = [
         '__ui_open' => [3, 3], '__ui_clear' => [1, 1], '__ui_opacity' => [1, 1], '__ui_rect' => [5, 8], '__ui_line' => [5, 6], '__ui_circle' => [4, 4],
         '__ui_text' => [5, 6], '__ui_text_width' => [2, 3], '__ui_present' => [0, 0], '__ui_save_png' => [1, 1],
@@ -106,8 +106,8 @@ final class Builtins
         '__ui_clip' => [4, 4], '__ui_unclip' => [0, 0], '__ui_image' => [5, 8], '__ui_image_load' => [1, 1], '__ui_image_from' => [1, 1], '__ui_palette' => [1, 1],
     ];
 
-    /** Birinchi argumenti havola (&) orqali uzatiladigan funksiyalar */
-    /** Modul funksiyalari (runtime/mod_*.c, ui_*.c) — faqat modul yoqilganda mavjud */
+    /** Functions whose first argument is passed by reference (&) */
+    /** Module functions (runtime/mod_*.c, ui_*.c) — available only when the module is enabled */
     public const MODULE_FUNCS = [
         'ui' => self::UI_FUNCS,
         'curl' => ['__curl_perform' => [1, 1], 'curl_version' => [0, 0]],
@@ -133,7 +133,7 @@ final class Builtins
         'usort' => [2, 2], 'uasort' => [2, 2], 'uksort' => [2, 2], 'shuffle' => [1, 1],
         'array_push' => [1, -1], 'array_pop' => [1, 1], 'array_shift' => [1, 1], 'array_unshift' => [1, -1],
         'array_splice' => [2, 4], 'array_walk' => [2, 3],
-        // [min, max, havola argumentining o'rni]
+        // [min, max, position of the by-reference argument]
         'preg_match' => [2, 5, 2], 'preg_match_all' => [2, 5, 2],
     ];
 
@@ -142,7 +142,7 @@ final class Builtins
         'mt_rand' => 'rand', 'sizeof' => 'count', 'key_exists' => 'array_key_exists', 'chop' => 'rtrim',
     ];
 
-    /** Doimiylar: nom => C ifoda (yoki ['str', qiymat]) */
+    /** Constants: name => C expression (or ['str', value]) */
     public const CONSTANTS = [
         'PHP_EOL' => ['str', "\n"],
         'PHP_SAPI' => ['str', 'cli'],

@@ -1,11 +1,11 @@
 store: 10
-await ishladi
+await ran
 n = 15
 n = 20
-ism: Ali
-Salom, Alisher! (state: Alisher)
-tanlov: a
-belgi: true
-belgi: false
-Choy: tanlandi 2 (jami 3, id 7)
-Choy: tanlandi 15 (jami 18, id 7)
+name: Ali
+Hello, Alice! (state: Alice)
+choice: a
+flag: true
+flag: false
+Tea: picked 2 (total 3, id 7)
+Tea: picked 15 (total 18, id 7)

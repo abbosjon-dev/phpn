@@ -1,23 +1,23 @@
 <?php
-// obyekt id'lari (#N) PHP'da GC'ga bog'liq, shuning uchun solishtirilmaydi
+// object ids (#N) depend on GC in PHP, so they are not compared
 function ob_dump($o) { var_dump((array)$o); }
-class Nuqta
+class Point
 {
-    public const ORIGIN = 'markaz';
-    public static int $soni = 0;
+    public const ORIGIN = 'center';
+    public static int $count = 0;
 
     public function __construct(public float $x = 0, public float $y = 0)
     {
-        self::$soni++;
-        static::$soni += 0;
+        self::$count++;
+        static::$count += 0;
     }
 
-    public function masofa(Nuqta $b): float
+    public function distance(Point $b): float
     {
         return sqrt(($this->x - $b->x) ** 2 + ($this->y - $b->y) ** 2);
     }
 
-    public function siljit(float $dx, float $dy): static
+    public function move(float $dx, float $dy): static
     {
         $this->x += $dx;
         $this->y += $dy;
@@ -29,125 +29,125 @@ class Nuqta
         return "($this->x, {$this->y})";
     }
 
-    public static function nol(): self
+    public static function zero(): self
     {
         return new self();
     }
 }
 
-$a = new Nuqta(3, 4);
-$b = Nuqta::nol();
-echo $a, " ", $b, " ", $a->masofa($b), " ", Nuqta::ORIGIN, " ", Nuqta::$soni, "\n";
-echo $a->siljit(1, 1)->siljit(-4, -5), "\n";
-$c = $a;          // obyektlar handle orqali uzatiladi
+$a = new Point(3, 4);
+$b = Point::zero();
+echo $a, " ", $b, " ", $a->distance($b), " ", Point::ORIGIN, " ", Point::$count, "\n";
+echo $a->move(1, 1)->move(-4, -5), "\n";
+$c = $a;          // objects are passed by handle
 $c->x = 100;
 echo $a->x, "\n";
 $d = clone $a;
 $d->x = 1;
 echo $a->x, " ", $d->x, "\n";
-var_dump($a instanceof Nuqta, $a == $d, $a === $c, $a == clone $a);
+var_dump($a instanceof Point, $a == $d, $a === $c, $a == clone $a);
 
-abstract class Shakl
+abstract class Shape
 {
-    protected static array $royxat = [];
-    abstract public function yuza(): float;
+    protected static array $registry = [];
+    abstract public function area(): float;
 
-    public function __construct(protected string $nom)
+    public function __construct(protected string $name)
     {
-        static::$royxat[] = $nom;
+        static::$registry[] = $name;
     }
 
-    public function tavsif(): string
+    public function describe(): string
     {
-        return sprintf("%s: %.2f", $this->nom, $this->yuza());
+        return sprintf("%s: %.2f", $this->name, $this->area());
     }
 
-    public static function royxat(): array { return self::$royxat; }
+    public static function registry(): array { return self::$registry; }
 
-    public static function yarat(...$args): static { return new static(...$args); }
+    public static function create(...$args): static { return new static(...$args); }
 }
 
-interface Rangli { const STANDART = 'qora'; public function rang(): string; }
+interface Colored { const DEFAULT = 'black'; public function color(): string; }
 
-class Doira extends Shakl implements Rangli
+class Circle extends Shape implements Colored
 {
     public function __construct(private float $r)
     {
-        parent::__construct('doira');
+        parent::__construct('circle');
     }
 
-    public function yuza(): float { return M_PI * $this->r ** 2; }
-    public function rang(): string { return self::STANDART; }
+    public function area(): float { return M_PI * $this->r ** 2; }
+    public function color(): string { return self::DEFAULT; }
 }
 
-final class Tortburchak extends Shakl
+final class Rectangle extends Shape
 {
-    public function __construct(private float $w, private float $h, private string $rang = 'yashil')
+    public function __construct(private float $w, private float $h, private string $color = 'green')
     {
-        parent::__construct($w == $h ? 'kvadrat' : 'tortburchak');
+        parent::__construct($w == $h ? 'square' : 'rectangle');
     }
 
-    public function yuza(): float { return $this->w * $this->h; }
+    public function area(): float { return $this->w * $this->h; }
 
-    public function tavsif(): string
+    public function describe(): string
     {
-        return strtoupper(parent::tavsif()) . " [$this->rang]";
+        return strtoupper(parent::describe()) . " [$this->color]";
     }
 }
 
-$shakllar = [new Doira(1), new Tortburchak(2, 3), new Tortburchak(2, 2, 'qizil')];
-foreach ($shakllar as $s) {
-    echo $s->tavsif(), "\n";
+$shapes = [new Circle(1), new Rectangle(2, 3), new Rectangle(2, 2, 'red')];
+foreach ($shapes as $s) {
+    echo $s->describe(), "\n";
 }
-usort($shakllar, fn(Shakl $a, Shakl $b) => $a->yuza() <=> $b->yuza());
-echo implode(", ", array_map(fn($s) => get_class($s), $shakllar)), "\n";
-echo implode(",", Shakl::royxat()), "\n";
-var_dump($shakllar[0] instanceof Rangli, $shakllar[1] instanceof Rangli, $shakllar[1] instanceof Shakl, Doira::STANDART);
-echo get_parent_class($shakllar[0]), " ", Doira::class, " ", $shakllar[0]::class, "\n";
-var_dump(method_exists('Doira', 'yuza'), property_exists('Tortburchak', 'w'), class_exists('Doira'), interface_exists('Rangli'));
+usort($shapes, fn(Shape $a, Shape $b) => $a->area() <=> $b->area());
+echo implode(", ", array_map(fn($s) => get_class($s), $shapes)), "\n";
+echo implode(",", Shape::registry()), "\n";
+var_dump($shapes[0] instanceof Colored, $shapes[1] instanceof Colored, $shapes[1] instanceof Shape, Circle::DEFAULT);
+echo get_parent_class($shapes[0]), " ", Circle::class, " ", $shapes[0]::class, "\n";
+var_dump(method_exists('Circle', 'area'), property_exists('Rectangle', 'w'), class_exists('Circle'), interface_exists('Colored'));
 
-class Hisoblagich implements Countable
+class Counter implements Countable
 {
     private array $items = [];
-    private static ?Hisoblagich $instance = null;
+    private static ?Counter $instance = null;
     public static function get(): static { return self::$instance ??= new static(); }
     public function add(string $k): static { $this->items[$k] = ($this->items[$k] ?? 0) + 1; return $this; }
     public function count(): int { return count($this->items); }
     public function top(): array { arsort($this->items); return array_slice($this->items, 0, 2, true); }
 }
-Hisoblagich::get()->add('a')->add('b')->add('a');
-Hisoblagich::get()->add('c')->add('a');
-echo count(Hisoblagich::get()), " ", json_encode(Hisoblagich::get()->top()), " ", Hisoblagich::get() === Hisoblagich::get() ? 'singleton' : 'no', "\n";
+Counter::get()->add('a')->add('b')->add('a');
+Counter::get()->add('c')->add('a');
+echo count(Counter::get()), " ", json_encode(Counter::get()->top()), " ", Counter::get() === Counter::get() ? 'singleton' : 'no', "\n";
 
-class Ota { public $a = 1; protected $b = 2; private $c = 3; public ?int $tip; public function getC() { return $this->c; } }
-class Bola extends Ota { private $c = 'bola'; public $d = [1, 2]; public function bolaC() { return $this->c; } }
-$o = new Bola;
+class Base { public $a = 1; protected $b = 2; private $c = 3; public ?int $kind; public function getC() { return $this->c; } }
+class Child extends Base { private $c = 'child'; public $d = [1, 2]; public function childC() { return $this->c; } }
+$o = new Child;
 print_r($o);
 ob_dump($o);
 print_r($o);
-echo "\n", $o->getC(), " ", $o->bolaC(), "\n";
+echo "\n", $o->getC(), " ", $o->childC(), "\n";
 var_dump(get_object_vars($o));
 echo json_encode($o), "\n";
 foreach ($o as $k => $v) echo "$k=", json_encode($v), " ";
 echo "\n";
 $std = new stdClass;
-$std->ism = 'Ali';
-$std->yosh = 30;
-$std->teglar[] = 'php';
-echo json_encode($std), " ", $std->ism, " ", isset($std->yosh) ? 'bor' : 'yoq', " ", isset($std->manzil) ? 'bor' : 'yoq', "\n";
-unset($std->yosh);
+$std->name = 'Ali';
+$std->age = 30;
+$std->tags[] = 'php';
+echo json_encode($std), " ", $std->name, " ", isset($std->age) ? 'yes' : 'no', " ", isset($std->address) ? 'yes' : 'no', "\n";
+unset($std->age);
 ob_dump($std);
 
-class Konfig
+class Config
 {
     private array $data = [];
-    public function __get($name) { return $this->data[$name] ?? "yo'q:$name"; }
+    public function __get($name) { return $this->data[$name] ?? "missing:$name"; }
     public function __set($name, $value) { $this->data[$name] = $value; }
     public function __call($name, $args) { return "$name(" . implode(",", $args) . ")"; }
     public static function __callStatic($name, $args) { return "static $name"; }
 }
-$k = new Konfig;
-echo $k->foo(1, 2), " ", Konfig::bar(), "\n";
+$k = new Config;
+echo $k->foo(1, 2), " ", Config::bar(), "\n";
 
 class Fluent
 {
@@ -157,19 +157,19 @@ class Fluent
     public function build(): string { return implode(' ', $this->parts); }
 }
 $f = new Fluent;
-echo $f(21), " ", (new Fluent)->add('salom')->add('dunyo')->build(), " ", implode(",", array_map(new Fluent, [1, 2])), "\n";
-echo implode(",", array_map([new Fluent, '__invoke'], [5])), " ", call_user_func([Nuqta::class, 'nol']), " ", call_user_func('Nuqta::nol'), "\n";
+echo $f(21), " ", (new Fluent)->add('hello')->add('world')->build(), " ", implode(",", array_map(new Fluent, [1, 2])), "\n";
+echo implode(",", array_map([new Fluent, '__invoke'], [5])), " ", call_user_func([Point::class, 'zero']), " ", call_user_func('Point::zero'), "\n";
 
-class Pul
+class Money
 {
-    public function __construct(public readonly int $miqdor, public readonly string $valyuta = 'UZS') {}
-    public function qosh(Pul $b): static { return new static($this->miqdor + $b->miqdor, $this->valyuta); }
-    public function withMiqdor(int $m): static { return new static($m, $this->valyuta); }
+    public function __construct(public readonly int $amount, public readonly string $currency = 'UZS') {}
+    public function add(Money $b): static { return new static($this->amount + $b->amount, $this->currency); }
+    public function withAmount(int $m): static { return new static($m, $this->currency); }
 }
-$p = (new Pul(1000))->qosh(new Pul(500));
-echo $p->miqdor, " ", $p->valyuta, " ", $p->withMiqdor(5)->miqdor, "\n";
+$p = (new Money(1000))->add(new Money(500));
+echo $p->amount, " ", $p->currency, " ", $p->withAmount(5)->amount, "\n";
 
-class Ichki
+class Inner
 {
     private int $n = 0;
     public function counter(): Closure
@@ -182,7 +182,7 @@ class Ichki
     }
     public static function create(): static { return new static; }
 }
-$i = Ichki::create();
+$i = Inner::create();
 $cnt = $i->counter();
 $cnt(); $cnt();
 echo $cnt(), " ", implode(",", $i->mapper()), "\n";

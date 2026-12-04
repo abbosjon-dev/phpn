@@ -1,5 +1,5 @@
 <?php
-// Eratosfen g'alviri
+// Sieve of Eratosthenes
 function primes(int $n): array {
     $sieve = array_fill(0, $n + 1, true);
     $sieve[0] = $sieve[1] = false;
@@ -24,7 +24,7 @@ function bubble(array $a): array {
 $data = [64, 34, 25, 12, 22, 11, 90, 5];
 echo implode(",", bubble($data)), " | original: ", implode(",", $data), "\n";
 
-// Quicksort (rekursiv, funksional)
+// Quicksort (recursive, functional)
 function qsort(array $a): array {
     if (count($a) < 2) return $a;
     $pivot = array_shift($a);
@@ -34,7 +34,7 @@ function qsort(array $a): array {
 }
 echo implode(",", qsort([3, 6, 1, 8, 2, 9, 4, 7, 5, 0])), "\n";
 
-// Matritsa ko'paytirish
+// Matrix multiplication
 function matmul($a, $b) {
     $n = count($a); $m = count($b[0]); $k = count($b);
     $c = [];
@@ -48,8 +48,8 @@ function matmul($a, $b) {
 }
 echo json_encode(matmul([[1, 2], [3, 4]], [[5, 6], [7, 8]])), "\n";
 
-// So'zlar chastotasi
-$text = "olma nok olma uzum nok olma gilos";
+// Word frequency
+$text = "apple pear apple grape pear apple cherry";
 $freq = [];
 foreach (explode(" ", $text) as $w) {
     if (!isset($freq[$w])) $freq[$w] = 0;
@@ -58,7 +58,7 @@ foreach (explode(" ", $text) as $w) {
 arsort($freq);
 foreach ($freq as $w => $c) echo "$w: ", str_repeat("*", $c), "\n";
 
-// Memoizatsiya bilan fibonachchi
+// Fibonacci with memoization
 function fibm(int $n, array &$memo = []): int {
     if ($n < 2) return $n;
     if (isset($memo[$n])) return $memo[$n];
@@ -67,7 +67,7 @@ function fibm(int $n, array &$memo = []): int {
 $memo = [];
 echo fibm(90, $memo), "\n";
 
-// Hanoi minoralari
+// Towers of Hanoi
 function hanoi(int $n, string $from, string $to, string $via, int &$moves): void {
     if ($n == 0) return;
     hanoi($n - 1, $from, $via, $to, $moves);
@@ -78,18 +78,18 @@ $moves = 0;
 hanoi(16, 'A', 'C', 'B', $moves);
 echo "hanoi: $moves\n";
 
-// Bank hisobi (massivlar bilan "obyekt")
-function hisob_yarat(string $egasi): array { return ['egasi' => $egasi, 'balans' => 0, 'tarix' => []]; }
-function kirim(array $h, int $summa): array { $h['balans'] += $summa; $h['tarix'][] = "+$summa"; return $h; }
-function chiqim(array $h, int $summa): array {
-    if ($summa > $h['balans']) { $h['tarix'][] = "rad:$summa"; return $h; }
-    $h['balans'] -= $summa; $h['tarix'][] = "-$summa"; return $h;
+// Bank account (an "object" made of arrays)
+function create_account(string $owner): array { return ['owner' => $owner, 'balance' => 0, 'history' => []]; }
+function deposit(array $h, int $amount): array { $h['balance'] += $amount; $h['history'][] = "+$amount"; return $h; }
+function withdraw(array $h, int $amount): array {
+    if ($amount > $h['balance']) { $h['history'][] = "rejected:$amount"; return $h; }
+    $h['balance'] -= $amount; $h['history'][] = "-$amount"; return $h;
 }
-$h = hisob_yarat("Abbos");
-$h = kirim($h, 1000);
-$h = chiqim($h, 300);
-$h = chiqim($h, 5000);
-printf("%s: %s so'm (%s)\n", $h['egasi'], number_format($h['balans'], 0, '.', ' '), implode(", ", $h['tarix']));
+$h = create_account("Abbos");
+$h = deposit($h, 1000);
+$h = withdraw($h, 300);
+$h = withdraw($h, 5000);
+printf("%s: %s sum (%s)\n", $h['owner'], number_format($h['balance'], 0, '.', ' '), implode(", ", $h['history']));
 
 // Collatz
 $maxLen = 0; $best = 0;

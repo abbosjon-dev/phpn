@@ -7,27 +7,27 @@ namespace Phpn\Compiler;
 use Phpn\Ast as A;
 use Phpn\CompileError;
 
-/** O'zgaruvchilar ko'rinish sohasi: PHP nomi => C ifodalari */
+/** Variable scope: PHP name => C expressions */
 final class Scope
 {
     /** @var array<string, array{lv: string, ptr: string, local: bool}> */
     public array $vars = [];
-    /** joriy klass (metod yoki klass ichidagi closure) */
+    /** current class (a method or a closure inside a class) */
     public ?ClassInfo $cls = null;
-    /** $this uchun C ifoda (null = obyekt konteksti yo'q) */
+    /** C expression for $this (null = no object context) */
     public ?string $thisC = null;
-    /** static:: uchun C ifoda (PClass*) */
+    /** C expression for static:: (PClass*) */
     public ?string $calledC = null;
-    /** __FUNCTION__ uchun nom */
+    /** name for __FUNCTION__ */
     public string $display;
-    /** return turi (PType C ifodasi) va boshqa ma'lumotlar */
+    /** return type (PType C expression) and other info */
     public ?string $retType = null;
     public string $retDisplay = '';
     public bool $retStrict = false;
     public bool $retVoid = false;
     public bool $retNever = false;
     public bool $isGenerator = false;
-    /** tur chiqarish: tiplangan lokallar (nom => 'i'|'f'|'n') va tahlilchi */
+    /** type inference: typed locals (name => 'i'|'f'|'n') and the analyzer */
     public array $kinds = [];
     public ?TypeInfer $ti = null;
     public string $typeKey = '';
@@ -39,8 +39,8 @@ final class Scope
 }
 
 /**
- * AST'ni C kodiga aylantiradi. Har bir PHP qiymati C'da `Value` (runtime/phpn.h).
- * GCC/Clang "statement expression" ({ ... }) kengaytmasidan foydalaniladi.
+ * Translates the AST to C code. Every PHP value is a `Value` in C (runtime/phpn.h).
+ * Uses the GCC/Clang "statement expression" ({ ... }) extension.
  */
 final class CodeGen
 {
@@ -53,9 +53,9 @@ final class CodeGen
     private const COND_OPS = ['==', '!=', '<>', '===', '!==', '<', '<=', '>', '>=', '&&', '||', 'and', 'or', 'xor'];
     private const CAST_TYPES = ['int' => 'T_INT', 'float' => 'T_FLOAT', 'string' => 'T_STRING', 'bool' => 'T_BOOL', 'array' => 'T_ARRAY', 'object' => 'T_OBJECT'];
 
-    /** @var array<string, A\FunctionDecl> kichik harfli nom => e'lon */
+    /** @var array<string, A\FunctionDecl> lowercase name => declaration */
     private array $functions = [];
-    /** @var array<string, string> doimiy nomi => C global */
+    /** @var array<string, string> constant name => C global */
     private array $userConsts = [];
     /** @var array<string, int> */
     private array $strConsts = [];
@@ -67,7 +67,7 @@ final class CodeGen
     private array $protos = [];
     /** @var string[] */
     private array $defs = [];
-    /** @var string[] joriy funksiya tanasi qatorlari */
+    /** @var string[] lines of the current function body */
     private array $out = [];
     private int $indent = 1;
     private int $tmpN = 0;
@@ -78,8 +78,8 @@ final class CodeGen
     private array $loops = [];
     private int $curLine = 0;
 
-    /** UI moduli (Phpn\Ui) ishlatilganmi — X11/cairo bilan bog'lanadi */
-    /** @var string[] yoqilgan modullar (ui, net, curl, pdo ...) */
+    /** whether the UI module (Phpn\Ui) is used — links against X11/cairo */
+    /** @var string[] enabled modules (ui, net, curl, pdo ...) */
     public array $modules = [];
 
     private function builtinMeta(string $name): ?array
@@ -104,10 +104,10 @@ final class CodeGen
         return $all;
     }
 
-    /** @var string[] GC ildizlari: global Value o'zgaruvchilar */
+    /** @var string[] GC roots: global Value variables */
     private array $gcRoots = [];
 
-    /** @var string[] fayl indeksi => yo'l (exception'lardagi file/line uchun) */
+    /** @var string[] file index => path (for file/line in exceptions) */
     public array $files = [];
 
     public function __construct(private readonly string $file)
@@ -117,7 +117,7 @@ final class CodeGen
     /** @param A\Stmt[] $program */
     /**
      * @param A\Stmt[] $program
-     * @param A\Stmt[] $prelude standart klasslar (Exception va h.k.)
+     * @param A\Stmt[] $prelude standard classes (Exception etc.)
      */
     public function generate(array $program, array $prelude = []): string
     {
@@ -129,7 +129,7 @@ final class CodeGen
         foreach ($this->classes as $ci) {
             $this->prepassRefs($ci->decl->methods);
         }
-        // asosiy (global) soha
+        // main (global) scope
         $mainBody = $this->withTypeRetry('main', function () use ($program): array {
             $this->scope = new Scope('main', 'main');
             $info = $this->collectScope($program);
@@ -164,7 +164,7 @@ final class CodeGen
         return $this->assemble($mainBody);
     }
 
-    /* ======================= tayyorgarlik ======================= */
+    /* ======================= preparation ======================= */
 
     private function error(string $msg, ?A\Node $node = null, string $hint = ''): never
     {
@@ -172,7 +172,7 @@ final class CodeGen
         throw new CompileError($msg, $file, $node?->line ?: $this->curLine, 0, $hint);
     }
 
-    /** "Balki ... demoqchimisiz?" — eng yaqin nom (levenshtein) */
+    /** "Did you mean ...?" — the closest name (levenshtein) */
     private function suggest(string $name, array $candidates, string $suffix = '()'): string
     {
         $best = null;
@@ -187,7 +187,7 @@ final class CodeGen
                 [$best, $bestD] = [$c, $d];
             }
         }
-        return $best !== null && $bestD <= max(2, intdiv(strlen($name), 3)) ? "balki `$best$suffix` demoqchisiz?" : '';
+        return $best !== null && $bestD <= max(2, intdiv(strlen($name), 3)) ? "did you mean `$best$suffix`?" : '';
     }
 
     private function undefinedFunction(string $name, A\Node $n): never
@@ -197,8 +197,8 @@ final class CodeGen
         $this->error("Call to undefined function $name()", $n, $this->suggest($short, $names));
     }
 
-    /** Funksiya va doimiy e'lonlarini oldindan yig'ish (PHP'dagi kabi hoisting) */
-    /** @var array<int, true> include orqali bir necha marta uchragan e'lonlar */
+    /** Collect function and constant declarations up front (hoisting, as in PHP) */
+    /** @var array<int, true> declarations seen multiple times via include */
     private array $hoisted = [];
 
     private function hoist(array $program): void
@@ -273,7 +273,7 @@ final class CodeGen
     }
 
     /**
-     * Sohadagi o'zgaruvchilarni yig'adi (ichki funksiyalarga kirmaydi).
+     * Collects the variables of a scope (does not descend into nested functions).
      * @return array{vars: array<string,true>, globals: array<string,true>, statics: array<string,true>}
      */
     private function collectScope(mixed $root): array
@@ -331,11 +331,11 @@ final class CodeGen
             }
         };
         $walk($root);
-        unset($vars['this'], $refs['this']); // $this alohida bog'lanadi (Scope::$thisC)
+        unset($vars['this'], $refs['this']); // $this is bound separately (Scope::$thisC)
         return ['vars' => $vars, 'globals' => $globals, 'statics' => $statics, 'refs' => $refs];
     }
 
-    /** @return string[] closure tashqi sohadan oladigan o'zgaruvchilar */
+    /** @return string[] variables the closure takes from the outer scope */
     private function closureCaptures(A\Closure $c): array
     {
         if (!$c->isArrow) {
@@ -366,7 +366,7 @@ final class CodeGen
         return $out;
     }
 
-    /** @var array<string, true> havola (&) bilan ishlatiladigan global o'zgaruvchilar — heap qutida */
+    /** @var array<string, true> global variables used by reference (&) — boxed on the heap */
     private array $boxedGlobals = [];
 
     private function bindGlobal(string $name): void
@@ -380,7 +380,7 @@ final class CodeGen
         $this->scope->vars[$name] = ['lv' => $c, 'ptr' => "&$c", 'local' => false];
     }
 
-    /** Havola uchun qutidagi lokal o'zgaruvchi: Value *v_x = phpn_box() */
+    /** Boxed local variable for references: Value *v_x = phpn_box() */
     private function bindBoxed(string $name): string
     {
         $c = 'v_' . self::mangle($name);
@@ -388,7 +388,7 @@ final class CodeGen
         return $c;
     }
 
-    /** bindFunctionScope qaytargan nom uchun e'lon qatori */
+    /** declaration line for a name returned by bindFunctionScope */
     private function declLine(string $c): string
     {
         $typed = $this->typedDecl($c);
@@ -403,7 +403,7 @@ final class CodeGen
         return "Value $c = PHPN_NULL;";
     }
 
-    /** Havolali o'zgaruvchilar (barcha funksiya/metod/closure'lar bo'yicha) — global'lar uchun oldindan */
+    /** Variables used by reference (across all functions/methods/closures) — computed up front for globals */
     private function prepassRefs(array $program): void
     {
         $main = $this->collectScope($program);
@@ -446,10 +446,10 @@ final class CodeGen
         $walk($program);
     }
 
-    /** @var array<string, true> joriy closure'ning use (&$x) o'zgaruvchilari */
+    /** @var array<string, true> use (&$x) variables of the current closure */
     private array $closureByRef = [];
 
-    /** @var array<int, true> biror closure'da havola parametri bo'lgan pozitsiyalar */
+    /** @var array<int, true> positions that are by-reference parameters in some closure */
     private array $closureRefPos = [];
 
     private function bindStatic(string $name, string $fnKey): void
@@ -474,7 +474,7 @@ final class CodeGen
         return $c;
     }
 
-    /* ======================= funksiyalar ======================= */
+    /* ======================= functions ======================= */
 
     private function fnCName(string $lc): string
     {
@@ -542,7 +542,7 @@ final class CodeGen
 
     private function genFunctionWrapper(string $lc, A\FunctionDecl $fn, string $cname): void
     {
-        // dinamik chaqiruvlar uchun o'rovchi (array_map('nom', ...), call_user_func, ...)
+        // wrapper for dynamic calls (array_map('name', ...), call_user_func, ...)
         $this->scope = new Scope('func', $lc);
         $w = 'fw_' . self::mangle($lc);
         $wsig = "static Value $w(PClosure *self_, int argc, Value *argv)";
@@ -551,7 +551,7 @@ final class CodeGen
         $this->defs[] = "$wsig {\n    (void)self_;\n$checks    return $cname(" . implode(', ', $args) . ");\n}\n";
     }
 
-    /** @return string[] C lokal o'zgaruvchilar nomlari */
+    /** @return string[] names of C local variables */
     private function bindFunctionScope(mixed $body, string $fnKey, array $exclude): array
     {
         $info = $this->collectScope($body);
@@ -575,9 +575,9 @@ final class CodeGen
     }
 
     /**
-     * argc/argv'dan parametrlarni olish kodi (closure va o'rovchilar uchun).
+     * Code that extracts parameters from argc/argv (for closures and wrappers).
      * @param A\Param[] $params
-     * @return array{0: string, 1: string[]} [tekshiruv kodi, argument ifodalari]
+     * @return array{0: string, 1: string[]} [check code, argument expressions]
      */
     private function dynamicParams(string $displayName, array $params, bool $allowRef): array
     {
@@ -601,13 +601,13 @@ final class CodeGen
                 continue;
             }
             $def = $p->default !== null ? $this->constExpr($p->default) : 'PHPN_NULL';
-            // T_UNDEF: named arguments'da o'tkazib yuborilgan parametr -> standart qiymat
+            // T_UNDEF: parameter skipped with named arguments -> default value
             $args[] = "(argc > $i && argv[$i].t != T_UNDEF ? phpn_copy(phpn_deref(argv[$i])) : $def)";
         }
         return [$code, $args];
     }
 
-    /** Standart qiymatlar faqat doimiy ifoda bo'lishi kerak */
+    /** Default values must be constant expressions */
     private function constExpr(A\Expr $e): string
     {
         $bad = null;
@@ -636,7 +636,7 @@ final class CodeGen
         return $this->expr($e);
     }
 
-    /* ======================= yordamchilar ======================= */
+    /* ======================= helpers ======================= */
 
     private function emit(string $line): void
     {
@@ -648,7 +648,7 @@ final class CodeGen
         return '_t' . (++$this->tmpN);
     }
 
-    /** C satr literali (barcha xavfli baytlar oktal ko'rinishda) */
+    /** C string literal (all unsafe bytes as octal escapes) */
     private function cStr(string $s): string
     {
         $out = '"';
@@ -685,7 +685,7 @@ final class CodeGen
             return $this->scope->thisC;
         }
         if (!isset($this->scope->vars[$name])) {
-            // collectScope barcha o'zgaruvchilarni topishi kerak edi
+            // collectScope should have found all variables
             $this->error("Internal error: unknown variable \$$name");
         }
         if (isset($this->scope->kinds[$name])) {
@@ -714,7 +714,7 @@ final class CodeGen
             || $e instanceof A\BoolLit || $e instanceof A\NullLit || $e instanceof A\ConstFetch;
     }
 
-    /** Yon ta'sirsiz ifodami (hisoblash tartibi muhim emas) */
+    /** Whether the expression is side-effect free (evaluation order does not matter) */
     private static function isPure(?A\Expr $e): bool
     {
         if ($e === null || self::isLiteral($e) || $e instanceof A\Variable) {
@@ -725,7 +725,7 @@ final class CodeGen
             $e instanceof A\PropFetch => self::isPure($e->obj) && is_string($e->name),
             $e instanceof A\StaticPropFetch, $e instanceof A\ClassConstFetch => is_string($e->class),
             $e instanceof A\Instanceof_ => self::isPure($e->expr),
-            // `/ % << >>` exception tashlashi mumkin (nolga bo'lish, manfiy siljitish) — tartib muhim
+            // `/ % << >>` may throw (division by zero, negative shift) — order matters
             $e instanceof A\Binary => self::isPure($e->left) && self::isPure($e->right)
                 && (!in_array($e->op, ['/', '%', '<<', '>>'], true)
                     || ($e->right instanceof A\IntLit && $e->right->value > 0) || ($e->right instanceof A\FloatLit && $e->right->value != 0)),
@@ -737,7 +737,7 @@ final class CodeGen
         };
     }
 
-    /** Massiv qiymatini bo'lishishi mumkin bo'lgan ifodalar (copy-on-write uchun rc++) */
+    /** Expressions that may share an array value (rc++ for copy-on-write) */
     private static function needsCopy(A\Expr $e): bool
     {
         return $e instanceof A\Variable || $e instanceof A\Index || $e instanceof A\Assign || $e instanceof A\Ternary
@@ -752,8 +752,8 @@ final class CodeGen
     }
 
     /**
-     * PHP chapdan o'ngga hisoblaydi; C'da argumentlar tartibi aniqlanmagan.
-     * Yon ta'sirli ifoda bo'lsa, qiymatlarni vaqtinchalik o'zgaruvchilarga olamiz.
+     * PHP evaluates left to right; in C the order of argument evaluation is unspecified.
+     * If an expression has side effects, values are stored in temporaries.
      * @param A\Expr[] $exprs
      * @param string[] $cexprs
      * @return array{0: string, 1: string[]}
@@ -794,7 +794,7 @@ final class CodeGen
         return $cexprs === [] ? 'NULL' : '(Value[]){' . implode(', ', $cexprs) . '}';
     }
 
-    /* ======================= statementlar ======================= */
+    /* ======================= statements ======================= */
 
     /** @param A\Stmt[] $stmts */
     private function stmts(array $stmts): void
@@ -841,9 +841,9 @@ final class CodeGen
                 $this->genTry($s);
                 return;
             case $s instanceof A\Nop:
-            case $s instanceof A\ClassDecl:    // oldindan yig'ilgan
-            case $s instanceof A\FunctionDecl: // oldindan yig'ilgan
-            case $s instanceof A\Global_:      // sohada bog'langan
+            case $s instanceof A\ClassDecl:    // collected up front
+            case $s instanceof A\FunctionDecl: // collected up front
+            case $s instanceof A\Global_:      // bound in the scope
                 return;
             case $s instanceof A\If_:
                 $this->genIf($s);
@@ -920,7 +920,7 @@ final class CodeGen
         $this->error('Unsupported statement ' . get_class($s), $s);
     }
 
-    /** Statement sifatidagi ifoda: natija kerak emas, shuning uchun soddaroq kod */
+    /** Expression used as a statement: the result is not needed, so simpler code */
     private function exprStmt(A\Expr $e): string
     {
         if ($e instanceof A\IncDec && !$e->prefix) {
@@ -1018,7 +1018,7 @@ final class CodeGen
         $this->emit("{$l['brk']}:;");
     }
 
-    /** foreach ($arr as $k => &$v): elementlarga havola orqali */
+    /** foreach ($arr as $k => &$v): by reference to the elements */
     private function genForeachRef(A\Foreach_ $s): void
     {
         if (!self::isWritable($s->subject)) {
@@ -1050,7 +1050,7 @@ final class CodeGen
         $this->emit("    {$l['cont']}:;");
         $this->emit('}');
         array_pop($this->loops);
-        // sikldan keyin $v mustaqil nusxa (massiv qayta ajratilganda osilib qolgan ko'rsatkich bo'lmasin)
+        // after the loop $v is an independent copy (no dangling pointer if the array is reallocated)
         $this->emit("{ Value *nb_ = phpn_box(); *nb_ = phpn_copy(*$vp); $vp = nb_; }");
         $this->indent--;
         $this->emit('}');
@@ -1070,7 +1070,7 @@ final class CodeGen
         if ($src instanceof A\Variable) {
             $sp = $this->var($src->name, 'ptr');
         } elseif ($src instanceof A\PropFetch || $src instanceof A\StaticPropFetch) {
-            $sp = $this->lvalPtr($src); // obyekt xossalari va static'lar ko'chmaydi
+            $sp = $this->lvalPtr($src); // object properties and statics do not move
         } else {
             $this->error('References to array elements and expressions are not supported yet (use a variable or property)', $e);
         }
@@ -1215,7 +1215,7 @@ final class CodeGen
         if ($e === null) {
             $val = 'PHPN_NULL';
         } elseif ($e instanceof A\Variable && ($this->scope->vars[$e->name]['local'] ?? false)) {
-            // Lokal o'zgaruvchini qaytarish — egalik uzatiladi, nusxa shart emas
+            // Returning a local variable — ownership is transferred, no copy needed
             $val = $this->expr($e);
         } else {
             $val = $this->copyExpr($e);
@@ -1231,7 +1231,7 @@ final class CodeGen
         $this->emit("return $val;");
     }
 
-    /* ======================= ifodalar ======================= */
+    /* ======================= expressions ======================= */
 
     private function expr(A\Expr $e): string
     {
@@ -1356,7 +1356,7 @@ final class CodeGen
         return str_contains($s, '.') || str_contains($s, 'E') || str_contains($s, 'e') ? $s : "$s.0";
     }
 
-    /** C mantiqiy (bool) ifoda: if/while va taqqoslashlar uchun */
+    /** C boolean (bool) expression: for if/while and comparisons */
     private function cond(A\Expr $e): string
     {
         if ($this->scope->ti !== null && ($t = $this->typedCond($e)) !== null) {
@@ -1443,7 +1443,7 @@ final class CodeGen
     /** @param A\Expr[] $parts */
     private function concat(array $parts): string
     {
-        // ketma-ket literallarni birlashtirish
+        // merge adjacent literals
         $merged = [];
         foreach ($parts as $p) {
             $last = end($merged);
@@ -1468,7 +1468,7 @@ final class CodeGen
         return self::wrap($pre, 'phpn_concat_n(' . count($c) . ', ' . $this->valueArray($c) . ')');
     }
 
-    /** Ogohlantirishsiz o'qish (isset, ??, empty uchun) */
+    /** Read without warnings (for isset, ??, empty) */
     private function quiet(A\Expr $e): string
     {
         if ($e instanceof A\Index && $e->key !== null) {
@@ -1525,7 +1525,7 @@ final class CodeGen
         return $code . "$t; })";
     }
 
-    /** Yoziladigan joyga ko'rsatkich (Value*) */
+    /** Pointer to a writable location (Value*) */
     private function lvalPtr(A\Expr $e): string
     {
         if ($e instanceof A\Variable) {
@@ -1547,7 +1547,7 @@ final class CodeGen
         $this->error('Cannot use temporary expression in write context', $e);
     }
 
-    /** Berilgan C qiymatini nishonga yozish (o'zgaruvchi, indeks yoki [list]) */
+    /** Write the given C value to a target (variable, index or [list]) */
     private function assignTo(A\Expr $target, string $cval): string
     {
         if ($target instanceof A\Variable) {
@@ -1671,7 +1671,7 @@ final class CodeGen
         return is_array($c) ? $this->strConst($c[1]) : $c;
     }
 
-    /* ---------------- chaqiruvlar ---------------- */
+    /* ---------------- calls ---------------- */
 
     private function call(A\Call $e): string
     {
@@ -1768,7 +1768,7 @@ final class CodeGen
         }
         $refPos = $meta[2] ?? 0;
         $p = $this->tmp();
-        $ptr = '(Value[]){PHPN_NULL}'; // havola argumenti berilmagan bo'lsa (masalan, preg_match($p, $s))
+        $ptr = '(Value[]){PHPN_NULL}'; // when the by-reference argument is omitted (e.g. preg_match($p, $s))
         if (isset($e->args[$refPos])) {
             $refArg = $e->args[$refPos]->value;
             if (!self::isWritable($refArg)) {
@@ -1824,7 +1824,7 @@ final class CodeGen
                 $extra[] = $args[$i]->value;
             }
         }
-        // chapdan o'ngga hisoblash
+        // evaluate left to right
         $allExprs = array_values($exprs);
         foreach ($extra as $x) {
             $allExprs[] = $x;
@@ -1885,7 +1885,7 @@ final class CodeGen
             $captures = array_values(array_filter($captures, fn ($n) => !in_array($n, $paramNames, true)));
         }
 
-        // tashqi sohadan qiymatlarni olish (closure yaratilgan paytdagi qiymat)
+        // capture values from the outer scope (as of closure creation)
         if (in_array('this', $captures, true)) {
             $this->error('Cannot use $this as lexical variable', $c);
         }
@@ -1896,7 +1896,7 @@ final class CodeGen
             }
         }
         $this->closureByRef = $byRefUses;
-        // use (&$x): tashqi qutiga ko'rsatkich (int sifatida; konservativ GC uni ko'radi)
+        // use (&$x): pointer to the outer box (as an int; the conservative GC sees it)
         $capC = array_map(fn ($n) => isset($byRefUses[$n])
             ? 'phpn_int((int64_t)(intptr_t)' . $this->var($n, 'ptr') . ')'
             : 'phpn_copy(' . $this->var($n) . ')', $captures);
@@ -1909,7 +1909,7 @@ final class CodeGen
             $create = "phpn_closure_new($cname, \"{closure}\", " . count($captures) . ', ' . $this->valueArray($capC) . ')';
         }
 
-        // closure tanasini alohida C funksiya sifatida generatsiya qilish
+        // generate the closure body as a separate C function
         $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack];
         $this->scope = new Scope('closure', "closure$id");
         $this->scope->cls = $outer->cls;
@@ -2004,17 +2004,17 @@ final class CodeGen
         return $code . "$r; })";
     }
 
-    /* ======================= yig'ish ======================= */
+    /* ======================= assembly ======================= */
 
     private function assemble(array $mainBody): string
     {
         $src = [];
-        $src[] = '/* phpn tomonidan generatsiya qilingan: ' . basename($this->file) . ' */';
+        $src[] = '/* generated by phpn: ' . basename($this->file) . ' */';
         $src[] = '#include "phpn.h"';
         $src[] = '#include <math.h>';
         $src[] = '#include <stdio.h>';
         $src[] = '';
-        $src[] = '/* standart kutubxona */';
+        $src[] = '/* standard library */';
         foreach ($this->allBuiltins() as $name => $_) {
             $src[] = "PHPN_BUILTIN($name);";
         }
@@ -2037,17 +2037,17 @@ final class CodeGen
             $src[] = $p;
         }
         $src[] = '';
-        $src[] = '/* inline keshlar */';
+        $src[] = '/* inline caches */';
         foreach ($this->cacheDecls as $d) {
             $src[] = $d;
         }
         $src[] = '';
-        $src[] = '/* klasslar */';
+        $src[] = '/* classes */';
         foreach ($this->classes as $c) {
             $src[] = "PClass {$c->cname};";
         }
         $src[] = 'extern PClass cls_Traversable;';
-        $src[] = '/* turlar */';
+        $src[] = '/* types */';
         foreach ($this->typeDefs as $d) {
             $src[] = $d;
         }
@@ -2122,7 +2122,7 @@ final class CodeGen
         $src[] = '}';
         $src[] = '';
         $src[] = '#ifdef PHPN_LIB';
-        $src[] = 'int phpn_app_main(int argc, char **argv) {  /* Android: JNI orqali chaqiriladi */';
+        $src[] = 'int phpn_app_main(int argc, char **argv) {  /* Android: called via JNI */';
         $src[] = '#else';
         $src[] = 'int main(int argc, char **argv) {';
         $src[] = '#endif';

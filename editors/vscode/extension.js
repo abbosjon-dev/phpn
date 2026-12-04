@@ -1,4 +1,4 @@
-// phpn VS Code kengaytmasi — tashqi bog'liqliksiz, oddiy JavaScript.
+// phpn VS Code extension — plain JavaScript, no external dependencies.
 'use strict';
 const vscode = require('vscode');
 const cp = require('child_process');
@@ -11,7 +11,7 @@ function cfg() {
     return vscode.workspace.getConfiguration('phpn');
 }
 
-/** phpn check --format=json natijasini Problems paneliga o'tkazish */
+/** forward phpn check --format=json output to the Problems panel */
 function parseCheck(stdout) {
     let data;
     try {
@@ -41,7 +41,7 @@ function check(doc) {
             const res = parseCheck(stdout || '');
             if (res === null) {
                 if (err && err.code === 'ENOENT') {
-                    vscode.window.showWarningMessage(`phpn topilmadi: "${cfg().get('path')}". Sozlamalarda phpn.path ni ko'rsating.`);
+                    vscode.window.showWarningMessage(`phpn not found: "${cfg().get('path')}". Set phpn.path in the settings.`);
                 }
                 return;
             }
@@ -53,7 +53,7 @@ function check(doc) {
 function runInTerminal(sub, extra) {
     const ed = vscode.window.activeTextEditor;
     if (!ed || ed.document.languageId !== 'php') {
-        vscode.window.showErrorMessage('Avval PHP faylni oching');
+        vscode.window.showErrorMessage('Open a PHP file first');
         return;
     }
     ed.document.save().then(() => {

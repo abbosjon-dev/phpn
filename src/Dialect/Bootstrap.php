@@ -7,24 +7,24 @@ namespace Phpn\Dialect;
 use Phpn\CompileError;
 
 /**
- * Loyiha rejimi: kirish fayli (main.php / server.php) oddiy PHP, qolgan bog'lanishlar kompilyatsiya vaqtida yaratiladi.
+ * Project mode: the entry file (main.php / server.php) is plain PHP; the remaining wiring is generated at compile time.
  *
- *   loyiha/
- *     phpn.json        nomi, autoload {"psr-4": {"App\\": "app/"}}
- *     main.php         ilova:  $app = new Phpn\App(...); $app->route('/', 'pages/Bosh'); $app->run();
+ *   project/
+ *     phpn.json        name, autoload {"psr-4": {"App\\": "app/"}}
+ *     main.php         app:    $app = new Phpn\App(...); $app->route('/', 'pages/Home'); $app->run();
  *     server.php       server: $s = new Phpn\Server(...); $s->get('/api/x', [XController::class, 'x']); $s->run();
- *     app/             klasslar (Models, Stores, Controllers ...) — PSR-4
- *     views/           shablonlar: pages/, components/ (UI), web/ (HTML)
- *     lang/            tarjimalar (uz.json, en.json ...)
+ *     app/             classes (Models, Stores, Controllers ...) — PSR-4
+ *     views/           templates: pages/, components/ (UI), web/ (HTML)
+ *     lang/            translations (en.json, uz.json ...)
  *
- * Bootstrap kirish faylidan oldin bajariladi:
- *  - ilova:  views/ (web/ dan tashqari) ulanadi, sahifalar reyestri (View::$pages) to'ldiriladi
- *  - server: views/web ulanadi, HTML shablonlar reyestri (Site::$views) va kontroller handler'lari (Site::$handlers)
- *  - ikkalasida: lang/*.json tarjimalari
+ * The bootstrap runs before the entry file:
+ *  - app:    views/ (except web/) are included, the page registry (View::$pages) is filled
+ *  - server: views/web is included, the HTML template registry (Site::$views) and controller handlers (Site::$handlers)
+ *  - both:   lang/*.json translations
  */
 final class Bootstrap
 {
-    /** kirish fayli turi: app | server | null (oddiy dastur) */
+    /** entry file kind: app | server | null (plain program) */
     public static function kind(string $entry): ?string
     {
         $text = self::entryText($entry);
@@ -37,7 +37,7 @@ final class Bootstrap
         return null;
     }
 
-    /** kirish fayli va u require qilgan loyiha .php fayllari matni (routes/ ham) */
+    /** text of the entry file and the project .php files it requires (routes/ too) */
     private static function entryText(string $entry, array &$seen = []): string
     {
         $real = realpath($entry) ?: $entry;
@@ -47,22 +47,22 @@ final class Bootstrap
         $seen[$real] = true;
         $src = (string)file_get_contents($real);
         $text = $src . "\n";
-        if (preg_match_all('/\b(?:require|include)(?:_once)?\s*\(?\s*(?:__DIR__\s*\.\s*)?[\'"]([^\'"]+\.php)[\'"]/', $src, $m)) {
-            foreach ($m[1] as $f) {
-                $p = $f[0] === '/' ? $f : dirname($real) . '/' . ltrim($f, '/');
+        if (preg_match_all('/\b(?:require|include)(?:_once)?\s*\(?\s*(__DIR__\s*\.\s*)?[\'"]([^\'"]+\.php)[\'"]/', $src, $m, PREG_SET_ORDER)) {
+            foreach ($m as [, $dir, $f]) {
+                $p = $f[0] === '/' && $dir === '' ? $f : dirname($real) . '/' . ltrim($f, '/');
                 $text .= self::entryText($p, $seen);
             }
         }
         return $text;
     }
 
-    /** bootstrap PHP kodi (null — kerak emas) */
+    /** bootstrap PHP code (null — not needed) */
     public static function generate(string $entry, string $base): ?string
     {
         $kind = self::kind($entry);
         $views = "$base/views";
         $proj = new Project(is_dir($views) ? $views : $base, $base);
-        $code = "<?php\n// phpn bootstrap ($kind) — avtomatik yaratilgan\n";
+        $code = "<?php\n// phpn bootstrap ($kind) — auto-generated\n";
         if ($kind === 'app') {
             foreach ($proj->tpl as $key => $info) {
                 if (!str_starts_with($key, 'web/')) {
@@ -79,7 +79,7 @@ final class Bootstrap
                 }
                 $factory = self::pageFactory($info);
                 if ($factory === null) {
-                    continue; // obyekt props'li komponent — marshrut bo'la olmaydi
+                    continue; // component with object props — cannot be a route
                 }
                 $code .= '\\Phpn\\View\\View::$pages[' . var_export($key, true) . "] = $factory;\n";
                 if (count($short[basename($key)]) === 1 && basename($key) !== $key) {
@@ -95,12 +95,34 @@ final class Bootstrap
             }
             $code .= self::handlers($proj, $entry);
         } else {
-            return null;
+            $mig = self::migrations($base);
+            return $mig === '' ? null : $code . $mig;
         }
-        return $code . self::langs($base);
+        return $code . self::migrations($base) . self::langs($base);
     }
 
-    /** sahifa fabrikasi: marshrut parametrlari props'larga (turi bo'yicha) */
+    /**
+     * database/migrations/*.php — each file holds one class extending Phpn\Migration;
+     * registered by file name (= run order), Phpn\Migrator runs the pending ones when the database is opened.
+     */
+    public static function migrations(string $base): string
+    {
+        $files = glob("$base/database/migrations/*.php") ?: [];
+        sort($files);
+        $code = '';
+        foreach ($files as $f) {
+            $src = (string)file_get_contents($f);
+            if (!preg_match('/\bclass\s+(\w+)\s+extends\s+[\w\\\\]*Migration\b/', $src, $m)) {
+                throw new CompileError('migration file must declare a class extending Phpn\Migration', $f);
+            }
+            $ns = preg_match('/^\s*namespace\s+([\w\\\\]+)\s*;/m', $src, $n) ? '\\' . $n[1] : '';
+            $code .= 'require_once ' . var_export($f, true) . ";\n";
+            $code .= '\\Phpn\\Migrator::$migrations[' . var_export(basename($f, '.php'), true) . "] = fn (): \\Phpn\\Migration => new $ns\\{$m[1]}();\n";
+        }
+        return $code;
+    }
+
+    /** page factory: route parameters -> props (by type) */
     private static function pageFactory(array $info): ?string
     {
         $args = [];
@@ -129,9 +151,9 @@ final class Bootstrap
     }
 
     /**
-     * [XController::class, 'metod'] -> Site::$handlers['App\...\XController::metod'] = fn (Request $r) => ...
-     * Parametrlar nomi bo'yicha: Request -> so'rov, yo'l parametri ({id}) yoki query/JSON maydoni, array -> butun tana.
-     * Middleware: X::class ning statik handle() metodi bo'lsa — Site::$middleware.
+     * [XController::class, 'method'] -> Site::$handlers['App\...\XController::method'] = fn (Request $r) => ...
+     * Parameters by name: Request -> the request, a path parameter ({id}) or a query/JSON field, array -> the whole body.
+     * Middleware: if X::class has a static handle() method — Site::$middleware.
      */
     private static function handlers(Project $proj, string $entry): string
     {
@@ -151,11 +173,11 @@ final class Bootstrap
                 }
                 $seen["$full::$method"] = true;
                 $info = $proj->methods[$full][$method]
-                    ?? throw new CompileError("handler topilmadi: $full::$method (app/ ichida shu klass va public metod bormi?)", $f);
+                    ?? throw new CompileError("handler not found: $full::$method (does app/ contain this class with a public method?)", $f);
                 $call = ($info['static'] ? "\\$full::$method" : "(new \\$full())->$method") . '(' . self::inject($info['params']) . ')';
                 $code .= '\\Phpn\\Web\\Site::$handlers[' . var_export("$full::$method", true) . "] = fn (\\Phpn\\Http\\Request \$r): mixed => $call;\n";
             }
-            // oraliq qatlamlar: X::class, statik handle(Request $r, callable $next) metodi bor klasslar
+            // middleware: X::class, classes with a static handle(Request $r, callable $next) method
             preg_match_all('/\\\\?([\\w\\\\]+)::class/', $src, $cm);
             foreach ($cm[1] as $cls) {
                 $full = $proj->fqcn($cls, $imports);
@@ -186,7 +208,7 @@ final class Bootstrap
         return implode(', ', $args);
     }
 
-    /** lang/<til>.json tarjimalari dasturga joylanadi (ichma-ich kalitlar nuqta bilan: menu.bosh) */
+    /** lang/<lang>.json translations are embedded in the program (nested keys joined with dots: menu.home) */
     public static function langs(string $base): string
     {
         $files = glob($base . '/lang/*.json') ?: [];
@@ -197,7 +219,7 @@ final class Bootstrap
         foreach ($files as $f) {
             $j = json_decode((string)file_get_contents($f), true);
             if (!is_array($j)) {
-                throw new CompileError("lang: JSON xato — $f: " . json_last_error_msg());
+                throw new CompileError("lang: invalid JSON — $f: " . json_last_error_msg());
             }
             $flat = [];
             $walk = function (array $a, string $pre) use (&$walk, &$flat) {
@@ -208,7 +230,7 @@ final class Bootstrap
             $walk($j, '');
             $all[basename($f, '.json')] = $flat;
         }
-        $fb = isset($all['uz']) ? 'uz' : (string)array_key_first($all);
+        $fb = isset($all['en']) ? 'en' : (isset($all['uz']) ? 'uz' : (string)array_key_first($all));
         return '\\Phpn\\I18n::load(' . var_export($all, true) . ', ' . var_export($fb, true) . ");\n";
     }
 }

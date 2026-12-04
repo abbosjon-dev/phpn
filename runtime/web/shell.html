@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>phpn</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #e5e7eb; }
+  body { display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  canvas { display: block; background: #fff; box-shadow: 0 10px 40px rgba(0, 0, 0, .15); outline: none; }
+  #phpn-status { position: fixed; bottom: 12px; left: 0; right: 0; text-align: center; font: 13px system-ui, sans-serif; color: #6b7280; }
+  @media (max-width: 600px) { canvas { box-shadow: none; } }
+</style>
+</head>
+<body>
+<canvas id="phpn-canvas" tabindex="-1"></canvas>
+<div id="phpn-status">Loading…</div>
+<script>
+  var Module = {
+    canvas: document.getElementById('phpn-canvas'),
+    print: function (t) { console.log(t); },
+    printErr: function (t) { console.error(t); },
+    setStatus: function (t) { document.getElementById('phpn-status').textContent = t; },
+    onRuntimeInitialized: function () { document.getElementById('phpn-status').textContent = ''; },
+  };
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>

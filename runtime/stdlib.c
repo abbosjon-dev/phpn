@@ -1,5 +1,5 @@
-/* phpn standart kutubxonasi (2-qism): fayllar, oqimlar, json_decode, sana/vaqt, UTF-8 (mb_*),
- * qo'shimcha satr/massiv/matematika funksiyalari, xeshlar (md5, sha1, sha256, crc32). */
+/* phpn standard library (part 2): files, streams, json_decode, date/time, UTF-8 (mb_*),
+ * extra string/array/math functions, hashes (md5, sha1, sha256, crc32). */
 #define _GNU_SOURCE
 #include "phpn.h"
 
@@ -29,7 +29,7 @@
 #define FALSE_V phpn_bool(false)
 #define FOREACH(A_, E_) for (PEntry *E_ = (A_)->e, *E_##_end = (A_)->e + (A_)->used; E_ < E_##_end; E_++) if ((E_->key.t != T_UNDEF))
 
-/* satrni C satriga (NUL bilan) aylantirish */
+/* convert a string to a C string (NUL-terminated) */
 static char *cstr(Value v) {
     v = S(v);
     char *p = phpn_alloc_atomic(v.len + 1);
@@ -43,7 +43,7 @@ static Value arr_arg(Value v, const char *fn, int n) {
     return v;
 }
 
-/* ===================== resurslar ===================== */
+/* ===================== resources ===================== */
 
 static uint32_t next_res_id = 1;
 static Value res_in, res_out, res_err;
@@ -64,7 +64,7 @@ Value phpn_res_new(FILE *fp, bool is_std) {
 
 static void init_std(void) {
     if (res_in.t == T_RESOURCE) return;
-    /* ildizlar avval: aks holda keyingi ajratishdagi GC oldingi resursni yig'ib yuboradi */
+    /* roots first: otherwise the GC on the next allocation would collect the previous resource */
     phpn_gc_add_root(&res_in, sizeof(Value));
     phpn_gc_add_root(&res_out, sizeof(Value));
     phpn_gc_add_root(&res_err, sizeof(Value));
@@ -79,11 +79,11 @@ Value phpn_res_stderr(void) { init_std(); return res_err; }
 static FILE *stream_arg(Value v, const char *fn) {
     if (v.t != T_RESOURCE) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($stream) must be of type resource, %s given", fn, phpn_type_name(v));
     if (v.r->closed) phpn_throwf(&cls_TypeError, "%s(): supplied resource is not a valid stream resource", fn);
-    if (v.r->fp == stdin) fflush(stdout); /* interaktiv so'rovdan oldin chiqishni ko'rsatish */
+    if (v.r->fp == stdin) fflush(stdout); /* show output before an interactive prompt */
     if (!v.r->fp) phpn_throwf(&cls_TypeError, "%s(): supplied resource is not a valid stream resource", fn);
     return v.r->fp;
 }
-/* yozish uchun: socketlarda alohida (buferlanmagan) FILE */
+/* for writing: a separate (unbuffered) FILE for sockets */
 static FILE *stream_warg(Value v, const char *fn) {
     FILE *fp = stream_arg(v, fn);
     return v.r->wfp ? v.r->wfp : fp;
@@ -170,7 +170,7 @@ PHPN_BUILTIN(fwrite) {
 PHPN_BUILTIN(feof) {
     (void)self_; (void)argc;
     FILE *fp = stream_arg(ARG(0), "feof");
-    if (ARG(0).r->kind == RES_SOCKET) return phpn_bool(feof(fp)); /* socketda kutib qolmaslik */
+    if (ARG(0).r->kind == RES_SOCKET) return phpn_bool(feof(fp)); /* don't block on a socket */
     int c = fgetc(fp);
     if (c == EOF) return phpn_bool(true);
     ungetc(c, fp);
@@ -207,7 +207,7 @@ PHPN_BUILTIN(readline) {
     return phpn_str(buf, n);
 }
 
-/* ===================== fayllar ===================== */
+/* ===================== files ===================== */
 
 PHPN_BUILTIN(file_get_contents) {
     (void)self_; (void)argc;
@@ -256,8 +256,8 @@ PHPN_BUILTIN(file) {
     while (start < c.len) {
         uint32_t i = start;
         while (i < c.len && c.s->data[i] != '\n') i++;
-        uint32_t textEnd = i;                                  /* \n siz */
-        uint32_t end = (i < c.len && !(flags & 2)) ? i + 1 : i;  /* \n bilan */
+        uint32_t textEnd = i;                                  /* without \n */
+        uint32_t end = (i < c.len && !(flags & 2)) ? i + 1 : i;  /* with \n */
         if (!((flags & 4) && textEnd == start)) phpn_arr_push(r.a, phpn_str(c.s->data + start, end - start));
         start = i + 1;
     }
@@ -301,8 +301,8 @@ PHPN_BUILTIN(unlink) {
     char *p = cstr(ARG(0));
     int rc = unlink(p);
 #ifdef _WIN32
-    /* Windows ochiq faylni o'chirmaydi: PHP'da refcount darhol yopadigan resurslar (masalan, $pdo = null)
-     * bu yerda GC'gacha ochiq qoladi — yig'ib, destruktorlarni chaqirib, qayta urinamiz */
+    /* Windows does not delete open files: resources that PHP's refcount closes immediately (e.g. $pdo = null)
+     * stay open here until GC — collect, run destructors and retry */
     if (rc != 0 && (errno == EACCES || errno == EPERM)) {
         phpn_gc_collect();
         phpn_run_dtors();
@@ -356,7 +356,7 @@ PHPN_BUILTIN(scandir) {
 }
 
 #if (defined(__ANDROID__) && __ANDROID_API__ < 28) || defined(_WIN32)
-/* Android API < 28 da glob() yo'q: oxirgi yo'l qismi bo'yicha fnmatch */
+/* Android API < 28 has no glob(): fnmatch on the last path component */
 #ifndef _WIN32
 #include <fnmatch.h>
 #endif
@@ -417,7 +417,7 @@ PHPN_BUILTIN(sys_get_temp_dir) {
     if (!t) t = getenv("TMP");
     if (!t) return phpn_str_cstr("C:\\Windows\\Temp");
     size_t n = strlen(t);
-    while (n > 3 && (t[n - 1] == '\\' || t[n - 1] == '/')) n--; /* PHP kabi oxirgi \ siz */
+    while (n > 3 && (t[n - 1] == '\\' || t[n - 1] == '/')) n--; /* like PHP, without trailing \ */
     return phpn_str(t, n);
 #else
     const char *t = getenv("TMPDIR");
@@ -471,7 +471,7 @@ PHPN_BUILTIN(getenv) {
 
 PHPN_BUILTIN(sleep) { (void)self_; (void)argc; sleep((unsigned)phpn_to_int(ARG(0))); return phpn_int(0); }
 
-/* ===================== qo'shimcha satr funksiyalari ===================== */
+/* ===================== extra string functions ===================== */
 
 static int64_t find_bytes(const char *h, size_t hn, const char *n, size_t nn, size_t from, bool ci) {
     if (nn == 0 || nn > hn) return -1;
@@ -667,7 +667,7 @@ PHPN_BUILTIN(strncmp) {
     return phpn_int(la == lb ? 0 : (la < lb ? -1 : 1));
 }
 
-/* "natural order" taqqoslash: "img12" > "img2" */
+/* "natural order" comparison: "img12" > "img2" */
 static int natcmp(Value a, Value b, bool ci) {
     size_t i = 0, j = 0;
     const unsigned char *x = (const unsigned char *)a.s->data, *y = (const unsigned char *)b.s->data;
@@ -742,7 +742,7 @@ static size_t sim(const char *a, size_t la, const char *b, size_t lb) {
 }
 PHPN_BUILTIN(similar_text) { (void)self_; (void)argc; Value a = S(ARG(0)), b = S(ARG(1)); return phpn_int((int64_t)sim(a.s->data, a.len, b.s->data, b.len)); }
 
-/* ---------- kodlash ---------- */
+/* ---------- encoding ---------- */
 
 static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -854,7 +854,7 @@ PHPN_BUILTIN(http_build_query) {
     return out;
 }
 
-/* ---------- xeshlar ---------- */
+/* ---------- hashes ---------- */
 
 typedef struct { uint32_t s[4]; uint64_t len; unsigned char buf[64]; size_t blen; } Md5;
 #define ROL(x, c) (((x) << (c)) | ((x) >> (32 - (c))))
@@ -1032,7 +1032,7 @@ PHPN_BUILTIN(uniqid) {
     return phpn_concat(pre, phpn_str(buf, (size_t)n));
 }
 
-/* ===================== massivlar ===================== */
+/* ===================== arrays ===================== */
 
 static bool in_arrays(Value v, int argc, Value *argv, bool by_key, bool want_all) {
     for (int i = 1; i < argc; i++) {
@@ -1095,7 +1095,7 @@ PHPN_BUILTIN(array_rand) {
     Value keys = phpn_arr(a->count);
     FOREACH(a, e) phpn_arr_push(keys.a, e->key);
     if (n == 1) return keys.a->e[random() % keys.a->count].key;
-    /* tartibni saqlab n ta tanlash */
+    /* pick n while preserving order */
     Value r = phpn_arr((uint32_t)n);
     int64_t left = n, total = keys.a->count;
     for (int64_t i = 0; i < total && left; i++) {
@@ -1150,7 +1150,7 @@ PHPN_BUILTIN_REF(array_walk) {
     return phpn_bool(true);
 }
 
-/* ===================== matematika ===================== */
+/* ===================== math ===================== */
 
 PHPN_BUILTIN(atan) { (void)self_; (void)argc; return phpn_float(atan(phpn_to_float(ARG(0)))); }
 PHPN_BUILTIN(atan2) { (void)self_; (void)argc; return phpn_float(atan2(phpn_to_float(ARG(0)), phpn_to_float(ARG(1)))); }
@@ -1199,7 +1199,7 @@ PHPN_BUILTIN(base_convert) {
     return base_to_str(v.t == T_INT ? (uint64_t)v.i : (uint64_t)v.f, (int)phpn_to_int(ARG(2)));
 }
 
-/* ===================== JSON dekodlash ===================== */
+/* ===================== JSON decoding ===================== */
 
 static int json_err = 0;
 typedef struct { const char *p, *end; int depth, max_depth; bool assoc; bool err; } JP;
@@ -1359,7 +1359,7 @@ PHPN_BUILTIN(json_last_error_msg) {
     return phpn_str_cstr(json_err == 0 ? "No error" : json_err == 1 ? "Maximum stack depth exceeded" : "Syntax error");
 }
 
-/* ===================== sana va vaqt ===================== */
+/* ===================== date and time ===================== */
 
 static char cur_tz[64] = "UTC";
 static void tz_init(void) {
@@ -1383,7 +1383,7 @@ PHPN_BUILTIN(date_default_timezone_get) { (void)self_; (void)argc; (void)argv; t
 static const char *DAYS[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
 static const char *MONTHS[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
 
-/* ISO-8601 hafta raqami va yili (strftime %V/%G Windows CRT'da yo'q) */
+/* ISO-8601 week number and year (strftime %V/%G is missing in the Windows CRT) */
 static int iso_p(int y) { return (y + y / 4 - y / 100 + y / 400) % 7; }
 static int iso_weeks(int y) { return (iso_p(y) == 4 || iso_p(y - 1) == 3) ? 53 : 52; }
 static int iso_week(const struct tm *tm, int *year) {
@@ -1492,7 +1492,7 @@ PHPN_BUILTIN(checkdate) {
     return phpn_bool(d <= max);
 }
 
-/* strtotime: ISO sanalar, @timestamp, now/today/tomorrow/yesterday/midnight va "+N birlik" */
+/* strtotime: ISO dates, @timestamp, now/today/tomorrow/yesterday/midnight and "+N unit" */
 PHPN_BUILTIN(strtotime) {
     (void)self_;
     tz_init();
@@ -1547,7 +1547,7 @@ PHPN_BUILTIN(strtotime) {
         else if (strncasecmp(u, "year", 4) == 0) tm.tm_year += (int)amount;
         else return phpn_bool(false);
         any = true;
-        if (strncasecmp(p, " ago", 4) == 0) { p += 4; /* "ago" — teskari ishora (soddalashtirilgan) */ }
+        if (strncasecmp(p, " ago", 4) == 0) { p += 4; /* "ago" — reverses the sign (simplified) */ }
     }
     if (!any) return phpn_bool(false);
     tm.tm_isdst = -1;
@@ -1570,7 +1570,7 @@ static int utf8_decode(const unsigned char *s, size_t n, size_t *i, uint32_t *cp
     return len;
 }
 
-/* kodlar nuqtalari bo'yicha boshlang'ich bayt pozitsiyalari */
+/* starting byte positions by code point */
 static size_t *char_offsets(Value s, size_t *count) {
     size_t *offs = phpn_alloc_atomic(sizeof(size_t) * (s.len + 1));
     size_t i = 0, n = 0;
@@ -1611,8 +1611,8 @@ PHPN_BUILTIN(mb_str_split) {
     return r;
 }
 
-/* Unicode katta/kichik harf jadvali (Latin-1, Latin Extended-A, yunon, kirill — o'zbekcha harflar bilan).
- * Platformaning towupper'iga bog'liq emas (Android statik binary'da ICU yo'q). */
+/* Unicode upper/lower case table (Latin-1, Latin Extended-A, Greek, Cyrillic — including Uzbek letters).
+ * Does not depend on the platform's towupper (no ICU in the Android static binary). */
 static uint32_t case_map(uint32_t c, bool upper) {
     if (c < 0x80) return upper ? (uint32_t)toupper((int)c) : (uint32_t)tolower((int)c);
     if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return upper ? c : c + 0x20;
@@ -1706,7 +1706,7 @@ PHPN_BUILTIN(mb_strrev) {
     return out;
 }
 
-/* runtime ishga tushganda chaqiriladi */
+/* called at runtime startup */
 void phpn_stdlib_init(void) {
     if (!setlocale(LC_CTYPE, "C.UTF-8")) setlocale(LC_CTYPE, "en_US.UTF-8");
 }

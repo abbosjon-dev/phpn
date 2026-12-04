@@ -9,7 +9,7 @@ use App\Services\Greeter;
 
 require_once __DIR__ . '/inc/App/Models/User.php';
 require_once __DIR__ . '/inc/App/Services/Greeter.php';
-require_once __DIR__ . '/inc/App/Contracts.php'; // ikkinchi marta yuklanmaydi
+require_once __DIR__ . '/inc/App/Contracts.php'; // not loaded a second time
 
 $u = new User('Ali', Role::Admin);
 $g = Greeter::make();

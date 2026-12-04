@@ -1,0 +1,27 @@
+# Modules
+
+A module is linked automatically depending on what the source uses (`Driver::MODULES`): unused libraries do not end up in the binary.
+
+| Module | Detected by | Provides | C / library |
+|---|---|---|---|
+| `ui` | `Phpn\Ui` | widgets, backends | `ui_*.c` |
+| `view` | `.tpl`, `extends Store` | declarative UI | — |
+| `tpl` | template modifiers | `ago`, `money`, … | — |
+| `i18n` | `t('…')`, `\|t`, `\|date` | translations, formats | — |
+| `kit` | `filter()`, `group_by()` | helpers, `PhpnLoop` | — |
+| `net` | `stream_socket_*`, `fsockopen` | sockets | `net.c` |
+| `url` | `parse_url`, `parse_str` | URL | — |
+| `http` | `Phpn\Http` | HTTP + WebSocket server | net, url |
+| `web` | `db()`, `abort()` | `db()`, `Site`, `Cors`, `Log` | pdo |
+| `fetch` | `http('…')`, `ws('…')` | HTTP/WS client, cache, queue | net + curl or tls |
+| `tls` | (chosen by fetch) | `https://` | `mod_tls.c`, mbedTLS |
+| `curl` | `curl_*()` | curl API | `mod_curl.c`, libcurl |
+| `pdo` | `PDO` | PDO | — |
+| `pdo_sqlite` | `'sqlite:'` | SQLite | `mod_sqlite.c`, libsqlite3 |
+| `pdo_pgsql` | `'pgsql:'` | PostgreSQL | `mod_pgsql.c`, libpq |
+| `pdo_mysql` | `'mysql:'` | MySQL/MariaDB | `mod_mysql.c`, libmariadb |
+
+On cross targets (Android, Windows), C libraries are taken from prebuilt copies in `~/.cache/phpn/<target>/`;
+if one is missing, that module is not available on the target.
+
+`phpn build -v` prints the C compiler command (linked files and libraries).

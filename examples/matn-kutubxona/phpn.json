@@ -1,4 +1,0 @@
-{
-    "name": "phpn/matn",
-    "autoload": { "psr-4": { "Matn\\": "src/" }, "files": ["src/funksiyalar.php"] }
-}

@@ -1,6 +1,6 @@
 <?php
-// Tasodifiy sonli dastur generatori: tur chiqarishni PHP bilan solishtirish uchun
-// Foydalanish: tests/fuzz.sh 300  (tasodifiy sonli dasturlarni PHP va phpn bilan solishtirish)
+// Random numeric program generator: for comparing type inference against PHP
+// Usage: tests/fuzz.sh 300  (compares random numeric programs between PHP and phpn)
 mt_srand((int)$argv[1]);
 $ops = ['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '**'];
 function lit(): string {
@@ -19,7 +19,7 @@ function ex(array $vars, int $d): string {
     if ($r === 3) return '(' . ex($vars, $d - 1) . ' < ' . ex($vars, $d - 1) . ' ? ' . ex($vars, $d - 1) . ' : ' . ex($vars, $d - 1) . ')';
     $op = $ops[array_rand($ops)];
     if (in_array($op, ['%', '&', '|', '^', '<<', '>>'])) {
-        // bitli amallar float bilan deprecation beradi — int'ga keltiramiz
+        // bitwise ops on floats raise a deprecation — cast to int
         return '(((int)' . ex($vars, $d - 1) . ") $op ((int)" . ex($vars, $d - 1) . ($op === '<<' || $op === '>>' ? ' & 63' : '') . '))';
     }
     if ($op === '**') return '(' . ex($vars, $d - 1) . ' ** ' . mt_rand(0, 3) . ')';

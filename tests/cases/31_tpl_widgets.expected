@@ -1,7 +1,7 @@
-saqlandi: {"nom":"Ali","shahar":"s","sana":"2026-05-20"}
-dialog: ha
-bolim: galereya
-karta: Nok
+saved: {"name":"Ali","city":"s","date":"2026-05-20"}
+dialog: yes
+section: gallery
+card: Pear
 tab: 1
-sheet: nom
+sheet: name
 tab: 0

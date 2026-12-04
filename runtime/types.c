@@ -1,6 +1,6 @@
-/* phpn: tur tekshiruvi (parametrlar, return, typed xossalar) — PHP 8 qoidalari bo'yicha.
- * Strict bo'lmagan rejimda skalyar qiymatlar avtomatik o'zgartiriladi ("5" -> int 5),
- * declare(strict_types=1) bo'lsa faqat int -> float kengaytirishga ruxsat beriladi. */
+/* phpn: type checks (parameters, return, typed properties) — following PHP 8 rules.
+ * In non-strict mode scalar values are coerced automatically ("5" -> int 5),
+ * with declare(strict_types=1) only the int -> float widening is allowed. */
 #include "phpn.h"
 
 #include <math.h>
@@ -32,7 +32,7 @@ bool phpn_is_callable_value(Value v) {
     return false;
 }
 
-/* qiymat turga to'g'ridan-to'g'ri mos keladimi (o'zgartirishsiz) */
+/* does the value match the type directly (without coercion) */
 static bool matches(Value v, const PType *t) {
     if (t->mask & TY_MIXED) return true;
     if (v.t == T_BOOL) {
@@ -53,10 +53,10 @@ static bool matches(Value v, const PType *t) {
     return false;
 }
 
-/* strict bo'lmagan rejimda skalyar o'zgartirish. Muvaffaqiyatli bo'lsa true */
+/* scalar coercion in non-strict mode. true on success */
 static bool coerce(Value v, const PType *t, bool strict, Value *out) {
     uint32_t m = t->mask;
-    /* int -> float har doim (strict'da ham) */
+    /* int -> float always (in strict mode too) */
     if (v.t == T_INT && (m & TY_FLOAT) && !(m & TY_INT)) { *out = phpn_float((double)v.i); return true; }
     if (strict) return false;
     if (v.t == T_NULL || v.t == T_ARRAY || v.t == T_RESOURCE || v.t == T_CLOSURE) return false;
@@ -64,7 +64,7 @@ static bool coerce(Value v, const PType *t, bool strict, Value *out) {
         if ((m & TY_STRING) && v.o->cls->tostring) { *out = phpn_obj_to_str(v); return true; }
         return false;
     }
-    /* raqamli satrlar */
+    /* numeric strings */
     if (v.t == T_STRING && (m & (TY_INT | TY_FLOAT))) {
         int64_t iv; double dv; bool tr;
         int k = phpn_numeric(v.s->data, v.len, &iv, &dv, &tr);
@@ -99,8 +99,8 @@ static bool check(Value v, const PType *t, bool strict, Value *out) {
     return coerce(v, t, strict, out);
 }
 
-/* Parametrlar uchun strict rejim CHAQIRUVCHI faylga bog'liq (PHP qoidasi).
- * Funksiya boshida phpn_line hali chaqiruvchi statement'ni ko'rsatadi. */
+/* For parameters, strict mode depends on the CALLING file (PHP rule).
+ * At function entry phpn_line still points at the caller's statement. */
 Value phpn_param_slow(Value v, const PType *t, bool strict, const char *fn, int argn, const char *pname) {
     (void)strict;
     unsigned loc = (unsigned)phpn_line;

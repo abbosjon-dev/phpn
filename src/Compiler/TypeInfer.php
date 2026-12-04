@@ -7,56 +7,56 @@ namespace Phpn\Compiler;
 use Phpn\Ast as A;
 
 /**
- * Tur chiqarish (type inference): funksiya ichidagi lokal o'zgaruvchilar qaysi sonli turda ekanini aniqlaydi.
+ * Type inference: determines which numeric type the local variables of a function have.
  *
- * Turlar (panjara):
- *   'b' — hali noma'lum (⊥, faqat tahlil davomida)
- *   'i' — har doim int va to'lib ketmaydi           -> C: int64_t
- *   'f' — har doim float                             -> C: double
- *   'n' — int yoki float (int to'lib ketsa float)    -> C: Value, lekin manzili olinmaydi (registrda turadi)
- *   null — boshqa (satr, massiv, ...) yoki xavfli    -> odatdagi Value
+ * Types (lattice):
+ *   'b' — not known yet (⊥, only during analysis)
+ *   'i' — always int and never overflows            -> C: int64_t
+ *   'f' — always float                               -> C: double
+ *   'n' — int or float (float if the int overflows)  -> C: Value, but its address is never taken (stays in a register)
+ *   null — anything else (string, array, ...) or unsafe -> a regular Value
  *
- * 'i' faqat to'lib ketmaydigan ifodalar uchun: literal, (int), %, bitli amallar, strlen/count, `int` qaytaruvchi
- * funksiyalar va chegaralangan sikl o'zgaruvchisi (for ($i = A; $i < B; $i++), B — 'i'). `$x + 1` kabi
- * ifodalar 'n' bo'ladi: PHP'da int to'lib ketsa float'ga o'tadi, biz ham shu semantikani saqlaymiz.
+ * 'i' only for expressions that cannot overflow: literals, (int), %, bitwise ops, strlen/count, functions
+ * returning `int` and bounded loop variables (for ($i = A; $i < B; $i++), B is 'i'). Expressions like `$x + 1`
+ * are 'n': in PHP an overflowing int becomes a float, and we keep the same semantics.
  *
- * Xavfsizlik: o'zgaruvchiga havola (&), global/static, unset, massiv/xossa sifatida yozish, foreach, catch,
- * destrukturizatsiya — tipsizlantiradi. Sohada try, yield, compact/extract/get_defined_vars/func_get_args
- * bo'lsa — butun soha tahlil qilinmaydi. Qolgan holatlar uchun CodeGen'da himoya: tiplangan o'zgaruvchining
- * manzili kerak bo'lib qolsa, funksiya shu o'zgaruvchisiz qayta generatsiya qilinadi.
+ * Safety: references to the variable (&), global/static, unset, writing to it as an array/property, foreach,
+ * catch, destructuring — make it untyped. If the scope contains try, yield, compact/extract/get_defined_vars/
+ * func_get_args — the whole scope is not analyzed. For the remaining cases CodeGen has a safeguard: if the
+ * address of a typed variable turns out to be needed, the function is regenerated without typing that variable.
  */
 final class TypeInfer
 {
-    /** Har doim int qaytaradigan builtin'lar */
+    /** Builtins that always return int */
     private const INT_FUNCS = ['strlen' => 1, 'count' => 1, 'ord' => 1, 'mt_rand' => 1, 'rand' => 1, 'random_int' => 1,
         'intdiv' => 1, 'crc32' => 1, 'mb_strlen' => 1, 'mt_getrandmax' => 1, 'getrandmax' => 1, 'sizeof' => 1];
-    /** Har doim float qaytaradigan builtin'lar */
+    /** Builtins that always return float */
     private const FLOAT_FUNCS = ['sqrt' => 1, 'sin' => 1, 'cos' => 1, 'tan' => 1, 'asin' => 1, 'acos' => 1, 'atan' => 1,
         'atan2' => 1, 'sinh' => 1, 'cosh' => 1, 'tanh' => 1, 'exp' => 1, 'log' => 1, 'log10' => 1, 'log2' => 1,
         'log1p' => 1, 'expm1' => 1, 'floor' => 1, 'ceil' => 1, 'round' => 1, 'fmod' => 1, 'pi' => 1, 'deg2rad' => 1,
         'rad2deg' => 1, 'hypot' => 1, 'fdiv' => 1, 'lcg_value' => 1];
-    /** Bu funksiyalar sohadagi o'zgaruvchilarni nomi bo'yicha ko'radi yoki o'zgartiradi */
+    /** These functions read or modify variables in the scope by name */
     private const DYNAMIC_FUNCS = ['compact' => 1, 'extract' => 1, 'get_defined_vars' => 1, 'func_get_args' => 1,
         'func_get_arg' => 1, 'func_num_args' => 1, 'eval' => 1, 'parse_str' => 1];
 
-    /** @var array<string, string|null> joriy tur xaritasi */
+    /** @var array<string, string|null> current type map */
     private array $kinds = [];
 
     /**
-     * @param \Closure(A\Call): ?string $callKind foydalanuvchi funksiyasining qaytish turi ('i'/'f'/null)
+     * @param \Closure(A\Call): ?string $callKind return type of a user function ('i'/'f'/null)
      */
     public function __construct(private readonly \Closure $callKind) {}
 
     /**
      * @param A\Param[] $params
      * @param A\Stmt[] $body
-     * @param array<string, true> $exclude bu nomlar tiplanmaydi (global, static, havola, oldingi urinishda chiqqanlar)
-     * @return array<string, string> o'zgaruvchi => 'i'|'f'|'n'
+     * @param array<string, true> $exclude these names are not typed (global, static, references, ones dropped in a previous attempt)
+     * @return array<string, string> variable => 'i'|'f'|'n'
      */
     public function analyze(array $params, array $body, array $exclude): array
     {
         $this->kinds = [];
-        $defs = [];     // nom => [[tur, ma'lumot], ...]
+        $defs = [];     // name => [[kind, info], ...]
         $bad = $exclude;
         $abort = false;
 
@@ -69,7 +69,7 @@ final class TypeInfer
                     'float' => 'f',
                     default => null,
                 };
-                // standart qiymat turi mos bo'lishi kerak: `float $x = 1` -> float(1) bo'ladi, `int $x = 1.5` xato
+                // the default value type must match: `float $x = 1` -> becomes float(1), `int $x = 1.5` is an error
                 if ($k === 'i' && $p->default !== null && !($p->default instanceof A\IntLit)) {
                     $k = null;
                 }
@@ -84,7 +84,7 @@ final class TypeInfer
             }
         }
 
-        // 1) yozuvlarni yig'ish
+        // 1) collect writes
         $walk = function (mixed $node) use (&$walk, &$defs, &$bad, &$abort): void {
             if (is_array($node)) {
                 foreach ($node as $n) {
@@ -101,7 +101,7 @@ final class TypeInfer
                         $bad[$u->name] = true;
                     }
                 }
-                return; // tanasi — alohida soha (arrow fn qiymat bo'yicha oladi)
+                return; // its body is a separate scope (arrow fn captures by value)
             }
             if ($node instanceof A\Try_ || $node instanceof A\Yield_ || $node instanceof A\YieldFrom || $node instanceof A\IncludeBlock) {
                 $abort = true;
@@ -165,11 +165,11 @@ final class TypeInfer
             return [];
         }
 
-        // 2) chegaralangan sikl o'zgaruvchilari: for ($i = A; $i < B; $i++)
-        $bounded = []; // spl_object_id(qadam ifodasi) => chegara ifodasi
+        // 2) bounded loop variables: for ($i = A; $i < B; $i++)
+        $bounded = []; // spl_object_id(step expression) => bound expression
         $this->findBounded($body, $bounded);
 
-        // 3) qo'zg'almas nuqta (fixed point)
+        // 3) fixed point
         foreach ($defs as $name => $_) {
             if (!isset($bad[$name])) {
                 $this->kinds[$name] = 'b';
@@ -211,7 +211,7 @@ final class TypeInfer
             }
         }
 
-        // 4) aniq ishga tushirilganlik: o'qishdan oldin albatta qiymat berilgan bo'lishi kerak
+        // 4) definite initialization: a value must be assigned before any read
         $paramNames = array_flip(array_map(fn (A\Param $p) => $p->name, $params));
         $out = [];
         foreach ($this->kinds as $name => $k) {
@@ -257,7 +257,7 @@ final class TypeInfer
         };
     }
 
-    /** for ($i = A; $i < B; $i++) — $i boshqa joyda yozilmasa, $i++ to'lib ketmaydi */
+    /** for ($i = A; $i < B; $i++) — if $i is not written anywhere else, $i++ cannot overflow */
     private function findBounded(mixed $node, array &$bounded): void
     {
         if (is_array($node)) {
@@ -308,7 +308,7 @@ final class TypeInfer
         return 0;
     }
 
-    /** Tanada o'zgaruvchiga yozuvlar soni (ichki funksiya/closure'lardan tashqari) */
+    /** Number of writes to the variable in the body (excluding nested functions/closures) */
     private static function writeCount(mixed $node, string $v): int
     {
         if (is_array($node)) {
@@ -329,7 +329,7 @@ final class TypeInfer
         return $n;
     }
 
-    /** Ifoda (yoki statement) o'zgaruvchini eslatadimi (arrow fn tanasi va closure use ro'yxati ham hisob) */
+    /** Does the expression (or statement) mention the variable (arrow fn bodies and closure use lists count too) */
     public static function mentions(mixed $node, string $v): bool
     {
         if (is_array($node)) {
@@ -363,10 +363,10 @@ final class TypeInfer
     }
 
     /**
-     * Statement ro'yxatida o'zgaruvchi o'qilishidan oldin qiymat oladimi.
-     * Qoida: o'zgaruvchini eslatgan birinchi statement — `$v = ifoda;` (ifoda $v'ni eslatmaydi) yoki shunday
-     * boshlanuvchi for; yoki barcha eslatmalar bitta murakkab statement ichida bo'lsa — uning har bir
-     * ichki blokida xuddi shu qoida (shartlarda $v bo'lmasligi kerak).
+     * Whether the variable gets a value before it is read in the statement list.
+     * Rule: the first statement mentioning the variable is `$v = expr;` (expr does not mention $v) or a for
+     * starting like that; or, if all mentions are inside one compound statement — the same rule applies to
+     * each of its inner blocks (the conditions must not contain $v).
      */
     private function definitelyInit(array $stmts, string $v): bool
     {
@@ -433,7 +433,7 @@ final class TypeInfer
         return 'n';
     }
 
-    /** Hisoblangan turlar bilan ifoda turi (CodeGen ham shu funksiyadan foydalanadi) */
+    /** Expression type given the computed types (CodeGen uses this function too) */
     public function typeOf(A\Expr $e): ?string
     {
         switch (true) {
@@ -489,7 +489,7 @@ final class TypeInfer
         }
         $user = ($this->callKind)($e);
         if ($user !== false) {
-            return $user; // foydalanuvchi funksiyasi: 'i' / 'f' / null
+            return $user; // user function: 'i' / 'f' / null
         }
         $name = strtolower(ltrim($e->fallback ?? $e->name, '\\'));
         if (isset(self::INT_FUNCS[$name])) {

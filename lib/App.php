@@ -5,25 +5,25 @@ declare(strict_types=1);
 namespace Phpn;
 
 /**
- * Ilova (main.php):
+ * Application (main.php):
  *
- *   $app = new App(title: 'Vazifalar', theme: Theme(primary: '#7C3AED'));
- *   $app->provide(new VazifaStore());
- *   $app->route('/', 'pages/Bosh');
- *   $app->route('/vazifa/{id}', 'pages/Tafsilot');
+ *   $app = new App(title: 'Tasks', theme: Theme(primary: '#7C3AED'));
+ *   $app->provide(new TaskStore());
+ *   $app->route('/', 'pages/Home');
+ *   $app->route('/task/{id}', 'pages/Detail');
  *   $app->run();
  *
- * Parametrlar: title, width, height, theme, darkTheme, version, locale, transition (slide | fade | none).
- * Bitta kod: Linux, Windows, macOS (oyna) va Android (to'liq ekran).
+ * Parameters: title, width, height, theme, darkTheme, version, locale, transition (slide | fade | none).
+ * One codebase: Linux, Windows, macOS (windowed) and Android (full screen).
  */
 class App extends View\Host
 {
 }
 
 /**
- * Holat ombori: $app->provide(new VazifaStore()) bilan ilovaga beriladi,
- * shablonlarda {use VazifaStore as $vs}. Har hodisadan keyin ekran qayta quriladi, shuning uchun
- * odatda notify() chaqirish shart emas — faqat taymer yoki tarmoq javobidan keyin.
+ * State store: registered with the app via $app->provide(new TaskStore()),
+ * used in templates as {use TaskStore as $ts}. The screen is rebuilt after every event, so
+ * calling notify() is usually unnecessary — only after a timer or a network response.
  */
 abstract class Store
 {

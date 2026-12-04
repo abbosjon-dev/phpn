@@ -7,11 +7,11 @@ namespace Phpn\Dialect;
 use Phpn\CompileError;
 
 /**
- * .tpl -> PHP. Shablonlar faqat views/ papkasida bo'ladi; kirish fayllari (main.php, server.php) — oddiy PHP.
+ * .tpl -> PHP. Templates live only in views/; entry files (main.php, server.php) are plain PHP.
  *
- * Shablon turlari (avtomatik aniqlanadi):
- *  - HTML shablon:   views/web/ papkasida yoki HTML teglari bor — {extends}/{block}/{include}, avto-escape
- *  - UI komponent:   qolganlari (views/pages, views/components) — {props}{state}{use}{script} + vidjetlar daraxti
+ * Template kinds (detected automatically):
+ *  - HTML template:  in views/web/ or contains HTML tags — {extends}/{block}/{include}, auto-escaping
+ *  - UI component:   everything else (views/pages, views/components) — {props}{state}{use}{script} + widget tree
  */
 final class Tpl
 {
@@ -26,7 +26,7 @@ final class Tpl
         return (new TplCompiler($proj, $path, $src))->compile();
     }
 
-    /** test va emit-php uchun keshni tozalash */
+    /** clear the cache (for tests and emit-php) */
     public static function reset(): void
     {
         self::$projects = [];
@@ -34,24 +34,24 @@ final class Tpl
 }
 
 /**
- * Loyiha indeksi.
- *  - views/ ichidagi .tpl fayllar (komponentlar va ularning props'lari)
- *  - app/ ichidagi .php klasslar (namespace bilan): qisqa nom -> to'liq nom, metodlar va parametrlari
+ * Project index.
+ *  - .tpl files in views/ (components and their props)
+ *  - .php classes in app/ (with namespaces): short name -> fully-qualified name, methods and their parameters
  */
 final class Project
 {
-    /** @var array<string, array{class: string, path: string, props: list<array{type: string, name: string, def: ?string}>}> rel yo'l (kengaytmasiz) -> ma'lumot */
+    /** @var array<string, array{class: string, path: string, props: list<array{type: string, name: string, def: ?string}>}> relative path (without extension) -> info */
     public array $tpl = [];
-    /** @var array<string, string> qisqa klass nomi -> to'liq nom (App\Stores\VazifaStore) */
+    /** @var array<string, string> short class name -> fully-qualified name (App\Stores\TaskStore) */
     public array $classes = [];
-    /** @var array<string, string> to'liq klass nomi -> fayl */
+    /** @var array<string, string> fully-qualified class name -> file */
     public array $classFiles = [];
-    /** @var array<string, array<string, array{static: bool, public: bool, params: list<array{type: string, name: string, def: ?string}>}>> to'liq klass -> metod -> ... */
+    /** @var array<string, array<string, array{static: bool, public: bool, params: list<array{type: string, name: string, def: ?string}>}>> fully-qualified class -> method -> ... */
     public array $methods = [];
-    /** @var array<string, array<string, string>> fayl -> qisqa nom -> to'liq nom (use importlari) */
+    /** @var array<string, array<string, string>> file -> short name -> fully-qualified name (use imports) */
     public array $imports = [];
 
-    /** $root — views/ papkasi, $base — loyiha ildizi (app/ shu yerda) */
+    /** $root — the views/ directory, $base — the project root (app/ lives here) */
     public function __construct(public string $root, public string $base = '')
     {
         $this->base = $base !== '' ? $base : dirname($root);
@@ -95,7 +95,7 @@ final class Project
         return $out;
     }
 
-    /** {props Vazifa $v, ?callable $on_save = null} */
+    /** {props Task $t, ?callable $on_save = null} */
     private static function propsOf(string $src): array
     {
         if (!preg_match('/\{props\s+(.*?)\}\s*\n/s', $src, $m) && !preg_match('/\{props\s+([^{}]*)\}/s', $src, $m)) {
@@ -121,7 +121,7 @@ final class Project
         return $out;
     }
 
-    /** klasslar, metodlar va use importlarini yig'ish (tokenlar bo'yicha, PHP'ni ishga tushirmasdan) */
+    /** collect classes, methods and use imports (from tokens, without running PHP) */
     public function indexPhp(string $php, string $file): void
     {
         $toks = token_get_all($php);
@@ -212,7 +212,7 @@ final class Project
         }
     }
 
-    /** qisqa yoki to'liq nom -> to'liq nom (topilmasa — o'zi) */
+    /** short or fully-qualified name -> fully-qualified name (if not found — unchanged) */
     public function fqcn(string $name, array $imports = []): string
     {
         $name = ltrim($name, '\\');
@@ -223,7 +223,7 @@ final class Project
         return $imports[$name] ?? $this->classes[$name] ?? $name;
     }
 
-    /** komponent nomini topish: "VazifaKarta" -> components/VazifaKarta, "web/Bosh" -> web/Bosh */
+    /** resolve a component name: "TaskCard" -> components/TaskCard, "web/Home" -> web/Home */
     public function component(string $name): ?array
     {
         foreach ([$name, "components/$name", "pages/$name", "web/$name"] as $k) {
@@ -240,15 +240,15 @@ final class Project
     }
 }
 
-/** Shablon ifodalarini PHP'ga o'girish: $x.key, $v@index, |modifikatorlar, maydonlar -> $this-> */
+/** Translate template expressions to PHP: $x.key, $v@index, |modifiers, fields -> $this-> */
 final class Expr
 {
-    /** Smarty modifikatorlari (lib/tpl.php'da __tpl_m_<nom>) */
+    /** Smarty modifiers (__tpl_m_<name> in lib/tpl.php) */
     public const MODIFIERS = ['escape', 'upper', 'lower', 'capitalize', 'truncate', 'default', 'date_format', 'ago', 'money',
         'plural', 'nl2br', 'strip_tags', 'replace', 'cat', 'string_format', 'number_format', 'json', 'trim', 'count', 'length',
         'join', 'raw', 'first', 'last', 'round', 'spacify', 'wordwrap', 'indent', 'regex_replace', 'count_words', 'percent', 't', 'date', 'number'];
 
-    /** satrni yuqori darajadagi ajratuvchi bo'yicha bo'lish (qavslar va satrlar ichida emas) */
+    /** split a string on a top-level separator (not inside brackets or strings) */
     public static function splitTop(string $s, string $sep): array
     {
         $out = [];
@@ -304,12 +304,12 @@ final class Expr
     }
 
     /**
-     * Ifoda (modifikatorlar bilan). $ctx: fields, fns, locals, loops (o'zgaruvchi -> loop id), html.
+     * Expression (with modifiers). $ctx: fields, fns, locals, loops (variable -> loop id), html.
      */
     public static function php(string $code, array $ctx): string
     {
         $toks = self::tokens(trim($code));
-        // yuqori darajadagi |mod:arg:arg
+        // top-level |mod:arg:arg
         $segs = [[]];
         $depth = 0;
         $n = count($toks);
@@ -320,7 +320,7 @@ final class Expr
             } elseif (in_array($t[0], [')', ']', '}'], true)) {
                 $depth--;
             }
-            // modifikator nomi: identifikator yoki kalit so'z (default, json ...)
+            // modifier name: identifier or keyword (default, json ...)
             if ($depth === 0 && $t[0] === '|' && isset($toks[$i + 1]) && is_int($toks[$i + 1][0]) && preg_match('/^[a-z_]\w*$/i', $toks[$i + 1][1])) {
                 $segs[] = [];
                 continue;
@@ -364,7 +364,7 @@ final class Expr
         return in_array($t[0], [T_WHITESPACE, T_COMMENT], true);
     }
 
-    /** tokenlar ketma-ketligini o'girish (modifikatorsiz) */
+    /** translate a token sequence (without modifiers) */
     public static function translate(array $toks, array $ctx): string
     {
         $fields = $ctx['fields'] ?? [];
@@ -398,7 +398,7 @@ final class Expr
                         'last' => "(\$__i$id === \$__n$id - 1)",
                         'total' => "\$__n$id",
                         'key' => "\$__key$id",
-                        default => throw new CompileError("noma'lum sikl xossasi: @{$toks[$i + 2][1]}"),
+                        default => throw new CompileError("unknown loop property: @{$toks[$i + 2][1]}"),
                     };
                     $i += 2;
                     continue;
@@ -409,12 +409,12 @@ final class Expr
                 } elseif ($name === 'app') {
                     $base = $inStr ? '{$__app}' : '\\app()';
                 } elseif (!empty($ctx['html']) && !$isProp) {
-                    // HTML shablon: o'zgaruvchilar render([...]) massividan
+                    // HTML template: variables come from the render([...]) array
                     $curly = $prev !== null && $prev[0] === T_CURLY_OPEN;
                     $base = $inStr ? ($curly ? "\$__v['$name']" : "{\$__v['$name']}") : "(\$__v['$name'] ?? null)";
                 } elseif (isset($fields[$name])) {
                     $base = '$this->' . $name;
-                    // prop-closure chaqiruvi: $on_save($x) -> ($this->on_save)($x)
+                    // prop-closure call: $on_save($x) -> ($this->on_save)($x)
                     if (isset($toks[$i + 1]) && $toks[$i + 1][0] === '(' && !$inStr) {
                         $base = "($base)";
                     }
@@ -433,7 +433,7 @@ final class Expr
                     };
                     $i += 2;
                 }
-                // $x.0 — PHP tokenizer ".0" ni T_DNUMBER qiladi
+                // $x.0 — the PHP tokenizer turns ".0" into T_DNUMBER
                 while (!$inStr && isset($toks[$i + 1]) && $toks[$i + 1][0] === T_DNUMBER && $toks[$i + 1][1][0] === '.'
                     && ctype_digit(substr($toks[$i + 1][1], 1))) {
                     $out .= '[' . substr($toks[$i + 1][1], 1) . ']';
@@ -453,7 +453,7 @@ final class Expr
                     $nx++;
                 }
                 if (!isset($toks[$nx]) || !in_array($toks[$nx][0], ['(', ':', T_DOUBLE_COLON], true)) {
-                    // skript funksiyasi qiymat sifatida: submit(saqla) -> $this->saqla(...)
+                    // script function as a value: submit(save) -> $this->save(...)
                     $out .= '$this->' . $t[1] . '(...)';
                     continue;
                 }
@@ -463,7 +463,7 @@ final class Expr
         return $out;
     }
 
-    /** ifodadagi o'zgaruvchi nomlari */
+    /** variable names in an expression */
     public static function vars(string $code): array
     {
         $out = [];
@@ -476,14 +476,14 @@ final class Expr
     }
 }
 
-/** Bitta .tpl faylini kompilyatsiya qilish */
+/** Compile a single .tpl file */
 final class TplCompiler
 {
     private int $line = 1;
     private int $uid = 0;
     private string $cls;
     private string $rel;
-    /** UI komponent konteksti */
+    /** UI component context */
     private array $fields = [];
     private array $fns = [];
     private array $locals = [];
@@ -499,9 +499,9 @@ final class TplCompiler
         'tabs' => 'Tabs', 'tab' => 'Tab', 'bottom_nav' => 'BottomNav', 'nav_item' => 'NavItem', 'dialog' => 'Dialog',
         'sheet' => 'Sheet', 'dropdown' => 'Dropdown', 'date_picker' => 'DatePicker', 'grid' => 'Grid', 'image_card' => 'ImageCard',
     ];
-    /** matni ichida yoziladigan vidjetlar: {text}Salom {$ism}{/text} */
+    /** widgets whose text is written inside them: {text}Hello {$name}{/text} */
     private const TEXTUAL = ['text', 'title', 'button'];
-    /** hech qachon yopilmaydigan teglar */
+    /** tags that are never closed */
     private const VOID = ['props', 'state', 'use', 'provide', 'route', 'middleware', 'get', 'post', 'put', 'patch', 'delete',
         'ws', 'include', 'extends', 'else', 'elseif', 'foreachelse', 'empty', 'slot', 'every'];
 
@@ -517,9 +517,9 @@ final class TplCompiler
         return new CompileError("{$this->path}:" . ($line ?: $this->line) . ": $msg");
     }
 
-    // ------------------------------------------------------------------ lekser va daraxt
+    // ------------------------------------------------------------------ lexer and tree
 
-    /** @return list<array> tugunlar: [type=>text|out|tag|assign|close, ...] */
+    /** @return list<array> nodes: [type=>text|out|tag|assign|close, ...] */
     private function lex(): array
     {
         $s = $this->src;
@@ -538,16 +538,16 @@ final class TplCompiler
                 $i++;
                 continue;
             }
-            if ($s[$i + 1] === '*') { // {* izoh *}
+            if ($s[$i + 1] === '*') { // {* comment *}
                 $end = strpos($s, '*}', $i + 2);
                 if ($end === false) {
-                    throw $this->err('yopilmagan izoh {* ... *}', $line);
+                    throw $this->err('unclosed comment {* ... *}', $line);
                 }
                 $line += substr_count($s, "\n", $i, $end - $i);
                 $i = $end + 2;
                 continue;
             }
-            // tegning oxiri: qavslar va satrlarni hisobga olib
+            // end of the tag: taking brackets and strings into account
             $depth = 0;
             $q = null;
             $j = $i;
@@ -573,7 +573,7 @@ final class TplCompiler
                 }
             }
             if ($j >= $n) {
-                throw $this->err('yopilmagan teg: ' . substr($s, $i, 30), $line);
+                throw $this->err('unclosed tag: ' . substr($s, $i, 30), $line);
             }
             $inner = substr($s, $i + 1, $j - $i - 1);
             if ($buf !== '') {
@@ -583,12 +583,12 @@ final class TplCompiler
             $tagLine = $line;
             $line += substr_count($inner, "\n");
             $i = $j + 1;
-            // {literal}...{/literal} va {script}...{/script} — ichi o'qilmaydi
+            // {literal}...{/literal} and {script}...{/script} — contents are not parsed
             if (preg_match('/^(literal|script)\b\s*(.*)$/s', $inner, $m)) {
                 $close = '{/' . $m[1] . '}';
                 $end = strpos($s, $close, $i);
                 if ($end === false) {
-                    throw $this->err("yopilmagan {{$m[1]}}", $tagLine);
+                    throw $this->err("unclosed {{$m[1]}}", $tagLine);
                 }
                 $body = substr($s, $i, $end - $i);
                 $out[] = ['type' => $m[1], 's' => $body, 'line' => $tagLine];
@@ -616,7 +616,7 @@ final class TplCompiler
         if (preg_match('/^[A-Za-z_][\w]*(?=\s|$)/', $t, $m) && !preg_match('/^(true|false|null)$/i', $m[0])) {
             return ['type' => 'tag', 'name' => $m[0], 'args' => trim(substr($t, strlen($m[0]))), 'line' => $line, 'kids' => []];
         }
-        // ifoda: {$x|upper}, {count($a)}, {"salom"}, {$x nofilter}
+        // expression: {$x|upper}, {count($a)}, {"hello"}, {$x nofilter}
         $raw = false;
         if (preg_match('/\s+nofilter$/', $t)) {
             $raw = true;
@@ -625,7 +625,7 @@ final class TplCompiler
         return ['type' => 'out', 'code' => $t, 'raw' => $raw, 'line' => $line];
     }
 
-    /** tekis tugunlardan daraxt; yopilmagan teglar o'z-o'zidan yopiladi (bolalari otasiga o'tadi) */
+    /** tree from flat nodes; unclosed tags close themselves (their children move to the parent) */
     private function tree(array $nodes): array
     {
         $root = ['type' => 'tag', 'name' => '#root', 'args' => '', 'kids' => [], 'line' => 1];
@@ -640,7 +640,7 @@ final class TplCompiler
                     }
                 }
                 if (!$found) {
-                    throw $this->err("ochilmagan tegni yopish: {/{$nd['name']}}", $nd['line']);
+                    throw $this->err("closing a tag that was never opened: {/{$nd['name']}}", $nd['line']);
                 }
                 while (count($stack) - 1 > $k) {
                     $this->popFlatten($stack);
@@ -666,7 +666,7 @@ final class TplCompiler
     {
         $nd = array_pop($stack);
         if (in_array($nd['name'], ['if', 'foreach', 'list', 'await', 'block', 'app', 'server', 'group', 'loading', 'error'], true)) {
-            throw $this->err("{{$nd['name']}} yopilmagan — {/{$nd['name']}} kerak", $nd['line']);
+            throw $this->err("{{$nd['name']}} is not closed — {/{$nd['name']}} expected", $nd['line']);
         }
         $kids = $nd['kids'];
         $nd['kids'] = [];
@@ -678,12 +678,12 @@ final class TplCompiler
         }
     }
 
-    // ------------------------------------------------------------------ atributlar
+    // ------------------------------------------------------------------ attributes
 
     /**
-     * Atributlarni ajratish.
-     * @return array{0: array<string, array{0: string, 1: string}>, 1: list<string>} [nomli => [tur, kod], pozitsion]
-     *   tur: expr | action ({kod}) | word (yalang'och so'z) | flag
+     * Parse attributes.
+     * @return array{0: array<string, array{0: string, 1: string}>, 1: list<string>} [named => [kind, code], positional]
+     *   kind: expr | action ({code}) | word (bare word) | flag
      */
     private function attrs(string $args): array
     {
@@ -722,7 +722,7 @@ final class TplCompiler
         return Expr::php($code, $this->ctx());
     }
 
-    /** atribut qiymati -> PHP ifoda */
+    /** attribute value -> PHP expression */
     private function attrPhp(array $v): string
     {
         [$kind, $code] = $v;
@@ -741,7 +741,7 @@ final class TplCompiler
         return $this->e($code);
     }
 
-    /** {kod} -> closure; $value — vidjet uzatgan qiymat (input matni, checkbox holati) */
+    /** {code} -> closure; $value — the value passed by the widget (input text, checkbox state) */
     private function action(string $code): string
     {
         $saved = $this->locals;
@@ -756,7 +756,7 @@ final class TplCompiler
         return 'function ($value = null)' . $use . ' { ' . implode('; ', $php) . '; }';
     }
 
-    /** closure uchun use(...) — ishlatilgan lokal o'zgaruvchilar */
+    /** use(...) for the closure — the local variables it uses */
     private function uses(string $code, array $extra = []): string
     {
         $vars = array_keys(array_intersect_key(Expr::vars($code), $this->locals));
@@ -765,7 +765,7 @@ final class TplCompiler
         return $vars ? ' use ($' . implode(', $', $vars) . ')' : '';
     }
 
-    // ------------------------------------------------------------------ kompilyatsiya
+    // ------------------------------------------------------------------ compilation
 
     public function compile(): string
     {
@@ -781,7 +781,7 @@ final class TplCompiler
             }
         }
         if ($first !== null && in_array($first['name'], ['app', 'server'], true)) {
-            throw $this->err("{{$first['name']}} endi ishlatilmaydi: kirish fayli oddiy PHP — main.php (new Phpn\\App) yoki server.php (new Phpn\\Server)", $first['line']);
+            throw $this->err("{{$first['name']}} is no longer used: the entry file is plain PHP — main.php (new Phpn\\App) or server.php (new Phpn\\Server)", $first['line']);
         }
         if (str_starts_with($this->rel, 'web/') || preg_match('/<[a-zA-Z!\/]/', $this->src) || $first !== null && $first['name'] === 'extends') {
             return $this->compileHtml($nodes);
@@ -789,7 +789,7 @@ final class TplCompiler
         return $this->compileComponent($nodes);
     }
 
-    // ------------------------------------------------------------------ UI komponent
+    // ------------------------------------------------------------------ UI component
 
     private function compileComponent(array $nodes): string
     {
@@ -798,7 +798,7 @@ final class TplCompiler
         $uses = [];
         $script = '';
         $body = [];
-        // 1-o'tish: e'lonlar
+        // pass 1: declarations
         foreach ($nodes as $nd) {
             if ($nd['type'] === 'tag' && $nd['name'] === 'props') {
                 $props = Project::params($nd['args']);
@@ -810,7 +810,7 @@ final class TplCompiler
                 }
             } elseif ($nd['type'] === 'tag' && $nd['name'] === 'use') {
                 if (!preg_match('/^([\\\\\w]+)(?:\s+as\s+\$(\w+))?$/', trim($nd['args']), $m)) {
-                    throw $this->err('{use StoreNomi as $nom}', $nd['line']);
+                    throw $this->err('{use StoreName as $name}', $nd['line']);
                 }
                 $uses[$m[2] ?? lcfirst(basename(str_replace('\\', '/', $m[1])))] = $m[1];
             } elseif ($nd['type'] === 'script') {
@@ -838,7 +838,7 @@ final class TplCompiler
         foreach ($this->fields as $f => $_) {
             $c .= "    public \$$f = null;\n";
         }
-        // fabrika: nomli argumentlar kompilyatsiya vaqtida bog'lanadi
+        // factory: named arguments are bound at compile time
         $sig = ['string $__k', 'array $__slot'];
         $assign = '';
         foreach ($props as $p) {
@@ -869,8 +869,8 @@ final class TplCompiler
     }
 
     /**
-     * {script} — oddiy PHP: komponent klassining metodlari (va xossalari).
-     * Qulaylik uchun props/state/use maydonlari $nom bilan, boshqa metodlar nom() bilan chaqiriladi.
+     * {script} — plain PHP: methods (and properties) of the component class.
+     * For convenience, props/state/use fields are accessed as $name and other methods as name().
      */
     private function script(string $script): string
     {
@@ -905,7 +905,7 @@ final class TplCompiler
         return "\$__k . ':$id'" . ($sfx === "''" ? '' : " . $sfx");
     }
 
-    /** UI tugunlari -> $arr[] = vidjet; qatorlari */
+    /** UI nodes -> `$arr[] = widget;` lines */
     private function ui(array $nodes, string $arr, string $sfx, int $ind): string
     {
         $pad = str_repeat('    ', $ind);
@@ -931,7 +931,7 @@ final class TplCompiler
                     $code .= "$pad{$arr}[] = \\Phpn\\View\\View::w(\\Phpn\\View\\Text::class, " . $this->key($sfx) . ", ['text' => " . var_export(trim($nd['s']), true) . ", 'wrap' => true]);\n";
                     break;
                 case 'script':
-                    throw $this->err('{script} faqat komponentning yuqori darajasida bo\'ladi');
+                    throw $this->err('{script} is only allowed at the top level of a component');
                 case 'tag':
                     $code .= $this->uiTag($nd, $arr, $sfx, $ind);
                     break;
@@ -969,24 +969,24 @@ final class TplCompiler
             case 'empty':
             case 'loading':
             case 'error':
-                throw $this->err("{{$name}} bu yerda bo'lishi mumkin emas");
+                throw $this->err("{{$name}} is not allowed here");
         }
         [$named, $pos] = $this->attrs($nd['args']);
-        // komponent (PascalCase)
+        // component (PascalCase)
         if (ctype_upper($name[0])) {
-            $info = $this->proj->component($name) ?? throw $this->err("komponent topilmadi: $name (components/$name.tpl yoki pages/$name.tpl)");
+            $info = $this->proj->component($name) ?? throw $this->err("component not found: $name (components/$name.tpl or pages/$name.tpl)");
             $propNames = array_column($info['props'], 'name');
             $args = [];
             foreach ($pos as $p) {
                 if (preg_match('/^[A-Za-z_]\w*$/', $p) && in_array($p, $propNames, true)) {
                     $named[$p] = ['flag', ''];
                 } else {
-                    throw $this->err("$name: pozitsion argument '$p' tushunarsiz — nom=qiymat yozing");
+                    throw $this->err("$name: positional argument '$p' is not understood — write name=value");
                 }
             }
             foreach ($named as $k => $v) {
                 if (!in_array($k, $propNames, true)) {
-                    throw $this->err("$name: noma'lum prop '$k'" . ($propNames ? ' (bor: ' . implode(', ', $propNames) . ')' : ''));
+                    throw $this->err("$name: unknown prop '$k'" . ($propNames ? ' (available: ' . implode(', ', $propNames) . ')' : ''));
                 }
                 $args[] = "$k: " . $this->attrPhp($v);
             }
@@ -1001,7 +1001,7 @@ final class TplCompiler
             }
             return $code . "$pad{$arr}[] = \\{$info['class']}::__c($key, $slot" . ($args ? ', ' . implode(', ', $args) : '') . ");\n";
         }
-        $cls = self::WIDGETS[$name] ?? throw $this->err("noma'lum teg: {{$name}}" . $this->suggest($name));
+        $cls = self::WIDGETS[$name] ?? throw $this->err("unknown tag: {{$name}}" . $this->suggest($name));
         $props = [];
         foreach ($pos as $p) {
             if (preg_match('/^[a-z_]\w*$/', $p) && !isset($this->fns[$p])) {
@@ -1019,7 +1019,7 @@ final class TplCompiler
         foreach ($named as $k => $v) {
             if ($k === 'bind') {
                 if ($v[0] !== 'expr') {
-                    throw $this->err('bind=$o\'zgaruvchi kerak');
+                    throw $this->err('bind=$variable expected');
                 }
                 $target = $this->e($v[1]);
                 $props['value'] = $target;
@@ -1046,7 +1046,7 @@ final class TplCompiler
         return $code . "$pad{$arr}[] = \\Phpn\\View\\View::w(\\Phpn\\View\\$cls::class, " . $this->key($sfx) . ', [' . implode(', ', $pa) . "], $kidsVar);\n";
     }
 
-    /** {text}...{/text} ichidagi matn: matn, {$ifoda}, {if}, {foreach} */
+    /** text inside {text}...{/text}: text, {$expr}, {if}, {foreach} */
     private function textBuild(array $kids, string $var, int $ind, string $tag): string
     {
         $pad = str_repeat('    ', $ind);
@@ -1063,7 +1063,7 @@ final class TplCompiler
             } elseif ($k['type'] === 'tag' && $k['name'] === 'foreach') {
                 $code .= $this->foreachLoop($k, "''", $ind, fn ($kk, $s2, $i2) => $this->textBuild($kk, $var, $i2, $tag));
             } else {
-                throw $this->err("{{$tag}} ichida faqat matn, {\$ifoda}, {if} va {foreach} bo'ladi", $k['line']);
+                throw $this->err("only text, {\$expr}, {if} and {foreach} are allowed inside {{$tag}}", $k['line']);
             }
         }
         return $code;
@@ -1079,7 +1079,7 @@ final class TplCompiler
                 [$best, $bd] = [$w, $d];
             }
         }
-        return $bd <= 2 ? " — balki {{$best}}?" : '';
+        return $bd <= 2 ? " — did you mean {{$best}}?" : '';
     }
 
     /** {if}{elseif}{else}{/if}; $gen(kids, ind) */
@@ -1118,12 +1118,12 @@ final class TplCompiler
                 $expr = Expr::join(array_slice($toks, 0, $i));
                 $rest = trim(Expr::join(array_slice($toks, $i + 1)));
                 if (!preg_match('/^\$(\w+)(?:\s*=>\s*\$(\w+))?(.*)$/s', $rest, $m)) {
-                    throw $this->err("{{$tag} \$ro'yxat as \$element}");
+                    throw $this->err("{{$tag} \$list as \$item}");
                 }
                 return isset($m[2]) && $m[2] !== '' ? [$expr, $m[1], $m[2], trim($m[3])] : [$expr, null, $m[1], trim($m[3])];
             }
         }
-        throw $this->err("{{$tag} \$ro'yxat as \$element} — 'as' topilmadi");
+        throw $this->err("{{$tag} \$list as \$item} — 'as' not found");
     }
 
     /** {foreach}..{foreachelse}..{/foreach}; $gen(kids, sfx, ind) */
@@ -1171,7 +1171,7 @@ final class TplCompiler
         return $code;
     }
 
-    /** {list EXPR as $v gap=10}qator{empty}bo'sh holat{/list} — virtual ro'yxat */
+    /** {list EXPR as $v gap=10}row{empty}empty state{/list} — virtual list */
     private function listTag(array $nd, string $arr, string $sfx, int $ind): string
     {
         $pad = str_repeat('    ', $ind);
@@ -1200,7 +1200,7 @@ final class TplCompiler
         }
         $code = "$pad\$__t$id = " . $this->e($expr) . ";\n$pad\$__keys$id = array_keys(\$__t$id);\n$pad\$__t$id = array_values(\$__t$id);\n";
         $code .= "$pad\$__n$id = count(\$__t$id);\n";
-        // qator quruvchi
+        // row builder
         $savedL = $this->locals;
         $savedLp = $this->loops;
         $captured = array_keys($this->locals);
@@ -1241,7 +1241,7 @@ final class TplCompiler
         return $code . "$pad{$arr}[] = \\Phpn\\View\\View::w(\\Phpn\\View\\VList::class, " . $this->key($sfx) . ', [' . implode(', ', $pa) . "], $kidsVar);\n";
     }
 
-    /** {await EXPR as $natija}{loading}..{/loading}{error as $e}..{/error} natija {/await} */
+    /** {await EXPR as $result}{loading}..{/loading}{error as $e}..{/error} result {/await} */
     private function awaitTag(array $nd, string $arr, string $sfx, int $ind): string
     {
         $pad = str_repeat('    ', $ind);
@@ -1283,7 +1283,7 @@ final class TplCompiler
         if ($error !== null) {
             $code .= $this->ui($error, $arr, $sfx, $ind + 1);
         } else {
-            $code .= "$pad    {$arr}[] = \\Phpn\\View\\View::w(\\Phpn\\View\\EmptyState::class, " . $this->key($sfx) . ", ['icon' => 'info', 'title' => 'Xato', 'subtitle' => \$" . $errVar . "->getMessage()]);\n";
+            $code .= "$pad    {$arr}[] = \\Phpn\\View\\View::w(\\Phpn\\View\\EmptyState::class, " . $this->key($sfx) . ", ['icon' => 'info', 'title' => 'Error', 'subtitle' => \$" . $errVar . "->getMessage()]);\n";
         }
         $this->locals = $saved;
         $code .= "$pad} else {\n";
@@ -1298,9 +1298,9 @@ final class TplCompiler
         return $code;
     }
 
-    // ------------------------------------------------------------------ HTML shablonlar
+    // ------------------------------------------------------------------ HTML templates
 
-    /** shablonda qisqa nomi bilan ishlatilgan app/ klasslari va phpn klasslari uchun `use` */
+    /** `use` statements for app/ classes and phpn classes referenced by short name in the template */
     private function imports(): string
     {
         $known = $this->proj->classes + [
@@ -1326,7 +1326,7 @@ final class TplCompiler
                 $p = trim($nd['args']);
                 $p = preg_replace('/^file=/', '', $p);
                 $p = preg_replace('/\.tpl$/', '', trim($p, '"\''));
-                $info = $this->proj->component($p) ?? throw $this->err("{extends}: shablon topilmadi: $p", $nd['line']);
+                $info = $this->proj->component($p) ?? throw $this->err("{extends}: template not found: $p", $nd['line']);
                 $parent = $info['class'];
                 $parentPath = $info['path'];
             }
@@ -1340,7 +1340,7 @@ final class TplCompiler
             $c .= "    public function render(array \$__v = []): string\n    {\n        \$__o = '';\n"
                 . $body . "        return \$__o;\n    }\n";
         } else {
-            // voris: faqat {block}lar muhim
+            // child template: only the {block}s matter
             $this->collectBlocks($nodes, $blocks);
         }
         foreach ($blocks as $name => $m) {
@@ -1415,9 +1415,9 @@ final class TplCompiler
                 return $this->foreachLoop($nd, "''", $ind, fn ($kids, $s, $i2) => $this->html($kids, $i2, $blocks));
             case 'include':
                 [$named, $pos] = $this->attrs($nd['args']);
-                $file = $named['file'][1] ?? ($pos[0] ?? throw $this->err('{include "fayl"}'));
+                $file = $named['file'][1] ?? ($pos[0] ?? throw $this->err('{include "file"}'));
                 $file = preg_replace('/\.tpl$/', '', trim($file, '"\''));
-                $info = $this->proj->component($file) ?? throw $this->err("{include}: shablon topilmadi: $file");
+                $info = $this->proj->component($file) ?? throw $this->err("{include}: template not found: $file");
                 $vars = [];
                 foreach ($named as $k => $v) {
                     if ($k !== 'file') {
@@ -1426,7 +1426,7 @@ final class TplCompiler
                 }
                 return "$pad\$__o .= (new \\{$info['class']}())->render([" . implode(', ', $vars) . "] + \$__v);\n";
             default:
-                throw $this->err("HTML shablonda noma'lum teg: {{$nd['name']}}");
+                throw $this->err("unknown tag in HTML template: {{$nd['name']}}");
         }
     }
 }

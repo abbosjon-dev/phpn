@@ -1,5 +1,5 @@
 <?php
-echo "oldin\n";
-function chiq() { exit(3); }
-if (count($argv) > 0) chiq();
-echo "keyin\n";
+echo "before\n";
+function leave() { exit(3); }
+if (count($argv) > 0) leave();
+echo "after\n";

@@ -1,6 +1,6 @@
 <?php
-// phpn: PDO MySQL/MariaDB drayveri (runtime/mod_mysql.c, libmariadb).
-// PHP'dagi kabi prepare emulyatsiya qilinadi: qiymatlar xavfsiz qochirilib SQL'ga qo'yiladi.
+// phpn: PDO MySQL/MariaDB driver (runtime/mod_mysql.c, libmariadb).
+// Prepares are emulated as in PHP: values are safely escaped and inlined into the SQL.
 
 /** @internal */
 class __PdoDrv_mysql extends __PdoDriver

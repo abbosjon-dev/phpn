@@ -15,7 +15,7 @@ class User implements HasName
     public function __construct(private string $name, public readonly string $role = Role::Guest)
     {
         if ($name === '') {
-            throw new InvalidArgumentException('Bo\'sh ism');
+            throw new InvalidArgumentException('Empty name');
         }
         self::$count++;
     }

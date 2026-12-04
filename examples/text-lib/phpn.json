@@ -1,0 +1,4 @@
+{
+    "name": "phpn/text",
+    "autoload": { "psr-4": { "Text\\": "src/" }, "files": ["src/functions.php"] }
+}

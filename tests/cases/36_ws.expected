@@ -1,7 +1,7 @@
-ulanmagan: false xato=true
-A: {"tur":"salom","id":1}
-A: {"kimdan":1,"matn":"navbatdagi xabar"}
-B: {"tur":"salom","id":2}
-A: {"kimdan":2,"matn":"salom hammaga"}
-B: {"kimdan":2,"matn":"salom hammaga"}
-server to'xtadi: false
+not connected: false error=true
+A: {"type":"hello","id":1}
+A: {"from":1,"text":"queued message"}
+B: {"type":"hello","id":2}
+A: {"from":2,"text":"hello everyone"}
+B: {"from":2,"text":"hello everyone"}
+server stopped: false

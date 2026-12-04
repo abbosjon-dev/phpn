@@ -1,82 +1,82 @@
 <?php
-// SQLite: Android uchun tools/build-sqlite-android.sh bilan yig'ilgan statik kutubxona kerak
+// SQLite: Android needs the static library built with tools/build-sqlite-android.sh
 $db = new PDO('sqlite::memory:');
 $db->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
-$db->exec('CREATE TABLE mahsulot (id INTEGER PRIMARY KEY AUTOINCREMENT, nom TEXT NOT NULL, tur TEXT, narx INTEGER, vazn REAL, izoh TEXT)');
+$db->exec('CREATE TABLE product (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT, price INTEGER, weight REAL, note TEXT)');
 
-$ins = $db->prepare('INSERT INTO mahsulot (nom, tur, narx, vazn, izoh) VALUES (:nom, :tur, :narx, :vazn, :izoh)');
+$ins = $db->prepare('INSERT INTO product (name, kind, price, weight, note) VALUES (:name, :kind, :price, :weight, :note)');
 $data = [
-    ['Olma', 'meva', 12000, 1.5, null],
-    ['Nok', 'meva', 15000, 0.75, "shirin"],
-    ['Sabzi', 'sabzavot', 6000, 2.0, null],
-    ['Piyoz', 'sabzavot', 5000, 1.25, "o'tkir"],
-    ['Uzum', 'meva', 22000, 1.0, null],
+    ['Apple', 'fruit', 12000, 1.5, null],
+    ['Pear', 'fruit', 15000, 0.75, "sweet"],
+    ['Carrot', 'vegetable', 6000, 2.0, null],
+    ['Onion', 'vegetable', 5000, 1.25, "it's spicy"],
+    ['Grape', 'fruit', 22000, 1.0, null],
 ];
 $db->beginTransaction();
-foreach ($data as [$nom, $tur, $narx, $vazn, $izoh]) {
-    $ins->execute([':nom' => $nom, 'tur' => $tur, 'narx' => $narx, 'vazn' => $vazn, 'izoh' => $izoh]);
+foreach ($data as [$name, $kind, $price, $weight, $note]) {
+    $ins->execute([':name' => $name, 'kind' => $kind, 'price' => $price, 'weight' => $weight, 'note' => $note]);
 }
 var_dump($db->inTransaction());
 $db->commit();
 var_dump($db->lastInsertId(), $ins->rowCount());
 
-// fetch rejimlari
-$s = $db->query('SELECT nom, narx FROM mahsulot ORDER BY narx DESC LIMIT 2');
+// fetch modes
+$s = $db->query('SELECT name, price FROM product ORDER BY price DESC LIMIT 2');
 var_dump($s->fetchAll());
-var_dump($db->query('SELECT nom FROM mahsulot ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
-var_dump($db->query('SELECT nom, narx FROM mahsulot ORDER BY id')->fetchAll(PDO::FETCH_KEY_PAIR));
-var_dump($db->query('SELECT tur, nom FROM mahsulot ORDER BY id')->fetchAll(PDO::FETCH_GROUP | PDO::FETCH_COLUMN));
-var_dump($db->query('SELECT * FROM mahsulot WHERE id = 2')->fetch(PDO::FETCH_NUM));
-$o = $db->query('SELECT nom, vazn, izoh FROM mahsulot WHERE id = 4')->fetch(PDO::FETCH_OBJ);
-var_dump($o->nom, $o->vazn, $o->izoh);
+var_dump($db->query('SELECT name FROM product ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
+var_dump($db->query('SELECT name, price FROM product ORDER BY id')->fetchAll(PDO::FETCH_KEY_PAIR));
+var_dump($db->query('SELECT kind, name FROM product ORDER BY id')->fetchAll(PDO::FETCH_GROUP | PDO::FETCH_COLUMN));
+var_dump($db->query('SELECT * FROM product WHERE id = 2')->fetch(PDO::FETCH_NUM));
+$o = $db->query('SELECT name, weight, note FROM product WHERE id = 4')->fetch(PDO::FETCH_OBJ);
+var_dump($o->name, $o->weight, $o->note);
 
-// tayyorlangan so'rov, bindValue, iteratsiya
-$s = $db->prepare('SELECT nom, narx FROM mahsulot WHERE tur = ? AND narx > ? ORDER BY narx');
-$s->bindValue(1, 'meva');
+// prepared statement, bindValue, iteration
+$s = $db->prepare('SELECT name, price FROM product WHERE kind = ? AND price > ? ORDER BY price');
+$s->bindValue(1, 'fruit');
 $s->bindValue(2, '12000', PDO::PARAM_INT);
 $s->execute();
 foreach ($s as $i => $row) {
-    echo "$i: {$row['nom']} — {$row['narx']}\n";
+    echo "$i: {$row['name']} — {$row['price']}\n";
 }
-var_dump($db->query('SELECT COUNT(*), SUM(narx), AVG(vazn) FROM mahsulot')->fetch(PDO::FETCH_NUM));
-var_dump($db->query('SELECT MAX(narx) FROM mahsulot')->fetchColumn());
+var_dump($db->query('SELECT COUNT(*), SUM(price), AVG(weight) FROM product')->fetch(PDO::FETCH_NUM));
+var_dump($db->query('SELECT MAX(price) FROM product')->fetchColumn());
 
-class Mahsulot
+class Product
 {
     public $id;
-    public $nom;
-    public $narx;
-    public function chegirma(int $foiz): int { return intdiv($this->narx * (100 - $foiz), 100); }
+    public $name;
+    public $price;
+    public function discount(int $percent): int { return intdiv($this->price * (100 - $percent), 100); }
 }
-$s = $db->query('SELECT id, nom, narx FROM mahsulot WHERE id IN (1, 3)');
-$s->setFetchMode(PDO::FETCH_CLASS, 'Mahsulot');
+$s = $db->query('SELECT id, name, price FROM product WHERE id IN (1, 3)');
+$s->setFetchMode(PDO::FETCH_CLASS, 'Product');
 foreach ($s->fetchAll() as $m) {
-    echo get_class($m), " {$m->nom}: ", $m->chegirma(10), "\n";
+    echo get_class($m), " {$m->name}: ", $m->discount(10), "\n";
 }
 
-// UPDATE/DELETE va rowCount
-var_dump($db->exec("UPDATE mahsulot SET narx = narx + 1000 WHERE tur = 'meva'"));
-$d = $db->prepare('DELETE FROM mahsulot WHERE narx < ?');
+// UPDATE/DELETE and rowCount
+var_dump($db->exec("UPDATE product SET price = price + 1000 WHERE kind = 'fruit'"));
+$d = $db->prepare('DELETE FROM product WHERE price < ?');
 $d->execute([6000]);
 var_dump($d->rowCount());
 
 // rollback
 $db->beginTransaction();
-$db->exec("DELETE FROM mahsulot");
+$db->exec("DELETE FROM product");
 $db->rollBack();
-var_dump((int)$db->query('SELECT COUNT(*) FROM mahsulot')->fetchColumn());
+var_dump((int)$db->query('SELECT COUNT(*) FROM product')->fetchColumn());
 
-// xatolar
+// errors
 try {
-    $db->exec("INSERT INTO mahsulot (nom) VALUES (NULL)");
+    $db->exec("INSERT INTO product (name) VALUES (NULL)");
 } catch (PDOException $e) {
     echo get_class($e), ' ', $e->getCode(), ': ', $e->getMessage(), "\n";
 }
 $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_SILENT);
-var_dump($db->query('SELECT * FROM yoq'), $db->errorCode(), $db->errorInfo()[2]);
-var_dump($db->quote("Bo'ston"));
+var_dump($db->query('SELECT * FROM missing'), $db->errorCode(), $db->errorInfo()[2]);
+var_dump($db->quote("O'Brien"));
 
-// fayldagi baza
+// file-backed database
 $f = sys_get_temp_dir() . '/phpn_test_' . getmypid() . '.db';
 $a = new PDO("sqlite:$f");
 $a->exec('CREATE TABLE t (x)');
@@ -89,5 +89,5 @@ unlink($f);
 try {
     new PDO('oracle:host=localhost');
 } catch (PDOException $e) {
-    echo "drayver: ", str_starts_with($e->getMessage(), 'could not find driver') ? 'yo\'q' : $e->getMessage(), "\n";
+    echo "driver: ", str_starts_with($e->getMessage(), 'could not find driver') ? 'missing' : $e->getMessage(), "\n";
 }

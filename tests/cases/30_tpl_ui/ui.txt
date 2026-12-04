@@ -3,7 +3,7 @@ tap 308 132
 tap 308 132
 tap 180 192
 text Ali
-text sher
+text ce
 key Enter
 tap 98 240
 tap 27 282

@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-/* phpn runtime yadrosi: xotira, satrlar, massivlar, konvertatsiya, amallar */
+/* phpn runtime core: memory, strings, arrays, conversion, operations */
 #include "phpn.h"
 
 #include <errno.h>
@@ -8,17 +8,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <strings.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
-/* ================= xotira ================= */
+/* ================= memory ================= */
 
-/* xotira ajratish: runtime/gc.c */
+/* memory allocation: runtime/gc.c */
 
 #if defined(__ANDROID__) && defined(__aarch64__)
-/* ARM64 bionic statik binary'da TLS segmenti kamida 64 baytga tekislangan bo'lishi shart */
+/* in an ARM64 bionic static binary the TLS segment must be aligned to at least 64 bytes */
 __attribute__((used, aligned(64))) __thread char phpn_tls_align[64];
 #endif
 
-/* ================= I/O va xatolar ================= */
+/* ================= I/O and errors ================= */
 
 static char phpn_outbuf[1 << 16];
 static int phpn_argc;
@@ -65,6 +68,11 @@ void phpn_terminate(int code) {
         phpn_exit_code = code;
         longjmp(*phpn_exit_jmp, 1);
     }
+#ifdef __EMSCRIPTEN__
+    /* after a fiber swap (generators) ASYNCIFY later overwrites exit()'s status with main's 0 in node;
+     * output is written synchronously there, so leave right away */
+    EM_ASM({ if (typeof process !== 'undefined' && process.exit) process.exit($0); }, code);
+#endif
     exit(code);
 }
 
@@ -98,7 +106,7 @@ void phpn_exit(Value v) {
     phpn_terminate(code);
 }
 
-/* ================= satrlar ================= */
+/* ================= strings ================= */
 
 static PBuf phpn_empty_buf = {0, 0};
 
@@ -116,7 +124,7 @@ Value phpn_str_alloc(size_t n, char **out) {
     return v;
 }
 
-/* bitta belgili satrlar oldindan yaratiladi (chr(), $s[$i] va h.k. uchun) */
+/* single-character strings are created up front (for chr(), $s[$i] etc.) */
 static struct { PBuf b; char d[2]; } phpn_char_bufs[256];
 static bool phpn_char_init = false;
 
@@ -144,12 +152,12 @@ Value phpn_str(const char *s, size_t n) {
 
 Value phpn_str_cstr(const char *s) { return phpn_str(s, strlen(s)); }
 
-/* ================= massivlar ================= */
+/* ================= arrays ================= */
 
 static inline uint64_t hash_bytes(const char *s, size_t n) {
     uint64_t h = 1469598103934665603ULL;
     for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
-    return h | 1; /* int hash'lardan ajratish shart emas, lekin 0 bo'lmasin */
+    return h | 1; /* no need to distinguish from int hashes, but must not be 0 */
 }
 
 static inline uint64_t hash_int(int64_t i) {
@@ -168,7 +176,7 @@ static inline bool key_eq(Value a, Value b) {
     return a.len == b.len && memcmp(a.s->data, b.s->data, a.len) == 0;
 }
 
-/* "123" -> 123 kabi kanonik butun son satrlarini int kalitga aylantiradi */
+/* converts canonical integer strings like "123" -> 123 into an int key */
 static bool str_is_int_key(const char *s, size_t n, int64_t *out) {
     if (n == 0 || n > 20) return false;
     size_t i = 0;
@@ -212,10 +220,10 @@ Value phpn_key_norm(Value k) {
 }
 
 /*
- * Massivlar ikki rejimda:
- *  - packed: kalitlar 0..used-1 tartibda, o'chirilganlar yo'q -> hash jadvali kerak emas, e[k] to'g'ridan-to'g'ri
- *  - hash:   tartiblangan hash-jadval (ochiq adreslash), har qanday kalitlar
- * Packed massivga satr kalit, "teshik" yoki o'chirish kelganda u hash rejimiga o'tadi.
+ * Arrays have two modes:
+ *  - packed: keys 0..used-1 in order, no deleted entries -> no hash table needed, e[k] directly
+ *  - hash:   ordered hash table (open addressing), arbitrary keys
+ * A packed array switches to hash mode on a string key, a "hole" or a deletion.
  */
 PArr *phpn_arr_new(uint32_t cap) {
     if (cap < 4) cap = 4;
@@ -363,7 +371,7 @@ void phpn_arr_push(PArr *a, Value val) {
 bool phpn_arr_del(PArr *a, Value key) {
     if (a->packed) {
         if (!(key.t == T_INT && (uint64_t)key.i < a->used)) return false;
-        if ((uint64_t)key.i == a->used - 1) { /* oxirgi element: packed holatda qoladi */
+        if ((uint64_t)key.i == a->used - 1) { /* last element: stays packed */
             a->used--;
             a->count--;
             return true;
@@ -390,7 +398,7 @@ void phpn_lit_spread(Value *arr, Value src) {
     }
 }
 
-/* ---------- havolalar ---------- */
+/* ---------- references ---------- */
 
 Value *phpn_box(void) {
     Value *b = phpn_alloc(sizeof(Value));
@@ -406,16 +414,16 @@ Value *phpn_ref_arg(int argc, Value *argv, int i) {
     return phpn_box();
 }
 
-/* first-class callable: strlen(...), $obj->m(...) — istalgan callable'dan Closure */
+/* first-class callable: strlen(...), $obj->m(...) — a Closure from any callable */
 static Value fcc_trampoline(PClosure *self, int argc, Value *argv) { return phpn_call_value(self->cap[0], argc, argv); }
 
 Value phpn_closure_from_callable(Value callable) {
     if (callable.t == T_CLOSURE) return callable;
-    phpn_resolve_callable(callable); /* hozir tekshirib, xato bo'lsa darhol chiqaramiz */
+    phpn_resolve_callable(callable); /* check now and report an error immediately */
     return phpn_closure_new(fcc_trampoline, "{closure}", 1, &callable);
 }
 
-/* ...$args: argumentlarni massivdan yoyish */
+/* ...$args: spread arguments from an array */
 void phpn_args_spread(Value *arr, Value src) {
     if (src.t != T_ARRAY) phpn_throwf(&cls_TypeError, "Only arrays can be unpacked");
     PArr *s = src.a;
@@ -456,7 +464,7 @@ Value *phpn_args_buf(Value arr) {
     return buf;
 }
 
-/* ---------- indeks bilan o'qish/yozish ---------- */
+/* ---------- index read/write ---------- */
 
 static void warn_undef_key(Value k) {
     if (k.t == T_INT) phpn_warn("Undefined array key %lld", (long long)k.i);
@@ -507,7 +515,7 @@ Value phpn_dim_get_slow(Value base, Value key) { return dim_get(base, key, false
 Value phpn_dim_get_quiet(Value base, Value key) { return dim_get(base, key, true); }
 
 static void make_writable_array(Value *base) {
-    if (base->t == T_OBJECT) /* $obj[k][j] = ... yoki $obj[k] += ...: ArrayAccess natijasi vaqtinchalik */
+    if (base->t == T_OBJECT) /* $obj[k][j] = ... or $obj[k] += ...: the ArrayAccess result is temporary */
         phpn_throwf(&cls_Error, "Indirect modification of overloaded element of %s has no effect", base->o->cls->name);
     if (base->t == T_NULL) { *base = phpn_arr(8); return; }
     if (base->t == T_ARRAY) { phpn_sep(base); return; }
@@ -516,7 +524,7 @@ static void make_writable_array(Value *base) {
     phpn_throwf(&cls_Error, "Cannot use a scalar value as an array");
 }
 
-/* $x[k] = v; $x obyekt bo'lsa ArrayAccess::offsetSet */
+/* $x[k] = v; ArrayAccess::offsetSet if $x is an object */
 Value phpn_dim_assign_slow(Value *base, Value key, Value v, bool append) {
     if (base->t == T_OBJECT) {
         Value args[2] = {append ? PHPN_NULL : key, v};
@@ -538,7 +546,7 @@ Value *phpn_dim_append_w_slow(Value *base) {
 }
 
 bool phpn_isset_dim(Value base, Value key) {
-    if (base.t == T_OBJECT) return phpn_truthy(aa_call(base, "offsetExists", 1, &key)); /* PHP: faqat offsetExists */
+    if (base.t == T_OBJECT) return phpn_truthy(aa_call(base, "offsetExists", 1, &key)); /* PHP: offsetExists only */
     Value v = dim_get(base, key, true);
     return v.t != T_NULL;
 }
@@ -550,7 +558,7 @@ void phpn_unset_dim(Value *base, Value key) {
     phpn_arr_del(base->a, phpn_key_norm(key));
 }
 
-/* ================= konvertatsiyalar ================= */
+/* ================= conversions ================= */
 
 const char *phpn_type_name(Value v) {
     switch (v.t) {
@@ -576,8 +584,8 @@ bool phpn_truthy_slow(Value v) {
 
 static inline bool is_ws(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; }
 
-/* PHP 8 raqamli satr qoidalari. Qaytaradi: 0 (raqam emas), T_INT yoki T_FLOAT.
- * trailing=true: "12abc" kabi faqat boshi raqamli satr. */
+/* PHP 8 numeric string rules. Returns: 0 (not numeric), T_INT or T_FLOAT.
+ * trailing=true: a string with only a numeric prefix, like "12abc". */
 int phpn_numeric(const char *s, size_t n, int64_t *iv, double *dv, bool *trailing) {
     size_t i = 0;
     *trailing = false;
@@ -626,7 +634,7 @@ int phpn_numeric(const char *s, size_t n, int64_t *iv, double *dv, bool *trailin
     return type;
 }
 
-/* float -> int: diapazondan tashqarida PHP kabi modulli (2^64) arifmetika */
+/* float -> int: out of range, modular (2^64) arithmetic like PHP */
 static int64_t dval_to_lval(double d) {
     if (!isfinite(d)) return 0;
     if (d < 9223372036854775808.0 && d >= -9223372036854775808.0) return (int64_t)d;
@@ -637,7 +645,7 @@ static int64_t dval_to_lval(double d) {
     return (int64_t)dmod;
 }
 
-/* raqamli satr -> int: diapazondan tashqarida chegaraga "yopishadi" */
+/* numeric string -> int: out of range, "clamps" to the limit */
 static int64_t dval_to_lval_cap(double d) {
     if (isnan(d)) return 0;
     if (d >= 9223372036854775808.0) return INT64_MAX;
@@ -680,7 +688,7 @@ double phpn_to_float(Value v) {
     }
 }
 
-/* PHP float formatlash: precision=14 (echo) yoki 17 (var_dump, eng qisqa aniq ko'rinish) */
+/* PHP float formatting: precision=14 (echo) or 17 (var_dump, shortest exact representation) */
 size_t phpn_fmt_double(char *out, double d, int precision) {
     if (isnan(d)) { strcpy(out, "NAN"); return 3; }
     if (isinf(d)) { strcpy(out, d < 0 ? "-INF" : "INF"); return strlen(out); }
@@ -690,7 +698,7 @@ size_t phpn_fmt_double(char *out, double d, int precision) {
 
     char tmp[64];
     if (precision == 17) {
-        /* eng qisqa round-trip ko'rinish */
+        /* shortest round-trip representation */
         for (int p = 1; p <= 17; p++) {
             snprintf(tmp, sizeof tmp, "%.*e", p - 1, d);
             if (strtod(tmp, NULL) == d) break;
@@ -698,7 +706,7 @@ size_t phpn_fmt_double(char *out, double d, int precision) {
     } else {
         snprintf(tmp, sizeof tmp, "%.*e", precision - 1, d);
     }
-    /* tmp: "d.ddddde[+-]XX" -> raqamlar va eksponent */
+    /* tmp: "d.ddddde[+-]XX" -> digits and exponent */
     char digits[32];
     int nd = 0;
     char *p = tmp;
@@ -732,7 +740,7 @@ size_t phpn_fmt_double(char *out, double d, int precision) {
 }
 
 size_t phpn_fmt_int(char *buf, int64_t v);
-/* int -> satr (snprintf'siz, tezkor) */
+/* int -> string (without snprintf, fast) */
 size_t phpn_fmt_int(char *buf, int64_t v) {
     char tmp[24];
     int n = 0;
@@ -767,7 +775,7 @@ Value phpn_to_str(Value v) {
 
 static const char *op_name(const char *op) { return op; }
 
-/* Arifmetik amal uchun operandni songa aylantirish (PHP 8 qoidalari) */
+/* Convert an operand to a number for arithmetic (PHP 8 rules) */
 Value phpn_to_number(Value v, const char *op, Value other, bool left) {
     switch (v.t) {
     case T_INT: case T_FLOAT: return v;
@@ -901,7 +909,7 @@ Value phpn_shr_slow(Value a, Value b) {
     return phpn_int(x >> y);
 }
 
-/* Perl uslubidagi satr inkrementi: "a" -> "b", "Az" -> "Ba", "zz" -> "aaa" */
+/* Perl-style string increment: "a" -> "b", "Az" -> "Ba", "zz" -> "aaa" */
 static Value str_inc(Value v) {
     if (v.len == 0) return phpn_str("1", 1);
     int64_t iv; double dv; bool tr;
@@ -952,7 +960,7 @@ Value phpn_dec_slow(Value a) {
     }
 }
 
-/* ---------- satr birlashtirish ---------- */
+/* ---------- string concatenation ---------- */
 
 Value phpn_concat(Value a, Value b) {
     Value parts[2] = {a, b};
@@ -960,7 +968,7 @@ Value phpn_concat(Value a, Value b) {
 }
 
 Value phpn_concat_n(int n, Value *parts) {
-    /* butun sonlar oraliq satr yaratmasdan to'g'ridan-to'g'ri yoziladi */
+    /* integers are written directly without creating an intermediate string */
     char ibuf[8][24];
     uint8_t ilen[8];
     size_t total = 0;
@@ -1003,10 +1011,10 @@ Value phpn_concat_assign(Value *dst, Value b) {
     return *dst;
 }
 
-/* ================= taqqoslash (PHP 8) ================= */
+/* ================= comparison (PHP 8) ================= */
 
 static int sgn(int64_t x) { return (x > 0) - (x < 0); }
-static int cmp_double(double a, double b) { return a == b ? 0 : (a < b ? -1 : 1); } /* NAN: 1, PHP kabi */
+static int cmp_double(double a, double b) { return a == b ? 0 : (a < b ? -1 : 1); } /* NAN: 1, like PHP */
 
 static int cmp_strings(Value a, Value b) {
     size_t n = a.len < b.len ? a.len : b.len;
@@ -1015,7 +1023,7 @@ static int cmp_strings(Value a, Value b) {
     return sgn((int64_t)a.len - (int64_t)b.len);
 }
 
-/* ikkalasi raqamli satr bo'lsa raqam sifatida, aks holda satr sifatida */
+/* if both are numeric strings compare as numbers, otherwise as strings */
 static int cmp_str_str(Value a, Value b) {
     int64_t ia, ib; double da, db; bool ta, tb;
     int ka = phpn_numeric(a.s->data, a.len, &ia, &da, &ta);
@@ -1032,7 +1040,7 @@ static int cmp_num_num(Value a, Value b) {
     return cmp_double(a.t == T_INT ? (double)a.i : a.f, b.t == T_INT ? (double)b.i : b.f);
 }
 
-/* son va satr: satr raqamli bo'lsa raqam sifatida, aks holda son satrga aylantiriladi */
+/* number and string: if the string is numeric compare as numbers, otherwise the number is converted to a string */
 static int cmp_num_str(Value n, Value s) {
     int64_t iv; double dv; bool tr;
     int k = phpn_numeric(s.s->data, s.len, &iv, &dv, &tr);
@@ -1197,7 +1205,7 @@ Value phpn_cast(Value v, int type) {
     }
 }
 
-/* ================= closure va chaqiruvlar ================= */
+/* ================= closures and calls ================= */
 
 extern uint32_t phpn_next_obj_id;
 
@@ -1211,7 +1219,7 @@ Value phpn_closure_bound(PCallFn fn, Value this_, PClass *scope, PClass *called,
 
 Value phpn_closure_new(PCallFn fn, const char *name, int n, Value *caps) {
     PClosure *c = phpn_alloc(sizeof(PClosure) + sizeof(Value) * (size_t)n);
-    phpn_next_obj_id++; /* PHP'da closure ham obyekt — id'lar mos kelishi uchun */
+    phpn_next_obj_id++; /* in PHP a closure is an object too — keeps ids in sync */
     c->fn = fn;
     c->name = name;
     c->this_ = PHPN_NULL;
@@ -1267,7 +1275,7 @@ PCallable phpn_resolve_callable(Value v) {
 Value phpn_call_value(Value callee, int argc, Value *argv) {
     PCallable c = phpn_resolve_callable(callee);
     if (callee.t != T_CLOSURE && !c.m) {
-        /* builtin yoki nom bo'yicha funksiya: havolalarni qiymatga aylantiramiz */
+        /* builtin or function by name: dereference references into values */
         for (int i = 0; i < argc; i++) if (argv[i].t == T_REF) argv[i] = phpn_copy(*argv[i].p);
     }
     return phpn_invoke(c, argc, argv);
@@ -1282,7 +1290,7 @@ void phpn_argc_check(const char *fname, int argc, int min, int max) {
                    min == max ? "exactly" : "at most", max, max == 1 ? "" : "s", argc);
 }
 
-/* ================= chiqarish ================= */
+/* ================= output ================= */
 
 void phpn_echo(Value v) {
     if (v.t == T_STRING) { phpn_write(v.s->data, v.len); return; }

@@ -1,5 +1,5 @@
 {
-  "salom": "Hello, {ism}!",
-  "vazifa_soni": "{n} task|{n} tasks",
-  "menu": { "bosh": "Home", "sozlama": "Settings" }
+  "hello": "Hello, {name}!",
+  "task_count": "{n} task|{n} tasks",
+  "menu": { "home": "Home", "settings": "Settings" }
 }

@@ -29,26 +29,26 @@ for ($i = 0, $k = 10; $i < $k; $i += 3, $k--) echo "$i-$k ";
 echo "\n";
 foreach ([1, 'a', 2.5, null, true] as $v) {
     switch ($v) {
-        case 1: echo "bir"; break;
+        case 1: echo "one"; break;
         case 'a':
-        case 'b': echo "harf"; break;
-        case 2.5: echo "kasr";
+        case 'b': echo "letter"; break;
+        case 2.5: echo "fraction";
         case 99: echo "(fallthrough)"; break;
-        default: echo "boshqa";
+        default: echo "other";
     }
     echo " ";
 }
 echo "\n";
 foreach ([1, 2, 3, 10] as $n) {
     echo match(true) {
-        $n < 2 => "kichik",
-        $n < 5, $n == 7 => "o'rta",
-        default => "katta",
+        $n < 2 => "small",
+        $n < 5, $n == 7 => "medium",
+        default => "large",
     }, " ";
 }
 echo match(3) { 1, 2 => 'a', 3 => 'b' }, "\n";
 $x = null;
-echo $x ?? "default", " ", $undefined ?? "yoq", " ", $x ?: "elvis", " ", 0 ?: 5, "\n";
+echo $x ?? "default", " ", $undefined ?? "none", " ", $x ?: "elvis", " ", 0 ?: 5, "\n";
 $arr = ['a' => ['b' => null]];
 echo $arr['a']['b'] ?? 'nested-null', " ", $arr['q']['w'] ?? 'nested-missing', "\n";
 $arr['c'] ??= 'set'; $arr['c'] ??= 'not-set';

@@ -1,8 +1,8 @@
-/* phpn UI: dasturiy (software) renderer — Phpn\Ui'ning __ui_* primitivlari xotiradagi ARGB32 bufer ustida.
- * X11/cairo'siz ishlaydi: Android (ui_android.c) va headless rejim (ui_headless.c, testlar va skrinshotlar uchun).
+/* phpn UI: software renderer — Phpn\Ui's __ui_* primitives over an in-memory ARGB32 buffer.
+ * Works without X11/cairo: Android (ui_android.c) and headless mode (ui_headless.c, for tests and screenshots).
  *
- * Shakllar signed-distance usulida anti-aliasing bilan chiziladi; matn — stb_truetype (glif keshi bilan).
- * Barcha koordinatalar mantiqiy pikselda; ui_scale (masalan, Android zichligi 2.75) bilan fizik pikselga o'tkaziladi. */
+ * Shapes are drawn with signed-distance anti-aliasing; text — stb_truetype (with a glyph cache).
+ * All coordinates are in logical pixels; converted to physical pixels with ui_scale (e.g. Android density 2.75). */
 #include "phpn.h"
 #include "ui_platform.h"
 #include "ui_image.h"
@@ -24,9 +24,9 @@
 
 /* ---------- framebuffer ---------- */
 uint32_t *ui_px = NULL;  /* 0xAARRGGBB */
-int ui_pw = 0, ui_ph = 0; /* fizik o'lcham */
+int ui_pw = 0, ui_ph = 0; /* physical size */
 double ui_scale = 1.0;
-static int LW, LH;        /* mantiqiy o'lcham */
+static int LW, LH;        /* logical size */
 
 void ui_resize(int pw, int ph) {
     if (pw < 1) pw = 1;
@@ -41,12 +41,12 @@ void ui_resize(int pw, int ph) {
 }
 void ui_logical_size(int *w, int *h) { *w = LW; *h = LH; }
 
-/* kesish to'rtburchagi (fizik piksel): __ui_clip / __ui_unclip — ScrollView va ro'yxatlar uchun */
+/* clip rectangle (physical pixels): __ui_clip / __ui_unclip — for ScrollView and lists */
 #define CLIP_MAX 32
 static int clip_x0 = 0, clip_y0 = 0, clip_x1 = 1 << 30, clip_y1 = 1 << 30;
 static int clip_stack[CLIP_MAX][4], clip_n = 0;
 
-/* shaffoflik: rang alfa kanali (0xAARRGGBB, 0 = to'liq) va global __ui_opacity */
+/* transparency: color alpha channel (0xAARRGGBB, 0 = opaque) and the global __ui_opacity */
 static double g_alpha = 1.0, g_opacity = 1.0;
 
 static inline void blend(int x, int y, uint32_t rgb, double a) {
@@ -66,9 +66,9 @@ static inline void blend(int x, int y, uint32_t rgb, double a) {
 
 static inline double clamp01(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 
-/* ---------- signed distance shakllar (fizik pikselda) ---------- */
+/* ---------- signed distance shapes (in physical pixels) ---------- */
 
-/* yumaloq to'rtburchak: markaz (cx,cy), yarim o'lcham (hx,hy), radius r */
+/* rounded rectangle: center (cx,cy), half size (hx,hy), radius r */
 static double sd_rrect(double px, double py, double cx, double cy, double hx, double hy, double r) {
     double qx = fabs(px - cx) - hx + r, qy = fabs(py - cy) - hy + r;
     double ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0;
@@ -111,10 +111,10 @@ static void stroke_rrect(double x, double y, double w, double h, double r, doubl
         }
 }
 
-/* yumaloq uchli kesma (kapsula) */
+/* segment with round caps (capsule) */
 static void draw_line(double ax, double ay, double bx, double by, double lw, uint32_t rgb) {
     double hl = lw / 2;
-    if (hl < 0.5) hl = 0.5; /* juda ingichka chiziqlar ham ko'rinsin */
+    if (hl < 0.5) hl = 0.5; /* so very thin lines stay visible */
     int x0 = (int)floor(fmin(ax, bx) - hl) - 1, x1 = (int)ceil(fmax(ax, bx) + hl) + 1;
     int y0 = (int)floor(fmin(ay, by) - hl) - 1, y1 = (int)ceil(fmax(ay, by) + hl) + 1;
     if (x0 < 0) x0 = 0;
@@ -148,9 +148,9 @@ static void fill_circle(double cx, double cy, double r, uint32_t rgb) {
         }
 }
 
-/* ---------- shriftlar (stb_truetype) ---------- */
+/* ---------- fonts (stb_truetype) ---------- */
 typedef struct { stbtt_fontinfo info; unsigned char *data; bool ok; } Font;
-static Font fonts[2]; /* 0 — oddiy, 1 — qalin */
+static Font fonts[2]; /* 0 — regular, 1 — bold */
 static bool fonts_loaded = false;
 static bool fake_bold = false;
 
@@ -194,13 +194,13 @@ static void ensure_fonts(void) {
     const char *env = getenv("PHPN_UI_FONT"), *envb = getenv("PHPN_UI_FONT_BOLD");
     if (!(env && load_font(&fonts[0], env)))
         for (int i = 0; regular[i] && !fonts[0].ok; i++) load_font(&fonts[0], regular[i]);
-    if (!fonts[0].ok) phpn_throwf(&cls_Error, "UI: shrift topilmadi (PHPN_UI_FONT ni .ttf faylga yo'naltiring)");
+    if (!fonts[0].ok) phpn_throwf(&cls_Error, "UI: font not found (point PHPN_UI_FONT to a .ttf file)");
     if (!(envb && load_font(&fonts[1], envb)) && !env)
         for (int i = 0; bold[i] && !fonts[1].ok; i++) load_font(&fonts[1], bold[i]);
     if (!fonts[1].ok) { fonts[1] = fonts[0]; fake_bold = true; }
 }
 
-/* glif keshi: (kod nuqtasi, o'lcham*4, qalin) -> bitmap */
+/* glyph cache: (code point, size*4, bold) -> bitmap */
 typedef struct Glyph { uint32_t cp; int size4; int bold; int w, h, xoff, yoff; unsigned char *bmp; struct Glyph *next; } Glyph;
 #define GCACHE 2048
 static Glyph *gcache[GCACHE];
@@ -230,7 +230,7 @@ static uint32_t utf8_next(const unsigned char *s, size_t n, size_t *i) {
     return c;
 }
 
-/* matn kengligi (fizik pikselda) */
+/* text width (in physical pixels) */
 static double text_advance(const unsigned char *s, size_t n, double px_size, int bold) {
     Font *f = &fonts[bold];
     float sc = stbtt_ScaleForMappingEmToPixels(&f->info, (float)px_size);
@@ -275,7 +275,7 @@ static void draw_text(double x, double y_top, const unsigned char *s, size_t n, 
     }
 }
 
-/* ---------- __ui_* builtinlar ---------- */
+/* ---------- __ui_* builtins ---------- */
 #define SC(v) (phpn_to_float(v) * ui_scale)
 static uint32_t colc(int64_t c) {
     uint32_t al = (uint32_t)((c >> 24) & 0xFF);
@@ -291,11 +291,11 @@ PHPN_BUILTIN(__ui_open) {
     snprintf(t, sizeof t, "%.*s", (int)title.len, title.s->data);
     int w = (int)phpn_to_int(argv[1]), h = (int)phpn_to_int(argv[2]);
     ensure_fonts();
-    if (!ui_plat_open(t, w, h)) phpn_throwf(&cls_Error, "UI: oyna ochilmadi");
+    if (!ui_plat_open(t, w, h)) phpn_throwf(&cls_Error, "UI: failed to open window");
     return phpn_bool(true);
 }
 
-/* __ui_opacity(0..1) — keyingi chizishlarning umumiy shaffofligi (animatsiyalar uchun) */
+/* __ui_opacity(0..1) — overall opacity of subsequent drawing (for animations) */
 PHPN_BUILTIN(__ui_opacity) {
     (void)self_; (void)argc;
     double o = phpn_to_float(argv[0]);
@@ -311,7 +311,7 @@ PHPN_BUILTIN(__ui_clear) {
     return PHPN_NULL;
 }
 
-/* __ui_rect(x, y, w, h, fill(-1 = yo'q), radius = 0, border = -1, border_width = 1) */
+/* __ui_rect(x, y, w, h, fill(-1 = none), radius = 0, border = -1, border_width = 1) */
 PHPN_BUILTIN(__ui_rect) {
     (void)self_;
     double x = SC(argv[0]), y = SC(argv[1]), w = SC(argv[2]), h = SC(argv[3]);
@@ -406,7 +406,7 @@ PHPN_BUILTIN(__ui_keyboard) {
     return PHPN_NULL;
 }
 
-/* hodisa massivlari (platforma qismlari uchun) */
+/* event arrays (for the platform parts) */
 Value ui_event(const char *type) {
     Value r = phpn_arr(8);
     phpn_arr_set(r.a, phpn_str_cstr("type"), phpn_str_cstr(type));
@@ -421,7 +421,7 @@ Value ui_pointer_event(const char *type, double px, double py) {
     return e;
 }
 
-/* __ui_clip(x, y, w, h) — keyingi chizishlar shu to'rtburchak ichida (ichma-ich: kesishma) */
+/* __ui_clip(x, y, w, h) — subsequent drawing stays inside this rectangle (nested: intersection) */
 PHPN_BUILTIN(__ui_clip) {
     (void)self_; (void)argc;
     if (clip_n < CLIP_MAX) {
@@ -451,7 +451,7 @@ PHPN_BUILTIN(__ui_unclip) {
     return PHPN_NULL;
 }
 
-/* __ui_image(id, x, y, w, h, radius=0, alpha=1, cover=false) — bilinear masshtab, yumaloq burchaklar */
+/* __ui_image(id, x, y, w, h, radius=0, alpha=1, cover=false) — bilinear scaling, rounded corners */
 PHPN_BUILTIN(__ui_image) {
     g_alpha = 1.0;
     (void)self_;
@@ -461,7 +461,7 @@ PHPN_BUILTIN(__ui_image) {
     double x = phpn_to_float(argv[1]) * s, y = phpn_to_float(argv[2]) * s;
     double w = phpn_to_float(argv[3]) * s, h = phpn_to_float(argv[4]) * s;
     double r = argc > 5 ? phpn_to_float(argv[5]) * s : 0, alpha = argc > 6 ? phpn_to_float(argv[6]) : 1.0;
-    bool cover = argc > 7 && phpn_truthy(argv[7]); /* to'ldirish: ortiqchasi kesiladi (markazdan) */
+    bool cover = argc > 7 && phpn_truthy(argv[7]); /* fill: the excess is cropped (from the center) */
     if (w <= 0 || h <= 0) return phpn_bool(true);
     int px0 = (int)floor(x), py0 = (int)floor(y), px1 = (int)ceil(x + w), py1 = (int)ceil(y + h);
     if (px0 < clip_x0) px0 = clip_x0;

@@ -1,10 +1,10 @@
-/* phpn UI: headless platforma — oynasiz, hodisalar skriptdan (PHPN_UI_SCRIPT), natija PNG.
- * Android renderer'ini kompyuterda (va qemu ostida) sinash hamda skrinshotlar uchun.
+/* phpn UI: headless platform — no window, events from a script (PHPN_UI_SCRIPT), output to PNG.
+ * For testing the Android renderer on a computer (and under qemu) and for screenshots.
  *
- * Skript buyruqlari (har qatorda bittadan):
- *   tap X Y | down X Y | up X Y | move X Y | scroll X Y DY | wait MS | text MATN | key Enter | resize W H | shot fayl.png | back | close
- * Skript tugasa — "close". PHPN_UI_SHOT=fayl.png bo'lsa, yopilishda oxirgi kadr saqlanadi.
- * PHPN_UI_SCALE=2 — yuqori zichlik (telefon ekrani kabi). */
+ * Script commands (one per line):
+ *   tap X Y | down X Y | up X Y | move X Y | scroll X Y DY | wait MS | text TEXT | key Enter | resize W H | shot file.png | back | close
+ * When the script ends — "close". If PHPN_UI_SHOT=file.png, the last frame is saved on close.
+ * PHPN_UI_SCALE=2 — high density (like a phone screen). */
 #include "ui_platform.h"
 
 #include <stdio.h>
@@ -13,7 +13,7 @@
 #include <unistd.h>
 
 static FILE *script = NULL;
-static Value pending; /* tap: "up" hodisasi navbatda */
+static Value pending; /* tap: the "up" event is queued */
 static bool has_pending = false, closed = false;
 static int frames = 0;
 
@@ -23,7 +23,7 @@ bool ui_plat_open(const char *title, int w, int h) {
     if (s && atof(s) > 0) ui_scale = atof(s);
     ui_resize((int)(w * ui_scale + 0.5), (int)(h * ui_scale + 0.5));
     const char *path = getenv("PHPN_UI_SCRIPT");
-    if (path && !(script = fopen(path, "r"))) phpn_throwf(&cls_Error, "UI: skript ochilmadi: %s", path);
+    if (path && !(script = fopen(path, "r"))) phpn_throwf(&cls_Error, "UI: failed to open script: %s", path);
     phpn_gc_add_root(&pending, sizeof pending);
     return true;
 }
@@ -31,7 +31,7 @@ bool ui_plat_open(const char *title, int w, int h) {
 void ui_plat_present(void) { frames++; }
 
 void ui_plat_keyboard(bool show) {
-    if (getenv("PHPN_UI_TRACE")) fprintf(stderr, "[ui] klaviatura: %s\n", show ? "ochildi" : "yopildi");
+    if (getenv("PHPN_UI_TRACE")) fprintf(stderr, "[ui] keyboard: %s\n", show ? "shown" : "hidden");
 }
 
 Value ui_plat_poll(int timeout_ms) {
@@ -54,7 +54,7 @@ Value ui_plat_poll(int timeout_ms) {
             if (!strcmp(cmd, "tap")) { pending = ui_pointer_event("up", a * ui_scale, b * ui_scale); has_pending = true; }
             return e;
         }
-        if (!strcmp(cmd, "scroll")) { /* scroll X Y DY — sichqoncha g'ildiragi (DY>0 — pastga) */
+        if (!strcmp(cmd, "scroll")) { /* scroll X Y DY — mouse wheel (DY>0 — down) */
             double dy = 1;
             sscanf(rest, "%lf %lf %lf", &a, &b, &dy);
             Value e = ui_event("scroll");
@@ -63,7 +63,7 @@ Value ui_plat_poll(int timeout_ms) {
             ui_event_set(e, "dy", phpn_float(dy));
             return e;
         }
-        if (!strcmp(cmd, "wait")) { /* wait MS — animatsiyalar va taymerlar uchun haqiqiy vaqt o'tadi */
+        if (!strcmp(cmd, "wait")) { /* wait MS — real time passes, for animations and timers */
             sscanf(rest, "%lf", &a);
             usleep((useconds_t)(a * 1000));
             return PHPN_NULL;
@@ -90,12 +90,12 @@ Value ui_plat_poll(int timeout_ms) {
             return e;
         }
         if (!strcmp(cmd, "shot")) {
-            if (!ui_write_png(rest)) fprintf(stderr, "[ui] PNG yozilmadi: %s\n", rest);
+            if (!ui_write_png(rest)) fprintf(stderr, "[ui] failed to write PNG: %s\n", rest);
             continue;
         }
-        if (!strcmp(cmd, "back")) return ui_event("back"); /* Android "orqaga" tugmasi */
+        if (!strcmp(cmd, "back")) return ui_event("back"); /* Android "back" button */
         if (!strcmp(cmd, "close")) break;
-        fprintf(stderr, "[ui] noma'lum buyruq: %s\n", line);
+        fprintf(stderr, "[ui] unknown command: %s\n", line);
     }
     closed = true;
     return ui_event("close");
@@ -104,7 +104,7 @@ Value ui_plat_poll(int timeout_ms) {
 void ui_plat_close(void) {
     const char *shot = getenv("PHPN_UI_SHOT");
     if (shot) ui_write_png(shot);
-    if (getenv("PHPN_UI_TRACE")) fprintf(stderr, "[ui] yopildi (%d kadr)\n", frames);
+    if (getenv("PHPN_UI_TRACE")) fprintf(stderr, "[ui] closed (%d frames)\n", frames);
     if (script) fclose(script);
     script = NULL;
 }
