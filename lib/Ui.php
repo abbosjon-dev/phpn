@@ -523,6 +523,12 @@ final class App
         $this->root = $root;
         __ui_palette(Theme::$palette);
         __ui_open($this->title, $this->width, $this->height);
+        // phones and browsers may open at a different size than requested (iOS safe area, narrow web page)
+        [$w, $h] = __ui_size();
+        if ($w > 0 && $h > 0) {
+            $this->width = $w;
+            $this->height = $h;
+        }
         $this->render();
         while (true) {
             $e = __ui_poll($this->pollTimeout());
