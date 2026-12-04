@@ -1,0 +1,28 @@
+# Scripted input for tools/ios-async-demo in the iOS simulator (CI): PHPN_UI_SCRIPT, coordinates in points
+# (content view = safe area; iPhone 16 Pro: 402x778). Tap Load (two requests: 2000 ms and 800 ms), tap Tap while
+# they are in flight (the loop must keep handling input), screenshot while loading, then after both replies
+# (short waits: the headless backend runs the loop only between script lines).
+wait 1500
+tap 201 96
+wait 300
+tap 201 146
+wait 200
+mark loading
+wait 250
+wait 250
+wait 250
+wait 250
+wait 250
+wait 250
+wait 250
+wait 250
+wait 250
+wait 250
+wait 250
+wait 250
+wait 250
+wait 250
+wait 250
+wait 250
+mark loaded
+wait 500

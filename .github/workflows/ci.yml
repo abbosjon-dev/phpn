@@ -189,3 +189,58 @@ jobs:
         with:
           name: ios-tasks
           path: ios-tasks*.png
+      # async http() on iOS: lib/fetch_sock.php + runtime/mod_fetch_thread.c worker threads, against a local server
+      # (the simulator shares the Mac's network, so 127.0.0.1 is the runner)
+      - name: Export the async http() demo
+        id: async_export
+        if: ${{ !cancelled() }}
+        run: |
+          test -d pcre2-10.44 || curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz
+          php bin/phpn ios tools/ios-async-demo -o build/ios-async --name AsyncDemo --bundle-id com.example.asyncdemo --pcre2-src pcre2-10.44
+          test -f build/ios-async/Sources/phpn/mod_fetch_thread.c # the worker threads behind ->async()
+      - name: Build the async http() demo (simulator)
+        id: async_build
+        if: ${{ !cancelled() && steps.async_export.outcome == 'success' }}
+        working-directory: build/ios-async
+        run: |
+          set -o pipefail
+          xcodegen
+          xcodebuild -project AsyncDemo.xcodeproj -scheme AsyncDemo -sdk iphonesimulator -configuration Debug \
+            -derivedDataPath dd CODE_SIGNING_ALLOWED=NO build | tail -40
+      - name: Run the async http() demo in the simulator
+        if: ${{ !cancelled() && steps.async_build.outcome == 'success' }}
+        working-directory: build/ios-async
+        run: |
+          php "$GITHUB_WORKSPACE/tests/cases/42_fetch_async/server.php" 8765 > server.log 2>&1 &
+          for i in $(seq 1 20); do curl -s -o /dev/null http://127.0.0.1:8765/ && break; sleep 0.5; done
+          udid=$(xcrun simctl list devices available -j | php -r '$d=json_decode(stream_get_contents(STDIN),true)["devices"];foreach($d as $rt=>$l){if(str_contains($rt,"iOS"))foreach($l as $x)if(preg_match("/^iPhone \\d+ Pro$/",$x["name"])){echo $x["udid"];exit;}}')
+          xcrun simctl boot "$udid" 2>/dev/null || true # already booted by the Tasks step
+          xcrun simctl bootstatus "$udid" -b
+          app=$(find dd/Build/Products -name 'AsyncDemo.app' -maxdepth 3 | head -1)
+          xcrun simctl install "$udid" "$app"
+          # tools/ios-async-demo/ui.txt: tap Load (two concurrent requests, 2000 ms and 800 ms), tap Tap while
+          # they are in flight, "mark loading" (screenshot 1), then "mark loaded" (screenshot 2)
+          SIMCTL_CHILD_PHPN_UI_SCRIPT="$GITHUB_WORKSPACE/tools/ios-async-demo/ui.txt" \
+          SIMCTL_CHILD_PHPN_DEMO_SERVER="http://127.0.0.1:8765" \
+            xcrun simctl launch --stderr="$PWD/app-stderr.txt" "$udid" com.example.asyncdemo
+          shot_at() { # wait for a line in the app's stderr, then take a screenshot
+            for i in $(seq 1 60); do grep -q "$1" app-stderr.txt 2>/dev/null && break; sleep 1; done
+            sleep 1
+            grep -q "$1" app-stderr.txt && xcrun simctl io "$udid" screenshot "$2"
+          }
+          shot_at "mark loading" ../../ios-async-loading.png || true
+          shot_at "async: done" ../../ios-async-loaded.png || true
+          cat app-stderr.txt || true
+          echo "--- server log"; cat server.log || true
+          xcrun simctl terminate "$udid" com.example.asyncdemo || true
+          # both replies arrived, the faster one first (the requests ran concurrently), and a tap was handled
+          # while they were in flight (the UI loop was not blocked)
+          grep -q "async: returned at once" app-stderr.txt
+          grep -q "async: tap: loading=true" app-stderr.txt
+          grep -qF "async: done fast (800 ms), slow (2000 ms) (taps while loading: 1)" app-stderr.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-async
+          path: ios-async*.png
+          if-no-files-found: ignore

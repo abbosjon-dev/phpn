@@ -1,0 +1,4 @@
+{
+    "name": "tools/ios-async-demo",
+    "autoload": {"psr-4": {"App\\": "app/"}}
+}

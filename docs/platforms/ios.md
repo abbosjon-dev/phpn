@@ -330,6 +330,14 @@ Prebuilt static libraries are read from `~/.cache/phpn/ios/` (device) and `~/.ca
   machine) as `cacert.pem`, because iOS has no CA bundle file. Build mbedTLS for the simulator SDK as well, or the
   simulator build fails to link.
 
+`http()->async()` runs each request on its own worker thread (`mod_fetch_thread.c`, compiled into the Xcode
+project whenever the program uses `http()`; pthreads are part of the iOS system library, nothing extra is linked);
+the UI loop picks up the replies, so the screen keeps drawing and handling touches meanwhile. CI checks this in
+the simulator: `tools/ios-async-demo` starts two concurrent requests against a local test server
+(`tests/cases/42_fetch_async/server.php` on `127.0.0.1`, which the simulator shares with the Mac) while scripted
+taps continue (`tools/ios-async-demo/ui.txt`; screenshots in the CI artifact `ios-async`). `https://` with
+mbedTLS is not covered by CI.
+
 Plain BSD sockets are not subject to App Transport Security, so `http://` works without ATS exceptions. The
 `NSLocalNetworkUsageDescription` key is added when the program uses the network (iOS asks before LAN access).
 
