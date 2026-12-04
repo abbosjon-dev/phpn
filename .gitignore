@@ -7,3 +7,4 @@ node_modules/
 examples/**/*.db
 site/
 /docs/screens/
+__pycache__/
