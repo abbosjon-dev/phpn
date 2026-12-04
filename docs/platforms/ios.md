@@ -2,7 +2,9 @@
 
 !!! warning "Experimental — not yet tested on a real iPhone/iPad"
     CI (macOS runner) exports `examples/tasks`, builds it with Xcode for the iOS simulator, installs and
-    launches it and takes a screenshot (below). Touch input and real devices have not been tested yet.
+    launches it, then drives it with scripted input (`PHPN_UI_SCRIPT=tools/ios-ui-demo.txt`: three tasks
+    added through the sheet, one ticked) and takes the screenshot below. Real finger touches and real
+    devices have not been tested yet.
     Reports and fixes are welcome.
 
 ![Tasks app in the iOS simulator (CI)](../screenshots/tasks-ios.png){ width="300" }

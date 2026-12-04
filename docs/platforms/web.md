@@ -78,16 +78,28 @@ Console programs and `.js` output (`-o app.js`) get no PWA files.
 Web builds are optimized for size: the program and runtime are compiled with `-Oz` (wasm-opt runs at the same
 level), and the page's JavaScript is minified by Closure Compiler and contains no node.js support. `examples/tasks`:
 
-| | before | now |
-|---|---|---|
-| `index.wasm` | 7.51 MB (2.62 MB gzip) | 6.65 MB (2.38 MB gzip) |
-| `index.js` | 117 KB (32 KB gzip) | 58 KB (22 KB gzip) |
+| | `-O2`, full fonts | `-Oz`, full fonts | now (`-Oz`, font subsets) |
+|---|---|---|---|
+| `index.wasm` | 7.51 MB (2.62 MB gzip) | 6.74 MB (2.40 MB gzip, 1.68 MB brotli) | 5.65 MB (1.89 MB gzip, 1.33 MB brotli) |
+| `index.js` | 117 KB (32 KB gzip) | 58 KB (22 KB gzip) | 58 KB (22 KB gzip) |
 
 `-Oz` was not measurably slower than `-O2` in a CPU benchmark (loops, arrays, strings, recursion, `usort`). Pass
 `-O2`/`-O3` after `--target web` to optimize for speed instead. `phpn dev` (`-O0`) and `PHPN_WEB_DEBUG=1` skip
-Closure Compiler. About 1.5 MB of the `.wasm` are the two embedded DejaVu fonts; most of the code is
-ASYNCIFY instrumentation (needed by the blocking event loop and the GC's stack scan, see below), so
-`-sASYNCIFY_IGNORE_INDIRECT` or an `ASYNCIFY_ONLY` list are not used — they would break the event loop.
+Closure Compiler. Most of the code is ASYNCIFY instrumentation (needed by the blocking event loop and the GC's stack
+scan, see below), so `-sASYNCIFY_IGNORE_INDIRECT` or an `ASYNCIFY_ONLY` list are not used — they would break the
+event loop. The `.wasm` is stored uncompressed (the fonts too), so serve it with gzip or brotli.
+
+**Fonts.** UI apps embed DejaVu Sans and DejaVu Sans Bold. By default these are subsets
+(`runtime/web/DejaVuSans*-subset.ttf`, 407 KB / 222 KB gzip for both instead of 1.47 MB / 736 KB): Latin (with
+Latin Extended-A/B and Extended Additional, Uzbek `oʻ gʻ`), Greek, Cyrillic, punctuation, currency, letterlike
+symbols, number forms, arrows, math operators, box drawing, geometric shapes and a few symbols and dingbats
+(`★ ☆ ☐ ☑ ♠ ♥ ⚠ ✓ ✔ ✗ ✘ ❤`). They keep the outlines, metrics and kerning, so text looks exactly as with the full
+fonts; only hinting, glyph names and tables the renderer does not use are dropped. At build time phpn checks every
+non-ASCII character (and `"\u{…}"` escape) of the program, its templates and the project's files (`lang/*.json`,
+`.php`, `.tpl`, `.json`, `.ini`, `.txt`, `.csv`): if one is in DejaVu but not in the subset (Armenian, Hebrew,
+Arabic, more symbols…), the full fonts are embedded and the build says so. Text that arrives only at run time
+(from a server, user input) is not seen: set `PHPN_WEB_FONTS=full` to always embed the full fonts. The subsets are
+generated with fonttools by `tools/subset-fonts.sh` (only needed to change the character set).
 
 ## How it works
 
