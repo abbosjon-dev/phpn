@@ -122,6 +122,9 @@ static void *log_thread(void *arg) {
 }
 
 static void redirect_stdio(void) {
+    /* phpn dev (runtime/android/dev_loader.c): a reloaded build shares the process — stdout already goes to logcat */
+    if (getenv("PHPN_STDIO_LOGCAT")) return;
+    setenv("PHPN_STDIO_LOGCAT", "1", 1);
     int p[2];
     if (pipe(p) != 0) return;
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -132,6 +135,9 @@ static void redirect_stdio(void) {
     pthread_create(&t, NULL, log_thread, (void *)(intptr_t)p[0]);
     pthread_detach(t);
 }
+
+/* phpn dev (dev_loader.c): true once the PHP program has returned — the next build may take over the window */
+__attribute__((visibility("default"))) bool phpn_dev_finished(void) { return app_finished; }
 
 /* ---------- app thread ---------- */
 static void *app_thread(void *arg) {

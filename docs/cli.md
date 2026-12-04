@@ -17,6 +17,7 @@
 | `phpn run [file.php] [args]` | Compile and run (defaults to `main.php`) |
 | `phpn build [file.php] -o <name>` | Build a binary (`--target web` → `.html` + `.js` + `.wasm`, see [Web](platforms/web.md)) |
 | `phpn dev [-O1] [file.php]` | Rebuild on file change and restart while keeping state (`-O0` by default) → [Hot reload](tools/hot-reload.md) |
+| `phpn dev --target android [file.php] [--port 8100] [--lan] [--reinstall]` | Android: install a dev APK (adb), swap new builds into the running app while keeping state → [Hot reload](tools/hot-reload.md#android-phpn-dev-target-android) |
 | `phpn serve-web [dir] [--port 8000] [-o dist]` | Build for the browser, serve on localhost, rebuild and reload the page on change → [Hot reload](tools/hot-reload.md#browser-phpn-serve-web) |
 | `phpn test [filter]` | Compile and run the project's `tests/*Test.php` → [Testing](tools/testing.md#project-tests-phpn-test) |
 | `phpn apk <file> -o app.apk` | Signed Android APK |

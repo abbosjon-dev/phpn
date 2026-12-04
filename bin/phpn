@@ -28,6 +28,9 @@ Project:
 Run and build (defaults to main.php if no file is given):
   phpn run [file.php] [args...]                 Build and run
   phpn dev [-O1] [file.php]                     Rebuild on file change and restart, preserving state (-O0 by default)
+  phpn dev --target android [file.php] [--port 8100] [--lan] [--reinstall] [--no-adb] [-o dev.apk]
+                                                Android: dev APK (installed and started with adb), new builds are swapped in
+     options: --package com.example.app  --name "App"  --permission CAMERA  -O1
   phpn test [filter] [-O0]                      Compile and run the project's tests/*Test.php (or tests/*.php)
   phpn serve-web [dir] [--port 8000] [-o dist]  Build for the browser, serve it, rebuild and reload the page on change
   phpn build <file.php> [-o output] [-O0|-O1|-O2|-O3] [--target native|android-arm64|windows-x64|web] [--icon icon.png] [--ui x11|headless|win32|cocoa] [--cc compiler] [-v]
@@ -149,6 +152,153 @@ function dev(Driver $driver, string $file, array $args): never
         }
         usleep(400000);
     }
+}
+
+/**
+ * phpn dev --target android: builds a dev APK whose host library (runtime/android/dev_loader.c) runs the app library
+ * and swaps in new builds served here (tools/dev-android-router.php: /__phpn/build, /__phpn/app-<build>.so).
+ * With adb and a device: adb reverse (the app reaches the server on its own 127.0.0.1), install, start, logcat.
+ * --reinstall: every change rebuilds and reinstalls the whole APK instead (the app restarts; state is kept the same way).
+ */
+function devAndroid(Driver $driver, string $file, array $o): never
+{
+    $root = Driver::projectRootFor($file);
+    $port = $o['port'];
+    $dir = sys_get_temp_dir() . '/phpn-android-dev-' . md5($root);
+    is_dir($dir) || mkdir($dir, 0777, true);
+    $dir = realpath($dir);
+    foreach (glob("$dir/app-*.so") as $f) {
+        @unlink($f);
+    }
+    $base = outName($file);
+    $apk = $o['out'] ?? "$dir/$base-dev.apk";
+    $pkg = $o['opt']['package'] ?? 'uz.phpn.app';
+    $hosts = ['127.0.0.1', '10.0.2.2']; // adb reverse (device/emulator), the emulator's address of this machine
+    $bind = '127.0.0.1';
+    if ($o['lan']) {
+        $bind = '0.0.0.0';
+        $ip = lanAddress();
+        $ip !== null ? $hosts[] = $ip : fwrite(STDERR, "phpn dev: this machine's LAN address not found — the app will try 127.0.0.1 and 10.0.2.2\n");
+    }
+    $session = base_convert((string)time(), 10, 36) . bin2hex(random_bytes(2));
+    $state = "$dir/.phpn-build";
+    $writeState = fn (array $b) => file_put_contents("$state.tmp", json_encode($b, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) && rename("$state.tmp", $state);
+    $writeState(['build' => '', 'version' => 0, 'error' => 'building…']);
+    $server = proc_open(
+        [PHP_BINARY, '-S', "$bind:$port", __DIR__ . '/../tools/dev-android-router.php'],
+        [STDIN, ['file', '/dev/null', 'w'], ['file', '/dev/null', 'w']],
+        $pipes,
+        null,
+        getenv() + ['PHPN_SERVE_DIR' => $dir, 'PHPN_DEV_APK' => realpath(dirname($apk)) . '/' . basename($apk)],
+    );
+    $logcat = null;
+    register_shutdown_function(function () use ($server, &$logcat) {
+        proc_terminate($server);
+        $logcat !== null && proc_terminate($logcat);
+    });
+    $adb = $o['adb'] ? $driver->adb() : null;
+    fwrite(STDERR, "phpn dev: Android, dev server on port $port (watching $root, Ctrl+C to quit)\n");
+    if ($adb === null) {
+        fwrite(STDERR, "phpn dev: " . ($o['adb'] ? 'adb not found' : '--no-adb') . " — install the dev APK yourself (path below)"
+            . ($o['lan'] ? ", or open http://" . ($hosts[2] ?? 'this-machine') . ":$port/ on the phone" : '') . "\n");
+    }
+    $seen = -1;
+    $version = 0;
+    $current = '';
+    $apkBuilt = false;
+    $installed = false;
+    $nextDeviceCheck = 0.0;
+    while (true) {
+        $m = latestMtime($root);
+        if ($m !== $seen) {
+            $seen = $m;
+            $version++;
+            $build = "$session-$version";
+            $t = microtime(true);
+            $error = null;
+            try {
+                $d = new Driver(dirname(__DIR__));
+                $d->verbose = $driver->verbose;
+                $d->appOptLevel = $driver->appOptLevel ?? '-O0';
+                if (!$apkBuilt || $o['reinstall']) {
+                    $d->buildApk($file, $apk, $o['name'] ?? ucfirst($base), $o['opt'] + ['dev' => [
+                        'build' => $build, 'port' => $port, 'hosts' => $hosts, 'payload' => "$dir/app-$build.so",
+                    ]]);
+                    $apkBuilt = true;
+                    $installed = false;
+                    fwrite(STDERR, sprintf("\033[32m✓ built %s (%.1fs)\033[0m\n", $apk, microtime(true) - $t));
+                } else {
+                    $d->setTarget('android-arm64');
+                    $d->shared = true;
+                    $d->build($file, "$dir/app-$build.so.part");
+                    rename("$dir/app-$build.so.part", "$dir/app-$build.so");
+                    fwrite(STDERR, sprintf("\033[32m✓ built (%.1fs)\033[0m — the app reloads\n", microtime(true) - $t));
+                }
+                if ($current !== '') {
+                    @unlink("$dir/app-$current.so");
+                }
+                $current = $build;
+            } catch (CompileError $e) {
+                $error = $e->getMessage();
+                fwrite(STDERR, "\033[31m$error\033[0m\n");
+            }
+            $writeState(['build' => $current, 'version' => $version, 'error' => $error]);
+        }
+        if ($adb !== null && $apkBuilt && !$installed && microtime(true) >= $nextDeviceCheck) {
+            $nextDeviceCheck = microtime(true) + 3;
+            if (adbInstall($adb, $apk, $pkg, $port)) {
+                $installed = true;
+                $logcat ??= proc_open([$adb, 'logcat', '-v', 'raw', '-T', '1', '-s', 'phpn', 'DEBUG'],
+                    [['file', '/dev/null', 'r'], STDERR, STDERR], $lp);
+            }
+        }
+        if (!proc_get_status($server)['running']) {
+            fail("could not start the dev server on port $port (is it in use?)");
+        }
+        usleep(400000);
+    }
+}
+
+/** adb reverse + install + start; false while no device is connected (or the install failed) */
+function adbInstall(string $adb, string $apk, string $pkg, int $port): bool
+{
+    $q = fn (array $a) => implode(' ', array_map('escapeshellarg', $a));
+    if (trim((string)shell_exec($q([$adb, 'get-state']) . ' 2>/dev/null')) !== 'device') {
+        static $told = false;
+        $told || fwrite(STDERR, "phpn dev: waiting for a device (adb devices) — or install $apk yourself\n");
+        $told = true;
+        return false;
+    }
+    exec($q([$adb, 'reverse', "tcp:$port", "tcp:$port"]) . ' 2>&1', $out, $code);
+    if ($code !== 0) {
+        fwrite(STDERR, "phpn dev: adb reverse failed (" . implode(' ', $out) . ") — an emulator still reaches 10.0.2.2\n");
+    }
+    $out = [];
+    exec($q([$adb, 'install', '-r', $apk]) . ' 2>&1', $out, $code);
+    if ($code !== 0) {
+        $msg = implode("\n", $out);
+        fwrite(STDERR, "\033[31madb install failed:\033[0m $msg\n");
+        if (str_contains($msg, 'UPDATE_INCOMPATIBLE') || str_contains($msg, 'signatures do not match')) {
+            fwrite(STDERR, "the installed $pkg is signed with another key: uninstall it first (adb uninstall $pkg — its data is deleted)\n");
+        }
+        return false;
+    }
+    exec($q([$adb, 'shell', 'am', 'start', '-n', "$pkg/android.app.NativeActivity"]) . ' 2>&1', $out, $code);
+    fwrite(STDERR, "\033[36m↻ installed and started $pkg\033[0m\n");
+    return true;
+}
+
+/** this machine's address on the local network (the route a phone on Wi-Fi would use), or null */
+function lanAddress(): ?string
+{
+    $s = @stream_socket_client('udp://192.0.2.1:9', $en, $es, 1); // UDP: nothing is sent
+    if (!$s) {
+        return null;
+    }
+    $name = (string)stream_socket_get_name($s, false);
+    fclose($s);
+    $ip = substr($name, 0, (int)strrpos($name, ':'));
+    return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && !str_starts_with($ip, '127.') ? $ip : null;
 }
 
 /**
@@ -520,6 +670,42 @@ try {
         case 'dev':
             if (preg_match('/^-O[0-3sz]$/', $args[0] ?? '')) {
                 $driver->appOptLevel = array_shift($args);
+            }
+            if (in_array('--target', $args, true)) {
+                // phpn dev --target android [options] [file.php]
+                $o = ['port' => 8100, 'lan' => false, 'reinstall' => false, 'adb' => true, 'out' => null, 'name' => null, 'opt' => []];
+                $file = null;
+                while ($args) {
+                    $a = array_shift($args);
+                    if ($a === '--target') {
+                        $t = array_shift($args) ?? fail('--target requires a value');
+                        in_array($t, ['android', 'android-arm64'], true) || fail("phpn dev --target: only android (desktop: phpn dev)");
+                    } elseif ($a === '--port') {
+                        $o['port'] = (int)(array_shift($args) ?? fail('--port requires a value'));
+                    } elseif (in_array($a, ['--lan', '--reinstall'], true)) {
+                        $o[substr($a, 2)] = true;
+                    } elseif ($a === '--no-adb') {
+                        $o['adb'] = false;
+                    } elseif ($a === '-o') {
+                        $o['out'] = array_shift($args) ?? fail('-o requires a value');
+                    } elseif ($a === '--name') {
+                        $o['name'] = array_shift($args) ?? fail('--name requires a value');
+                    } elseif (in_array($a, ['--package', '--icon'], true)) {
+                        $o['opt'][substr($a, 2)] = array_shift($args) ?? fail("$a requires a value");
+                    } elseif ($a === '--permission') {
+                        $o['opt']['permissions'][] = array_shift($args) ?? fail('--permission requires a value');
+                    } elseif (preg_match('/^-O[0-3sz]$/', $a)) {
+                        $driver->appOptLevel = $a;
+                    } elseif ($a === '-v') {
+                        $driver->verbose = true;
+                    } elseif ($file === null && !str_starts_with($a, '-')) {
+                        $file = $a;
+                    } else {
+                        fail("unknown argument: $a");
+                    }
+                }
+                ($o['port'] > 0 && $o['port'] < 65536) || fail('--port: 1..65535');
+                devAndroid($driver, entry($file), $o);
             }
             $file = entry(isset($args[0]) && (is_dir($args[0]) || str_ends_with($args[0], '.php')) ? array_shift($args) : null);
             dev($driver, $file, $args);

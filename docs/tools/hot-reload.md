@@ -22,6 +22,63 @@ A compile error is printed in the terminal; once the file is fixed, the app reop
 State is passed through the `PHPN_DEV_STATE` file. The process restarts (the window reopens) — code is not
 swapped in memory.
 
+## Android: `phpn dev --target android`
+
+```bash
+cd my-app
+phpn dev --target android                       # adb: install, start, reload on change
+phpn dev --target android --port 9000 --package com.example.app
+phpn dev --target android --lan                 # a phone on the same Wi-Fi, without adb
+```
+
+The first build is a **dev APK**. With `adb` (from `$ADB`, `$ANDROID_HOME/platform-tools` or `PATH`) and a device
+or emulator connected, it is installed and started, `adb reverse tcp:PORT tcp:PORT` lets the app reach the dev
+server on its own `127.0.0.1`, and the app's output (`logcat`, tag `phpn`) is shown in the terminal. With several
+devices, choose one with `ANDROID_SERIAL`. Without adb (or with `--no-adb`), install the APK yourself — its path
+is printed.
+
+When a `.php`, `.tpl` or `.json` file changes, only the app library is rebuilt (`-O0`) and served; the
+running app downloads it and swaps it in **without reinstalling or restarting the process**. The state is kept as on
+the desktop (pages, dark mode, locale, stores, component state, forms) and so is the app's data (database, files):
+it is the same installed app. A build error is printed in the terminal; the app keeps running the last good build.
+
+How it works: the dev APK starts `libphpndev.so` (`runtime/android/dev_loader.c`) instead of the app. It loads the
+app library (`libphpnapp.so`, the same file as in a release APK) and passes the activity's callbacks on to it.
+Every 0.5 s it asks the dev server (`GET /__phpn/build`) for the build id; when that changes it downloads
+`/__phpn/app-<build>.so` into the app's `files/phpn-dev/`, the old build gets a `close` event (its program saves
+the state and returns), and the new library — a fresh copy of the runtime — is started on the same window.
+The state file is `files/phpn-dev/state-<session>.json`; if the app is closed and opened again during the same
+`phpn dev` session, it starts from the newest downloaded build with that state, and a new session starts clean.
+
+| Option | |
+|---|---|
+| `--port 8100` | Dev server port (on this machine and, through `adb reverse`, on the device) |
+| `--lan` | Listen on all interfaces and let the app try this machine's LAN address too: a phone on the same network, no cable. Open `http://<address>:<port>/` on the phone to download the dev APK. Anyone on the network can download your builds |
+| `--reinstall` | Rebuild and reinstall the whole APK on every change (the app restarts, the state is still restored) — a fallback if swapping builds misbehaves |
+| `--no-adb` | Do not use adb even if it is installed |
+| `-o dev.apk` | Where to write the dev APK |
+| `--package`, `--name`, `--icon`, `--permission` | As for `phpn apk`. `INTERNET` is always added |
+| `-O1` … | Optimization level of the app code |
+
+The app tries the dev server at `127.0.0.1` (adb reverse), `10.0.2.2` (the emulator's address of this machine)
+and, with `--lan`, this machine's LAN address. The dev APK is signed with the same debug key as `phpn apk`, so it
+installs over (and keeps the data of) an app built with `phpn apk` — but not over one signed with your release key
+(`adb uninstall` it first; that deletes its data).
+
+Limitations:
+
+- UI apps only (`Phpn\App`); console programs: `phpn run --target android-arm64`.
+- New permissions or a new icon/name need the APK reinstalled: restart `phpn dev` (or use `--reinstall`).
+- Old builds stay loaded in the process (a program's thread may still be finishing when the next one starts), so
+  memory grows a little with every reload; reopening the app resets it.
+- A crash (PHP fatal error) ends the app process as on a release build; open the app again — it starts from the
+  newest build.
+- The dev APK is for development only: it downloads and runs code from the dev server. Build releases with `phpn apk`.
+
+`php tests/android_dev/run.php` tests this without a device: the loader on Linux (mock NDK headers, stand-in app
+libraries) against the real dev server router, its HTTP client as a static android-arm64 binary under qemu, and
+`phpn dev --target android --no-adb` on a sample project.
+
 ## Browser: `phpn serve-web`
 
 ```bash

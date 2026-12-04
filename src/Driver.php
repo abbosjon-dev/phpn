@@ -217,6 +217,18 @@ final class Driver
         return getenv('ANDROID_HOME') ?: '/root/android/sdk';
     }
 
+    /** adb: $ADB, the SDK's platform-tools, or PATH (null if not found) */
+    public function adb(): ?string
+    {
+        foreach ([getenv('ADB') ?: '', $this->sdk() . '/platform-tools/adb', (getenv('ANDROID_SDK_ROOT') ?: '/nonexistent') . '/platform-tools/adb'] as $a) {
+            if ($a !== '' && is_executable($a)) {
+                return $a;
+            }
+        }
+        $a = trim((string)shell_exec('command -v adb 2>/dev/null'));
+        return $a !== '' ? $a : null;
+    }
+
     public function parseFile(string $file): array
     {
         $src = $this->sourceOf($file);
@@ -898,7 +910,9 @@ final class Driver
     /**
      * Android app: .apk (ready to install) or .aab (App Bundle for Google Play).
      * $opt: package, icon (PNG), versionCode, versionName, permissions (string[]),
-     *       keystore, alias (release signing; passwords in the PHPN_KS_PASS / PHPN_KEY_PASS environment variables)
+     *       keystore, alias (release signing; passwords in the PHPN_KS_PASS / PHPN_KEY_PASS environment variables),
+     *       dev (phpn dev --target android: ['build' => id, 'port' => int, 'hosts' => string[], 'payload' => copy of the
+     *            app library] — the APK starts the app through runtime/android/dev_loader.c, which swaps in new builds)
      */
     public function buildApk(string $file, string $output, string $appName, array $opt = []): void
     {
@@ -907,6 +921,10 @@ final class Driver
             throw new CompileError("invalid package name: $package (e.g. com.example.myapp)");
         }
         $aab = str_ends_with(strtolower($output), '.aab');
+        $dev = $opt['dev'] ?? null;
+        if ($dev !== null && $aab) {
+            throw new CompileError('a dev build is an .apk');
+        }
         $this->setTarget('android-arm64');
         $this->shared = true;
         $sdk = $this->sdk();
@@ -935,6 +953,17 @@ final class Driver
             $native = isset($this->modules['ui']) && $this->uiBackendName() === 'android';
             // permissions: INTERNET is added automatically if network modules are used
             $perms = $opt['permissions'] ?? [];
+            if ($dev !== null) {
+                if (!$native) {
+                    throw new CompileError('phpn dev --target android: hot reload needs a UI app (Phpn\\App); '
+                        . 'run console programs with: phpn run --target android-arm64 ' . basename($file));
+                }
+                $this->buildDevLoader($dev, "$work/lib/arm64-v8a/libphpndev.so");
+                if (isset($dev['payload'])) {
+                    copy("$work/lib/arm64-v8a/libphpnapp.so", $dev['payload']);
+                }
+                $perms[] = 'INTERNET'; // the loader polls the dev server
+            }
             if (array_intersect(array_keys($this->modules), ['net', 'http', 'curl', 'pdo_pgsql', 'pdo_mysql'])) {
                 array_push($perms, 'INTERNET', 'ACCESS_NETWORK_STATE');
             }
@@ -947,6 +976,9 @@ final class Driver
                 [$package, htmlspecialchars($appName, ENT_QUOTES), (string)(int)($opt['versionCode'] ?? 1),
                     htmlspecialchars((string)($opt['versionName'] ?? '1.0'), ENT_QUOTES), $permXml],
                 file_get_contents($native ? "$tpl/AndroidManifest-native.xml" : "$tpl/AndroidManifest.xml"));
+            if ($dev !== null) {
+                $manifest = str_replace('android:value="phpnapp"', 'android:value="phpndev"', $manifest);
+            }
             file_put_contents("$work/AndroidManifest.xml", $manifest);
             copy($icon, "$work/res/mipmap-xxxhdpi/ic_launcher.png");
             $this->run(["$bt/aapt2", 'compile', '-o', "$work/flat", "$work/res/mipmap-xxxhdpi/ic_launcher.png"], 'aapt2 compile failed');
@@ -986,7 +1018,8 @@ final class Driver
             if (!$native) {
                 $this->run(['bash', '-c', 'cd ' . escapeshellarg($work) . ' && zip -q base.apk classes.dex'], 'zip failed');
             }
-            $this->run(['bash', '-c', 'cd ' . escapeshellarg($work) . ' && zip -q -0 base.apk lib/arm64-v8a/libphpnapp.so'], 'zip failed');
+            $this->run(['bash', '-c', 'cd ' . escapeshellarg($work) . ' && zip -q -0 base.apk lib/arm64-v8a/libphpnapp.so'
+                . ($dev !== null ? ' lib/arm64-v8a/libphpndev.so' : '')], 'zip failed');
             $this->run(["$bt/zipalign", '-f', '-p', '4', "$work/base.apk", "$work/aligned.apk"], 'zipalign failed');
             $this->run(["$bt/apksigner", 'sign', '--ks', $ks, '--ks-key-alias', $alias, '--ks-pass', 'env:PHPN_KS_PASS',
                 '--key-pass', 'env:PHPN_KEY_PASS', '--out', $output, "$work/aligned.apk"], 'apksigner failed', $ksPass, $keyPass);
@@ -995,6 +1028,20 @@ final class Driver
                 exec('rm -rf ' . escapeshellarg($work));
             }
         }
+    }
+
+    /** phpn dev --target android: the hot reload host library (runtime/android/dev_loader.c) */
+    private function buildDevLoader(array $dev, string $out): void
+    {
+        $build = (string)($dev['build'] ?? 'dev-1');
+        if (!preg_match('/^[A-Za-z0-9]+-[A-Za-z0-9]+$/', $build)) {
+            throw new CompileError("invalid dev build id: $build");
+        }
+        $hosts = implode(',', array_map(fn ($h) => preg_replace('/[^A-Za-z0-9.:\-]/', '', (string)$h), $dev['hosts'] ?? ['127.0.0.1', '10.0.2.2']));
+        $this->run([$this->cc, '-std=gnu11', '-O2', '-fPIC', '-shared', '-Wall', '-Werror',
+            '-DPHPN_DEV_PORT=' . (int)($dev['port'] ?? 8100), '-DPHPN_DEV_HOSTS="' . $hosts . '"', '-DPHPN_DEV_BUILD="' . $build . '"',
+            $this->root . '/runtime/android/dev_loader.c', '-o', $out, '-Wl,-soname,libphpndev.so', '-landroid', '-llog', '-ldl'],
+            'dev loader compilation failed');
     }
 
     /** iOS: modules whose library ships with the iOS SDK (linked as -l<name>, no prebuilt library needed) */
