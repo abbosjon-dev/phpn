@@ -64,12 +64,13 @@ Value phpn_res_new(FILE *fp, bool is_std) {
 
 static void init_std(void) {
     if (res_in.t == T_RESOURCE) return;
-    res_in = phpn_res_new(stdin, true);
-    res_out = phpn_res_new(stdout, true);
-    res_err = phpn_res_new(stderr, true);
+    /* ildizlar avval: aks holda keyingi ajratishdagi GC oldingi resursni yig'ib yuboradi */
     phpn_gc_add_root(&res_in, sizeof(Value));
     phpn_gc_add_root(&res_out, sizeof(Value));
     phpn_gc_add_root(&res_err, sizeof(Value));
+    res_in = phpn_res_new(stdin, true);
+    res_out = phpn_res_new(stdout, true);
+    res_err = phpn_res_new(stderr, true);
 }
 Value phpn_res_stdin(void) { init_std(); return res_in; }
 Value phpn_res_stdout(void) { init_std(); return res_out; }
