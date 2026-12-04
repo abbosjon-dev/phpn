@@ -1,0 +1,31 @@
+queries: 3
+Website: Design, Deploy | brief: -
+App: Release | brief: Mobile app
+Empty:  | brief: -
+queries after reading: 0
+loaded: true 0
+queries: 3
+Design -> Website / -
+Release -> App / Mobile app
+Orphan -> none / -
+open: 1 Design
+{"id":2,"name":"App","tasks":[{"id":3,"project_id":2,"title":"Release","done":false}]}
+{"id":4,"project_id":0,"title":"Orphan","done":false,"project":null}
+{"id":3,"name":"Empty"}
+lazy: 2 2 queries: 1
+cached: 2 reloaded: 3
+isset: true false false
+coalesce: Mobile app no brief Website
+save ok: Web 3
+App\Models\Project::label() is not a relation (hasMany / hasOne / belongsTo)
+undefined relation App\Models\Project::nope()
+empty with: 0
+{"data":[{"id":5,"owner":0,"text":"note 4"},{"id":4,"owner":0,"text":"note 3"},{"id":3,"owner":0,"text":"note 2"}],"page":2,"perPage":3,"total":7,"lastPage":3}
+more: true items: 3
+{"data":[{"id":8,"owner":0,"text":"note 7"}],"page":3,"perPage":3,"total":7,"lastPage":3} more: false
+{"data":[],"page":9,"perPage":3,"total":7,"lastPage":3}
+{"data":[],"page":1,"perPage":20,"total":0,"lastPage":1}
+1
+{"id":2,"name":"App","tasks":[{"id":3,"project_id":2,"title":"Release","done":false}]} total 3
+{"data":[{"id":3,"project_id":2,"title":"Release","done":false},{"id":2,"project_id":1,"title":"Deploy","done":true}],"page":2,"perPage":2,"total":5,"lastPage":3}
+["Design","Release"] 0

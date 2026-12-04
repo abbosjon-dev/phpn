@@ -16,6 +16,10 @@
 //   public function project(): ?Project { return $this->belongsTo(Project::class); }   // $this->project_id
 //   public function profile(): ?Profile { return $this->hasOne(Profile::class); }      // profiles.user_id
 //
+// Eager loading (one query per relation instead of one per row) and pagination:
+//   Project::with('tasks')->get();   $project->tasks;   $project->load('tasks');   Task::with('project.brief')->get();
+//   Task::latest()->paginate(page: 2, perPage: 20);   // Paginator: {data, page, perPage, total, lastPage}
+//
 // Migrations: database/migrations/2026_12_04_000001_create_tasks_table.php (phpn make:migration create_tasks_table)
 //   class CreateTasksTable extends Migration
 //   {
@@ -36,6 +40,14 @@ abstract class Model implements \JsonSerializable
     const TABLE = '';
 
     public int $id = 0;
+
+    /** @var array<string, mixed> relations loaded by with() / load() / $model->relation (name -> list<Model> | ?Model) */
+    protected array $relations = [];
+
+    /** set while a relation method is called only to read its definition (eager loading) */
+    private static bool $describing = false;
+    /** @var list<string> kind (many|one|belongs), related class, foreign key, other key — set by the relation method */
+    private static array $spec = [];
 
     /** new Task(title: 'Buy milk') — not saved until save() */
     public function __construct(...$attributes)
@@ -106,6 +118,18 @@ abstract class Model implements \JsonSerializable
         return static::query()->count();
     }
 
+    /** eager loading: Project::with('tasks', 'brief')->get() — one query per relation; 'tasks.project' nests */
+    public static function with(string ...$relations): ModelQuery
+    {
+        return static::query()->with(...$relations);
+    }
+
+    /** Task::paginate(page: 2, perPage: 20) — see ModelQuery::paginate() */
+    public static function paginate(int $page = 1, int $perPage = 20): Paginator
+    {
+        return static::query()->paginate($page, $perPage);
+    }
+
     /** Task::create(title: 'Buy milk') — inserts and returns the saved model */
     public static function create(...$data): static
     {
@@ -126,7 +150,7 @@ abstract class Model implements \JsonSerializable
     public function fill(array $data): static
     {
         foreach ($data as $k => $v) {
-            if (!property_exists($this, $k)) {
+            if ($k === 'relations' || !property_exists($this, $k)) {
                 continue;
             }
             $cur = $this->$k;
@@ -146,7 +170,7 @@ abstract class Model implements \JsonSerializable
     /** insert (id = 0) or update; returns $this with fresh values from the database */
     public function save(): static
     {
-        $data = $this->toArray();
+        $data = $this->attributes();
         unset($data['id']);
         $q = db()->from(static::table());
         if ($this->id === 0) {
@@ -182,11 +206,16 @@ abstract class Model implements \JsonSerializable
      * one-to-many: rows of $related whose $foreignKey (default: project_id for Project) equals this id.
      *   public function tasks(): ModelQuery { return $this->hasMany(Task::class); }
      *   $project->tasks()->where('done', false)->get();   $project->tasks()->create(title: 'x');
+     * Conditions chained inside the relation method (->where(...), ->latest()) also apply to eager loading.
      */
     protected function hasMany(string $related, string $foreignKey = '', string $localKey = 'id'): ModelQuery
     {
         $fk = $foreignKey !== '' ? $foreignKey : static::foreignKey();
         $q = new ModelQuery($related, db()->from($related::table()));
+        if (self::$describing) {
+            self::$spec = ['many', $related, $fk, $localKey];
+            return $q; // without the key condition: the eager loader adds whereIn()
+        }
         return $q->where($fk, $this->$localKey)->withDefaults([$fk => $this->$localKey]);
     }
 
@@ -196,6 +225,10 @@ abstract class Model implements \JsonSerializable
      */
     protected function hasOne(string $related, string $foreignKey = '', string $localKey = 'id'): ?Model
     {
+        if (self::$describing) {
+            self::$spec = ['one', $related, $foreignKey !== '' ? $foreignKey : static::foreignKey(), $localKey];
+            return null;
+        }
         return $this->hasMany($related, $foreignKey, $localKey)->first();
     }
 
@@ -207,6 +240,10 @@ abstract class Model implements \JsonSerializable
     protected function belongsTo(string $related, string $foreignKey = '', string $ownerKey = 'id'): ?Model
     {
         $fk = $foreignKey !== '' ? $foreignKey : $related::foreignKey();
+        if (self::$describing) {
+            self::$spec = ['belongs', $related, $fk, $ownerKey];
+            return null;
+        }
         $val = $this->$fk;
         if ($val === null || $val === 0 || $val === '') {
             return null;
@@ -215,10 +252,163 @@ abstract class Model implements \JsonSerializable
         return $q->where($ownerKey, $val)->first();
     }
 
-    /** public properties as an array (also what json_encode / API responses use) */
+    // ---- loaded relations ----
+
+    /** $project->tasks — the loaded relation; loaded now (one query) and kept if with()/load() did not load it */
+    public function __get(string $name): mixed
+    {
+        return $this->relation($name);
+    }
+
+    /** isset($project->brief) / $project->brief ?? ... — loads the relation if needed; false for non-relations */
+    public function __isset(string $name): bool
+    {
+        if (!array_key_exists($name, $this->relations)) {
+            if (self::describe($this, $name) === null) {
+                return false;
+            }
+            self::loadRelations([$this], $name);
+        }
+        return isset($this->relations[$name]);
+    }
+
+    /** the relation $name: list<Model> for hasMany, ?Model for hasOne / belongsTo (loaded once, then cached) */
+    public function relation(string $name): mixed
+    {
+        if (!array_key_exists($name, $this->relations)) {
+            self::loadRelations([$this], $name);
+        }
+        return $this->relations[$name];
+    }
+
+    public function relationLoaded(string $name): bool
+    {
+        return array_key_exists($name, $this->relations);
+    }
+
+    public function setRelation(string $name, mixed $value): static
+    {
+        $this->relations[$name] = $value;
+        return $this;
+    }
+
+    /** loaded relations: name -> list<Model> | ?Model */
+    public function relations(): array
+    {
+        return $this->relations;
+    }
+
+    /** lazy eager loading: $project->load('tasks', 'brief') — (re)loads the relations; 'tasks.project' nests */
+    public function load(string ...$relations): static
+    {
+        self::loadRelations([$this], ...$relations);
+        return $this;
+    }
+
+    /**
+     * loads relations for a list of models with one query per relation (WHERE key IN (...)):
+     *   Model::loadRelations($projects, 'tasks', 'brief');   // 'tasks.project' — nested, relative to the tasks
+     * @param list<Model> $models  all of the same class
+     */
+    public static function loadRelations(array $models, string ...$relations): array
+    {
+        if (!$models) {
+            return $models;
+        }
+        foreach ($relations as $path) {
+            $parts = explode('.', $path, 2);
+            $name = $parts[0];
+            $loaded = self::eagerLoad($models, $name);
+            if (count($parts) === 2 && $loaded) {
+                self::loadRelations($loaded, $parts[1]);
+            }
+        }
+        return $models;
+    }
+
+    /**
+     * the definition of relation $name, read by calling the method without running a query:
+     * [kind, related class, foreign key, other key, ?ModelQuery (hasMany: the method's query without the key condition)]
+     * null if there is no such method or it is not a relation
+     */
+    private static function describe(Model $model, string $name): ?array
+    {
+        if (!method_exists($model, $name)) {
+            return null;
+        }
+        self::$describing = true;
+        self::$spec = [];
+        try {
+            $q = $model->$name();
+        } finally {
+            self::$describing = false;
+        }
+        if (!self::$spec) {
+            return null;
+        }
+        $d = self::$spec;
+        $d[] = $q instanceof ModelQuery ? $q : null;
+        return $d;
+    }
+
+    /** loads one relation into every model; returns the related models that were found */
+    private static function eagerLoad(array $models, string $name): array
+    {
+        $first = $models[0];
+        $d = self::describe($first, $name);
+        if ($d === null) {
+            throw new \RuntimeException(method_exists($first, $name)
+                ? get_class($first) . '::' . $name . '() is not a relation (hasMany / hasOne / belongsTo)'
+                : 'undefined relation ' . get_class($first) . '::' . $name . '()');
+        }
+        [$kind, $related, $fk, $key, $q] = $d;
+        $own = $kind === 'belongs' ? $fk : $key;      // column of these models
+        $their = $kind === 'belongs' ? $key : $fk;    // column of the related table
+        $keys = [];
+        foreach ($models as $m) {
+            $v = $m->$own;
+            if ($v !== null && $v !== 0 && $v !== '') {
+                $keys[(string)$v] = $v;
+            }
+        }
+        $found = [];
+        if ($keys) {
+            $base = $q ?? new ModelQuery($related, db()->from($related::table()));
+            $found = $base->whereIn($their, array_values($keys))->get();
+        }
+        $by = [];
+        foreach ($found as $r) {
+            $by[(string)$r->$their][] = $r;
+        }
+        foreach ($models as $m) {
+            $list = $by[(string)$m->$own] ?? [];
+            $m->relations[$name] = $kind === 'many' ? $list : ($list[0] ?? null);
+        }
+        return $found;
+    }
+
+    /** the columns: public properties without loaded relations (what save() writes) */
+    public function attributes(): array
+    {
+        $a = get_object_vars($this);
+        unset($a['relations']);
+        return $a;
+    }
+
+    /** columns plus loaded relations (also what json_encode / API responses use) */
     public function toArray(): array
     {
-        return get_object_vars($this);
+        $a = $this->attributes();
+        foreach ($this->relations as $name => $v) {
+            if ($v instanceof Model) {
+                $a[$name] = $v->toArray();
+            } elseif (is_array($v)) {
+                $a[$name] = array_map(fn (Model $m) => $m->toArray(), $v);
+            } else {
+                $a[$name] = $v;
+            }
+        }
+        return $a;
     }
 
     public function jsonSerialize(): mixed
@@ -230,19 +420,28 @@ abstract class Model implements \JsonSerializable
 /** Query builder that returns models: Task::where('done', false)->latest()->page(2)->get() */
 final class ModelQuery
 {
-    /** @param array<string, mixed> $defaults column values create() adds (set by hasMany: the foreign key) */
-    public function __construct(private string $model, private Query $q, private array $defaults = [])
+    /**
+     * @param array<string, mixed> $defaults column values create() adds (set by hasMany: the foreign key)
+     * @param list<string> $eager relations get() loads (with())
+     */
+    public function __construct(private string $model, private Query $q, private array $defaults = [], private array $eager = [])
     {
     }
 
-    private function with(Query $q): ModelQuery
+    private function wrap(Query $q): ModelQuery
     {
-        return new ModelQuery($this->model, $q, $this->defaults);
+        return new ModelQuery($this->model, $q, $this->defaults, $this->eager);
     }
 
     public function withDefaults(array $defaults): ModelQuery
     {
-        return new ModelQuery($this->model, $this->q, $defaults + $this->defaults);
+        return new ModelQuery($this->model, $this->q, $defaults + $this->defaults, $this->eager);
+    }
+
+    /** eager loading: ->with('tasks', 'brief') — each relation is loaded with one extra query by get() / first() / paginate() */
+    public function with(string ...$relations): ModelQuery
+    {
+        return new ModelQuery($this->model, $this->q, $this->defaults, array_values(array_unique(array_merge($this->eager, $relations))));
     }
 
     /** inserts a model with the query's defaults: $project->tasks()->create(title: 'x') sets project_id */
@@ -257,37 +456,43 @@ final class ModelQuery
 
     public function where(string|array $col, mixed $op = null, mixed $val = "\0phpn:none"): ModelQuery
     {
-        return $this->with($this->q->where($col, $op, $val));
+        return $this->wrap($this->q->where($col, $op, $val));
+    }
+
+    /** whereIn('id', [1, 2, 3]); an empty list matches nothing */
+    public function whereIn(string $col, array $values): ModelQuery
+    {
+        return $this->wrap($this->q->whereIn($col, $values));
     }
 
     public function search(string $col, string $text): ModelQuery
     {
-        return $this->with($this->q->search($col, $text));
+        return $this->wrap($this->q->search($col, $text));
     }
 
     public function orderBy(string $col, string $dir = 'asc'): ModelQuery
     {
-        return $this->with($this->q->orderBy($col, $dir));
+        return $this->wrap($this->q->orderBy($col, $dir));
     }
 
     public function latest(string $col = 'id'): ModelQuery
     {
-        return $this->with($this->q->latest($col));
+        return $this->wrap($this->q->latest($col));
     }
 
     public function oldest(string $col = 'id'): ModelQuery
     {
-        return $this->with($this->q->oldest($col));
+        return $this->wrap($this->q->oldest($col));
     }
 
     public function limit(int $n, int $offset = 0): ModelQuery
     {
-        return $this->with($this->q->limit($n, $offset));
+        return $this->wrap($this->q->limit($n, $offset));
     }
 
     public function page(int $n, int $per = 20): ModelQuery
     {
-        return $this->with($this->q->page($n, $per));
+        return $this->wrap($this->q->page($n, $per));
     }
 
     /** @return list<Model> */
@@ -298,7 +503,24 @@ final class ModelQuery
         foreach ($this->q->all() as $row) {
             $out[] = $cls::hydrate($row);
         }
+        if ($this->eager && $out) {
+            Model::loadRelations($out, ...$this->eager);
+        }
         return $out;
+    }
+
+    /**
+     * one page of models plus the total: Task::latest()->paginate(page: 2, perPage: 20)
+     * -> Paginator, JSON {"data": [...], "page": 2, "perPage": 20, "total": 45, "lastPage": 3}
+     * Two queries (COUNT + the page); page < 1 is page 1; a page after the last one has empty data.
+     */
+    public function paginate(int $page = 1, int $perPage = 20): Paginator
+    {
+        $page = max(1, $page);
+        $perPage = max(1, $perPage);
+        $total = $this->q->count();
+        $data = $total > ($page - 1) * $perPage ? $this->page($page, $perPage)->get() : [];
+        return new Paginator($data, $page, $perPage, $total);
     }
 
     public function all(): array
@@ -309,8 +531,27 @@ final class ModelQuery
     public function first(): ?Model
     {
         $row = $this->q->first();
+        if ($row === null) {
+            return null;
+        }
         $cls = $this->model;
-        return $row === null ? null : $cls::hydrate($row);
+        $m = $cls::hydrate($row);
+        if ($this->eager) {
+            Model::loadRelations([$m], ...$this->eager);
+        }
+        return $m;
+    }
+
+    /** Project::with('tasks')->find(3) */
+    public function find(int|string $id): ?Model
+    {
+        return $this->where('id', $id)->first();
+    }
+
+    /** 404 if not found */
+    public function findOrFail(int|string $id): Model
+    {
+        return $this->find($id) ?? throw new HttpError('Not found', 404);
     }
 
     public function count(): int
@@ -336,6 +577,46 @@ final class ModelQuery
     public function pluck(string $col): array
     {
         return $this->q->pluck($col);
+    }
+}
+
+/**
+ * one page of results: Task::latest()->paginate(page: 2, perPage: 20), db()->tasks->paginate(2)
+ * JSON (a controller can return it): {"data": [...], "page": 2, "perPage": 20, "total": 45, "lastPage": 3}
+ */
+final class Paginator implements \JsonSerializable
+{
+    public int $lastPage;
+
+    /** @param list<mixed> $data models (ModelQuery) or rows (Query) of this page */
+    public function __construct(public array $data, public int $page, public int $perPage, public int $total)
+    {
+        $this->lastPage = max(1, (int)ceil($total / max(1, $perPage)));
+    }
+
+    public function hasMore(): bool
+    {
+        return $this->page < $this->lastPage;
+    }
+
+    /** items on this page */
+    public function count(): int
+    {
+        return count($this->data);
+    }
+
+    public function toArray(): array
+    {
+        $data = [];
+        foreach ($this->data as $item) {
+            $data[] = $item instanceof Model ? $item->toArray() : $item;
+        }
+        return ['data' => $data, 'page' => $this->page, 'perPage' => $this->perPage, 'total' => $this->total, 'lastPage' => $this->lastPage];
+    }
+
+    public function jsonSerialize(): mixed
+    {
+        return $this->toArray();
     }
 }
 

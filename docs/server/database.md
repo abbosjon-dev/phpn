@@ -29,14 +29,17 @@ db()->tasks->delete($id);
 | Query method | Meaning |
 |---|---|
 | `where('column', value)`, `where('price', '>', 10)`, `where([...])` | condition |
+| `whereIn('id', [1, 2, 3])` | `IN (...)` (an empty list matches nothing) |
 | `search('column', 'text')` | `LIKE` (empty text — no condition) |
 | `orderBy('column', 'desc')`, `latest()`, `oldest()` | ordering |
 | `limit(n, offset)`, `page(n, per: 20)` | pagination |
+| `paginate(page, perPage: 20)` | one page plus the total: [`Paginator`](#pagination) |
 | `all()`, `first()`, `find($id)`, `findOrFail($id)` | reading (`findOrFail` → 404) |
 | `count()`, `exists()`, `pluck('column')` | aggregates |
 | `create(...)`, `update($id, ...)`, `delete($id)` | writing |
 
 Raw SQL: `db()->sql('SELECT … WHERE id = ?', [$id])`. Transactions: `db()->transaction(fn () => …)`.
+`db()->queryCount` counts the statements run through `sql()` and the query builder (handy in tests).
 Database file: `new Server(db: 'x.db')` on the server, otherwise `PHPN_DB` or `app.db` in the current directory.
 Column types are kept in the declared SQL type, so values are cast correctly even when the table was created by an
 earlier run or a migration.
@@ -127,9 +130,90 @@ $task->project()?->name;                                // null when project_id 
 | `hasOne(Class, foreignKey, localKey)` | `?Class` (first match) | as `hasMany` |
 | `belongsTo(Class, foreignKey, ownerKey)` | `?Class` | `foreignKey` = `<related model>_id`, `ownerKey` = `id` |
 
-Relations are plain queries run when the method is called: there is no eager loading and no caching (in a loop
-over many rows each call is one query). Relation methods are ordinary methods, so they are not part of
-`toArray()` / JSON output. The return type `ModelQuery` is `Phpn\ModelQuery` (`use Phpn\ModelQuery;`).
+Calling a relation method (`$project->tasks()`) always runs a fresh query; it is not part of `toArray()` / JSON
+output. The return type `ModelQuery` is `Phpn\ModelQuery` (`use Phpn\ModelQuery;`). Reading the relation as a
+property (`$project->tasks`) returns the loaded, cached result — see [eager loading](#eager-loading).
+
+### Eager loading
+
+In a loop over many rows, `$task->project()` is one query per row (the N+1 problem). `with()` loads a relation for
+all rows at once — one extra query per relation (`WHERE project_id IN (...)`) — and keeps the results in the
+models:
+
+```php
+$projects = Project::with('tasks', 'brief')->get();       // 3 queries for any number of projects
+foreach ($projects as $p) {
+    echo $p->name, ': ', count($p->tasks), ' ', $p->brief?->text;   // no queries
+}
+
+$tasks = Task::where('done', false)->with('project')->latest()->get();
+$tasks[0]->project?->name;                                // belongsTo: ?Project
+
+Task::with('project.brief')->get();                       // nested: the tasks' projects and their briefs
+$project = Project::with('tasks')->findOrFail(3);         // also first(), find(), paginate()
+```
+
+| API | Meaning |
+|---|---|
+| `Model::with('a', 'b.c')`, `->with(...)` on a query | load relations in `get()`, `first()`, `find()`, `paginate()` |
+| `$model->tasks` | the relation: `list<Task>` (hasMany) or `?Model` (hasOne / belongsTo); loaded on first access if `with()` did not, then cached |
+| `$model->relation('tasks')` | the same as a method call |
+| `$model->load('tasks', 'brief')` | (re)load relations for one model, returns the model |
+| `Model::loadRelations($models, 'tasks')` | load relations for a list you already have |
+| `$model->relationLoaded('tasks')`, `$model->relations()` | what is loaded |
+| `isset($model->brief)`, `$model->brief ?? …` | loads the relation if needed; `false` for a `null` relation |
+
+Conditions written inside a `hasMany` relation method apply to eager loading too:
+
+```php
+public function openTasks(): ModelQuery
+{
+    return $this->hasMany(Task::class)->where('done', false)->latest();
+}
+// Project::with('openTasks')->get()  ->  WHERE done = 0 AND project_id IN (...) ORDER BY id DESC
+```
+
+To read a relation's keys, eager loading calls the relation method in a mode where `hasMany` / `hasOne` /
+`belongsTo` only record their arguments (no query is run), so a relation method should just return the relation.
+`$model->name` for a method that is not a relation throws a `RuntimeException`.
+
+Loaded relations are included in `toArray()` and JSON (like Laravel); relations that were not loaded are not:
+
+```php
+return Project::with('tasks')->get();
+// [{"id":1,"name":"Website","tasks":[{"id":1,"project_id":1,"title":"Design","done":false}]}, ...]
+```
+
+`save()` writes only the columns (`$model->attributes()`), never the loaded relations.
+
+### Pagination
+
+`paginate(page, perPage)` on a model query (or `Model::paginate(...)`, or `db()->table->paginate(...)` for rows)
+runs a `COUNT(*)` and the page query and returns a `Phpn\Paginator`. It is `JsonSerializable`, so a controller
+can return it directly:
+
+```php
+// GET /api/tasks?page=2
+public function index(int $page = 1, string $q = ''): Paginator      // use Phpn\Paginator;
+{
+    return Task::query()->search('title', $q)->latest()->paginate(page: $page, perPage: 20);
+}
+```
+
+```json
+{"data": [{"id": 25, "title": "…"}, …], "page": 2, "perPage": 20, "total": 45, "lastPage": 3}
+```
+
+| Property / method | Meaning |
+|---|---|
+| `data` | the models (or rows) of this page; `with()` relations are loaded |
+| `page`, `perPage` | the requested page (values below 1 become 1) and size |
+| `total`, `lastPage` | rows matching the query; last page number (at least 1) |
+| `hasMore()`, `count()` | there is a page after this one; items on this page |
+| `toArray()` | the JSON shape as an array |
+
+A page after the last one has empty `data` (and skips the page query); an empty result is
+`{"data": [], "page": 1, "perPage": 20, "total": 0, "lastPage": 1}`.
 
 ## Migrations
 

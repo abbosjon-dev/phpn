@@ -3,6 +3,7 @@
 //   db()->table('task', id: 'pk', text: 'text', done: 'bool = false', created: 'now');
 //   db()->task->where('done', false)->latest()->page(2)->all();
 //   db()->task->create(text: 'Buy bread');   db()->task->update(3, done: true);
+//   db()->task->whereIn('id', [1, 2])->all();   db()->task->latest()->paginate(2, perPage: 20);
 
 namespace Phpn\Web;
 
@@ -16,6 +17,8 @@ final class Db
     public \PDO $pdo;
     /** @var array<string, array<string, string>> table -> column -> type (used to cast values on read) */
     public array $types = [];
+    /** number of statements run through sql() and the query builder (e.g. to check eager loading in tests) */
+    public int $queryCount = 0;
 
     public function __construct(public string $dsn)
     {
@@ -38,7 +41,7 @@ final class Db
      * Types: pk, text, int, float, bool, json, now (creation time, unix seconds); "?text" — nullable;
      * "bool = false", "int = 0", "text = 'new'" — default value.
      */
-    public function table(string $name, ...$cols): Query
+    public function table(string $__table, ...$cols): Query
     {
         $defs = [];
         $types = [];
@@ -73,19 +76,19 @@ final class Db
             }
             $defs[$col] = "\"$col\" $sql";
         }
-        $this->types[$name] = $types;
-        $this->pdo->exec("CREATE TABLE IF NOT EXISTS \"$name\" (" . implode(', ', $defs) . ')');
+        $this->types[$__table] = $types;
+        $this->pdo->exec("CREATE TABLE IF NOT EXISTS \"$__table\" (" . implode(', ', $defs) . ')');
         // migration: columns added later
         $have = [];
-        foreach ($this->pdo->query("PRAGMA table_info(\"$name\")")->fetchAll(\PDO::FETCH_ASSOC) as $c) {
+        foreach ($this->pdo->query("PRAGMA table_info(\"$__table\")")->fetchAll(\PDO::FETCH_ASSOC) as $c) {
             $have[$c['name']] = true;
         }
         foreach ($defs as $col => $d) {
             if (!isset($have[$col]) && $types[$col] !== 'pk') {
-                $this->pdo->exec("ALTER TABLE \"$name\" ADD COLUMN $d");
+                $this->pdo->exec("ALTER TABLE \"$__table\" ADD COLUMN $d");
             }
         }
-        return new Query($this, $name);
+        return new Query($this, $__table);
     }
 
     /** drop a table (migrations: down()) */
@@ -142,6 +145,7 @@ final class Db
     /** raw SQL: db()->sql('SELECT ... WHERE id = ?', [3]) */
     public function sql(string $sql, array $args = []): array
     {
+        $this->queryCount++;
         $st = $this->pdo->prepare($sql);
         $st->execute($args);
         return $st->fetchAll(\PDO::FETCH_ASSOC);
@@ -198,6 +202,21 @@ final class Query
         return $q;
     }
 
+    /** whereIn('id', [1, 2, 3]) — column IN (...); an empty list matches nothing */
+    public function whereIn(string $col, array $values): Query
+    {
+        $q = clone $this;
+        if (!$values) {
+            $q->where[] = '0 = 1';
+            return $q;
+        }
+        $q->where[] = "\"$col\" IN (" . implode(', ', array_fill(0, count($values), '?')) . ')';
+        foreach ($values as $v) {
+            $q->args[] = is_bool($v) ? (int)$v : $v;
+        }
+        return $q;
+    }
+
     /** text search (LIKE %s%) */
     public function search(string $col, string $text): Query
     {
@@ -242,6 +261,7 @@ final class Query
 
     private function run(string $sql, array $args): \PDOStatement
     {
+        $this->db->queryCount++;
         $st = $this->db->pdo->prepare($sql);
         $st->execute($args);
         return $st;
@@ -281,6 +301,16 @@ final class Query
             $out[] = $this->cast($row);
         }
         return $out;
+    }
+
+    /** one page of rows plus the total: db()->tasks->latest()->paginate(2, perPage: 20) — see \Phpn\Paginator */
+    public function paginate(int $page = 1, int $perPage = 20): \Phpn\Paginator
+    {
+        $page = max(1, $page);
+        $perPage = max(1, $perPage);
+        $total = $this->count();
+        $data = $total > ($page - 1) * $perPage ? $this->page($page, $perPage)->all() : [];
+        return new \Phpn\Paginator($data, $page, $perPage, $total);
     }
 
     public function first(): ?array
