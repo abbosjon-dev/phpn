@@ -483,6 +483,10 @@ final class App
     /** advance animations and timers by one step */
     private function tick(): void
     {
+        // background tasks: WebSocket messages, async http() results (their callbacks update stores)
+        if (\PhpnLoop::run()) {
+            $this->dirty = true;
+        }
         $now = microtime(true);
         foreach ($this->anims as $id => [$t0, $dur, $step, $ease, $done]) {
             $t = min(1.0, ($now - $t0) / $dur);
@@ -507,8 +511,8 @@ final class App
 
     private function pollTimeout(): int
     {
-        if ($this->anims !== []) {
-            return 16; // ~60 fps
+        if ($this->anims !== [] || \PhpnLoop::$busy > 0) {
+            return 16; // ~60 fps; also while async requests are in flight, so their results show up at once
         }
         $wait = 100.0;
         $now = microtime(true);

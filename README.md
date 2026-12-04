@@ -153,7 +153,7 @@ test('creates a task', function () {
 ```
 
 Generators: `phpn make:page`, `make:component`, `make:view`, `make:store`, `make:controller`, `make:model`,
-`make:migration`. Migrations: `phpn migrate`, `migrate:status`, `migrate:rollback`. Tests: `phpn test`. Hot reload: `phpn dev`.
+`make:request`, `make:migration`. Migrations: `phpn migrate`, `migrate:status`, `migrate:rollback`. Tests: `phpn test`. Hot reload: `phpn dev`.
 Full project: [`examples/tasks`](examples/tasks); layout: [Project](docs/project.md).
 
 ![Code and result](docs/screenshots/tasks-code.png)
@@ -162,12 +162,12 @@ Full project: [`examples/tasks`](examples/tasks); layout: [Project](docs/project
 
 | Target | Command | Output | Tests |
 |---|---|---|---|
-| Linux x86_64 | `phpn build main.php` | ELF | 39/39 (+ GC stress) |
+| Linux x86_64 | `phpn build main.php` | ELF | 42/42 (+ GC stress) |
 | Android ARM64 | `phpn apk`, `phpn aab` | APK, AAB, static binary | 35/35 (qemu) |
 | Windows x64 | `--target windows-x64` | static `.exe` | 35/35 (wine) |
 | macOS | `phpn build main.php` | Mach-O | 38/38 (CI) |
 | iOS (experimental) | `phpn ios` | Xcode project (XcodeGen), built on a Mac | CI: simulator build + launch |
-| Web | `--target web` | `.html` + `.js` + `.wasm` (canvas, IndexedDB, installable PWA) | 34/34 (node) |
+| Web | `--target web` | `.html` + `.js` + `.wasm` (canvas, IndexedDB, installable PWA) | 37/37 (node) |
 
 On ARM64/Windows, 4 tests are native-only (PostgreSQL/MySQL, `fork`); on the web, 5 (also sockets).
 

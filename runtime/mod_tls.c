@@ -3,6 +3,7 @@
  * or the Windows "ROOT" store. PHPN_TLS_INSECURE=1 — no verification (testing only). */
 #include "phpn.h"
 
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <mbedtls/ssl.h>
@@ -32,6 +33,11 @@ static mbedtls_entropy_context entropy;
 static mbedtls_ctr_drbg_context drbg;
 static mbedtls_x509_crt cas;
 static int ca_count = -1;
+/* mbedTLS is built without MBEDTLS_THREADING_C: every mbedTLS call is serialized by this lock (async requests run
+ * on worker threads, see mod_fetch_thread.c); the workers never hold it while waiting for the network */
+static pthread_mutex_t tls_mu = PTHREAD_MUTEX_INITIALIZER;
+#define LOCK() pthread_mutex_lock(&tls_mu)
+#define UNLOCK() pthread_mutex_unlock(&tls_mu)
 
 static void load_cas(void) {
     if (ca_count >= 0) return;
@@ -76,9 +82,18 @@ static Tls *conn_arg(Value v) {
 }
 
 /* __tls_connect(host, port, timeout) -> int (connection) | string (error message) */
+static Value tls_connect(Value *argv);
+
 PHPN_BUILTIN(__tls_connect) {
     (void)self_; (void)argc;
+    LOCK();
     load_cas();
+    Value r = tls_connect(argv);
+    UNLOCK();
+    return r;
+}
+
+static Value tls_connect(Value *argv) {
     Value h = S(ARG(0));
     char host[256], port[16];
     snprintf(host, sizeof host, "%.*s", (int)h.len, h.s->data);
@@ -122,12 +137,14 @@ PHPN_BUILTIN(__tls_write) {
     Tls *t = conn_arg(ARG(0));
     Value s = S(ARG(1));
     size_t off = 0;
+    LOCK();
     while (off < s.len) {
         int rc = mbedtls_ssl_write(&t->ssl, (const unsigned char *)s.s->data + off, s.len - off);
         if (rc == MBEDTLS_ERR_SSL_WANT_WRITE || rc == MBEDTLS_ERR_SSL_WANT_READ) continue;
-        if (rc < 0) return phpn_bool(false);
+        if (rc < 0) { UNLOCK(); return phpn_bool(false); }
         off += (size_t)rc;
     }
+    UNLOCK();
     return phpn_int((int64_t)off);
 }
 
@@ -139,8 +156,10 @@ PHPN_BUILTIN(__tls_read) {
     if (max <= 0) max = 65536;
     char *buf = malloc((size_t)max);
     int rc;
+    LOCK();
     do { rc = mbedtls_ssl_read(&t->ssl, (unsigned char *)buf, (size_t)max); }
     while (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE);
+    UNLOCK();
     Value r;
     if (rc == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || rc == 0) r = phpn_str("", 0);
     else if (rc < 0) r = phpn_bool(false);
@@ -154,11 +173,114 @@ PHPN_BUILTIN(__tls_close) {
     int64_t i = phpn_to_int(ARG(0));
     if (i < 1 || (size_t)i > n_conns || !conns[i - 1]) return PHPN_NULL;
     Tls *t = conns[i - 1];
+    LOCK();
     mbedtls_ssl_close_notify(&t->ssl);
     mbedtls_ssl_free(&t->ssl);
     mbedtls_ssl_config_free(&t->conf);
     mbedtls_net_free(&t->net);
+    UNLOCK();
     free(t);
     conns[i - 1] = NULL;
     return PHPN_NULL;
+}
+
+/* ---- async https:// (mod_fetch_thread.c): runs on a worker thread, on a connected non-blocking socket.
+ * mbedTLS calls happen under tls_mu; waiting for the socket (WANT_READ/WANT_WRITE) happens outside it. */
+typedef struct FetchJob FetchJob;
+typedef int (*FetchWait)(FetchJob *job, int fd, int wr);
+extern int (*phpn_fetch_tls_hook)(FetchJob *job, int fd, FetchWait wait);
+extern void (*phpn_fetch_tls_init)(void);
+const char *phpn_fetch_job_host(FetchJob *j);
+void phpn_fetch_job_error(FetchJob *j, const char *msg);
+void phpn_fetch_job_append(FetchJob *j, const char *p, size_t n);
+void phpn_fetch_job_request(FetchJob *j, const char **req, size_t *len);
+
+static void job_err(FetchJob *job, const char *what, int rc) {
+    char b[160], m[256];
+    mbedtls_strerror(rc, b, sizeof b);
+    snprintf(m, sizeof m, "TLS %s: %s", what, b);
+    phpn_fetch_job_error(job, rc == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED && !ca_count ? "TLS: CA certificates not found (PHPN_CA_FILE)" : m);
+}
+
+static int tls_job(FetchJob *job, int fd, FetchWait wait) {
+    mbedtls_net_context net;
+    mbedtls_ssl_context ssl;
+    mbedtls_ssl_config conf;
+    net.fd = fd; /* closed by the caller */
+    LOCK();
+    mbedtls_ssl_init(&ssl);
+    mbedtls_ssl_config_init(&conf);
+    mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
+    const char *ins = getenv("PHPN_TLS_INSECURE");
+    if (ins && *ins == '1') {
+        mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_NONE);
+    } else {
+        mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+        mbedtls_ssl_conf_ca_chain(&conf, &cas, NULL);
+    }
+    mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &drbg);
+    mbedtls_ssl_setup(&ssl, &conf);
+    mbedtls_ssl_set_hostname(&ssl, phpn_fetch_job_host(job));
+    mbedtls_ssl_set_bio(&ssl, &net, mbedtls_net_send, mbedtls_net_recv, NULL); /* the socket is non-blocking */
+    UNLOCK();
+    int rc, result = -1;
+    /* handshake */
+    for (;;) {
+        LOCK(); rc = mbedtls_ssl_handshake(&ssl); UNLOCK();
+        if (rc == 0) break;
+        if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            if (wait(job, fd, rc == MBEDTLS_ERR_SSL_WANT_WRITE)) goto done;
+            continue;
+        }
+        job_err(job, "handshake", rc);
+        goto done;
+    }
+    /* request */
+    const char *req = NULL;
+    size_t len = 0, off = 0;
+    phpn_fetch_job_request(job, &req, &len);
+    while (off < len) {
+        LOCK(); rc = mbedtls_ssl_write(&ssl, (const unsigned char *)req + off, len - off); UNLOCK();
+        if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            if (wait(job, fd, rc == MBEDTLS_ERR_SSL_WANT_WRITE)) goto done;
+            continue;
+        }
+        if (rc < 0) { job_err(job, "write", rc); goto done; }
+        off += (size_t)rc;
+    }
+    /* response: until the server closes the connection (HTTP/1.0) */
+    unsigned char buf[16384];
+    for (;;) {
+        LOCK(); rc = mbedtls_ssl_read(&ssl, buf, sizeof buf); UNLOCK();
+        if (rc > 0) { phpn_fetch_job_append(job, (const char *)buf, (size_t)rc); continue; }
+        if (rc == 0 || rc == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) break;
+        if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            if (wait(job, fd, rc == MBEDTLS_ERR_SSL_WANT_WRITE)) goto done;
+            continue;
+        }
+#ifdef MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET
+        if (rc == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) continue; /* TLS 1.3 */
+#endif
+        if (rc == MBEDTLS_ERR_NET_CONN_RESET) break; /* some servers close without close_notify */
+        job_err(job, "read", rc);
+        goto done;
+    }
+    result = 0;
+done:
+    LOCK();
+    mbedtls_ssl_free(&ssl);
+    mbedtls_ssl_config_free(&conf);
+    UNLOCK();
+    return result;
+}
+
+static void tls_job_init(void) {
+    LOCK();
+    load_cas();
+    UNLOCK();
+}
+
+__attribute__((constructor)) static void tls_register_async(void) {
+    phpn_fetch_tls_hook = tls_job;
+    phpn_fetch_tls_init = tls_job_init;
 }

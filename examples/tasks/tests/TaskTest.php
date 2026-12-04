@@ -32,3 +32,14 @@ test('saves, finds and deletes through the database', function () {
     expect($task->delete())->toBeTrue();
     expect(Task::find($task->id))->toBeNull();
 });
+
+test('validate() and errors() check RULES without throwing; fill() keeps to FILLABLE', function () {
+    $task = new Task(priority: 'urgent');
+    expect($task->validate())->toBeFalse();
+    expect($task->errors())->toBe(['title' => 'title is required', 'priority' => 'priority must be one of: low, normal, high']);
+    $task->fill(['title' => 'Ok', 'priority' => 'low', 'id' => 7, 'created' => 1]);
+    expect($task->validate())->toBeTrue();
+    expect($task->errors())->toBe([]);
+    expect($task->id)->toBe(0);
+    expect($task->created)->toBe(0);
+});

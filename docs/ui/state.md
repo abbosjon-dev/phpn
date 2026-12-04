@@ -53,6 +53,21 @@ Public store properties are observed state: they are also preserved when `phpn d
 The screen is rebuilt after every event (tap, text input), so `notify()` is not needed there. Call `$this->notify()` only after a
 timer, network or WebSocket response.
 
+Network calls from a store should not block the screen: use `http()->async()` and update the store in its callbacks
+(they run from the UI loop, so the change is drawn right away):
+
+```php
+public function load(): void
+{
+    $this->loading = true;
+    http()->async()->get('/api/tasks')
+        ->then(fn (array $data) => $this->tasks = $data)
+        ->finally(fn () => $this->loading = false);
+}
+```
+
+→ [Async requests](../network/http.md#async-requests)
+
 ## Async data
 
 ```smarty

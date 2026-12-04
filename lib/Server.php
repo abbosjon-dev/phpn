@@ -115,3 +115,104 @@ class Server extends Http\Server
         }
     }
 }
+
+/**
+ * Form request: validation (and authorization) of one endpoint's input, in its own class (phpn make:request StoreTaskRequest).
+ *
+ *   class StoreTaskRequest extends FormRequest
+ *   {
+ *       public function rules(): array { return ['title' => 'required|max:200', 'priority' => 'in:low,normal,high']; }
+ *       public function authorize(): bool { return bearer($this->request) !== null; }    // optional: false -> 403
+ *       public function messages(): array { return ['title.required' => 'Give the task a title']; }  // optional
+ *   }
+ *
+ *   public function store(StoreTaskRequest $req): Task { return Task::create($req->validated()); }
+ *
+ * A controller parameter typed with a FormRequest subclass is built and validated before the method is called:
+ * authorize() false -> 403 {"error": "Forbidden"}; invalid -> 422 {"error": "Validation failed", "errors": {...}}.
+ * Rules use the validate_rules() syntax ($r->validate(), form(), Model::RULES).
+ */
+abstract class FormRequest
+{
+    public Request $request;
+    /** @var array<string, mixed> cleaned values of the fields in rules() */
+    protected array $validatedData = [];
+    /** @var array<string, string> */
+    protected array $failures = [];
+
+    /** field -> rules ('required|max:200') */
+    abstract public function rules(): array;
+
+    /** false -> 403 Forbidden */
+    public function authorize(): bool
+    {
+        return true;
+    }
+
+    /** custom messages: 'title.required' => '...' (one rule) or 'title' => '...' (any rule of the field) */
+    public function messages(): array
+    {
+        return [];
+    }
+
+    /** the data that is validated (default: query + form/JSON body); override to adjust input first */
+    public function data(): array
+    {
+        return $this->request->all();
+    }
+
+    /** @internal called by the generated controller binding: build from the request, authorize, validate */
+    public function resolve(Request $r): static
+    {
+        $this->request = $r;
+        if (!$this->authorize()) {
+            throw new Http\HttpError('Forbidden', 403);
+        }
+        if (!$this->check()) {
+            throw Http\HttpError::validation($this->failures);
+        }
+        return $this;
+    }
+
+    /** validates without throwing; errors() has the messages */
+    public function check(): bool
+    {
+        [$out, $errors, $failed] = validate_rules($this->data(), $this->rules());
+        $custom = $this->messages();
+        foreach ($errors as $field => $msg) {
+            $errors[$field] = $custom[$field . '.' . ($failed[$field] ?? '')] ?? $custom[$field] ?? $msg;
+        }
+        $this->validatedData = $out;
+        $this->failures = $errors;
+        return !$errors;
+    }
+
+    /** cleaned values of the fields in rules() (cast: int, float, bool); absent optional fields are left out */
+    public function validated(): array
+    {
+        return $this->validatedData;
+    }
+
+    /** @return array<string, string> field -> message */
+    public function errors(): array
+    {
+        return $this->failures;
+    }
+
+    /** one validated value */
+    public function get(string $key, mixed $default = null): mixed
+    {
+        return $this->validatedData[$key] ?? $default;
+    }
+
+    /** raw input (not only the validated fields) */
+    public function input(string $key, mixed $default = null): mixed
+    {
+        return $this->request->input($key, $default);
+    }
+
+    public function all(): array
+    {
+        return $this->request->all();
+    }
+}

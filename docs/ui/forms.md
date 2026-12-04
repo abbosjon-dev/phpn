@@ -36,11 +36,13 @@ on submit.
 
 ## Rules
 
-The same rules as `$r->validate()` on the server (`validate_rules()`): one rule set works on both sides.
+The same rules as `$r->validate()`, form requests and `Model::RULES` on the server (`validate_rules()`): one rule set
+works on both sides.
 
 | Rule | Check |
 |---|---|
 | `required`, `accepted` | not empty / accepted |
+| `nullable` | documents that an empty value is allowed (empty values are only checked by `required`) |
 | `int`, `float`, `bool`, `string` | type (the result is cast to it) |
 | `min:N`, `max:N` | length or numeric value |
 | `email`, `url`, `date` (`Y-m-d`) | format |

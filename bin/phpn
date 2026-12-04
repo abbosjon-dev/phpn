@@ -19,6 +19,7 @@ Project:
   phpn make:store <Name>        app/Stores/Name.php        (state store)
   phpn make:controller <Name>   app/Controllers/Name.php   (server handlers)
   phpn make:model <Name>        app/Models/Name.php        (Phpn\Model: Name::all(), find(), create(), save())
+  phpn make:request <Name>      app/Http/Requests/Name.php (Phpn\FormRequest: rules(), authorize(), validated())
   phpn make:migration <name>    database/migrations/<date>_<name>.php  (runs once when the database opens)
   phpn migrate [dir] [--db path]           Run pending migrations (db: PHPN_DB, server.php db: '...', or app.db)
   phpn migrate:rollback [dir] [--db path]  Undo the last batch of migrations
@@ -36,7 +37,7 @@ Run and build (defaults to main.php if no file is given):
      apk/aab options: --package com.example.app  --icon icon.png  --version-code 2  --version-name 1.1
        --permission CAMERA (repeatable)  --keystore release.jks --alias key  (passwords: PHPN_KS_PASS, PHPN_KEY_PASS)
   phpn ios <file.php> [-o Dir] [--name "App"] [--bundle-id com.example.app]   Xcode project (experimental, needs a Mac)
-     ios options: --icon icon.png  --version-code 2  --version-name 1.1  --pcre2-src pcre2-10.44 (preg_* support)
+     ios options: --icon icon.png  --version-code 2  --version-name 1.1  --pcre2-src pcre2-10.44 (preg_* support)  --team TEAMID
 
 Tools:
   phpn check <file.php> [--format=json]   Check only (json: for editors)
@@ -490,7 +491,7 @@ try {
                 $a = array_shift($args);
                 if ($a === '-o') {
                     $out = array_shift($args) ?? fail('-o requires a value');
-                } elseif (in_array($a, ['--name', '--bundle-id', '--icon', '--version-code', '--version-name', '--pcre2-src'], true)) {
+                } elseif (in_array($a, ['--name', '--bundle-id', '--icon', '--version-code', '--version-name', '--pcre2-src', '--team'], true)) {
                     $key = lcfirst(str_replace('-', '', ucwords(substr($a, 2), '-')));
                     $opt[$key] = array_shift($args) ?? fail("$a requires a value");
                 } elseif ($a === '-v') {
@@ -593,6 +594,7 @@ try {
         case 'make:store':
         case 'make:controller':
         case 'make:model':
+        case 'make:request':
         case 'make:migration':
             $name = array_shift($args) ?? fail("phpn $cmd <Name>");
             echo 'Created: ', Phpn\Scaffold::make(substr($cmd, 5), $name, projectDir()), "\n";

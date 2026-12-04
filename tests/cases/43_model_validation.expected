@@ -1,0 +1,22 @@
+valid: false {"title":"title is required","priority":"priority must be one of: low, normal, high","due":"due must be a valid date (YYYY-MM-DD)"}
+valid: true []
+save: 422 Validation failed {"title":"title must be at most 20 characters"}
+create: 422 {"errors":{"due":"due must be a valid date (YYYY-MM-DD)"}}
+rows after failures: 0
+fillable: id=1 done=false project=0 created>7=true
+update: {"title":"title is required"} stored=Plan
+updated: Plan B done=false
+forced: true fill: false
+guarded: id=1 owner=""
+project: {"name":"name must be at least 2 characters"}
+relation: project_id=1
+POST /projects/1/tasks -> 201 {"task":{"id":3,"project_id":1,"title":"Write docs","priority":"normal","due":null,"done":false},"validated":{"title":"Write docs","estimate":3},"estimate":3,"raw":"n"}
+POST /projects/1/tasks -> 422 {"error":"Validation failed","errors":{"title":"Give the task a title","priority":"priority must be one of: low, normal, high","estimate":"estimate: whole hours, at least 1"}}
+POST /projects/1/tasks -> 403 {"error":"Forbidden"}
+POST /projects/404/tasks -> 404 {"error":"Not found"}
+GET /tasks/1 -> 200 {"id":1,"project_id":0,"title":"Plan B","priority":"normal","due":null,"done":false}
+GET /tasks/12345 -> 404 {"error":"Not found"}
+GET /find/1 -> 200 {"found":true,"title":"Plan B"}
+GET /find/12345 -> 200 {"found":false,"title":null}
+PUT /tasks/1 -> 200 {"id":1,"project_id":0,"title":"Renamed","priority":"normal","due":null,"done":false}
+PUT /tasks/1 -> 422 {"error":"Validation failed","errors":{"priority":"priority must be one of: low, normal, high"}}

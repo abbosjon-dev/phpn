@@ -1,0 +1,4 @@
+load: start
+load: returned at once
+tap: loading=true
+loaded: feed (frames while loading: 5+, taps: 1)

@@ -41,6 +41,40 @@ function __fetch_send(string $method, string $url, array $headers, ?string $body
     return [$status, $hd, substr((string)$raw, $hs)];
 }
 
+/** async (http()->async()): curl_multi, http:// and https://, advanced by the event loop — returns a request id */
+function __fetch_start(string $method, string $url, array $headers, ?string $body, float $timeout): int
+{
+    $hl = [];
+    foreach ($headers as $k => $v) {
+        $hl[] = "$k: $v";
+    }
+    return __curl_async_start($method, $url, $hl, $body, $timeout);
+}
+
+/** null while in flight, then [status, headers, body, error] (status 0 — network error) */
+function __fetch_poll(int $id, string $url): ?array
+{
+    $r = __curl_async_poll($id);
+    if ($r === null) {
+        return null;
+    }
+    if (is_string($r) || $r[3] !== '') {
+        return [0, [], '', 'Network error: ' . (is_string($r) ? $r : $r[3])];
+    }
+    return [(int)$r[0], __fetch_headers((string)$r[1]), (string)$r[2], ''];
+}
+
+function __fetch_cancel(int $id): void
+{
+    __curl_async_cancel($id);
+}
+
+/** console wait(): sleep until a socket is ready (at most $ms) */
+function __fetch_idle(int $ms): void
+{
+    __curl_async_wait($ms);
+}
+
 /** web target (browser fetch/WebSocket, see fetch_web.php) */
 function __net_web(): bool
 {

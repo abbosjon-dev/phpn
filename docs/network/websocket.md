@@ -21,7 +21,7 @@ $ws->close();
 | `ws($url, json: false)` | do not decode JSON automatically |
 | `poll()`, `wait($sec)` | manual polling (for programs without UI) |
 
-Non-blocking: in a UI app it is polled every frame. In a console/server program use `PhpnLoop::run()` or `$ws->wait(1)`.
+Non-blocking: in a UI app it is polled every frame. In a console/server program use `PhpnLoop::run()` (one pass) or `$ws->wait(1)`.
 It reconnects automatically after a disconnect and answers pings with pongs.
 
 ## Server side

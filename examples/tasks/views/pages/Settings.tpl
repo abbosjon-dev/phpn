@@ -1,5 +1,4 @@
 {use TaskStore as $store}
-{state $result = ''}
 
 {scaffold}
     {appbar title=t('settings.title') back}
@@ -24,8 +23,13 @@
         {card gap=10}
             {text bold}{'sync.title'|t}{/text}
             {input bind=$store->server label=t('sync.address') full}
-            {button primary full icon=check click=sync}{'sync.button'|t}{/button}
-            {if $result}{text size=13 muted}{$result}{if $store->syncedAt} · {$store->syncedAt}{/if}{/text}{/if}
+            {* async: the request runs in the background, the spinner keeps turning *}
+            {button primary full icon=check click={$store->startSync()}}{'sync.button'|t}{/button}
+            {if $store->syncing}
+                {spinner size=20}
+            {elseif $store->syncResult}
+                {text size=13 muted}{$store->syncResult}{if $store->syncedAt} · {$store->syncedAt}{/if}{/text}
+            {/if}
             {divider}
             {toggle label=t('sync.live') value=$store->live change={$store->setLive($value)}}
             {if $store->live}
@@ -35,14 +39,3 @@
         {text muted size=12 align=center}phpn · one codebase, every platform{/text}
     {/body}
 {/scaffold}
-
-{script}
-function sync(): void
-{
-    try {
-        $result = $store->sync();
-    } catch (FetchError $e) {
-        $result = $e->offline() ? t('sync.unreachable') : t('sync.error', message: $e->getMessage());
-    }
-}
-{/script}

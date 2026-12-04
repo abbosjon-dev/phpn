@@ -215,6 +215,59 @@ public function index(int $page = 1, string $q = ''): Paginator      // use Phpn
 A page after the last one has empty `data` (and skips the page query); an empty result is
 `{"data": [], "page": 1, "perPage": 20, "total": 0, "lastPage": 1}`.
 
+### Validation
+
+`const RULES` lists the rules a model must satisfy, in the same syntax as `$r->validate()`, form requests and
+`form()` (one engine: `validate_rules()`). `save()`, `create()` and `update()` check them before writing and throw
+`Phpn\Http\HttpError` with status 422 — the server turns it into the usual response:
+
+```php
+class Task extends Model
+{
+    const RULES = ['title' => 'required|string|max:200', 'priority' => 'in:low,normal,high', 'due' => 'nullable|date'];
+
+    public string $title = '';
+    public string $priority = 'normal';
+    public string $due = '';
+}
+```
+
+```json
+422 {"error": "Validation failed", "errors": {"title": "title is required"}}
+```
+
+The rules see the model's current values (properties not given keep their defaults). An empty value (`null`, `''`)
+is checked only by `required`; `nullable` just documents that. Nothing is written when validation fails.
+
+| Method | Meaning |
+|---|---|
+| `$task->validate()` | check `RULES` without throwing: `true` / `false` |
+| `$task->errors()` | `field => message` from the last `validate()` / `save()` (`[]` when valid) |
+| `$e->errors()` | the same map on the thrown `HttpError` (`$e->data['errors']`) |
+
+Outside a server (a desktop app, a script) catch `HttpError` or call `validate()` first.
+
+### Mass assignment
+
+`create($array)`, `fill($array)` and `update($array)` take only the columns a model allows, so request data can be
+passed straight in:
+
+```php
+const FILLABLE = ['title', 'priority', 'due', 'done'];   // only these columns
+const GUARDED = ['id', 'owner_id'];                       // or: every column except these (used when FILLABLE is empty)
+```
+
+```php
+$task->update($r->all());          // {"title": "x", "id": 1, "created": 0} — id and created are ignored
+Task::create($req->validated());   // a form request's cleaned fields
+```
+
+- The default is `GUARDED = ['id']`: without `FILLABLE`, every column except `id` is fillable.
+- Unknown keys (no such property) are always ignored.
+- Trusted code bypasses the filter: named constructor arguments (`new Task(done: true)`), property assignment,
+  `forceFill([...])` and the foreign key a relation sets (`$project->tasks()->create([...])`).
+- `Task::fillable($data)` returns the part of `$data` that mass assignment would keep.
+
 ## Migrations
 
 Schema changes live in `database/migrations/`, one class per file. Files run in name order (the name starts with a

@@ -153,6 +153,8 @@ final class Bootstrap
     /**
      * [XController::class, 'method'] -> Site::$handlers['App\...\XController::method'] = fn (Request $r) => ...
      * Parameters by name: Request -> the request, a path parameter ({id}) or a query/JSON field, array -> the whole body.
+     * By type: a Phpn\FormRequest subclass -> built and validated (403 / 422) before the call;
+     * a Phpn\Model subclass -> route model binding: {task} (or {id}) -> Task::findOrFail() (404; ?Task -> null).
      * Middleware: if X::class has a static handle() method — Site::$middleware.
      */
     private static function handlers(Project $proj, string $entry): string
@@ -174,7 +176,8 @@ final class Bootstrap
                 $seen["$full::$method"] = true;
                 $info = $proj->methods[$full][$method]
                     ?? throw new CompileError("handler not found: $full::$method (does app/ contain this class with a public method?)", $f);
-                $call = ($info['static'] ? "\\$full::$method" : "(new \\$full())->$method") . '(' . self::inject($info['params']) . ')';
+                $call = ($info['static'] ? "\\$full::$method" : "(new \\$full())->$method") . '('
+                    . self::inject($info['params'], $proj, $proj->imports[$proj->classFiles[$full] ?? ''] ?? []) . ')';
                 $code .= '\\Phpn\\Web\\Site::$handlers[' . var_export("$full::$method", true) . "] = fn (\\Phpn\\Http\\Request \$r): mixed => $call;\n";
             }
             // middleware: X::class, classes with a static handle(Request $r, callable $next) method
@@ -191,7 +194,7 @@ final class Bootstrap
         return $code;
     }
 
-    private static function inject(array $params): string
+    private static function inject(array $params, Project $proj, array $imports): string
     {
         $args = [];
         foreach ($params as $p) {
@@ -200,6 +203,18 @@ final class Bootstrap
             if (in_array($t, ['Request', 'Phpn\\Http\\Request'], true)) {
                 $args[] = '$r';
                 continue;
+            }
+            if (!in_array(strtolower($t), ['', 'int', 'float', 'string', 'bool', 'array', 'mixed'], true)) {
+                $cls = $proj->fqcn($t, $imports);
+                if ($proj->isA($cls, 'Phpn\\FormRequest')) {
+                    $args[] = "(new \\$cls())->resolve(\$r)";
+                    continue;
+                }
+                if ($proj->isA($cls, 'Phpn\\Model')) {
+                    $key = "(\$r->params['$name'] ?? \$r->params['id'] ?? '')";
+                    $args[] = str_starts_with($p['type'], '?') ? "\\$cls::find($key)" : "\\$cls::findOrFail($key)";
+                    continue;
+                }
             }
             $def = $p['def'] ?? 'null';
             $fromBody = $t === 'array' ? '$r->all()' : "\$r->input('$name', $def)";

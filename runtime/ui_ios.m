@@ -12,6 +12,8 @@
  * Coordinates: UIKit points * screen scale = physical pixels (ui_scale = UIScreen.scale, so logical px == points).
  * The content view covers the safe area (minus the on-screen keyboard); the margins are filled with the colors of
  * the frame's top/bottom rows so the app looks edge-to-edge.
+ * Input: first finger -> down/move/up (as on Android); two fingers -> "pinch" {x, y, scale}; iPad trackpad / mouse
+ * wheel -> "scroll" {x, y, dy}; iPad pointer hover -> "move"; hardware and on-screen keyboard -> "key".
  * Written for ARC (the exported Xcode project enables CLANG_ENABLE_OBJC_ARC). */
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
@@ -19,16 +21,19 @@
 #include "ui_platform.h"
 
 #include <errno.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
 #include <time.h>
+#include <unistd.h>
 
 typedef struct {
     char type[8];
     double x, y;
+    double d;        /* scroll: dy (lines, + = down); pinch: scale factor since the previous pinch event */
     const char *key; /* static string (key name) or NULL */
     char *text;      /* malloc'd UTF-8 text or NULL */
     bool ctrl;
@@ -90,6 +95,30 @@ static void push_pointer(const char *type, double x, double y) {
     pthread_mutex_unlock(&mu);
 }
 
+/* scroll (trackpad / mouse wheel) and pinch: consecutive events are merged, so a slow app thread gets one event
+ * with the summed dy / multiplied scale instead of a backlog */
+static void push_gesture(const char *type, double x, double y, double d) {
+    pthread_mutex_lock(&mu);
+    bool scroll = !strcmp(type, "scroll");
+    if (q_len > 0) {
+        IosEv *last = &queue[(q_head + q_len - 1) % QMAX];
+        if (!strcmp(last->type, type)) {
+            last->x = x;
+            last->y = y;
+            last->d = scroll ? last->d + d : last->d * d;
+            pthread_mutex_unlock(&mu);
+            return;
+        }
+    }
+    IosEv e = {0};
+    strncpy(e.type, type, sizeof e.type - 1);
+    e.x = x;
+    e.y = y;
+    e.d = d;
+    push_locked(e);
+    pthread_mutex_unlock(&mu);
+}
+
 static void push_key(const char *key, const char *text, bool ctrl) {
     IosEv e = {0};
     strcpy(e.type, "key");
@@ -100,8 +129,11 @@ static void push_key(const char *key, const char *text, bool ctrl) {
 }
 
 /* ---------- PHPN_UI_SCRIPT: scripted input for automated runs (CI in the simulator) ----------
- * Same commands as the headless backend (tap X Y, down/move/up X Y, text ..., key NAME, wait MS, back),
- * coordinates in points. Events go into the same queue as real touches and keys. */
+ * Same commands as the headless backend, coordinates in points:
+ *   tap X Y · down/move/up X Y · swipe X1 Y1 X2 Y2 [MS] (down, moves every ~16 ms, up) · scroll X Y DY (wheel, lines)
+ *   pinch X Y SCALE · text ... · key NAME · wait MS · back · mark NAME (prints "[ui] mark NAME" to stderr, so a
+ *   driver such as CI can take a screenshot at that point; "shot" is ignored here — use simctl io screenshot).
+ * Events go into the same queue as real touches and keys. */
 
 static const char *script_key(const char *name) {
     static const char *names[] = {"Enter", "Backspace", "Tab", "Escape", "Left", "Right", "Up", "Down", "Delete", "Home", "End"};
@@ -130,6 +162,26 @@ static void *script_thread(void *arg) {
                 push_pointer("up", a * s, b * s);
                 push_pointer("move", -1000, -1000);
             }
+        } else if (!strcmp(cmd, "swipe")) {
+            double x1 = 0, y1 = 0, x2 = 0, y2 = 0, ms = 300, s = screen_scale > 0 ? screen_scale : 1;
+            sscanf(rest, "%lf %lf %lf %lf %lf", &x1, &y1, &x2, &y2, &ms);
+            int n = ms > 16 ? (int)(ms / 16) : 1;
+            push_pointer("down", x1 * s, y1 * s);
+            for (int i = 1; i <= n; i++) {
+                usleep((useconds_t)(ms * 1000 / n));
+                push_pointer("move", (x1 + (x2 - x1) * i / n) * s, (y1 + (y2 - y1) * i / n) * s);
+            }
+            push_pointer("up", x2 * s, y2 * s);
+            push_pointer("move", -1000, -1000);
+        } else if (!strcmp(cmd, "scroll") || !strcmp(cmd, "pinch")) {
+            double d = 1, s = screen_scale > 0 ? screen_scale : 1;
+            sscanf(rest, "%lf %lf %lf", &a, &b, &d);
+            push_gesture(cmd, a * s, b * s, d);
+        } else if (!strcmp(cmd, "mark")) {
+            fprintf(stderr, "[ui] mark %s\n", rest);
+            continue;
+        } else if (!strcmp(cmd, "shot")) {
+            continue;
         } else if (!strcmp(cmd, "text")) {
             push_key(NULL, rest, false);
         } else if (!strcmp(cmd, "key")) {
@@ -178,6 +230,18 @@ static UIColor *color_of(uint32_t p) {
 @property (nonatomic) UIReturnKeyType returnKeyType;
 @end
 
+/* Touch tracking (main thread only). Like Android, the first finger drives down/move/up (drag-to-scroll, swipe,
+ * long press and pull-to-refresh are built from those in lib/Ui.php / lib/View.php). A second finger turns the
+ * gesture into a pinch: the first finger's gesture ends with an "up" off-screen (so nothing is clicked), then
+ * "pinch" events {x, y, scale} follow until every finger is lifted. UITouch objects are not retained — only their
+ * addresses are kept, as identities, for the duration of one touch sequence. */
+static const void *touch1 = NULL, *touch2 = NULL;
+static CGPoint touch1_at, touch2_at;
+static bool pinching = false;
+static double pinch_dist = 0;
+
+static double dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); }
+
 @implementation PhpnView
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -189,32 +253,131 @@ static UIColor *color_of(uint32_t p) {
         self.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
         self.keyboardType = UIKeyboardTypeDefault;
         self.returnKeyType = UIReturnKeyDefault;
-        self.multipleTouchEnabled = NO;
+        self.multipleTouchEnabled = YES; /* second finger: pinch */
         self.opaque = YES;
         self.layer.contentsGravity = kCAGravityResize;
         self.layer.magnificationFilter = kCAFilterNearest;
         self.layer.contentsScale = screen_scale;
+        if (@available(iOS 13.4, *)) {
+            /* iPad trackpad / mouse wheel: two-finger scrolling arrives as a pan gesture with no touches */
+            UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(phpnScroll:)];
+            pan.allowedScrollTypesMask = UIScrollTypeMaskAll;
+            pan.maximumNumberOfTouches = 0; /* scroll events only — finger drags stay ordinary touches */
+            pan.cancelsTouchesInView = NO; /* never delays or steals finger touches */
+            pan.delaysTouchesEnded = NO;
+            [self addGestureRecognizer:pan];
+        }
+        if (@available(iOS 13.0, *)) {
+            /* iPad pointer (trackpad / mouse) hovering without a click: "move" events, like a desktop mouse */
+            UIHoverGestureRecognizer *hover = [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(phpnHover:)];
+            [self addGestureRecognizer:hover];
+        }
     }
     return self;
 }
 
+/* trackpad/wheel: translation since the last callback -> "scroll" with dy in lines (+ = down), same scale as the
+ * Cocoa backend for precise deltas (points / 40); on release a short coast from the gesture's velocity */
+- (void)phpnScroll:(UIPanGestureRecognizer *)g {
+    CGPoint p = [g locationInView:self];
+    CGPoint tr = [g translationInView:self];
+    [g setTranslation:CGPointZero inView:self];
+    double s = screen_scale;
+    if (tr.y != 0) push_gesture("scroll", p.x * s, p.y * s, -tr.y / 40.0);
+    if (g.state == UIGestureRecognizerStateEnded) {
+        double v = [g velocityInView:self].y; /* points per second */
+        if (fabs(v) > 200) push_gesture("scroll", p.x * s, p.y * s, -fmax(-3000.0, fmin(3000.0, v * 0.35)) / 56.0);
+    }
+}
+
+- (void)phpnHover:(UIGestureRecognizer *)g {
+    if (touch1) return; /* a touch is in progress */
+    if (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged) {
+        CGPoint p = [g locationInView:self];
+        push_pointer("move", p.x * screen_scale, p.y * screen_scale);
+    } else if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
+        push_pointer("move", -1000, -1000);
+    }
+}
+
 - (BOOL)canBecomeFirstResponder { return YES; }
 
-/* ---- touches: first finger only, physical pixels relative to the content view ---- */
-- (void)touch:(NSSet<UITouch *> *)touches type:(const char *)type {
-    UITouch *t = touches.anyObject;
-    if (!t) return;
-    CGPoint p = [t locationInView:self];
-    push_pointer(type, p.x * screen_scale, p.y * screen_scale);
-}
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { (void)event; [self touch:touches type:"down"]; }
-- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { (void)event; [self touch:touches type:"move"]; }
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+/* ---- touches: physical pixels relative to the content view ---- */
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
-    [self touch:touches type:"up"];
-    push_pointer("move", -1000, -1000); /* finger lifted: no hover (like Android) */
+    double s = screen_scale;
+    for (UITouch *t in touches) {
+        const void *id_ = (__bridge const void *)t;
+        CGPoint p = [t locationInView:self];
+        if (!touch1) { /* first finger of a new sequence */
+            touch1 = id_;
+            touch1_at = p;
+            pinching = false;
+            push_pointer("down", p.x * s, p.y * s);
+        } else if (!touch2) { /* second finger: the single-finger gesture ends, a pinch starts */
+            touch2 = id_;
+            touch2_at = p;
+            pinch_dist = dist(touch1_at, touch2_at);
+            if (!pinching) push_pointer("up", -1000, -1000); /* off-screen: no click, ends drags/swipes/long presses */
+            pinching = true;
+        } /* third and later fingers are ignored */
+    }
 }
-- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self touchesEnded:touches withEvent:event]; }
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    bool moved1 = false, moved2 = false;
+    for (UITouch *t in touches) {
+        const void *id_ = (__bridge const void *)t;
+        if (id_ == touch1) { touch1_at = [t locationInView:self]; moved1 = true; }
+        else if (id_ == touch2) { touch2_at = [t locationInView:self]; moved2 = true; }
+    }
+    double s = screen_scale;
+    if (!pinching) {
+        if (moved1) push_pointer("move", touch1_at.x * s, touch1_at.y * s);
+    } else if (touch1 && touch2 && (moved1 || moved2)) {
+        double d = dist(touch1_at, touch2_at);
+        if (pinch_dist > 1 && d > 1 && fabs(d - pinch_dist) >= 0.5) {
+            push_gesture("pinch", (touch1_at.x + touch2_at.x) / 2 * s, (touch1_at.y + touch2_at.y) / 2 * s, d / pinch_dist);
+            pinch_dist = d;
+        }
+    }
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self phpnTouchesFinished:touches event:event cancelled:NO]; }
+/* cancelled by the system (incoming call, Control Center swipe...): end the gesture without a click */
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self phpnTouchesFinished:touches event:event cancelled:YES]; }
+
+- (void)phpnTouchesFinished:(NSSet<UITouch *> *)touches event:(UIEvent *)event cancelled:(BOOL)cancelled {
+    double s = screen_scale;
+    for (UITouch *t in touches) {
+        const void *id_ = (__bridge const void *)t;
+        if (id_ == touch1) {
+            if (cancelled && !pinching) {
+                push_pointer("up", -1000, -1000);
+            } else if (!pinching) {
+                CGPoint p = [t locationInView:self];
+                push_pointer("up", p.x * s, p.y * s);
+            }
+            push_pointer("move", -1000, -1000); /* finger lifted: no hover (like Android) */
+            touch1 = NULL;
+        } else if (id_ == touch2) {
+            touch2 = NULL;
+        }
+    }
+    /* the sequence is over when no finger is left on the view; until then a pinch stays a pinch */
+    bool any = false;
+    for (UITouch *t in [event touchesForView:self])
+        if (t.phase != UITouchPhaseEnded && t.phase != UITouchPhaseCancelled) any = true;
+    if (!any) {
+        touch1 = touch2 = NULL;
+        pinching = false;
+    } else if (!touch1 && touch2) { /* the first finger left mid-pinch: the other one becomes the first */
+        touch1 = touch2;
+        touch1_at = touch2_at;
+        touch2 = NULL;
+    }
+}
 
 /* ---- UIKeyInput: on-screen keyboard and hardware keyboard text ---- */
 - (BOOL)hasText { return YES; } /* so Backspace is always delivered */
@@ -476,7 +639,11 @@ Value ui_plat_poll(int timeout_ms) {
         return v;
     }
     Value v = ui_event(e.type);
-    if (!strcmp(e.type, "key")) {
+    if (!strcmp(e.type, "scroll") || !strcmp(e.type, "pinch")) {
+        ui_event_set(v, "x", phpn_float(e.x / ui_scale));
+        ui_event_set(v, "y", phpn_float(e.y / ui_scale));
+        ui_event_set(v, !strcmp(e.type, "scroll") ? "dy" : "scale", phpn_float(e.d));
+    } else if (!strcmp(e.type, "key")) {
         ui_event_set(v, "key", e.key ? phpn_str_cstr(e.key) : PHPN_NULL);
         ui_event_set(v, "ctrl", phpn_bool(e.ctrl));
         if (e.text) ui_event_set(v, "text", phpn_str_cstr(e.text));

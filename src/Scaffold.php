@@ -13,6 +13,7 @@ namespace Phpn;
  *   phpn make:store <Name>        app/Stores/Name.php
  *   phpn make:controller <Name>   app/Controllers/Name.php
  *   phpn make:model <Name>        app/Models/Name.php
+ *   phpn make:request <Name>      app/Http/Requests/Name.php
  *   phpn make:migration <name>    database/migrations/<date>_<name>.php
  */
 final class Scaffold
@@ -368,6 +369,35 @@ final class Scaffold
                 }
 
                 PHP],
+            'request' => ["app/Http/Requests/$name.php", <<<PHP
+                <?php
+
+                namespace App\Http\Requests$sub;
+
+                use Phpn\FormRequest;
+
+                /** controller: public function store($short \$req) — validated before the call (403 / 422); \$req->validated() */
+                class $short extends FormRequest
+                {
+                    public function rules(): array
+                    {
+                        return ['name' => 'required|string|max:100'];
+                    }
+
+                    /** false -> 403 Forbidden (\$this->request is the Phpn\Http\Request) */
+                    public function authorize(): bool
+                    {
+                        return true;
+                    }
+
+                    /** custom messages: 'field.rule' or 'field' */
+                    public function messages(): array
+                    {
+                        return [];
+                    }
+                }
+
+                PHP],
             'migration' => ['database/migrations/' . date('Y_m_d_His') . "_$snake.php", <<<PHP
                 <?php
 
@@ -389,7 +419,7 @@ final class Scaffold
                 }
 
                 PHP],
-            default => throw new CompileError("make:$kind — unknown (page, component, view, store, controller, model, migration)"),
+            default => throw new CompileError("make:$kind — unknown (page, component, view, store, controller, model, request, migration)"),
         };
         $path = "$root/$rel";
         if (file_exists($path)) {

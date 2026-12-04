@@ -8,13 +8,15 @@ A module is linked automatically depending on what the source uses (`Driver::MOD
 | `view` | `.tpl`, `extends Store` | declarative UI | — |
 | `tpl` | template modifiers | `ago`, `money`, … | — |
 | `i18n` | `t('…')`, `\|t`, `\|date` | translations, formats | — |
-| `kit` | `filter()`, `group_by()` | helpers, `PhpnLoop` | — |
+| `kit` | `filter()`, `group_by()` | helpers | loop |
+| `loop` | `PhpnLoop` (required by `ui`, `kit`) | `PhpnLoop`: background tasks (WebSocket, async `http()`) | — |
 | `net` | `stream_socket_*`, `fsockopen` | sockets | `net.c` |
 | `url` | `parse_url`, `parse_str` | URL | — |
 | `http` | `Phpn\Http` | HTTP + WebSocket server | net, url |
 | `web` | `db()`, `abort()` | `db()`, `Site`, `Cors`, `Log` | pdo |
 | `fetch` | `http('…')`, `ws('…')` | HTTP/WS client, cache, queue | net + curl or tls |
 | `tls` | (chosen by fetch) | `https://` | `mod_tls.c`, mbedTLS |
+| `fetch_thread` | (chosen by fetch: tls/socket transports) | async `http()` worker threads | `mod_fetch_thread.c` |
 | `curl` | `curl_*()` | curl API | `mod_curl.c`, libcurl |
 | `pdo` | `PDO` | PDO | — |
 | `pdo_sqlite` | `'sqlite:'` | SQLite | `mod_sqlite.c`, libsqlite3 |

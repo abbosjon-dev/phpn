@@ -2,10 +2,14 @@
 
 namespace App\Controllers;
 
+use App\Http\Requests\StoreTaskRequest;
 use App\Models\Task;
 use Phpn\Http\Request;
 
-/** REST API: parameters are bound by name ({id} from the path, the rest from the query or JSON body) */
+/**
+ * REST API: parameters are bound by name ({id} from the path, the rest from the query or JSON body);
+ * a FormRequest parameter is validated before the call, a model parameter ({task}) is loaded by id (404 if missing).
+ */
 class TaskController
 {
     // GET /api/tasks?page=2&q=milk
@@ -15,33 +19,39 @@ class TaskController
     }
 
     // POST /api/tasks  {"title": "..."}  -> 201
-    public function store(Request $r): Task
+    public function store(StoreTaskRequest $req): Task
     {
-        $d = $r->validate(title: 'required|max:200', priority: 'in:low,normal,high', due: 'date');
-        $task = Task::create(title: $d['title'], priority: $d['priority'] ?? 'normal', due: $d['due'] ?? '');
+        $task = Task::create($req->validated());
         broadcast('/live', ['type' => 'created', 'title' => $task->title]);
         return $task;
     }
 
-    // not found -> 404
-    public function show(int $id): ?Task
+    // not found -> 404 (route model binding)
+    public function show(Task $task): Task
     {
-        return Task::find($id);
+        return $task;
     }
 
-    public function toggle(int $id): Task
+    // PUT /api/tasks/{task}  — mass assignment: only Task::FILLABLE columns, checked against Task::RULES
+    public function update(Task $task, Request $r): Task
     {
-        $task = Task::findOrFail($id);
+        $task->update($r->all());
+        broadcast('/live', ['type' => 'updated', 'id' => $task->id]);
+        return $task;
+    }
+
+    public function toggle(Task $task): Task
+    {
         $task->update(done: !$task->done);
-        broadcast('/live', ['type' => 'updated', 'id' => $id]);
+        broadcast('/live', ['type' => 'updated', 'id' => $task->id]);
         return $task;
     }
 
     // -> 204
-    public function destroy(int $id): bool
+    public function destroy(Task $task): bool
     {
-        Task::findOrFail($id)->delete();
-        broadcast('/live', ['type' => 'deleted', 'id' => $id]);
+        $task->delete();
+        broadcast('/live', ['type' => 'deleted', 'id' => $task->id]);
         return true;
     }
 }

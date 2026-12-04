@@ -34,7 +34,9 @@ final class Driver
      */
     private const MODULES = [
         // C files and libraries depend on the backend — uiParts()
-        'ui' => ['title' => 'Phpn\\Ui GUI', 'detect' => '/Phpn\\\\Ui\\b/', 'lib' => ['lib/Ui.php']],
+        'ui' => ['title' => 'Phpn\\Ui GUI', 'detect' => '/Phpn\\\\Ui\\b/', 'lib' => ['lib/Ui.php'], 'requires' => ['loop']],
+        // PhpnLoop: background tasks (WebSocket, async http()) run by the UI loop or PhpnLoop::run()/wait()
+        'loop' => ['title' => 'background task loop', 'detect' => '/\\bPhpnLoop\\b/', 'lib' => ['lib/loop.php']],
         'net' => ['title' => 'sockets', 'detect' => '/\\b(stream_socket_\\w+|fsockopen|stream_select)\\s*\\(|Phpn\\\\Http\\b/', 'lib' => ['lib/net.php']],
         'url' => ['title' => 'URL functions', 'detect' => '/\\b(parse_str|parse_url|rawurl(en|de)code)\\s*\\(|PHP_URL_/', 'lib' => ['lib/url.php']],
         'http' => ['title' => 'HTTP server', 'detect' => '/Phpn\\\\Http\\b/', 'lib' => ['lib/Http.php'], 'requires' => ['net', 'url', 'kit']],
@@ -51,16 +53,18 @@ final class Driver
         'pdo_mysql' => ['title' => 'PDO MySQL', 'detect' => '/[\'"]mysql:/', 'lib' => ['lib/pdo_mysql.php'], 'c' => ['mod_mysql.c'],
             'libs' => ['-lmariadb'], 'cflags' => ['-I/usr/include/mariadb'], 'requires' => ['pdo'], 'native_only' => true],
         // projects (main.php/server.php + views/*.tpl): common helpers, declarative UI, server + database
-        'kit' => ['title' => 'phpn kit', 'detect' => '/\\b(filter|remove_where|group_by)\\s*\\(/', 'lib' => ['lib/kit.php']],
+        'kit' => ['title' => 'phpn kit', 'detect' => '/\\b(filter|remove_where|group_by)\\s*\\(/', 'lib' => ['lib/kit.php'], 'requires' => ['loop']],
         'view' => ['title' => 'declarative UI (.tpl)', 'detect' => '/Phpn\\\\(View|App|Store)\\b|\\bextends\\s+Store\\b/', 'lib' => ['lib/View.php', 'lib/App.php', 'lib/kit_view.php'],
             'requires' => ['ui', 'kit', 'url', 'i18n']],
-        'web' => ['title' => 'db() and server helpers', 'detect' => '/Phpn\\\\(Web|Server|Model|Migration)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Model.php', 'lib/Server.php', 'lib/kit_web.php'],
+        'web' => ['title' => 'db() and server helpers', 'detect' => '/Phpn\\\\(Web|Server|Model|Migration|FormRequest)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Model.php', 'lib/Server.php', 'lib/kit_web.php'],
             'requires' => ['http', 'kit', 'pdo', 'pdo_sqlite']],
         // https:// on Android/Windows (and on native with PHPN_TLS=mbedtls): tools/build-mbedtls.sh
-        'tls' => ['title' => 'TLS (mbedTLS)', 'detect' => '/(?!)/', 'c' => ['mod_tls.c'], 'native_only' => true,
+        'tls' => ['title' => 'TLS (mbedTLS)', 'detect' => '/(?!)/', 'c' => ['mod_tls.c'], 'native_only' => true, 'requires' => ['fetch_thread'],
             'android' => ['dir' => 'mbedtls', 'a' => 'libmbedtls_all.a', 'script' => 'tools/build-mbedtls.sh <mbedtls-source>']],
         // web target: http() and ws() through the browser's fetch() and WebSocket (enabled with 'fetch')
         'fetch_web' => ['title' => 'browser fetch()/WebSocket', 'detect' => '/(?!)/', 'c' => ['mod_web_net.c']],
+        // async http() on the socket/mbedTLS transports (Android, Windows, iOS): one worker thread per request
+        'fetch_thread' => ['title' => 'async http() worker threads', 'detect' => '/(?!)/', 'c' => ['mod_fetch_thread.c']],
         'fetch' => ['title' => 'HTTP client (http())', 'detect' => '/(?<![\\w$>:])(http|ws)\\s*\\(\\s*[\'"$]|Phpn\\\\Net\\b/', 'lib' => ['lib/Fetch.php', 'lib/Ws.php', 'lib/kit_fetch.php'],
             'requires' => ['net', 'url', 'kit']],
         'i18n' => ['title' => "internationalization (t(), lang/*.json)", 'detect' => '/(?<![\\w$>:\\\\])t\\(\\s*[\'"]|Phpn\\\\I18n\\b|__tpl_m_(t|date|number)\\s*\\(/',
@@ -320,9 +324,7 @@ final class Driver
             // other targets (or PHPN_TLS=mbedtls) — mbedTLS; otherwise http:// only
             $mbed = $this->target !== 'native' || getenv('PHPN_TLS') === 'mbedtls';
             $kind = $this->target === 'web' ? 'web' : ($mbed ? ($this->androidModuleDir('tls') !== null ? 'tls' : 'sock') : 'curl');
-            if ($kind !== 'sock') {
-                $this->enableModule(['tls' => 'tls', 'curl' => 'curl', 'web' => 'fetch_web'][$kind]);
-            }
+            $this->enableModule(['tls' => 'tls', 'curl' => 'curl', 'web' => 'fetch_web', 'sock' => 'fetch_thread'][$kind]);
             $prelude = array_merge($prelude, $exp->load($this->root . '/lib/fetch_' . $kind . '.php'));
         }
         foreach (array_keys($this->modules) as $name) {
@@ -1026,6 +1028,11 @@ final class Driver
         }
         $versionName = (string)($opt['versionName'] ?? '1.0');
         $versionCode = (string)(int)($opt['versionCode'] ?? 1);
+        // Apple Developer team (10 characters, e.g. from Xcode > Settings > Accounts) for code signing on devices
+        $team = isset($opt['team']) ? strtoupper(trim((string)$opt['team'])) : null;
+        if ($team !== null && !preg_match('/^[A-Z0-9]{10}$/', $team)) {
+            throw new CompileError("invalid team id: {$opt['team']} (10 letters/digits, e.g. AB12CD34EF)");
+        }
 
         $this->target = 'ios';
         $this->shared = false;
@@ -1154,7 +1161,7 @@ final class Driver
                         'ASSETCATALOG_COMPILER_APPICON_NAME' => 'AppIcon',
                         'CODE_SIGN_STYLE' => 'Automatic',
                         'ENABLE_BITCODE' => 'NO',
-                    ], $sdkSettings),
+                    ], $team !== null ? ['DEVELOPMENT_TEAM' => $team] : [], $sdkSettings),
                     'configs' => ['Release' => ['GCC_OPTIMIZATION_LEVEL' => '2']], // like phpn build -O2
                 ],
             ]],
@@ -1164,6 +1171,18 @@ final class Driver
         $files['project.yml'] = "# XcodeGen spec written by `phpn ios` — regenerate the project with: xcodegen\n"
             . self::yaml($spec);
         $files['Info.plist'] = self::iosInfoPlist($display, (bool)array_intersect(array_keys($this->modules), ['net', 'http', 'fetch']));
+        // privacy manifest (App Store): the runtime calls stat() (file_exists, filemtime...) -> "file timestamp" API,
+        // only for files inside the app container; no tracking, no collected data
+        $files['Resources/PrivacyInfo.xcprivacy'] = '<?xml version="1.0" encoding="UTF-8"?>' . "\n"
+            . '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' . "\n"
+            . "<plist version=\"1.0\">\n<dict>\n"
+            . "\t<key>NSPrivacyTracking</key>\n\t<false/>\n"
+            . "\t<key>NSPrivacyTrackingDomains</key>\n\t<array/>\n"
+            . "\t<key>NSPrivacyCollectedDataTypes</key>\n\t<array/>\n"
+            . "\t<key>NSPrivacyAccessedAPITypes</key>\n\t<array>\n\t\t<dict>\n"
+            . "\t\t\t<key>NSPrivacyAccessedAPIType</key>\n\t\t\t<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>\n"
+            . "\t\t\t<key>NSPrivacyAccessedAPITypeReasons</key>\n\t\t\t<array>\n\t\t\t\t<string>C617.1</string>\n\t\t\t</array>\n"
+            . "\t\t</dict>\n\t</array>\n</dict>\n</plist>\n";
         $files['README.md'] = self::iosReadme($target, $display, $bundleId, basename($file), array_keys($this->modules), $missing);
 
         // write (only the folders this exporter owns are replaced; an existing .xcodeproj is regenerated by xcodegen)

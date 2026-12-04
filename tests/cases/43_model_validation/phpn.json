@@ -1,0 +1,4 @@
+{
+    "name": "phpn/test-model-validation",
+    "autoload": {"psr-4": {"App\\": "app/"}}
+}

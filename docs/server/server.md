@@ -61,6 +61,8 @@ phpn build server.php        # -> project-server (no UI code, no X11)
 
 Parameters are bound **by name**: `{id}` from the path, the rest from the query or JSON body, `array $data` receives the whole body,
 `Request $r` receives the request itself. Types (`int`, `float`, `bool`) are converted automatically.
+A [form request](#form-requests) parameter is validated before the call, and a [model](#route-model-binding)
+parameter is loaded from the route (`show(Task $task)`).
 
 ```php
 <?php
@@ -103,10 +105,92 @@ class TaskController
 | `true` | 204 |
 | string | 200 HTML/text |
 | `view('web/Home', [...])`, `Response` | returned as is |
-| `validate` failure | 422 `{"error": "Validation failed", "errors": {"title": "title is required"}}` |
+| `validate` / form request / model `RULES` failure | 422 `{"error": "Validation failed", "errors": {"title": "title is required"}}` |
+| form request `authorize()` false | 403 `{"error": "Forbidden"}` |
+| bound model not found (`Task $task`) | 404 `{"error": "Not found"}` |
 | `abort(403, 'message')` | 403 `{"error": "message"}` |
 
 The controller class and its parameters are checked at compile time: a missing method is a build error.
+
+## Form requests
+
+A form request keeps one endpoint's validation (and authorization) in its own class — `phpn make:request
+StoreTaskRequest` creates `app/Http/Requests/StoreTaskRequest.php`:
+
+```php
+<?php
+
+namespace App\Http\Requests;
+
+use Phpn\FormRequest;
+
+class StoreTaskRequest extends FormRequest
+{
+    public function rules(): array
+    {
+        return ['title' => 'required|string|max:200', 'priority' => 'in:low,normal,high', 'due' => 'nullable|date'];
+    }
+
+    // optional: false -> 403 {"error": "Forbidden"}
+    public function authorize(): bool
+    {
+        return bearer($this->request) !== null;
+    }
+
+    // optional: 'field.rule' => message for one rule, 'field' => message for any rule of the field
+    public function messages(): array
+    {
+        return ['title.required' => 'Give the task a title'];
+    }
+}
+```
+
+A controller parameter typed with a `Phpn\FormRequest` subclass is built from the request and validated **before**
+the method runs; a failure is 422 `{"error": "Validation failed", "errors": {...}}`, like `$r->validate()`:
+
+```php
+public function store(StoreTaskRequest $req): Task
+{
+    return Task::create($req->validated());
+}
+```
+
+| Member | Meaning |
+|---|---|
+| `rules(): array` | field → rules (the `validate_rules()` syntax shared with `$r->validate()`, `form()`, `Model::RULES`) |
+| `authorize(): bool` | `false` → 403; default `true` |
+| `messages(): array` | custom messages; default `[]` |
+| `data(): array` | the input that is validated; default `$this->request->all()` (query + form/JSON body) |
+| `validated()` | the cleaned fields of `rules()` (`int`, `float`, `bool` cast); absent optional fields are left out |
+| `get('field', $default)` | one validated value |
+| `input('key', $default)`, `all()` | raw input, including fields without rules |
+| `$this->request` | the `Phpn\Http\Request` |
+
+## Route model binding
+
+A controller parameter typed with a `Phpn\Model` subclass is loaded by id from the route parameter of the same name
+— or from `{id}` when there is none. A missing row is 404 before the method runs; a nullable type (`?Task $task`)
+receives `null` instead.
+
+```php
+$s->get('/tasks/{task}', [TaskController::class, 'show']);
+$s->put('/tasks/{task}', [TaskController::class, 'update']);
+```
+
+```php
+public function show(Task $task): Task                    // GET /api/tasks/99 -> 404 {"error": "Not found"}
+{
+    return $task;
+}
+
+public function update(Task $task, Request $r): Task      // Task::FILLABLE limits what the body can change
+{
+    return $task->update($r->all());
+}
+```
+
+Bindings are resolved at compile time from the parameter types (`use` imports included), so a binding costs nothing
+when the request is handled.
 
 ## Middleware
 

@@ -9,6 +9,7 @@
 | `phpn make:store <Name>` | `app/Stores/Name.php` |
 | `phpn make:controller <Name>` | `app/Controllers/Name.php` (`Admin/User` — nested namespace) |
 | `phpn make:model <Name>` | `app/Models/Name.php` (`Phpn\Model`) → [Database](server/database.md#models) |
+| `phpn make:request <Name>` | `app/Http/Requests/Name.php` (`Phpn\FormRequest`) → [Form requests](server/server.md#form-requests) |
 | `phpn make:migration <name>` | `database/migrations/<date>_<name>.php` → [Migrations](server/database.md#migrations) |
 | `phpn migrate [dir] [--db path]` | Run pending migrations of the project → [Migration commands](server/database.md#commands) |
 | `phpn migrate:rollback [dir] [--db path]` | Undo the last batch of migrations |

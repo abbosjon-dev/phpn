@@ -50,6 +50,8 @@ final class Project
     public array $methods = [];
     /** @var array<string, array<string, string>> file -> short name -> fully-qualified name (use imports) */
     public array $imports = [];
+    /** @var array<string, string> fully-qualified class -> fully-qualified parent class (extends) */
+    public array $parents = [];
 
     /** $root — the views/ directory, $base — the project root (app/ lives here) */
     public function __construct(public string $root, public string $base = '')
@@ -174,6 +176,13 @@ final class Project
                     $this->methods[$class] ??= [];
                     $this->classes[$toks[$j][1]] ??= $class;
                     $this->classFiles[$class] = $file;
+                    $k = $skip($j + 1);
+                    if (is_array($toks[$k]) && $toks[$k][0] === T_EXTENDS) {
+                        $k = $skip($k + 1);
+                        if (is_array($toks[$k]) && in_array($toks[$k][0], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED], true)) {
+                            $this->parents[$class] = $this->resolveIn($toks[$k][1], $ns, $this->imports[$file]);
+                        }
+                    }
                 }
             } elseif (is_array($t) && $t[0] === T_FUNCTION && $class !== null && $depth === $classDepth) {
                 $j = $skip($i + 1);
@@ -210,6 +219,31 @@ final class Project
                 $this->methods[$class][$name] = ['static' => $static, 'public' => $public, 'params' => self::params($ps)];
             }
         }
+    }
+
+    /** a class name as written in namespace $ns with these use imports -> fully-qualified name */
+    private function resolveIn(string $name, string $ns, array $imports): string
+    {
+        if ($name[0] === '\\') {
+            return ltrim($name, '\\');
+        }
+        $head = explode('\\', $name, 2)[0];
+        if (isset($imports[$head])) {
+            return $imports[$head] . substr($name, strlen($head));
+        }
+        return ($ns !== '' ? "$ns\\" : '') . $name;
+    }
+
+    /** whether $class is $base or extends it (through the project classes indexed from app/) */
+    public function isA(string $class, string $base): bool
+    {
+        for ($i = 0; $i < 32 && $class !== ''; $i++) {
+            if (strcasecmp($class, $base) === 0) {
+                return true;
+            }
+            $class = $this->parents[$class] ?? '';
+        }
+        return false;
     }
 
     /** short or fully-qualified name -> fully-qualified name (if not found — unchanged) */

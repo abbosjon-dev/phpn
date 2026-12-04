@@ -168,15 +168,21 @@ jobs:
           xcrun simctl launch "$udid" com.example.tasks
           sleep 8
           xcrun simctl io "$udid" screenshot ../../ios-tasks.png
-          # scripted input (tools/ios-ui-demo.txt): add three tasks and tick one, then a second screenshot
+          # scripted input (tools/ios-ui-demo.txt): add three tasks and tick one (screenshot at "mark input"),
+          # hold a card mid-swipe (at "mark swipe"), then swipe-delete, wheel scroll, pinch, pull to refresh (at the end)
           xcrun simctl terminate "$udid" com.example.tasks
           SIMCTL_CHILD_PHPN_UI_SCRIPT="$GITHUB_WORKSPACE/tools/ios-ui-demo.txt" \
             xcrun simctl launch --stderr="$PWD/app-stderr.txt" "$udid" com.example.tasks
-          for i in $(seq 1 60); do grep -q "script finished" app-stderr.txt 2>/dev/null && break; sleep 1; done
-          sleep 2
+          shot_at() { # wait for a line in the app's stderr, then take a screenshot
+            for i in $(seq 1 60); do grep -q "$1" app-stderr.txt 2>/dev/null && break; sleep 1; done
+            sleep 1
+            grep -q "$1" app-stderr.txt && xcrun simctl io "$udid" screenshot "$2"
+          }
+          shot_at "mark input" ../../ios-tasks-input.png || true
+          shot_at "mark swipe" ../../ios-tasks-swipe.png || true
+          shot_at "script finished" ../../ios-tasks-gesture.png || true
           cat app-stderr.txt || true
           grep -q "script finished" app-stderr.txt
-          xcrun simctl io "$udid" screenshot ../../ios-tasks-input.png
           xcrun simctl spawn "$udid" log show --last 1m --predicate 'process == "Tasks"' | tail -40 || true
       - uses: actions/upload-artifact@v4
         if: always()

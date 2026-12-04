@@ -12,9 +12,10 @@ $server->middleware(Cors::class);
 $server->group('/api', function (Server $s) {
     $s->get('/tasks', [TaskController::class, 'index']);
     $s->post('/tasks', [TaskController::class, 'store']);
-    $s->get('/tasks/{id}', [TaskController::class, 'show']);
-    $s->patch('/tasks/{id}', [TaskController::class, 'toggle']);
-    $s->delete('/tasks/{id}', [TaskController::class, 'destroy']);
+    $s->get('/tasks/{task}', [TaskController::class, 'show']);
+    $s->put('/tasks/{task}', [TaskController::class, 'update']);
+    $s->patch('/tasks/{task}', [TaskController::class, 'toggle']);
+    $s->delete('/tasks/{task}', [TaskController::class, 'destroy']);
 });
 
 $server->ws('/live');

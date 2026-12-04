@@ -1,4 +1,8 @@
 # Scripted input for the Tasks example in the iOS simulator (CI): PHPN_UI_SCRIPT, coordinates in points
+# (content view = safe area; iPhone 16 Pro: 402x778). Validate changes with the headless backend first:
+#   bin/phpn build examples/tasks --ui headless -o /tmp/x/tasks
+#   (echo "resize 402 778"; cat tools/ios-ui-demo.txt) > /tmp/x/s.txt && PHPN_UI_SCALE=1 PHPN_UI_SCRIPT=/tmp/x/s.txt /tmp/x/tasks
+# ("shot FILE.png" lines write PNGs in headless; on iOS they are ignored and CI screenshots at each "mark").
 wait 1500
 tap 354 727
 wait 700
@@ -20,3 +24,27 @@ tap 200 724
 wait 900
 tap 38 360
 wait 800
+# screenshot 2 (ios-tasks-input.png): three tasks, one ticked
+mark input
+wait 3000
+# drag the middle card left and hold it: the red "Delete" background shows (screenshot 3, ios-tasks-swipe.png)
+down 330 303
+move 320 303
+move 290 304
+move 260 305
+move 230 306
+move 215 306
+wait 600
+mark swipe
+wait 3000
+# release below the threshold (snaps back), then swipe the top card away (deleted)
+up 215 306
+wait 600
+swipe 330 226 60 228 250
+wait 1200
+# wheel scroll and pinch events (the list is too short to move), then pull to refresh: the sync fails
+# (no server on 127.0.0.1:8080) and a toast shows the error (screenshot 4, ios-tasks-gesture.png)
+scroll 200 400 3
+pinch 200 400 1.5
+swipe 200 290 200 450 400
+wait 2500

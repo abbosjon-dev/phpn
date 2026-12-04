@@ -8,6 +8,10 @@ use Phpn\Model;
 class Task extends Model
 {
     const PRIORITIES = ['low', 'normal', 'high'];
+    /** checked by save() / create() / update(): invalid -> 422 with per-field errors */
+    const RULES = ['title' => 'required|string|max:200', 'priority' => 'in:low,normal,high', 'due' => 'nullable|date'];
+    /** mass assignment: Task::create($data) / $task->update($data) take only these columns (not id, created) */
+    const FILLABLE = ['title', 'priority', 'due', 'done'];
 
     public string $title = '';
     public bool $done = false;

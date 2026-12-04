@@ -3,6 +3,7 @@
 namespace App\Stores;
 
 use App\Models\Task;
+use Phpn\Net\Client;
 use Phpn\Net\FetchError;
 use Phpn\Net\Ws;
 use Phpn\Store;
@@ -16,6 +17,9 @@ class TaskStore extends Store
     public string $server = 'http://127.0.0.1:8080';
     public string $syncedAt = '';
     public bool $live = false;
+    /** startSync(): in progress / the last result message */
+    public bool $syncing = false;
+    public string $syncResult = '';
     private ?Ws $ws = null;
 
     public function __construct()
@@ -56,7 +60,7 @@ class TaskStore extends Store
         $this->load();
     }
 
-    /** merge with the server list: missing tasks are copied both ways */
+    /** merge with the server list: missing tasks are copied both ways (blocking: pull-to-refresh, live updates) */
     public function sync(): string
     {
         $api = http($this->server);
@@ -64,6 +68,31 @@ class TaskStore extends Store
         if ($api->offline) {
             return t('sync.offline', n: count($remote));
         }
+        return $this->merge($api, $remote);
+    }
+
+    /** sync() without freezing the screen: the list is fetched in the background, the result goes to $syncResult */
+    public function startSync(): void
+    {
+        if ($this->syncing) {
+            return;
+        }
+        $this->syncing = true;
+        $api = http($this->server);
+        $api->async()->get('/api/tasks', cache: true)
+            ->then(function (array $remote) use ($api) {
+                $this->syncResult = $api->offline ? t('sync.offline', n: count($remote)) : $this->merge($api, $remote);
+            })
+            ->catch(function (FetchError $e) {
+                $this->syncResult = $e->offline() ? t('sync.unreachable') : t('sync.error', message: $e->getMessage());
+            })
+            ->finally(function () {
+                $this->syncing = false;
+            });
+    }
+
+    private function merge(Client $api, array $remote): string
+    {
         $remoteTitles = array_column($remote, 'title');
         $sent = 0;
         foreach ($this->tasks as $task) {

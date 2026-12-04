@@ -81,6 +81,7 @@ phpn make:view Pricing            # views/web/Pricing.tpl
 phpn make:store Cart              # app/Stores/Cart.php
 phpn make:controller Admin/User   # app/Controllers/Admin/User.php  (App\Controllers\Admin)
 phpn make:model Product           # app/Models/Product.php  (extends Phpn\Model)
+phpn make:request StoreProduct    # app/Http/Requests/StoreProduct.php  (extends Phpn\FormRequest)
 phpn make:migration create_products_table
 ```
 

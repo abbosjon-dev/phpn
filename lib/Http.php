@@ -82,9 +82,7 @@ final class Request
     {
         [$out, $errors] = validate_rules($this->all(), $rules);
         if ($errors) {
-            $e = new HttpError('Validation failed', 422);
-            $e->data = ['errors' => $errors];
-            throw $e;
+            throw HttpError::validation($errors);
         }
         return $out;
     }
@@ -148,6 +146,20 @@ final class HttpError extends \RuntimeException
 {
     /** extra fields added to the response */
     public array $data = [];
+
+    /** 422 {"error": "Validation failed", "errors": {"title": "title is required"}} — $r->validate(), models, form requests */
+    public static function validation(array $errors, string $message = 'Validation failed'): self
+    {
+        $e = new self($message, 422);
+        $e->data = ['errors' => $errors];
+        return $e;
+    }
+
+    /** per-field messages of a validation error ([] for other errors) */
+    public function errors(): array
+    {
+        return $this->data['errors'] ?? [];
+    }
 }
 
 class Server

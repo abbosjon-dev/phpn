@@ -42,13 +42,15 @@ function group_by(array $items, string $key): array
 
 /**
  * Shared validator (server: $r->validate, UI: form()). Rules: "required|max:200|email".
- * required, string, int, float, bool, email, url, date (Y-m-d), min:N, max:N, in:a,b, regex:/.../, same:field
- * @return array{0: array, 1: array<string, string>} [cleaned values, errors]
+ * required, nullable, string, int, float, bool, email, url, date (Y-m-d), min:N, max:N, in:a,b, regex:/.../, same:field
+ * An empty value (null, '') is skipped unless the field is required; "nullable" only documents that.
+ * @return array{0: array, 1: array<string, string>, 2: array<string, string>} [cleaned values, errors, field -> failed rule name]
  */
 function validate_rules(array $in, array $rules): array
 {
     $out = [];
     $errors = [];
+    $failed = [];
     foreach ($rules as $field => $spec) {
         $v = $in[$field] ?? null;
         if (is_string($v)) {
@@ -58,6 +60,7 @@ function validate_rules(array $in, array $rules): array
         if ($v === null || $v === '' || $v === false && in_array('accepted', $list, true)) {
             if (in_array('required', $list, true) || in_array('accepted', $list, true)) {
                 $errors[$field] = in_array('accepted', $list, true) ? "$field must be accepted" : "$field is required";
+                $failed[$field] = in_array('accepted', $list, true) ? 'accepted' : 'required';
             }
             continue;
         }
@@ -82,6 +85,7 @@ function validate_rules(array $in, array $rules): array
             };
             if ($err !== null) {
                 $errors[$field] = $err;
+                $failed[$field] = $name;
                 break;
             }
         }
@@ -94,23 +98,5 @@ function validate_rules(array $in, array $rules): array
             };
         }
     }
-    return [$out, $errors];
-}
-
-/** background tasks (WebSocket etc.): run every frame in a UI app, elsewhere via PhpnLoop::run() */
-final class PhpnLoop
-{
-    /** @var list<\Closure(): bool> returning true triggers a UI redraw */
-    public static array $tasks = [];
-
-    public static function run(): bool
-    {
-        $changed = false;
-        foreach (self::$tasks as $t) {
-            if ($t()) {
-                $changed = true;
-            }
-        }
-        return $changed;
-    }
+    return [$out, $errors, $failed];
 }

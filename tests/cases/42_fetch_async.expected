@@ -1,0 +1,12 @@
+started: a=false b=false in flight=2
+order: b:b a:a
+all: {"a":{"id":"a","ms":500},"b":{"id":"b","ms":300}}
+concurrent: true
+loop: true
+steps: fail-catch:500:Server exploded fail-finally finally offline:true then1 then2
+cancel: finally done=true cancelled=true in flight=0
+post: {"got":{"text":"Hi ✓"},"method":"POST"}
+wait threw: 500 Server exploded
+request: 404 Not found
+late then: late
+queued: null queued=true pending=1

@@ -20,6 +20,12 @@
 //   Project::with('tasks')->get();   $project->tasks;   $project->load('tasks');   Task::with('project.brief')->get();
 //   Task::latest()->paginate(page: 2, perPage: 20);   // Paginator: {data, page, perPage, total, lastPage}
 //
+// Validation and mass assignment (rules: the same syntax as $r->validate() / form()):
+//   const RULES = ['title' => 'required|string|max:200', 'priority' => 'in:low,normal,high', 'due' => 'nullable|date'];
+//   const FILLABLE = ['title', 'priority', 'due'];     // or const GUARDED = ['id', 'owner_id']
+//   Task::create($r->all());   // unknown / guarded keys are dropped; invalid -> HttpError 422 {"errors": {...}}
+//   $task->validate();  $task->errors();               // check without throwing
+//
 // Migrations: database/migrations/2026_12_04_000001_create_tasks_table.php (phpn make:migration create_tasks_table)
 //   class CreateTasksTable extends Migration
 //   {
@@ -38,21 +44,30 @@ abstract class Model implements \JsonSerializable
 {
     /** table name; '' — the class name in snake_case plural (Task -> tasks, OrderItem -> order_items) */
     const TABLE = '';
+    /** validation rules checked by save() / create() / update(): ['title' => 'required|max:200'] (validate_rules() syntax) */
+    const RULES = [];
+    /** mass assignment: columns create() / fill() / update() accept ([] — all except GUARDED) */
+    const FILLABLE = [];
+    /** mass assignment: columns create() / fill() / update() never accept (used when FILLABLE is empty) */
+    const GUARDED = ['id'];
 
     public int $id = 0;
 
     /** @var array<string, mixed> relations loaded by with() / load() / $model->relation (name -> list<Model> | ?Model) */
     protected array $relations = [];
 
+    /** @var array<string, string> field -> message, from the last validate() / save() */
+    protected array $validationErrors = [];
+
     /** set while a relation method is called only to read its definition (eager loading) */
     private static bool $describing = false;
     /** @var list<string> kind (many|one|belongs), related class, foreign key, other key — set by the relation method */
     private static array $spec = [];
 
-    /** new Task(title: 'Buy milk') — not saved until save() */
+    /** new Task(title: 'Buy milk') — not saved until save(); named arguments are trusted code (FILLABLE does not apply) */
     public function __construct(...$attributes)
     {
-        $this->fill($attributes);
+        $this->forceFill($attributes);
     }
 
     public static function table(): string
@@ -130,13 +145,58 @@ abstract class Model implements \JsonSerializable
         return static::query()->paginate($page, $perPage);
     }
 
-    /** Task::create(title: 'Buy milk') — inserts and returns the saved model */
+    /**
+     * Task::create(title: 'Buy milk') or Task::create($r->all()) — inserts and returns the saved model.
+     * Only FILLABLE (not GUARDED) columns are taken; RULES are checked first (HttpError 422 on failure).
+     */
     public static function create(...$data): static
     {
         if (count($data) === 1 && isset($data[0]) && is_array($data[0])) {
             $data = $data[0];
         }
-        return static::hydrate(db()->from(static::table())->create($data));
+        return static::insert(static::fillable($data));
+    }
+
+    /** create() with columns set by the code (e.g. a relation's foreign key) that FILLABLE does not filter */
+    public static function createWith(array $forced, array $data): static
+    {
+        return static::insert($forced + static::fillable($data));
+    }
+
+    /** inserts $data as is (no mass-assignment filter) after checking RULES; columns not given keep their database defaults */
+    protected static function insert(array $data): static
+    {
+        $cls = static::class;
+        $m = new $cls();
+        $m->forceFill($data);
+        if (!$m->validate()) {
+            throw HttpError::validation($m->validationErrors);
+        }
+        $row = [];
+        foreach ($data as $k => $v) {
+            if (property_exists($m, $k) && !in_array($k, ['relations', 'validationErrors'], true)) {
+                $row[$k] = $m->$k; // cast to the property type
+            }
+        }
+        if (($row['id'] ?? 0) === 0) {
+            unset($row['id']); // id given only when it was forced (or made fillable)
+        }
+        return static::hydrate(db()->from(static::table())->create($row));
+    }
+
+    /** the part of $data that mass assignment may set: FILLABLE keys, or every key except GUARDED */
+    public static function fillable(array $data): array
+    {
+        $out = [];
+        foreach ($data as $k => $v) {
+            if (!is_string($k)) {
+                continue;
+            }
+            if (static::FILLABLE ? in_array($k, static::FILLABLE, true) : !in_array($k, static::GUARDED, true)) {
+                $out[$k] = $v;
+            }
+        }
+        return $out;
     }
 
     /** row (array) -> model; unknown columns are ignored, values are cast to the property types */
@@ -144,13 +204,20 @@ abstract class Model implements \JsonSerializable
     {
         $cls = static::class;
         $m = new $cls();
-        return $m->fill($row);
+        return $m->forceFill($row);
     }
 
+    /** mass assignment (e.g. request data): only FILLABLE / not GUARDED columns are set */
     public function fill(array $data): static
     {
+        return $this->forceFill(static::fillable($data));
+    }
+
+    /** sets the columns without the FILLABLE / GUARDED filter (unknown keys are still ignored) */
+    public function forceFill(array $data): static
+    {
         foreach ($data as $k => $v) {
-            if ($k === 'relations' || !property_exists($this, $k)) {
+            if (!is_string($k) || $k === 'relations' || $k === 'validationErrors' || !property_exists($this, $k)) {
                 continue;
             }
             $cur = $this->$k;
@@ -167,25 +234,47 @@ abstract class Model implements \JsonSerializable
         return $this;
     }
 
-    /** insert (id = 0) or update; returns $this with fresh values from the database */
+    /** insert (id = 0) or update; RULES are checked first (HttpError 422); returns $this with fresh values from the database */
     public function save(): static
     {
+        if (!$this->validate()) {
+            throw HttpError::validation($this->validationErrors);
+        }
         $data = $this->attributes();
         unset($data['id']);
         $q = db()->from(static::table());
         if ($this->id === 0) {
-            return $this->fill($q->create($data));
+            return $this->forceFill($q->create($data));
         }
         $q->update($this->id, $data);
         return $this;
     }
 
+    /** $task->update(done: true) or $task->update($r->all()) — fill() (FILLABLE / GUARDED) + save() */
     public function update(...$data): static
     {
         if (count($data) === 1 && isset($data[0]) && is_array($data[0])) {
             $data = $data[0];
         }
         return $this->fill($data)->save();
+    }
+
+    /** checks RULES against the current values without throwing; the messages are in errors() */
+    public function validate(): bool
+    {
+        if (!static::RULES) {
+            $this->validationErrors = [];
+            return true;
+        }
+        [, $errors] = validate_rules($this->attributes(), static::RULES);
+        $this->validationErrors = $errors;
+        return !$errors;
+    }
+
+    /** @return array<string, string> field -> message from the last validate() / save() ([] — valid) */
+    public function errors(): array
+    {
+        return $this->validationErrors;
     }
 
     public function delete(): bool
@@ -197,7 +286,7 @@ abstract class Model implements \JsonSerializable
     public function refresh(): static
     {
         $row = db()->from(static::table())->find($this->id);
-        return $row !== null ? $this->fill($row) : $this;
+        return $row !== null ? $this->forceFill($row) : $this;
     }
 
     // ---- relations (called from the model's own methods) ----
@@ -391,7 +480,7 @@ abstract class Model implements \JsonSerializable
     public function attributes(): array
     {
         $a = get_object_vars($this);
-        unset($a['relations']);
+        unset($a['relations'], $a['validationErrors']);
         return $a;
     }
 
@@ -451,7 +540,7 @@ final class ModelQuery
             $data = $data[0];
         }
         $cls = $this->model;
-        return $cls::create($this->defaults + $data);
+        return $cls::createWith($this->defaults, $data);
     }
 
     public function where(string|array $col, mixed $op = null, mixed $val = "\0phpn:none"): ModelQuery

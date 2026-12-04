@@ -17,6 +17,40 @@ function __fetch_send(string $method, string $url, array $headers, ?string $body
     return $r;
 }
 
+/** async (http()->async()): fetch() runs in the background, the event loop polls its result — returns a request id */
+function __fetch_start(string $method, string $url, array $headers, ?string $body, float $timeout): int
+{
+    $hs = '';
+    foreach ($headers as $k => $v) {
+        $hs .= "$k: $v\n";
+    }
+    return __fetch_web_start($method, $url, $hs, $body, $timeout);
+}
+
+/** null while in flight, then [status, headers, body, error] (status 0 — network error) */
+function __fetch_poll(int $id, string $url): ?array
+{
+    $r = __fetch_web_poll($id);
+    if ($r === null) {
+        return null;
+    }
+    if (is_string($r)) {
+        return [0, [], '', "Network error: $r ($url)"];
+    }
+    return [$r[0], $r[1], $r[2], ''];
+}
+
+function __fetch_cancel(int $id): void
+{
+    __fetch_web_cancel($id);
+}
+
+/** console wait(): yield to the browser (or node) so the fetch() promises can settle */
+function __fetch_idle(int $ms): void
+{
+    __ws_web_op('sleep', $ms, '');
+}
+
 /** web target: ws() uses the browser WebSocket, the cache and queue live in /data (IndexedDB) */
 function __net_web(): bool
 {

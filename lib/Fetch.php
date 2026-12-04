@@ -244,6 +244,13 @@ final class Client
         } catch (FetchError $e) {
             $err = $e->getMessage();
         }
+        return $this->finish($url, $st, $hd, $b, $err, $cache);
+    }
+
+    /** a finished exchange -> data (JSON decoded), or FetchError; the offline cache applies */
+    private function finish(string $url, int $st, array $hd, string $b, string $err, bool $cache): mixed
+    {
+        $this->offline = false;
         if ($st === 0) {
             if ($cache && ($c = $this->cacheRead($url)) !== null) {
                 $this->offline = true;
@@ -261,6 +268,78 @@ final class Client
             $this->cacheWrite($url, $d);
         }
         return $d;
+    }
+
+    private ?AsyncClient $async = null;
+
+    /** non-blocking requests: http()->async()->get('/api/tasks')->then(fn ($data) => ...) — see Pending */
+    public function async(): AsyncClient
+    {
+        return $this->async ??= new AsyncClient($this);
+    }
+
+    /**
+     * @internal (AsyncClient) starts a request without waiting; $raw — the result is a Reply (like request()).
+     * Settles from the event loop: the UI loop every frame, or PhpnLoop::run()/wait(), $pending->wait().
+     */
+    public function startAsync(string $method, string $path, array $query = [], mixed $data = null, bool $cache = false,
+                               bool $queue = false, bool $raw = false): Pending
+    {
+        $p = new Pending();
+        if ($queue && $this->pending() > 0) {
+            // queued requests not sent yet — keep the order: this one joins the queue (flush() sends it)
+            $this->enqueue($method, $path, $data);
+            $p->queued = true;
+            return $p->watch(function () use ($p): bool {
+                $p->resolve(null);
+                return true;
+            });
+        }
+        $url = $this->url($path, $query);
+        [$body, $h] = $this->encode($data);
+        try {
+            $id = __fetch_start($method, $url, $h, $body, $this->timeout);
+        } catch (FetchError $e) {
+            // e.g. an invalid URL: reported through catch() like any other failure
+            return $p->watch(function () use ($p, $e): bool {
+                $p->reject($e);
+                return true;
+            });
+        }
+        return $p->watch(function () use ($p, $id, $method, $path, $url, $data, $cache, $queue, $raw): bool {
+            $r = __fetch_poll($id, $url);
+            if ($r === null) {
+                return false;
+            }
+            [$st, $hd, $b, $err] = $r;
+            $value = null;
+            $error = null;
+            try {
+                if ($raw) {
+                    if ($st === 0) {
+                        throw new FetchError($err !== '' ? $err : "Network error: $url", 0);
+                    }
+                    $value = new Reply($st, $hd, $b);
+                } else {
+                    $value = $this->finish($url, $st, $hd, $b, $err, $cache);
+                    $p->offline = $this->offline;
+                }
+            } catch (FetchError $e) {
+                if ($queue && $e->offline()) {
+                    $this->enqueue($method, $path, $data);
+                    $p->queued = true;
+                    $p->offline = true;
+                } else {
+                    $error = $e;
+                }
+            }
+            if ($error !== null) {
+                $p->reject($error);
+            } else {
+                $p->resolve($value);
+            }
+            return true;
+        }, fn () => __fetch_cancel($id));
     }
 
     private function cachePath(string $url): string
@@ -295,6 +374,308 @@ final class Client
         $p = $this->cachePath($this->url($path, $query));
         return is_file($p) ? (int)(json_decode((string)file_get_contents($p), true)['time'] ?? 0) : null;
     }
+}
+
+/**
+ * http()->async(): the same calls as the client, but they return at once with a Pending.
+ *   http()->async()->get('/api/tasks')->then(fn ($data) => $this->tasks = $data['tasks'])
+ */
+final class AsyncClient
+{
+    public function __construct(public Client $client) {}
+
+    public function get(string $path, array $query = [], bool $cache = false): Pending
+    {
+        return $this->client->startAsync('GET', $path, $query, null, $cache);
+    }
+
+    /** queue: true — offline, the request is queued (see Client::post) and the Pending resolves with null, ->queued */
+    public function post(string $path, mixed $data = null, bool $queue = false): Pending
+    {
+        return $this->client->startAsync('POST', $path, [], $data, false, $queue);
+    }
+
+    public function put(string $path, mixed $data = null, bool $queue = false): Pending
+    {
+        return $this->client->startAsync('PUT', $path, [], $data, false, $queue);
+    }
+
+    public function patch(string $path, mixed $data = null, bool $queue = false): Pending
+    {
+        return $this->client->startAsync('PATCH', $path, [], $data, false, $queue);
+    }
+
+    public function delete(string $path, bool $queue = false): Pending
+    {
+        return $this->client->startAsync('DELETE', $path, [], null, false, $queue);
+    }
+
+    /** raw: resolves with a Reply (error statuses included); only a network error rejects */
+    public function request(string $method, string $path, mixed $data = null): Pending
+    {
+        return $this->client->startAsync($method, $path, [], $data, false, false, true);
+    }
+}
+
+/**
+ * The result of an async operation (http()->async()->get(...)), Promise-like:
+ *   ->then(fn ($value) => ...)        on success (the decoded data, like the blocking call returns)
+ *   ->catch(fn (FetchError $e) => ...) on failure
+ *   ->finally(fn () => ...)           always (also after cancel())
+ * Callbacks run from the event loop — in a UI app every frame (so store changes show up like after a tap), in a
+ * console program inside $pending->wait() or PhpnLoop::run()/wait(). Registered after settling, they run at once.
+ * Each method returns the same Pending (callbacks run in the order they were added; return values are ignored).
+ */
+final class Pending
+{
+    /** the result (null while pending, after cancel() or on failure) */
+    public mixed $value = null;
+    public ?\Throwable $error = null;
+    public bool $cancelled = false;
+    /** a write with queue: true went to the offline queue (value is null) */
+    public bool $queued = false;
+    /** a get(cache: true) was answered from the offline cache */
+    public bool $offline = false;
+    private bool $settled = false;
+    private bool $waiting = false;
+    /** errors are handled elsewhere (Pending::all): no "unhandled" warning */
+    private bool $quiet = false;
+    private array $onThen = [];
+    private array $onCatch = [];
+    private array $onFinally = [];
+    private ?\Closure $poll = null;
+    private ?\Closure $abort = null;
+    private int $key = 0;
+    /** @var array<int, Pending> operations in flight */
+    private static array $active = [];
+    private static int $next = 0;
+    private static bool $registered = false;
+
+    public function then(\Closure $fn): Pending
+    {
+        if (!$this->settled) {
+            $this->onThen[] = $fn;
+        } elseif ($this->error === null && !$this->cancelled) {
+            $fn($this->value);
+        }
+        return $this;
+    }
+
+    public function catch(\Closure $fn): Pending
+    {
+        if (!$this->settled) {
+            $this->onCatch[] = $fn;
+        } elseif ($this->error !== null) {
+            $fn($this->error);
+        }
+        return $this;
+    }
+
+    public function finally(\Closure $fn): Pending
+    {
+        if (!$this->settled) {
+            $this->onFinally[] = $fn;
+        } else {
+            $fn();
+        }
+        return $this;
+    }
+
+    /** settled: succeeded, failed or cancelled */
+    public function done(): bool
+    {
+        return $this->settled;
+    }
+
+    /** stop waiting: then()/catch() callbacks will not run, finally() callbacks do */
+    public function cancel(): void
+    {
+        if ($this->settled) {
+            return;
+        }
+        $a = $this->abort;
+        $this->cancelled = true;
+        $this->settled = true;
+        $this->release();
+        if ($a !== null) {
+            $a();
+        }
+        $fin = $this->onFinally;
+        $this->onThen = $this->onCatch = $this->onFinally = [];
+        foreach ($fin as $f) {
+            $f();
+        }
+    }
+
+    /**
+     * Block until settled (console programs, tests) while the loop keeps running other tasks; returns the value or
+     * throws the error. $timeout (seconds, 0 — none): when exceeded the operation is cancelled and FetchError thrown.
+     */
+    public function wait(float $timeout = 0): mixed
+    {
+        $this->waiting = true;
+        $end = $timeout > 0 ? microtime(true) + $timeout : 0;
+        while (!$this->settled) {
+            \PhpnLoop::run();
+            if ($this->settled) {
+                break;
+            }
+            if ($end > 0 && microtime(true) >= $end) {
+                $this->cancel();
+                $this->waiting = false;
+                throw new FetchError('timed out', 0);
+            }
+            \PhpnLoop::sleep(2);
+        }
+        $this->waiting = false;
+        if ($this->error !== null) {
+            throw $this->error;
+        }
+        return $this->value;
+    }
+
+    public function resolve(mixed $value): void
+    {
+        $this->settle($value, null);
+    }
+
+    public function reject(\Throwable $error): void
+    {
+        $this->settle(null, $error);
+    }
+
+    /**
+     * All of them (keys kept): resolves with [key => value] once every one succeeded, rejects with the first error.
+     * @param array<Pending> $list
+     */
+    public static function all(array $list): Pending
+    {
+        foreach ($list as $x) {
+            $x->quiet = true;
+        }
+        $p = new Pending();
+        return $p->watch(function () use ($p, $list): bool {
+            $out = [];
+            foreach ($list as $k => $x) {
+                if ($x->error !== null) {
+                    foreach ($list as $y) {
+                        $y->cancel();
+                    }
+                    $p->reject($x->error);
+                    return true;
+                }
+                if (!$x->settled) {
+                    return false;
+                }
+                $out[$k] = $x->value;
+            }
+            $p->resolve($out);
+            return true;
+        }, function () use ($list): void {
+            foreach ($list as $x) {
+                $x->cancel();
+            }
+        });
+    }
+
+    /** number of operations in flight */
+    public static function inFlight(): int
+    {
+        return count(self::$active);
+    }
+
+    /**
+     * @internal $poll() advances the operation and returns true once it has settled this Pending; $abort() stops it.
+     * The Pending is polled by the event loop (PhpnLoop) until then.
+     */
+    public function watch(\Closure $poll, ?\Closure $abort = null): Pending
+    {
+        if (!self::$registered) {
+            self::$registered = true;
+            \PhpnLoop::$tasks[] = fn (): bool => Pending::pollAll();
+            \PhpnLoop::$idle = function (int $ms): void {
+                __fetch_idle($ms);
+            };
+        }
+        $this->poll = $poll;
+        $this->abort = $abort;
+        $this->key = ++self::$next;
+        self::$active[$this->key] = $this;
+        \PhpnLoop::$busy++;
+        return $this;
+    }
+
+    /** one pass over the operations in flight; true — something settled (the UI redraws) */
+    public static function pollAll(): bool
+    {
+        if (!self::$active) {
+            return false;
+        }
+        $changed = false;
+        foreach (self::$active as $k => $p) {
+            if (!isset(self::$active[$k])) {
+                continue; // cancelled by an earlier callback
+            }
+            $f = $p->poll;
+            if ($f !== null && $f()) {
+                $changed = true;
+            }
+        }
+        return $changed;
+    }
+
+    private function release(): void
+    {
+        if ($this->key !== 0 && isset(self::$active[$this->key])) {
+            unset(self::$active[$this->key]);
+            \PhpnLoop::$busy--;
+        }
+        $this->poll = null;
+        $this->abort = null;
+    }
+
+    private function settle(mixed $value, ?\Throwable $error): void
+    {
+        if ($this->settled) {
+            return;
+        }
+        $this->settled = true;
+        $this->value = $value;
+        $this->error = $error;
+        $this->release();
+        [$then, $catch, $fin] = [$this->onThen, $this->onCatch, $this->onFinally];
+        $this->onThen = $this->onCatch = $this->onFinally = [];
+        try {
+            if ($error === null) {
+                foreach ($then as $f) {
+                    $f($value);
+                }
+            } elseif ($catch) {
+                foreach ($catch as $f) {
+                    $f($error);
+                }
+            } elseif (!$this->waiting && !$this->quiet) {
+                fwrite(STDERR, 'phpn: unhandled error in an async request (add ->catch()): ' . $error->getMessage() . "\n");
+            }
+        } finally {
+            foreach ($fin as $f) {
+                $f();
+            }
+        }
+    }
+}
+
+/** response headers (one or more blocks, after redirects) -> [lowercase name => value] */
+function __fetch_headers(string $raw): array
+{
+    $hd = [];
+    foreach (explode("\r\n", $raw) as $l) {
+        $c = strpos($l, ':');
+        if ($c !== false) {
+            $hd[strtolower(trim(substr($l, 0, $c)))] = trim(substr($l, $c + 1));
+        }
+    }
+    return $hd;
 }
 
 /** HTTP/1.0 request text and [host, port] */

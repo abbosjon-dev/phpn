@@ -681,7 +681,7 @@ class Host
             $changed = true;
         }
         Dev::dump($this, $this->stores);
-        if (Hold::tick() || \PhpnLoop::run()) {
+        if (Hold::tick()) { // background tasks (\PhpnLoop) are run by Ui::tick()
             $changed = true;
         }
         $now = microtime(true);

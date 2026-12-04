@@ -175,3 +175,119 @@ PHPN_BUILTIN(__ws_web_op) {
     if (op.len == 5 && !memcmp(op.s->data, "sleep", 5)) { emscripten_sleep(id > 0 ? (unsigned)id : 0); return PHPN_NULL; }
     return PHPN_NULL;
 }
+
+/* ---- async requests for http()->async(): fetch() starts at once and its result is stored in Module.phpnNet.req;
+ * the event loop polls it every frame (no ASYNCIFY wait, so the page keeps drawing).
+ * __fetch_web_start(method, url, headers, body|null, timeout) -> id
+ * __fetch_web_poll(id) -> null (in flight) | [status, [name => value], body] | string (error)  (the entry is then freed)
+ * __fetch_web_cancel(id) — aborts the fetch() */
+EM_JS(int, web_afetch_start, (const char *method, const char *url, const char *hdrs, const char *body, int body_len,
+                              int has_body, int timeout_ms), {
+    var net = Module['phpnNet'] || (Module['phpnNet'] = {'buf': [], 'ws': {}, 'n': 0});
+    var reqs = net['req'] || (net['req'] = {});
+    var enc = new TextEncoder();
+    var m = UTF8ToString(method), u = UTF8ToString(url), hl = UTF8ToString(hdrs).split('\n');
+    var h = {};
+    for (var i = 0; i < hl.length; i++) {
+        var c = hl[i].indexOf(':');
+        var k = c > 0 ? hl[i].slice(0, c).trim() : '';
+        if (k && k.toLowerCase() != 'user-agent') h[k] = hl[i].slice(c + 1).trim();
+    }
+    var init = {'method': m, 'headers': h, 'redirect': 'follow'};
+    if (has_body) init['body'] = HEAPU8.slice(body, body + body_len);
+    var id = ++net['n'];
+    var q = {'done': false, 'status': 0, 'buf': null, 'ctl': null, 'timer': 0, 'timedOut': false};
+    reqs[id] = q;
+    if (typeof AbortController != 'undefined') {
+        q['ctl'] = new AbortController();
+        init['signal'] = q['ctl']['signal'];
+        if (timeout_ms > 0) q['timer'] = setTimeout(function () { q['timedOut'] = true; q['ctl']['abort'](); }, timeout_ms);
+    }
+    var finish = function (status, bufs) {
+        if (q['timer']) clearTimeout(q['timer']);
+        q['status'] = status; q['buf'] = bufs; q['done'] = true;
+    };
+    fetch(u, init).then(function (r) {
+        return r['arrayBuffer']().then(function (ab) {
+            var hs = '';
+            r['headers']['forEach'](function (v, k) { hs += k + ': ' + v + '\n'; });
+            finish(r['status'] || 0, [enc.encode(hs), new Uint8Array(ab), new Uint8Array(0)]);
+        });
+    }).catch(function (e) {
+        var msg = q['timedOut'] ? 'timed out' : String((e && (e['cause'] && e['cause']['message'] || e['message'])) || e);
+        finish(0, [new Uint8Array(0), new Uint8Array(0), enc.encode(msg)]);
+    });
+    return id;
+});
+
+/* -1 — in flight; otherwise the status (0 — network error) and the buffers are moved to Module.phpnNet.buf */
+EM_JS(int, web_afetch_poll, (int id), {
+    var net = Module['phpnNet'];
+    var q = net && net['req'] && net['req'][id];
+    if (!q) { net && (net['buf'] = [new Uint8Array(0), new Uint8Array(0), new TextEncoder().encode('request not found')]); return 0; }
+    if (!q['done']) return -1;
+    delete net['req'][id];
+    net['buf'] = q['buf'];
+    return q['status'];
+});
+
+EM_JS(void, web_afetch_cancel, (int id), {
+    var net = Module['phpnNet'];
+    var q = net && net['req'] && net['req'][id];
+    if (!q) return;
+    delete net['req'][id];
+    if (q['timer']) clearTimeout(q['timer']);
+    if (!q['done'] && q['ctl']) { try { q['ctl']['abort'](); } catch (e) {} }
+});
+
+static Value web_result(int status) {
+    if (status == 0) {
+        Value e = buf_value(2);
+        return e.len ? e : phpn_str_cstr("Network error");
+    }
+    Value raw = buf_value(0);
+    PArr *hd = phpn_arr_new(8);
+    const char *p = raw.s->data, *end = p + raw.len;
+    while (p < end) {
+        const char *nl = memchr(p, '\n', (size_t)(end - p));
+        if (!nl) nl = end;
+        const char *c = memchr(p, ':', (size_t)(nl - p));
+        if (c) {
+            const char *v = c + 1;
+            while (v < nl && *v == ' ') v++;
+            phpn_arr_set(hd, phpn_str(p, (size_t)(c - p)), phpn_str(v, (size_t)(nl - v)));
+        }
+        p = nl + 1;
+    }
+    PArr *r = phpn_arr_new(3);
+    phpn_arr_push(r, phpn_int(status));
+    phpn_arr_push(r, phpn_arr_value(hd));
+    phpn_arr_push(r, buf_value(1));
+    return phpn_arr_value(r);
+}
+
+PHPN_BUILTIN(__fetch_web_start) {
+    (void)self_; (void)argc;
+    Value m = S(ARG(0)), u = S(ARG(1)), h = S(ARG(2));
+    char *ms = strndup(m.s->data, m.len), *us = strndup(u.s->data, u.len), *hs = strndup(h.s->data, h.len);
+    int has_body = ARG(3).t != T_NULL;
+    Value b = has_body ? S(ARG(3)) : phpn_str("", 0);
+    double tmo = phpn_to_float(ARG(4));
+    int id = web_afetch_start(ms, us, hs, has_body ? b.s->data : NULL, has_body ? (int)b.len : 0, has_body,
+                              tmo > 0 ? (int)(tmo * 1000) : 0);
+    free(ms); free(us); free(hs);
+    return phpn_int(id);
+}
+
+PHPN_BUILTIN(__fetch_web_poll) {
+    (void)self_; (void)argc;
+    int st = web_afetch_poll((int)phpn_to_int(ARG(0)));
+    if (st < 0) return PHPN_NULL;
+    return web_result(st);
+}
+
+PHPN_BUILTIN(__fetch_web_cancel) {
+    (void)self_; (void)argc;
+    web_afetch_cancel((int)phpn_to_int(ARG(0)));
+    return PHPN_NULL;
+}

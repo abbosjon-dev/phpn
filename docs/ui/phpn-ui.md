@@ -22,6 +22,30 @@ $app->run(new VBox([
 | `Spacer`, `Divider` | |
 
 Custom widgets: extend `Widget` and implement `measure()`, `draw()`, `event()`.
+
+`event(array $e, App $app): bool` receives the platform events below (coordinates in logical pixels; return
+`true` to redraw). Types a widget does not know should be ignored — new ones may be added.
+
+| `type` | Fields | Sent by |
+|---|---|---|
+| `down`, `up`, `move` | `x`, `y`, `button` | mouse, first finger on touch screens (dragging = `move` between `down` and `up`); `move` to `-1000, -1000` = the pointer left (finger lifted) |
+| `scroll` | `x`, `y`, `dy` (lines, `+` = down) | mouse wheel, trackpad (macOS, iPad, web, Windows, X11) |
+| `pinch` | `x`, `y` (center), `scale` (factor since the previous `pinch`, multiply to accumulate) | two fingers on iOS; before the first `pinch` the one-finger gesture ends with an `up` at `-1000, -1000` |
+| `key` | `key` (`Enter`, `Backspace`, `Left`… or `null`), `text`, `ctrl` | keyboards |
+| `resize`, `expose`, `back`, `close` | `w`, `h` (resize) | handled by `App` itself |
+
+None of the built-in widgets uses `pinch` yet; it is there for apps (zoomable images, maps, charts):
+
+```php
+public function event(array $e, App $app): bool
+{
+    if ($e['type'] === 'pinch' && $this->contains($e['x'], $e['y'])) {
+        $this->zoom = max(0.5, min(8.0, $this->zoom * $e['scale']));
+        return true;
+    }
+    return false;
+}
+```
 Examples: `examples/calculator.php`, `examples/contacts.php`, `examples/tasks_gui.php`.
 
 | Feature | API |

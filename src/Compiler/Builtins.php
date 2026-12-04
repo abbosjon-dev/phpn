@@ -110,8 +110,11 @@ final class Builtins
     /** Module functions (runtime/mod_*.c, ui_*.c) — available only when the module is enabled */
     public const MODULE_FUNCS = [
         'ui' => self::UI_FUNCS,
-        'curl' => ['__curl_perform' => [1, 1], 'curl_version' => [0, 0]],
-        'fetch_web' => ['__fetch_web' => [5, 5], '__ws_web_op' => [3, 3]],
+        'curl' => ['__curl_perform' => [1, 1], 'curl_version' => [0, 0],
+            '__curl_async_start' => [5, 5], '__curl_async_poll' => [1, 1], '__curl_async_cancel' => [1, 1], '__curl_async_wait' => [1, 1]],
+        'fetch_web' => ['__fetch_web' => [5, 5], '__ws_web_op' => [3, 3],
+            '__fetch_web_start' => [5, 5], '__fetch_web_poll' => [1, 1], '__fetch_web_cancel' => [1, 1]],
+        'fetch_thread' => ['__fetch_thread_start' => [5, 5], '__fetch_thread_poll' => [1, 1], '__fetch_thread_cancel' => [1, 1]],
         'tls' => ['__tls_connect' => [3, 3], '__tls_write' => [2, 2], '__tls_read' => [2, 2], '__tls_close' => [1, 1]],
         'pdo_sqlite' => [
             '__sqlite_open' => [2, 2], '__sqlite_close' => [1, 1], '__sqlite_exec' => [2, 2], '__sqlite_prepare' => [2, 2],

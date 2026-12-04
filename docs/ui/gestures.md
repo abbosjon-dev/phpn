@@ -21,4 +21,9 @@
 
 Swipe background: `swipe_label`, `swipe_icon` (default `trash`), `swipe_color`.
 
-Works with the mouse on desktop too (press and drag).
+Works with the mouse on desktop too (press and drag). Lists also scroll with the mouse wheel / trackpad
+(including an iPad trackpad or mouse). Two-finger pinch reaches custom widgets as a `pinch` event
+(iOS; see [Phpn\Ui events](phpn-ui.md)).
+
+Scripted input (`PHPN_UI_SCRIPT`, headless and iOS simulator) can replay gestures: `swipe X1 Y1 X2 Y2 MS`,
+`scroll X Y DY`, `pinch X Y SCALE`, or `down` / `move` … / `up` for a gesture held at a chosen point.
