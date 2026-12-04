@@ -10,3 +10,14 @@ function __fetch_send(string $method, string $url, array $headers, ?string $body
     }
     return __fetch_sock($method, $url, $headers, $body, $timeout);
 }
+
+/** web target (browser fetch/WebSocket, see fetch_web.php) */
+function __net_web(): bool
+{
+    return false;
+}
+
+function __ws_op(string $op, int $id = 0, string $data = ''): mixed
+{
+    return null;
+}

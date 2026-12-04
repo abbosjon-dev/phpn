@@ -162,12 +162,12 @@ Full project: [`examples/tasks`](examples/tasks); layout: [Project](docs/project
 
 | Target | Command | Output | Tests |
 |---|---|---|---|
-| Linux x86_64 | `phpn build main.php` | ELF | 36/36 (+ GC stress) |
+| Linux x86_64 | `phpn build main.php` | ELF | 39/39 (+ GC stress) |
 | Android ARM64 | `phpn apk`, `phpn aab` | APK, AAB, static binary | 32/32 (qemu) |
 | Windows x64 | `--target windows-x64` | static `.exe` | 32/32 (wine) |
 | macOS | `phpn build main.php` | Mach-O | CI |
 | iOS (experimental) | `phpn ios` | Xcode project (XcodeGen), built on a Mac | CI: simulator build + launch |
-| Web | `--target web` | `.html` + `.js` + `.wasm` (canvas, IndexedDB, installable PWA) | 31/31 (node) |
+| Web | `--target web` | `.html` + `.js` + `.wasm` (canvas, IndexedDB, installable PWA) | 34/34 (node) |
 
 On ARM64/Windows, 4 tests are native-only (PostgreSQL/MySQL, `fork`); on the web, 5 (also sockets).
 

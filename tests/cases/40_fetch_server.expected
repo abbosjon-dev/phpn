@@ -1,0 +1,13 @@
+GET: {"tasks":["Buy bread"],"q":"bread"} offline=false
+POST: {"id":2,"text":"Read a book ✓","agent":"auth"}
+422: 422 Validation failed {"text":"text must be at least 3 characters"} offline=false
+DELETE: null
+404: 404 Not found
+text: plain text ✓
+bytes: 200 len=256 md5=ok x-count=256 type=application/octet-stream
+down: true
+offline GET: 1 items, offline=true
+uncached: status=0 offline=true
+queue: null queued=true pending=3 flush=-1
+flush: 2 pending=0 rejected=1 (Validation failed)
+after: ["Buy bread","Read a book ✓","Offline 1","Offline 2"]

@@ -46,6 +46,36 @@ function testName(string $f): string
     $b = basename($f);
     return in_array($b, ['test.php', 'main.php'], true) ? basename(dirname($f)) : preg_replace('/\.php$/', '', $b);
 }
+/** the test's server on a free port (tests/serve.php: the router can ask for a restart to simulate going offline) */
+function startServer(string $router, string $prefix): array
+{
+    $sock = stream_socket_server('tcp://127.0.0.1:0');
+    $port = (int)substr(strrchr(stream_socket_get_name($sock, false), ':'), 1);
+    fclose($sock);
+    $state = "$prefix.server.json";
+    $flag = "$prefix.restart";
+    @unlink($state);
+    @unlink($flag);
+    $env = array_merge(getenv(), ['PHPN_TEST_STATE' => $state, 'PHPN_TEST_RESTART' => $flag]);
+    $proc = proc_open([PHP_BINARY, __DIR__ . '/serve.php', (string)$port, $router, $flag],
+        [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, dirname($router), $env);
+    for ($i = 0; $i < 100; $i++) {
+        $c = @stream_socket_client("tcp://127.0.0.1:$port", $en, $es, 0.1);
+        if ($c) {
+            fclose($c);
+            break;
+        }
+        usleep(50000);
+    }
+    return ['proc' => $proc, 'port' => $port, 'url' => "http://127.0.0.1:$port"];
+}
+
+function stopServer(array $s): void
+{
+    proc_terminate($s['proc']);
+    proc_close($s['proc']);
+}
+
 $tmp = sys_get_temp_dir() . '/phpn-tests-' . getmypid();
 @mkdir($tmp);
 
@@ -96,7 +126,16 @@ foreach ($files as $file) {
         @unlink($state);
         $env .= 'PHPN_DEV_STATE=' . escapeshellarg($state) . ' ';
     }
+    $server = null;
+    if (preg_match('/phpn-test: server (\S+)/', file_get_contents($file, false, null, 0, 200), $sm)) {
+        // the test talks to a real server (real PHP, on a free port): php -S for *router.php, else php script.php <port>
+        $server = startServer(dirname($file) . '/' . $sm[1], "$tmp/$name");
+        $env .= 'PHPN_TEST_SERVER=' . escapeshellarg($server['url']) . ' PHPN_TEST_PORT=' . $server['port'] . ' ';
+    }
     exec($cd . $env . $runner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
+    if ($server !== null) {
+        stopServer($server);
+    }
     if ($devScript !== null && $actCode === 0) {
         $env2 = str_replace('PHPN_UI_SCRIPT=' . escapeshellarg($uiScript), 'PHPN_UI_SCRIPT=' . escapeshellarg($devScript), $env);
         $actual[] = '--- reload ---';

@@ -35,12 +35,17 @@ PHPN_TARGET=web tools/build-sqlite-android.sh sqlite-amalgamation-3460100
 | UI | everything from [Widgets](../ui/widgets.md): pointer, wheel, keyboard (also the phone keyboard), resize, high-DPI |
 | Navigation | the browser **Back** button goes back in the app (`back` event) |
 | Database | `db()`, models, migrations — SQLite compiled to wasm; files live in `/data`, which is stored in **IndexedDB** (loaded before `main`, saved while the app is idle and when the page is hidden) |
+| Network | `http()` over the browser's `fetch()` (http:// and https://; JSON, errors, offline cache and queue — stored in IndexedDB), `ws()` over the browser's `WebSocket` (ws:// and wss://) — see [HTTP client](../network/http.md#in-the-browser-target-web) |
 | Language | the whole compiler: classes, exceptions, generators (emscripten fibers), `preg_*`, `json_*`, `mb_*` … |
 
 ## Limitations
 
-- `http()` / `ws()`, sockets and the HTTP server are not available yet (the browser has no raw sockets; a
-  `fetch()`-based transport is planned).
+- Raw sockets (`stream_socket_client`, `fsockopen`) and the HTTP server do not exist in the browser: `http()` and
+  `ws()` go through `fetch()` / `WebSocket` instead.
+- **CORS:** `http()` to another origin works only if that server allows it (CORS headers, and an answer to the
+  `OPTIONS` preflight for JSON bodies or `Authorization`); otherwise it fails as a network error (status 0). An
+  `https://` page cannot call `http://` URLs (mixed content). Serve the API from the page's origin and call
+  `http()->get('/api/...')` (no base URL) to avoid both.
 - Processes (`pcntl_fork`), `exec()` and the multi-process server do not exist in the browser.
 - The output is about 6.7 MB of `.wasm` (≈2.4 MB with gzip, less with brotli — enable compression on the server).
 
@@ -109,6 +114,10 @@ generated with fonttools by `tools/subset-fonts.sh` (only needed to change the c
 - **GC.** phpn's collector scans the C stack conservatively. In WebAssembly, locals can live in wasm registers that
   are invisible in memory, so before marking the collector calls `emscripten_scan_registers`, which unwinds the
   stack into a buffer and scans it (the same approach as the Boehm GC).
+- **Network.** `http()` calls `fetch()` from an `EM_ASYNC_JS` function (`runtime/mod_web_net.c`): ASYNCIFY suspends
+  the wasm stack until the promise settles, so the blocking PHP API stays as it is; the body travels as bytes
+  (binary-safe). `ws()` keeps a browser `WebSocket` per connection whose events are queued in JavaScript and drained
+  by `poll()` every frame.
 - **Generators** run on emscripten fibers instead of the assembly context switch used on x86_64/ARM64.
 - Tests: `php tests/run.php --target web` builds every case for node (`-sNODERAWFS`) and compares the output with PHP.
 

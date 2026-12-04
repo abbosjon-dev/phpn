@@ -265,7 +265,9 @@ final class Client
 
     private function cachePath(string $url): string
     {
-        $dir = $this->cacheDir ?? ((getenv('PHPN_CACHE_DIR') ?: sys_get_temp_dir() . '/phpn-cache'));
+        // in the browser /tmp is in memory: the cache and the queue go to /data, which persists in IndexedDB
+        $tmp = __net_web() && is_dir('/data') ? '/data/.phpn-cache' : sys_get_temp_dir() . '/phpn-cache';
+        $dir = $this->cacheDir ?? ((getenv('PHPN_CACHE_DIR') ?: $tmp));
         if (!is_dir($dir)) {
             @mkdir($dir, 0777, true);
         }

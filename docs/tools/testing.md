@@ -93,6 +93,13 @@ php tests/run.php --skip 26,27
 
 A `// phpn-test: native-only` line at the top of a file skips it on other targets.
 
+`// phpn-test: server router.php` starts a server with real PHP for the test, on a free port, on every target
+(`tests/serve.php`): a `*router.php` script runs under `php -S`, any other script as `php script.php <port>`. The test
+gets `PHPN_TEST_SERVER` (`http://127.0.0.1:<port>`) and `PHPN_TEST_PORT`; the server gets `PHPN_TEST_STATE` (a file
+for its state) and `PHPN_TEST_RESTART` — creating that file makes the server stop and start again 1.5 s later, so
+a test can go offline and back. `40_fetch_server` (http(), offline cache and queue) and `41_ws_server` (ws(),
+reconnecting) use it; on the web target they exercise the browser `fetch()` and `WebSocket` (node).
+
 ## UI script
 
 ```
@@ -123,7 +130,8 @@ $r = Site::request('POST', '/api/tasks', ['title' => 'a']);   // no network
 
 | Target | Result |
 |---|---|
-| Linux x86_64 | 36/36 (+ GC stress 36/36) |
+| Linux x86_64 | 39/39 (GC stress last run on 36) |
 | Android ARM64 (qemu) | 32/32, 4 are native-only (PostgreSQL/MySQL, fork) |
 | Windows x64 (wine) | 32/32, 4 are native-only |
+| Web (emscripten + node) | 34/34, 5 skipped (sockets, PostgreSQL/MySQL, fork); http()/ws() run through fetch()/WebSocket |
 | macOS | CI (`macos-latest`) |

@@ -1,0 +1,9 @@
+connected: true opened=1
+A: {"type":"hello","id":1}
+A: {"from":1,"text":"queued message ✓"}
+B: {"type":"hello","id":2}
+A: {"from":2,"text":"hello everyone"}
+B: {"from":2,"text":"hello everyone"}
+dropped: true error=true
+reconnected: true opened=2 A: {"type":"hello","id":1}
+closed: false

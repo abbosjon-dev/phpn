@@ -53,4 +53,14 @@ when another device adds a task, a toast appears and the list is synced.
 ![Live updates](../screenshots/live.png)
 
 !!! note
-    `ws://` only. `wss://` is not supported yet.
+    `ws://` only on the desktop, Android and Windows: `wss://` is not supported there yet.
+
+## In the browser (`--target web`)
+
+`ws()` uses the browser's [`WebSocket`](https://developer.mozilla.org/en-US/docs/Web/API/WebSocket), so `wss://`
+works too. The API is the same: `on()`, `onOpen()`, `send()` (queued until connected), `close()`, `connected`,
+`error`, automatic reconnection (`retry`). The browser answers pings itself. In a UI app the socket is polled every
+frame; in a console program use `$ws->wait($sec)` (it yields to the browser so messages can arrive) — a busy loop
+around `PhpnLoop::run()` never gives the browser a chance to deliver them. A page served over `https://` can only
+open `wss://` connections. WebSocket connections are not subject to CORS, but the server sees the page's `Origin`
+header and may check it.

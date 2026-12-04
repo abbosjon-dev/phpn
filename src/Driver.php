@@ -59,6 +59,8 @@ final class Driver
         // https:// on Android/Windows (and on native with PHPN_TLS=mbedtls): tools/build-mbedtls.sh
         'tls' => ['title' => 'TLS (mbedTLS)', 'detect' => '/(?!)/', 'c' => ['mod_tls.c'], 'native_only' => true,
             'android' => ['dir' => 'mbedtls', 'a' => 'libmbedtls_all.a', 'script' => 'tools/build-mbedtls.sh <mbedtls-source>']],
+        // web target: http() and ws() through the browser's fetch() and WebSocket (enabled with 'fetch')
+        'fetch_web' => ['title' => 'browser fetch()/WebSocket', 'detect' => '/(?!)/', 'c' => ['mod_web_net.c']],
         'fetch' => ['title' => 'HTTP client (http())', 'detect' => '/(?<![\\w$>:])(http|ws)\\s*\\(\\s*[\'"$]|Phpn\\\\Net\\b/', 'lib' => ['lib/Fetch.php', 'lib/Ws.php', 'lib/kit_fetch.php'],
             'requires' => ['net', 'url', 'kit']],
         'i18n' => ['title' => "internationalization (t(), lang/*.json)", 'detect' => '/(?<![\\w$>:\\\\])t\\(\\s*[\'"]|Phpn\\\\I18n\\b|__tpl_m_(t|date|number)\\s*\\(/',
@@ -314,12 +316,12 @@ final class Driver
         }
         $this->useUi = isset($this->modules['ui']);
         if (isset($this->modules['fetch'])) {
-            // https:// — libcurl (native only), other targets get http:// only
-            // https:// transport: native — libcurl; other targets (or PHPN_TLS=mbedtls) — mbedTLS; otherwise http:// only
+            // https:// transport: native — libcurl; web — the browser's fetch()/WebSocket (mod_web_net.c);
+            // other targets (or PHPN_TLS=mbedtls) — mbedTLS; otherwise http:// only
             $mbed = $this->target !== 'native' || getenv('PHPN_TLS') === 'mbedtls';
-            $kind = $mbed ? ($this->androidModuleDir('tls') !== null ? 'tls' : 'sock') : 'curl';
+            $kind = $this->target === 'web' ? 'web' : ($mbed ? ($this->androidModuleDir('tls') !== null ? 'tls' : 'sock') : 'curl');
             if ($kind !== 'sock') {
-                $this->enableModule($kind === 'tls' ? 'tls' : 'curl');
+                $this->enableModule(['tls' => 'tls', 'curl' => 'curl', 'web' => 'fetch_web'][$kind]);
             }
             $prelude = array_merge($prelude, $exp->load($this->root . '/lib/fetch_' . $kind . '.php'));
         }
@@ -523,13 +525,8 @@ final class Driver
             $f = array_merge($f, ['--closure', '1']);
         }
         if ($this->useUi) {
-            foreach (['DejaVuSans.ttf', 'DejaVuSans-Bold.ttf'] as $font) {
-                foreach (['/usr/share/fonts/truetype/dejavu', $this->root . '/runtime/web'] as $dir) {
-                    if (is_file("$dir/$font")) {
-                        $f = array_merge($f, ['--embed-file', "$dir/$font@/usr/share/fonts/truetype/dejavu/$font"]);
-                        break;
-                    }
-                }
+            foreach ($this->webFonts() as $font => $path) {
+                $f = array_merge($f, ['--embed-file', "$path@/usr/share/fonts/truetype/dejavu/$font"]);
             }
         }
         if (getenv('PHPN_WEB_NODE')) {
@@ -541,6 +538,123 @@ final class Driver
             $f = array_merge($f, ['-g2', '-sASSERTIONS=2']);
         }
         return $f;
+    }
+
+    /**
+     * Fonts embedded into a web UI app (name in /usr/share/fonts/truetype/dejavu => file). The DejaVu subsets
+     * (runtime/web/*-subset.ttf, made by tools/subset-fonts.sh: Latin, Greek, Cyrillic, punctuation, currency,
+     * arrows, math, shapes — about 410 KB instead of 1.47 MB) unless the program, its templates or the project's
+     * files (lang/*.json…) use a character that only the full fonts have; PHPN_WEB_FONTS=full forces the full ones.
+     * @return array<string, string>
+     */
+    private function webFonts(): array
+    {
+        $web = $this->root . '/runtime/web';
+        $names = ['DejaVuSans.ttf', 'DejaVuSans-Bold.ttf'];
+        $fullFonts = [];
+        foreach ($names as $font) {
+            $fullFonts[$font] = is_file("/usr/share/fonts/truetype/dejavu/$font") ? "/usr/share/fonts/truetype/dejavu/$font" : "$web/$font";
+        }
+        $subset = [];
+        foreach ($names as $font) {
+            $subset[$font] = $web . '/' . str_replace('.ttf', '-subset.ttf', $font);
+        }
+        if (getenv('PHPN_WEB_FONTS') === 'full' || in_array(false, array_map('is_file', $subset), true)) {
+            return $fullFonts;
+        }
+        $text = implode("\n", $this->sources);
+        $root = $this->projectRoot;
+        if ($root !== null && (is_file("$root/phpn.json") || is_dir("$root/views"))) {
+            $it = new \RecursiveIteratorIterator(new \RecursiveCallbackFilterIterator(
+                new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+                fn (\SplFileInfo $f) => !str_starts_with($f->getFilename(), '.') && $f->getFilename() !== 'node_modules'
+                    && ($f->isDir() || (preg_match('/\.(php|tpl|json|ini|txt|csv)$/i', $f->getFilename()) && $f->getSize() < 4 << 20))));
+            foreach ($it as $file) {
+                $text .= "\n" . (string)@file_get_contents($file->getPathname());
+            }
+        }
+        $used = [];
+        if (preg_match_all('/[^\x00-\x7F]/u', $text, $m)) {
+            foreach (array_unique($m[0]) as $ch) {
+                $used[mb_ord($ch)] = true;
+            }
+        }
+        if (preg_match_all('/\\\\u\{([0-9a-fA-F]{1,6})\}/', $text, $m)) { // "\u{2713}"
+            foreach ($m[1] as $hex) {
+                $used[hexdec($hex)] = true;
+            }
+        }
+        if ($used === []) {
+            return $subset;
+        }
+        $have = self::fontCodepoints($subset[$names[0]]);
+        $all = self::fontCodepoints($fullFonts[$names[0]]);
+        $missing = array_keys(array_diff_key(array_intersect_key($used, $all), $have));
+        if ($missing === []) {
+            return $subset;
+        }
+        sort($missing);
+        $list = implode(' ', array_map(fn (int $c) => sprintf('U+%04X %s', $c, mb_chr($c)), array_slice($missing, 0, 8)));
+        fwrite(STDERR, "phpn: web: embedding the full fonts (+1.1 MB), these characters are not in the subset: $list"
+            . (count($missing) > 8 ? ' …' : '') . "\n");
+        return $fullFonts;
+    }
+
+    /**
+     * Code points mapped by a TrueType font (its Unicode cmap: format 4 or 12)
+     * @return array<int, true>
+     */
+    public static function fontCodepoints(string $file): array
+    {
+        $d = (string)@file_get_contents($file);
+        $u16 = fn (int $o) => strlen($d) >= $o + 2 ? unpack('n', $d, $o)[1] : 0;
+        $u32 = fn (int $o) => strlen($d) >= $o + 4 ? unpack('N', $d, $o)[1] : 0;
+        $cmap = null;
+        for ($i = 0, $n = $u16(4); $i < $n; $i++) {
+            if (substr($d, 12 + 16 * $i, 4) === 'cmap') {
+                $cmap = $u32(12 + 16 * $i + 8);
+            }
+        }
+        $best = null;
+        for ($i = 0, $n = $cmap === null ? 0 : $u16($cmap + 2); $i < $n; $i++) {
+            $rec = $cmap + 4 + 8 * $i;
+            [$platform, $enc, $off] = [$u16($rec), $u16($rec + 2), $cmap + $u32($rec + 4)];
+            $format = $u16($off);
+            if (($platform === 0 || ($platform === 3 && ($enc === 1 || $enc === 10))) && ($format === 4 || $format === 12)
+                && ($best === null || ($format === 12 && $u16($best) === 4))) {
+                $best = $off;
+            }
+        }
+        $cps = [];
+        if ($best !== null && $u16($best) === 12) {
+            for ($i = 0, $n = $u32($best + 12); $i < $n; $i++) {
+                $g = $best + 16 + 12 * $i;
+                for ($c = $u32($g), $end = min($u32($g + 4), 0x10FFFF), $gid = $u32($g + 8); $c <= $end; $c++, $gid++) {
+                    if ($gid !== 0) {
+                        $cps[$c] = true;
+                    }
+                }
+            }
+        } elseif ($best !== null) {
+            $segs = intdiv($u16($best + 6), 2);
+            $ends = $best + 14;
+            $starts = $ends + 2 * $segs + 2;
+            $deltas = $starts + 2 * $segs;
+            $ranges = $deltas + 2 * $segs;
+            for ($s = 0; $s < $segs; $s++) {
+                [$start, $end, $delta, $ro] = [$u16($starts + 2 * $s), $u16($ends + 2 * $s), $u16($deltas + 2 * $s), $u16($ranges + 2 * $s)];
+                for ($c = $start; $c <= $end && $c !== 0xFFFF; $c++) {
+                    $gid = $ro === 0 ? $c + $delta : $u16($ranges + 2 * $s + $ro + 2 * ($c - $start));
+                    if ($ro !== 0 && $gid !== 0) {
+                        $gid += $delta;
+                    }
+                    if (($gid & 0xFFFF) !== 0) {
+                        $cps[$c] = true;
+                    }
+                }
+            }
+        }
+        return $cps;
     }
 
     /**

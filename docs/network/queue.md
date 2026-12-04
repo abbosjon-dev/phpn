@@ -24,5 +24,6 @@ Rules:
 
 - A network error (`status 0`) queues the request; a server error (4xx/5xx) throws `FetchError` immediately.
 - If the queue is not empty, a new `queue: true` request runs `flush()` first, so order is preserved.
-- The queue is a JSON file in `cacheDir` (one per base URL); it survives app restarts.
+- The queue is a JSON file in `cacheDir` (one per base URL); it survives app restarts (in the browser it lives in
+  IndexedDB and survives page reloads).
 - `flush()` removes sent requests from the queue and moves rejected ones to `failed`.

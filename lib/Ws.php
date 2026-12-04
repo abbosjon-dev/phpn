@@ -49,7 +49,7 @@ final class Ws
     {
         $s = is_string($data) ? $data : json_encode($data, JSON_UNESCAPED_UNICODE);
         if ($this->connected) {
-            $this->write(self::frame(1, $s));
+            $this->sendText($s);
         } else {
             $this->outbox[] = $s;
         }
@@ -59,8 +59,12 @@ final class Ws
     public function close(): void
     {
         if ($this->sock !== null) {
-            @fwrite($this->sock, self::frame(8, chr(3) . chr(232)));
-            @fclose($this->sock);
+            if (__net_web()) {
+                __ws_op('close', $this->sock);
+            } else {
+                @fwrite($this->sock, self::frame(8, chr(3) . chr(232)));
+                @fclose($this->sock);
+            }
         }
         $this->sock = null;
         $this->connected = false;
@@ -84,7 +88,11 @@ final class Ws
         $end = microtime(true) + $sec;
         while (microtime(true) < $end) {
             if (!$this->poll()) {
-                usleep(5000);
+                if (__net_web()) {
+                    __ws_op('sleep', 5); // yield to the browser so the WebSocket events arrive
+                } else {
+                    usleep(5000);
+                }
             }
         }
     }
@@ -97,6 +105,9 @@ final class Ws
                 return false;
             }
             return $this->connect();
+        }
+        if (__net_web()) {
+            return $this->pollWeb();
         }
         $changed = false;
         $r = [$this->sock];
@@ -121,16 +132,7 @@ final class Ws
                 return true;
             }
             $this->buf = substr($this->buf, $p + 4);
-            $this->handshake = true;
-            $this->connected = true;
-            $this->error = '';
-            foreach ($this->onOpen as $f) {
-                $f($this);
-            }
-            foreach ($this->outbox as $m) {
-                $this->write(self::frame(1, $m));
-            }
-            $this->outbox = [];
+            $this->opened();
             $changed = true;
         }
         while (($m = $this->nextFrame()) !== null) {
@@ -144,25 +146,89 @@ final class Ws
                 continue;
             }
             if ($op === 1 || $op === 2) {
-                $v = $payload;
-                if ($this->json && $op === 1) {
-                    $d = json_decode($payload, true);
-                    if ($d !== null || $payload === 'null') {
-                        $v = $d;
-                    }
-                }
-                foreach ($this->handlers as $h) {
-                    $h($v);
-                }
+                $this->dispatch($payload, $op === 1);
                 $changed = true;
             }
         }
         return $changed;
     }
 
+    /** web target: the browser WebSocket's queued events (open, message, error, close) */
+    private function pollWeb(): bool
+    {
+        $changed = false;
+        foreach (__ws_op('poll', $this->sock) as $ev) {
+            [$type, $data] = $ev;
+            if ($type === 1) {
+                $this->opened();
+                if ($this->sock === null) {
+                    return true;
+                }
+            } elseif ($type === 2 || $type === 3) {
+                $this->dispatch($data, $type === 2);
+            } else {
+                // error/close: before the handshake it is a failed connection
+                $this->lost($this->handshake ? ($type === 4 ? 'connection lost' : $data) : "cannot connect: {$this->url}");
+                return true;
+            }
+            $changed = true;
+        }
+        return $changed;
+    }
+
+    private function opened(): void
+    {
+        $this->handshake = true;
+        $this->connected = true;
+        $this->error = '';
+        foreach ($this->onOpen as $f) {
+            $f($this);
+        }
+        foreach ($this->outbox as $m) {
+            $this->sendText($m);
+        }
+        $this->outbox = [];
+    }
+
+    private function dispatch(string $payload, bool $text): void
+    {
+        $v = $payload;
+        if ($this->json && $text) {
+            $d = json_decode($payload, true);
+            if ($d !== null || $payload === 'null') {
+                $v = $d;
+            }
+        }
+        foreach ($this->handlers as $h) {
+            $h($v);
+        }
+    }
+
+    private function sendText(string $s): void
+    {
+        if (__net_web()) {
+            if ($this->sock === null || !__ws_op('send', $this->sock, $s)) {
+                $this->lost('write failed');
+            }
+            return;
+        }
+        $this->write(self::frame(1, $s));
+    }
+
     private function connect(): bool
     {
         $u = parse_url($this->url);
+        if (__net_web() && is_array($u) && in_array($u['scheme'] ?? '', ['ws', 'wss'], true)) {
+            // the browser WebSocket (wss:// too); the result arrives as an event in poll()
+            $id = (int)__ws_op('open', 0, $this->url);
+            if ($id <= 0) {
+                $this->lost("cannot connect: {$this->url}");
+                return false;
+            }
+            $this->sock = $id;
+            $this->handshake = false;
+            return false;
+        }
         if (!is_array($u) || !isset($u['host']) || ($u['scheme'] ?? '') !== 'ws') {
             $this->error = "only ws:// is supported: {$this->url}";
             $this->retryAt = PHP_FLOAT_MAX;
@@ -190,7 +256,11 @@ final class Ws
     private function lost(string $why): void
     {
         if ($this->sock !== null) {
-            @fclose($this->sock);
+            if (__net_web()) {
+                __ws_op('close', $this->sock);
+            } else {
+                @fclose($this->sock);
+            }
         }
         $this->sock = null;
         $this->error = $why;
