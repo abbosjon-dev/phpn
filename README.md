@@ -3,7 +3,7 @@
 A compiler that turns PHP code into a **native binary** via C. No interpreter is needed.
 One codebase builds a Linux, Windows or macOS desktop app, an Android app (APK/AAB), a web app (WebAssembly) and a server.
 
-**[Documentation →](docs/index.md)**
+**[Documentation →](https://abbosjon-dev.github.io/phpn/)** (also in [`docs/`](docs/index.md))
 
 ![Tasks app](docs/screenshots/tasks-app.png)
 

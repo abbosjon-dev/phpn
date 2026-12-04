@@ -1,11 +1,13 @@
 # phpn
 
 **phpn** is a compiler that turns PHP code into a native binary via C. No interpreter is needed at runtime.
-One project builds a desktop app (Linux, Windows, macOS), an Android app and a server.
+One project builds a desktop app (Linux, Windows, macOS), an Android app, an iOS app (experimental),
+a web app (WebAssembly, installable PWA) and a server.
 
 ```
-main.php / server.php + app/*.php + views/*.tpl ──► PHP AST ──► C ──► cc ──► native binary
-                                                                   + runtime (GC, arrays, objects)
+main.php / server.php + app/ + views/*.tpl
+   ──► PHP AST ──► C ──► cc / NDK / mingw / emcc / Xcode
+   ──► native binary + runtime (GC, arrays, objects)
 ```
 
 ## How a project is written
@@ -26,10 +28,11 @@ The backend and all logic are PHP. A `.tpl` file only describes the screen struc
 |---|---|
 | Language | PHP 8: classes, traits, enums, generators, closures, namespaces, exceptions, type checks → [PHP](language/php.md) |
 | UI | Declarative widgets, stores, forms, overlays, animation, gestures, i18n → [Widgets](ui/widgets.md) |
-| Network | `http()` client, offline cache and queue, WebSocket, HTTPS (curl / mbedTLS) → [HTTP](network/http.md) |
+| Network | `http()` client, offline cache and queue, WebSocket, HTTPS (curl / mbedTLS / browser fetch) → [HTTP](network/http.md) |
 | Server | Routes → controllers, middleware, WebSocket, multi-process, SQLite/PostgreSQL/MySQL → [Server](server/server.md) |
-| Platforms | Linux x86_64, Android ARM64 (APK/AAB), Windows x64, macOS → [Platforms](platforms/linux.md) |
-| Tools | `phpn new`, `make:*`, `phpn dev` (hot reload), tests, precise error messages, PSR-4, VS Code → [Commands](cli.md) |
+| Data | Models (Active Record), relations, eager loading, pagination, migrations → [Database](server/database.md) |
+| Platforms | Linux x86_64, Android ARM64 (APK/AAB), Windows x64, macOS, iOS (Xcode project), Web (WebAssembly, PWA) → [Platforms](platforms/linux.md) |
+| Tools | `phpn new`, `make:*`, `phpn dev` / `serve-web` (hot reload), `phpn test`, `phpn migrate`, precise errors, PSR-4, VS Code → [Commands](cli.md) |
 
 ## In 30 seconds
 
@@ -39,6 +42,8 @@ bin/phpn new my-app && cd my-app
 ../bin/phpn run                 # app (main.php)
 ../bin/phpn run server.php      # server: http://localhost:8080
 ../bin/phpn apk main.php        # Android APK
+../bin/phpn serve-web           # browser: http://localhost:8000
+../bin/phpn test                # tests/*Test.php
 ```
 
 ![Tasks app](screenshots/tasks-app.png)
