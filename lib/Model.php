@@ -28,6 +28,17 @@
 //   Task::create($r->all());   // unknown / guarded keys are dropped; invalid -> HttpError 422 {"errors": {...}}
 //   $task->validate();  $task->errors();               // check without throwing
 //
+// Through and polymorphic relations (Model::morphMap(['post' => Post::class]) — *_type stores 'post' instead of the class):
+//   public function posts(): ModelQuery { return $this->hasManyThrough(Post::class, User::class); }      // users.country_id, posts.user_id
+//   public function owner(): ?Owner { return $this->hasOneThrough(Owner::class, Car::class); }
+//   public function comments(): ModelQuery { return $this->morphMany(Comment::class, 'commentable'); }   // commentable_type / _id
+//   public function image(): ?Image { return $this->morphOne(Image::class, 'imageable'); }
+//   public function commentable(): ?Model { return $this->morphTo(); }                                   // Comment::with('commentable')
+//   public function tags(): ModelQuery { return $this->morphToMany(Tag::class, 'taggable'); }           // pivot taggables
+//   public function posts(): ModelQuery { return $this->morphedByMany(Post::class, 'taggable'); }       // (in Tag)
+//
+// Factories (database/factories/PostFactory.php, lib/Factory.php): Post::factory()->count(3)->has(Comment::factory()->count(2))->create();
+//
 // Timestamps, soft deletes, transactions:
 //   public ?int $created_at = null;  public ?int $updated_at = null;     // filled by save() / create() (const TIMESTAMPS = false: off)
 //   const SOFT_DELETES = true;  public ?int $deleted_at = null;          // delete() sets deleted_at; queries skip trashed rows
@@ -82,8 +93,10 @@ abstract class Model implements \JsonSerializable
 
     /** set while a relation method is called only to read its definition (eager loading) */
     private static bool $describing = false;
-    /** @var list<string> kind (many|one|belongs), related class, foreign key, other key — set by the relation method */
+    /** kind (many|one|belongs|pivot|through|morphTo), related class, foreign key, other key, extra — set by the relation method */
     private static array $spec = [];
+    /** the relation being described (morphTo() without a name uses it) */
+    private static string $describingName = '';
 
     /** new Task(title: 'Buy milk') — not saved until save(); named arguments are trusted code (FILLABLE does not apply) */
     public function __construct(...$attributes)
@@ -192,6 +205,28 @@ abstract class Model implements \JsonSerializable
     public static function with(string ...$relations): ModelQuery
     {
         return static::query()->with(...$relations);
+    }
+
+    /**
+     * the model's factory (database/factories/PostFactory.php, see lib/Factory.php):
+     *   Post::factory()->count(3)->create();   Post::factory(3)->make();   Post::factory(['title' => 'x'])->create();
+     */
+    public static function factory(int|array|null $count = null, array $state = []): Factory
+    {
+        $f = static::newFactory() ?? Factory::factoryForModel(static::class);
+        if (is_array($count)) {
+            [$state, $count] = [$count, null];
+        }
+        if ($count !== null) {
+            $f = $f->count($count);
+        }
+        return $state ? $f->state($state) : $f;
+    }
+
+    /** override to use a factory that does not follow the naming convention: return OtherFactory::new(); */
+    protected static function newFactory(): ?Factory
+    {
+        return null;
     }
 
     /** Task::paginate(page: 2, perPage: 20) — see ModelQuery::paginate() */
@@ -408,7 +443,7 @@ abstract class Model implements \JsonSerializable
         $fk = $foreignKey !== '' ? $foreignKey : static::foreignKey();
         $q = new ModelQuery($related, db()->from($related::table()));
         if (self::$describing) {
-            self::$spec = ['many', $related, $fk, $localKey];
+            self::$spec = ['many', $related, $fk, $localKey, []];
             return $q; // without the key condition: the eager loader adds whereIn()
         }
         return $q->where($fk, $this->$localKey)->withDefaults([$fk => $this->$localKey]);
@@ -421,7 +456,7 @@ abstract class Model implements \JsonSerializable
     protected function hasOne(string $related, string $foreignKey = '', string $localKey = 'id'): ?Model
     {
         if (self::$describing) {
-            self::$spec = ['one', $related, $foreignKey !== '' ? $foreignKey : static::foreignKey(), $localKey];
+            self::$spec = ['one', $related, $foreignKey !== '' ? $foreignKey : static::foreignKey(), $localKey, []];
             return null;
         }
         return $this->hasMany($related, $foreignKey, $localKey)->first();
@@ -436,7 +471,7 @@ abstract class Model implements \JsonSerializable
     {
         $fk = $foreignKey !== '' ? $foreignKey : $related::foreignKey();
         if (self::$describing) {
-            self::$spec = ['belongs', $related, $fk, $ownerKey];
+            self::$spec = ['belongs', $related, $fk, $ownerKey, []];
             return null;
         }
         $val = $this->$fk;
@@ -465,15 +500,195 @@ abstract class Model implements \JsonSerializable
         }
         $fpk = $foreignPivotKey !== '' ? $foreignPivotKey : static::foreignKey();
         $rpk = $relatedPivotKey !== '' ? $relatedPivotKey : $related::foreignKey();
+        return $this->pivotQuery($related, new PivotRelation($table, $fpk, $rpk, $relatedKey), $parentKey);
+    }
+
+    /** the query of a pivot relation (belongsToMany, morphToMany, morphedByMany) */
+    private function pivotQuery(string $related, PivotRelation $p, string $parentKey): ModelQuery
+    {
         $rt = $related::table();
-        $parent = self::$describing ? null : $this->$parentKey;
-        $base = db()->from($rt)->join($table, "$table.$rpk", '=', "$rt.$relatedKey");
-        $q = new ModelQuery($related, $base, [], [], 'without', new PivotRelation($table, $fpk, $rpk, $relatedKey, $parent));
+        $p->parentId = self::$describing ? null : $this->$parentKey;
+        $base = db()->from($rt)->join($p->table, "{$p->table}.{$p->relatedPivotKey}", '=', "$rt.{$p->relatedKey}");
+        if ($p->morphType !== '') {
+            $base = $base->where("{$p->table}.{$p->morphType}", $p->morphClass);
+        }
+        $q = new ModelQuery($related, $base, [], [], 'without', $p);
         if (self::$describing) {
-            self::$spec = ['pivot', $related, $fpk, $parentKey];
+            self::$spec = ['pivot', $related, $p->foreignPivotKey, $parentKey, []];
             return $q; // without the parent condition: the eager loader adds whereIn()
         }
-        return $q->where("$table.$fpk", $parent);
+        return $q->where("{$p->table}.{$p->foreignPivotKey}", $p->parentId);
+    }
+
+    /**
+     * has-many-through: rows of $related reached through an intermediate model.
+     * Country -> users.country_id -> posts.user_id:
+     *   public function posts(): ModelQuery { return $this->hasManyThrough(Post::class, User::class); }
+     * $firstKey: the column of the $through table that points here (default country_id);
+     * $secondKey: the column of the $related table that points at $through (default user_id);
+     * $localKey: this model's column, $secondLocalKey: the $through table's column (both default id).
+     */
+    protected function hasManyThrough(string $related, string $through, string $firstKey = '', string $secondKey = '',
+        string $localKey = 'id', string $secondLocalKey = 'id'): ModelQuery
+    {
+        $fk = $firstKey !== '' ? $firstKey : static::foreignKey();
+        $sk = $secondKey !== '' ? $secondKey : $through::foreignKey();
+        $tt = $through::table();
+        $rt = $related::table();
+        $base = db()->from($rt)->join($tt, "$tt.$secondLocalKey", '=', "$rt.$sk")->select("$rt.*", "$tt.$fk as phpn_through_key");
+        if ($through::usesSoftDeletes()) {
+            $base = $base->where($tt . '.' . $through::DELETED_AT, null);
+        }
+        $q = new ModelQuery($related, $base);
+        if (self::$describing) {
+            self::$spec = ['through', $related, "$tt.$fk", $localKey, ['one' => false]];
+            return $q;
+        }
+        return $q->where("$tt.$fk", $this->$localKey);
+    }
+
+    /**
+     * has-one-through: the first row of $related reached through an intermediate model (null if none).
+     * Mechanic -> cars.mechanic_id -> owners.car_id:
+     *   public function carOwner(): ?Owner { return $this->hasOneThrough(Owner::class, Car::class); }
+     */
+    protected function hasOneThrough(string $related, string $through, string $firstKey = '', string $secondKey = '',
+        string $localKey = 'id', string $secondLocalKey = 'id'): ?Model
+    {
+        $q = $this->hasManyThrough($related, $through, $firstKey, $secondKey, $localKey, $secondLocalKey);
+        if (self::$describing) {
+            self::$spec[4] = ['one' => true, 'query' => $q];
+            return null;
+        }
+        return $q->first();
+    }
+
+    // ---- polymorphic relations ----
+
+    /** @var array<string, string> morph alias -> model class (Model::morphMap()) */
+    private static array $morphMap = [];
+
+    /**
+     * names stored in *_type columns instead of class names:
+     *   Model::morphMap(['post' => Post::class, 'video' => Video::class]);
+     * returns the whole map; $merge = false replaces it
+     */
+    public static function morphMap(?array $map = null, bool $merge = true): array
+    {
+        if ($map !== null) {
+            self::$morphMap = $merge ? $map + self::$morphMap : $map;
+        }
+        return self::$morphMap;
+    }
+
+    /** the model class of a *_type value: a morph map alias or a class name (null if unknown) */
+    public static function getMorphedModel(string $alias): ?string
+    {
+        if (isset(self::$morphMap[$alias])) {
+            return self::$morphMap[$alias];
+        }
+        $cls = ltrim($alias, '\\');
+        return class_exists($cls) ? $cls : null;
+    }
+
+    /** what *_type columns store for this model: its morph map alias, otherwise the class name */
+    public static function morphClass(): string
+    {
+        $alias = array_search(static::class, self::$morphMap, true);
+        return $alias === false ? static::class : (string)$alias;
+    }
+
+    public function getMorphClass(): string
+    {
+        return static::morphClass();
+    }
+
+    /**
+     * polymorphic one-to-many: rows of $related whose {$name}_type is this model's morph class and {$name}_id is this id.
+     *   public function comments(): ModelQuery { return $this->morphMany(Comment::class, 'commentable'); }
+     *   $post->comments()->create(body: 'x');   // sets commentable_type and commentable_id
+     */
+    protected function morphMany(string $related, string $name, string $type = '', string $id = '', string $localKey = 'id'): ModelQuery
+    {
+        $type = $type !== '' ? $type : "{$name}_type";
+        $id = $id !== '' ? $id : "{$name}_id";
+        $q = (new ModelQuery($related, db()->from($related::table())))
+            ->where($type, static::morphClass())->withDefaults([$type => static::morphClass()]);
+        if (self::$describing) {
+            self::$spec = ['many', $related, $id, $localKey, []];
+            return $q;
+        }
+        return $q->where($id, $this->$localKey)->withDefaults([$id => $this->$localKey]);
+    }
+
+    /**
+     * polymorphic one-to-one: the first row of $related with {$name}_type / {$name}_id pointing here (null if none).
+     *   public function image(): ?Image { return $this->morphOne(Image::class, 'imageable'); }
+     */
+    protected function morphOne(string $related, string $name, string $type = '', string $id = '', string $localKey = 'id'): ?Model
+    {
+        $q = $this->morphMany($related, $name, $type, $id, $localKey);
+        if (self::$describing) {
+            self::$spec = ['one', $related, self::$spec[2], $localKey, ['query' => $q]];
+            return null;
+        }
+        return $q->first();
+    }
+
+    /**
+     * the owner of a polymorphic relation: the model named by {$name}_type with the key {$name}_id (null if empty).
+     *   public function commentable(): ?Model { return $this->morphTo(); }        // name: the method's name
+     *   Comment::with('commentable')->get();   // one query per type
+     */
+    protected function morphTo(string $name = '', string $type = '', string $id = '', string $ownerKey = 'id'): ?Model
+    {
+        if ($name === '') {
+            $name = self::$describing ? self::$describingName : (string)((new \Exception())->getTrace()[1]['function'] ?? '');
+        }
+        $type = $type !== '' ? $type : "{$name}_type";
+        $id = $id !== '' ? $id : "{$name}_id";
+        if (self::$describing) {
+            self::$spec = ['morphTo', '', $id, $ownerKey, ['type' => $type]];
+            return null;
+        }
+        $alias = $this->$type;
+        $val = $this->$id;
+        if ($alias === null || $alias === '' || $val === null || $val === 0 || $val === '') {
+            return null;
+        }
+        $cls = self::getMorphedModel((string)$alias) ?? throw new \RuntimeException("morphTo: unknown model type '$alias' (Model::morphMap())");
+        return $cls::query()->where($ownerKey, $val)->first();
+    }
+
+    /**
+     * polymorphic many-to-many: rows of $related linked through the pivot {plural $name} ({$name}_id, {$name}_type, tag_id).
+     *   public function tags(): ModelQuery { return $this->morphToMany(Tag::class, 'taggable'); }   // pivot taggables
+     *   $post->tags()->attach([1, 2]);   ->detach(), ->sync() ... as belongsToMany (taggable_type is filled)
+     */
+    protected function morphToMany(string $related, string $name, string $table = '', string $foreignPivotKey = '',
+        string $relatedPivotKey = '', string $parentKey = 'id', string $relatedKey = 'id'): ModelQuery
+    {
+        $p = new PivotRelation($table !== '' ? $table : self::plural($name),
+            $foreignPivotKey !== '' ? $foreignPivotKey : "{$name}_id",
+            $relatedPivotKey !== '' ? $relatedPivotKey : $related::foreignKey(), $relatedKey);
+        $p->morphType = "{$name}_type";
+        $p->morphClass = static::morphClass();
+        return $this->pivotQuery($related, $p, $parentKey);
+    }
+
+    /**
+     * inverse of morphToMany: the $related models of one type linked to this model.
+     *   Tag: public function posts(): ModelQuery { return $this->morphedByMany(Post::class, 'taggable'); }
+     */
+    protected function morphedByMany(string $related, string $name, string $table = '', string $foreignPivotKey = '',
+        string $relatedPivotKey = '', string $parentKey = 'id', string $relatedKey = 'id'): ModelQuery
+    {
+        $p = new PivotRelation($table !== '' ? $table : self::plural($name),
+            $foreignPivotKey !== '' ? $foreignPivotKey : static::foreignKey(),
+            $relatedPivotKey !== '' ? $relatedPivotKey : "{$name}_id", $relatedKey);
+        $p->morphType = "{$name}_type";
+        $p->morphClass = $related::morphClass();
+        return $this->pivotQuery($related, $p, $parentKey);
     }
 
     // ---- loaded relations ----
@@ -542,12 +757,19 @@ abstract class Model implements \JsonSerializable
         if (!$models) {
             return $models;
         }
-        foreach ($relations as $path) {
-            $parts = explode('.', $path, 2);
-            $name = $parts[0];
-            $loaded = self::eagerLoad($models, $name);
-            if (count($parts) === 2 && $loaded) {
-                self::loadRelations($loaded, $parts[1]);
+        // models of different classes (e.g. the owners of a morphTo relation): loaded per class
+        $groups = [];
+        foreach ($models as $m) {
+            $groups[get_class($m)][] = $m;
+        }
+        foreach ($groups as $group) {
+            foreach ($relations as $path) {
+                $parts = explode('.', $path, 2);
+                $name = $parts[0];
+                $loaded = self::eagerLoad($group, $name);
+                if (count($parts) === 2 && $loaded) {
+                    self::loadRelations($loaded, $parts[1]);
+                }
             }
         }
         return $models;
@@ -555,7 +777,7 @@ abstract class Model implements \JsonSerializable
 
     /**
      * the definition of relation $name, read by calling the method without running a query:
-     * [kind, related class, foreign key, other key, ?ModelQuery (hasMany: the method's query without the key condition)]
+     * [kind, related class, foreign key, other key, extra, ?ModelQuery (the method's query without the key condition)]
      * null if there is no such method or it is not a relation
      */
     private static function describe(Model $model, string $name): ?array
@@ -564,6 +786,7 @@ abstract class Model implements \JsonSerializable
             return null;
         }
         self::$describing = true;
+        self::$describingName = $name;
         self::$spec = [];
         try {
             $q = $model->$name();
@@ -574,8 +797,44 @@ abstract class Model implements \JsonSerializable
             return null;
         }
         $d = self::$spec;
-        $d[] = $q instanceof ModelQuery ? $q : null;
+        $d[] = $q instanceof ModelQuery ? $q : ($d[4]['query'] ?? null);
         return $d;
+    }
+
+    /**
+     * the query of relation $name with this model's key condition and the column values create() needs
+     * (hasMany / hasOne / morphMany / morphOne: the foreign key and type; pivot relations: attach() works);
+     * null for belongsTo / morphTo / through relations. Used by factories (->has()).
+     */
+    public function relationQuery(string $name): ?ModelQuery
+    {
+        $d = self::describe($this, $name);
+        if ($d === null) {
+            throw new \RuntimeException('undefined relation ' . static::class . '::' . $name . '()');
+        }
+        [$kind, $related, $fk, $key] = $d;
+        if ($kind === 'many' || $kind === 'pivot') {
+            return $this->$name();
+        }
+        if ($kind === 'one') {
+            $q = $d[5] ?? new ModelQuery($related, db()->from($related::table()));
+            return $q->where($fk, $this->$key)->withDefaults([$fk => $this->$key]);
+        }
+        return null;
+    }
+
+    /**
+     * the definition of relation $name for factories: ['kind' => many|one|belongs|pivot|through|morphTo,
+     * 'related' => class, 'foreignKey' => ..., 'key' => ..., 'type' => morph type column (morphTo)]; null if not a relation
+     */
+    public static function relationInfo(string $name): ?array
+    {
+        $cls = static::class;
+        $d = self::describe(new $cls(), $name);
+        if ($d === null) {
+            return null;
+        }
+        return ['kind' => $d[0], 'related' => $d[1], 'foreignKey' => $d[2], 'key' => $d[3], 'type' => $d[4]['type'] ?? ''];
     }
 
     /** loads one relation into every model; returns the related models that were found */
@@ -588,31 +847,75 @@ abstract class Model implements \JsonSerializable
                 ? get_class($first) . '::' . $name . '() is not a relation (hasMany / hasOne / belongsTo)'
                 : 'undefined relation ' . get_class($first) . '::' . $name . '()');
         }
-        [$kind, $related, $fk, $key, $q] = $d;
+        [$kind, $related, $fk, $key, $extra, $q] = $d;
         if ($kind === 'pivot') {
             return self::eagerLoadPivot($models, $name, $fk, $key, $q);
         }
+        if ($kind === 'morphTo') {
+            return self::eagerLoadMorphTo($models, $name, $extra['type'], $fk, $key);
+        }
         $own = $kind === 'belongs' ? $fk : $key;      // column of these models
         $their = $kind === 'belongs' ? $key : $fk;    // column of the related table
+        $keys = self::keysOf($models, $own);
+        $found = [];
+        $by = [];
+        if ($kind === 'through') {
+            if ($keys) {
+                [$found, $by] = $q->whereIn($their, $keys)->getGrouped('phpn_through_key');
+            }
+        } else {
+            if ($keys) {
+                $base = $q ?? new ModelQuery($related, db()->from($related::table()));
+                $found = $base->whereIn($their, $keys)->get();
+            }
+            foreach ($found as $r) {
+                $by[(string)$r->$their][] = $r;
+            }
+        }
+        $single = $kind === 'one' || $kind === 'belongs' || ($kind === 'through' && $extra['one']);
+        foreach ($models as $m) {
+            $list = $by[(string)$m->$own] ?? [];
+            $m->relations[$name] = $single ? ($list[0] ?? null) : $list;
+        }
+        return $found;
+    }
+
+    /** the distinct non-empty values of column $col */
+    private static function keysOf(array $models, string $col): array
+    {
         $keys = [];
         foreach ($models as $m) {
-            $v = $m->$own;
+            $v = $m->$col;
             if ($v !== null && $v !== 0 && $v !== '') {
                 $keys[(string)$v] = $v;
             }
         }
-        $found = [];
-        if ($keys) {
-            $base = $q ?? new ModelQuery($related, db()->from($related::table()));
-            $found = $base->whereIn($their, array_values($keys))->get();
+        return array_values($keys);
+    }
+
+    /** morphTo: one query per owner type (WHERE key IN (...)) */
+    private static function eagerLoadMorphTo(array $models, string $name, string $typeCol, string $idCol, string $ownerKey): array
+    {
+        $byType = [];
+        foreach ($models as $m) {
+            $t = $m->$typeCol;
+            if ($t !== null && $t !== '') {
+                $byType[(string)$t][] = $m;
+            }
         }
-        $by = [];
-        foreach ($found as $r) {
-            $by[(string)$r->$their][] = $r;
+        $found = [];
+        $owners = [];
+        foreach ($byType as $alias => $group) {
+            $alias = (string)$alias;
+            $cls = self::getMorphedModel($alias) ?? throw new \RuntimeException("morphTo: unknown model type '$alias' (Model::morphMap())");
+            $keys = self::keysOf($group, $idCol);
+            foreach ($keys ? $cls::query()->whereIn($ownerKey, $keys)->get() : [] as $o) {
+                $owners[$alias][(string)$o->$ownerKey] = $o;
+                $found[] = $o;
+            }
         }
         foreach ($models as $m) {
-            $list = $by[(string)$m->$own] ?? [];
-            $m->relations[$name] = $kind === 'many' ? $list : ($list[0] ?? null);
+            $m->relations[$name] = $owners[(string)$m->$typeCol][(string)$m->$idCol] ?? null;
         }
         return $found;
     }
@@ -620,14 +923,8 @@ abstract class Model implements \JsonSerializable
     /** belongsToMany: one joined query for all the models, grouped by the pivot's foreign key */
     private static function eagerLoadPivot(array $models, string $name, string $fk, string $key, ModelQuery $q): array
     {
-        $keys = [];
-        foreach ($models as $m) {
-            $v = $m->$key;
-            if ($v !== null && $v !== 0 && $v !== '') {
-                $keys[(string)$v] = $v;
-            }
-        }
-        $found = $keys ? $q->whereIn($q->pivotRelation()->table . '.' . $fk, array_values($keys))->get() : [];
+        $keys = self::keysOf($models, $key);
+        $found = $keys ? $q->whereIn($q->pivotRelation()->table . '.' . $fk, $keys)->get() : [];
         $by = [];
         foreach ($found as $r) {
             $pivot = $r->relations['pivot'];
@@ -688,30 +985,52 @@ final class ModelQuery
 
     private function wrap(Query $q): ModelQuery
     {
-        return new ModelQuery($this->model, $q, $this->defaults, $this->eager, $this->trashed, $this->pivot);
+        $c = clone $this;
+        $c->q = $q;
+        return $c;
     }
 
     public function withDefaults(array $defaults): ModelQuery
     {
-        return new ModelQuery($this->model, $this->q, $defaults + $this->defaults, $this->eager, $this->trashed, $this->pivot);
+        $c = clone $this;
+        $c->defaults = $defaults + $this->defaults;
+        return $c;
+    }
+
+    /** column values create() adds (a relation's foreign key, a morph type) */
+    public function getDefaults(): array
+    {
+        return $this->defaults;
+    }
+
+    /** the model class this query returns */
+    public function getModel(): string
+    {
+        return $this->model;
     }
 
     /** eager loading: ->with('tasks', 'brief') — each relation is loaded with one extra query by get() / first() / paginate() */
     public function with(string ...$relations): ModelQuery
     {
-        return new ModelQuery($this->model, $this->q, $this->defaults, array_values(array_unique(array_merge($this->eager, $relations))), $this->trashed, $this->pivot);
+        $c = clone $this;
+        $c->eager = array_values(array_unique(array_merge($this->eager, $relations)));
+        return $c;
     }
 
     /** soft deletes: include trashed rows */
     public function withTrashed(): ModelQuery
     {
-        return new ModelQuery($this->model, $this->q, $this->defaults, $this->eager, 'with', $this->pivot);
+        $c = clone $this;
+        $c->trashed = 'with';
+        return $c;
     }
 
     /** soft deletes: only trashed rows */
     public function onlyTrashed(): ModelQuery
     {
-        return new ModelQuery($this->model, $this->q, $this->defaults, $this->eager, 'only', $this->pivot);
+        $c = clone $this;
+        $c->trashed = 'only';
+        return $c;
     }
 
     /** the query with the soft delete condition (added when the query runs, so withTrashed() can come anywhere in the chain) */
@@ -771,7 +1090,9 @@ final class ModelQuery
     {
         $p = clone $this->pivotOrFail('withPivot', false);
         $p->extra = array_values(array_unique(array_merge($p->extra, $columns)));
-        return new ModelQuery($this->model, $this->q, $this->defaults, $this->eager, $this->trashed, $p);
+        $c = clone $this;
+        $c->pivot = $p;
+        return $c;
     }
 
     /** the pivot has created_at / updated_at (unix seconds): attach() / updateExistingPivot() fill them, ->pivot has them */
@@ -779,7 +1100,9 @@ final class ModelQuery
     {
         $p = clone $this->pivotOrFail('withTimestamps', false);
         $p->timestamps = true;
-        return new ModelQuery($this->model, $this->q, $this->defaults, $this->eager, $this->trashed, $p);
+        $c = clone $this;
+        $c->pivot = $p;
+        return $c;
     }
 
     /** condition on a pivot column: ->wherePivot('role', 'admin') */
@@ -815,7 +1138,7 @@ final class ModelQuery
     private function pivotCurrent(PivotRelation $p): array
     {
         $out = [];
-        foreach (db()->from($p->table)->where($p->foreignPivotKey, $p->parentId)->pluck($p->relatedPivotKey) as $v) {
+        foreach ($p->rows()->pluck($p->relatedPivotKey) as $v) {
             $out[] = is_string($v) && is_numeric($v) ? (int)$v : $v;
         }
         return $out;
@@ -828,6 +1151,9 @@ final class ModelQuery
         $rows = [];
         foreach ($this->pivotIds($ids) as $id => $attrs) {
             $row = [$p->foreignPivotKey => $p->parentId, $p->relatedPivotKey => $id] + $attrs + $attributes;
+            if ($p->morphType !== '') {
+                $row[$p->morphType] = $p->morphClass;
+            }
             if ($p->timestamps) {
                 $now = Model::freshTimestamp();
                 $row += ['created_at' => $now, 'updated_at' => $now];
@@ -843,7 +1169,7 @@ final class ModelQuery
     public function detach(mixed $ids = null): int
     {
         $p = $this->pivotOrFail('detach');
-        $q = db()->from($p->table)->where($p->foreignPivotKey, $p->parentId);
+        $q = $p->rows();
         if ($ids !== null) {
             $q = $q->whereIn($p->relatedPivotKey, array_keys($this->pivotIds($ids)));
         }
@@ -923,7 +1249,7 @@ final class ModelQuery
             $attributes['updated_at'] = Model::freshTimestamp();
         }
         $id = array_key_first($this->pivotIds($id));
-        return db()->from($p->table)->where($p->foreignPivotKey, $p->parentId)->where($p->relatedPivotKey, $id)->update($attributes);
+        return $p->rows()->where($p->relatedPivotKey, $id)->update($attributes);
     }
 
     /** inserts a model with the query's defaults: $project->tasks()->create(title: 'x') sets project_id */
@@ -993,6 +1319,25 @@ final class ModelQuery
             Model::loadRelations($out, ...$this->eager);
         }
         return $out;
+    }
+
+    /**
+     * the models grouped by the fetched column $col (hasManyThrough eager loading: the through key)
+     * @return array{0: list<Model>, 1: array<string, list<Model>>}
+     */
+    public function getGrouped(string $col): array
+    {
+        $out = [];
+        $by = [];
+        foreach ($this->scoped()->all() as $row) {
+            $m = $this->make($row);
+            $out[] = $m;
+            $by[(string)($row[$col] ?? '')][] = $m;
+        }
+        if ($this->eager && $out) {
+            Model::loadRelations($out, ...$this->eager);
+        }
+        return [$out, $by];
     }
 
     /**
@@ -1110,6 +1455,9 @@ final class PivotRelation
     /** @var list<string> extra pivot columns (withPivot()) */
     public array $extra = [];
     public bool $timestamps = false;
+    /** morphToMany / morphedByMany: the pivot's type column (taggable_type) and the value it must have */
+    public string $morphType = '';
+    public string $morphClass = '';
 
     public function __construct(
         public string $table,
@@ -1124,11 +1472,18 @@ final class PivotRelation
     public function columns(string $relatedTable): array
     {
         $cols = ["$relatedTable.*"];
-        $pivot = array_merge([$this->foreignPivotKey, $this->relatedPivotKey], $this->extra, $this->timestamps ? ['created_at', 'updated_at'] : []);
+        $pivot = array_merge([$this->foreignPivotKey, $this->relatedPivotKey], $this->morphType !== '' ? [$this->morphType] : [], $this->extra, $this->timestamps ? ['created_at', 'updated_at'] : []);
         foreach (array_unique($pivot) as $c) {
             $cols[] = "{$this->table}.$c as pivot_$c";
         }
         return $cols;
+    }
+
+    /** the pivot rows of the parent model (with the morph type condition) */
+    public function rows(): Query
+    {
+        $q = db()->from($this->table)->where($this->foreignPivotKey, $this->parentId);
+        return $this->morphType !== '' ? $q->where($this->morphType, $this->morphClass) : $q;
     }
 }
 
@@ -1270,6 +1625,19 @@ final class Migrator
             Schema::$db = $prev;
         }
         return $out;
+    }
+
+    /** drops every table and runs all the migrations again (phpn migrate:fresh); returns the names that ran */
+    public static function fresh(Db $db): array
+    {
+        $prev = Schema::$db;
+        Schema::$db = $db;
+        try {
+            Schema::dropAllTables();
+        } finally {
+            Schema::$db = $prev;
+        }
+        return self::migrate($db);
     }
 
     /**

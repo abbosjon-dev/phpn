@@ -98,10 +98,10 @@ final class Bootstrap
             $code .= self::handlers($proj, $entry);
         } else {
             // a plain program in a project (e.g. a test file): migrations and translations
-            $more = self::migrations($base) . self::langs($base);
+            $more = self::migrations($base) . self::factories($base) . self::langs($base);
             return $more === '' ? null : $code . $more;
         }
-        return $code . self::migrations($base) . self::langs($base) . ($kind === 'app' ? self::assets($base) : '');
+        return $code . self::migrations($base) . self::factories($base) . self::langs($base) . ($kind === 'app' ? self::assets($base) : '');
     }
 
     /** assets/ images are embedded in an app, so {image src="assets/photo.jpg"} works on every platform (web, Android, iOS) */
@@ -138,6 +138,32 @@ final class Bootstrap
             $ns = preg_match('/^\s*namespace\s+([\w\\\\]+)\s*;/m', $src, $n) ? '\\' . $n[1] : '';
             $code .= 'require_once ' . var_export($f, true) . ";\n";
             $code .= '\\Phpn\\Migrator::$migrations[' . var_export(basename($f, '.php'), true) . "] = fn (): \\Phpn\\Migration => new $ns\\{$m[1]}();\n";
+        }
+        return $code;
+    }
+
+    /**
+     * database/factories/*.php (classes extending Phpn\Factory) and database/seeders/*.php (Phpn\Seeder):
+     * included and registered by class name, so Post::factory() and phpn db:seed find them without a runtime autoloader
+     */
+    public static function factories(string $base): string
+    {
+        $code = '';
+        foreach (['factories' => 'Factory', 'seeders' => 'Seeder'] as $dir => $kind) {
+            $files = array_merge(glob("$base/database/$dir/*.php") ?: [], glob("$base/database/$dir/*/*.php") ?: []);
+            sort($files);
+            foreach ($files as $f) {
+                $src = (string)file_get_contents($f);
+                $ns = preg_match('/^\s*namespace\s+([\w\\\\]+)\s*;/m', $src, $n) ? $n[1] . '\\' : '';
+                $code .= 'require_once ' . var_export($f, true) . ";\n";
+                preg_match_all('/^\s*(abstract\s+|final\s+)?class\s+(\w+)\s+extends\s+[\w\\\\]*' . $kind . '\b/m', $src, $m, PREG_SET_ORDER);
+                foreach ($m as [, $mod, $cls]) {
+                    if (trim($mod) === 'abstract') {
+                        continue;
+                    }
+                    $code .= "\\Phpn\\$kind::\$$dir" . '[' . var_export($ns . $cls, true) . "] = fn (): \\Phpn\\$kind => new \\$ns$cls();\n";
+                }
+            }
         }
         return $code;
     }

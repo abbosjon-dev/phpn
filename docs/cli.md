@@ -14,6 +14,11 @@
 | `phpn migrate [dir] [--db path]` | Run pending migrations of the project → [Migration commands](server/database.md#commands) |
 | `phpn migrate:rollback [dir] [--db path]` | Undo the last batch of migrations |
 | `phpn migrate:status [dir] [--db path]` | List migrations with their batch: Ran / Pending |
+| `phpn migrate:fresh [dir] [--db path] [--seed]` | Drop every table and run all migrations again (`--seed`: then `DatabaseSeeder`) |
+| `phpn migrate --seed [--seeder X]` | Migrate, then run the seeders → [Seeders](server/database.md#seeders) |
+| `phpn db:seed [dir] [--class X] [--db path]` | Run `database/seeders/DatabaseSeeder.php` (or `--class=UserSeeder`) |
+| `phpn make:factory <Name>` | `database/factories/NameFactory.php` (`Post::factory()->count(3)->create()`) → [Factories](server/database.md#factories) |
+| `phpn make:seeder <Name>` | `database/seeders/NameSeeder.php` |
 | `phpn run [file.php] [args]` | Compile and run (defaults to `main.php`) |
 | `phpn build [file.php] -o <name>` | Build a binary (`--target web` → `.html` + `.js` + `.wasm`, see [Web](platforms/web.md)) |
 | `phpn dev [-O1] [file.php]` | Rebuild on file change and restart while keeping state (`-O0` by default) → [Hot reload](tools/hot-reload.md) |

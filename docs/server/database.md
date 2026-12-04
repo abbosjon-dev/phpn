@@ -135,6 +135,9 @@ $task->project()?->name;                                // null when project_id 
 | `hasMany(Class, foreignKey, localKey)` | `ModelQuery` (chain `where`, `latest`, `count`, `create` …) | `foreignKey` = `<this model>_id`, `localKey` = `id` |
 | `hasOne(Class, foreignKey, localKey)` | `?Class` (first match) | as `hasMany` |
 | `belongsTo(Class, foreignKey, ownerKey)` | `?Class` | `foreignKey` = `<related model>_id`, `ownerKey` = `id` |
+| `belongsToMany(...)` | `ModelQuery` | see [many-to-many](#many-to-many) |
+| `hasManyThrough(...)`, `hasOneThrough(...)` | `ModelQuery`, `?Class` | see [has-many-through](#has-many-through) |
+| `morphMany`, `morphOne`, `morphTo`, `morphToMany`, `morphedByMany` | | see [polymorphic relations](#polymorphic-relations) |
 
 Calling a relation method (`$project->tasks()`) always runs a fresh query; it is not part of `toArray()` / JSON
 output. The return type `ModelQuery` is `Phpn\ModelQuery` (`use Phpn\ModelQuery;`). Reading the relation as a
@@ -263,6 +266,129 @@ The related rows are read with one `INNER JOIN` of the pivot table; the pivot co
 through a many-to-many relation). `->pivot` is part of `toArray()` / JSON, like Laravel. Soft-deleted related models
 are skipped (`->withTrashed()` includes them) — their pivot rows stay. `attach` / `detach` / `sync` / `toggle` only
 change the pivot table.
+
+### Has-many-through
+
+`hasManyThrough()` reaches rows through an intermediate model; `hasOneThrough()` returns the first one:
+
+```php
+class Country extends Model
+{
+    // countries -> users.country_id -> posts.user_id
+    public function posts(): ModelQuery
+    {
+        return $this->hasManyThrough(Post::class, User::class);
+    }
+}
+
+class Mechanic extends Model
+{
+    // mechanics -> cars.mechanic_id -> owners.car_id
+    public function carOwner(): ?Owner
+    {
+        return $this->hasOneThrough(Owner::class, Car::class);
+    }
+}
+
+// all keys: hasManyThrough(Related, Through, firstKey, secondKey, localKey, secondLocalKey)
+//   firstKey: the column of the intermediate table that points here (country_id)
+//   secondKey: the column of the related table that points at the intermediate one (user_id)
+return $this->hasManyThrough(Post::class, User::class, 'country_id', 'user_id', 'id', 'id')->latest();
+```
+
+```php
+$country->posts;                                    // list<Post>
+$country->posts()->where('title', 'like', '%a%')->count();
+Country::with('posts', 'carOwner')->get();          // eager loading: one joined query per relation
+```
+
+The related rows are read with one `INNER JOIN` of the intermediate table. When the intermediate model uses soft
+deletes, rows reached through a trashed one are skipped (`->withTrashed()` applies to the related model's own
+`deleted_at`).
+
+### Polymorphic relations
+
+A model can belong to more than one kind of owner: a comment of a post or of a video. The `*_type` column holds
+which model, the `*_id` column its key. `$t->morphs('commentable')` creates both (plus an index);
+`$t->nullableMorphs('imageable')` makes them nullable, `$t->dropMorphs('commentable')` removes them:
+
+```php
+Schema::create('comments', function (Blueprint $t) {
+    $t->id();
+    $t->string('body');
+    $t->morphs('commentable');            // commentable_type VARCHAR, commentable_id BIGINT, index
+});
+```
+
+```php
+class Post extends Model
+{
+    public function comments(): ModelQuery
+    {
+        return $this->morphMany(Comment::class, 'commentable');      // commentable_type = Post, commentable_id = id
+    }
+
+    public function image(): ?Image
+    {
+        return $this->morphOne(Image::class, 'imageable');
+    }
+
+    public function tags(): ModelQuery
+    {
+        return $this->morphToMany(Tag::class, 'taggable');            // pivot: taggables (tag_id, taggable_id, taggable_type)
+    }
+}
+
+class Comment extends Model
+{
+    public string $commentable_type = '';
+    public int $commentable_id = 0;
+
+    public function commentable(): ?Model
+    {
+        return $this->morphTo();            // the columns come from the method name; or morphTo('commentable', 'type_col', 'id_col')
+    }
+}
+
+class Tag extends Model
+{
+    public function posts(): ModelQuery
+    {
+        return $this->morphedByMany(Post::class, 'taggable');
+    }
+
+    public function videos(): ModelQuery
+    {
+        return $this->morphedByMany(Video::class, 'taggable');
+    }
+}
+```
+
+```php
+$post->comments()->create(body: 'Nice');            // sets commentable_type and commentable_id
+$comment->commentable;                              // Post or Video (null when the type / id is empty)
+Comment::with('commentable')->get();                // one query for the comments + one per owner type
+Comment::with('commentable.comments')->get();       // nested: loaded per owner class
+$post->tags()->attach([1, 2]);                      // attach / detach / sync / toggle / withPivot as belongsToMany
+Tag::with('posts', 'videos')->get();
+```
+
+By default `*_type` stores the class name (`App\Models\Post`). A morph map stores short names instead — keep the
+map stable once rows are written:
+
+```php
+Model::morphMap(['post' => Post::class, 'video' => Video::class]);   // e.g. in the bootstrap code of server.php
+Post::morphClass();                       // 'post'  ($post->getMorphClass() too)
+Model::getMorphedModel('video');          // 'App\Models\Video' (class names are accepted as well)
+```
+
+| Relation | Returns | Default columns |
+|---|---|---|
+| `morphMany(Related, 'name', type, id, localKey)` | `ModelQuery` | `name_type`, `name_id` on the related table |
+| `morphOne(Related, 'name', ...)` | `?Model` | the same |
+| `morphTo(name = method, type, id, ownerKey)` | `?Model` | `name_type`, `name_id` on this table |
+| `morphToMany(Related, 'name', table, foreignPivotKey, relatedPivotKey, parentKey, relatedKey)` | `ModelQuery` | pivot `names` (plural): `name_id`, `name_type`, `related_id` |
+| `morphedByMany(Related, 'name', ...)` | `ModelQuery` | the same pivot, from the other side |
 
 ### Pagination
 
@@ -537,6 +663,7 @@ Schema::table('posts', function (Blueprint $t) {
 
 Schema::hasTable('posts');  Schema::hasColumn('posts', 'slug');  Schema::hasColumns('posts', ['a', 'b']);
 Schema::getColumnListing('posts');  Schema::rename('posts', 'articles');  Schema::drop('x');  Schema::dropIfExists('x');
+Schema::getTableListing();  Schema::dropAllTables();
 ```
 
 | Column | SQLite | PostgreSQL | MySQL | Read back as |
@@ -572,6 +699,7 @@ unless `->nullable()` (as in Laravel: give a `->default()` or always set the val
 | `foreign(cols, name)->references(...)->on(...)` | a foreign key on existing columns |
 | `dropColumn('a', 'b')`, `dropTimestamps()`, `dropSoftDeletes()`, `renameColumn(from, to)` | change a table (`Schema::table`) |
 | `dropIndex(name or cols)`, `dropUnique(...)`, `dropForeign(...)` | drop an index / a foreign key |
+| `morphs('name')`, `nullableMorphs('name')`, `dropMorphs('name')` | `name_type` + `name_id` and their index, for [polymorphic relations](#polymorphic-relations) |
 
 SQLite notes: foreign keys are enforced (`Db` turns on `PRAGMA foreign_keys`); a new foreign key can be added to an
 existing table only together with its new column (`$t->foreignId('x')->nullable()->constrained()`), and
@@ -592,6 +720,7 @@ Migrations can also be applied by hand, without starting the app or the server:
 phpn migrate                    # run pending migrations (one batch)
 phpn migrate:status             # every migration: batch number and Ran / Pending
 phpn migrate:rollback           # undo the last batch (calls down() in reverse order)
+phpn migrate:fresh              # drop every table and run all migrations again (--seed: then the seeders)
 phpn migrate path/to/project --db /var/lib/tasks.db
 ```
 
@@ -611,8 +740,136 @@ and `db()` open their file relative to the directory they are started in, normal
 compiles a small program with the project's migrations, so `up()`/`down()` run exactly as in the app. A failed
 migration prints its name and the error and exits with code 1; the migrations before it stay applied.
 
-From code: `Phpn\Migrator::migrate(db())`, `Phpn\Migrator::rollback(db())`, `Phpn\Migrator::status(db())`
+From code: `Phpn\Migrator::migrate(db())`, `Phpn\Migrator::rollback(db())`, `Phpn\Migrator::fresh(db())`, `Phpn\Migrator::status(db())`
 (list of `['name' => ..., 'batch' => ?int, 'file' => bool]`).
+
+## Factories and seeders
+
+### Factories
+
+A factory builds models with fake attributes — for tests and demo data. One class per model in
+`database/factories/` (`phpn make:factory Post`), named after the model (`PostFactory` → `App\Models\Post`;
+otherwise set `protected string $model = Post::class;`):
+
+```php
+<?php
+
+namespace Database\Factories;
+
+use App\Models\User;
+use Phpn\Factory;
+
+class PostFactory extends Factory
+{
+    public function definition(): array
+    {
+        return [
+            'user_id' => User::factory(),                 // a factory: creates a user for every post (unless for() is used)
+            'title' => fake()->sentence(3),               // $this->faker->sentence(3) works too
+            'body' => fake()->paragraph(),
+            'published' => fake()->boolean(70),
+            'status' => fn (array $a) => $a['published'] ? 'live' : 'draft',   // computed from the other attributes
+        ];
+    }
+
+    public function published(): static                 // a named state
+    {
+        return $this->state(['published' => true]);
+    }
+
+    public function configure(): static                  // callbacks for every use
+    {
+        return $this->afterCreating(fn (Post $p) => $p->tags()->attach(1));
+    }
+}
+```
+
+```php
+$post = Post::factory()->create();                                   // saved
+$posts = Post::factory()->count(3)->make();                          // list of unsaved models
+Post::factory(3)->create(['user_id' => $user->id]);                  // attributes override everything
+Post::factory()->published()->create();
+Post::factory()->state(fn (array $a) => ['title' => strtoupper($a['title'])])->make();
+User::factory()->count(4)->sequence(['admin' => true], ['admin' => false])->create();   // alternates
+User::factory()->count(3)->sequence(fn (Sequence $s) => ['name' => "User {$s->index}"])->create();
+
+User::factory()->has(Post::factory()->count(3))->create();          // children (hasMany, hasOne, morphMany, belongsToMany)
+User::factory()->hasPosts(3)->hasProfile(['city' => 'Tashkent'])->create();   // the same, by relation name
+Post::factory()->count(5)->for($user)->create();                     // belongsTo parent (a model, or a factory created once)
+Post::factory()->forUser(['name' => 'Ann'])->create();
+Comment::factory()->for($post, 'commentable')->create();             // morphTo: sets commentable_type / _id
+Post::factory()->hasAttached(Tag::factory()->count(2), ['note' => 'x'])->create();   // many-to-many with pivot data
+
+Post::factory()->raw();             // the attributes only
+Post::factory()->createMany([['title' => 'a'], ['title' => 'b']]);
+PostFactory::new()->makeOne();      // PostFactory::times(3)->create()
+```
+
+`make()` / `create()` return one model, or a list when `count()` was given (even `count(1)`). Every method returns a
+new factory, so a configured one can be reused. `create()` inserts the attributes the factory set (columns it did not
+set keep their database defaults), checks the model's `RULES`, then creates the `has()` children, attaches the
+`hasAttached()` models and runs `afterCreating()` callbacks (`afterMaking()` runs for `make()` and `create()`).
+A model whose factory does not follow the naming convention overrides
+`protected static function newFactory(): ?Factory { return LabelFactory::new(); }`.
+
+### Fake data
+
+`fake()` returns a shared `Phpn\Faker` — a small built-in generator (English data, no external library).
+`fake()->seed(42)` makes every following value repeatable, also between the native, Android, Windows and web builds
+and real PHP:
+
+| Group | Methods |
+|---|---|
+| people | `name()`, `firstName()`, `lastName()`, `userName()`, `email()` / `safeEmail()` (example.com/.org/.net), `phoneNumber()`, `jobTitle()`, `company()` |
+| places | `city()`, `country()`, `streetAddress()`, `postcode()`, `address()` |
+| text | `word()`, `words(3, asText: false)`, `sentence(6)`, `sentences(3)`, `paragraph(3)`, `paragraphs(3)`, `text(200)`, `slug(6)` |
+| numbers | `numberBetween(min, max)`, `randomDigit()`, `randomDigitNotNull()`, `randomNumber(digits, strict)`, `randomFloat(decimals, min, max)`, `boolean(chanceOfTrue = 50)` |
+| choices | `randomElement($items)`, `randomElements($items, n)`, `randomKey($items)`, `shuffleArray($items)`, `shuffleString($s)` |
+| patterns | `numerify('###')`, `lexify('????')`, `bothify('##-??')` |
+| dates (UTC strings) | `dateTime(max = 'now')` (`Y-m-d H:i:s`), `dateTimeBetween(start, end)`, `date('Y-m-d', max)`, `time('H:i:s', max)`, `iso8601()`, `year()`, `unixTime(max)` — `max` / `start` / `end`: unix seconds or a `strtotime()` string |
+| other | `uuid()` (v4), `hexColor()`, `colorName()`, `password(8, 16)`, `url()`, `domainName()` |
+| modifiers | `unique()->email()` (never the same value twice; `unique(true)` resets), `optional(0.7)->word()` (null 30% of the time) |
+
+Unlike Laravel's Faker, `dateTime()` and friends return strings (the models store dates as strings or unix seconds).
+`new Phpn\Faker(7)` is a separate generator with its own seed.
+
+### Seeders
+
+Seeders fill the database: classes in `database/seeders/` (`phpn make:seeder UserSeeder`) with a `run()` method.
+`DatabaseSeeder` is the one that runs by default and usually calls the others:
+
+```php
+<?php
+
+namespace Database\Seeders;
+
+use App\Models\User;
+use Phpn\Seeder;
+
+class DatabaseSeeder extends Seeder
+{
+    public function run(): void
+    {
+        $this->call([UserSeeder::class, TagSeeder::class]);   // or $this->call('UserSeeder'), callSilent(...)
+        User::factory()->count(10)->hasPosts(3)->create();
+    }
+}
+```
+
+```bash
+phpn db:seed                       # DatabaseSeeder
+phpn db:seed --class=UserSeeder    # one seeder (short or full class name)
+phpn migrate --seed                # pending migrations, then DatabaseSeeder (--seeder=X for another one)
+phpn migrate:fresh --seed          # drop every table, run all migrations, seed
+```
+
+The commands take the same `[dir]` and `--db` arguments as `phpn migrate` and run the seeding in one transaction.
+From code (e.g. a test): `Phpn\Seeder::seed()` or `Phpn\Seeder::seed(UserSeeder::class)`;
+`Phpn\Migrator::fresh(db())` drops all tables (`Schema::dropAllTables()`) and migrates again.
+
+Factories and seeders are compiled in like migrations: the bootstrap includes `database/factories/*.php` and
+`database/seeders/*.php` (one subdirectory level too) and registers the classes by name, so no runtime autoloader is
+needed.
 
 ## PDO
 

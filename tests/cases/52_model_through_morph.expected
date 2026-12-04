@@ -1,0 +1,82 @@
+-- blueprint
+CREATE TABLE "comments" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "commentable_type" VARCHAR(255) NOT NULL, "commentable_id" INTEGER NOT NULL, "owner_type" VARCHAR(255) NULL, "owner_id" INTEGER NULL)
+CREATE INDEX "comments_commentable_type_commentable_id_index" ON "comments" ("commentable_type", "commentable_id")
+CREATE INDEX "owner_idx" ON "comments" ("owner_type", "owner_id")
+DROP INDEX "comments_owner_type_owner_id_index"
+ALTER TABLE "comments" DROP COLUMN "owner_type"
+ALTER TABLE "comments" DROP COLUMN "owner_id"
+CREATE TABLE "comments" ("taggable_type" VARCHAR(255) NOT NULL, "taggable_id" BIGINT NOT NULL)
+CREATE INDEX "comments_taggable_type_taggable_id_index" ON "comments" ("taggable_type", "taggable_id")
+tables: cars comments countries images mechanics migrations owners posts taggables tags users videos
+
+-- has many through
+uz posts: Samarkand, Bukhara, Khiva
+uz recent: Khiva, Bukhara, Samarkand
+fr posts (trashed user skipped): Paris
+es posts: -
+count / where / find: 3 Samarkand, Bukhara, Khiva Bukhara NULL
+with trashed: Samarkand, Bukhara, Khiva, Deleted
+pluck: ["Samarkand","Bukhara","Khiva"]
+first post: Post#1(Samarkand) null
+property: Samarkand, Bukhara, Khiva | Post#4(Paris)
+attributes: {"id":1,"user_id":1,"title":"Samarkand","deleted_at":null}
+eager queries: 4
+  Uzbekistan: Samarkand, Bukhara, Khiva | first Post#1(Samarkand) | recent Khiva, Bukhara, Samarkand
+  France: Paris | first Post#4(Paris) | recent Paris
+  Spain: - | first null | recent -
+nested queries: 4 [true,true,true]
+
+-- has one through
+owner: Owner#1(Dilshod) null
+eager: 2 Bob=Owner#1(Dilshod), Max=null
+json: {"id":1,"name":"Bob","carOwner":{"id":1,"car_id":1,"name":"Dilshod"}}
+
+-- morph many / morph one
+stored: [{"body":"Nice city","commentable_type":"App\\Models\\Post","commentable_id":1},{"body":"Good video","commentable_type":"App\\Models\\Video","commentable_id":1},{"body":"Been there","commentable_type":"App\\Models\\Post","commentable_id":1},{"body":"Short","commentable_type":"App\\Models\\Video","commentable_id":2},{"body":"Orphan","commentable_type":"App\\Models\\Video","commentable_id":999}]
+p1 comments: Nice city, Been there | v1: Good video | p2: -
+same id, other type: yes 1
+image: none -> p1.png | ali.png | NULL
+
+-- morph to
+commentable(): Post#1(Samarkand) Video#1(Intro) Video#1(Intro)
+property: Video#2(Outro)
+null owner: null null
+eager queries (1 + one per type): 3
+  Nice city: Post#1(Samarkand)
+  Good video: Video#1(Intro)
+  Been there: Post#1(Samarkand)
+  Short: Video#2(Outro)
+  Orphan: null
+nested queries: 5 Nice city, Been there | Good video
+images: p1.png=Post#1(Samarkand), ali.png=User#1(Ali), loose.png=null
+json: {"id":2,"body":"Good video","commentable_type":"App\\Models\\Video","commentable_id":1,"commentable":{"id":1,"title":"Intro"}}
+error: morphTo: unknown model type 'NoSuchModel' (Model::morphMap())
+
+-- morph map
+before: App\Models\Post App\Models\Video
+map: {"post":"App\\Models\\Post","video":"App\\Models\\Video"} post App\Models\Video NULL
+stored type: post
+by alias: Post#2(Bukhara) | p2 comments: Mapped
+eager by alias: Nice city=Post#1(Samarkand), Good video=Video#1(Intro), Been there=Post#1(Samarkand), Short=Video#2(Outro), Orphan=null, Mapped=Post#2(Bukhara)
+class name still works: Video#2(Outro)
+
+-- morph to many
+rows: [{"tag_id":1,"taggable_type":"post","taggable_id":1,"note":null},{"tag_id":2,"taggable_type":"post","taggable_id":1,"note":"trip"},{"tag_id":2,"taggable_type":"post","taggable_id":2,"note":null},{"tag_id":1,"taggable_type":"video","taggable_id":1,"note":null},{"tag_id":3,"taggable_type":"video","taggable_id":1,"note":null}]
+p1 tags: php, travel | pivot: {"taggable_id":1,"tag_id":2,"taggable_type":"post","note":"trip"}
+v1 tags (id clash with p1): php, fun
+inverse: php posts Samarkand videos Intro | travel posts Samarkand, Bukhara
+sync: {"attached":[3],"detached":[1],"updated":[]} -> travel, fun | v1 untouched: php, fun
+toggle: {"attached":[2],"detached":[1]} -> travel, fun
+detach: 1 updateExistingPivot: 1 -> {"taggable_id":1,"tag_id":2,"taggable_type":"post","note":"again"}
+create: new travel, new Bukhara
+eager queries: 5
+  Samarkand: travel
+  Bukhara: travel, new
+  Khiva: -
+  Paris: -
+  Lost: -
+  php: posts - videos -
+  travel: posts Samarkand, Bukhara videos Intro
+  fun: posts - videos Intro
+  new: posts Bukhara videos -
+json: {"id":1,"title":"Intro","tags":[{"id":3,"name":"fun","pivot":{"taggable_id":1,"tag_id":3,"taggable_type":"video"}},{"id":2,"name":"travel","pivot":{"taggable_id":1,"tag_id":2,"taggable_type":"video"}}],"comments":[{"id":2,"body":"Good video","commentable_type":"video","commentable_id":1}]}

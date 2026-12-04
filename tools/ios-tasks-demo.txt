@@ -1,0 +1,49 @@
+# Scripted input for the Tasks example (examples/tasks) in the iOS simulator and the headless Linux run of the
+# screenshots workflow (.github/workflows/screenshots.yml): PHPN_UI_SCRIPT, coordinates in points
+# (content view = safe area; iPhone 16 Pro: 402x778 — the headless run starts with "resize 402 778").
+# The same steps as tools/ios-ui-demo.txt up to "mark input" (three tasks, one ticked), then a pause until the
+# "Added: ..." toast is gone, "mark tasks" (CI takes the simulator screenshot) and nothing after it, so the screen
+# stays still while the screenshot is taken. "shot tasks.png" writes the same picture in headless.
+# Check changes with:
+#   bin/phpn build examples/tasks --ui headless -o /tmp/x/tasks
+#   (echo "resize 402 778"; cat tools/ios-tasks-demo.txt) > /tmp/x/s.txt
+#   cd /tmp/x && PHPN_UI_SCALE=3 PHPN_UI_SCRIPT=s.txt ./tasks
+wait 1500
+tap 354 727
+wait 700
+tap 200 590
+text Buy milk
+tap 200 724
+wait 900
+tap 354 727
+wait 700
+tap 200 590
+text Try phpn on iOS
+tap 200 724
+wait 900
+tap 354 727
+wait 700
+tap 200 590
+text Call the dentist
+tap 200 724
+wait 900
+tap 38 360
+# the toast (2.4 s) fades out; short waits so the headless backend draws in between
+wait 500
+wait 500
+wait 500
+wait 500
+wait 500
+wait 500
+wait 500
+wait 500
+mark tasks
+shot tasks.png
+wait 1000
+wait 1000
+wait 1000
+wait 1000
+wait 1000
+wait 1000
+wait 1000
+wait 1000

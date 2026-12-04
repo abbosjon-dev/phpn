@@ -92,6 +92,47 @@ final class Schema
         return $st->fetch(\PDO::FETCH_ASSOC) !== false;
     }
 
+    /** the tables of the database (sorted; SQLite internal tables are left out) */
+    public static function getTableListing(): array
+    {
+        $db = self::connection();
+        $sql = match ($db->driver) {
+            'pgsql' => 'SELECT tablename AS name FROM pg_tables WHERE schemaname = current_schema()',
+            'mysql' => 'SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = \'BASE TABLE\'',
+            default => "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        };
+        $out = [];
+        foreach ($db->pdo->query($sql)->fetchAll(\PDO::FETCH_ASSOC) as $r) {
+            $out[] = (string)($r['name'] ?? $r['NAME'] ?? '');
+        }
+        sort($out);
+        return $out;
+    }
+
+    /** drops every table (foreign keys are not checked meanwhile) — phpn migrate:fresh */
+    public static function dropAllTables(): void
+    {
+        $db = self::connection();
+        $tables = self::getTableListing();
+        if ($db->driver === 'sqlite') {
+            $db->pdo->exec('PRAGMA foreign_keys = OFF');
+        } elseif ($db->driver === 'mysql') {
+            $db->pdo->exec('SET FOREIGN_KEY_CHECKS = 0');
+        }
+        try {
+            foreach ($tables as $t) {
+                $db->pdo->exec('DROP TABLE IF EXISTS ' . Blueprint::wrap($db->driver, $t) . ($db->driver === 'pgsql' ? ' CASCADE' : ''));
+                unset($db->types[$t]);
+            }
+        } finally {
+            if ($db->driver === 'sqlite') {
+                $db->pdo->exec('PRAGMA foreign_keys = ON');
+            } elseif ($db->driver === 'mysql') {
+                $db->pdo->exec('SET FOREIGN_KEY_CHECKS = 1');
+            }
+        }
+    }
+
     /** column names of a table, in table order ([] when it does not exist) */
     public static function getColumnListing(string $table): array
     {
@@ -305,6 +346,29 @@ final class Blueprint
     public function nullableTimestamps(): void
     {
         $this->timestamps();
+    }
+
+    /** polymorphic relation columns: morphs('commentable') -> commentable_type, commentable_id and an index on both */
+    public function morphs(string $name, string $indexName = ''): void
+    {
+        $this->string("{$name}_type");
+        $this->unsignedBigInteger("{$name}_id");
+        $this->index(["{$name}_type", "{$name}_id"], $indexName);
+    }
+
+    /** morphs() with nullable columns (an optional owner) */
+    public function nullableMorphs(string $name, string $indexName = ''): void
+    {
+        $this->string("{$name}_type")->nullable();
+        $this->unsignedBigInteger("{$name}_id")->nullable();
+        $this->index(["{$name}_type", "{$name}_id"], $indexName);
+    }
+
+    /** removes the morphs() columns and their index */
+    public function dropMorphs(string $name, string $indexName = ''): void
+    {
+        $this->dropIndex($indexName !== '' ? $indexName : ["{$name}_type", "{$name}_id"]);
+        $this->dropColumn("{$name}_type", "{$name}_id");
     }
 
     /** nullable deleted_at (unix seconds) for models with SOFT_DELETES */

@@ -15,6 +15,8 @@ namespace Phpn;
  *   phpn make:model <Name>        app/Models/Name.php
  *   phpn make:request <Name>      app/Http/Requests/Name.php
  *   phpn make:migration <name>    database/migrations/<date>_<name>.php
+ *   phpn make:factory <Name>      database/factories/NameFactory.php
+ *   phpn make:seeder <Name>       database/seeders/NameSeeder.php
  */
 final class Scaffold
 {
@@ -238,6 +240,7 @@ final class Scaffold
                 | `views/web` | HTML templates (server) |
                 | `lang/` | translations |
                 | `database/migrations/` | schema changes (`phpn make:migration create_x_table`) |
+                | `database/factories/`, `database/seeders/` | fake data (`phpn make:factory X`, `phpn make:seeder X`, `phpn db:seed`) |
                 | `tests/` | `phpn test` |
 
                 MD,
@@ -273,8 +276,16 @@ final class Scaffold
         } elseif (!preg_match('/^[A-Z][A-Za-z0-9_]*(\/[A-Z][A-Za-z0-9_]*)*$/', $name)) {
             throw new CompileError("name must be PascalCase: $name (e.g. TaskCard)");
         }
+        if ($kind === 'factory' && !str_ends_with($name, 'Factory')) {
+            $name .= 'Factory'; // make:factory Post -> PostFactory
+        }
+        if ($kind === 'seeder' && !str_ends_with($name, 'Seeder')) {
+            $name .= 'Seeder';
+        }
         $short = basename($name);
         $table = self::table($short);
+        $model = $kind === 'factory' ? substr($short, 0, -7) : '';
+        $modelNs = 'App\\Models' . (str_contains($name, '/') ? '\\' . str_replace('/', '\\', dirname($name)) : '');
         $sub = str_contains($name, '/') ? '\\' . str_replace('/', '\\', dirname($name)) : '';
         [$rel, $content] = match ($kind) {
             'page' => ["views/pages/$name.tpl", <<<TPL
@@ -424,7 +435,46 @@ final class Scaffold
                 }
 
                 PHP],
-            default => throw new CompileError("make:$kind — unknown (page, component, view, store, controller, model, request, migration)"),
+            'factory' => ["database/factories/$name.php", <<<PHP
+                <?php
+
+                namespace Database\\Factories$sub;
+
+                use $modelNs\\$model;
+                use Phpn\\Factory;
+
+                /** $model::factory()->create();  $model::factory()->count(3)->make();  (fake(): lib/Factory.php) */
+                class $short extends Factory
+                {
+                    protected string \$model = $model::class;
+
+                    public function definition(): array
+                    {
+                        return [
+                            'name' => fake()->name(),
+                        ];
+                    }
+                }
+
+                PHP],
+            'seeder' => ["database/seeders/$name.php", <<<PHP
+                <?php
+
+                namespace Database\\Seeders$sub;
+
+                use Phpn\\Seeder;
+
+                /** phpn db:seed --class=$short  (or from DatabaseSeeder: \$this->call($short::class)) */
+                class $short extends Seeder
+                {
+                    public function run(): void
+                    {
+                        // Model::factory()->count(10)->create();
+                    }
+                }
+
+                PHP],
+            default => throw new CompileError("make:$kind — unknown (page, component, view, store, controller, model, request, migration, factory, seeder)"),
         };
         $path = "$root/$rel";
         if (file_exists($path)) {

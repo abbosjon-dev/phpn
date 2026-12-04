@@ -1,0 +1,4 @@
+{
+    "name": "phpn/test-model-through-morph",
+    "autoload": {"psr-4": {"App\\": "app/"}}
+}

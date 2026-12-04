@@ -54,7 +54,7 @@ screens and uploads its screenshots:
 
 - `tools/ios-gallery-demo.txt` — the gallery script for the iOS simulator and the headless Linux run
   (`tap`, `wait`, `mark NAME`: CI takes a simulator screenshot at each mark; `shot NAME.png` in headless);
-  the Tasks screen reuses `tools/ios-ui-demo.txt` up to `mark input`.
+  `tools/ios-tasks-demo.txt` the same for the Tasks screen.
 - `tools/ci-android-screens.sh` — the same taps on Android, in dp, converted to screen pixels with the app's
   `UI: WxH pixels at X,Y, density D` logcat line.
 - `tools/web-screens.js` — the same taps in Playwright.

@@ -29,3 +29,9 @@ function view(string $name, array $data = []): \Phpn\Http\Response
 {
     return \Phpn\Http\Response::html(\Phpn\Web\Site::view($name, $data));
 }
+
+/** fake data for factories and seeders: fake()->name(), fake()->email(), fake()->seed(42) — see lib/Factory.php */
+function fake(?string $locale = null): \Phpn\Faker
+{
+    return \Phpn\Faker::instance();
+}

@@ -1007,6 +1007,10 @@ trait ClassGen
                 $cls = $info ? '&' . $info->cname : $this->calledC($e);
                 return "phpn_instanceof($v, $cls)";
             }
+            if ($lc === 'closure' && !isset($this->classes[$lc])) {
+                $t = $this->tmp();
+                return "({ Value $t = $v; $t.t == T_CLOSURE; })"; // closures are values, not objects of a declared class
+            }
             if (!isset($this->classes[$lc])) {
                 return "((void)$v, false)"; // unknown class: PHP does not error, false
             }

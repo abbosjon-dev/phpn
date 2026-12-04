@@ -3,7 +3,7 @@
 // Usage: node tools/web-screens.js <gallery-dir> <tasks-dir> <out-dir>
 //   the dirs hold `phpn build ... --target web -o DIR/index.html`; needs the playwright package with chromium.
 // Phone-sized viewport (390x844, 2x: at 3x the software renderer is too slow in headless chromium without a GPU): the app fills the page (runtime/ui_web.c), so the taps are in CSS pixels =
-// the app's logical pixels, with the same layout rules as tools/ios-gallery-demo.txt and tools/ios-ui-demo.txt:
+// the app's logical pixels, with the same layout rules as tools/ios-gallery-demo.txt and tools/ios-tasks-demo.txt:
 // bottom tabs at y = H-32, the dark mode switch at (W-30, 30); the Tasks sheet is anchored to the bottom.
 // Writes gallery-<tab>-<light|dark>.png and tasks.png; exits 1 if a page failed to start or a shot is missing.
 'use strict';
@@ -57,7 +57,8 @@ async function open(browser, dir) {
     return s && s.textContent === '' && c && c.width > 0;
   }, null, { timeout: 60000 });
   await sleep(1500);
-  const tap = async (x, y, ms = 900) => { await page.mouse.click(x, y); await sleep(ms); };
+  // click, then the mouse to the app bar's corner (no hover highlight left on the tapped widget)
+  const tap = async (x, y, ms = 900) => { await page.mouse.click(x, y); await page.mouse.move(1, 1); await sleep(ms); };
   const shot = async (name) => {
     await page.screenshot({ path: path.join(outDir, name) });
     console.log(`screenshot: ${name}`);
@@ -79,7 +80,7 @@ async function gallery(browser) {
 
 async function tasks(browser) {
   const t = await open(browser, tasksDir);
-  // as tools/ios-ui-demo.txt up to "mark input": add three tasks (+, the Task field, type, Add), tick one
+  // as tools/ios-tasks-demo.txt: add three tasks (+, the Task field, type, Add), tick one
   for (const text of ['Buy milk', 'Try phpn on the web', 'Call the dentist']) {
     await t.tap(W - 48, H - 51, 700);
     await t.tap(W / 2, H - 188, 300);
@@ -87,7 +88,7 @@ async function tasks(browser) {
     await sleep(200);
     await t.tap(W / 2, H - 54, 900);
   }
-  await t.tap(38, 360, 800);
+  await t.tap(38, 360, 3500); // and the "Added: ..." toast (2.4 s) is gone
   await t.shot('tasks.png');
   await t.close();
 }

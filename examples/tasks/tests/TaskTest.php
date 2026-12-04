@@ -43,3 +43,15 @@ test('validate() and errors() check RULES without throwing; fill() keeps to FILL
     expect($task->id)->toBe(0);
     expect($task->created)->toBe(0);
 });
+
+test('factories build valid tasks; states override the definition', function () {
+    fake()->seed(1);
+    $tasks = Task::factory()->count(3)->done()->create();
+    expect($tasks)->toHaveCount(3);
+    expect(Task::where('done', true)->count())->toBe(3);
+    $urgent = Task::factory()->urgent()->make(['title' => 'Now']);
+    expect($urgent->id)->toBe(0);
+    expect($urgent->priority)->toBe('high');
+    expect($urgent->title)->toBe('Now');
+    expect($urgent->validate())->toBeTrue();
+});

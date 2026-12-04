@@ -1,0 +1,94 @@
+-- fake()
+same instance: true
+name: Donna Walker | Karen Lewis
+email: sandra.moore@example.com | thomas22@example.org | susan78
+numbers: 2 129 0 7 3975 4 803749402
+float: 2.59 935
+booleans: TFTFFFFTFTFFTFFFTTFT false true
+words: laboris | ["nisi","exercitation","velit"] | ut sed
+sentence: Est cillum dolore ipsum ullamco id. | Aliquip eiusmod.
+paragraph: Tempor aliqua laborum et eiusmod consequat est minim mollit. Anim adipiscing cupidatat cupidatat aliquip.
+text: Ex officia labore ex velit. Ullamco occaecat lorem enim. (ok)
+slug: ex-esse-sed | url: https://www.young.io/nulla-ullamco-et
+dates: 1980-09-03 09:11:03 | 1975-06-09 | 15:37 | 2022-11-10 01:11:28 | 1983-07-04T05:36:32+00:00 | 78
+uuid: f2e4b26a-f191-47fe-b4a2-0a6918006b5e 1
+choice: c ["a","b"] [5,2,3,4,1] y NULL
+patterns: 08-ga (683) id-lnhl 198-894-2033
+places: Fairview, Canada | 7537 Washington Boulevard, Greenville 46732 | White Ltd | Consultant
+colors: #68d78b olive | password length: 10
+unique: 1,2,3,4,5,6,7,8,9,10
+unique exhausted: unique(): no new value for numberBetween() after 10000 tries
+unique reset: 1
+optional: 46-5-0-9 NULL
+reseed: true ["Mark Thompson",326,"d119d7a9-967c-49bf-862e-ed5a4b33a398"]
+own instance: Mark Thompson
+
+-- make / create
+make: App\Models\User id=0 {"id":0,"name":"Richard Jackson","email":"susan.moore@example.com","admin":false} saved: 0
+make count: 2 {"id":0,"name":"John Davis","email":"matthew48@example.com","admin":true} | {"id":0,"name":"Sarah Robinson","email":"james_young@example.com","admin":true}
+create: {"id":1,"name":"Richard Jones","email":"nancy.miller@example.com","admin":false} 1700000000 saved: 1
+factory(2): 2 susan42@example.net | 3 paul.white@example.net
+factory([state]): {"id":0,"name":"Zed","email":"jennifer.brown@example.net","admin":false}
+count(1) is a list: 1 count(0): []
+makeOne / createOne: App\Models\User 4
+createMany: A,B 2
+raw: {"name":"Barbara Rodriguez","email":"nancy_sanchez@example.com","admin":true} 2
+new / times: Database\Factories\UserFactory 3 {"id":0,"name":"New","email":"matthew14@example.org","admin":false}
+modelName: App\Models\User App\Models\Post App\Models\Tag
+
+-- states and sequences
+named state: {"id":0,"name":"Ashley Lee","email":"joseph.martinez@example.org","admin":true}
+closure state: Draft: Esse incididunt excepteur. published=false status=draft
+state chain: Fixed live
+sequence: Ann*, Bob, User2, Ann*, Bob
+state(new Sequence): aba index=3 count=2
+immutable: {"id":0,"name":"Base","email":"jennifer.ramirez@example.org","admin":false} | {"id":0,"name":"Base","email":"ashley83@example.net","admin":true}
+rules: Validation failed {"errors":{"title":"title must be at most 60 characters"}}
+
+-- belongs to: definition factory, for()
+definition factory: 10 users +1 author: Andrew Thomas
+for(model): 11,11,11 = 11 users +0
+for(factory) once: same Shared users +1
+forUser(): Magic
+for(model, relation): 11 0
+for() morphTo: App\Models\Post 1 ok
+for(user, commentable): App\Models\User Owner
+
+-- has: hasMany, hasOne, morphMany, belongsToMany
+has(posts): 3 live,live,live
+hasPosts(2) / hasProfile([...]): 2 Tashkent
+has(profile) / hasComments: profile hi@App\Models\User,hi@App\Models\User
+nested has: 2 posts, 4 comments | 2 posts, 4 comments
+  (tag created: laborum)
+  (tag created: qui)
+has(tags) attaches: laborum NULL,qui NULL
+  (tag created: ad)
+  (tag created: in)
+hasAttached(factory): auto,auto
+hasAttached(models): 3 for 19
+  (tag created: aliquip)
+hasAttachedTags(): magic
+callbacks: made / created 21 / stored: not saved
+
+-- errors
+BadMethodCallException: hasNothing(): App\Models\Comment has no relation nothing()
+RuntimeException: for(): App\Models\Comment has no relation post()
+BadMethodCallException: undefined method Database\Factories\PostFactory::unknownMethod()
+RuntimeException: for(): App\Models\Post::tags() is not a belongsTo / morphTo relation
+RuntimeException: undefined relation App\Models\User::comments_x()
+RuntimeException: no factory for App\Models\Missing (database/factories/MissingFactory.php, phpn make:factory)
+RuntimeException: seeder not found: NoSeeder (database/seeders/NoSeeder.php, phpn make:seeder)
+
+-- seeders
+fresh: 0 users, 0 posts, migrations: 1
+Seeding: Database\Seeders\DatabaseSeeder
+Seeding: Database\Seeders\UserSeeder
+Seeding: Database\Seeders\TagSeeder
+posts after seeding: 6
+users: Admin (admin), Paul Hernandez, John Lewis
+tags: News, Tips
+posts per user: [2,2,2]
+after more seeding: 12 posts, 4 tags
+resolve: Database\Seeders\PostSeeder Database\Seeders\UserSeeder
+registered: Database\Seeders\DatabaseSeeder Database\Seeders\PostSeeder Database\Seeders\TagSeeder Database\Seeders\UserSeeder
+factories: Database\Factories\CommentFactory Database\Factories\LabelFactory Database\Factories\PostFactory Database\Factories\ProfileFactory Database\Factories\UserFactory

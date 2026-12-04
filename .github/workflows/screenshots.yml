@@ -1,6 +1,6 @@
 # Screenshots of the examples (examples/gallery, examples/tasks) on real platforms, published to the docs site.
 #   android — emulator (x86_64), adb taps:            tools/ci-android-screens.sh
-#   ios     — simulator, scripted UI (PHPN_UI_SCRIPT): tools/ios-gallery-demo.txt, tools/ios-ui-demo.txt
+#   ios     — simulator, scripted UI (PHPN_UI_SCRIPT): tools/ios-gallery-demo.txt, tools/ios-tasks-demo.txt
 #   web     — WebAssembly build in headless chromium:  tools/web-screens.js
 #   linux   — headless backend (the baseline):         the same scripts as iOS, "shot" lines
 #   publish — composites (tools/compose-screens.py), force-pushed as a single commit to the `screenshots` branch
@@ -24,7 +24,7 @@ on:
       - 'runtime/ui_*.h'
       - 'tools/ci-android-screens.sh'
       - 'tools/ios-gallery-demo.txt'
-      - 'tools/ios-ui-demo.txt'
+      - 'tools/ios-tasks-demo.txt'
       - 'tools/web-screens.js'
       - 'tools/compose-screens.py'
       - '.github/workflows/screenshots.yml'
@@ -64,8 +64,8 @@ jobs:
           (echo "resize 402 778"; cat tools/ios-gallery-demo.txt) > run-gallery/script.txt
           (cd run-gallery && PHPN_UI_SCALE=3 PHPN_UI_SCRIPT=script.txt ../build/gallery)
           for f in run-gallery/*.png; do cp "$f" "shots/linux/gallery-$(basename "$f")"; done
-          # Tasks: tools/ios-ui-demo.txt up to "mark input" (three tasks, one ticked)
-          { echo "resize 402 778"; sed '/^mark input$/q' tools/ios-ui-demo.txt; echo "wait 500"; echo "shot tasks.png"; } > run-tasks/script.txt
+          # Tasks: three tasks, one ticked, after the toast is gone
+          (echo "resize 402 778"; cat tools/ios-tasks-demo.txt) > run-tasks/script.txt
           (cd run-tasks && PHPN_UI_SCALE=3 PHPN_UI_SCRIPT=script.txt ../build/tasks)
           cp run-tasks/tasks.png shots/linux/
           ls -l shots/linux
@@ -211,27 +211,36 @@ jobs:
           xcrun simctl ui "$udid" appearance light || true
           xcrun simctl status_bar "$udid" override --time 9:41 --dataNetwork wifi --wifiBars 3 --cellularBars 4 \
             --batteryState charged --batteryLevel 100 || true
-          # run APP (bundle id) with the script, screenshot at each "mark NAME" as PREFIX-NAME.png
+          # the first `simctl io screenshot` after a boot is slow: take a throwaway one now, not at the first mark
+          xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/warm-up.png" || true
+          # run APP (bundle id) with SCRIPT; at each "mark NAME" in the script (in its order) a screenshot
+          # PREFIX-NAME.png, taken while the script pauses after the mark (6 s in tools/ios-*-demo.txt)
           run() {
-            local bundle=$1 app=$2 script=$3 log=$4
-            shift 4
+            local bundle=$1 app=$2 script=$3 log=$4 prefix=$5 mark next t0
+            local marks=()
+            while read -r _ mark; do marks+=("$mark"); done < <(grep '^mark ' "$script")
             xcrun simctl install "$udid" "$app"
             SIMCTL_CHILD_PHPN_UI_SCRIPT="$script" xcrun simctl launch --stderr="$log" "$udid" "$bundle"
-            for pair in "$@"; do # "mark=file.png"
-              local mark=${pair%%=*} file=${pair#*=}
-              for _ in $(seq 1 60); do grep -q "mark $mark\$" "$log" 2>/dev/null && break; sleep 1; done
-              sleep 1
-              if grep -q "mark $mark\$" "$log"; then xcrun simctl io "$udid" screenshot "$OUT/$file"; else echo "no mark $mark"; fi
+            for i in "${!marks[@]}"; do
+              mark=${marks[$i]}
+              next=${marks[$((i + 1))]:-}
+              for _ in $(seq 1 240); do grep -q "mark $mark\$" "$log" 2>/dev/null && break; sleep 0.25; done
+              if ! grep -q "mark $mark\$" "$log"; then echo "no mark $mark"; continue; fi
+              sleep 0.3
+              t0=$(date +%s)
+              xcrun simctl io "$udid" screenshot "$OUT/$prefix$mark.png"
+              echo "$prefix$mark.png: screenshot took $(($(date +%s) - t0)) s"
+              if [ -n "$next" ] && grep -q "mark $next\$" "$log"; then
+                echo "::warning::$prefix$mark.png may show the next screen: mark $next came before the screenshot ended"
+              fi
             done
             cat "$log" || true
             xcrun simctl terminate "$udid" "$bundle" || true
           }
           gallery=$(find build/ios-gallery/dd/Build/Products -name 'Gallery.app' -maxdepth 3 | head -1)
-          marks=()
-          for m in light dark; do for t in basics inputs overlays lists; do marks+=("$t-$m=gallery-$t-$m.png"); done; done
-          run com.example.gallery "$gallery" "$PWD/tools/ios-gallery-demo.txt" "$PWD/gallery-stderr.txt" "${marks[@]}"
+          run com.example.gallery "$gallery" "$PWD/tools/ios-gallery-demo.txt" "$PWD/gallery-stderr.txt" gallery-
           tasks=$(find build/ios-tasks/dd/Build/Products -name 'Tasks.app' -maxdepth 3 | head -1)
-          run com.example.tasks "$tasks" "$PWD/tools/ios-ui-demo.txt" "$PWD/tasks-stderr.txt" "input=tasks.png"
+          run com.example.tasks "$tasks" "$PWD/tools/ios-tasks-demo.txt" "$PWD/tasks-stderr.txt" ""
           ls -l shots/ios
           test -f shots/ios/gallery-basics-light.png
       - uses: actions/upload-artifact@v4

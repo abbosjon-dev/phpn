@@ -2,7 +2,7 @@
 # Screenshots of the gallery and Tasks examples on a running Android emulator or device
 # (CI: .github/workflows/screenshots.yml, job android):
 #   gallery — every bottom tab (Basics / Inputs / Overlays / Lists), light, then dark (the moon in the app bar);
-#   tasks   — the main screen after adding three tasks and ticking one (as tools/ios-ui-demo.txt up to "mark input").
+#   tasks   — the main screen after adding three tasks and ticking one (as tools/ios-tasks-demo.txt).
 # Usage: tools/ci-android-screens.sh <gallery.apk> <tasks.apk> [out-dir]
 #   env: ADB (default: adb from PATH or the SDK)
 # Needs adb with one device. Writes gallery-<tab>-<light|dark>.png, tasks.png and logcat files to out-dir.
@@ -145,7 +145,7 @@ if launch "$TASKS_APK" "$TASKS_PKG"; then
     geometry > /dev/null
     tap "W/2" "H-54" 1.5    # Add
   done
-  tap 38 360 1.5            # tick a task
+  tap 38 360 4              # tick a task; then the "Added: ..." toast (2.4 s) is gone
   shot tasks.png
   differs tasks-empty.png tasks.png || bad "tasks: no task was added"
   no_crash "$TASKS_PKG" || bad "tasks: crash in logcat"
