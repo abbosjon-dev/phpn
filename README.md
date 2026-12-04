@@ -163,7 +163,7 @@ Full project: [`examples/tasks`](examples/tasks); layout: [Project](docs/project
 | Target | Command | Output | Tests |
 |---|---|---|---|
 | Linux x86_64 | `phpn build main.php` | ELF | 36/36 (+ GC stress) |
-| Android ARM64 | `phpn apk`, `phpn aab` | APK, AAB, static binary | 31/31 (qemu) |
+| Android ARM64 | `phpn apk`, `phpn aab` | APK, AAB, static binary | 32/32 (qemu) |
 | Windows x64 | `--target windows-x64` | static `.exe` | 32/32 (wine) |
 | macOS | `phpn build main.php` | Mach-O | CI |
 | iOS (experimental) | `phpn ios` | Xcode project (XcodeGen), built on a Mac | not yet tested on hardware |
