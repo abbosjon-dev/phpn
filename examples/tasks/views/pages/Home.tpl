@@ -33,7 +33,7 @@
         {input form=$form name=title label=t('new.task') hint=t('new.hint') full}
         {row gap=10}
             {dropdown form=$form name=priority label=t('priority.label') options=priorities() grow}
-            {date_picker form=$form name=due label=t('new.due') hint=t('new.optional') grow}
+            {date_picker form=$form name=due label=t('new.due') hint=t('new.optional') min=today clearable grow}
         {/row}
         {button primary full icon=check click={$form->submit(save)}}{'new.add'|t}{/button}
     {/sheet}

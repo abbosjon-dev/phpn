@@ -270,9 +270,10 @@ final class Dev
         }
     }
 
-    public static function dump(Host $h, array $stores): void
+    /** $force: also within 0.3 s of the last write (the program is about to end — e.g. replaced by a new build) */
+    public static function dump(Host $h, array $stores, bool $force = false): void
     {
-        if (self::$file === null || microtime(true) < self::$next) {
+        if (self::$file === null || (!$force && microtime(true) < self::$next)) {
             return;
         }
         self::$next = microtime(true) + 0.3;
@@ -548,6 +549,8 @@ class Host
     private string $syncedLocale = '';
     /** navigation animation: 1 — forward, -1 — back (used by Root) */
     public int $pending = 0;
+    /** @var array<string, list<array{0: string, 1: array, 2: int}>> page stacks of the other bottom_nav tabs, by their first path */
+    public array $tabStacks = [];
 
     public function __construct(
         public string $title = 'phpn',
@@ -568,8 +571,8 @@ class Host
         $this->ui = new App($title, $width, $height);
         $this->ui->onBack = function (): bool {
             // Android "back" / window close: go to the previous page first
-            if (Root::$overlays) {
-                Root::$overlays[count(Root::$overlays) - 1]->dismiss();
+            if (($o = Root::top()) !== null) {
+                $o->dismiss();
                 $this->ui->invalidate();
                 return false;
             }
@@ -643,6 +646,36 @@ class Host
             $this->pending = -1;
             $this->ui->invalidate();
         }
+    }
+
+    /**
+     * switch to a tab of a bottom_nav (nav_item to="/path"): every tab keeps its own page stack and the
+     * state of its pages; tapping the current tab again returns to its first page
+     */
+    public function tab(string $path): void
+    {
+        $root = $this->stack[0][0] ?? null;
+        if ($root === $path) {
+            if (count($this->stack) > 1) {
+                $this->stack = [$this->stack[0]];
+                $this->pending = -1;
+                $this->ui->invalidate();
+            }
+            return;
+        }
+        if ($root !== null) {
+            $this->tabStacks[$root] = $this->stack;
+        }
+        $saved = $this->tabStacks[$path] ?? null;
+        unset($this->tabStacks[$path]);
+        if ($saved) {
+            $this->stack = $saved;
+        } else {
+            $this->stack = [];
+            $this->go($path);
+        }
+        $this->pending = 0; // tabs switch instantly, without a page transition
+        $this->ui->invalidate();
     }
 
     /** replace the current page (cannot go back) */
@@ -719,6 +752,11 @@ class Host
         for ($d = 0; $d < $top; $d++) {
             View::$keep[] = 'p' . $d . ':' . $this->stack[$d][0];
         }
+        foreach ($this->tabStacks as $st) { // pages of the other tabs keep their state too
+            foreach ($st as $d => $pg) {
+                View::$keep[] = 'p' . $d . ':' . $pg[0];
+            }
+        }
         [$path, $params, $i] = $this->stack[$top];
         return ($this->routes[$i][2])($params, 'p' . $top . ':' . $path);
     }
@@ -743,6 +781,7 @@ class Host
         $this->ui->every(16, fn () => $this->tick());
         $this->ui->bg = Theme::BG;
         $this->ui->run(new Root($this));
+        Dev::dump($this, $this->stores, true);
     }
 }
 
@@ -866,6 +905,17 @@ final class Root extends Widget
         }
     }
 
+    /** topmost overlay that is open (not animating out) */
+    public static function top(): ?Overlay
+    {
+        for ($i = count(self::$overlays) - 1; $i >= 0; $i--) {
+            if (!self::$overlays[$i]->closing) {
+                return self::$overlays[$i];
+            }
+        }
+        return null;
+    }
+
     /** color + opacity (0..1) -> 0xAARRGGBB */
     public static function argb(int $rgb, float $a): int
     {
@@ -878,9 +928,9 @@ final class Root extends Widget
         if ($this->old !== null && in_array($e['type'], ['down', 'up', 'key'], true)) {
             return false; // clicks are ignored during a transition
         }
-        if (self::$overlays) {
+        if (($o = self::top()) !== null) {
             // modal: only the topmost overlay receives events
-            return self::$overlays[count(self::$overlays) - 1]->oevent($e, $app) || $e['type'] === 'move';
+            return $o->oevent($e, $app) || $e['type'] === 'move';
         }
         if ($e['type'] === 'key' && ($e['key'] ?? '') === 'Escape' && count($this->host->stack) > 1) {
             $this->host->back();
@@ -2251,34 +2301,62 @@ final class VList extends \Phpn\Ui\Scrollable
  */
 abstract class Overlay extends Node
 {
-    /** appear animation 0..1 */
+    /** appear animation 0..1 (also runs backwards when the overlay closes) */
     public float $k = 1.0;
     private bool $shown = false;
-    private int $anim = 0;
+    /** closed, but still on screen while the exit animation runs (receives no events) */
+    public bool $closing = false;
+    protected int $anim = 0;
 
     public function set(array $p, array $kids): void
     {
         parent::set($p, $kids);
         $open = $this->isOpen();
+        $ui = Host::$cur?->ui;
         if ($open) {
             Root::$overlays[] = $this;
-            if (!$this->shown) {
-                $this->k = 0.0;
-                $ui = Host::$cur?->ui;
-                if ($ui !== null) {
-                    $ui->stop($this->anim);
-                    $this->anim = $ui->animate($this->animMs(), function (float $t) {
-                        $this->k = $t;
-                    }, 'out');
-                } else {
-                    $this->k = 1.0;
+            if (!$this->shown || $this->closing) {
+                if (!$this->closing) {
+                    $this->k = 0.0;
                 }
+                $this->closing = false;
+                $this->opened();
+                $this->animateTo(1.0);
+            }
+        } elseif ($this->shown) {
+            self::closePopups($kids); // an open menu/calendar inside a closed panel is closed too
+            if ($ui !== null && $this->k > 0) {
+                $this->closing = true;
+                $this->animateTo(0.0, function () {
+                    $this->closing = false;
+                    Host::$cur?->ui->invalidate();
+                });
+            } else {
+                $this->k = 0.0;
             }
         }
-        if (!$open && $this->shown) {
-            self::closePopups($kids); // an open menu/calendar inside a closed panel is closed too
+        if (!$open && $this->closing) {
+            Root::$overlays[] = $this;
         }
         $this->shown = $open;
+    }
+
+    /** called when the overlay starts to open */
+    protected function opened(): void {}
+
+    /** animate $k from its current value to $to */
+    protected function animateTo(float $to, ?\Closure $done = null): void
+    {
+        $ui = Host::$cur?->ui;
+        if ($ui === null) {
+            $this->k = $to;
+            return;
+        }
+        $from = $this->k;
+        $ui->stop($this->anim);
+        $this->anim = $ui->animate($this->animMs() * max(0.3, abs($to - $from)), function (float $t) use ($from, $to) {
+            $this->k = $from + ($to - $from) * $t;
+        }, 'out', $done);
     }
 
     private static function closePopups(array $kids): void
@@ -2419,34 +2497,140 @@ final class Dialog extends Overlay
     }
 }
 
-/** bottom sheet panel: {sheet bind=$open title="Sort"}...{/sheet} */
+/**
+ * Modal bottom sheet: {sheet bind=$open title="Sort"}...{/sheet}
+ * Slides up over a dimmed backdrop; closes on a backdrop tap, Escape, the back button or by dragging
+ * it down (unless `persistent`). `height` — fixed height (px, or a fraction of the screen if <= 1).
+ */
 final class Sheet extends Overlay
 {
-    protected function animMs(): float { return 280; }
+    /** drag offset (px down) */
+    private float $drag = 0;
+    private ?array $press = null;
+    private bool $dragging = false;
+    private float $vel = 0;
+    private float $lastY = 0;
+    private float $lastT = 0;
+
+    protected function animMs(): float { return 300; }
+
+    protected function opened(): void
+    {
+        $this->drag = 0;
+        $this->dragging = false;
+        $this->press = null;
+    }
 
     public function olayout(float $x, float $y, float $w, float $h): void
     {
         $this->x = $x; $this->y = $y; $this->w = $w; $this->h = $h;
         $th = $this->pv('title') !== null ? 36 : 0;
-        $ch = $this->stack(0, 0, $w - 40, false);
-        $sh = min($h * 0.85, $ch + $th + 34 + 28);
-        $sy = $y + $h - $sh * $this->k;
+        if (isset($this->p['height'])) {
+            $hv = (float)$this->p['height'];
+            $sh = min($h - 24, $hv <= 1 ? $h * $hv : $hv);
+        } else {
+            $ch = $this->stack(0, 0, $w - 40, false);
+            $sh = min($h * 0.9, $ch + $th + 34 + 28);
+        }
+        $sy = $y + $h - $sh * $this->k + $this->drag;
         $this->box = [$x, $sy, $w, $sh];
         $this->stack($x + 20, $sy + 30 + $th, $w - 40);
+    }
+
+    /** how far the sheet is shown: 0..1 (the backdrop fades with it while dragging) */
+    private function shownK(): float
+    {
+        $sh = max(1.0, $this->box[3]);
+        return max(0.0, min(1.0, $this->k * (1 - $this->drag / $sh)));
+    }
+
+    protected function scrim(float $x, float $y, float $w, float $h): void
+    {
+        __ui_rect($x, $y, $w, $h, Root::argb(0x000000, 0.4 * $this->shownK()));
     }
 
     public function odraw(): void
     {
         $this->scrim($this->x, $this->y, $this->w, $this->h);
         [$sx, $sy, $sw, $sh] = $this->box;
+        __ui_rect($sx, $sy - 3, $sw, $sh + 27, Root::argb(0x000000, 0.06 * $this->shownK()), 24);
         __ui_rect($sx, $sy, $sw, $sh + 24, Theme::SURFACE, 22);
-        __ui_rect($sx + $sw / 2 - 20, $sy + 10, 40, 5, Theme::BORDER, 3);
+        __ui_rect($sx + $sw / 2 - 20, $sy + 10, 40, 5, $this->dragging ? Theme::MUTED : Theme::BORDER, 3);
         if (($t = $this->pv('title')) !== null) {
-            __ui_text($sx + 20, $sy + 28, (string)$t, 18, Theme::TEXT, true);
+            __ui_text($sx + 20, $sy + 28, self::fit((string)$t, 18, true, $sw - 40), 18, Theme::TEXT, true);
         }
-        __ui_clip($sx, $sy, $sw, $sh);
+        __ui_clip($sx, $sy, $sw, max(0, min($sh, $this->y + $this->h - $sy)));
         $this->drawKids();
         __ui_unclip();
+    }
+
+    /** a scrolled list under the finger keeps the drag for itself */
+    private static function scrolledAt(array $kids, float $x, float $y): bool
+    {
+        foreach ($kids as $k) {
+            if (!$k->contains($x, $y)) {
+                continue;
+            }
+            if ($k instanceof \Phpn\Ui\Scrollable && $k->offset > 0.5) {
+                return true;
+            }
+            if (self::scrolledAt($k->children(), $x, $y)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public function oevent(array $e, App $app): bool
+    {
+        $t = $e['type'];
+        [$bx, $by, $bw, $bh] = $this->box;
+        $persistent = $this->flag('persistent');
+        if ($t === 'down' && !$persistent && $e['y'] >= $by && $e['x'] >= $bx && $e['x'] < $bx + $bw) {
+            $this->press = [$e['x'], $e['y'], self::scrolledAt($this->kids, $e['x'], $e['y'])];
+            $this->lastY = $e['y'];
+            $this->lastT = microtime(true);
+            $this->vel = 0;
+        } elseif ($t === 'move' && $this->press !== null) {
+            $dx = $e['x'] - $this->press[0];
+            $dy = $e['y'] - $this->press[1];
+            if (!$this->dragging && !$this->press[2] && $dy > 8 && $dy > abs($dx) * 1.5) {
+                $this->dragging = true; // the sheet follows the finger; children get no click
+                \Phpn\Ui\Gesture::$owner = $this;
+                \Phpn\Ui\Gesture::$scrolls++;
+                $app->stop($this->anim);
+                $this->k = 1.0;
+            }
+            if ($this->dragging) {
+                $this->drag = $dy > 0 ? $dy : $dy * 0.2; // upwards — with resistance
+                $now = microtime(true);
+                $this->vel = 0.6 * $this->vel + 0.4 * (($e['y'] - $this->lastY) / max(0.001, $now - $this->lastT));
+                $this->lastY = $e['y'];
+                $this->lastT = $now;
+                return true;
+            }
+        } elseif ($t === 'up' && $this->press !== null) {
+            $this->press = null;
+            if ($this->dragging) {
+                $this->dragging = false;
+                \Phpn\Ui\Gesture::$owner = null;
+                $from = $this->drag;
+                $fling = $this->vel > 900 && microtime(true) - $this->lastT < 0.12;
+                if ($from > $bh * 0.3 || ($fling && $from > 48)) {
+                    // continue down from where the finger left it: fold the drag into $k
+                    $this->k = $this->shownK();
+                    $this->drag = 0;
+                    $this->dismiss();
+                } else {
+                    $app->stop($this->anim);
+                    $this->anim = $app->animate(220, function (float $k) use ($from) {
+                        $this->drag = $from * (1 - $k);
+                    }, 'out');
+                }
+                return true;
+            }
+        }
+        return parent::oevent($e, $app);
     }
 }
 
@@ -2627,35 +2811,76 @@ final class Dropdown extends Field
     }
 }
 
-/** {date_picker bind=$due label="Due date"} — value is a 'Y-m-d' string */
+/**
+ * {date_picker bind=$due label="Due date" min=today max="2027-12-31" clearable} — value is a 'Y-m-d' string.
+ * A field that opens a calendar dialog; with `inline` the month grid itself is drawn in place
+ * (e.g. inside a {sheet}). Works with form=$f name=due like any other field.
+ */
 final class DatePicker extends Field
 {
     public bool $open = false;
     private ?Calendar $cal = null;
+    /** inline mode: the visible month */
+    private ?Month $month = null;
+    private string $seen = '';
 
     public function set(array $p, array $kids): void
     {
         parent::set($p, $kids);
+        $v = (string)($this->p['value'] ?? '');
+        if ($this->flag('inline')) {
+            if ($this->month === null || ($v !== $this->seen && Month::valid($v))) {
+                $this->month = new Month($v); // jump to a value set from outside
+                $this->month->limits($this->p);
+                $this->month->clamp();
+            }
+            $this->month->limits($this->p);
+        }
+        $this->seen = $v;
         if ($this->open) {
-            $this->cal ??= new Calendar((string)($this->p['value'] ?? ''));
+            if ($this->cal === null) {
+                $this->cal = new Calendar($v);
+                $this->cal->month->limits($this->p);
+                $this->cal->month->clamp();
+            }
             $this->cal->owner = $this;
-            $this->cal->set(['value' => true, 'title' => $p['label'] ?? 'Date'], []);
+            $this->cal->month->limits($this->p);
+            $this->cal->set(['value' => true], []);
         }
     }
 
-    public const OYLAR = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    public function measure(float $maxW): array
+    {
+        if (!$this->flag('inline')) {
+            return parent::measure($maxW);
+        }
+        $w = isset($this->p['width']) ? min($maxW, (float)$this->p['width']) : $maxW;
+        return [$w, $this->fieldTop() + Month::H + 8 + $this->errorH()];
+    }
 
     protected function shown(): string
     {
         $v = (string)($this->pv('value') ?? '');
-        if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})/', $v, $m)) {
-            return $v;
-        }
-        return (int)$m[3] . ' ' . self::OYLAR[(int)$m[2] - 1] . ' ' . $m[1];
+        return Month::valid($v) ? \Phpn\I18n::date((int)strtotime(substr($v, 0, 10)), 'long') : $v;
     }
 
     protected function icon(): string { return 'calendar'; }
     protected function active(): bool { return $this->open; }
+
+    public function draw(): void
+    {
+        if (!$this->flag('inline')) {
+            parent::draw();
+            return;
+        }
+        if (isset($this->p['label'])) {
+            __ui_text($this->x + 2, $this->y, (string)$this->p['label'], 13, Theme::MUTED, true);
+        }
+        $y = $this->y + $this->fieldTop();
+        __ui_rect($this->x, $y, $this->w, Month::H + 8, Theme::SURFACE, 14, !empty($this->p['error']) ? Theme::DANGER : Theme::BORDER, 1);
+        $this->month?->draw($this->x + 4, $y + 4, $this->w - 8, (string)($this->pv('value') ?? ''), $this->flag('disabled'));
+        $this->drawError();
+    }
 
     public function close(): void
     {
@@ -2665,17 +2890,35 @@ final class DatePicker extends Field
         Host::$cur?->ui->invalidate();
     }
 
-    public function choose(string $v): void
+    public function choose(?string $v, bool $close = true): void
     {
         $this->p['value'] = $v;
+        $this->seen = (string)$v;
         $this->fire('bind', $v);
         $this->fire('change', $v);
-        $this->close();
+        if ($close) {
+            $this->close();
+        } else {
+            $this->fire('blur');
+        }
     }
 
     public function event(array $e, App $app): bool
     {
-        if ($this->flag('disabled') || !$this->fieldHit($e)) {
+        if ($this->flag('disabled')) {
+            return false;
+        }
+        if ($this->flag('inline')) {
+            if ($e['type'] !== 'up' || $this->month === null || !$this->contains($e['x'], $e['y'])) {
+                return false;
+            }
+            $hit = $this->month->hit($e['x'], $e['y'], $this->x + 4, $this->y + $this->fieldTop() + 4, $this->w - 8);
+            if ($hit !== null && $hit[0] === 'day') {
+                $this->choose($hit[1], false);
+            }
+            return $hit !== null;
+        }
+        if (!$this->fieldHit($e)) {
             return false;
         }
         $this->open = true;
@@ -2683,18 +2926,180 @@ final class DatePicker extends Field
     }
 }
 
-/** monthly calendar (date_picker dialog) */
+/** month grid shared by the calendar dialog and the inline date_picker: header, weekdays, 6 rows of days */
+final class Month
+{
+    /** grid height: header + weekdays + 6 rows */
+    public const H = 48 + 26 + 6 * 40;
+    public int $y;
+    public int $m;
+    public string $min = '';
+    public string $max = '';
+
+    public function __construct(string $value = '')
+    {
+        $ts = self::valid($value) ? (int)strtotime(substr($value, 0, 10)) : time();
+        $this->y = (int)date('Y', $ts);
+        $this->m = (int)date('n', $ts);
+    }
+
+    public static function valid(string $v): bool
+    {
+        return (bool)preg_match('/^\d{4}-\d{2}-\d{2}/', $v);
+    }
+
+    private static function day(mixed $v): string
+    {
+        $v = (string)($v ?? '');
+        return $v === 'today' ? date('Y-m-d') : (self::valid($v) ? substr($v, 0, 10) : '');
+    }
+
+    /** min= / max= ('Y-m-d' or 'today') */
+    public function limits(array $p): void
+    {
+        $this->min = self::day($p['min'] ?? null);
+        $this->max = self::day($p['max'] ?? null);
+    }
+
+    /** keep the shown month inside min/max (an empty value opens on today, which may be outside) */
+    public function clamp(): void
+    {
+        if ($this->min !== '' && $this->iso($this->days()) < $this->min) {
+            $this->show($this->min);
+        } elseif ($this->max !== '' && $this->iso(1) > $this->max) {
+            $this->show($this->max);
+        }
+    }
+
+    public function allowed(string $iso): bool
+    {
+        return ($this->min === '' || $iso >= $this->min) && ($this->max === '' || $iso <= $this->max);
+    }
+
+    private function iso(int $d): string
+    {
+        return sprintf('%04d-%02d-%02d', $this->y, $this->m, $d);
+    }
+
+    private function days(): int
+    {
+        return (int)date('t', (int)strtotime($this->iso(1)));
+    }
+
+    public function canShift(int $d): bool
+    {
+        return $d < 0 ? $this->min === '' || $this->iso(1) > $this->min : $this->max === '' || $this->iso($this->days()) < $this->max;
+    }
+
+    public function shift(int $d): void
+    {
+        if (!$this->canShift($d)) {
+            return;
+        }
+        $this->m += $d;
+        if ($this->m < 1) {
+            $this->m = 12;
+            $this->y--;
+        } elseif ($this->m > 12) {
+            $this->m = 1;
+            $this->y++;
+        }
+    }
+
+    public function show(string $iso): void
+    {
+        $this->y = (int)substr($iso, 0, 4);
+        $this->m = (int)substr($iso, 5, 2);
+    }
+
+    /** [day, x, y, cell width] */
+    private function cells(float $bx, float $by, float $bw): array
+    {
+        $lead = (int)date('N', (int)strtotime($this->iso(1))) - 1; // weeks start on Monday
+        $cw = $bw / 7;
+        $out = [];
+        for ($d = 1, $n = $this->days(); $d <= $n; $d++) {
+            $i = $lead + $d - 1;
+            $out[] = [$d, $bx + ($i % 7) * $cw, $by + 74 + intdiv($i, 7) * 40, $cw];
+        }
+        return $out;
+    }
+
+    public function draw(float $bx, float $by, float $bw, string $sel, bool $disabled = false): void
+    {
+        [$months, $week] = \Phpn\I18n::calendar();
+        $title = $months[$this->m - 1] . ' ' . $this->y;
+        $tw = __ui_text_width($title, 17, true);
+        __ui_text($bx + ($bw - $tw) / 2, $by + 15, $title, 17, Theme::TEXT, true);
+        foreach ([-1, 1] as $d) {
+            $cx = $d < 0 ? $bx + 26 : $bx + $bw - 26;
+            if ($this->canShift($d)) {
+                __ui_circle($cx, $by + 25, 17, Theme::HOVER);
+            }
+            Icons::draw($d < 0 ? 'chevron-left' : 'chevron-right', $cx, $by + 25, 18, $this->canShift($d) ? Theme::TEXT : Theme::PLACEHOLDER);
+        }
+        $cw = $bw / 7;
+        foreach ($week as $i => $wd) {
+            $ww = __ui_text_width($wd, 12, true);
+            __ui_text($bx + $i * $cw + ($cw - $ww) / 2, $by + 52, $wd, 12, $i >= 5 ? Theme::DANGER : Theme::MUTED, true);
+        }
+        $sel = substr($sel, 0, 10);
+        $today = date('Y-m-d');
+        $r = min(18.0, $cw / 2 - 2);
+        foreach ($this->cells($bx, $by, $bw) as [$d, $cx, $cy, $cwid]) {
+            $iso = $this->iso($d);
+            $mx = $cx + $cwid / 2;
+            $ok = !$disabled && $this->allowed($iso);
+            $c = $ok ? Theme::TEXT : Theme::PLACEHOLDER;
+            if ($iso === $sel) {
+                __ui_circle($mx, $cy + 20, $r, $ok ? Theme::PRIMARY : Theme::BORDER);
+                $c = $ok ? Theme::ON_PRIMARY : Theme::MUTED;
+            } elseif ($iso === $today) {
+                __ui_circle($mx, $cy + 20, $r, Theme::PRIMARY);
+                __ui_circle($mx, $cy + 20, $r - 1.5, Theme::SURFACE);
+                $c = $ok ? Theme::PRIMARY : $c;
+            }
+            $t = (string)$d;
+            $tw = __ui_text_width($t, 14, $iso === $today || $iso === $sel);
+            __ui_text($mx - $tw / 2, $cy + 11, $t, 14, $c, $iso === $today || $iso === $sel);
+        }
+    }
+
+    /** ['prev'] / ['next'] / ['day', 'Y-m-d'] / ['none'] inside the grid; null — outside */
+    public function hit(float $x, float $y, float $bx, float $by, float $bw): ?array
+    {
+        if ($x < $bx || $x >= $bx + $bw || $y < $by || $y >= $by + self::H) {
+            return null;
+        }
+        if ($y < $by + 48) {
+            if ($x < $bx + 52) {
+                $this->shift(-1);
+                return ['prev'];
+            }
+            if ($x > $bx + $bw - 52) {
+                $this->shift(1);
+                return ['next'];
+            }
+            return ['none'];
+        }
+        foreach ($this->cells($bx, $by, $bw) as [$d, $cx, $cy, $cw]) {
+            if ($x >= $cx && $x < $cx + $cw && $y >= $cy && $y < $cy + 40) {
+                return $this->allowed($this->iso($d)) ? ['day', $this->iso($d)] : ['none'];
+            }
+        }
+        return ['none'];
+    }
+}
+
+/** calendar dialog of a date_picker: month grid + "Today" / "Clear" */
 final class Calendar extends Overlay
 {
     public ?DatePicker $owner = null;
-    private int $y0;
-    private int $m0;
+    public Month $month;
 
-    public function __construct(string $value)
+    public function __construct(string $value = '')
     {
-        $ts = preg_match('/^\d{4}-\d{2}-\d{2}/', $value) ? strtotime(substr($value, 0, 10)) : time();
-        $this->y0 = (int)date('Y', $ts);
-        $this->m0 = (int)date('n', $ts);
+        $this->month = new Month($value);
     }
 
     public function dismiss(): void { $this->owner?->close(); }
@@ -2703,24 +3108,25 @@ final class Calendar extends Overlay
     {
         $this->x = $x; $this->y = $y; $this->w = $w; $this->h = $h;
         $dw = min($w - 32, 340.0);
-        $dh = 56 + 30 + 6 * 42 + 20;
+        $dh = 12 + Month::H + 52;
         $this->box = [$x + ($w - $dw) / 2, $y + ($h - $dh) / 2 + 16 * (1 - $this->k), $dw, $dh];
     }
 
-    private function first(): int { return (int)strtotime(sprintf('%04d-%02d-01', $this->y0, $this->m0)); }
-
-    /** [day, x, y] cells */
-    private function cells(): array
+    private function clearable(): bool
     {
-        [$bx, $by, $bw] = $this->box;
-        $ts = $this->first();
-        $lead = (int)date('N', $ts) - 1; // weeks start on Monday
-        $days = (int)date('t', $ts);
-        $cw = ($bw - 24) / 7;
+        return $this->owner !== null && !empty($this->owner->p['clearable']) && (string)($this->owner->p['value'] ?? '') !== '';
+    }
+
+    /** footer buttons: [label, x, width] */
+    private function footer(): array
+    {
+        [$bx, , $bw] = $this->box;
+        [, , [$today, $clear]] = \Phpn\I18n::calendar();
         $out = [];
-        for ($d = 1; $d <= $days; $d++) {
-            $i = $lead + $d - 1;
-            $out[] = [$d, $bx + 12 + ($i % 7) * $cw, $by + 86 + intdiv($i, 7) * 42, $cw];
+        $tw = __ui_text_width($today, 14, true) + 28;
+        $out['today'] = [$today, $bx + $bw - 12 - $tw, $tw];
+        if ($this->clearable()) {
+            $out['clear'] = [$clear, $bx + 12, __ui_text_width($clear, 14, true) + 28];
         }
         return $out;
     }
@@ -2732,30 +3138,11 @@ final class Calendar extends Overlay
         __ui_opacity($this->k);
         __ui_rect($bx, $by + 4, $bw, $bh, Root::argb(0x000000, 0.12), 18);
         __ui_rect($bx, $by, $bw, $bh, Theme::SURFACE, 18);
-        $title = DatePicker::OYLAR[$this->m0 - 1] . ' ' . $this->y0;
-        $tw = __ui_text_width($title, 17, true);
-        __ui_text($bx + ($bw - $tw) / 2, $by + 18, $title, 17, Theme::TEXT, true);
-        Icons::draw('chevron-left', $bx + 30, $by + 29, 20, Theme::TEXT);
-        Icons::draw('chevron-right', $bx + $bw - 30, $by + 29, 20, Theme::TEXT);
-        $cw = ($bw - 24) / 7;
-        foreach (['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'] as $i => $wd) {
-            $ww = __ui_text_width($wd, 12, true);
-            __ui_text($bx + 12 + $i * $cw + ($cw - $ww) / 2, $by + 62, $wd, 12, $i >= 5 ? Theme::DANGER : Theme::MUTED, true);
-        }
-        $sel = (string)($this->owner?->pv('value') ?? '');
-        $today = date('Y-m-d');
-        foreach ($this->cells() as [$d, $cx, $cy, $cwid]) {
-            $iso = sprintf('%04d-%02d-%02d', $this->y0, $this->m0, $d);
-            $mx = $cx + $cwid / 2;
-            if ($iso === substr($sel, 0, 10)) {
-                __ui_circle($mx, $cy + 20, 18, Theme::PRIMARY);
-            } elseif ($iso === $today) {
-                __ui_circle($mx, $cy + 20, 18, Theme::PRIMARY);
-                __ui_circle($mx, $cy + 20, 16.5, Theme::SURFACE);
-            }
-            $t = (string)$d;
-            $tw = __ui_text_width($t, 14);
-            __ui_text($mx - $tw / 2, $cy + 11, $t, 14, $iso === substr($sel, 0, 10) ? Theme::ON_PRIMARY : Theme::TEXT);
+        $this->month->draw($bx + 12, $by + 12, $bw - 24, (string)($this->owner?->p['value'] ?? ''));
+        $fy = $by + $bh - 46;
+        foreach ($this->footer() as $k => [$label, $fx, $fw]) {
+            __ui_rect($fx, $fy, $fw, 36, $k === 'today' ? Theme::PRIMARY_SOFT : Theme::HOVER, 10);
+            __ui_text($fx + 14, $fy + 9, $label, 14, $k === 'today' ? Theme::PRIMARY : Theme::DANGER, true);
         }
         __ui_opacity(1);
     }
@@ -2774,33 +3161,29 @@ final class Calendar extends Overlay
             $this->dismiss();
             return true;
         }
-        if ($e['y'] < $by + 56) {
-            if ($e['x'] < $bx + 60) {
-                $this->shift(-1);
-            } elseif ($e['x'] > $bx + $bw - 60) {
-                $this->shift(1);
+        $hit = $this->month->hit($e['x'], $e['y'], $bx + 12, $by + 12, $bw - 24);
+        if ($hit !== null) {
+            if ($hit[0] === 'day') {
+                $this->owner?->choose($hit[1]);
             }
             return true;
         }
-        foreach ($this->cells() as [$d, $cx, $cy, $cw]) {
-            if ($e['x'] >= $cx && $e['x'] < $cx + $cw && $e['y'] >= $cy && $e['y'] < $cy + 42) {
-                $this->owner?->choose(sprintf('%04d-%02d-%02d', $this->y0, $this->m0, $d));
-                return true;
+        if ($e['y'] >= $by + $bh - 46) {
+            foreach ($this->footer() as $k => [, $fx, $fw]) {
+                if ($e['x'] >= $fx && $e['x'] < $fx + $fw) {
+                    if ($k === 'clear') {
+                        $this->owner?->choose(null);
+                    } else {
+                        $today = date('Y-m-d');
+                        $this->month->show($today);
+                        if ($this->month->allowed($today)) {
+                            $this->owner?->choose($today);
+                        }
+                    }
+                }
             }
         }
         return true;
-    }
-
-    private function shift(int $d): void
-    {
-        $this->m0 += $d;
-        if ($this->m0 < 1) {
-            $this->m0 = 12;
-            $this->y0--;
-        } elseif ($this->m0 > 12) {
-            $this->m0 = 1;
-            $this->y0++;
-        }
     }
 }
 
@@ -2924,24 +3307,42 @@ final class Tabs extends Node
 }
 
 /**
- * Bottom navigation: {bottom_nav bind=$section}{nav_item "Home" icon=home value=home}...{/bottom_nav}
- * If a nav_item has to="/path", the page is replaced (replace). Scaffold places it at the very bottom.
+ * Bottom navigation (tab bar): {bottom_nav bind=$section}{nav_item "Home" icon=home value=home}...{/bottom_nav}
+ * With nav_item to="/path" the items are routes: each one keeps its own page stack (Host::tab()).
+ * Scaffold places it at the very bottom.
  */
 final class BottomNav extends Node
 {
+    private int $last = -1;
+    private static int $lastRouted = -1;
+    /** selection animation 0..1 (the pill under the icon grows) */
+    private float $pill = 1.0;
+    private int $anim = 0;
+
     public function measure(float $maxW): array { return [$maxW, 64]; }
 
     private function current(): int
     {
-        $path = Host::$cur?->path() ?? '';
+        $h = Host::$cur;
+        $path = $h?->path() ?? '';
+        $root = $h?->stack[0][0] ?? '';
+        $byRoot = -1;
         foreach ($this->kids as $i => $k) {
             if (array_key_exists('value', $this->p) && array_key_exists('value', $k->p)) {
                 if ((string)$k->p['value'] === (string)$this->p['value']) {
                     return $i;
                 }
-            } elseif (isset($k->p['to']) && $k->p['to'] === $path) {
-                return $i;
+            } elseif (isset($k->p['to'])) {
+                if ($k->p['to'] === $path) {
+                    return $i;
+                }
+                if ($k->p['to'] === $root && $byRoot < 0) {
+                    $byRoot = $i;
+                }
             }
+        }
+        if ($byRoot >= 0) {
+            return $byRoot;
         }
         return is_int($this->p['value'] ?? null) ? $this->p['value'] : 0;
     }
@@ -2953,6 +3354,22 @@ final class BottomNav extends Node
         foreach ($this->kids as $i => $k) {
             $k->layout($x + $i * $w / $n, $y, $w / $n, $h);
         }
+        $cur = $this->current();
+        // routed tabs: every tab page has its own bottom_nav, so the previous selection is shared
+        $routed = isset($this->kids[0]) && isset($this->kids[0]->p['to']);
+        $last = $routed ? self::$lastRouted : $this->last;
+        if ($last >= 0 && $cur !== $last && ($ui = Host::$cur?->ui) !== null) {
+            $ui->stop($this->anim);
+            $this->pill = 0.0;
+            $this->anim = $ui->animate(260, function (float $t) {
+                $this->pill = $t;
+            }, 'out');
+        }
+        if ($routed) {
+            self::$lastRouted = $cur;
+        } else {
+            $this->last = $cur;
+        }
     }
 
     public function draw(): void
@@ -2962,10 +3379,11 @@ final class BottomNav extends Node
         $cur = $this->current();
         foreach ($this->kids as $i => $k) {
             $on = $i === $cur;
-            $c = $on ? Theme::PRIMARY : Theme::MUTED;
+            $c = $on ? Theme::mix(Theme::MUTED, Theme::PRIMARY, $this->pill) : Theme::MUTED;
             $mx = $k->x + $k->w / 2;
             if ($on) {
-                __ui_rect($mx - 28, $this->y + 8, 56, 30, Theme::mix(Theme::SURFACE, Theme::PRIMARY, 0.14), 15);
+                $pw = 24 + 32 * $this->pill;
+                __ui_rect($mx - $pw / 2, $this->y + 8, $pw, 30, Theme::mix(Theme::SURFACE, Theme::PRIMARY, 0.14 * $this->pill), 15);
             }
             Icons::draw((string)($k->p['icon'] ?? 'more'), $mx, $this->y + 23, 22, $c);
             if (isset($k->p['badge']) && $k->p['badge'] !== '' && $k->p['badge'] !== 0) {
@@ -2985,10 +3403,7 @@ final class BottomNav extends Node
         foreach ($this->kids as $i => $k) {
             if ($e['type'] === 'up' && $k->contains($e['x'], $e['y'])) {
                 if (isset($k->p['to'])) {
-                    $h = Host::$cur;
-                    if ($h !== null && $h->path() !== $k->p['to']) {
-                        $h->replace((string)$k->p['to']);
-                    }
+                    Host::$cur?->tab((string)$k->p['to']);
                 } else {
                     $v = array_key_exists('value', $k->p) ? $k->p['value'] : $i;
                     $this->p['value'] = $v;

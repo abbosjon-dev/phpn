@@ -21,6 +21,22 @@ final class I18n
             ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'], ',', ' ', '₽'],
     ];
 
+    /** calendar: month names (standalone), weekday names Monday..Sunday, [today, clear] labels */
+    private const CAL = [
+        'uz' => [['Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun', 'Iyul', 'Avgust', 'Sentabr', 'Oktabr', 'Noyabr', 'Dekabr'],
+            ['Du', 'Se', 'Ch', 'Pa', 'Ju', 'Sh', 'Ya'], ['Bugun', 'Tozalash']],
+        'en' => [['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'],
+            ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'], ['Today', 'Clear']],
+        'ru' => [['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'],
+            ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'], ['Сегодня', 'Очистить']],
+    ];
+
+    /** calendar texts for the current locale: [months, weekdays (Mon first), [today, clear]] */
+    public static function calendar(): array
+    {
+        return self::CAL[self::$locale] ?? self::CAL['en'];
+    }
+
     public static function load(array $data, ?string $fallback = null): void
     {
         self::$data = $data;

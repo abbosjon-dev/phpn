@@ -40,7 +40,7 @@ Flags are written without a value: `{button primary full}`. Every widget accepts
 | `checkbox`, `toggle` | `bind`, `label`, `change`, `disabled` |
 | `segmented` | `bind`, `options` (`['k' => 'Text']`), `change` |
 | `dropdown` | `bind`, `options`, `label`, `hint`, `form`/`name` |
-| `date_picker` | `bind`, `label`, `form`/`name` (value is `Y-m-d`) |
+| `date_picker` | `bind`, `label`, `hint`, `min`, `max`, `clearable`, `inline`, `change`, `disabled`, `form`/`name` (value is `Y-m-d`) |
 
 ## Lists
 
@@ -57,14 +57,81 @@ Virtual: only visible rows are built (10,000 rows are no problem). `animate` sli
 
 ## Overlays and sections
 
+![Bottom sheet, tab bar, date picker](../screenshots/widgets-sheet-tabs-date.png)
+
 | Widget | Attributes |
 |---|---|
 | `dialog` | `"Title"`/`title`, `bind` (open/closed), `width`, `persistent`, `close` |
-| `sheet` | bottom sheet: `title`, `bind` |
-| `tabs` + `tab` | `bind`; `tab "Name" icon=… badge=3` |
-| `bottom_nav` + `nav_item` | `bind`; `nav_item "Name" icon=home value=home` or `to="/path"` |
+| `sheet` | modal bottom sheet: `"Title"`/`title`, `bind`, `height` (px, or a fraction of the screen if ≤ 1), `persistent`, `close` |
+| `tabs` + `tab` | `bind`; `tab "Name" icon=… badge=3 value=…` |
+| `bottom_nav` + `nav_item` | tab bar: `bind`, `change`; `nav_item "Name" icon=home value=home badge=2` or `to="/path"` |
 
-Overlays close on an outside tap, Escape or the Android back button (unless `persistent`).
+Overlays animate in and out and close on an outside tap, Escape or the Android back button (unless `persistent`);
+`close` runs whenever the user dismisses one. While one is closing the page underneath already takes taps.
+
+### Bottom sheet
+
+```smarty
+{state $open = false}
+{button click={$open = true}}Sort{/button}
+{sheet bind=$open title="Sort by" close={toast('Cancelled')}}
+    {button full click={sortBy('name'); $open = false}}Name{/button}
+    {button full click={sortBy('date'); $open = false}}Date{/button}
+{/sheet}
+```
+
+The sheet slides up over a dimmed backdrop and sizes itself to its children (at most 90% of the screen;
+`height=0.6` fixes it). It is dismissed by a backdrop tap, the back button, Escape, or by **dragging it down**:
+past 30% of its height (or a quick flick) it closes, otherwise it springs back. A list inside the sheet that is
+scrolled down keeps the drag for itself. The sheet is declarative: open and close it through its `bind` variable.
+
+### Tab bar
+
+`bottom_nav` is the tab bar at the bottom of a `scaffold`. Its items either switch a value on the same page
+(`bind` + `value=`) or are routes (`to="/path"`). Route tabs have **their own page stack**: open a detail page in
+one tab, switch to another and back, and the detail page is still there with its scroll position, `{state}` and
+forms. Tapping the current tab again returns to its first page. Put the bar into a component and use it on every
+tab page:
+
+```smarty
+{* views/components/TabBar.tpl *}
+{bottom_nav}
+    {nav_item "Home" icon=home to="/"}
+    {nav_item "Calendar" icon=calendar to="/calendar"}
+    {nav_item "Profile" icon=user to="/profile" badge=$unread}
+{/bottom_nav}
+
+{* views/pages/Home.tpl *}
+{scaffold}
+    {appbar title="Home"}
+    {body}…{/body}
+    {TabBar}
+{/scaffold}
+```
+
+Switching tabs is instant (no page transition); `$app->tab('/calendar')` does the same from code. With `value=`
+items only the visible section is built, so put state that must survive a switch into a store.
+
+### Date picker
+
+```smarty
+{state $f = form(due: 'required|date')}
+{date_picker form=$f name=due label="Due date" min=today max="2026-12-31" clearable}
+
+{* the month grid in place, e.g. in a sheet *}
+{sheet bind=$open title="Pick a day"}
+    {date_picker inline bind=$day min=today}
+    {button primary full click={$open = false}}Done{/button}
+{/sheet}
+```
+
+The field opens a calendar dialog: month header with previous/next arrows, weekdays starting on Monday, today
+circled, the selected day filled. Days outside `min`/`max` (`Y-m-d` or `today`) are greyed out and the arrows stop
+at the limits; an empty value opens on the current month (moved into the range). The footer has **Today** and,
+with `clearable`, **Clear** (sets `null`). `inline` draws the month grid itself; a tap selects a day without
+closing anything. Month and weekday names follow the app locale (`en`, `uz`, `ru`); the field shows the date in
+the `long` format of [i18n](i18n.md). `form=$f name=…` binds it like any other field: value, error text,
+validation on blur.
 
 ## Icons
 

@@ -47,6 +47,13 @@ class TaskStore extends Store
         $this->load();
     }
 
+    /** due date: 'Y-m-d', or null / '' — none */
+    public function setDue(int $id, ?string $due): void
+    {
+        $this->find($id)?->update(due: (string)$due);
+        $this->load();
+    }
+
     public function remove(int $id): void
     {
         $this->find($id)?->delete();

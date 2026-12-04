@@ -1,0 +1,96 @@
+# Bottom sheet, tab bar with per-tab page stacks, date picker (dialog and inline).
+# Marks name the screens; a copy of this script with "shot FILE.png" after each mark produced docs/screenshots/widgets-*.png.
+wait 50
+mark home
+tap 180 130
+tap 180 130
+# sheet: a button inside it
+tap 180 237
+wait 400
+mark sheet
+tap 180 532
+wait 400
+# sheet: tap on the backdrop
+tap 180 237
+wait 400
+tap 180 200
+wait 400
+# sheet: drag it down past 30% of its height
+tap 180 237
+wait 400
+swipe 180 440 180 620 250
+wait 400
+# sheet: a short drag snaps back, the sheet stays open
+tap 180 237
+wait 400
+swipe 180 440 180 470 200
+wait 350
+tap 180 586
+wait 400
+# sheet: the back button
+tap 180 237
+wait 400
+back
+wait 400
+# tabs: push a page in the Home tab, switch to Dates
+tap 180 183
+wait 100
+mark item
+tap 180 608
+wait 100
+mark dates
+# date picker dialog: a day before min is ignored, 20 May is picked
+tap 180 120
+wait 300
+mark calendar
+tap 310 237
+tap 137 357
+wait 300
+# next month, next again is blocked by max, then 12 June
+tap 180 120
+wait 300
+tap 306 168
+tap 306 168
+wait 50
+tap 223 277
+wait 300
+# clear, then save fails (required)
+tap 180 120
+wait 300
+tap 60 481
+wait 300
+tap 180 263
+wait 50
+# an empty value opens on today's month, kept inside min/max (June): pick 12 June and save
+tap 180 120
+wait 300
+tap 223 277
+wait 300
+tap 180 263
+wait 50
+# inline month grid inside a sheet
+tap 180 177
+wait 400
+mark inline
+tap 310 330
+tap 135 450
+tap 314 261
+wait 50
+tap 135 450
+wait 50
+tap 180 586
+wait 400
+# back to Home: the pushed item page is still there
+tap 60 608
+wait 100
+tap 180 130
+# Home again: back to the first page of the tab, its state is kept
+tap 60 608
+wait 100
+tap 180 130
+tap 300 608
+wait 100
+mark profile
+tap 60 608
+wait 100
+tap 180 130

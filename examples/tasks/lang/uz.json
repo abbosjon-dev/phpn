@@ -35,6 +35,10 @@
     "title": "Vazifa #{id}",
     "not_found": "Vazifa topilmadi",
     "confirm": "O'chirilsinmi?",
+    "due_change": "Muddatni o'zgartirish",
+    "no_due": "Muddat yo'q",
+    "due_save": "Saqlash",
+    "due_remove": "Olib tashlash",
     "confirm_hint": "Bu vazifani qaytarib bo'lmaydi."
   },
   "delete": "O'chirish",

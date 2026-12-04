@@ -1,0 +1,4 @@
+{
+    "name": "test/48_tpl_sheet_tabs_date",
+    "autoload": {"psr-4": {"App\\": "app/"}}
+}

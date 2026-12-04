@@ -839,7 +839,8 @@ final class TplCompiler
             } elseif ($nd['type'] === 'tag' && $nd['name'] === 'state') {
                 foreach (Expr::splitTop($nd['args'], ',') as $s) {
                     if (preg_match('/^\s*(?:[?\\\\\w]+\s+)?\$(\w+)\s*(?:=\s*(.*))?$/s', $s, $m)) {
-                        $state[$m[1]] = trim($m[2] ?? '') ?: 'null';
+                        $def = trim($m[2] ?? '');
+                        $state[$m[1]] = $def !== '' ? $def : 'null'; // `= 0` is a value too
                     }
                 }
             } elseif ($nd['type'] === 'tag' && $nd['name'] === 'use') {

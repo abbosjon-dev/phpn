@@ -35,6 +35,10 @@
     "title": "Task #{id}",
     "not_found": "Task not found",
     "confirm": "Delete this task?",
+    "due_change": "Change due date",
+    "no_due": "No due date",
+    "due_save": "Save",
+    "due_remove": "Remove",
     "confirm_hint": "This cannot be undone."
   },
   "delete": "Delete",

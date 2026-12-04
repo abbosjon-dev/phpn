@@ -18,6 +18,7 @@ $app->run();
 | `go('/task/5')` | open a new page (push onto the stack) |
 | `back()` | go back; the Android back button does this automatically |
 | `$app->replace('/login')` | replace the current page (no way back) |
+| `$app->tab('/profile')` | switch tab: every tab keeps its own page stack (what `nav_item to=` does) |
 | `toast('Saved')` | 2.4-second message |
 
 State of pages on the stack (scroll position, `{state}`, forms) is preserved.
@@ -42,6 +43,9 @@ State of pages on the stack (scroll position, `{state}`, forms) is preserved.
 {/tabs}
 ```
 
+A `nav_item` with `to="/path"` is a route tab: each such tab keeps its own page stack and page state, and tapping
+the current tab again returns to its first page (see [Tab bar](widgets.md#tab-bar)).
+
 ## Overlays
 
 ```smarty
@@ -57,6 +61,6 @@ State of pages on the stack (scroll position, `{state}`, forms) is preserved.
 |---|---|
 | Page transitions | `new App(transition: 'slide'\|'fade'\|'none')` (300 ms) |
 | Lists | `{list … animate}` — new rows slide in |
-| Overlays | dialogs/sheets/menus fade in and out |
-| Tabs | the indicator line slides |
+| Overlays | dialogs and menus fade in and out; sheets slide up and down and follow a drag |
+| Tabs | the indicator line slides; the bottom_nav pill grows under the selected icon |
 | Switch, checkbox | state transition |
