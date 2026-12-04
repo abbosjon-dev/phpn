@@ -24,6 +24,7 @@ db()->tasks->delete($id);
 | `?text` | nullable |
 | `text` | `TEXT` |
 | `now` | `TIMESTAMP`: creation time (unix seconds) |
+| `?now` | nullable `TIMESTAMP` the code fills (model `created_at` / `updated_at` / `deleted_at`) |
 | `type = value` | default value |
 
 | Query method | Meaning |
@@ -38,7 +39,8 @@ db()->tasks->delete($id);
 | `count()`, `exists()`, `pluck('column')` | aggregates |
 | `create(...)`, `update($id, ...)`, `delete($id)` | writing |
 
-Raw SQL: `db()->sql('SELECT … WHERE id = ?', [$id])`. Transactions: `db()->transaction(fn () => …)`.
+Raw SQL: `db()->sql('SELECT … WHERE id = ?', [$id])`. Transactions: `Db::transaction(fn () => …)` — see
+[Transactions](#transactions).
 `db()->queryCount` counts the statements run through `sql()` and the query builder (handy in tests).
 Database file: `new Server(db: 'x.db')` on the server, otherwise `PHPN_DB` or `app.db` in the current directory.
 Column types are kept in the declared SQL type, so values are cast correctly even when the table was created by an
@@ -268,6 +270,109 @@ Task::create($req->validated());   // a form request's cleaned fields
   `forceFill([...])` and the foreign key a relation sets (`$project->tasks()->create([...])`).
 - `Task::fillable($data)` returns the part of `$data` that mass assignment would keep.
 
+### Timestamps
+
+A model that declares `created_at` / `updated_at` properties gets them filled automatically (unix seconds, like the
+`now` column type):
+
+```php
+class Post extends Model
+{
+    public string $title = '';
+    public ?int $created_at = null;     // set on insert (unless already given)
+    public ?int $updated_at = null;     // set on insert and on every update
+}
+```
+
+| Write | Sets |
+|---|---|
+| `Post::create(...)`, `save()` of a new model | `created_at` (if still `null`) and `updated_at` |
+| `save()`, `$post->update(...)` | `updated_at` |
+| `Post::where(...)->update(...)` | `updated_at` (unless the update sets it itself) |
+
+`const TIMESTAMPS = true` is the default, but only the columns the model **declares as properties** are written —
+so models whose tables have no such columns keep working unchanged. `const TIMESTAMPS = false` turns it off even
+when the properties exist. The column names are `const CREATED_AT` / `const UPDATED_AT`. In tests, set
+`Model::$now = 1700000000;` to freeze the clock (`0` — the real `time()`).
+
+The columns: `$db->timestamps('posts')` in a migration (after `$db->table('posts', ...)`) adds nullable
+`created_at` / `updated_at` if missing, or declare them yourself with the `?now` type.
+
+### Soft deletes
+
+With `const SOFT_DELETES = true`, `delete()` only sets `deleted_at` (and `updated_at`); the row stays in the table
+but every model query skips it:
+
+```php
+class Post extends Model
+{
+    const SOFT_DELETES = true;
+
+    public string $title = '';
+    public ?int $deleted_at = null;
+}
+```
+
+```php
+$post->delete();                        // UPDATE posts SET deleted_at = <now>
+$post->trashed();                       // true
+Post::all();  Post::find($id);          // trashed rows are not returned (find → null)
+Post::withTrashed()->find($id);         // include trashed rows
+Post::onlyTrashed()->get();             // only trashed rows
+$post->restore();                       // deleted_at = null
+$post->forceDelete();                   // DELETE — really removes the row
+Post::where('views', 0)->delete();      // soft-deletes the matching rows
+Post::onlyTrashed()->where(...)->restore();
+Post::onlyTrashed()->forceDelete();     // purge the trash
+```
+
+| API | Meaning |
+|---|---|
+| `Model::withTrashed()`, `->withTrashed()` | trashed rows are included |
+| `Model::onlyTrashed()`, `->onlyTrashed()` | only trashed rows |
+| `$model->delete()` / `->delete()` on a query | set `deleted_at` (a real `DELETE` without `SOFT_DELETES`) |
+| `$model->forceDelete()` / `->forceDelete()` | real `DELETE` (a query deletes trashed rows only after `withTrashed()` / `onlyTrashed()`) |
+| `$model->restore()` / `->restore()` | clear `deleted_at` (a query restores its matching trashed rows) |
+| `$model->trashed()` | `deleted_at` is set |
+
+The condition is added when the query runs (`deleted_at IS NULL`), so `withTrashed()` can come anywhere in the
+chain. It applies to `get`, `first`, `find`, `count`, `exists`, `pluck`, `paginate` and query `update` — and to
+relations and eager loading: `$author->posts()`, `Author::with('posts')`, `$comment->post()` (belongsTo returns
+`null` for a trashed parent). A relation method can opt in: `return $this->hasMany(Post::class)->withTrashed();`.
+`refresh()` and the raw `db()->posts` builder see all rows. The column is `const DELETED_AT`; the model should
+declare the property (`public ?int $deleted_at = null;`) so `trashed()` and the JSON output show it.
+`$db->softDeletes('posts')` adds the nullable column in a migration.
+
+## Transactions
+
+```php
+use Phpn\Web\Db;
+
+$order = Db::transaction(function () use ($cart) {
+    $order = Order::create(total: $cart->total());
+    foreach ($cart->items as $item) {
+        $order->items()->create(product_id: $item->id, qty: $item->qty);
+    }
+    return $order;                      // the transaction's return value
+});
+```
+
+`Db::transaction($fn)` commits when `$fn` returns and rolls back and rethrows when it throws. The callback gets the
+connection as an optional argument (`function (Db $db) { ... }`). It runs on the default connection (`db()`); pass
+another one as the second argument: `Db::transaction($fn, $otherDb)`. `db()->transaction(...)` works too.
+
+Nested transactions use `SAVEPOINT`s: an inner `Db::transaction()` that fails rolls back only its own changes, and
+the outer one can catch the exception and carry on; when the outer one fails, everything — including inner parts
+that "committed" — is rolled back.
+
+| API | Meaning |
+|---|---|
+| `Db::transaction(fn, ?db)` | run in a transaction (nested → savepoint) |
+| `Db::beginTransaction()`, `Db::commit()`, `Db::rollBack()` | manual control; nest the same way; `commit` / `rollBack` without an open transaction throw `RuntimeException` |
+| `Db::transactionLevel()` | open levels (0 — none) |
+
+Migrations run each `up()` / `down()` in a transaction, so `Db::transaction()` inside a migration is a savepoint.
+
 ## Migrations
 
 Schema changes live in `database/migrations/`, one class per file. Files run in name order (the name starts with a
@@ -301,7 +406,17 @@ class CreateTasksTable extends Migration
 }
 ```
 
-`up()` runs in a transaction. `$db->table()` (column types above), `$db->drop()` and `$db->sql()` are available.
+`up()` runs in a transaction. `$db->table()` (column types above), `$db->drop()` and `$db->sql()` are available,
+plus `$db->timestamps('tasks')` (nullable `created_at`, `updated_at`) and `$db->softDeletes('tasks')` (nullable
+`deleted_at`) for [timestamps](#timestamps) and [soft deletes](#soft-deletes) — call them after `$db->table()`;
+they add the columns when missing, so they also work on an existing table:
+
+```php
+$db->table('posts', id: 'pk', title: 'text');
+$db->timestamps('posts');
+$db->softDeletes('posts');
+// or inline: $db->table('posts', id: 'pk', title: 'text', created_at: '?now', updated_at: '?now', deleted_at: '?now');
+```
 `make:migration add_<column>_to_<table>_table` creates a migration that adds a text column and drops it in `down()`.
 
 ### Commands

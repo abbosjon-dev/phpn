@@ -26,6 +26,12 @@
 //   Task::create($r->all());   // unknown / guarded keys are dropped; invalid -> HttpError 422 {"errors": {...}}
 //   $task->validate();  $task->errors();               // check without throwing
 //
+// Timestamps, soft deletes, transactions:
+//   public ?int $created_at = null;  public ?int $updated_at = null;     // filled by save() / create() (const TIMESTAMPS = false: off)
+//   const SOFT_DELETES = true;  public ?int $deleted_at = null;          // delete() sets deleted_at; queries skip trashed rows
+//   Task::withTrashed()->get();  Task::onlyTrashed()->get();  $task->restore();  $task->forceDelete();
+//   Db::transaction(fn () => ...);   // commit / rollback + rethrow; nested calls use SAVEPOINTs
+//
 // Migrations: database/migrations/2026_12_04_000001_create_tasks_table.php (phpn make:migration create_tasks_table)
 //   class CreateTasksTable extends Migration
 //   {
@@ -50,6 +56,16 @@ abstract class Model implements \JsonSerializable
     const FILLABLE = [];
     /** mass assignment: columns create() / fill() / update() never accept (used when FILLABLE is empty) */
     const GUARDED = ['id'];
+    /** fill created_at / updated_at (unix seconds) on insert / update — only the ones the model declares as properties */
+    const TIMESTAMPS = true;
+    /** delete() sets deleted_at instead of removing the row; queries and relations skip trashed rows */
+    const SOFT_DELETES = false;
+    const CREATED_AT = 'created_at';
+    const UPDATED_AT = 'updated_at';
+    const DELETED_AT = 'deleted_at';
+
+    /** the time timestamps and soft deletes write (unix seconds); 0 — time(). Set it in tests for stable output */
+    public static int $now = 0;
 
     public int $id = 0;
 
@@ -99,6 +115,35 @@ abstract class Model implements \JsonSerializable
     public static function query(): ModelQuery
     {
         return new ModelQuery(static::class, db()->from(static::table()));
+    }
+
+    /** soft deletes: a query that also returns trashed rows */
+    public static function withTrashed(): ModelQuery
+    {
+        return static::query()->withTrashed();
+    }
+
+    /** soft deletes: a query that returns only trashed rows */
+    public static function onlyTrashed(): ModelQuery
+    {
+        return static::query()->onlyTrashed();
+    }
+
+    public static function usesSoftDeletes(): bool
+    {
+        return static::SOFT_DELETES;
+    }
+
+    /** the timestamp column $col (CREATED_AT / UPDATED_AT) is filled: TIMESTAMPS is on and the model declares it */
+    public static function usesTimestamp(string $col): bool
+    {
+        return static::TIMESTAMPS && property_exists(static::class, $col);
+    }
+
+    /** the current time for timestamps and soft deletes (Model::$now when set) */
+    public static function freshTimestamp(): int
+    {
+        return self::$now !== 0 ? self::$now : time();
     }
 
     /** @return list<static> */
@@ -181,6 +226,11 @@ abstract class Model implements \JsonSerializable
         if (($row['id'] ?? 0) === 0) {
             unset($row['id']); // id given only when it was forced (or made fillable)
         }
+        foreach ([static::CREATED_AT, static::UPDATED_AT] as $col) {
+            if (static::usesTimestamp($col) && ($row[$col] ?? null) === null) {
+                $row[$col] = static::freshTimestamp();
+            }
+        }
         return static::hydrate(db()->from(static::table())->create($row));
     }
 
@@ -240,6 +290,13 @@ abstract class Model implements \JsonSerializable
         if (!$this->validate()) {
             throw HttpError::validation($this->validationErrors);
         }
+        $now = static::freshTimestamp();
+        if (static::usesTimestamp(static::UPDATED_AT)) {
+            $this->{static::UPDATED_AT} = $now;
+        }
+        if ($this->id === 0 && static::usesTimestamp(static::CREATED_AT) && $this->{static::CREATED_AT} === null) {
+            $this->{static::CREATED_AT} = $now;
+        }
         $data = $this->attributes();
         unset($data['id']);
         $q = db()->from(static::table());
@@ -277,9 +334,48 @@ abstract class Model implements \JsonSerializable
         return $this->validationErrors;
     }
 
+    /** deletes the row; with SOFT_DELETES only sets deleted_at (see forceDelete()) */
     public function delete(): bool
     {
+        if ($this->id === 0) {
+            return false;
+        }
+        if (!static::usesSoftDeletes()) {
+            return db()->from(static::table())->delete($this->id) > 0;
+        }
+        $set = [static::DELETED_AT => static::freshTimestamp()];
+        if (static::usesTimestamp(static::UPDATED_AT)) {
+            $set[static::UPDATED_AT] = $set[static::DELETED_AT];
+        }
+        $this->forceFill($set);
+        return db()->from(static::table())->update($this->id, $set) > 0;
+    }
+
+    /** removes the row even with SOFT_DELETES */
+    public function forceDelete(): bool
+    {
         return $this->id !== 0 && db()->from(static::table())->delete($this->id) > 0;
+    }
+
+    /** soft deletes: clears deleted_at */
+    public function restore(): bool
+    {
+        if ($this->id === 0 || !static::usesSoftDeletes()) {
+            return false;
+        }
+        $set = [static::DELETED_AT => null];
+        if (static::usesTimestamp(static::UPDATED_AT)) {
+            $set[static::UPDATED_AT] = static::freshTimestamp();
+        }
+        $this->forceFill($set);
+        return db()->from(static::table())->update($this->id, $set) > 0;
+    }
+
+    /** soft deletes: deleted_at is set (false when the model does not declare the property) */
+    public function trashed(): bool
+    {
+        $col = static::DELETED_AT;
+        return static::usesSoftDeletes() && property_exists($this, $col) && $this->$col !== null;
     }
 
     /** reload from the database */
@@ -513,24 +609,52 @@ final class ModelQuery
      * @param array<string, mixed> $defaults column values create() adds (set by hasMany: the foreign key)
      * @param list<string> $eager relations get() loads (with())
      */
-    public function __construct(private string $model, private Query $q, private array $defaults = [], private array $eager = [])
-    {
+    public function __construct(
+        private string $model,
+        private Query $q,
+        private array $defaults = [],
+        private array $eager = [],
+        private string $trashed = 'without', // soft deletes: without | with | only trashed rows
+    ) {
     }
 
     private function wrap(Query $q): ModelQuery
     {
-        return new ModelQuery($this->model, $q, $this->defaults, $this->eager);
+        return new ModelQuery($this->model, $q, $this->defaults, $this->eager, $this->trashed);
     }
 
     public function withDefaults(array $defaults): ModelQuery
     {
-        return new ModelQuery($this->model, $this->q, $defaults + $this->defaults, $this->eager);
+        return new ModelQuery($this->model, $this->q, $defaults + $this->defaults, $this->eager, $this->trashed);
     }
 
     /** eager loading: ->with('tasks', 'brief') — each relation is loaded with one extra query by get() / first() / paginate() */
     public function with(string ...$relations): ModelQuery
     {
-        return new ModelQuery($this->model, $this->q, $this->defaults, array_values(array_unique(array_merge($this->eager, $relations))));
+        return new ModelQuery($this->model, $this->q, $this->defaults, array_values(array_unique(array_merge($this->eager, $relations))), $this->trashed);
+    }
+
+    /** soft deletes: include trashed rows */
+    public function withTrashed(): ModelQuery
+    {
+        return new ModelQuery($this->model, $this->q, $this->defaults, $this->eager, 'with');
+    }
+
+    /** soft deletes: only trashed rows */
+    public function onlyTrashed(): ModelQuery
+    {
+        return new ModelQuery($this->model, $this->q, $this->defaults, $this->eager, 'only');
+    }
+
+    /** the query with the soft delete condition (added when the query runs, so withTrashed() can come anywhere in the chain) */
+    private function scoped(): Query
+    {
+        $cls = $this->model;
+        if (!$cls::usesSoftDeletes() || $this->trashed === 'with') {
+            return $this->q;
+        }
+        $col = $cls::DELETED_AT;
+        return $this->trashed === 'only' ? $this->q->where($col, '!=', null) : $this->q->where($col, null);
     }
 
     /** inserts a model with the query's defaults: $project->tasks()->create(title: 'x') sets project_id */
@@ -589,7 +713,7 @@ final class ModelQuery
     {
         $cls = $this->model;
         $out = [];
-        foreach ($this->q->all() as $row) {
+        foreach ($this->scoped()->all() as $row) {
             $out[] = $cls::hydrate($row);
         }
         if ($this->eager && $out) {
@@ -607,7 +731,7 @@ final class ModelQuery
     {
         $page = max(1, $page);
         $perPage = max(1, $perPage);
-        $total = $this->q->count();
+        $total = $this->scoped()->count();
         $data = $total > ($page - 1) * $perPage ? $this->page($page, $perPage)->get() : [];
         return new Paginator($data, $page, $perPage, $total);
     }
@@ -619,7 +743,7 @@ final class ModelQuery
 
     public function first(): ?Model
     {
-        $row = $this->q->first();
+        $row = $this->scoped()->first();
         if ($row === null) {
             return null;
         }
@@ -645,27 +769,66 @@ final class ModelQuery
 
     public function count(): int
     {
-        return $this->q->count();
+        return $this->scoped()->count();
     }
 
     public function exists(): bool
     {
-        return $this->q->exists();
+        return $this->scoped()->exists();
     }
 
+    /**
+     * where(...)->update(done: true), update(['done' => true]) or update(3, done: true) (by id);
+     * also sets updated_at when the model has timestamps; returns the number of changed rows
+     */
     public function update(...$data): int
     {
-        return $this->q->update(...$data);
+        $q = $this;
+        if (count($data) === 1 && isset($data[0]) && is_array($data[0])) {
+            $data = $data[0];
+        } elseif (isset($data[0])) {
+            $q = $this->where('id', $data[0]);
+            $data = isset($data[1]) && is_array($data[1]) ? $data[1] : array_filter($data, fn ($k) => is_string($k), ARRAY_FILTER_USE_KEY);
+        }
+        $cls = $this->model;
+        $col = $cls::UPDATED_AT;
+        if ($data && $cls::usesTimestamp($col) && !array_key_exists($col, $data)) {
+            $data[$col] = $cls::freshTimestamp();
+        }
+        return $q->scoped()->update($data);
     }
 
+    /** deletes the matching rows; with SOFT_DELETES sets their deleted_at (see forceDelete()) */
     public function delete(): int
     {
-        return $this->q->delete();
+        $cls = $this->model;
+        if (!$cls::usesSoftDeletes()) {
+            return $this->q->delete();
+        }
+        $col = $cls::DELETED_AT;
+        return $this->update([$col => $cls::freshTimestamp()]);
+    }
+
+    /** removes the matching rows even with SOFT_DELETES (trashed rows only after withTrashed() / onlyTrashed()) */
+    public function forceDelete(): int
+    {
+        return $this->scoped()->delete();
+    }
+
+    /** soft deletes: clears deleted_at of the matching trashed rows: Task::onlyTrashed()->where(...)->restore() */
+    public function restore(): int
+    {
+        $cls = $this->model;
+        if (!$cls::usesSoftDeletes()) {
+            return 0;
+        }
+        $col = $cls::DELETED_AT;
+        return $this->onlyTrashed()->update([$col => null]);
     }
 
     public function pluck(string $col): array
     {
-        return $this->q->pluck($col);
+        return $this->scoped()->pluck($col);
     }
 }
 
@@ -740,10 +903,10 @@ final class Migrator
                 continue;
             }
             try {
-                $db->transaction(function (Db $db) use ($name, $batch) {
+                Db::transaction(function (Db $db) use ($name, $batch) {
                     (self::$migrations[$name])()->up($db);
                     $db->sql('INSERT INTO migrations (name, batch) VALUES (?, ?)', [$name, $batch]);
-                });
+                }, $db);
             } catch (\Throwable $e) {
                 throw new \RuntimeException("migration $name failed: " . $e->getMessage(), 0, $e);
             }
@@ -760,12 +923,12 @@ final class Migrator
         $out = [];
         foreach ($rows as $r) {
             $name = $r['name'];
-            $db->transaction(function (Db $db) use ($name) {
+            Db::transaction(function (Db $db) use ($name) {
                 if (isset(self::$migrations[$name])) {
                     (self::$migrations[$name])()->down($db);
                 }
                 $db->sql('DELETE FROM migrations WHERE name = ?', [$name]);
-            });
+            }, $db);
             $out[] = $name;
         }
         return $out;

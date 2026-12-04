@@ -19,6 +19,8 @@ final class Db
     public array $types = [];
     /** number of statements run through sql() and the query builder (e.g. to check eager loading in tests) */
     public int $queryCount = 0;
+    /** open transaction levels (Db::transaction / beginTransaction; > 1 — nested SAVEPOINTs) */
+    public int $txDepth = 0;
 
     public function __construct(public string $dsn)
     {
@@ -64,7 +66,9 @@ final class Db
                 default => 'TEXT',
             };
             if ($type !== 'pk') {
-                if ($type === 'now') {
+                if ($type === 'now' && $null) {
+                    $sql .= ' NULL'; // "?now": a timestamp the code sets (created_at, deleted_at ...)
+                } elseif ($type === 'now') {
                     $sql .= " NOT NULL DEFAULT (strftime('%s','now'))";
                 } elseif ($def !== null) {
                     $sql .= ' NOT NULL DEFAULT ' . self::literal($type, $def);
@@ -89,6 +93,24 @@ final class Db
             }
         }
         return new Query($this, $__table);
+    }
+
+    /** model timestamps: nullable created_at / updated_at columns (unix seconds) — call after table(); adds them if missing */
+    public function timestamps(string $table): Query
+    {
+        $known = $this->typesOf($table);
+        $this->table($table, created_at: '?now', updated_at: '?now');
+        $this->types[$table] = $known + $this->types[$table]; // table() kept only the types of the columns it was given
+        return new Query($this, $table);
+    }
+
+    /** soft deletes: a nullable deleted_at column (unix seconds) — call after table(); adds it if missing */
+    public function softDeletes(string $table): Query
+    {
+        $known = $this->typesOf($table);
+        $this->table($table, deleted_at: '?now');
+        $this->types[$table] = $known + $this->types[$table];
+        return new Query($this, $table);
     }
 
     /** drop a table (migrations: down()) */
@@ -151,18 +173,79 @@ final class Db
         return $st->fetchAll(\PDO::FETCH_ASSOC);
     }
 
-    /** run several operations in one transaction */
-    public function transaction(\Closure $fn): mixed
+    /**
+     * runs $fn in a transaction: commit when it returns, rollback + rethrow when it throws; returns what $fn returns.
+     *   Db::transaction(fn () => ...);   db()->transaction(function (Db $db) { ... });
+     * Nested calls use SAVEPOINTs: an inner failure rolls back only the inner part (if the outer code catches it).
+     * Runs on the default connection (db()) unless another one is given.
+     */
+    public static function transaction(\Closure $fn, ?Db $db = null): mixed
     {
-        $this->pdo->beginTransaction();
+        $db ??= self::current();
+        self::beginTransaction($db);
         try {
-            $r = $fn($this);
-            $this->pdo->commit();
-            return $r;
+            $r = $fn($db);
         } catch (\Throwable $e) {
-            $this->pdo->rollBack();
+            self::rollBack($db);
             throw $e;
         }
+        self::commit($db);
+        return $r;
+    }
+
+    /** starts a transaction (a SAVEPOINT when one is already open) */
+    public static function beginTransaction(?Db $db = null): void
+    {
+        $db ??= self::current();
+        if ($db->txDepth === 0) {
+            $db->pdo->beginTransaction();
+        } else {
+            $db->pdo->exec('SAVEPOINT phpn_tx' . $db->txDepth);
+        }
+        $db->txDepth++;
+    }
+
+    /** commits the innermost transaction (releases its SAVEPOINT when nested) */
+    public static function commit(?Db $db = null): void
+    {
+        $db ??= self::current();
+        if ($db->txDepth === 0) {
+            throw new \RuntimeException('There is no active transaction');
+        }
+        $db->txDepth--;
+        if ($db->txDepth === 0) {
+            $db->pdo->commit();
+        } else {
+            $db->pdo->exec('RELEASE SAVEPOINT phpn_tx' . $db->txDepth);
+        }
+    }
+
+    /** rolls back the innermost transaction (to its SAVEPOINT when nested) */
+    public static function rollBack(?Db $db = null): void
+    {
+        $db ??= self::current();
+        if ($db->txDepth === 0) {
+            throw new \RuntimeException('There is no active transaction');
+        }
+        $db->txDepth--;
+        if ($db->txDepth === 0) {
+            $db->pdo->rollBack();
+        } else {
+            $db->pdo->exec('ROLLBACK TO SAVEPOINT phpn_tx' . $db->txDepth);
+            $db->pdo->exec('RELEASE SAVEPOINT phpn_tx' . $db->txDepth);
+        }
+    }
+
+    /** open transactions on the default connection (0 — none; 2 — one nested level) */
+    public static function transactionLevel(?Db $db = null): int
+    {
+        return ($db ?? self::current())->txDepth;
+    }
+
+    /** the default connection (db()) */
+    private static function current(): Db
+    {
+        return self::$default ?? \db();
     }
 }
 
@@ -367,11 +450,13 @@ final class Query
         return $this->find((int)$this->db->pdo->lastInsertId()) ?? $data;
     }
 
-    /** update(3, done: true) — by id; or where(...)->update(done: true). Returns the number of changed rows */
+    /** update(3, done: true) — by id; or where(...)->update(done: true) / update(['done' => true]). Returns the number of changed rows */
     public function update(...$data): int
     {
         $q = $this;
-        if (isset($data[0])) {
+        if (count($data) === 1 && isset($data[0]) && is_array($data[0])) {
+            $data = $data[0];
+        } elseif (isset($data[0])) {
             $q = $q->where('id', $data[0]);
             unset($data[0]);
         }

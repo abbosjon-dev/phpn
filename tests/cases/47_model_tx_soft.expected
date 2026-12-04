@@ -1,0 +1,37 @@
+create: 1000 1000 NULL
+update: 1000 1100 | db: {"id":1,"author_id":1,"title":"First!","views":0,"created_at":1000,"updated_at":1100,"deleted_at":null}
+save new: 2 1200 1200
+query update: 1 {"id":2,"author_id":1,"title":"Second","views":5,"created_at":1200,"updated_at":1300,"deleted_at":null}
+given created_at: 500 1300
+comment (created_at only): {"id":1,"post_id":1,"body":"Nice","created_at":1300,"deleted_at":null}
+TIMESTAMPS = false: {"id":1,"name":"cash","balance":10,"created_at":null,"updated_at":null}
+delete: true trashed: true 2000 2000
+all: First!, Third | count: 2
+find trashed: NULL
+withTrashed: First!, Second, Third | 3
+onlyTrashed: Second | yes
+withTrashed()->find: Second
+row still there: 3
+paginate: 2 pluck: ["First!","Third"]
+hasMany: First!, Third | count 2 | withTrashed 3
+eager: First!, Third | all: First!, Second, Third
+belongsTo trashed: NULL eager: NULL
+restore: true false NULL 3000 | First!, Second, Third
+forceDelete: true rows: 2
+query delete: 1 | First! | trashed at 4000
+query restore: 1 | First!, Second
+comments: 1 / 2 forceDelete trashed: 1 / 1
+forceDelete skips trashed: 1 0 1
+non-soft model restore: false trashed: false
+committed: 2 level: 0
+inside: 3 level 1 same db: true
+rolled back (boom): 2 level: 0
+inner: not enough money in cash level 1
+in outer: cash=30 bank=30
+after: cash=30 bank=30
+before failure: cash=35 bank=25 nested=1
+outer failed: cash=30 bank=30
+manual: cash=30 bank=30 manual=0
+instance: 3
+There is no active transaction
+types kept: {"id":1,"author_id":1,"title":"First!","views":0,"created_at":1000,"updated_at":1100,"deleted_at":null}
