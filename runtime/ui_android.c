@@ -8,7 +8,15 @@
  * Coordinates: physical pixel / density (dpi/160) = logical pixel (same sizes as desktop).
  * Content rect: the window's surface spans the whole screen (also under the status and navigation bars); the UI is
  * laid out in the content rect the activity reports (onContentRectChanged: without the system bars, and without the
- * soft keyboard — adjustResize), the bands outside it repeat the UI's edge pixels. */
+ * soft keyboard — adjustResize), the bands outside it repeat the UI's edge pixels. The system bars' icons follow
+ * those pixels: dark icons over a light band (light theme), light icons over a dark one — set with JNI on the main
+ * thread (Window's WindowInsetsController on API 30+, View.setSystemUiVisibility flags before) whenever it changes.
+ * Soft keyboard: NativeActivity's own view has no input connection, so the IME's committed text would reach the input
+ * queue only as key events (non-ASCII text is lost on the way). Instead a hidden EditText (created with JNI, never
+ * drawn: the native code owns the surface) takes the focus while the keyboard is up; the main thread reads its text
+ * every few ms and hands the difference (typed text, backspaces — also for composing and autocorrect) to the app
+ * thread. Key events the IME sends (Enter/the action key, Backspace in an empty field) still come through the input
+ * queue; the text typed before them is flushed first, so the order is kept. */
 #include "ui_platform.h"
 
 #include <android/configuration.h>
@@ -19,13 +27,17 @@
 #include <android/native_activity.h>
 #include <android/native_window.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <jni.h>
 #include <pthread.h>
 #include <setjmp.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/system_properties.h>
+#include <sys/timerfd.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -36,7 +48,7 @@ extern int phpn_app_main(int argc, char **argv);
 extern jmp_buf *phpn_exit_jmp;
 
 enum { ID_CMD = 1, ID_INPUT = 2 };
-enum { CMD_WINDOW = 1, CMD_RESIZE, CMD_REDRAW, CMD_DESTROY, CMD_PAUSE, CMD_RESUME };
+enum { CMD_WINDOW = 1, CMD_RESIZE, CMD_REDRAW, CMD_DESTROY, CMD_PAUSE, CMD_RESUME, CMD_TEXT };
 
 static ANativeActivity *g_act;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -49,8 +61,34 @@ static ALooper *g_looper;          /* the app thread's looper (set under mu) */
 static int cmd_pipe[2] = {-1, -1};
 static bool app_running, app_finished, destroyed;
 static JNIEnv *app_env;
-static Value pending;
-static bool has_pending;
+/* events waiting to be returned by ui_plat_poll (a GC root) */
+#define PQ_CAP 256
+static Value pq[PQ_CAP];
+static int pq_head, pq_n;
+
+static void pq_push(Value v) {
+    if (pq_n < PQ_CAP) pq[(pq_head + pq_n++) % PQ_CAP] = v;
+}
+static Value pq_pop(void) {
+    Value v = pq[pq_head];
+    pq[pq_head] = PHPN_NULL;
+    pq_head = (pq_head + 1) % PQ_CAP;
+    pq_n--;
+    return v;
+}
+
+/* app thread -> main thread requests (bars, keyboard), read by on_main_wake */
+static int main_pipe[2] = {-1, -1};
+static int req_kb;      /* 1: show, 2: hide, 0: none (atomic) */
+static int req_bars = -1; /* bit 1: light status bar, bit 2: light navigation bar; -1: none (atomic) */
+static int sent_bars = -1; /* app thread: the last value requested */
+/* soft keyboard text: main thread -> app thread, under kb_mu; '\b' = backspace, the rest UTF-8 text */
+static pthread_mutex_t kb_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t kb_cv = PTHREAD_COND_INITIALIZER;
+static char *kb_text;
+static size_t kb_len, kb_cap;
+static unsigned kb_flush_req, kb_flush_done; /* under kb_mu */
+static bool kb_active; /* app thread: the keyboard was asked for */
 
 /* ---------- main thread -> app thread ---------- */
 static void send_cmd(char c) {
@@ -103,12 +141,318 @@ static void on_input_destroyed(ANativeActivity *a, AInputQueue *q) {
     pthread_mutex_unlock(&mu);
 }
 
+static void kb_release(void);
+
 static void on_destroy(ANativeActivity *a) {
     (void)a;
+    kb_release();
     destroyed = true;
     send_cmd(CMD_DESTROY);
     /* if the PHP program has finished, exit the process: the runtime starts from a clean state next launch */
     if (app_finished) exit(0);
+}
+
+/* ---------- main thread: system bars and the soft keyboard (JNI on the activity) ---------- */
+static int sdk_int(void) {
+    static int v;
+    if (!v) {
+        char b[PROP_VALUE_MAX] = "";
+        __system_property_get("ro.build.version.sdk", b);
+        v = atoi(b) > 0 ? atoi(b) : 24;
+    }
+    return v;
+}
+
+/* false (and the exception logged and cleared) if the last JNI call threw */
+static bool jok(JNIEnv *env) {
+    if (!(*env)->ExceptionCheck(env)) return true;
+    (*env)->ExceptionDescribe(env);
+    (*env)->ExceptionClear(env);
+    return false;
+}
+
+static jmethodID method(JNIEnv *env, jobject o, const char *name, const char *sig) {
+    if (!o) return NULL;
+    jclass c = (*env)->GetObjectClass(env, o);
+    jmethodID m = (*env)->GetMethodID(env, c, name, sig);
+    (*env)->DeleteLocalRef(env, c);
+    return jok(env) ? m : NULL;
+}
+
+static jobject call_obj(JNIEnv *env, jobject o, const char *name, const char *sig, ...) {
+    jmethodID m = method(env, o, name, sig);
+    if (!m) return NULL;
+    va_list ap;
+    va_start(ap, sig);
+    jobject r = (*env)->CallObjectMethodV(env, o, m, ap);
+    va_end(ap);
+    return jok(env) ? r : NULL;
+}
+
+static bool call_void(JNIEnv *env, jobject o, const char *name, const char *sig, ...) {
+    jmethodID m = method(env, o, name, sig);
+    if (!m) return false;
+    va_list ap;
+    va_start(ap, sig);
+    (*env)->CallVoidMethodV(env, o, m, ap);
+    va_end(ap);
+    return jok(env);
+}
+
+static int call_int(JNIEnv *env, jobject o, const char *name, const char *sig, ...) {
+    jmethodID m = method(env, o, name, sig);
+    if (!m) return -1;
+    va_list ap;
+    va_start(ap, sig);
+    int r = (*env)->CallIntMethodV(env, o, m, ap);
+    va_end(ap);
+    return jok(env) ? r : -1;
+}
+
+static bool call_bool(JNIEnv *env, jobject o, const char *name, const char *sig, ...) {
+    jmethodID m = method(env, o, name, sig);
+    if (!m) return false;
+    va_list ap;
+    va_start(ap, sig);
+    jboolean r = (*env)->CallBooleanMethodV(env, o, m, ap);
+    va_end(ap);
+    return jok(env) && r;
+}
+
+/* light: bit 1 — the status bar band is light (dark icons), bit 2 — the navigation bar band */
+static void apply_bars(JNIEnv *env, int light) {
+    jobject win = call_obj(env, g_act->clazz, "getWindow", "()Landroid/view/Window;");
+    jobject decor = call_obj(env, win, "getDecorView", "()Landroid/view/View;");
+    if (decor) { /* View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR (API 23), SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR (API 26) */
+        int f = call_int(env, decor, "getSystemUiVisibility", "()I");
+        if (f < 0) f = 0;
+        f &= ~(0x2000 | 0x10);
+        if (light & 1) f |= 0x2000;
+        if ((light & 2) && sdk_int() >= 26) f |= 0x10;
+        call_void(env, decor, "setSystemUiVisibility", "(I)V", f);
+    }
+    if (sdk_int() >= 30) { /* WindowInsetsController: APPEARANCE_LIGHT_STATUS_BARS 8, APPEARANCE_LIGHT_NAVIGATION_BARS 16 */
+        jobject c = call_obj(env, win, "getInsetsController", "()Landroid/view/WindowInsetsController;");
+        if (c) call_void(env, c, "setSystemBarsAppearance", "(II)V", ((light & 1) ? 8 : 0) | ((light & 2) ? 16 : 0), 8 | 16);
+    }
+    LOGI("system bars: %s status bar, %s navigation bar icons", (light & 1) ? "dark" : "light", (light & 2) ? "dark" : "light");
+}
+
+/* the hidden EditText that receives the IME's text (global refs; recreated for a new activity instance) */
+static jobject kb_edit, kb_edit_act;
+static jchar *kb_prev; /* its text at the last poll (UTF-16) */
+static size_t kb_prev_n, kb_prev_cap;
+static int kb_timer = -1, kb_ticks;
+static bool kb_shown; /* main thread */
+
+static jobject imm(JNIEnv *env) {
+    jstring name = (*env)->NewStringUTF(env, "input_method");
+    return call_obj(env, g_act->clazz, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", name);
+}
+
+static bool kb_ensure_edit(JNIEnv *env) {
+    jobject act = g_act->clazz;
+    if (kb_edit && (*env)->IsSameObject(env, kb_edit_act, act)) return true;
+    if (kb_edit) {
+        (*env)->DeleteGlobalRef(env, kb_edit);
+        (*env)->DeleteGlobalRef(env, kb_edit_act);
+        kb_edit = kb_edit_act = NULL;
+    }
+    jclass ec = (*env)->FindClass(env, "android/widget/EditText");
+    jclass lc = (*env)->FindClass(env, "android/view/ViewGroup$LayoutParams");
+    if (!jok(env) || !ec || !lc) return false;
+    jmethodID ector = (*env)->GetMethodID(env, ec, "<init>", "(Landroid/content/Context;)V");
+    jmethodID lctor = (*env)->GetMethodID(env, lc, "<init>", "(II)V");
+    if (!jok(env)) return false;
+    jobject et = (*env)->NewObject(env, ec, ector, act);
+    jobject lp = (*env)->NewObject(env, lc, lctor, 1, 1);
+    if (!jok(env) || !et || !lp) return false;
+    /* single-line text (InputType.TYPE_CLASS_TEXT); action "Go" without the fullscreen extract UI — any action but
+     * Next/Previous/Done reaches the input queue as an Enter key event */
+    call_void(env, et, "setInputType", "(I)V", 1);
+    call_void(env, et, "setImeOptions", "(I)V", 2 | 0x10000000);
+    if (!call_void(env, act, "addContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V", et, lp)) return false;
+    kb_edit = (*env)->NewGlobalRef(env, et);
+    kb_edit_act = (*env)->NewGlobalRef(env, act);
+    LOGI("soft keyboard: text input view ready");
+    return true;
+}
+
+static void kb_append(const char *s, size_t n) {
+    pthread_mutex_lock(&kb_mu);
+    if (kb_len + n > kb_cap) {
+        size_t cap = (kb_len + n) * 2 + 64;
+        char *p = realloc(kb_text, cap);
+        if (!p) { pthread_mutex_unlock(&kb_mu); return; }
+        kb_text = p, kb_cap = cap;
+    }
+    memcpy(kb_text + kb_len, s, n);
+    kb_len += n;
+    pthread_mutex_unlock(&kb_mu);
+}
+
+static bool hi_surr(jchar c) { return c >= 0xD800 && c < 0xDC00; }
+static bool lo_surr(jchar c) { return c >= 0xDC00 && c < 0xE000; }
+
+/* the EditText's text against the last poll: backspaces for what was removed, then the new text */
+static void kb_poll(JNIEnv *env) {
+    if (!kb_edit) return;
+    jobject ed = call_obj(env, kb_edit, "getText", "()Landroid/text/Editable;");
+    jstring s = (jstring)call_obj(env, ed, "toString", "()Ljava/lang/String;");
+    if (!s) return;
+    size_t n = (size_t)(*env)->GetStringLength(env, s);
+    const jchar *c = (*env)->GetStringChars(env, s, NULL);
+    if (!c) { jok(env); return; }
+    size_t p = 0;
+    while (p < n && p < kb_prev_n && c[p] == kb_prev[p]) p++;
+    if (p > 0 && hi_surr(c[p - 1])) p--; /* not between the halves of a surrogate pair */
+    size_t bs = 0;
+    for (size_t i = p; i < kb_prev_n; i++) bs += !lo_surr(kb_prev[i]);
+    if (bs || n > p) {
+        char out[256];
+        size_t o = 0;
+        for (size_t i = 0; i < bs; i++) {
+            if (o == sizeof out) { kb_append(out, o); o = 0; }
+            out[o++] = '\b';
+        }
+        for (size_t i = p; i < n; i++) {
+            if (o + 4 > sizeof out) { kb_append(out, o); o = 0; }
+            uint32_t u = c[i];
+            if (hi_surr(c[i]) && i + 1 < n && lo_surr(c[i + 1])) u = 0x10000 + ((u - 0xD800) << 10) + (c[++i] - 0xDC00);
+            else if (hi_surr(c[i]) || lo_surr(c[i])) u = 0xFFFD;
+            if (u < 0x80) out[o++] = (char)u;
+            else if (u < 0x800) { out[o++] = (char)(0xC0 | (u >> 6)); out[o++] = (char)(0x80 | (u & 63)); }
+            else if (u < 0x10000) {
+                out[o++] = (char)(0xE0 | (u >> 12)); out[o++] = (char)(0x80 | ((u >> 6) & 63)); out[o++] = (char)(0x80 | (u & 63));
+            } else {
+                out[o++] = (char)(0xF0 | (u >> 18)); out[o++] = (char)(0x80 | ((u >> 12) & 63));
+                out[o++] = (char)(0x80 | ((u >> 6) & 63)); out[o++] = (char)(0x80 | (u & 63));
+            }
+        }
+        kb_append(out, o);
+        send_cmd(CMD_TEXT);
+    }
+    if (n > kb_prev_cap) {
+        jchar *q = realloc(kb_prev, n * sizeof *q);
+        if (q) kb_prev = q, kb_prev_cap = n;
+    }
+    if (n <= kb_prev_cap) {
+        memcpy(kb_prev, c, n * sizeof *c);
+        kb_prev_n = n;
+    }
+    (*env)->ReleaseStringChars(env, s, c);
+}
+
+static void kb_timer_set(int ms) {
+    if (kb_timer < 0) return;
+    struct itimerspec t = {{0, ms * 1000000L}, {0, ms * 1000000L}};
+    timerfd_settime(kb_timer, 0, &t, NULL);
+}
+
+static void kb_show(JNIEnv *env) {
+    if (!kb_ensure_edit(env)) { /* no EditText: NativeActivity's own view (ASCII through key events) */
+        ANativeActivity_showSoftInput(g_act, ANATIVEACTIVITY_SHOW_SOFT_INPUT_FORCED);
+        return;
+    }
+    if (!kb_shown) { /* a new input session: an empty field */
+        call_void(env, kb_edit, "setText", "(Ljava/lang/CharSequence;)V", (*env)->NewStringUTF(env, ""));
+        kb_prev_n = 0;
+    }
+    kb_shown = true;
+    kb_ticks = 0;
+    call_void(env, kb_edit, "setFocusable", "(Z)V", JNI_TRUE);
+    call_void(env, kb_edit, "setFocusableInTouchMode", "(Z)V", JNI_TRUE);
+    bool focus = call_bool(env, kb_edit, "requestFocus", "()Z");
+    bool shown = call_bool(env, imm(env), "showSoftInput", "(Landroid/view/View;I)Z", kb_edit, 0);
+    LOGI("soft keyboard: show (focus %d, showSoftInput %d)", focus, shown);
+    kb_timer_set(30);
+}
+
+static void kb_hide(JNIEnv *env) {
+    if (!kb_edit) { ANativeActivity_hideSoftInput(g_act, 0); return; }
+    kb_poll(env);
+    kb_shown = false;
+    kb_timer_set(0);
+    jobject token = call_obj(env, kb_edit, "getWindowToken", "()Landroid/os/IBinder;");
+    if (token) call_bool(env, imm(env), "hideSoftInputFromWindow", "(Landroid/os/IBinder;I)Z", token, 0);
+    /* not focusable: the system won't show the keyboard again by itself (a focused text field when the window regains
+     * focus), and the focus doesn't come back to it */
+    call_void(env, kb_edit, "setFocusable", "(Z)V", JNI_FALSE);
+}
+
+/* onDestroy (also a hot reload's old build): the EditText leaves the activity, the keyboard goes down with it */
+static void kb_release(void) {
+    if (!kb_edit || !g_act) return;
+    JNIEnv *env = g_act->env;
+    if ((*env)->PushLocalFrame(env, 16) != 0) { jok(env); return; }
+    if (kb_shown) kb_hide(env);
+    jobject parent = call_obj(env, kb_edit, "getParent", "()Landroid/view/ViewParent;");
+    if (parent) call_void(env, parent, "removeView", "(Landroid/view/View;)V", kb_edit);
+    (*env)->PopLocalFrame(env, NULL);
+    (*env)->DeleteGlobalRef(env, kb_edit);
+    (*env)->DeleteGlobalRef(env, kb_edit_act);
+    kb_edit = kb_edit_act = NULL;
+}
+
+static int on_kb_timer(int fd, int events, void *data) {
+    (void)events; (void)data;
+    uint64_t n;
+    if (read(fd, &n, sizeof n) != sizeof n) return 1;
+    if (destroyed || !g_act || !kb_shown) return 1;
+    JNIEnv *env = g_act->env;
+    if ((*env)->PushLocalFrame(env, 32) != 0) { jok(env); return 1; }
+    kb_poll(env);
+    /* the focus may have reached the EditText after the first request: ask once more */
+    if (++kb_ticks == 8) call_bool(env, imm(env), "showSoftInput", "(Landroid/view/View;I)Z", kb_edit, 0);
+    (*env)->PopLocalFrame(env, NULL);
+    return 1;
+}
+
+static int on_main_wake(int fd, int events, void *data) {
+    (void)events; (void)data;
+    char c;
+    while (read(fd, &c, 1) == 1) {}
+    JNIEnv *env = g_act ? g_act->env : NULL;
+    bool live = !destroyed && env && (*env)->PushLocalFrame(env, 64) == 0;
+    if (live) {
+        int kb = __atomic_exchange_n(&req_kb, 0, __ATOMIC_ACQ_REL);
+        if (kb == 1) kb_show(env);
+        else if (kb == 2) kb_hide(env);
+        int bars = __atomic_exchange_n(&req_bars, -1, __ATOMIC_ACQ_REL);
+        if (bars >= 0) apply_bars(env, bars);
+    } else if (env) {
+        jok(env);
+    }
+    pthread_mutex_lock(&kb_mu);
+    bool flush = kb_flush_done != kb_flush_req;
+    pthread_mutex_unlock(&kb_mu);
+    if (flush) { /* kb_sync() waits for this (also when there is nothing to poll) */
+        if (live && kb_shown) kb_poll(env);
+        pthread_mutex_lock(&kb_mu);
+        kb_flush_done = kb_flush_req;
+        pthread_cond_broadcast(&kb_cv);
+        pthread_mutex_unlock(&kb_mu);
+    }
+    if (live) (*env)->PopLocalFrame(env, NULL);
+    return 1;
+}
+
+/* app thread: wake the main thread for the requests above */
+static void main_request(void) {
+    if (main_pipe[1] >= 0 && write(main_pipe[1], "r", 1) != 1) LOGI("failed to wake the main thread");
+}
+
+/* main thread, in onCreate: the request pipe and the keyboard timer on its looper */
+static void main_init(void) {
+    if (main_pipe[0] >= 0) return;
+    if (pipe(main_pipe) != 0) { main_pipe[0] = main_pipe[1] = -1; return; }
+    fcntl(main_pipe[0], F_SETFL, O_NONBLOCK);
+    fcntl(main_pipe[0], F_SETFD, FD_CLOEXEC);
+    fcntl(main_pipe[1], F_SETFD, FD_CLOEXEC);
+    ALooper *lp = ALooper_forThread();
+    ALooper_addFd(lp, main_pipe[0], ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, on_main_wake, NULL);
+    kb_timer = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    if (kb_timer >= 0) ALooper_addFd(lp, kb_timer, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, on_kb_timer, NULL);
 }
 
 /* ---------- stdout/stderr -> logcat ---------- */
@@ -183,6 +527,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     act->callbacks->onResume = on_resume;
     act->callbacks->onDestroy = on_destroy;
     destroyed = false;
+    main_init();
     if (app_running) return; /* runtime state is global — the program runs once per process */
     app_running = true;
     if (pipe(cmd_pipe) != 0) LOGI("pipe: %s", strerror(errno));
@@ -237,7 +582,7 @@ bool ui_plat_open(const char *title, int w, int h) {
     const char *s = getenv("PHPN_UI_SCALE");
     ui_scale = s && atof(s) > 0 ? atof(s) : (dpi > 0 && dpi != ACONFIGURATION_DENSITY_ANY ? dpi / 160.0 : 1.0);
     (*g_act->vm)->AttachCurrentThread(g_act->vm, &app_env, NULL);
-    phpn_gc_add_root(&pending, sizeof pending);
+    phpn_gc_add_root(pq, sizeof pq);
 
     /* ALLOW_NON_CALLBACKS: the command pipe and the input queue are polled by identifier (no callbacks) */
     ALooper *lp = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
@@ -262,6 +607,33 @@ bool ui_plat_open(const char *title, int w, int h) {
     return ok;
 }
 
+/* average brightness (0..255) of n UI pixels from (x, y), step (dx, dy) */
+static int brightness(int x, int y, int dx, int dy, int n) {
+    long sum = 0;
+    int k = 0;
+    for (int i = 0; i < n; i += 4, k++) {
+        uint32_t p = ui_px[(size_t)(y + dy * i) * (size_t)ui_pw + (size_t)(x + dx * i)];
+        sum += (299 * ((p >> 16) & 255) + 587 * ((p >> 8) & 255) + 114 * (p & 255)) / 1000;
+    }
+    return k ? (int)(sum / k) : 0;
+}
+
+/* the system bars' icons follow the bands drawn under them (the UI's edge pixels): dark icons on a light band.
+ * Status bar: the top row; navigation bar: the edge the content rect leaves free (bottom, or a side in landscape) */
+static void update_bars(int ww, int wh) {
+    if (ui_pw <= 0 || ui_ph <= 0) return;
+    int light = brightness(0, 0, 1, 0, ui_pw) >= 128 ? 1 : 0;
+    int nav;
+    if (wh - (ui_oy + ui_ph) <= 0 && ww - (ui_ox + ui_pw) > 0) nav = brightness(ui_pw - 1, 0, 0, 1, ui_ph);
+    else if (wh - (ui_oy + ui_ph) <= 0 && ui_ox > 0) nav = brightness(0, 0, 0, 1, ui_ph);
+    else nav = brightness(0, ui_ph - 1, 1, 0, ui_pw);
+    if (nav >= 128) light |= 2;
+    if (light == sent_bars) return;
+    sent_bars = light;
+    __atomic_store_n(&req_bars, light, __ATOMIC_RELEASE);
+    main_request();
+}
+
 void ui_plat_present(void) {
     pthread_mutex_lock(&mu);
     if (g_win) {
@@ -279,14 +651,33 @@ void ui_plat_present(void) {
                 }
             }
             ANativeWindow_unlockAndPost(g_win);
+            update_bars(b.width, b.height);
         }
     }
     pthread_mutex_unlock(&mu);
 }
 
 void ui_plat_keyboard(bool show) {
-    if (show) ANativeActivity_showSoftInput(g_act, ANATIVEACTIVITY_SHOW_SOFT_INPUT_FORCED);
-    else ANativeActivity_hideSoftInput(g_act, 0);
+    kb_active = show;
+    __atomic_store_n(&req_kb, show ? 1 : 2, __ATOMIC_RELEASE);
+    main_request();
+}
+
+/* app thread, before a key event while the keyboard is up: the main thread polls the EditText once more, so the text
+ * typed before the key (e.g. the IME's action key) comes first; waits at most 150 ms */
+static void kb_sync(void) {
+    pthread_mutex_lock(&kb_mu);
+    unsigned want = ++kb_flush_req;
+    pthread_mutex_unlock(&kb_mu);
+    main_request();
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += 150 * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) ts.tv_sec++, ts.tv_nsec -= 1000000000L;
+    pthread_mutex_lock(&kb_mu);
+    while ((int)(kb_flush_done - want) < 0)
+        if (pthread_cond_timedwait(&kb_cv, &kb_mu, &ts) == ETIMEDOUT) break;
+    pthread_mutex_unlock(&kb_mu);
 }
 
 static int unicode_char(int keycode, int meta) {
@@ -311,6 +702,42 @@ static Value key_event(const char *name, const char *text) {
     return e;
 }
 
+/* the keyboard text from the main thread -> key events in the queue: a run of text is one event, '\b' Backspace,
+ * '\n' Enter */
+static void kb_drain(void) {
+    pthread_mutex_lock(&kb_mu);
+    char *t = kb_text;
+    size_t n = kb_len, i = 0;
+    kb_text = NULL, kb_len = kb_cap = 0;
+    pthread_mutex_unlock(&kb_mu);
+    while (i < n) {
+        if (pq_n >= PQ_CAP - 2) { /* the queue is full: the rest stays for the next polls */
+            pthread_mutex_lock(&kb_mu);
+            char *r = malloc(n - i + kb_len);
+            if (r) {
+                memcpy(r, t + i, n - i);
+                if (kb_len) memcpy(r + n - i, kb_text, kb_len);
+                free(kb_text);
+                kb_text = r, kb_len = kb_cap = n - i + kb_len;
+            }
+            pthread_mutex_unlock(&kb_mu);
+            break;
+        }
+        if (t[i] == '\b' || t[i] == '\n') {
+            pq_push(key_event(t[i] == '\b' ? "Backspace" : "Enter", NULL));
+            i++;
+            continue;
+        }
+        size_t j = i;
+        while (j < n && t[j] != '\b' && t[j] != '\n') j++;
+        Value e = key_event(NULL, NULL);
+        ui_event_set(e, "text", phpn_str(t + i, j - i));
+        pq_push(e);
+        i = j;
+    }
+    free(t);
+}
+
 /* one input event -> PHP event (or NULL), *handled — for returning to the system */
 static bool convert_input(AInputEvent *ev, Value *out, int *handled) {
     *handled = 0;
@@ -321,8 +748,7 @@ static bool convert_input(AInputEvent *ev, Value *out, int *handled) {
         if (action == AMOTION_EVENT_ACTION_DOWN) { *out = ui_pointer_event("down", x, y); return true; }
         if (action == AMOTION_EVENT_ACTION_UP) {
             *out = ui_pointer_event("up", x, y);
-            pending = ui_pointer_event("move", -1000, -1000); /* finger lifted: no hover */
-            has_pending = true;
+            pq_push(ui_pointer_event("move", -1000, -1000)); /* finger lifted: no hover */
             return true;
         }
         if (action == AMOTION_EVENT_ACTION_MOVE) { *out = ui_pointer_event("move", x, y); return true; }
@@ -345,21 +771,37 @@ static bool convert_input(AInputEvent *ev, Value *out, int *handled) {
         case AKEYCODE_VOLUME_UP: case AKEYCODE_VOLUME_DOWN: case AKEYCODE_VOLUME_MUTE: *handled = 0; return false;
         }
         int uc = unicode_char(code, AKeyEvent_getMetaState(ev));
-        if (uc > 0) {
+        if (uc > 0 && !(uc & 0x80000000)) { /* KeyCharacterMap.COMBINING_ACCENT: a dead key, skipped */
             char t[5] = {0};
             if (uc < 0x80) t[0] = (char)uc;
             else if (uc < 0x800) { t[0] = (char)(0xC0 | (uc >> 6)); t[1] = (char)(0x80 | (uc & 63)); }
-            else { t[0] = (char)(0xE0 | (uc >> 12)); t[1] = (char)(0x80 | ((uc >> 6) & 63)); t[2] = (char)(0x80 | (uc & 63)); }
+            else if (uc < 0x10000) { t[0] = (char)(0xE0 | (uc >> 12)); t[1] = (char)(0x80 | ((uc >> 6) & 63)); t[2] = (char)(0x80 | (uc & 63)); }
+            else {
+                t[0] = (char)(0xF0 | (uc >> 18)); t[1] = (char)(0x80 | ((uc >> 12) & 63));
+                t[2] = (char)(0x80 | ((uc >> 6) & 63)); t[3] = (char)(0x80 | (uc & 63));
+            }
             *out = key_event(NULL, t);
             return true;
         }
         *handled = 0;
     }
+    if (AInputEvent_getType(ev) == AINPUT_EVENT_TYPE_KEY && AKeyEvent_getAction(ev) == AKEY_EVENT_ACTION_UP) {
+        /* the release of a key handled above stays here too (the hidden EditText would act on Enter: move the focus,
+         * hide the keyboard); unknown keys and the volume keys go on to the system */
+        int code = AKeyEvent_getKeyCode(ev);
+        *handled = code != AKEYCODE_UNKNOWN && code != AKEYCODE_VOLUME_UP && code != AKEYCODE_VOLUME_DOWN && code != AKEYCODE_VOLUME_MUTE;
+    }
     return false;
 }
 
 Value ui_plat_poll(int timeout_ms) {
-    if (has_pending) { has_pending = false; return pending; }
+    if (!pq_n) {
+        pthread_mutex_lock(&kb_mu);
+        bool more = kb_len > 0;
+        pthread_mutex_unlock(&kb_mu);
+        if (more) kb_drain();
+    }
+    if (pq_n) return pq_pop();
     int id, events;
     void *data;
     while ((id = ALooper_pollOnce(timeout_ms, NULL, &events, &data)) >= 0) {
@@ -367,7 +809,13 @@ Value ui_plat_poll(int timeout_ms) {
             char c = 0;
             if (read(cmd_pipe[0], &c, 1) != 1) continue;
             switch (c) {
+            case CMD_TEXT:
+                kb_drain();
+                if (pq_n) return pq_pop();
+                continue;
             case CMD_WINDOW:
+                sent_bars = -1; /* a new window: set the bars' icons again */
+                /* fall through */
             case CMD_RESIZE: {
                 int ow = ui_pw, oh = ui_ph;
                 sync_size();
@@ -392,13 +840,24 @@ Value ui_plat_poll(int timeout_ms) {
             bool got = false;
             pthread_mutex_lock(&mu);
             AInputEvent *ev = NULL;
+            bool key = false;
             while (!got && g_queue && AInputQueue_getEvent(g_queue, &ev) >= 0) {
                 if (AInputQueue_preDispatchEvent(g_queue, ev)) continue; /* the IME handled it itself */
                 int handled = 0;
                 got = convert_input(ev, &out, &handled);
+                key = AInputEvent_getType(ev) == AINPUT_EVENT_TYPE_KEY;
                 AInputQueue_finishEvent(g_queue, ev, handled);
             }
             pthread_mutex_unlock(&mu);
+            if (got && key && kb_active) {
+                /* a key while the keyboard is up: the text typed before it comes first */
+                kb_sync();
+                kb_drain();
+                if (pq_n) {
+                    pq_push(out);
+                    return pq_pop();
+                }
+            }
             if (got) return out;
         }
         timeout_ms = 0; /* check the remaining ready sources without waiting */

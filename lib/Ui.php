@@ -222,8 +222,8 @@ class TextInput extends Widget
         if ($e['type'] === 'down') {
             $was = $this->focused;
             $this->focused = $this->contains($e['x'], $e['y']);
-            if ($was !== $this->focused) {
-                __ui_keyboard($this->focused); // mobile: on-screen keyboard
+            if ($was !== $this->focused || $this->focused) {
+                __ui_keyboard($this->focused); // mobile: on-screen keyboard (a tap on the focused field brings it back)
             }
             return $was !== $this->focused;
         }
@@ -450,7 +450,7 @@ final class App
     public function animate(float $ms, \Closure $step, string $ease = 'out', ?\Closure $done = null): int
     {
         $id = $this->nextId++;
-        $this->anims[$id] = [microtime(true), max(0.001, $ms / 1000), $step, $ease, $done];
+        $this->anims[$id] = [__ui_now(), max(0.001, $ms / 1000), $step, $ease, $done];
         $this->dirty = true;
         return $id;
     }
@@ -459,7 +459,7 @@ final class App
     public function every(float $ms, \Closure $fn): int
     {
         $id = $this->nextId++;
-        $this->timers[$id] = [microtime(true) + $ms / 1000, $ms / 1000, $fn];
+        $this->timers[$id] = [__ui_now() + $ms / 1000, $ms / 1000, $fn];
         return $id;
     }
 
@@ -487,7 +487,7 @@ final class App
         if (\PhpnLoop::run()) {
             $this->dirty = true;
         }
-        $now = microtime(true);
+        $now = __ui_now();
         foreach ($this->anims as $id => [$t0, $dur, $step, $ease, $done]) {
             $t = min(1.0, ($now - $t0) / $dur);
             $step(Ease::apply($ease, $t));
@@ -515,7 +515,7 @@ final class App
             return 16; // ~60 fps; also while async requests are in flight, so their results show up at once
         }
         $wait = 100.0;
-        $now = microtime(true);
+        $now = __ui_now();
         foreach ($this->timers as [$at]) {
             $wait = min($wait, max(0.0, ($at - $now) * 1000));
         }
@@ -681,7 +681,7 @@ abstract class Scrollable extends Widget
             $this->dragStart = $this->offset;
             $this->dragging = false;
             $this->velocity = 0;
-            $this->lastT = microtime(true);
+            $this->lastT = __ui_now();
         } elseif ($type === 'move' && $this->dragY !== null && Gesture::$owner !== null) {
             $this->dragY = null; // a child took over the horizontal swipe
         } elseif ($type === 'move' && $this->dragY !== null) {
@@ -697,7 +697,7 @@ abstract class Scrollable extends Widget
                     $this->pull = $raw < 0 ? min(110.0, -$raw * 0.55) : 0.0;
                 }
                 $this->offset = max(0.0, min($this->maxOffset(), $raw));
-                $now = microtime(true);
+                $now = __ui_now();
                 $dt = max(0.001, $now - $this->lastT);
                 $this->velocity = 0.6 * $this->velocity + 0.4 * (($this->offset - $prev) / $dt);
                 $this->lastT = $now;
@@ -712,7 +712,7 @@ abstract class Scrollable extends Widget
                     return true;
                 }
                 $v = $this->velocity;
-                if (abs($v) > 200 && microtime(true) - $this->lastT < 0.1) { // inertia
+                if (abs($v) > 200 && __ui_now() - $this->lastT < 0.1) { // inertia
                     $from = $this->offset;
                     $dist = max(-3000.0, min(3000.0, $v * 0.35));
                     $this->fling = $app->animate(650, function (float $t) use ($from, $dist) {

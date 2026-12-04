@@ -3,10 +3,15 @@
  *
  * Script commands (one per line):
  *   tap X Y | down X Y | up X Y | move X Y | scroll X Y DY | wait MS | text TEXT | key Enter | resize W H | shot file.png | back | close
- *   swipe X1 Y1 X2 Y2 [MS] — down, a move every ~16 ms of real time, up | pinch X Y SCALE | mark NAME (prints "[ui] mark NAME")
+ *   swipe X1 Y1 X2 Y2 [MS] — down, a move every ~16 ms, up | pinch X Y SCALE | mark NAME (prints "[ui] mark NAME")
+ * Virtual clock: the UI (animations, timers, toasts, long press, fling velocity — __ui_now) sees time
+ * move only with "wait MS" (stepped frame by frame, as the event loop asks) and swipe steps, so a run
+ * does the same thing on a fast machine, a busy CI runner or under qemu. "wait" also sleeps the same
+ * real time, so real I/O (http(), WebSocket, fetch() promises on the web) keeps going.
  * When the script ends — "close". If PHPN_UI_SHOT=file.png, the last frame is saved on close.
  * PHPN_UI_SCALE=2 — high density (like a phone screen). */
 #include "ui_platform.h"
+#include "ui_image.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,7 +26,29 @@ static Value pending; /* tap: the "up" event is queued */
 static bool has_pending = false, closed = false;
 static int frames = 0;
 /* swipe in progress: moves left to send, then the "up" */
-static struct { int i, n; double x1, y1, x2, y2; useconds_t step; } sw;
+static struct { int i, n; double x1, y1, x2, y2, step; } sw;
+/* "wait" in progress: virtual milliseconds left */
+static double wait_left = 0;
+static double clock_ms = 0; /* virtual time since the start */
+
+/* the virtual clock starts at a fixed point, so even time-based drawing (spinner phase) is reproducible */
+__attribute__((constructor)) static void clock_init(void) {
+    ui_clock_virtual = true;
+    ui_clock = 1000000.0;
+}
+
+static void advance(double ms) {
+    clock_ms += ms;
+    ui_clock = 1000000.0 + clock_ms / 1000.0;
+}
+
+static void real_sleep(double ms) {
+#ifdef __EMSCRIPTEN__
+    emscripten_sleep((unsigned)(ms + 0.5)); /* yields to JS, so fetch() promises and WebSocket events arrive */
+#else
+    usleep((useconds_t)(ms * 1000));
+#endif
+}
 
 bool ui_plat_open(const char *title, int w, int h) {
     (void)title;
@@ -41,12 +68,20 @@ void ui_plat_keyboard(bool show) {
 }
 
 Value ui_plat_poll(int timeout_ms) {
-    (void)timeout_ms;
     if (has_pending) { has_pending = false; return pending; }
+    if (wait_left > 0) {
+        /* one frame of the wait: as long as the event loop would block (next animation frame or timer) */
+        double step = timeout_ms > 0 ? timeout_ms : 1;
+        if (step > wait_left) step = wait_left;
+        wait_left -= step;
+        advance(step);
+        real_sleep(step);
+        return PHPN_NULL;
+    }
     if (sw.n > 0) {
         if (sw.i < sw.n) {
             sw.i++;
-            usleep(sw.step);
+            advance(sw.step);
             return ui_pointer_event("move", (sw.x1 + (sw.x2 - sw.x1) * sw.i / sw.n) * ui_scale, (sw.y1 + (sw.y2 - sw.y1) * sw.i / sw.n) * ui_scale);
         }
         sw.n = 0;
@@ -74,7 +109,7 @@ Value ui_plat_poll(int timeout_ms) {
             sscanf(rest, "%lf %lf %lf %lf %lf", &sw.x1, &sw.y1, &sw.x2, &sw.y2, &ms);
             sw.n = ms > 16 ? (int)(ms / 16) : 1;
             sw.i = 0;
-            sw.step = (useconds_t)(ms * 1000 / sw.n);
+            sw.step = ms / sw.n;
             return ui_pointer_event("down", sw.x1 * ui_scale, sw.y1 * ui_scale);
         }
         if (!strcmp(cmd, "pinch")) { /* pinch X Y SCALE — two-finger zoom (touch screens) */
@@ -99,14 +134,11 @@ Value ui_plat_poll(int timeout_ms) {
             ui_event_set(e, "dy", phpn_float(dy));
             return e;
         }
-        if (!strcmp(cmd, "wait")) { /* wait MS — real time passes, for animations and timers */
+        if (!strcmp(cmd, "wait")) { /* wait MS — time passes (virtual and real), for animations, timers and I/O */
             sscanf(rest, "%lf", &a);
-#ifdef __EMSCRIPTEN__
-            emscripten_sleep((unsigned)a); /* yields to JS, so fetch() promises and WebSocket events arrive */
-#else
-            usleep((useconds_t)(a * 1000));
-#endif
-            return PHPN_NULL;
+            if (a <= 0) return PHPN_NULL; /* just a frame */
+            wait_left = a;
+            return ui_plat_poll(timeout_ms);
         }
         if (!strcmp(cmd, "text")) {
             Value e = ui_event("key");

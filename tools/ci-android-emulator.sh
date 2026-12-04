@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016 # php -r code in single quotes
 # The Tasks example on a running Android emulator or device (CI: .github/workflows/ci.yml, job android-emulator):
-#   1. app    — install the APK, launch it, screenshot, add a task with adb input (tap/text), screenshot, check logcat;
-#   2. reload — `phpn dev --target <target>` (installs the dev APK itself, adb reverse), change views/pages/Home.tpl,
+#   1. app    — install the APK, launch it, screenshot, add a task with adb input (tap/text), screenshot, check logcat
+#               (no soft keyboard: the IMEs are disabled);
+#   2. ime    — with the soft keyboard: the system bars' icons are dark over the light theme, tapping the task field
+#               shows the keyboard (the UI shrinks), typed text reaches the field, Enter hides the keyboard;
+#               non-ASCII text ("o'zbek привет") through ADBKeyBoard, an IME that commits text sent with
+#               `am broadcast` (the app gets it like any IME's text; skipped if its APK can't be fetched);
+#               dark mode on the Settings page -> light icons over the dark bars;
+#   3. reload — `phpn dev --target <target>` (installs the dev APK itself, adb reverse), change views/pages/Home.tpl,
 #               wait for the swapped-in build and check that the UI changed while the state (the "Done" filter of
 #               TaskStore) and the process were kept.
 # Usage: tools/ci-android-emulator.sh <tasks.apk> [out-dir]
-#   env: ADB (default: adb from PATH or the SDK), PHPN_TARGET (dev target, default android-x86_64), PHPN_EMU_SKIP_RELOAD=1
+#   env: ADB (default: adb from PATH or the SDK), PHPN_TARGET (dev target, default android-x86_64), PHPN_EMU_SKIP_RELOAD=1,
+#        PHPN_EMU_SKIP_IME=1, PHPN_ADB_KEYBOARD_APK (path or URL of the ADBKeyBoard APK; default: its GitHub repository)
 # Needs php with gd (pixel checks), adb with one device. Screenshots, logcat and the dev log go to out-dir.
 # Taps are given in the app's logical pixels (dp): the layout of examples/tasks, measured with the headless backend
 # (bin/phpn build examples/tasks --ui headless; PHPN_UI_SCRIPT) — the sheet is anchored to the bottom of the UI.
@@ -125,10 +132,15 @@ ui_ready() { phpn_log | grep 'UI: [0-9]*x[0-9]* pixels' > /dev/null; }
 "$ADB" shell input keyevent KEYCODE_WAKEUP > /dev/null 2>&1 || true
 "$ADB" shell wm dismiss-keyguard > /dev/null 2>&1 || true
 # no soft keyboard: key events from `adb shell input text` go straight to the app (and the window keeps its size)
-for ime in $("$ADB" shell ime list -s 2>/dev/null | tr -d '\r'); do
-  "$ADB" shell ime disable "$ime" > /dev/null 2>&1 || true
-done
-"$ADB" shell settings put secure show_ime_with_hard_keyboard 0 > /dev/null 2>&1 || true
+IMES=$("$ADB" shell ime list -s 2>/dev/null | tr -d '\r')
+echo "input methods: $(echo "$IMES" | tr '\n' ' ')"
+ime_off() {
+  for ime in $("$ADB" shell ime list -s 2>/dev/null | tr -d '\r'); do
+    "$ADB" shell ime disable "$ime" > /dev/null 2>&1 || true
+  done
+  "$ADB" shell settings put secure show_ime_with_hard_keyboard 0 > /dev/null 2>&1 || true
+}
+ime_off
 
 # ------------------------------------------------------------------ 1. the app
 log "app: install and launch $APK"
@@ -160,7 +172,130 @@ check "no crash in logcat" no_crash "$PKG"
 "$ADB" logcat -d > "$OUT/logcat-app.txt" 2>/dev/null
 "$ADB" shell am force-stop "$PKG"
 
-# ------------------------------------------------------------------ 2. hot reload
+# ------------------------------------------------------------------ 2. soft keyboard and system bars
+# the status bar band (screen rows 0..TOP) and the navigation bar band (below the UI) of a screenshot:
+# "bg lo hi" brightness (median, 1st and 99th percentile) -> true if the icons stand out the right way:
+# dark icons over a light band, light icons over a dark one ($3: light|dark — the expected band)
+bar_ok() {
+  local file=$1 band=$2 want=$3 y1 y2
+  if [ "$band" = status ]; then y1=0 y2=$TOP; else y1=$((TOP + WIN_H)) y2=100000; fi
+  php -r '[, $f, $y1, $y2, $want, $what] = $argv; $i = imagecreatefrompng($f); $l = [];
+    for ($y = (int)$y1; $y < min((int)$y2, imagesy($i)); $y++)
+      for ($x = 0; $x < imagesx($i); $x += 2) { $c = imagecolorat($i, $x, $y);
+        $l[] = (int)((($c >> 16) & 255) * 0.3 + (($c >> 8) & 255) * 0.59 + ($c & 255) * 0.11); }
+    if (count($l) < 100) { echo "$what bar: no band\n"; exit(1); }
+    sort($l); $n = count($l); $bg = $l[intdiv($n, 2)]; $lo = $l[intdiv($n, 100)]; $hi = $l[$n - 1 - intdiv($n, 100)];
+    echo "$what bar: rows $y1..$y2, background $bg, icons $lo..$hi\n";
+    exit($want === "light" ? ($bg >= 160 && $lo <= $bg - 90 ? 0 : 1) : ($bg <= 96 && $hi >= $bg + 90 ? 0 : 1));' \
+    "$OUT/$file" "$y1" "$y2" "$want" "$band"
+}
+
+ime_shown() { "$ADB" shell dumpsys input_method 2>/dev/null | grep 'mInputShown=true' > /dev/null; }
+ime_hidden() { ! ime_shown; }
+ui_height() { phpn_log | grep -Eo 'UI: [0-9]+x[0-9]+ pixels' | tail -1 | sed -E 's/UI: [0-9]+x([0-9]+).*/\1/'; }
+shrunk() { local h; h=$(ui_height); [ -n "$h" ] && [ "$h" -lt "$FULL_H" ]; }
+full() { [ "$(ui_height)" = "$FULL_H" ]; }
+
+# ADBKeyBoard (github.com/senzhk/ADBKeyBoard): `am broadcast -a ADB_INPUT_B64 --es msg <base64>` -> commitText
+adb_keyboard() {
+  local src=${PHPN_ADB_KEYBOARD_APK:-https://github.com/senzhk/ADBKeyBoard/raw/master/ADBKeyboard.apk}
+  local apk="$OUT/ADBKeyboard.apk"
+  if [ -f "$src" ]; then cp "$src" "$apk"; else curl -fsSL --retry 2 -o "$apk" "$src" || return 1; fi
+  "$ADB" install -r "$apk" > /dev/null && "$ADB" shell ime enable com.android.adbkeyboard/.AdbIME > /dev/null \
+    && "$ADB" shell ime set com.android.adbkeyboard/.AdbIME > /dev/null
+}
+
+if [ -n "${PHPN_EMU_SKIP_IME:-}" ]; then
+  echo "skip the soft keyboard (PHPN_EMU_SKIP_IME)"
+else
+  log "ime: the system's keyboard back on, light theme: dark icons in the system bars"
+  first_ime=""
+  for ime in $IMES; do
+    "$ADB" shell ime enable "$ime" > /dev/null 2>&1 || true
+    [ -n "$first_ime" ] || first_ime=$ime
+  done
+  # a keyboard rather than e.g. voice input
+  if echo "$IMES" | grep -q 'inputmethod.latin'; then first_ime=$(echo "$IMES" | grep 'inputmethod.latin' | head -1); fi
+  [ -z "$first_ime" ] || "$ADB" shell ime set "$first_ime" > /dev/null 2>&1 || true
+  # the emulator may report a hardware keyboard: show the soft one anyway
+  "$ADB" shell settings put secure show_ime_with_hard_keyboard 1 > /dev/null 2>&1 || true
+  "$ADB" logcat -c
+  "$ADB" shell am start -W -n "$PKG/android.app.NativeActivity"
+  check "app started again (UI line in logcat)" wait_for 60 ui_ready
+  sleep 3
+  geometry || bad "UI geometry (logcat)"
+  FULL_H=$WIN_H
+  shot 06-bars-light.png
+  bars_logged() { phpn_log | grep 'system bars: dark status bar' > /dev/null; }
+  check "logcat: dark status bar icons requested" bars_logged
+  check "status bar: dark icons over the light app bar" bar_ok 06-bars-light.png status light
+  check "navigation bar: dark icons over the light background" bar_ok 06-bars-light.png nav light
+
+  log "ime: type with the soft keyboard"
+  tap "W-48" "H-51" 2                # + (FAB): the "New task" sheet
+  tap "W/2" "H-188" 1                # the Task field: the keyboard shows, the UI shrinks (adjustResize)
+  check "soft keyboard shown (dumpsys input_method)" wait_for 10 ime_shown
+  check "the UI shrank above the keyboard" wait_for 10 shrunk
+  geometry
+  shot 07-keyboard.png
+  "$ADB" shell input text 'Typed%swith%sIME'
+  sleep 2
+  shot 08-keyboard-typed.png
+  # the sheet (anchored to the bottom of the UI) sits right above the keyboard: its Task field at H-188
+  check "typed text shown in the field" region_differs 07-keyboard.png 08-keyboard-typed.png "H-210" "H-166"
+  "$ADB" shell input keyevent KEYCODE_BACK    # Back: the keyboard goes down (the IME takes it), the sheet stays
+  check "Back: the keyboard hidden" wait_for 10 ime_hidden
+  check "Back: the UI back to its full height" wait_for 10 full
+  geometry
+  tap "W/2" "H-188" 1                # the field (still focused): the keyboard comes back
+  check "tap on the focused field: the keyboard shown again" wait_for 10 ime_shown
+  wait_for 10 shrunk
+  "$ADB" shell input keyevent KEYCODE_ENTER   # Enter: the field loses the focus, the keyboard hides
+  check "Enter: the keyboard hidden" wait_for 10 ime_hidden
+  check "Enter: the UI back to its full height" wait_for 10 full
+  geometry
+  shot 09-keyboard-hidden.png
+
+  log "ime: non-ASCII text from an IME (ADBKeyBoard)"
+  if adb_keyboard; then
+    tap "W/2" "H-188" 2              # the Task field again (ADBKeyBoard: a small keyboard view)
+    geometry
+    shot 10-adbkeyboard.png
+    msg=$(printf '%s' " o'zbek привет" | base64 | tr -d '\n')
+    "$ADB" shell am broadcast -a ADB_INPUT_B64 --es msg "$msg" > /dev/null
+    sleep 2
+    shot 11-adbkeyboard-typed.png
+    check "IME text (o'zbek привет) shown in the field" region_differs 10-adbkeyboard.png 11-adbkeyboard-typed.png "H-210" "H-166"
+    tap "W*0.75" "H-261" 2           # the sheet's title: the field loses focus, the keyboard hides
+    "$ADB" shell ime set "${first_ime:-com.android.inputmethod.latin/.LatinIME}" > /dev/null 2>&1 || true
+    "$ADB" shell ime disable com.android.adbkeyboard/.AdbIME > /dev/null 2>&1 || true
+  else
+    echo "skip: no ADBKeyBoard APK (PHPN_ADB_KEYBOARD_APK)"
+  fi
+  geometry
+  tap "W*0.75" "H-261" 2             # the sheet's title: the field loses focus
+  tap "W/2" "H-54" 2                 # Add
+  shot 12-ime-task-added.png
+
+  log "ime: dark mode (Settings) -> light icons over the dark bars"
+  geometry
+  tap "W-28" 30 2                    # the settings icon in the app bar
+  tap "W-53" 105 2                   # the "Dark mode" switch
+  tap 28 30 2                        # back
+  shot 13-bars-dark.png
+  bars_dark_logged() { phpn_log | grep 'system bars: light status bar' > /dev/null; }
+  check "logcat: light status bar icons requested" bars_dark_logged
+  check "status bar: light icons over the dark app bar" bar_ok 13-bars-dark.png status dark
+  check "navigation bar: light icons over the dark background" bar_ok 13-bars-dark.png nav dark
+  check "app still running (ime)" running "$PKG"
+  check "no crash in logcat (ime)" no_crash "$PKG"
+  phpn_log > "$OUT/logcat-ime-phpn.txt"
+  "$ADB" logcat -d > "$OUT/logcat-ime.txt" 2>/dev/null
+  "$ADB" shell am force-stop "$PKG"
+  ime_off
+fi
+
+# ------------------------------------------------------------------ 3. hot reload
 if [ -n "${PHPN_EMU_SKIP_RELOAD:-}" ]; then
   echo "skip hot reload (PHPN_EMU_SKIP_RELOAD)"
 else

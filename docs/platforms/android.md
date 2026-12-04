@@ -53,7 +53,12 @@ scripts with `PHPN_TARGET=android-x86_64` (output: `~/.cache/phpn/android-x86_64
 UI backend: software renderer + ANativeWindow, touch, on-screen keyboard, dpi, back button, stdout → logcat.
 The UI is laid out in the activity's content rect (the screen without the status and navigation bars, and without
 the on-screen keyboard); the bars' areas repeat the UI's edge pixels. Each change is logged
-(`UI: WxH pixels at X,Y, density D`, tag `phpn`).
+(`UI: WxH pixels at X,Y, density D`, tag `phpn`). The bars' icons follow those areas: dark icons over a light
+app bar/background, light icons in dark mode (`system bars: …` in logcat).
+On-screen keyboard: tapping an input shows it (the UI shrinks above it), Enter or tapping elsewhere hides it, Back
+hides it first; a tap on the focused input brings it back. Text comes from the keyboard's input connection, so any
+language works (Cyrillic, accents, word suggestions); keys from a hardware keyboard or `adb shell input`
+work too.
 Font: Roboto. The `INTERNET` permission is added automatically when the network is used. Extra permissions: `--permission CAMERA`.
 
 `tools/apk-info.sh app.apk` shows APK contents and signature.
@@ -69,7 +74,11 @@ with `reactivecircus/android-emulator-runner` and runs `tools/ci-android-emulato
 
 1. installs and launches the Tasks example (`--target android-x86_64`), adds a task with `adb shell input`
    (tap/text) and checks the screenshot, that the process is alive and that logcat has no crash;
-2. starts `phpn dev --target android-x86_64` (it installs the dev APK and sets up `adb reverse`), changes
+2. turns the soft keyboard back on: checks the system bars' icons (dark in the light theme), that tapping the
+   task field shows the keyboard and shrinks the UI, that typed text reaches the field and that Back/Enter hide
+   the keyboard; sends `o'zbek привет` through ADBKeyBoard (an IME that commits text received with
+   `am broadcast`), then switches to dark mode on the Settings page and checks the bars' icons are light;
+3. starts `phpn dev --target android-x86_64` (it installs the dev APK and sets up `adb reverse`), changes
    `views/pages/Home.tpl`, waits for `hot reload: build …` in logcat and checks that the app bar changed while
    the state (the selected filter) and the process were kept.
 

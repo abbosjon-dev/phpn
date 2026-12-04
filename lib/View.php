@@ -714,7 +714,7 @@ class Host
 
     public function toast(string $msg, float $seconds = 2.4): void
     {
-        $this->toasts = [[$msg, microtime(true) + $seconds]]; // the new one replaces the old one
+        $this->toasts = [[$msg, __ui_now() + $seconds]]; // the new one replaces the old one
         $this->ui->invalidate();
     }
 
@@ -739,7 +739,7 @@ class Host
         if (Hold::tick()) { // background tasks (\PhpnLoop) are run by Ui::tick()
             $changed = true;
         }
-        $now = microtime(true);
+        $now = __ui_now();
         $n = count($this->toasts);
         $this->toasts = array_values(array_filter($this->toasts, fn ($t) => $t[1] > $now));
         return $changed || $n !== count($this->toasts);
@@ -1094,7 +1094,7 @@ abstract class Node extends Widget
             if ($hold) {
                 $this->pressing = true;
                 Hold::$node = $this;
-                Hold::$t0 = microtime(true);
+                Hold::$t0 = __ui_now();
                 Hold::$fired = false;
                 Hold::$scrolls = \Phpn\Ui\Gesture::$scrolls;
             }
@@ -1928,9 +1928,10 @@ final class Input extends Node
         if ($e['type'] === 'down') {
             $was = $this->focused;
             $this->focused = $this->contains($e['x'], $e['y']) && !$this->flag('disabled');
-            if ($was !== $this->focused) {
+            if ($was !== $this->focused || $this->focused) {
+                // mobile: the on-screen keyboard; a tap on the focused field brings it back (hidden with Back)
                 __ui_keyboard($this->focused);
-                if ($was) {
+                if ($was && !$this->focused) {
                     $this->fire('blur', $this->value);
                 }
             }
@@ -1947,6 +1948,9 @@ final class Input extends Node
             $this->value = mb_substr($this->value, 0, -1);
             $this->changed();
         } elseif ($key === 'Enter') {
+            // submit: the field loses the focus, the on-screen keyboard goes down
+            $this->focused = false;
+            __ui_keyboard(false);
             $this->fire('blur', $this->value);
             $this->fire('enter', $this->value);
         } elseif ($key === 'Escape') {
@@ -2256,11 +2260,11 @@ final class Spinner extends Node
 
     public function draw(): void
     {
-        $this->drawn = microtime(true);
+        $this->drawn = __ui_now();
         $app = App::$current;
         if ($this->timer === 0 && $app !== null) {
             $this->timer = $app->every(50, function () use ($app) {
-                if (microtime(true) - $this->drawn > 0.3) { // removed from the screen
+                if (__ui_now() - $this->drawn > 0.3) { // removed from the screen
                     $app->stop($this->timer);
                     $this->timer = 0;
                     return false;
@@ -2271,7 +2275,7 @@ final class Spinner extends Node
         $r = $this->w / 2 - 3;
         $cx = $this->x + $this->w / 2;
         $cy = $this->y + $this->h / 2;
-        $phase = (int)(microtime(true) * 10) % 10;
+        $phase = (int)(__ui_now() * 10) % 10;
         for ($i = 0; $i < 10; $i++) {
             $a = $i * M_PI / 5;
             $k = (($i - $phase + 10) % 10) / 10;
@@ -2369,7 +2373,7 @@ final class Pull
         __ui_opacity(min(1.0, $s->pull / 30));
         __ui_circle($cx, $cy + 1.5, 19, Theme::mix(Theme::BG, 0x000000, 0.12));
         __ui_circle($cx, $cy, 19, Theme::SURFACE);
-        $rot = $s->refreshing ? fmod(microtime(true) * 6, 2 * M_PI) : $k * M_PI * 1.5;
+        $rot = $s->refreshing ? fmod(__ui_now() * 6, 2 * M_PI) : $k * M_PI * 1.5;
         $n = 10;
         for ($i = 0; $i < $n; $i++) {
             if ($i / $n > $k && !$s->refreshing) {
@@ -2399,7 +2403,7 @@ final class Hold
             self::$node->pressing = false;
             self::$node = null; // the list was scrolled — not a long press
         }
-        if (self::$node === null || self::$fired || microtime(true) - self::$t0 < 0.5) {
+        if (self::$node === null || self::$fired || __ui_now() - self::$t0 < 0.5) {
             return false;
         }
         self::$fired = true;
@@ -2430,7 +2434,7 @@ final class Card extends Flex
         $this->drawSwipeBg($r);
         $bg = isset($this->p['bg']) ? color($this->p['bg']) : (isset($this->p['tap']) && $this->hover ? Theme::HOVER : Theme::SURFACE);
         if ($this->pressing && isset($this->p['hold'])) {
-            $bg = Theme::mix($bg, Theme::PRIMARY, min(0.12, (microtime(true) - Hold::$t0) * 0.3));
+            $bg = Theme::mix($bg, Theme::PRIMARY, min(0.12, (__ui_now() - Hold::$t0) * 0.3));
             Host::$cur?->ui->invalidate();
         }
         __ui_rect($this->x, $this->y + 1.5, $this->w, $this->h, Theme::mix(Theme::BG, 0x000000, 0.05), $r);
@@ -2671,6 +2675,9 @@ abstract class Overlay extends Node
                 $this->closing = true;
                 $this->animateTo(0.0, function () {
                     $this->closing = false;
+                    // gone now: until the next layout it must not act as the open (modal) top overlay,
+                    // or an event in this same frame is swallowed
+                    Root::$overlays = array_values(array_filter(Root::$overlays, fn ($o) => $o !== $this));
                     Host::$cur?->ui->invalidate();
                 });
             } else {
@@ -2950,7 +2957,7 @@ final class Sheet extends Overlay
         if ($t === 'down' && !$persistent && $e['y'] >= $by && $e['x'] >= $bx && $e['x'] < $bx + $bw) {
             $this->press = [$e['x'], $e['y'], self::scrolledAt($this->content(), $e['x'], $e['y'])];
             $this->lastY = $e['y'];
-            $this->lastT = microtime(true);
+            $this->lastT = __ui_now();
             $this->vel = 0;
         } elseif ($t === 'move' && $this->press !== null) {
             $dx = $e['x'] - $this->press[0];
@@ -2965,7 +2972,7 @@ final class Sheet extends Overlay
             }
             if ($this->dragging) {
                 $this->drag = $dy > 0 ? $dy : $dy * 0.2; // upwards — with resistance
-                $now = microtime(true);
+                $now = __ui_now();
                 $this->vel = 0.6 * $this->vel + 0.4 * (($e['y'] - $this->lastY) / max(0.001, $now - $this->lastT));
                 $this->lastY = $e['y'];
                 $this->lastT = $now;
@@ -2977,7 +2984,7 @@ final class Sheet extends Overlay
                 $this->dragging = false;
                 \Phpn\Ui\Gesture::$owner = null;
                 $from = $this->drag;
-                $fling = $this->vel > 900 && microtime(true) - $this->lastT < 0.12;
+                $fling = $this->vel > 900 && __ui_now() - $this->lastT < 0.12;
                 if ($from > $bh * 0.3 || ($fling && $from > 48)) {
                     // continue down from where the finger left it: fold the drag into $k
                     $this->k = $this->shownK();

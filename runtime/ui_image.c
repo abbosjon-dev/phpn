@@ -5,6 +5,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
@@ -87,4 +88,16 @@ PHPN_BUILTIN(__ui_palette) {
     while (phpn_iter_next(&it, &k, &v) && n_palette < PALETTE_MAX) palette[n_palette++] = phpn_to_int(v);
     phpn_iter_end(&it);
     return PHPN_NULL;
+}
+
+bool ui_clock_virtual = false;
+double ui_clock = 0;
+
+/* __ui_now() — seconds, like microtime(true); the virtual clock in headless test runs */
+PHPN_BUILTIN(__ui_now) {
+    (void)self_; (void)argc; (void)argv;
+    if (ui_clock_virtual) return phpn_float(ui_clock);
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return phpn_float((double)tv.tv_sec + tv.tv_usec / 1e6);
 }

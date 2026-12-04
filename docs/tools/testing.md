@@ -137,6 +137,11 @@ close             exit
 
 Run manually: `phpn build main.php --ui headless -o app && PHPN_UI_SCRIPT=s.txt PHPN_UI_SCALE=2 ./app`.
 
+The headless backend runs the UI on a virtual clock: animations, timers, toasts, long press and fling speed see
+time move only with `wait` (stepped frame by frame, like the real event loop) and swipe steps, never while the
+machine is busy rendering. A script does the same thing on a fast laptop, a loaded CI runner or under qemu.
+`wait` also sleeps the same real time, so real I/O (`http()`, `ws()`, `fetch()` on the web) keeps going.
+
 ## Server tests
 
 ```php
@@ -151,8 +156,9 @@ $r = Site::request('POST', '/api/tasks', ['title' => 'a']);   // no network
 
 | Target | Result |
 |---|---|
-| Linux x86_64 | 39/39 (GC stress last run on 36) |
-| Android ARM64 (qemu) | 32/32, 4 are native-only (PostgreSQL/MySQL, fork) |
-| Windows x64 (wine) | 32/32, 4 are native-only |
-| Web (emscripten + node) | 34/34, 5 skipped (sockets, PostgreSQL/MySQL, fork); http()/ws() run through fetch()/WebSocket |
-| macOS | CI (`macos-latest`) |
+| Linux x86_64 | 49/49 (also with `PHPN_GC_STRESS=5` in CI) |
+| Android ARM64 (qemu) | 45/45, 4 are native-only (PostgreSQL/MySQL, fork) |
+| Android x86_64 (static binaries run directly) | 45/45; CI also runs the Tasks APK and hot reload in an x86_64 emulator |
+| Windows x64 (wine) | 45/45, 4 are native-only |
+| Web (emscripten + node) | 44/44, 5 skipped (sockets, PostgreSQL/MySQL, fork); http()/ws() run through fetch()/WebSocket |
+| macOS | 46/46 in CI (`macos-latest`, PostgreSQL/MySQL skipped) |

@@ -168,14 +168,15 @@ Examples: [`examples/tasks`](examples/tasks) (app + REST server + tests), [`exam
 
 | Target | Command | Output | Tests |
 |---|---|---|---|
-| Linux x86_64 | `phpn build main.php` | ELF | 42/42 (+ GC stress) |
-| Android ARM64 | `phpn apk`, `phpn aab` | APK, AAB, static binary | 38/38 (qemu) |
-| Windows x64 | `--target windows-x64` | static `.exe` | 38/38 (wine) |
-| macOS | `phpn build main.php` | Mach-O | 41/41 (CI) |
+| Linux x86_64 | `phpn build main.php` | ELF | 49/49 (+ GC stress) |
+| Android ARM64 | `phpn apk`, `phpn aab` | APK, AAB, static binary | 45/45 (qemu) |
+| Android x86_64 | `--target android-x86_64` | APK (emulators, Chromebooks), static binary | 45/45; CI: Tasks app + hot reload in the emulator |
+| Windows x64 | `--target windows-x64` | static `.exe` | 45/45 (wine) |
+| macOS | `phpn build main.php` | Mach-O | 46/46 (CI) |
 | iOS (experimental) | `phpn ios` | Xcode project (XcodeGen), built on a Mac | CI: simulator build + launch |
-| Web | `--target web` | `.html` + `.js` + `.wasm` (canvas, IndexedDB, installable PWA) | 37/37 (node) |
+| Web | `--target web` | `.html` + `.js` + `.wasm` (canvas, IndexedDB, installable PWA) | 44/44 (node) |
 
-On ARM64/Windows, 4 tests are native-only (PostgreSQL/MySQL, `fork`); on the web, 5 (also sockets).
+On Android/Windows, 4 tests are native-only (PostgreSQL/MySQL, servers with `fork`); on the web, 5 (also sockets). macOS CI skips PostgreSQL/MySQL.
 
 ## Performance
 
