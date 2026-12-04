@@ -528,6 +528,7 @@ final class TplCompiler
         'scaffold' => 'Scaffold', 'appbar' => 'AppBar', 'body' => 'Body', 'row' => 'Row', 'column' => 'Column', 'col' => 'Column',
         'center' => 'Center', 'card' => 'Card', 'scroll' => 'Scroll', 'text' => 'Text', 'title' => 'Title', 'button' => 'Button',
         'icon_button' => 'IconButton', 'fab' => 'Fab', 'input' => 'Input', 'checkbox' => 'Checkbox', 'toggle' => 'Toggle',
+        'slider' => 'Slider',
         'segmented' => 'Segmented', 'spacer' => 'Spacer', 'divider' => 'Divider', 'spinner' => 'Spinner',
         'empty_state' => 'EmptyState', 'image' => 'Image', 'progress' => 'Progress', 'icon' => 'Icon',
         'tabs' => 'Tabs', 'tab' => 'Tab', 'bottom_nav' => 'BottomNav', 'nav_item' => 'NavItem', 'dialog' => 'Dialog',

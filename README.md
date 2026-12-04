@@ -13,6 +13,7 @@ One codebase builds a Linux, Windows or macOS desktop app, an Android app (APK/A
 git clone https://github.com/abbosjon-dev/phpn && cd phpn
 bin/phpn run examples/hello.php            # console program
 bin/phpn run examples/tasks                # UI app (main.php)
+bin/phpn run examples/gallery              # widget gallery: every UI widget on four tabs
 bin/phpn run examples/tasks/server.php     # server (http://localhost:8080)
 bin/phpn apk examples/tasks/main.php       # Android APK
 bin/phpn build examples/tasks --target web -o dist/index.html   # browser (WebAssembly)
@@ -156,6 +157,11 @@ Generators: `phpn make:page`, `make:component`, `make:view`, `make:store`, `make
 `make:request`, `make:migration`. Migrations: `phpn migrate`, `migrate:status`, `migrate:rollback`. Tests: `phpn test`. Hot reload: `phpn dev`.
 Full project: [`examples/tasks`](examples/tasks); layout: [Project](docs/project.md).
 
+Examples: [`examples/tasks`](examples/tasks) (app + REST server + tests), [`examples/gallery`](examples/gallery)
+(every widget, light and dark → [Widget gallery](docs/ui/widgets.md#widget-gallery)), single files in [`examples/`](examples).
+
+![Widget gallery](docs/screenshots/gallery.png)
+
 ![Code and result](docs/screenshots/tasks-code.png)
 
 ## Targets
@@ -178,14 +184,14 @@ Details, memory use and caveats: [Performance](docs/internals/performance.md).
 
 | Program | PHP + JIT | phpn (native, -O2) | phpn (wasm, node) |
 |---|---:|---:|---:|
-| fib (calls) | 2.7× | **4.6×** | 0.59× |
-| mandelbrot (float loops) | 1.9× | **4.6×** | 0.99× |
-| binary_trees (objects) | 1.2× | **2.0×** | 0.47× |
-| arrays | 1.2× | **1.6×** | 0.49× |
-| sqlite (PDO) | 1.0× | **0.91×** | 0.20× |
-| strings | 1.1× | **0.87×** | 0.42× |
-| regex | 1.0× | **0.69×** | 0.16× |
-| json | 0.97× | **0.68×** | 0.25× |
+| fib (calls) | 2.6× | **4.7×** | 0.44× |
+| mandelbrot (float loops) | 2.2× | **4.6×** | 1.0× |
+| binary_trees (objects) | 1.5× | **2.5×** | 0.56× |
+| arrays | 1.1× | **1.8×** | 0.60× |
+| sqlite (PDO) | 1.1× | **1.2×** | 0.20× |
+| strings | 1.2× | **1.1×** | 0.51× |
+| regex | 0.96× | **0.97×** | 0.20× |
+| json | 1.0× | **1.3×** | 0.44× |
 
 ## Documentation
 

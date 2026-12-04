@@ -16,11 +16,13 @@ use Phpn\CompileError;
  *     app/             classes (Models, Stores, Controllers ...) — PSR-4
  *     views/           templates: pages/, components/ (UI), web/ (HTML)
  *     lang/            translations (en.json, uz.json ...)
+ *     assets/          images (embedded in an app)
  *
  * The bootstrap runs before the entry file:
  *  - app:    views/ (except web/) are included, the page registry (View::$pages) is filled
  *  - server: views/web is included, the HTML template registry (Site::$views) and controller handlers (Site::$handlers)
  *  - both:   lang/*.json translations
+ *  - app:    assets/ images (View\Assets)
  */
 final class Bootstrap
 {
@@ -95,10 +97,28 @@ final class Bootstrap
             }
             $code .= self::handlers($proj, $entry);
         } else {
-            $mig = self::migrations($base);
-            return $mig === '' ? null : $code . $mig;
+            // a plain program in a project (e.g. a test file): migrations and translations
+            $more = self::migrations($base) . self::langs($base);
+            return $more === '' ? null : $code . $more;
         }
-        return $code . self::migrations($base) . self::langs($base);
+        return $code . self::migrations($base) . self::langs($base) . ($kind === 'app' ? self::assets($base) : '');
+    }
+
+    /** assets/ images are embedded in an app, so {image src="assets/photo.jpg"} works on every platform (web, Android, iOS) */
+    public static function assets(string $base): string
+    {
+        $code = '';
+        foreach (glob("$base/assets/*") ?: [] as $f) {
+            if (!is_file($f) || !preg_match('/\.(png|jpe?g|gif|bmp)$/i', $f)) {
+                continue;
+            }
+            if (filesize($f) > 8 << 20) {
+                throw new CompileError('assets: image is larger than 8 MB — ' . $f);
+            }
+            $code .= '\\Phpn\\View\\Assets::$files[' . var_export('assets/' . basename($f), true) . '] = base64_decode('
+                . var_export(base64_encode((string)file_get_contents($f)), true) . ");\n";
+        }
+        return $code;
     }
 
     /**

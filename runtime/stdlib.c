@@ -469,6 +469,18 @@ PHPN_BUILTIN(getenv) {
     return v ? phpn_str_cstr(v) : FALSE_V;
 }
 
+/* putenv("NAME=value") — for this process and the programs it starts (e.g. PHPN_UI_SCRIPT in a UI test) */
+PHPN_BUILTIN(putenv) {
+    (void)self_; (void)argc;
+    const char *s = cstr(ARG(0));
+    if (!strchr(s, '=')) return FALSE_V;
+#ifdef _WIN32
+    return phpn_bool(_putenv(s) == 0);
+#else
+    return phpn_bool(putenv(strdup(s)) == 0); /* the string becomes part of the environment */
+#endif
+}
+
 PHPN_BUILTIN(sleep) { (void)self_; (void)argc; sleep((unsigned)phpn_to_int(ARG(0))); return phpn_int(0); }
 
 /* ===================== extra string functions ===================== */
@@ -858,30 +870,80 @@ PHPN_BUILTIN(http_build_query) {
 
 typedef struct { uint32_t s[4]; uint64_t len; unsigned char buf[64]; size_t blen; } Md5;
 #define ROL(x, c) (((x) << (c)) | ((x) >> (32 - (c))))
+/* unrolled rounds (constant shifts and message indices): about 3x faster than a loop with table lookups */
+#define MD5_F(x, y, z) ((z) ^ ((x) & ((y) ^ (z))))
+#define MD5_G(x, y, z) ((y) ^ ((z) & ((x) ^ (y))))
+#define MD5_H(x, y, z) ((x) ^ (y) ^ (z))
+#define MD5_I(x, y, z) ((y) ^ ((x) | ~(z)))
+#define MD5_STEP(f, a, b, c, d, x, k, r) ((a) += f((b), (c), (d)) + (x) + (uint32_t)(k), (a) = ROL((a), (r)) + (b))
 static void md5_block(uint32_t *s, const unsigned char *p) {
-    static const uint32_t K[64] = {
-        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501, 0x698098d8, 0x8b44f7af,
-        0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa,
-        0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8, 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8,
-        0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
-        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665, 0xf4292244, 0x432aff97,
-        0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1, 0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
-        0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391};
-    static const int R[64] = {7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
-                              4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21};
     uint32_t w[16];
     for (int i = 0; i < 16; i++) w[i] = (uint32_t)p[i * 4] | (uint32_t)p[i * 4 + 1] << 8 | (uint32_t)p[i * 4 + 2] << 16 | (uint32_t)p[i * 4 + 3] << 24;
     uint32_t a = s[0], b = s[1], c = s[2], d = s[3];
-    for (int i = 0; i < 64; i++) {
-        uint32_t f; int g;
-        if (i < 16) { f = (b & c) | (~b & d); g = i; }
-        else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) % 16; }
-        else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) % 16; }
-        else { f = c ^ (b | ~d); g = (7 * i) % 16; }
-        uint32_t t = d; d = c; c = b;
-        b = b + ROL(a + f + K[i] + w[g], R[i]);
-        a = t;
-    }
+    MD5_STEP(MD5_F, a, b, c, d, w[0], 0xd76aa478, 7);
+    MD5_STEP(MD5_F, d, a, b, c, w[1], 0xe8c7b756, 12);
+    MD5_STEP(MD5_F, c, d, a, b, w[2], 0x242070db, 17);
+    MD5_STEP(MD5_F, b, c, d, a, w[3], 0xc1bdceee, 22);
+    MD5_STEP(MD5_F, a, b, c, d, w[4], 0xf57c0faf, 7);
+    MD5_STEP(MD5_F, d, a, b, c, w[5], 0x4787c62a, 12);
+    MD5_STEP(MD5_F, c, d, a, b, w[6], 0xa8304613, 17);
+    MD5_STEP(MD5_F, b, c, d, a, w[7], 0xfd469501, 22);
+    MD5_STEP(MD5_F, a, b, c, d, w[8], 0x698098d8, 7);
+    MD5_STEP(MD5_F, d, a, b, c, w[9], 0x8b44f7af, 12);
+    MD5_STEP(MD5_F, c, d, a, b, w[10], 0xffff5bb1, 17);
+    MD5_STEP(MD5_F, b, c, d, a, w[11], 0x895cd7be, 22);
+    MD5_STEP(MD5_F, a, b, c, d, w[12], 0x6b901122, 7);
+    MD5_STEP(MD5_F, d, a, b, c, w[13], 0xfd987193, 12);
+    MD5_STEP(MD5_F, c, d, a, b, w[14], 0xa679438e, 17);
+    MD5_STEP(MD5_F, b, c, d, a, w[15], 0x49b40821, 22);
+    MD5_STEP(MD5_G, a, b, c, d, w[1], 0xf61e2562, 5);
+    MD5_STEP(MD5_G, d, a, b, c, w[6], 0xc040b340, 9);
+    MD5_STEP(MD5_G, c, d, a, b, w[11], 0x265e5a51, 14);
+    MD5_STEP(MD5_G, b, c, d, a, w[0], 0xe9b6c7aa, 20);
+    MD5_STEP(MD5_G, a, b, c, d, w[5], 0xd62f105d, 5);
+    MD5_STEP(MD5_G, d, a, b, c, w[10], 0x02441453, 9);
+    MD5_STEP(MD5_G, c, d, a, b, w[15], 0xd8a1e681, 14);
+    MD5_STEP(MD5_G, b, c, d, a, w[4], 0xe7d3fbc8, 20);
+    MD5_STEP(MD5_G, a, b, c, d, w[9], 0x21e1cde6, 5);
+    MD5_STEP(MD5_G, d, a, b, c, w[14], 0xc33707d6, 9);
+    MD5_STEP(MD5_G, c, d, a, b, w[3], 0xf4d50d87, 14);
+    MD5_STEP(MD5_G, b, c, d, a, w[8], 0x455a14ed, 20);
+    MD5_STEP(MD5_G, a, b, c, d, w[13], 0xa9e3e905, 5);
+    MD5_STEP(MD5_G, d, a, b, c, w[2], 0xfcefa3f8, 9);
+    MD5_STEP(MD5_G, c, d, a, b, w[7], 0x676f02d9, 14);
+    MD5_STEP(MD5_G, b, c, d, a, w[12], 0x8d2a4c8a, 20);
+    MD5_STEP(MD5_H, a, b, c, d, w[5], 0xfffa3942, 4);
+    MD5_STEP(MD5_H, d, a, b, c, w[8], 0x8771f681, 11);
+    MD5_STEP(MD5_H, c, d, a, b, w[11], 0x6d9d6122, 16);
+    MD5_STEP(MD5_H, b, c, d, a, w[14], 0xfde5380c, 23);
+    MD5_STEP(MD5_H, a, b, c, d, w[1], 0xa4beea44, 4);
+    MD5_STEP(MD5_H, d, a, b, c, w[4], 0x4bdecfa9, 11);
+    MD5_STEP(MD5_H, c, d, a, b, w[7], 0xf6bb4b60, 16);
+    MD5_STEP(MD5_H, b, c, d, a, w[10], 0xbebfbc70, 23);
+    MD5_STEP(MD5_H, a, b, c, d, w[13], 0x289b7ec6, 4);
+    MD5_STEP(MD5_H, d, a, b, c, w[0], 0xeaa127fa, 11);
+    MD5_STEP(MD5_H, c, d, a, b, w[3], 0xd4ef3085, 16);
+    MD5_STEP(MD5_H, b, c, d, a, w[6], 0x04881d05, 23);
+    MD5_STEP(MD5_H, a, b, c, d, w[9], 0xd9d4d039, 4);
+    MD5_STEP(MD5_H, d, a, b, c, w[12], 0xe6db99e5, 11);
+    MD5_STEP(MD5_H, c, d, a, b, w[15], 0x1fa27cf8, 16);
+    MD5_STEP(MD5_H, b, c, d, a, w[2], 0xc4ac5665, 23);
+    MD5_STEP(MD5_I, a, b, c, d, w[0], 0xf4292244, 6);
+    MD5_STEP(MD5_I, d, a, b, c, w[7], 0x432aff97, 10);
+    MD5_STEP(MD5_I, c, d, a, b, w[14], 0xab9423a7, 15);
+    MD5_STEP(MD5_I, b, c, d, a, w[5], 0xfc93a039, 21);
+    MD5_STEP(MD5_I, a, b, c, d, w[12], 0x655b59c3, 6);
+    MD5_STEP(MD5_I, d, a, b, c, w[3], 0x8f0ccc92, 10);
+    MD5_STEP(MD5_I, c, d, a, b, w[10], 0xffeff47d, 15);
+    MD5_STEP(MD5_I, b, c, d, a, w[1], 0x85845dd1, 21);
+    MD5_STEP(MD5_I, a, b, c, d, w[8], 0x6fa87e4f, 6);
+    MD5_STEP(MD5_I, d, a, b, c, w[15], 0xfe2ce6e0, 10);
+    MD5_STEP(MD5_I, c, d, a, b, w[6], 0xa3014314, 15);
+    MD5_STEP(MD5_I, b, c, d, a, w[13], 0x4e0811a1, 21);
+    MD5_STEP(MD5_I, a, b, c, d, w[4], 0xf7537e82, 6);
+    MD5_STEP(MD5_I, d, a, b, c, w[11], 0xbd3af235, 10);
+    MD5_STEP(MD5_I, c, d, a, b, w[2], 0x2ad7d2bb, 15);
+    MD5_STEP(MD5_I, b, c, d, a, w[9], 0xeb86d391, 21);
     s[0] += a; s[1] += b; s[2] += c; s[3] += d;
 }
 static void md5(const unsigned char *p, size_t n, unsigned char out[16]) {
@@ -966,19 +1028,30 @@ static void sha256(const unsigned char *p, size_t n, unsigned char out[32]) {
     for (int i = 0; i < 8; i++) for (int j = 0; j < 4; j++) out[i * 4 + j] = (unsigned char)(h[i] >> (24 - 8 * j));
 }
 
+/* slicing-by-8: eight table lookups per 8 input bytes instead of one per byte */
 static uint32_t crc32_calc(const unsigned char *p, size_t n) {
-    static uint32_t table[256];
+    static uint32_t table[8][256];
     static bool init = false;
     if (!init) {
         for (uint32_t i = 0; i < 256; i++) {
             uint32_t c = i;
             for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
-            table[i] = c;
+            table[0][i] = c;
         }
+        for (uint32_t i = 0; i < 256; i++)
+            for (int t = 1; t < 8; t++) table[t][i] = table[0][table[t - 1][i] & 0xFF] ^ (table[t - 1][i] >> 8);
         init = true;
     }
     uint32_t c = 0xFFFFFFFF;
-    for (size_t i = 0; i < n; i++) c = table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+    while (n >= 8) {
+        uint32_t lo = c ^ ((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24);
+        uint32_t hi = (uint32_t)p[4] | (uint32_t)p[5] << 8 | (uint32_t)p[6] << 16 | (uint32_t)p[7] << 24;
+        c = table[7][lo & 0xFF] ^ table[6][(lo >> 8) & 0xFF] ^ table[5][(lo >> 16) & 0xFF] ^ table[4][lo >> 24] ^
+            table[3][hi & 0xFF] ^ table[2][(hi >> 8) & 0xFF] ^ table[1][(hi >> 16) & 0xFF] ^ table[0][hi >> 24];
+        p += 8;
+        n -= 8;
+    }
+    while (n--) c = table[0][(c ^ *p++) & 0xFF] ^ (c >> 8);
     return c ^ 0xFFFFFFFF;
 }
 
@@ -1204,7 +1277,17 @@ PHPN_BUILTIN(base_convert) {
 /* ===================== JSON decoding ===================== */
 
 static int json_err = 0;
-typedef struct { const char *p, *end; int depth, max_depth; bool assoc; bool err; } JP;
+/* keys: short object keys repeat (every record of a list has the same ones), so they share one string per decode */
+#define JKEYS 64
+typedef struct {
+    const char *p, *end;
+    int depth, max_depth;
+    bool assoc;
+    bool err;
+    Value keys[JKEYS];
+    Value *st;           /* members of the open arrays/objects: key, value pairs */
+    uint32_t sn, scap;
+} JP;
 
 static void jws(JP *j) { while (j->p < j->end && (*j->p == ' ' || *j->p == '\t' || *j->p == '\n' || *j->p == '\r')) j->p++; }
 static Value jval(JP *j);
@@ -1216,7 +1299,7 @@ static void utf8_put(Value *out, uint32_t cp) {
     else if (cp < 0x800) { b[0] = (char)(0xC0 | cp >> 6); b[1] = (char)(0x80 | (cp & 63)); n = 2; }
     else if (cp < 0x10000) { b[0] = (char)(0xE0 | cp >> 12); b[1] = (char)(0x80 | (cp >> 6 & 63)); b[2] = (char)(0x80 | (cp & 63)); n = 3; }
     else { b[0] = (char)(0xF0 | cp >> 18); b[1] = (char)(0x80 | (cp >> 12 & 63)); b[2] = (char)(0x80 | (cp >> 6 & 63)); b[3] = (char)(0x80 | (cp & 63)); n = 4; }
-    phpn_concat_assign(out, phpn_str(b, (size_t)n));
+    phpn_str_append_own(out, b, (size_t)n);
 }
 
 static Value jstr(JP *j) {
@@ -1227,19 +1310,19 @@ static Value jstr(JP *j) {
         unsigned char c = (unsigned char)*j->p;
         if (c < 0x20) { j->err = true; return PHPN_NULL; }
         if (c != '\\') { j->p++; continue; }
-        phpn_concat_assign(&out, phpn_str(run, (size_t)(j->p - run)));
+        phpn_str_append_own(&out, run, (size_t)(j->p - run));
         j->p++;
         if (j->p >= j->end) { j->err = true; return PHPN_NULL; }
         char e = *j->p++;
         switch (e) {
-        case '"': phpn_concat_assign(&out, phpn_str("\"", 1)); break;
-        case '\\': phpn_concat_assign(&out, phpn_str("\\", 1)); break;
-        case '/': phpn_concat_assign(&out, phpn_str("/", 1)); break;
-        case 'b': phpn_concat_assign(&out, phpn_str("\b", 1)); break;
-        case 'f': phpn_concat_assign(&out, phpn_str("\f", 1)); break;
-        case 'n': phpn_concat_assign(&out, phpn_str("\n", 1)); break;
-        case 'r': phpn_concat_assign(&out, phpn_str("\r", 1)); break;
-        case 't': phpn_concat_assign(&out, phpn_str("\t", 1)); break;
+        case '"': phpn_str_append_own(&out, "\"", 1); break;
+        case '\\': phpn_str_append_own(&out, "\\", 1); break;
+        case '/': phpn_str_append_own(&out, "/", 1); break;
+        case 'b': phpn_str_append_own(&out, "\b", 1); break;
+        case 'f': phpn_str_append_own(&out, "\f", 1); break;
+        case 'n': phpn_str_append_own(&out, "\n", 1); break;
+        case 'r': phpn_str_append_own(&out, "\r", 1); break;
+        case 't': phpn_str_append_own(&out, "\t", 1); break;
         case 'u': {
             unsigned cp;
             if (j->end - j->p < 4 || sscanf(j->p, "%4x", &cp) != 1) { j->err = true; return PHPN_NULL; }
@@ -1257,7 +1340,7 @@ static Value jstr(JP *j) {
     }
     if (j->p >= j->end) { j->err = true; return PHPN_NULL; }
     if (out.len == 0) out = phpn_str(run, (size_t)(j->p - run)); /* no escapes: one exact-size copy */
-    else phpn_str_append(&out, run, (size_t)(j->p - run));
+    else { phpn_str_append_own(&out, run, (size_t)(j->p - run)); out = phpn_str_own_finish(out); }
     j->p++;
     return out;
 }
@@ -1280,8 +1363,16 @@ static Value jnum(JP *j) {
         if (j->p >= j->end || !isdigit((unsigned char)*j->p)) { j->err = true; return PHPN_NULL; }
         while (j->p < j->end && isdigit((unsigned char)*j->p)) j->p++;
     }
-    char buf[128];
     size_t n = (size_t)(j->p - s);
+    if (!flt && n <= 18) { /* fits in int64 without overflow checks */
+        const char *q = s;
+        bool neg = *q == '-';
+        if (neg) q++;
+        int64_t v = 0;
+        while (q < j->p) v = v * 10 + (*q++ - '0');
+        return phpn_int(neg ? -v : v);
+    }
+    char buf[128];
     if (n >= sizeof buf) n = sizeof buf - 1;
     memcpy(buf, s, n);
     buf[n] = 0;
@@ -1291,6 +1382,21 @@ static Value jnum(JP *j) {
         if (errno != ERANGE) return phpn_int(v);
     }
     return phpn_float(strtod(buf, NULL));
+}
+
+/* an object key: like jstr, but a short key without escapes seen before in this decode reuses that string */
+static Value jkey(JP *j) {
+    const char *b = j->p + 1, *e = b;
+    while (e < j->end && *e != '"' && *e != '\\' && (unsigned char)*e >= 0x20) e++;
+    size_t n = (size_t)(e - b);
+    if (e >= j->end || *e != '"' || n < 2 || n > 24) return jstr(j);
+    uint32_t h = (uint32_t)n * 0x9E3779B1u;
+    for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)b[i]) * 0x01000193u;
+    Value *slot = &j->keys[(h >> 7) & (JKEYS - 1)];
+    j->p = e + 1;
+    if (slot->t == T_STRING && slot->len == n && memcmp(slot->s->data, b, n) == 0) return *slot;
+    *slot = phpn_str(b, n);
+    return *slot;
 }
 
 static Value jval(JP *j) {
@@ -1306,16 +1412,20 @@ static Value jval(JP *j) {
         if (++j->depth > j->max_depth) { json_err = 1; j->err = true; return PHPN_NULL; }
         bool obj = c == '{';
         j->p++;
-        Value r = obj && !j->assoc ? phpn_new(&cls_stdClass) : phpn_arr(8);
+        /* members are collected on j->st first, so the array is created with its final size (and inner objects
+         * get their ids before the outer one, like in PHP) */
+        uint32_t base = j->sn;
+        Value r = PHPN_NULL;
+        bool made = false; /* stdClass: PHP creates it once the first member's value is parsed (object ids) */
         jws(j);
         char close = obj ? '}' : ']';
-        if (j->p < j->end && *j->p == close) { j->p++; j->depth--; return r; }
-        for (;;) {
+        if (j->p < j->end && *j->p == close) j->p++;
+        else for (;;) {
             jws(j);
             Value key = PHPN_NULL;
             if (obj) {
                 if (j->p >= j->end || *j->p != '"') { j->err = true; return PHPN_NULL; }
-                key = jstr(j);
+                key = jkey(j);
                 if (j->err) return PHPN_NULL;
                 jws(j);
                 if (j->p >= j->end || *j->p != ':') { j->err = true; return PHPN_NULL; }
@@ -1323,9 +1433,14 @@ static Value jval(JP *j) {
             }
             Value v = jval(j);
             if (j->err) return PHPN_NULL;
-            if (!obj) phpn_arr_push(r.a, v);
-            else if (j->assoc) phpn_arr_set(r.a, key, v);
-            else *phpn_prop_w(r, key.s->data, key.len, NULL, NULL) = v;
+            if (j->sn == j->scap) {
+                j->scap = j->scap ? j->scap * 2 : 64;
+                j->st = phpn_realloc(j->st, (size_t)j->scap * 2 * sizeof(Value));
+            }
+            j->st[2 * j->sn] = key;
+            j->st[2 * j->sn + 1] = v;
+            j->sn++;
+            if (obj && !j->assoc && !made) { r = phpn_new(&cls_stdClass); made = true; }
             jws(j);
             if (j->p < j->end && *j->p == ',') { j->p++; continue; }
             if (j->p < j->end && *j->p == close) { j->p++; break; }
@@ -1333,6 +1448,25 @@ static Value jval(JP *j) {
             return PHPN_NULL;
         }
         j->depth--;
+        uint32_t n = j->sn - base;
+        Value *kv = j->st + 2 * (size_t)base;
+        if (!obj) {
+            r = phpn_arr(n);
+            for (uint32_t i = 0; i < n; i++) phpn_arr_push(r.a, kv[2 * i + 1]);
+        } else if (j->assoc) {
+            r = phpn_arr(n);
+            for (uint32_t i = 0; i < n; i++) phpn_arr_set(r.a, kv[2 * i], kv[2 * i + 1]);
+        } else {
+            if (!made) r = phpn_new(&cls_stdClass);
+            for (uint32_t i = 0; i < n; i++) {
+                Value key = kv[2 * i];
+                if (r.o->cls->n_props == 0) { /* stdClass: straight into the dynamic properties, no key copy */
+                    if (!r.o->dyn) r.o->dyn = phpn_arr_new(n);
+                    *phpn_arr_slot(r.o->dyn, phpn_key_norm(key)) = kv[2 * i + 1];
+                } else *phpn_prop_w(r, key.s->data, key.len, NULL, NULL) = kv[2 * i + 1];
+            }
+        }
+        j->sn = base;
         return r;
     }
     j->err = true;
@@ -1344,9 +1478,10 @@ PHPN_BUILTIN(json_decode) {
     Value s = S(ARG(0));
     int64_t flags = argc > 3 ? phpn_to_int(ARG(3)) : 0;
     bool assoc = (HAS(1) && phpn_truthy(ARG(1))) || (flags & 1);
-    JP j = {s.s->data, s.s->data + s.len, 0, HAS(2) ? (int)phpn_to_int(ARG(2)) : 512, assoc, false};
+    JP j = {s.s->data, s.s->data + s.len, 0, HAS(2) ? (int)phpn_to_int(ARG(2)) : 512, assoc, false, {{0}}, NULL, 0, 0};
     json_err = 0;
     Value v = jval(&j);
+    if (j.st) phpn_free(j.st);
     if (!j.err) { jws(&j); if (j.p != j.end) j.err = true; }
     if (s.len == 0) j.err = true;
     if (j.err) {

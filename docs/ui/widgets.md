@@ -2,6 +2,8 @@
 
 ![Widgets](../screenshots/widgets.png)
 
+Every widget on one screen: the [widget gallery](#widget-gallery) example (`examples/gallery`).
+
 Flags are written without a value: `{button primary full}`. Every widget accepts `key`, `grow`, `width`, `height`.
 
 ## Layout
@@ -10,11 +12,11 @@ Flags are written without a value: `{button primary full}`. Every widget accepts
 |---|---|
 | `scaffold` | page frame: slots for `appbar`, `body`, `fab`, `bottom_nav` |
 | `appbar` | `title`, `back`; may contain `icon_button`s |
-| `body` | `pad`, `gap`; scrollable |
+| `body` | `pad`, `gap`, `refresh`; scrolls by itself once its content is taller than the screen |
 | `row`, `column` | `gap`, `pad`, `align`, `justify`, `bg`, `border`, `radius` |
 | `center`, `spacer` (`size`), `divider` (`space`) | positioning |
 | `card` | `tap`, `hold`, `swipe`, `row`, `pad`, `radius`, `bg` |
-| `scroll` | `gap`, `pad`, `height`, `refresh` |
+| `scroll` | `gap`, `pad`, `height`, `refresh` (a scrolling box inside a larger page) |
 | `grid` | `min` (column width) or `cols`, `gap`, `pad` |
 
 ## Text and images
@@ -24,9 +26,9 @@ Flags are written without a value: `{button primary full}`. Every widget accepts
 | `text` | `size`, `bold`, `muted`, `upper`, `strike`, `wrap`, `align`, `color`, `tap` |
 | `title` | `size` |
 | `icon` | `name`, `size`, `color`, `muted` |
-| `image` | `src`, `width`, `height`, `radius`, `fit` (`cover|contain|fill`) |
+| `image` | `src`, `width`, `height`, `radius`, `fit` (`cover|contain|fill`); `assets/…` images are embedded |
 | `image_card` | `"Title"`, `src`, `subtitle`, `ratio`, `badge`, `radius`, `tap` |
-| `empty_state` | `icon`, `title`, `text` |
+| `empty_state` | `icon`, `title`, `text` (or `subtitle`) |
 | `progress` (`value` 0..1), `spinner` (`size`) | status |
 
 ## Controls
@@ -39,6 +41,7 @@ Flags are written without a value: `{button primary full}`. Every widget accepts
 | `input` | `bind`, `label`, `hint`, `password`, `full`, `enter`, `change`, `blur`, `disabled`, `form`/`name` |
 | `checkbox`, `toggle` | `bind`, `label`, `change`, `disabled` |
 | `segmented` | `bind`, `options` (`['k' => 'Text']`), `change` |
+| `slider` | `bind`, `min` (0), `max` (1), `step`, `label`, `change` (on release), `disabled` |
 | `dropdown` | `bind`, `options`, `label`, `hint`, `form`/`name` |
 | `date_picker` | `bind`, `label`, `hint`, `min`, `max`, `clearable`, `inline`, `change`, `disabled`, `form`/`name` (value is `Y-m-d`) |
 
@@ -52,7 +55,7 @@ Flags are written without a value: `{button primary full}`. Every widget accepts
 {/list}
 ```
 
-Virtual: only visible rows are built (10,000 rows are no problem). `animate` slides new rows in,
+Virtual: only visible rows are built (10,000 rows are no problem), also inside a tab or a sheet. `animate` slides new rows in,
 `refresh` enables pull-to-refresh ([Gestures](gestures.md)), `row_height` sets a fixed row height.
 
 ## Overlays and sections
@@ -61,9 +64,9 @@ Virtual: only visible rows are built (10,000 rows are no problem). `animate` sli
 
 | Widget | Attributes |
 |---|---|
-| `dialog` | `"Title"`/`title`, `bind` (open/closed), `width`, `persistent`, `close` |
+| `dialog` | `"Title"`/`title`, `bind` (open/closed), `width`, `persistent`, `close`; taller content scrolls |
 | `sheet` | modal bottom sheet: `"Title"`/`title`, `bind`, `height` (px, or a fraction of the screen if ≤ 1), `persistent`, `close` |
-| `tabs` + `tab` | `bind`; `tab "Name" icon=… badge=3 value=…` |
+| `tabs` + `tab` | `bind`, `height` (a fixed box; otherwise it fills the free space); `tab "Name" icon=… badge=3 value=…` |
 | `bottom_nav` + `nav_item` | tab bar: `bind`, `change`; `nav_item "Name" icon=home value=home badge=2` or `to="/path"` |
 
 Overlays animate in and out and close on an outside tap, Escape or the Android back button (unless `persistent`);
@@ -84,6 +87,18 @@ The sheet slides up over a dimmed backdrop and sizes itself to its children (at 
 `height=0.6` fixes it). It is dismissed by a backdrop tap, the back button, Escape, or by **dragging it down**:
 past 30% of its height (or a quick flick) it closes, otherwise it springs back. A list inside the sheet that is
 scrolled down keeps the drag for itself. The sheet is declarative: open and close it through its `bind` variable.
+
+Content taller than the sheet scrolls inside it, without a `{scroll}` around it; the drag that closes the sheet
+starts only when that content is scrolled to the top. A `{list}` in a sheet fills the free height (`height=0.7`)
+and stays virtual:
+
+```smarty
+{sheet bind=$pick title="Country" height=0.7}
+    {list $countries as $c gap=0 row_height=44}
+        {text tap={choose($c)}}{$c}{/text}
+    {/list}
+{/sheet}
+```
 
 ### Tab bar
 
@@ -109,7 +124,8 @@ tab page:
 {/scaffold}
 ```
 
-Switching tabs is instant (no page transition); `$app->tab('/calendar')` does the same from code. With `value=`
+Each tab page keeps its scroll position as well: a page `body` scrolls by itself, and `{tabs}` sections remember
+their own offset per tab. Switching tabs is instant (no page transition); `$app->tab('/calendar')` does the same from code. With `value=`
 items only the visible section is built, so put state that must survive a switch into a store.
 
 ### Date picker
@@ -133,6 +149,22 @@ closing anything. Month and weekday names follow the app locale (`en`, `uz`, `ru
 the `long` format of [i18n](i18n.md). `form=$f name=…` binds it like any other field: value, error text,
 validation on blur.
 
+### Slider
+
+```smarty
+{state $volume = 40}
+{slider bind=$volume min=0 max=100 step=5 label="Volume" change={save($value)}}
+```
+
+Drag the thumb or tap the track; the label row shows the current value. `bind` follows the drag, `change` runs
+once on release. An integer `step` gives `int` values.
+
+## Images
+
+`{image src="assets/photo.jpg"}` and `{image_card src=…}`: images in the project's `assets/` folder
+(PNG, JPEG, GIF, BMP) are embedded into the app at compile time, so they show on the web, Android and iOS without
+copying files. Other paths are read from the file system at run time.
+
 ## Icons
 
 Drawn from vector strokes: `plus close check back chevron-left chevron-right chevron-up chevron-down menu search
@@ -145,4 +177,26 @@ trash settings edit moon sun user list info home calendar grid star heart more`.
 $app = new App(title: 'Tasks', theme: Theme(primary: '#7C3AED', radius: 14));
 ```
 
-Dark mode: `{toggle bind=$app->dark}`. Colors are taken from the current palette at draw time.
+Dark mode: `{toggle bind=$app->dark}`. Colors are taken from the current palette at draw time. The dark variant
+lightens `primary`; text on filled primary surfaces (buttons, the checked checkbox) switches between white and
+near-black, whichever contrasts more, unless `on_primary` is given.
+
+## Widget gallery
+
+![Widget gallery, light and dark](../screenshots/gallery.png)
+
+[`examples/gallery`](https://github.com/abbosjon-dev/phpn/tree/main/examples/gallery) shows every widget on this
+page on four route tabs: **Basics** (text, buttons, icons, progress, images, empty state, dark mode and language),
+**Inputs** (fields, checkbox, toggle, segmented, dropdown, slider, date picker, a validated form), **Overlays**
+(dialog, bottom sheets including a scrolling one and one with a 500-row list, toast, tabs) and **Lists** (1,000
+virtual rows with pull to refresh, swipe to delete, a grid and a detail page).
+
+```bash
+phpn run examples/gallery
+phpn build examples/gallery --target web -o gallery/index.html
+cd examples/gallery && phpn test      # tests/StoreTest.php and tests/UiTest.php (the app driven by a UI script)
+```
+
+`tests/UiTest.php` sets `PHPN_UI_SCRIPT` with `putenv()` and requires `main.php`: the app runs headlessly through
+the script (taps, swipes, typing), `$app->run()` returns at its end, and the test checks the stores and
+`app()->path()`. `screenshots.txt` produced the picture above (`PHPN_UI_SCALE=2`).

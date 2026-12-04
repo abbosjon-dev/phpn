@@ -33,6 +33,8 @@ typedef struct {
     bool utf;
     /* named groups: index -> name */
     char **names;
+    bool jit;               /* JIT-compiled: pcre2_jit_match can be called directly */
+    pcre2_match_data *md;   /* reused by the functions that run no PHP code while they use it (not preg_replace_callback) */
 } Regex;
 
 #define CACHE_SIZE 512
@@ -46,10 +48,12 @@ static uint64_t hashb(const char *s, size_t n) {
 
 /* compile "/pattern/flags" (with a cache) */
 static Regex *compile(Value pat, const char *fn) {
+    static Regex *last; /* the same pattern as the previous call (a loop): no hashing */
     pat = S(pat);
+    if (last && last->klen == pat.len && memcmp(last->key, pat.s->data, pat.len) == 0) return last;
     uint64_t h = hashb(pat.s->data, pat.len) % CACHE_SIZE;
     Regex *c = cache[h];
-    if (c && c->klen == pat.len && memcmp(c->key, pat.s->data, pat.len) == 0) return c;
+    if (c && c->klen == pat.len && memcmp(c->key, pat.s->data, pat.len) == 0) return last = c;
 
     const char *p = pat.s->data;
     size_t n = pat.len, i = 0;
@@ -97,8 +101,9 @@ static Regex *compile(Value pat, const char *fn) {
         phpn_warn("%s(): Compilation failed: %s at offset %zu", fn, (char *)msg, (size_t)eoff);
         return NULL;
     }
-    pcre2_jit_compile(code, PCRE2_JIT_COMPLETE);
+    int jit_rc = pcre2_jit_compile(code, PCRE2_JIT_COMPLETE);
     c = calloc(1, sizeof(Regex));
+    c->jit = jit_rc == 0;
     c->key = malloc(pat.len);
     memcpy(c->key, pat.s->data, pat.len);
     c->klen = pat.len;
@@ -118,14 +123,40 @@ static Regex *compile(Value pat, const char *fn) {
     }
     if (cache[h]) { /* replace the old entry (simple cache) */ }
     cache[h] = c;
-    return c;
+    return last = c;
 }
 
 typedef struct { pcre2_match_data *md; PCRE2_SIZE *ov; int rc; } Match;
 
+/* one JIT stack for all matches (like PHP: 32 KB growing to 192 KB). Without it pcre2 puts a 32 KB stack on the
+ * machine stack for every match, which costs time and fails on patterns that need more */
+static pcre2_match_context *match_ctx(void) {
+    static pcre2_match_context *ctx;
+    static bool tried;
+    if (!tried) {
+        tried = true;
+        ctx = pcre2_match_context_create(NULL);
+        pcre2_jit_stack *js = pcre2_jit_stack_create(32 * 1024, 192 * 1024, NULL);
+        if (ctx && js) pcre2_jit_stack_assign(ctx, NULL, js);
+    }
+    return ctx;
+}
+
+/* the Regex's own match data (see Regex.md) */
+static pcre2_match_data *shared_md(Regex *re) {
+    if (!re->md) re->md = pcre2_match_data_create_from_pattern(re->code, NULL);
+    return re->md;
+}
+
 static int run(Regex *re, Value subj, size_t off, uint32_t opts, Match *m) {
     if (!m->md) m->md = pcre2_match_data_create_from_pattern(re->code, NULL);
-    m->rc = pcre2_match(re->code, (PCRE2_SPTR)subj.s->data, subj.len, off, opts, m->md, NULL);
+    /* pcre2_jit_match skips pcre2_match's checks; UTF patterns keep pcre2_match for its UTF-8 validation, and
+     * PCRE2_ANCHORED (retry after an empty match) is not a JIT match option */
+    pcre2_match_context *ctx = match_ctx();
+    if (re->jit && !re->utf && !(opts & PCRE2_ANCHORED))
+        m->rc = pcre2_jit_match(re->code, (PCRE2_SPTR)subj.s->data, subj.len, off, opts, m->md, ctx);
+    else
+        m->rc = pcre2_match(re->code, (PCRE2_SPTR)subj.s->data, subj.len, off, opts, m->md, ctx);
     m->ov = pcre2_get_ovector_pointer(m->md);
     if (m->rc < -1) {
         if (m->rc == PCRE2_ERROR_UTF8_ERR1 || (m->rc <= PCRE2_ERROR_UTF8_ERR1 && m->rc >= PCRE2_ERROR_UTF8_ERR21)) phpn_warn("Malformed UTF-8 characters, possibly incorrectly encoded");
@@ -160,7 +191,8 @@ static Value match_array(Regex *re, Value subj, Match *m, int64_t flags) {
     for (uint32_t g = 0; g <= last; g++) {
         Value v = group_val(subj, m, g, flags);
         if (re->names[g]) phpn_arr_set(arr.a, phpn_str_cstr(re->names[g]), v);
-        phpn_arr_set(arr.a, phpn_int(g), phpn_copy(v));
+        if (arr.a->packed) phpn_arr_push(arr.a, phpn_copy(v)); /* no named groups so far: keys 0, 1, 2... */
+        else phpn_arr_set(arr.a, phpn_int(g), phpn_copy(v));
     }
     return arr;
 }
@@ -179,12 +211,11 @@ PHPN_BUILTIN_REF(preg_match) {
     int64_t off = argc > 3 ? phpn_to_int(argv[3]) : 0;
     if (off < 0) { off += subj.len; if (off < 0) off = 0; }
     if (off > (int64_t)subj.len) { phpn_assign(ref, phpn_arr(1)); return phpn_bool(false); }
-    Match m = {0};
+    Match m = {shared_md(re), NULL, 0};
     int rc = run(re, subj, (size_t)off, 0, &m);
-    if (rc == -2) { pcre2_match_data_free(m.md); return phpn_bool(false); }
-    if (rc < 0) { phpn_assign(ref, phpn_arr(1)); pcre2_match_data_free(m.md); return phpn_int(0); }
+    if (rc == -2) return phpn_bool(false);
+    if (rc < 0) { phpn_assign(ref, phpn_arr(1)); return phpn_int(0); }
     phpn_assign(ref, match_array(re, subj, &m, flags));
-    pcre2_match_data_free(m.md);
     return phpn_int(1);
 }
 
@@ -195,7 +226,7 @@ PHPN_BUILTIN_REF(preg_match_all) {
     int64_t flags = argc > 2 && argv[2].t != T_NULL ? phpn_to_int(argv[2]) : 0;
     bool set_order = flags & PREG_SET_ORDER;
     int64_t off = argc > 3 ? phpn_to_int(argv[3]) : 0;
-    Match m = {0};
+    Match m = {shared_md(re), NULL, 0};
     Value result = phpn_arr(8);
     /* PATTERN_ORDER: an array per group */
     if (!set_order) {
@@ -226,7 +257,6 @@ PHPN_BUILTIN_REF(preg_match_all) {
         else { pos = e; extra = 0; }
         if (pos >= subj.len && e == s && extra) break;
     }
-    pcre2_match_data_free(m.md);
     phpn_assign(ref, result);
     return phpn_int(count);
 }
@@ -245,17 +275,17 @@ static void append_replacement(Value *out, Value rep, Value subj, Match *m) {
                 int g = r[j++] - '0';
                 if (j < n && r[j] >= '0' && r[j] <= '9') g = g * 10 + (r[j++] - '0');
                 if (brace) { if (j < n && r[j] == '}') j++; else { i++; continue; } }
-                phpn_concat_assign(out, phpn_str(r + run, i - run));
+                phpn_str_append_own(out, r + run, i - run);
                 if (g < m->rc && m->ov[2 * g] != PCRE2_UNSET)
-                    phpn_concat_assign(out, phpn_str(subj.s->data + m->ov[2 * g], m->ov[2 * g + 1] - m->ov[2 * g]));
+                    phpn_str_append_own(out, subj.s->data + m->ov[2 * g], m->ov[2 * g + 1] - m->ov[2 * g]);
                 i = run = j;
                 continue;
             }
-            if (c == '\\' && r[j] == '\\') { phpn_concat_assign(out, phpn_str(r + run, i - run + 1)); i = run = j + 1; continue; }
+            if (c == '\\' && r[j] == '\\') { phpn_str_append_own(out, r + run, i - run + 1); i = run = j + 1; continue; }
         }
         i++;
     }
-    phpn_concat_assign(out, phpn_str(r + run, n - run));
+    phpn_str_append_own(out, r + run, n - run);
 }
 
 /* replace in one string with one pattern; a callback if cb != NULL */
@@ -274,10 +304,12 @@ static Value replace_one(Regex *re, Value subj, Value rep, PCallable *cb, int64_
         }
         if (rc < 0) break;
         size_t s = m.ov[0], e = m.ov[1];
-        phpn_concat_assign(&out, phpn_str(subj.s->data + last, s - last));
+        phpn_str_append_own(&out, subj.s->data + last, s - last);
         if (cb) {
             Value arr = match_array(re, subj, &m, 0);
-            phpn_concat_assign(&out, S(phpn_invoke(*cb, 1, &arr)));
+            Value rv = phpn_invoke(*cb, 1, &arr);
+            if (rv.t != T_STRING) rv = phpn_to_str(rv);
+            phpn_str_append_own(&out, rv.s->data, rv.len);
         } else append_replacement(&out, rep, subj, &m);
         last = e;
         done++;
@@ -287,8 +319,8 @@ static Value replace_one(Regex *re, Value subj, Value rep, PCallable *cb, int64_
     pcre2_match_data_free(m.md);
     if (count) *count += done;
     if (done == 0) return subj;
-    phpn_concat_assign(&out, phpn_str(subj.s->data + last, subj.len - last));
-    return out;
+    phpn_str_append_own(&out, subj.s->data + last, subj.len - last);
+    return phpn_str_own_finish(out);
 }
 
 static Value replace_subject(Value pats, Value reps, PCallable *cb, Value subj, int64_t limit, const char *fn) {
@@ -348,7 +380,7 @@ PHPN_BUILTIN(preg_split) {
     int64_t flags = argc > 3 ? phpn_to_int(argv[3]) : 0;
     bool no_empty = flags & PREG_SPLIT_NO_EMPTY, delim = flags & PREG_SPLIT_DELIM_CAPTURE, offc = flags & PREG_SPLIT_OFFSET_CAPTURE;
     Value r = phpn_arr(8);
-    Match m = {0};
+    Match m = {shared_md(re), NULL, 0};
     size_t pos = 0, last = 0;
 #define PUSH_PIECE(st, en)                                                           \
     do {                                                                             \
@@ -380,7 +412,6 @@ PHPN_BUILTIN(preg_split) {
     }
     PUSH_PIECE(last, (size_t)subj.len);
 #undef PUSH_PIECE
-    pcre2_match_data_free(m.md);
     return r;
 }
 
@@ -405,12 +436,11 @@ PHPN_BUILTIN(preg_grep) {
     if (argv[1].t != T_ARRAY) phpn_throwf(&cls_TypeError, "preg_grep(): Argument #2 ($array) must be of type array");
     bool invert = argc > 2 && phpn_to_int(argv[2]) == 1;
     Value r = phpn_arr(8);
-    Match m = {0};
+    Match m = {shared_md(re), NULL, 0};
     FOREACH(argv[1].a, e) {
         int rc = run(re, S(e->val), 0, 0, &m);
         if ((rc >= 0) != invert) phpn_arr_set(r.a, e->key, phpn_copy(e->val));
     }
-    pcre2_match_data_free(m.md);
     return r;
 }
 #endif

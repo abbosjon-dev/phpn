@@ -115,8 +115,8 @@ Value phpn_str_alloc(size_t n, char **out) {
     v.t = T_STRING;
     v.len = (uint32_t)n;
     if (n > UINT32_MAX) phpn_fatal("String size overflow");
-    PBuf *b = phpn_alloc_atomic(sizeof(PBuf) + n + 1);
-    b->cap = n;
+    PBuf *b = phpn_alloc_string(sizeof(PBuf) + n + 1);
+    b->cap = (uint32_t)n;
     b->used = n;
     b->data[n] = 0;
     v.s = b;
@@ -235,7 +235,7 @@ PArr *phpn_arr_new(uint32_t cap) {
     a->packed = true;
     a->idx = NULL;
     a->mask = 0;
-    a->e = phpn_alloc(sizeof(PEntry) * cap);
+    a->e = phpn_alloc_entries(sizeof(PEntry) * cap);
     a->next_index = INT64_MIN;
     return a;
 }
@@ -270,7 +270,7 @@ static void arr_grow(PArr *a, uint32_t newcap) {
         a->cap = newcap;
         return;
     }
-    PEntry *ne = phpn_alloc(sizeof(PEntry) * newcap);
+    PEntry *ne = phpn_alloc_entries(sizeof(PEntry) * newcap);
     uint32_t j = 0;
     for (uint32_t i = 0; i < a->used; i++)
         if ((a->e[i].key.t != T_UNDEF)) ne[j++] = a->e[i];
@@ -613,6 +613,15 @@ int phpn_numeric(const char *s, size_t n, int64_t *iv, double *dv, bool *trailin
     size_t end = i;
     while (i < n && is_ws(s[i])) i++;
     if (i < n) *trailing = true;
+    if (!isfloat && digits <= 18) { /* fits in int64: no copy, no strtoll */
+        const char *q = s + start;
+        bool neg = *q == '-';
+        if (*q == '-' || *q == '+') q++;
+        int64_t v = 0;
+        for (const char *qe = s + end; q < qe; q++) v = v * 10 + (*q - '0');
+        *iv = neg ? -v : v;
+        return T_INT;
+    }
 
     char tmp[128];
     char *buf = tmp;
@@ -696,6 +705,31 @@ size_t phpn_fmt_double(char *out, double d, int precision) {
     if (signbit(d)) { *o++ = '-'; d = -d; }
     if (d == 0) { *o++ = '0'; *o = 0; return (size_t)(o - out); }
 
+    char digits[32];
+    int nd = 0, decpt;
+    /* fast path, no snprintf/strtod: the shortest decimal m / 10^k (m < 10^15, k <= 8) that converts back to d.
+     * m and 10^k are exact doubles and IEEE division rounds correctly, so m / 10^k == d is exactly "strtod gives d".
+     * A form with at most 15 (or `precision`) digits is also what rounding d to that many digits gives,
+     * so the output is the same as the general path below. */
+    static const double p10[] = {1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8};
+    double lim = precision >= 15 ? 1e15 : 1e14;
+    if ((precision == 14 || precision == 15 || precision == 17) && d >= 1e-5 && d < lim) {
+        for (int k = 0; k <= 8; k++) {
+            double t = d * p10[k];
+            if (t >= lim) break;
+            double m = (double)(int64_t)(t + 0.5);
+            if (m / p10[k] != d) continue;
+            char tmpd[24];
+            int64_t mi = (int64_t)m;
+            int n = 0;
+            while (mi) { tmpd[n++] = (char)('0' + mi % 10); mi /= 10; }
+            decpt = n - k;
+            int skip = 0;
+            while (skip < n - 1 && tmpd[skip] == '0') skip++; /* trailing zeros (tmpd is reversed) */
+            for (int i = n - 1; i >= skip; i--) digits[nd++] = tmpd[i];
+            goto format;
+        }
+    }
     char tmp[64];
     if (precision == 17) {
         /* shortest round-trip representation. If 15 significant digits round-trip, the shortest
@@ -709,13 +743,14 @@ size_t phpn_fmt_double(char *out, double d, int precision) {
         snprintf(tmp, sizeof tmp, "%.*e", precision - 1, d);
     }
     /* tmp: "d.ddddde[+-]XX" -> digits and exponent */
-    char digits[32];
-    int nd = 0;
-    char *p = tmp;
-    while (*p && *p != 'e') { if (*p != '.') digits[nd++] = *p; p++; }
-    int exp10 = atoi(p + 1);
-    while (nd > 1 && digits[nd - 1] == '0') nd--;
-    int decpt = exp10 + 1;
+    {
+        char *p = tmp;
+        while (*p && *p != 'e') { if (*p != '.') digits[nd++] = *p; p++; }
+        decpt = atoi(p + 1) + 1;
+        while (nd > 1 && digits[nd - 1] == '0') nd--;
+    }
+format:;
+    int exp10 = decpt - 1;
 
     if (decpt < -3 || decpt > precision) {
         *o++ = digits[0];
@@ -744,13 +779,26 @@ size_t phpn_fmt_double(char *out, double d, int precision) {
 size_t phpn_fmt_int(char *buf, int64_t v);
 /* int -> string (without snprintf, fast) */
 size_t phpn_fmt_int(char *buf, int64_t v) {
+    static const char pairs[201] = "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+                                   "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+                                   "8081828384858687888990919293949596979899";
     char tmp[24];
-    int n = 0;
+    char *t = tmp + sizeof tmp;
     uint64_t u = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
-    do { tmp[n++] = (char)('0' + u % 10); u /= 10; } while (u);
+    while (u >= 100) { /* two digits per division */
+        unsigned r = (unsigned)(u % 100);
+        u /= 100;
+        t -= 2;
+        t[0] = pairs[2 * r];
+        t[1] = pairs[2 * r + 1];
+    }
+    if (u >= 10) { t -= 2; t[0] = pairs[2 * u]; t[1] = pairs[2 * u + 1]; }
+    else *--t = (char)('0' + u);
     size_t len = 0;
     if (v < 0) buf[len++] = '-';
-    while (n) buf[len++] = tmp[--n];
+    size_t nd = (size_t)(tmp + sizeof tmp - t);
+    memcpy(buf + len, t, nd);
+    len += nd;
     buf[len] = 0;
     return len;
 }
@@ -998,18 +1046,82 @@ void phpn_str_append(Value *dst, const char *s, size_t n) {
     PBuf *buf = dst->s;
     if (buf != &phpn_empty_buf && buf->used == dst->len && buf->cap >= need) {
         memcpy(buf->data + dst->len, s, n);
-        buf->used = need;
+        buf->used = (uint32_t)need;
         dst->len = (uint32_t)need;
         return;
     }
     size_t cap = need * 2 < 32 ? 32 : need * 2;
-    PBuf *nb = phpn_alloc_atomic(sizeof(PBuf) + cap + 1);
-    nb->cap = cap;
+    if (cap > UINT32_MAX) cap = UINT32_MAX;
+    PBuf *nb = phpn_alloc_string(sizeof(PBuf) + cap + 1);
+    nb->cap = (uint32_t)cap;
     memcpy(nb->data, dst->s->data, dst->len);
     memcpy(nb->data + dst->len, s, n);
-    nb->used = need;
+    nb->used = (uint32_t)need;
     dst->s = nb;
     dst->len = (uint32_t)need;
+}
+
+static inline bool is_static_buf(const PBuf *b) {
+    return b == &phpn_empty_buf || ((const char *)b >= (const char *)phpn_char_bufs && (const char *)b < (const char *)(phpn_char_bufs + 256));
+}
+
+void phpn_str_append_own_slow(Value *dst, const char *s, size_t n) {
+    if (dst->t != T_STRING) *dst = phpn_to_str(*dst);
+    if (n == 0) return;
+    size_t need = (size_t)dst->len + n;
+    if (need > UINT32_MAX) phpn_fatal("String size overflow");
+    PBuf *buf = dst->s;
+    if (!is_static_buf(buf) && buf->used == dst->len && buf->cap >= need) {
+        memcpy(buf->data + dst->len, s, n);
+        buf->used = (uint32_t)need;
+        dst->len = (uint32_t)need;
+        return;
+    }
+    size_t cap = need * 2 < 32 ? 32 : need * 2;
+    if (cap > UINT32_MAX) cap = UINT32_MAX;
+    PBuf *nb;
+    if (dst->len && !is_static_buf(buf) && buf->used == dst->len) {
+        /* our own buffer: grow it (large blocks: libc realloc, small ones: the old block is freed now) */
+        if (s >= buf->data && s < buf->data + buf->cap) { /* appending a piece of itself */
+            char *tmp = phpn_alloc_atomic(n);
+            memcpy(tmp, s, n);
+            s = tmp;
+        }
+        nb = phpn_realloc(buf, sizeof(PBuf) + cap + 1);
+    } else {
+        nb = phpn_alloc_string(sizeof(PBuf) + cap + 1);
+        memcpy(nb->data, buf->data, dst->len);
+    }
+    nb->cap = (uint32_t)cap;
+    memcpy(nb->data + dst->len, s, n);
+    nb->used = (uint32_t)need;
+    nb->data[need] = 0;
+    dst->s = nb;
+    dst->len = (uint32_t)need;
+}
+
+Value phpn_str_own_finish(Value v) {
+    if (v.t != T_STRING || is_static_buf(v.s) || v.len > 1024 || v.s->cap - v.len < 16 || v.s->used != v.len) return v;
+    if (v.len <= 1) { Value r = phpn_str(v.s->data, v.len); phpn_free(v.s); return r; }
+    char *d;
+    Value r = phpn_str_alloc(v.len, &d);
+    memcpy(d, v.s->data, v.len);
+    phpn_free(v.s);
+    return r;
+}
+
+Value phpn_concat_assign_n(Value *dst, int n, Value *parts) {
+    /* convert first (__toString may run PHP code), then append: the same order as building the right side first */
+    for (int i = 0; i < n; i++)
+        if (parts[i].t != T_STRING && parts[i].t != T_INT) parts[i] = phpn_to_str(parts[i]);
+    if (dst->t != T_STRING) *dst = phpn_to_str(*dst);
+    for (int i = 0; i < n; i++) {
+        if (parts[i].t == T_INT) {
+            char ib[24];
+            phpn_str_append(dst, ib, phpn_fmt_int(ib, parts[i].i));
+        } else phpn_str_append(dst, parts[i].s->data, parts[i].len);
+    }
+    return *dst;
 }
 
 Value phpn_concat_assign(Value *dst, Value b) {

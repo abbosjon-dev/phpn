@@ -437,6 +437,27 @@ final class ThemeData
             'primary' => $base[5], 'danger' => $base[8], 'success' => $base[9], 'on_primary' => $base[10],
         ];
         $this->apply($v);
+        if (!isset($v['on_primary'])) {
+            $this->c['on_primary'] = self::onColor($this->c['primary']);
+        }
+    }
+
+    /** relative luminance (WCAG) of 0xRRGGBB */
+    private static function luminance(int $c): float
+    {
+        $l = 0.0;
+        foreach ([[16, 0.2126], [8, 0.7152], [0, 0.0722]] as [$sh, $k]) {
+            $v = (($c >> $sh) & 255) / 255;
+            $l += $k * ($v <= 0.03928 ? $v / 12.92 : (($v + 0.055) / 1.055) ** 2.4);
+        }
+        return $l;
+    }
+
+    /** text color on a filled background: white, or near-black when that reads better (light primaries, dark mode) */
+    public static function onColor(int $bg): int
+    {
+        $l = self::luminance($bg);
+        return (1.05 / ($l + 0.05)) >= ($l + 0.05) / (self::luminance(0x111827) + 0.05) ? 0xFFFFFF : 0x111827;
     }
 
     private const ALIASES = ['background' => 'bg'];
@@ -468,6 +489,7 @@ final class ThemeData
     {
         $t = new ThemeData([], true);
         $t->c['primary'] = Theme::mix($this->c['primary'], 0xFFFFFF, 0.22);
+        $t->c['on_primary'] = self::onColor($t->c['primary']);
         $t->radius = $this->radius;
         $t->font = $this->font;
         return $t;
@@ -1036,6 +1058,7 @@ abstract class Node extends Widget
     private ?array $press = null;
     private bool $swiping = false;
     private int $swAnim = 0;
+    private int $pressScrolls = 0;
 
     public function callHold(): void
     {
@@ -1051,8 +1074,22 @@ abstract class Node extends Widget
             return null;
         }
         $t = $e['type'];
+        if ($t === 'down' && !$this->contains($e['x'], $e['y'])) {
+            $this->press = null; // a press that a scrolling list took over never got its "up"
+            $this->swiping = false;
+            return null;
+        }
+        if ($t === 'move' && $this->press !== null && !$this->swiping && \Phpn\Ui\Gesture::$scrolls !== $this->pressScrolls) {
+            $this->press = null; // the list started scrolling: no swipe, no long press
+            $this->pressing = false;
+            if (Hold::$node === $this) {
+                Hold::$node = null;
+            }
+            return null;
+        }
         if ($t === 'down' && $this->contains($e['x'], $e['y'])) {
             $this->press = [$e['x'], $e['y']];
+            $this->pressScrolls = \Phpn\Ui\Gesture::$scrolls;
             $this->swiping = false;
             if ($hold) {
                 $this->pressing = true;
@@ -1188,9 +1225,13 @@ abstract class Flex extends Node
         $sizes = [];
         $fixed = 0.0;
         $growers = 0;
+        // align=stack (sheet / dialog content): only lists, scrolls and tabs grow in height
+        $stack = $this->vertical() && $this->pv('align') === 'stack';
+        $grows = [];
         foreach ($this->kids as $i => $k) {
             $sizes[$i] = $k->measure($iw);
-            if ($k->grow) {
+            $grows[$i] = $k->grow && (!$stack || ScrollColumn::shrinkable($k));
+            if ($grows[$i]) {
                 $growers++;
             } else {
                 $fixed += $this->vertical() ? $sizes[$i][1] : $sizes[$i][0];
@@ -1207,13 +1248,13 @@ abstract class Flex extends Node
         foreach ($this->kids as $i => $k) {
             [$cw, $ch] = $sizes[$i];
             if ($this->vertical()) {
-                $ch = $k->grow ? $free / $growers : $ch;
-                $cw2 = $align === 'stretch' ? $iw : min($cw, $iw);
+                $ch = $grows[$i] ? $free / $growers : $ch;
+                $cw2 = $align === 'stretch' || ($stack && ($k instanceof Row || $k->grow)) ? $iw : min($cw, $iw);
                 $cx = $x + $pad + match ($align) { 'center' => ($iw - $cw2) / 2, 'end' => $iw - $cw2, default => 0 };
                 $k->layout($cx, $pos, $cw2, $ch);
                 $pos += $ch + $gap;
             } else {
-                $cw = $k->grow ? $free / $growers : $cw;
+                $cw = $grows[$i] ? $free / $growers : $cw;
                 $ch2 = $align === 'stretch' ? $ih : min($ch, $ih);
                 $cy = $y + $pad + match ($align) { 'start' => 0, 'end' => $ih - $ch2, default => ($ih - $ch2) / 2 };
                 $k->layout($pos, $cy, $cw, $ch2);
@@ -1244,18 +1285,163 @@ final class Row extends Flex
     protected function vertical(): bool { return false; }
 }
 
-/** full page body: a column, default pad=16, gap=12, fills the free space */
-final class Body extends Flex
+/**
+ * A column that scrolls by itself once its content is taller than the space it gets (page body, tab, the inside
+ * of a sheet or dialog). While everything fits it is a plain column: grow children share the free space. A list,
+ * {scroll} or {tabs} that grows shrinks first (down to 120px) before the column starts to scroll, so a virtual
+ * list keeps its own scrolling. A nested scrollable under the finger keeps the drag for itself.
+ */
+abstract class ScrollColumn extends \Phpn\Ui\Scrollable
 {
-    protected function vertical(): bool { return true; }
-    protected function pad(): float { return (float)$this->pv('pad', 16); }
-    protected function gap(): float { return (float)$this->pv('gap', 12); }
+    public array $p = [];
+    /** @var Widget[] */
+    public array $kids = [];
+    protected Column $col;
+    /** right-hand room for the scrollbar outside the content (px) */
+    protected float $gutter = 0;
+    /** the drag in progress belongs to a nested scrollable */
+    private bool $innerDrag = false;
+
+    public function __construct()
+    {
+        parent::__construct(0);
+        $this->col = new Column();
+    }
+
+    /** [pad, gap, align] defaults */
+    abstract protected function defaults(): array;
 
     public function set(array $p, array $kids): void
     {
-        parent::set($p, $kids);
+        $this->p = $p;
+        $this->kids = $kids;
+        $this->onRefresh = isset($p['refresh']) ? \Closure::fromCallable($p['refresh']) : null;
+        [$pad, $gap, $align] = $this->defaults();
+        $cp = $p;
+        unset($cp['width'], $cp['height'], $cp['grow'], $cp['refresh']);
+        $cp['pad'] = $p['pad'] ?? $pad;
+        $cp['gap'] = $p['gap'] ?? $gap;
+        $cp['align'] = $p['align'] ?? $align;
+        $this->col->set($cp, $kids);
         $this->grow = true;
     }
+
+    public function children(): array { return [$this->col]; }
+
+    public function measure(float $maxW): array
+    {
+        return $this->col->measure($maxW - $this->gutter);
+    }
+
+    /** a list / scroll / tabs: may get less height than it asks for, it scrolls inside */
+    public static function shrinkable(Widget $k): bool
+    {
+        return $k->grow && ($k instanceof \Phpn\Ui\Scrollable || $k instanceof Tabs);
+    }
+
+    /** the smallest content height: shrinkable children count with at most 120px */
+    private function minHeight(float $w): float
+    {
+        $pad = (float)$this->col->p['pad'];
+        $gap = (float)$this->col->p['gap'];
+        $h = 2 * $pad;
+        $n = 0;
+        foreach ($this->kids as $k) {
+            $ch = $k->measure($w - 2 * $pad)[1];
+            $h += (self::shrinkable($k) ? min(120.0, $ch) : $ch) + ($n++ > 0 ? $gap : 0);
+        }
+        return $h;
+    }
+
+    public function layout(float $x, float $y, float $w, float $h): void
+    {
+        parent::layout($x, $y, $w, $h);
+        $cw = $w - $this->gutter;
+        if ($this->minHeight($cw) <= $h + 0.5) {
+            $this->contentH = $h;
+            $this->offset = 0;
+            $this->col->layout($x, $y, $cw, $h);
+            return;
+        }
+        $this->contentH = $this->col->measure($cw)[1];
+        $this->offset = max(0.0, min($this->maxOffset(), $this->offset));
+        $this->col->layout($x, $y - $this->offset, $cw, $this->contentH);
+    }
+
+    public function draw(): void
+    {
+        $over = $this->contentH > $this->h + 0.5;
+        if ($over) {
+            __ui_clip($this->x, $this->y, $this->w, $this->h);
+        }
+        $this->col->draw();
+        if ($over) {
+            __ui_unclip();
+            $this->drawScrollbar();
+        }
+        Pull::draw($this);
+    }
+
+    /** a scrollable inside (list, scroll, tabs content) under the point that can scroll */
+    private static function innerAt(Widget $w, float $x, float $y): bool
+    {
+        foreach ($w->children() as $c) {
+            if (!$c->contains($x, $y)) {
+                continue;
+            }
+            if ($c instanceof \Phpn\Ui\Scrollable && $c->maxOffset() > 0.5) {
+                return true;
+            }
+            if (self::innerAt($c, $x, $y)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public function event(array $e, App $app): bool
+    {
+        $t = $e['type'];
+        if ($this->maxOffset() <= 0.5 && $this->onRefresh === null && $this->pull <= 0) {
+            return $this->col->event($e, $app); // everything fits: a plain column
+        }
+        if ($t === 'down' && isset($e['x']) && $this->contains($e['x'], $e['y'])) {
+            $this->innerDrag = self::innerAt($this->col, $e['x'], $e['y']);
+        }
+        if ($t === 'scroll' && isset($e['x']) && self::innerAt($this->col, $e['x'], $e['y'])) {
+            return $this->col->event($e, $app);
+        }
+        if ($this->innerDrag && ($t === 'move' || $t === 'up' || $t === 'down')) {
+            if ($t === 'up') {
+                $this->innerDrag = false;
+            }
+            return $this->col->event($e, $app);
+        }
+        return parent::event($e, $app);
+    }
+
+    protected function childEvent(array $e, App $app): bool
+    {
+        return $this->col->event($e, $app);
+    }
+}
+
+/** full page body: a column, default pad=16, gap=12, fills the free space and scrolls when its content is taller */
+final class Body extends ScrollColumn
+{
+    protected function defaults(): array { return [16, 12, 'stretch']; }
+}
+
+/** the inside of a sheet or dialog: children keep their width (rows and grow ones stretch), scrolls when too tall */
+final class Pane extends ScrollColumn
+{
+    public function __construct()
+    {
+        parent::__construct();
+        $this->gutter = 14;
+    }
+
+    protected function defaults(): array { return [0, 12, 'stack']; }
 }
 
 /** centers its child */
@@ -1781,6 +1967,10 @@ final class Checkbox extends Node
 
     public function draw(): void
     {
+        $off = $this->flag('disabled');
+        if ($off) {
+            __ui_opacity(0.45);
+        }
         $on = (bool)$this->pv('value', false);
         $by = $this->y + ($this->h - 22) / 2;
         if ($on) {
@@ -1792,6 +1982,9 @@ final class Checkbox extends Node
         }
         if (($t = (string)$this->pv('label', '')) !== '') {
             __ui_text($this->x + 32, $this->y + ($this->h - 17.5) / 2, $t, 14, Theme::TEXT);
+        }
+        if ($off) {
+            __ui_opacity(1);
         }
     }
 
@@ -1829,8 +2022,12 @@ final class Toggle extends Node
         }
         $tx = $this->x + $this->w - 46;
         $ty = $this->y + ($this->h - 26) / 2;
+        if ($this->flag('disabled')) {
+            __ui_opacity(0.45);
+        }
         __ui_rect($tx, $ty, 46, 26, Theme::mix(Theme::BORDER, Theme::PRIMARY, $this->pos), 13);
         __ui_circle($tx + 13 + 20 * $this->pos, $ty + 13, 10, 0xFFFFFF);
+        __ui_opacity(1);
     }
 
     public function event(array $e, App $app): bool
@@ -1848,6 +2045,134 @@ final class Toggle extends Node
         $this->fire('bind', $v);
         $this->fire('change', $v);
         return true;
+    }
+}
+
+/**
+ * {slider bind=$volume min=0 max=100 step=5 label="Volume"} — drag the thumb or tap the track.
+ * bind follows the drag, change fires once on release. Without min/max the range is 0..1.
+ */
+final class Slider extends Node
+{
+    private bool $drag = false;
+
+    private function range(): array
+    {
+        $min = (float)$this->pv('min', 0);
+        $max = (float)$this->pv('max', 1);
+        return [$min, $max > $min ? $max : $min + 1];
+    }
+
+    private function labelH(): float { return $this->pv('label') !== null ? 22 : 0; }
+
+    public function measure(float $maxW): array
+    {
+        return [isset($this->p['width']) ? (float)$this->p['width'] : $maxW, 30 + $this->labelH()];
+    }
+
+    private function frac(): float
+    {
+        [$min, $max] = $this->range();
+        return max(0.0, min(1.0, ((float)$this->pv('value', $min) - $min) / ($max - $min)));
+    }
+
+    /** the value shown next to the label */
+    private function shown(): string
+    {
+        $v = (float)$this->pv('value', 0);
+        $step = (float)$this->pv('step', 0);
+        if ($step > 0 && floor($step) == $step && floor($v) == $v) {
+            return (string)(int)$v;
+        }
+        return rtrim(rtrim(number_format($v, 2, '.', ''), '0'), '.');
+    }
+
+    public function draw(): void
+    {
+        $off = $this->flag('disabled');
+        if ($off) {
+            __ui_opacity(0.45);
+        }
+        $y = $this->y;
+        if (($label = $this->pv('label')) !== null) {
+            __ui_text($this->x + 2, $y, (string)$label, 13, Theme::MUTED, true);
+            $v = $this->shown();
+            __ui_text($this->x + $this->w - 2 - __ui_text_width($v, 13, true), $y, $v, 13, Theme::TEXT, true);
+            $y += $this->labelH();
+        }
+        $cy = $y + 15;
+        $x0 = $this->x + 11;
+        $tw = $this->w - 22;
+        $tx = $x0 + $tw * $this->frac();
+        __ui_rect($x0, $cy - 2.5, $tw, 5, Theme::BORDER, 2.5);
+        __ui_rect($x0, $cy - 2.5, $tx - $x0, 5, Theme::PRIMARY, 2.5);
+        if ($this->drag) {
+            __ui_circle($tx, $cy, 17, Theme::mix(Theme::SURFACE, Theme::PRIMARY, 0.18));
+        }
+        __ui_circle($tx, $cy + 1, 11, Theme::mix(Theme::BG, 0x000000, 0.18));
+        __ui_circle($tx, $cy, 11, Theme::PRIMARY);
+        __ui_circle($tx, $cy, 5, Theme::ON_PRIMARY);
+        if ($off) {
+            __ui_opacity(1);
+        }
+    }
+
+    private function valueAt(float $px): float
+    {
+        [$min, $max] = $this->range();
+        $f = max(0.0, min(1.0, ($px - $this->x - 11) / max(1.0, $this->w - 22)));
+        $v = $min + $f * ($max - $min);
+        $step = (float)$this->pv('step', 0);
+        if ($step > 0) {
+            $v = $min + round(($v - $min) / $step) * $step;
+            $v = max($min, min($max, $v));
+        }
+        return $step > 0 && floor($step) == $step && floor($min) == $min ? (float)(int)round($v) : $v;
+    }
+
+    private function moveTo(float $px): void
+    {
+        $v = $this->valueAt($px);
+        if ((float)$this->pv('value', -INF) !== $v) {
+            $this->p['value'] = $v;
+            $this->fire('bind', $this->intish($v));
+        }
+    }
+
+    /** integer steps give int values */
+    private function intish(float $v): int|float
+    {
+        $step = (float)$this->pv('step', 0);
+        [$min] = $this->range();
+        return $step > 0 && floor($step) == $step && floor($min) == $min ? (int)$v : $v;
+    }
+
+    public function event(array $e, App $app): bool
+    {
+        $t = $e['type'];
+        if ($t === 'down' && !$this->flag('disabled') && $this->contains($e['x'], $e['y']) && $e['y'] >= $this->y + $this->labelH() - 6) {
+            $this->drag = true;
+            $this->moveTo($e['x']);
+            return true;
+        }
+        if (!$this->drag) {
+            return false;
+        }
+        if ($t === 'move') {
+            \Phpn\Ui\Gesture::$owner = $this; // a scrolling parent leaves the drag to the slider
+            $this->moveTo($e['x']);
+            return true;
+        }
+        if ($t === 'up') {
+            $this->drag = false;
+            if (\Phpn\Ui\Gesture::$owner === $this) {
+                \Phpn\Ui\Gesture::$owner = null;
+            }
+            $this->moveTo($e['x']);
+            $this->fire('change', $this->intish((float)$this->pv('value', 0)));
+            return true;
+        }
+        return false;
     }
 }
 
@@ -1955,6 +2280,20 @@ final class Spinner extends Node
     }
 }
 
+/** project assets/ images embedded at compile time (filled by the bootstrap) */
+final class Assets
+{
+    /** @var array<string, string> 'assets/photo.jpg' => file bytes */
+    public static array $files = [];
+
+    /** an embedded asset if there is one (also for './assets/...'), otherwise the file */
+    public static function image(string $src): \Phpn\Ui\Image
+    {
+        $k = str_starts_with($src, './') ? substr($src, 2) : $src;
+        return isset(self::$files[$k]) ? \Phpn\Ui\Image::fromBytes(self::$files[$k]) : new \Phpn\Ui\Image($src);
+    }
+}
+
 final class Image extends Node
 {
     private ?\Phpn\Ui\Image $img = null;
@@ -1966,7 +2305,7 @@ final class Image extends Node
         $src = (string)($p['src'] ?? '');
         if ($src !== $this->src) {
             $this->src = $src;
-            $this->img = new \Phpn\Ui\Image($src);
+            $this->img = Assets::image($src);
         }
         if ($this->img !== null) {
             $this->img->width = (float)($p['width'] ?? 0);
@@ -2001,10 +2340,13 @@ final class EmptyState extends Node
         $y = $this->y + 14;
         __ui_circle($cx, $y + 30, 30, Theme::PRIMARY_SOFT);
         Icons::draw((string)$this->pv('icon', 'info'), $cx, $y + 30, 28, Theme::PRIMARY);
-        $t = (string)$this->pv('title', $this->pv('text', ''));
+        $t = self::fit((string)$this->pv('title', $this->pv('text', '')), 16, true, $this->w - 16);
         $tw = __ui_text_width($t, 16, true);
         __ui_text($cx - $tw / 2, $y + 74, $t, 16, Theme::TEXT, true);
-        if (($s = (string)$this->pv('subtitle', '')) !== '') {
+        // the line below the title: subtitle=, or text= when title= is given too
+        $s = (string)$this->pv('subtitle', $this->pv('title') !== null ? $this->pv('text', '') : '');
+        if ($s !== '') {
+            $s = self::fit($s, 13, false, $this->w - 16);
             $sw = __ui_text_width($s, 13);
             __ui_text($cx - $sw / 2, $y + 100, $s, 13, Theme::MUTED);
         }
@@ -2365,7 +2707,7 @@ abstract class Overlay extends Node
             if (($k instanceof Dropdown || $k instanceof DatePicker) && $k->open) {
                 $k->open = false;
             }
-            if ($k instanceof Node) {
+            if ($k instanceof Node || $k instanceof ScrollColumn) {
                 self::closePopups($k->kids);
             }
         }
@@ -2414,13 +2756,13 @@ abstract class Overlay extends Node
             return true;
         }
         $changed = false;
-        foreach ($this->kids as $k) {
+        foreach ($this->content() as $k) {
             if ($k->event($e, $app)) {
                 $changed = true;
             }
         }
         if ($e['type'] === 'move') {
-            foreach ($this->kids as $k) {
+            foreach ($this->content() as $k) {
                 $this->hoverTree($k, $e['x'], $e['y']);
             }
             return true;
@@ -2441,24 +2783,25 @@ abstract class Overlay extends Node
         __ui_rect($x, $y, $w, $h, Root::argb(0x000000, 0.4 * $this->k));
     }
 
-    /** lay out children as a column; returns the height */
-    protected function stack(float $x, float $y, float $w, bool $place = true): float
+    /** dialog / sheet content: a column that scrolls when it is taller than the panel */
+    protected ?Pane $pane = null;
+
+    protected function pane(): Pane
     {
-        $cy = $y;
-        foreach ($this->kids as $i => $k) {
-            [, $ch] = $k->measure($w);
-            if ($place) {
-                [$cw] = $k->measure($w);
-                $k->layout($x, $cy, $k instanceof Row || $k->grow ? $w : min($w, $cw), $ch);
-            }
-            $cy += $ch + ($i < count($this->kids) - 1 ? 12 : 0);
-        }
-        return $cy - $y;
+        $this->pane ??= new Pane();
+        $this->pane->set([], $this->kids);
+        return $this->pane;
+    }
+
+    /** children that receive events (the pane, if there is one) */
+    protected function content(): array
+    {
+        return $this->pane !== null ? [$this->pane] : $this->kids;
     }
 
     protected function drawKids(): void
     {
-        foreach ($this->kids as $k) {
+        foreach ($this->content() as $k) {
             $k->draw();
         }
     }
@@ -2474,12 +2817,13 @@ final class Dialog extends Overlay
         $this->x = $x; $this->y = $y; $this->w = $w; $this->h = $h;
         $dw = min($w - 48, (float)$this->pv('width', 360));
         $this->th = ($this->pv('title') !== null ? 34 : 0);
-        $ch = $this->stack(0, 0, $dw - 48, false);
-        $dh = $ch + $this->th + 48;
+        $pane = $this->pane();
+        $ch = $pane->measure($dw - 48 + 14)[1];
+        $dh = min($h - 48, $ch + $this->th + 48); // a taller dialog scrolls its content
         $dx = $x + ($w - $dw) / 2;
         $dy = $y + ($h - $dh) / 2 + 16 * (1 - $this->k);
         $this->box = [$dx, $dy, $dw, $dh];
-        $this->stack($dx + 24, $dy + 24 + $this->th, $dw - 48);
+        $pane->layout($dx + 24, $dy + 24 + $this->th, $dw - 48 + 14, max(0, $dh - $this->th - 48));
     }
 
     public function odraw(): void
@@ -2525,16 +2869,22 @@ final class Sheet extends Overlay
     {
         $this->x = $x; $this->y = $y; $this->w = $w; $this->h = $h;
         $th = $this->pv('title') !== null ? 36 : 0;
+        $pane = $this->pane();
+        $ch = $pane->measure($w - 40 + 14)[1];
         if (isset($this->p['height'])) {
             $hv = (float)$this->p['height'];
             $sh = min($h - 24, $hv <= 1 ? $h * $hv : $hv);
         } else {
-            $ch = $this->stack(0, 0, $w - 40, false);
+            // sized to the content, at most 90% of the screen: taller content scrolls inside
             $sh = min($h * 0.9, $ch + $th + 34 + 28);
         }
         $sy = $y + $h - $sh * $this->k + $this->drag;
         $this->box = [$x, $sy, $w, $sh];
-        $this->stack($x + 20, $sy + 30 + $th, $w - 40);
+        $ph = $sh - $th - 62;
+        if ($ch > $ph + 0.5) {
+            $ph += 24; // scrolling content runs closer to the bottom edge
+        }
+        $pane->layout($x + 20, $sy + 30 + $th, $w - 40 + 14, max(0, $ph));
     }
 
     /** how far the sheet is shown: 0..1 (the backdrop fades with it while dragging) */
@@ -2564,6 +2914,17 @@ final class Sheet extends Overlay
         __ui_unclip();
     }
 
+    /** scrollables inside forget the drag the sheet took over */
+    private static function cancelDrags(array $kids): void
+    {
+        foreach ($kids as $k) {
+            if ($k instanceof \Phpn\Ui\Scrollable) {
+                $k->cancelDrag();
+            }
+            self::cancelDrags($k->children());
+        }
+    }
+
     /** a scrolled list under the finger keeps the drag for itself */
     private static function scrolledAt(array $kids, float $x, float $y): bool
     {
@@ -2587,7 +2948,7 @@ final class Sheet extends Overlay
         [$bx, $by, $bw, $bh] = $this->box;
         $persistent = $this->flag('persistent');
         if ($t === 'down' && !$persistent && $e['y'] >= $by && $e['x'] >= $bx && $e['x'] < $bx + $bw) {
-            $this->press = [$e['x'], $e['y'], self::scrolledAt($this->kids, $e['x'], $e['y'])];
+            $this->press = [$e['x'], $e['y'], self::scrolledAt($this->content(), $e['x'], $e['y'])];
             $this->lastY = $e['y'];
             $this->lastT = microtime(true);
             $this->vel = 0;
@@ -2597,6 +2958,7 @@ final class Sheet extends Overlay
             if (!$this->dragging && !$this->press[2] && $dy > 8 && $dy > abs($dx) * 1.5) {
                 $this->dragging = true; // the sheet follows the finger; children get no click
                 \Phpn\Ui\Gesture::$owner = $this;
+                self::cancelDrags($this->content());
                 \Phpn\Ui\Gesture::$scrolls++;
                 $app->stop($this->anim);
                 $this->k = 1.0;
@@ -3190,9 +3552,10 @@ final class Calendar extends Overlay
 // ===================================================================== tabs and navigation
 
 /** {tab "Home" icon=home}...{/tab} — child of tabs/bottom_nav */
-final class Tab extends Flex
+/** one tab's content: a column that keeps its own scroll position */
+final class Tab extends ScrollColumn
 {
-    protected function vertical(): bool { return true; }
+    protected function defaults(): array { return [0, 8, 'stretch']; }
 }
 
 /** {tabs bind=$i}{tab "All"}...{/tab}{tab "Done"}...{/tab}{/tabs} — value: tab index or value= */
@@ -3205,7 +3568,7 @@ final class Tabs extends Node
     public function set(array $p, array $kids): void
     {
         parent::set($p, $kids);
-        $this->grow = !empty($p['grow']) || true;
+        $this->grow = !empty($p['grow']) || !isset($p['height']); // height=: a fixed box, each tab scrolls inside
         if (array_key_exists('value', $p)) {
             $this->sel = $this->indexOf($p['value']);
         }
@@ -3215,7 +3578,7 @@ final class Tabs extends Node
     private function indexOf(mixed $v): int
     {
         foreach ($this->kids as $i => $k) {
-            if ($k instanceof Node && array_key_exists('value', $k->p) && (string)$k->p['value'] === (string)$v) {
+            if (($k instanceof Node || $k instanceof Tab) && array_key_exists('value', $k->p) && (string)$k->p['value'] === (string)$v) {
                 return $i;
             }
         }
@@ -3229,6 +3592,9 @@ final class Tabs extends Node
 
     public function measure(float $maxW): array
     {
+        if (isset($this->p['height'])) {
+            return [$maxW, (float)$this->p['height']];
+        }
         $c = $this->kids[$this->sel] ?? null;
         return [$maxW, 48 + ($c ? $c->measure($maxW)[1] : 0)];
     }
@@ -3299,7 +3665,7 @@ final class Tabs extends Node
             $this->ind = $from + ($i - $from) * $t;
         }, 'out');
         $k = $this->kids[$i];
-        $v = $k instanceof Node && array_key_exists('value', $k->p) ? $k->p['value'] : $i;
+        $v = ($k instanceof Node || $k instanceof Tab) && array_key_exists('value', $k->p) ? $k->p['value'] : $i;
         $this->p['value'] = $v;
         $this->fire('bind', $v);
         $this->fire('change', $v);
@@ -3493,7 +3859,7 @@ final class ImageCard extends Node
         $src = (string)($p['src'] ?? '');
         if ($src !== $this->src) {
             $this->src = $src;
-            $this->img = $src !== '' ? new \Phpn\Ui\Image($src) : null;
+            $this->img = $src !== '' ? Assets::image($src) : null;
         }
     }
 

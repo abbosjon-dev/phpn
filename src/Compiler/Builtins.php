@@ -64,7 +64,7 @@ final class Builtins
         'is_writable' => [1, 1], 'filesize' => [1, 1], 'filemtime' => [1, 1], 'mkdir' => [1, 4], 'rmdir' => [1, 2],
         'unlink' => [1, 2], 'rename' => [2, 3], 'copy' => [2, 3], 'touch' => [1, 3], 'scandir' => [1, 3], 'glob' => [1, 2],
         'realpath' => [1, 1], 'getcwd' => [0, 0], 'chdir' => [1, 1], 'sys_get_temp_dir' => [0, 0], 'tempnam' => [2, 2],
-        'pathinfo' => [1, 2], 'getenv' => [0, 2], 'sleep' => [1, 1],
+        'pathinfo' => [1, 2], 'getenv' => [0, 2], 'putenv' => [1, 1], 'sleep' => [1, 1],
         // regex
         'preg_replace' => [3, 5], 'preg_replace_callback' => [3, 6], 'preg_split' => [2, 4], 'preg_quote' => [1, 2],
         'preg_grep' => [2, 3],

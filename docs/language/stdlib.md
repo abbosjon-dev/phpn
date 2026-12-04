@@ -14,7 +14,7 @@ About 350 functions, written in C (`runtime/builtins.c`) or in PHP (`src/prelude
 | Files | `fopen/fgets/fwrite`, `file_get/put_contents`, `STDIN`, `glob`, `mkdir`, `unlink`, `scandir` |
 | Hashing/encoding | `md5`, `sha1`, `hash('sha256')`, `crc32`, `base64_*`, `urlencode`, `bin2hex` |
 | URL | `parse_url`, `parse_str`, `http_build_query` |
-| Processes | `pcntl_fork`, `posix_kill`, `getenv`, `usleep` |
+| Processes | `pcntl_fork`, `posix_kill`, `getenv`, `putenv`, `usleep` |
 | Network | `stream_socket_*`, `fsockopen`, `stream_select`, `curl_*` |
 | Other | `ctype_*`, `trigger_error`, `var_dump`, `print_r`, `var_export` |
 

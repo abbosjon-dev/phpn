@@ -1,0 +1,52 @@
+# Screenshots of the gallery: light, then dark mode (tap the moon in the app bar).
+#   phpn build main.php --ui headless -o /tmp/gallery-app
+#   PHPN_UI_SCRIPT=screenshots.txt PHPN_UI_SCALE=2 /tmp/gallery-app      (writes /tmp/claude-0/gallery/*.png)
+wait 100
+shot /tmp/claude-0/gallery/basics-light.png
+tap 150 728
+wait 300
+tap 200 162
+text Ada
+tap 200 579
+wait 200
+shot /tmp/claude-0/gallery/inputs-light.png
+key Escape
+tap 250 728
+wait 300
+tap 200 305
+wait 600
+shot /tmp/claude-0/gallery/sheet-light.png
+back
+wait 400
+tap 200 140
+wait 400
+shot /tmp/claude-0/gallery/dialog-light.png
+back
+wait 400
+tap 350 728
+wait 400
+shot /tmp/claude-0/gallery/lists-light.png
+tap 370 30
+wait 400
+shot /tmp/claude-0/gallery/lists-dark.png
+tap 250 728
+wait 300
+tap 200 305
+wait 600
+shot /tmp/claude-0/gallery/sheet-dark.png
+back
+wait 400
+tap 200 140
+wait 400
+shot /tmp/claude-0/gallery/dialog-dark.png
+back
+wait 400
+tap 150 728
+wait 300
+tap 200 579
+wait 200
+shot /tmp/claude-0/gallery/inputs-dark.png
+key Escape
+tap 50 728
+wait 300
+shot /tmp/claude-0/gallery/basics-dark.png

@@ -27,7 +27,8 @@ enum { T_NULL = 0, T_BOOL, T_INT, T_FLOAT, T_STRING, T_ARRAY, T_CLOSURE, T_OBJEC
        T_UNDEF, /* internal: marker for an uninitialized typed property / "default value" in named args */
        T_REF    /* internal: argument passed by reference (&) in a call (only inside argv) */ };
 
-typedef struct PBuf { size_t cap; size_t used; char data[]; } PBuf;
+/* string bytes: cap/used are 32-bit like Value.len (strings are limited to 4 GB) */
+typedef struct PBuf { uint32_t cap; uint32_t used; char data[]; } PBuf;
 typedef struct PArr PArr;
 typedef struct PClosure PClosure;
 typedef struct PObj PObj;
@@ -282,6 +283,8 @@ static inline Value phpn_float(double f) { Value v; v.t = T_FLOAT; v.len = 0; v.
 /* ---------- memory (runtime/gc.c) ---------- */
 void *phpn_alloc(size_t n);          /* scanned, zeroed block */
 void *phpn_alloc_atomic(size_t n);   /* contains no pointers (strings etc.) */
+void *phpn_alloc_entries(size_t n);  /* PEntry[] (zeroed): only typed key/value payloads are scanned */
+void *phpn_alloc_string(size_t n);   /* string buffer (PBuf): atomic; its last byte (NUL) keeps end pointers inside */
 void *phpn_realloc(void *p, size_t n);
 void phpn_free(void *p);
 void phpn_gc_init(void);
@@ -536,7 +539,22 @@ static inline int64_t phpn_shr_ii(int64_t a, int64_t b) {
 Value phpn_concat(Value a, Value b);
 Value phpn_concat_n(int n, Value *parts);
 Value phpn_concat_assign(Value *dst, Value b);
+Value phpn_concat_assign_n(Value *dst, int n, Value *parts); /* $x .= a . b . c without the temporary a . b . c */
 void phpn_str_append(Value *dst, const char *s, size_t n); /* .= with raw bytes, no temporary string */
+/* Appending to a string the caller owns exclusively: a builder that started from "" (phpn_str("", 0)) and that no
+ * other Value has seen yet. Growing reallocates the buffer in place or frees the old one at once (no garbage left
+ * for the GC). Never use it on a string that came from outside the builder (an argument, a variable, a constant). */
+void phpn_str_append_own_slow(Value *dst, const char *s, size_t n);
+Value phpn_str_own_finish(Value v); /* end of an owned builder: a small result is moved to an exact-size block */
+static inline void phpn_str_append_own(Value *dst, const char *s, size_t n) {
+    PBuf *b = dst->s;
+    size_t need = (size_t)dst->len + n;
+    if (__builtin_expect(dst->t == T_STRING && b->cap >= need && b->used == dst->len, 1)) {
+        if (n) { memcpy(b->data + dst->len, s, n); b->used = (uint32_t)need; dst->len = (uint32_t)need; }
+        return;
+    }
+    phpn_str_append_own_slow(dst, s, n);
+}
 
 int phpn_cmp_slow(Value a, Value b);
 static inline int phpn_cmp(Value a, Value b) {

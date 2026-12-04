@@ -654,6 +654,13 @@ abstract class Scrollable extends Widget
         });
     }
 
+    /** forget a drag that a parent took over (e.g. a sheet being dragged down) */
+    public function cancelDrag(): void
+    {
+        $this->dragY = null;
+        $this->dragging = false;
+    }
+
     /** event passed on to children */
     abstract protected function childEvent(array $e, App $app): bool;
 

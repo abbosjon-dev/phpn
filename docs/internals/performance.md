@@ -2,9 +2,9 @@
 
 How fast is a phpn binary compared with running the same file with `php`? The suite in
 [`bench/`](https://github.com/abbosjon-dev/phpn/tree/main/bench) answers this with eight small programs.
-Short version: phpn is **4–5× faster on function calls and numeric loops**, about **1.5–2× faster on
-arrays and objects**, and **slower than PHP (0.7–0.9×) on code that is mostly string, regex and JSON
-work done by builtins**. The WebAssembly build is slower than native PHP.
+Short version: phpn is **4–5× faster on function calls and numeric loops**, about **1.8–2.5× faster on
+arrays and objects**, and **about as fast as PHP (1.0–1.3×) on code that is mostly string, regex and
+JSON work done by builtins**. The WebAssembly build is slower than native PHP.
 
 ![Benchmark chart](../screenshots/bench.png)
 
@@ -77,28 +77,44 @@ Wall time, median of 9 runs (ratio vs PHP without JIT; >1 is faster than PHP):
 
 | Program | PHP 8.3.6 | PHP + JIT | phpn -O2 | phpn -O3 | phpn wasm (node) |
 |---|---:|---:|---:|---:|---:|
-| fib | 483 ms | 181 ms (2.7×) | 104 ms (**4.6×**) | 100 ms (4.8×) | 823 ms (0.59×) |
-| mandelbrot | 313 ms | 162 ms (1.9×) | 68 ms (**4.6×**) | 68 ms (4.6×) | 317 ms (0.99×) |
-| binary_trees | 700 ms | 593 ms (1.2×) | 348 ms (**2.0×**) | 348 ms (2.0×) | 1488 ms (0.47×) |
-| arrays | 485 ms | 401 ms (1.2×) | 310 ms (**1.6×**) | 309 ms (1.6×) | 993 ms (0.49×) |
-| sqlite | 314 ms | 312 ms (1.0×) | 346 ms (**0.91×**) | 326 ms (0.96×) | 1568 ms (0.20×) |
-| strings | 226 ms | 210 ms (1.1×) | 258 ms (**0.87×**) | 279 ms (0.81×) | 532 ms (0.42×) |
-| regex | 285 ms | 278 ms (1.0×) | 412 ms (**0.69×**) | 404 ms (0.71×) | 1801 ms (0.16×) |
-| json | 375 ms | 387 ms (0.97×) | 555 ms (**0.68×**) | 560 ms (0.67×) | 1476 ms (0.25×) |
-| **geometric mean** | 1.0× | **1.29×** | **1.49×** | **1.50×** | **0.38×** |
+| fib | 530 ms | 201 ms (2.6×) | 113 ms (**4.7×**) | 136 ms (3.9×) | 1197 ms (0.44×) |
+| mandelbrot | 366 ms | 166 ms (2.2×) | 79 ms (**4.6×**) | 78 ms (4.7×) | 362 ms (1.0×) |
+| binary_trees | 865 ms | 587 ms (1.5×) | 344 ms (**2.5×**) | 387 ms (2.2×) | 1543 ms (0.56×) |
+| arrays | 606 ms | 537 ms (1.1×) | 339 ms (**1.8×**) | 377 ms (1.6×) | 1009 ms (0.60×) |
+| sqlite | 367 ms | 324 ms (1.1×) | 296 ms (**1.2×**) | 336 ms (1.1×) | 1860 ms (0.20×) |
+| strings | 237 ms | 197 ms (1.2×) | 215 ms (**1.1×**) | 213 ms (1.1×) | 469 ms (0.51×) |
+| regex | 274 ms | 284 ms (0.96×) | 282 ms (**0.97×**) | 253 ms (1.1×) | 1381 ms (0.20×) |
+| json | 481 ms | 471 ms (1.0×) | 358 ms (**1.3×**) | 314 ms (1.5×) | 1091 ms (0.44×) |
+| **geometric mean** | 1.0× | **1.38×** | **1.90×** | **1.84×** | **0.44×** |
 
 Peak RSS:
 
 | Program | PHP 8.3.6 | PHP + JIT | phpn -O2 | phpn -O3 | phpn wasm (node) |
 |---|---:|---:|---:|---:|---:|
-| fib | 31.4 MB | 34.8 MB | 2.6 MB | 2.7 MB | 45.9 MB |
-| mandelbrot | 31.5 MB | 34.8 MB | 2.6 MB | 2.7 MB | 47.2 MB |
-| binary_trees | 43.4 MB | 46.7 MB | 44.5 MB | 44.6 MB | 105.8 MB |
-| arrays | 67.5 MB | 71.0 MB | 85.1 MB | 85.1 MB | 201.1 MB |
-| sqlite | 35.3 MB | 38.9 MB | 59.7 MB | 59.8 MB | 269.4 MB |
-| strings | 148.5 MB | 151.9 MB | 180.8 MB | 180.9 MB | 212.2 MB |
-| regex | 167.7 MB | 171.0 MB | 300.8 MB | 300.8 MB | 466.5 MB |
-| json | 147.4 MB | 150.8 MB | 329.7 MB | 329.7 MB | 410.3 MB |
+| fib | 31.9 MB | 35.2 MB | 2.7 MB | 2.6 MB | 46.0 MB |
+| mandelbrot | 31.8 MB | 35.1 MB | 2.6 MB | 2.7 MB | 47.6 MB |
+| binary_trees | 43.7 MB | 47.1 MB | 40.2 MB | 40.2 MB | 100.6 MB |
+| arrays | 67.8 MB | 71.4 MB | 83.6 MB | 83.7 MB | 163.9 MB |
+| sqlite | 35.6 MB | 39.1 MB | 50.0 MB | 49.9 MB | 267.9 MB |
+| strings | 148.8 MB | 152.3 MB | 129.8 MB | 129.9 MB | 179.5 MB |
+| regex | 168.0 MB | 171.4 MB | 210.4 MB | 210.5 MB | 316.4 MB |
+| json | 147.5 MB | 151.2 MB | 194.9 MB | 194.9 MB | 214.5 MB |
+
+PHP itself ran 5–20% slower in this run than in the previous one (e.g. `fib` 483 → 530 ms with the
+same PHP), which lifts every ratio a little; compare the milliseconds of the same column across runs
+with care. In repeated 5-run measurements of the three builtin-heavy programs, phpn -O2 came out at
+1.2–1.4× (`json`), 0.97–1.3× (`regex`) and 1.0–1.1× (`strings`) of PHP.
+
+### String, regex and JSON work (December 2026)
+
+Before → after for phpn -O2, from the previous `results.json` and this one (CPU-time ratios are less
+noisy than wall time on this VM):
+
+| Program | phpn wall | ratio vs PHP (wall) | ratio vs PHP (CPU) | phpn peak RSS |
+|---|---:|---:|---:|---:|
+| strings | 258 → 215 ms | 0.87× → 1.1× | 0.87× → 1.09× | 181 → 130 MB |
+| regex | 412 → 282 ms | 0.69× → 0.97× | 0.69× → 0.96× | 301 → 210 MB |
+| json | 555 → 358 ms | 0.68× → 1.3× | 0.69× → 1.41× | 330 → 195 MB |
 
 Binary size: about 400 KB (-O2) / 445 KB (-O3) per program, 590 KB with SQLite; wasm about 840 KB
 (+ JS glue), 3 MB with SQLite.
@@ -109,13 +125,16 @@ Binary size: about 400 KB (-O2) / 445 KB (-O3) per program, 590 KB with SQLite; 
   plain C (see [type inference](runtime.md#type-inference)): `fib` and `mandelbrot` are 4–5× faster than
   PHP and about 2× faster than PHP's tracing JIT. Object and array code (`binary_trees`, `arrays`) still
   goes through the generic `Value` type but avoids the interpreter: 1.5–2×.
-- **Where PHP wins.** `strings`, `regex` and `json` spend most of their time inside builtins, which in
-  PHP are mature C too, so compiling the PHP around them gains little. What is left is the memory
-  manager: these programs allocate millions of short strings and array entries. PHP frees them
-  immediately by reference counting into a fast free list; phpn allocates from a mark & sweep heap
-  (zeroing non-string blocks, tracing the live heap on every collection). This is also why peak RSS is
-  up to 2× PHP's for allocation-heavy programs: the GC lets the heap grow to about twice the live data
-  before collecting. Small programs, on the other hand, use 2.6 MB instead of PHP's 31 MB baseline.
+- **Builtin-heavy code.** `strings`, `regex` and `json` spend most of their time inside builtins,
+  which in PHP are mature C too, so compiling the PHP around them gains little; they are now roughly
+  at parity with PHP (`json` ahead). What decides them is the memory manager: these programs allocate
+  millions of short strings and array entries. PHP frees them at once by reference counting; phpn
+  uses a mark & sweep heap. The work described under *String, regex and JSON work* below cut the GC
+  share (finer size classes, precise scanning of array tables, string builders that free their old
+  buffers, bump allocation) and the per-call overhead of the builtins. Peak RSS is still about
+  1.25–1.3× PHP's for `json` and `regex` (the GC lets the heap grow to about twice the live data
+  before collecting) and below PHP's for `strings`. Small programs use 2.6 MB instead of PHP's 31 MB
+  baseline.
 - **`-O3` vs `-O2`**: no consistent difference; the default `-O2` is the right choice.
 - **The JIT** helps PHP only on `fib` and `mandelbrot`; on builtin-heavy programs it is neutral.
 - **WebAssembly** is 2–6× slower than native phpn. Reasons: the web build is linked with `ASYNCIFY`
@@ -151,3 +170,27 @@ the numbers above:
 | `md5()` / `sha1()` hex output without `sprintf` per byte; `str_replace` and `sprintf` append without temporary strings; `%d` uses the integer formatter; substring search uses `memchr` | `strings` 0.50 s → 0.26 s |
 | `json_encode` of floats in exponent form used `1.0E+25`; PHP prints `1.0e+25` | correctness |
 | `mt_srand($seed)` + `mt_rand()` / `rand()` / `shuffle()` now use PHP's Mersenne Twister and range reduction, so seeded sequences match PHP; `srand()` is an alias of `mt_srand()` | correctness (the `arrays` benchmark checksum differed) |
+
+### String, regex and JSON work
+
+A second round targeted the three builtin-heavy programs (before → after numbers are in
+[Results](#results)). Profiles showed 25–40% of their time in the GC, with most of the rest in
+allocation, `pcre2_match` setup and number formatting/parsing.
+
+| Change | Effect |
+|---|---|
+| GC: 28 size classes (16 B – 2 KB) instead of powers of two; pages carved from 2 MB chunks; page lookup through a two-level radix map instead of a hash; block index by multiplying with a reciprocal | less internal waste (peak RSS −30–40%), cheaper marking |
+| GC: array hash tables are a separate block kind scanned precisely (only each entry's string key and value pointer); string data is never scanned and carries no 8-byte slack | fewer words traced and fewer false roots |
+| GC: allocation takes a run of free blocks from one bitmap word and bumps a pointer; the collection check is inlined; marking prefetches the next blocks | allocation fast path of a few instructions; GC time on `json` ~140 → ~65 ms |
+| String builders that own their buffer (`.=` chains, `implode`, `str_replace`, `sprintf`, `json_encode`, `preg_replace(_callback)`, `json_decode` strings) grow it in place with `realloc` and free the old copy immediately; short results are trimmed to an exact-size copy | less garbage, fewer collections |
+| `$s .= a . b . c` compiles to one append of all parts (`phpn_concat_assign_n`) instead of building a temporary string | one copy instead of two |
+| PCRE2: compiled pattern, match data and a JIT stack are cached and reused; `pcre2_jit_match` is called directly for non-UTF patterns | less per-call setup in every `preg_*` call |
+| `json_decode`: short object keys are interned per call; members are collected first so arrays and objects are created with their exact size; integers up to 18 digits parsed without `strtod` | fewer allocations and hash lookups in `json_decode` |
+| Number formatting: integers via a two-digit table; shortest round-trip floats try the exact `d·10^k` cases first (checked identical to the previous output on 90M random doubles) | `json_encode` / string conversion of numbers faster |
+| `crc32()` slicing-by-8, `md5()` with unrolled rounds | `md5` was 20% of `strings` (callgrind); about 3× fewer instructions per block |
+| `json_decode` creates a `stdClass` after its first member's value, as PHP does | object ids (`#N` in `var_dump`) now match PHP in more cases |
+
+All changes were checked against PHP's output (test suite, `tests/fuzz.sh`, differential tests of
+`md5`/`crc32`/float formatting/`json_*`), under AddressSanitizer with `PHPN_GC_STRESS`, and on the web
+(wasm) and Windows targets. The new test `51_string_builders` covers builder growth across size
+classes.

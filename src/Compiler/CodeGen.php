@@ -1440,8 +1440,29 @@ final class CodeGen
         return [$e];
     }
 
-    /** @param A\Expr[] $parts */
-    private function concat(array $parts): string
+    /**
+     * $var .= a . b . c: the parts are appended to $var directly (phpn_concat_assign_n), without first building
+     * the right-hand side as a temporary string. Null if the right-hand side is not a concatenation.
+     */
+    private function concatAssign(string $ptr, A\Expr $value): ?string
+    {
+        if (!($value instanceof A\Interp) && !($value instanceof A\Binary && $value->op === '.')) {
+            return null;
+        }
+        $merged = $this->mergeConcatParts($this->flattenConcat($value));
+        if (count($merged) < 2) {
+            return null;
+        }
+        $c = array_map(fn ($p) => $this->expr($p), $merged);
+        [$pre, $c] = $this->ordered($merged, $c);
+        return self::wrap($pre, "phpn_concat_assign_n($ptr, " . count($c) . ', ' . $this->valueArray($c) . ')');
+    }
+
+    /**
+     * @param A\Expr[] $parts
+     * @return A\Expr[]
+     */
+    private function mergeConcatParts(array $parts): array
     {
         // merge adjacent literals
         $merged = [];
@@ -1453,7 +1474,13 @@ final class CodeGen
                 $merged[] = $p;
             }
         }
-        $merged = array_values($merged);
+        return array_values($merged);
+    }
+
+    /** @param A\Expr[] $parts */
+    private function concat(array $parts): string
+    {
+        $merged = $this->mergeConcatParts($parts);
         if ($merged === []) {
             return $this->strConst('');
         }
@@ -1620,6 +1647,12 @@ final class CodeGen
         }
         $r = $this->tmp();
         $p = $this->tmp();
+        if ($a->op === '.' && $a->target instanceof A\Variable) {
+            $direct = $this->concatAssign($this->var($a->target->name, 'ptr'), $a->value);
+            if ($direct !== null) {
+                return $direct;
+            }
+        }
         $rhs = $this->expr($a->value);
         if ($a->op === '.') {
             if ($a->target instanceof A\Variable) {
