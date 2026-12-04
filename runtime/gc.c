@@ -68,6 +68,12 @@ typedef struct { char *start; size_t size; uint8_t kind; bool marked; } Large;
 #define L1_SIZE ((size_t)1) /* 32-bit (WebAssembly): one level is enough */
 #endif
 static Page **page_l1[L1_SIZE];
+/* address bits only: Android's allocator tags heap pointers in the top byte (arm64 TBI) */
+#if UINTPTR_MAX > 0xFFFFFFFFu
+#define ADDR(a) ((uint64_t)(uintptr_t)(a) & 0x00FFFFFFFFFFFFFFull)
+#else
+#define ADDR(a) ((uint64_t)(uintptr_t)(a))
+#endif
 static Page **all_pages; /* every page, for sweep */
 static size_t n_pages, cap_pages;
 enum { K_SCAN, K_ATOMIC, K_ENTRIES, N_KINDS }; /* block contents: scanned word by word / no pointers / PEntry[] */
@@ -111,7 +117,7 @@ static void *xrealloc(void *p, size_t n) { p = realloc(p, n ? n : 1); if (!p) oo
 /* ---------------- page table ---------------- */
 
 static void page_map_insert(Page *pg) {
-    uint64_t k = (uint64_t)(uintptr_t)pg->base >> 16;
+    uint64_t k = ADDR(pg->base) >> 16;
     size_t hi = (size_t)(k >> L2_BITS);
     if (hi >= L1_SIZE) { fprintf(stderr, "phpn: heap address out of range\n"); exit(255); }
     if (!page_l1[hi]) {
@@ -128,12 +134,12 @@ static void page_map_insert(Page *pg) {
 
 /* index of the block that contains address a (a inside the page) */
 static inline size_t block_index(const Page *pg, uintptr_t a) {
-    return (size_t)(((uint64_t)(a - (uintptr_t)pg->base) * pg->inv) >> 32);
+    return (size_t)(((ADDR(a) - ADDR(pg->base)) * pg->inv) >> 32);
 }
 
 /* the page that contains address a (any address, not only page starts), or NULL */
 static inline Page *page_find(uintptr_t a) {
-    uint64_t k = (uint64_t)a >> 16;
+    uint64_t k = ADDR(a) >> 16;
     size_t hi = (size_t)(k >> L2_BITS);
     if (hi >= L1_SIZE) return NULL;
     Page **l2 = page_l1[hi];
