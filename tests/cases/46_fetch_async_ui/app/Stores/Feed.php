@@ -21,7 +21,7 @@ class Feed extends Store
         $this->loading = true;
         $this->frames = 0;
         echo "load: start\n";
-        http($this->server)->async()->get('/slow', ['ms' => 600, 'id' => 'feed'])
+        http($this->server)->async()->get('/slow', ['ms' => 2500, 'id' => 'feed'])
             ->then(function (array $r) {
                 $this->items[] = $r['id'];
                 echo 'loaded: ', $r['id'], ' (frames while loading: ', $this->frames >= 5 ? '5+' : $this->frames, ', taps: ', $this->taps, ")\n";

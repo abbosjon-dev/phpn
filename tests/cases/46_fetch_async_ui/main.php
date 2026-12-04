@@ -1,5 +1,5 @@
 <?php
-// phpn-test: server ../42_fetch_async/server.php — http()->async() in a UI app: while a slow request (600 ms) is in
+// phpn-test: server ../42_fetch_async/server.php — http()->async() in a UI app: while a slow request (2.5 s) is in
 // flight the loop keeps drawing (the spinner re-renders the page) and handling taps; the result lands in the store.
 
 use App\Stores\Feed;
