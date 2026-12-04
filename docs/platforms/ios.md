@@ -1,10 +1,11 @@
 # iOS
 
-!!! warning "Experimental — not yet tested on real hardware"
-    The iOS exporter, the UIKit host and the UI layer were written without access to a Mac.
-    The exported C sources are checked on Linux (they compile and the Tasks example runs with the headless
-    UI layer), but the Xcode project has not been built, and the app has not been run on a simulator or an
-    iPhone/iPad yet. Reports and fixes are welcome.
+!!! warning "Experimental — not yet tested on a real iPhone/iPad"
+    CI (macOS runner) exports `examples/tasks`, builds it with Xcode for the iOS simulator, installs and
+    launches it and takes a screenshot (below). Touch input and real devices have not been tested yet.
+    Reports and fixes are welcome.
+
+![Tasks app in the iOS simulator (CI)](../screenshots/tasks-ios.png){ width="300" }
 
 `phpn ios` does not build the app itself (that needs Apple's toolchain). It writes a ready-to-open Xcode project
 folder; this works on any OS, so the export can run on Linux and the build on a Mac.

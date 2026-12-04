@@ -166,7 +166,7 @@ Full project: [`examples/tasks`](examples/tasks); layout: [Project](docs/project
 | Android ARM64 | `phpn apk`, `phpn aab` | APK, AAB, static binary | 32/32 (qemu) |
 | Windows x64 | `--target windows-x64` | static `.exe` | 32/32 (wine) |
 | macOS | `phpn build main.php` | Mach-O | CI |
-| iOS (experimental) | `phpn ios` | Xcode project (XcodeGen), built on a Mac | not yet tested on hardware |
+| iOS (experimental) | `phpn ios` | Xcode project (XcodeGen), built on a Mac | CI: simulator build + launch |
 | Web | `--target web` | `.html` + `.js` + `.wasm` (canvas, IndexedDB, installable PWA) | 31/31 (node) |
 
 On ARM64/Windows, 4 tests are native-only (PostgreSQL/MySQL, `fork`); on the web, 5 (also sockets).
