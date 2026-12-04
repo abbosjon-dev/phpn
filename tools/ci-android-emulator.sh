@@ -201,8 +201,18 @@ adb_keyboard() {
   local src=${PHPN_ADB_KEYBOARD_APK:-https://github.com/senzhk/ADBKeyBoard/raw/master/ADBKeyboard.apk}
   local apk="$OUT/ADBKeyboard.apk"
   if [ -f "$src" ]; then cp "$src" "$apk"; else curl -fsSL --retry 2 -o "$apk" "$src" || return 1; fi
-  "$ADB" install -r "$apk" > /dev/null && "$ADB" shell ime enable com.android.adbkeyboard/.AdbIME > /dev/null \
-    && "$ADB" shell ime set com.android.adbkeyboard/.AdbIME > /dev/null
+  "$ADB" install -r "$apk" > /dev/null || return 1
+  # the input method service is registered a moment after the install ("Unknown input method" until then)
+  local i
+  for i in $(seq 1 20); do
+    if "$ADB" shell ime list -a -s 2> /dev/null | grep -q adbkeyboard; then
+      "$ADB" shell ime enable com.android.adbkeyboard/.AdbIME > /dev/null \
+        && "$ADB" shell ime set com.android.adbkeyboard/.AdbIME > /dev/null && return 0
+    fi
+    sleep 1
+  done
+  echo "ADBKeyBoard was installed but not listed as an input method after ${i}s"
+  return 1
 }
 
 if [ -n "${PHPN_EMU_SKIP_IME:-}" ]; then
