@@ -1,0 +1,132 @@
+name: Release
+
+# Pushing a tag such as v0.3.0 builds the Tasks example for every target and publishes a GitHub release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-mbstring gcc libpcre2-dev libsqlite3-dev libcurl4-openssl-dev libx11-dev
+      - name: Build
+        run: |
+          mkdir -p out
+          php bin/phpn build examples/tasks -o out/tasks
+          php bin/phpn build examples/tasks/server.php -o out/tasks-server
+          tar -C out -czf tasks-linux-x86_64.tar.gz tasks tasks-server
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: tasks-linux-x86_64.tar.gz }
+
+  windows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-mbstring gcc-mingw-w64-x86-64 zip
+      - name: PCRE2 and SQLite (mingw)
+        env: { PHPN_TARGET: windows-x64 }
+        run: |
+          curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz
+          bash tools/build-pcre2-android.sh pcre2-10.44
+          curl -sSLO https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && unzip -q sqlite-amalgamation-3460100.zip
+          bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
+      - name: Build
+        run: |
+          php bin/phpn build examples/tasks --target windows-x64 -o Tasks.exe
+          zip tasks-windows-x64.zip Tasks.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: tasks-windows-x64.zip }
+
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-gd
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+      - name: PCRE2 and SQLite (Android)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz
+          bash tools/build-pcre2-android.sh pcre2-10.44
+          curl -sSLO https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && unzip -q sqlite-amalgamation-3460100.zip
+          bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
+      - name: APK (debug-signed)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+          php bin/phpn apk examples/tasks -o tasks-android-arm64.apk --name Tasks --package com.example.tasks
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: tasks-android-arm64.apk }
+
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-gd fonts-dejavu-core zip
+      - uses: mymindstorm/setup-emsdk@v14
+      - name: PCRE2 and SQLite (wasm)
+        env: { PHPN_TARGET: web }
+        run: |
+          curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz
+          bash tools/build-pcre2-android.sh pcre2-10.44
+          curl -sSLO https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && unzip -q sqlite-amalgamation-3460100.zip
+          bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
+      - name: Build
+        run: |
+          php bin/phpn build examples/tasks --target web -o tasks-web/index.html
+          zip -r tasks-web.zip tasks-web
+      - uses: actions/upload-artifact@v4
+        with: { name: web, path: tasks-web.zip }
+
+  ios:
+    runs-on: ubuntu-24.04 # the export itself runs anywhere; the archive is opened with Xcode on a Mac
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-gd zip
+      - name: Export
+        run: |
+          curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz
+          php bin/phpn ios examples/tasks -o tasks-ios --name Tasks --bundle-id com.example.tasks --pcre2-src pcre2-10.44
+          zip -qr tasks-ios-xcode.zip tasks-ios
+      - uses: actions/upload-artifact@v4
+        with: { name: ios, path: tasks-ios-xcode.zip }
+
+  publish:
+    needs: [linux, windows, android, web, ios]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "phpn $GITHUB_REF_NAME" \
+            --notes "Tasks example built with phpn for Linux, Windows, Android, the web (PWA) and iOS (Xcode project, experimental)."

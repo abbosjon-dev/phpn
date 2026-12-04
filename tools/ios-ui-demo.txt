@@ -1,0 +1,22 @@
+# Scripted input for the Tasks example in the iOS simulator (CI): PHPN_UI_SCRIPT, coordinates in points
+wait 1500
+tap 354 727
+wait 700
+tap 200 590
+text Buy milk
+tap 200 724
+wait 900
+tap 354 727
+wait 700
+tap 200 590
+text Try phpn on iOS
+tap 200 724
+wait 900
+tap 354 727
+wait 700
+tap 200 590
+text Call the dentist
+tap 200 724
+wait 900
+tap 38 360
+wait 800

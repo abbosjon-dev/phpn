@@ -99,6 +99,68 @@ static void push_key(const char *key, const char *text, bool ctrl) {
     push(e);
 }
 
+/* ---------- PHPN_UI_SCRIPT: scripted input for automated runs (CI in the simulator) ----------
+ * Same commands as the headless backend (tap X Y, down/move/up X Y, text ..., key NAME, wait MS, back),
+ * coordinates in points. Events go into the same queue as real touches and keys. */
+
+static const char *script_key(const char *name) {
+    static const char *names[] = {"Enter", "Backspace", "Tab", "Escape", "Left", "Right", "Up", "Down", "Delete", "Home", "End"};
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (!strcmp(names[i], name)) return names[i];
+    return NULL;
+}
+
+static void *script_thread(void *arg) {
+    FILE *f = arg;
+    char line[4096];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char cmd[32] = "";
+        int off = 0;
+        double a = 0, b = 0;
+        if (sscanf(line, "%31s %n", cmd, &off) < 1 || cmd[0] == '#') continue;
+        const char *rest = line + off;
+        if (getenv("PHPN_UI_TRACE")) fprintf(stderr, "[ui] script: %s\n", line);
+        if (!strcmp(cmd, "tap") || !strcmp(cmd, "down") || !strcmp(cmd, "move") || !strcmp(cmd, "up")) {
+            sscanf(rest, "%lf %lf", &a, &b);
+            double s = screen_scale > 0 ? screen_scale : 1;
+            push_pointer(!strcmp(cmd, "tap") ? "down" : cmd, a * s, b * s);
+            if (!strcmp(cmd, "tap")) {
+                usleep(50000);
+                push_pointer("up", a * s, b * s);
+                push_pointer("move", -1000, -1000);
+            }
+        } else if (!strcmp(cmd, "text")) {
+            push_key(NULL, rest, false);
+        } else if (!strcmp(cmd, "key")) {
+            const char *k = script_key(rest);
+            if (k) push_key(k, NULL, false);
+        } else if (!strcmp(cmd, "wait")) {
+            sscanf(rest, "%lf", &a);
+            usleep((useconds_t)(a * 1000));
+            continue;
+        } else if (!strcmp(cmd, "back")) {
+            push_simple("back");
+        } else {
+            fprintf(stderr, "[ui] unknown script command: %s\n", line);
+        }
+        usleep(120000); /* let the app handle and draw each step, like a fast user */
+    }
+    fclose(f);
+    fprintf(stderr, "[ui] script finished\n");
+    return NULL;
+}
+
+static void start_script(void) {
+    const char *path = getenv("PHPN_UI_SCRIPT");
+    if (!path || !*path) return;
+    FILE *f = fopen(path, "r");
+    if (!f) { fprintf(stderr, "[ui] failed to open script: %s\n", path); return; }
+    pthread_t t;
+    pthread_create(&t, NULL, script_thread, f);
+    pthread_detach(t);
+}
+
 static UIColor *color_of(uint32_t p) {
     return [UIColor colorWithRed:((p >> 16) & 255) / 255.0 green:((p >> 8) & 255) / 255.0 blue:(p & 255) / 255.0 alpha:1.0];
 }
@@ -338,6 +400,7 @@ bool ui_plat_open(const char *title, int w, int h) {
     if (ok) ui_resize(pw, ph);
     else ui_resize((int)(w * ui_scale), (int)(h * ui_scale));
     if (getenv("PHPN_UI_TRACE")) fprintf(stderr, "[ui] iOS: %dx%d pixels, scale %.2f\n", ui_pw, ui_ph, ui_scale);
+    start_script();
     return ok;
 }
 
