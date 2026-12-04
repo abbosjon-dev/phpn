@@ -151,6 +151,7 @@ jobs:
       - name: Build (simulator)
         working-directory: build/ios-tasks
         run: |
+          set -o pipefail
           xcodegen
           xcodebuild -project Tasks.xcodeproj -scheme Tasks -sdk iphonesimulator -configuration Debug \
             -derivedDataPath dd CODE_SIGNING_ALLOWED=NO build | tail -40
