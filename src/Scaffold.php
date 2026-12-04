@@ -260,6 +260,10 @@ final class Scaffold
             $snake = $name;
             $studly = str_replace('_', '', ucwords($name, '_'));
             $migTable = preg_match('/^create_(\w+?)_table$/', $name, $mm) || preg_match('/_(?:to|from|in)_(\w+?)(?:_table)?$/', $name, $mm) ? $mm[1] : 'items';
+            // create_x_table: creates / drops the table; add_col_to_x_table: adds / drops a column
+            [$migUp, $migDown] = str_starts_with($name, 'create_') || !preg_match('/^add_(\w+?)_to_/', $name, $mc)
+                ? ["\$db->table('$migTable', id: 'pk', name: 'text', created: 'now');", "\$db->drop('$migTable');"]
+                : ["\$db->table('$migTable', {$mc[1]}: 'text');", "\$db->sql('ALTER TABLE $migTable DROP COLUMN {$mc[1]}');"];
             foreach (glob("$root/database/migrations/*_$name.php") ?: [] as $dup) {
                 throw new CompileError('migration already exists: ' . basename($dup));
             }
@@ -375,12 +379,12 @@ final class Scaffold
                 {
                     public function up(Db \$db): void
                     {
-                        \$db->table('$migTable', id: 'pk', name: 'text', created: 'now');
+                        $migUp
                     }
 
                     public function down(Db \$db): void
                     {
-                        \$db->drop('$migTable');
+                        $migDown
                     }
                 }
 

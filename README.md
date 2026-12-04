@@ -153,7 +153,7 @@ test('creates a task', function () {
 ```
 
 Generators: `phpn make:page`, `make:component`, `make:view`, `make:store`, `make:controller`, `make:model`,
-`make:migration`. Tests: `phpn test`. Hot reload: `phpn dev`.
+`make:migration`. Migrations: `phpn migrate`, `migrate:status`, `migrate:rollback`. Tests: `phpn test`. Hot reload: `phpn dev`.
 Full project: [`examples/tasks`](examples/tasks); layout: [Project](docs/project.md).
 
 ![Code and result](docs/screenshots/tasks-code.png)
@@ -162,9 +162,9 @@ Full project: [`examples/tasks`](examples/tasks); layout: [Project](docs/project
 
 | Target | Command | Output | Tests |
 |---|---|---|---|
-| Linux x86_64 | `phpn build main.php` | ELF | 35/35 (+ GC stress) |
+| Linux x86_64 | `phpn build main.php` | ELF | 36/36 (+ GC stress) |
 | Android ARM64 | `phpn apk`, `phpn aab` | APK, AAB, static binary | 31/31 (qemu) |
-| Windows x64 | `--target windows-x64` | static `.exe` | 31/31 (wine) |
+| Windows x64 | `--target windows-x64` | static `.exe` | 32/32 (wine) |
 | macOS | `phpn build main.php` | Mach-O | CI |
 | iOS (experimental) | `phpn ios` | Xcode project (XcodeGen), built on a Mac | not yet tested on hardware |
 | Web | `--target web` | `.html` + `.js` + `.wasm` (canvas, IndexedDB) | 30/30 (node) |

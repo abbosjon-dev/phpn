@@ -10,6 +10,9 @@
 | `phpn make:controller <Name>` | `app/Controllers/Name.php` (`Admin/User` — nested namespace) |
 | `phpn make:model <Name>` | `app/Models/Name.php` (`Phpn\Model`) → [Database](server/database.md#models) |
 | `phpn make:migration <name>` | `database/migrations/<date>_<name>.php` → [Migrations](server/database.md#migrations) |
+| `phpn migrate [dir] [--db path]` | Run pending migrations of the project → [Migration commands](server/database.md#commands) |
+| `phpn migrate:rollback [dir] [--db path]` | Undo the last batch of migrations |
+| `phpn migrate:status [dir] [--db path]` | List migrations with their batch: Ran / Pending |
 | `phpn run [file.php] [args]` | Compile and run (defaults to `main.php`) |
 | `phpn build [file.php] -o <name>` | Build a binary (`--target web` → `.html` + `.js` + `.wasm`, see [Web](platforms/web.md)) |
 | `phpn dev [-O1] [file.php]` | Rebuild on file change and restart while keeping state (`-O0` by default) → [Hot reload](tools/hot-reload.md) |

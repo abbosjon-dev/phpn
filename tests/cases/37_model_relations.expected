@@ -1,0 +1,18 @@
+2026_01_01_000001_create_projects_table: batch 1
+project_id tasks
+website tasks: 2
+  Design -> Website
+  Deploy (done) -> Website
+open: Design
+app tasks: Release
+brief: Mobile app / App
+no brief: NULL
+orphan project: NULL
+{"id":1,"name":"Website"}
+{"id":1,"project_id":1,"title":"Design","done":false}
+3 App
+deleted: 2, left: 1
+rolled back: 2026_01_01_000001_create_projects_table
+2026_01_01_000001_create_projects_table: batch pending
+migrated again: 2026_01_01_000001_create_projects_table
+projects: 0

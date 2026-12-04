@@ -11,6 +11,11 @@
 //   Task::all();  Task::find(3);  Task::where('done', false)->latest()->get();
 //   $t = Task::create(title: 'Buy milk');  $t->done = true;  $t->save();  $t->delete();
 //
+// Relations (methods of the model):
+//   public function tasks(): ModelQuery { return $this->hasMany(Task::class); }        // tasks.project_id
+//   public function project(): ?Project { return $this->belongsTo(Project::class); }   // $this->project_id
+//   public function profile(): ?Profile { return $this->hasOne(Profile::class); }      // profiles.user_id
+//
 // Migrations: database/migrations/2026_12_04_000001_create_tasks_table.php (phpn make:migration create_tasks_table)
 //   class CreateTasksTable extends Migration
 //   {
@@ -43,13 +48,25 @@ abstract class Model implements \JsonSerializable
         if (static::TABLE !== '') {
             return static::TABLE;
         }
-        $short = substr((string)strrchr('\\' . static::class, '\\'), 1);
-        $snake = strtolower((string)preg_replace('/(?<=[a-z0-9])([A-Z])/', '_$1', $short));
+        $snake = static::snakeName();
         return match (true) {
             str_ends_with($snake, 'y') && !preg_match('/[aeiou]y$/', $snake) => substr($snake, 0, -1) . 'ies',
             (bool)preg_match('/(s|x|z|ch|sh)$/', $snake) => $snake . 'es',
             default => $snake . 's',
         };
+    }
+
+    /** short class name in snake_case: OrderItem -> order_item */
+    public static function snakeName(): string
+    {
+        $short = substr((string)strrchr('\\' . static::class, '\\'), 1);
+        return strtolower((string)preg_replace('/(?<=[a-z0-9])([A-Z])/', '_$1', $short));
+    }
+
+    /** column that points at this model from another table: Project -> project_id */
+    public static function foreignKey(): string
+    {
+        return static::snakeName() . '_id';
     }
 
     public static function query(): ModelQuery
@@ -159,6 +176,45 @@ abstract class Model implements \JsonSerializable
         return $row !== null ? $this->fill($row) : $this;
     }
 
+    // ---- relations (called from the model's own methods) ----
+
+    /**
+     * one-to-many: rows of $related whose $foreignKey (default: project_id for Project) equals this id.
+     *   public function tasks(): ModelQuery { return $this->hasMany(Task::class); }
+     *   $project->tasks()->where('done', false)->get();   $project->tasks()->create(title: 'x');
+     */
+    protected function hasMany(string $related, string $foreignKey = '', string $localKey = 'id'): ModelQuery
+    {
+        $fk = $foreignKey !== '' ? $foreignKey : static::foreignKey();
+        $q = new ModelQuery($related, db()->from($related::table()));
+        return $q->where($fk, $this->$localKey)->withDefaults([$fk => $this->$localKey]);
+    }
+
+    /**
+     * one-to-one: the first row of $related whose $foreignKey equals this id (null if none).
+     *   public function profile(): ?Profile { return $this->hasOne(Profile::class); }
+     */
+    protected function hasOne(string $related, string $foreignKey = '', string $localKey = 'id'): ?Model
+    {
+        return $this->hasMany($related, $foreignKey, $localKey)->first();
+    }
+
+    /**
+     * inverse of hasMany / hasOne: the $related row whose $ownerKey equals this model's $foreignKey
+     * (default: project_id for Project); null if the key is empty or the row is missing.
+     *   public function project(): ?Project { return $this->belongsTo(Project::class); }
+     */
+    protected function belongsTo(string $related, string $foreignKey = '', string $ownerKey = 'id'): ?Model
+    {
+        $fk = $foreignKey !== '' ? $foreignKey : $related::foreignKey();
+        $val = $this->$fk;
+        if ($val === null || $val === 0 || $val === '') {
+            return null;
+        }
+        $q = new ModelQuery($related, db()->from($related::table()));
+        return $q->where($ownerKey, $val)->first();
+    }
+
     /** public properties as an array (also what json_encode / API responses use) */
     public function toArray(): array
     {
@@ -174,13 +230,29 @@ abstract class Model implements \JsonSerializable
 /** Query builder that returns models: Task::where('done', false)->latest()->page(2)->get() */
 final class ModelQuery
 {
-    public function __construct(private string $model, private Query $q)
+    /** @param array<string, mixed> $defaults column values create() adds (set by hasMany: the foreign key) */
+    public function __construct(private string $model, private Query $q, private array $defaults = [])
     {
     }
 
     private function with(Query $q): ModelQuery
     {
-        return new ModelQuery($this->model, $q);
+        return new ModelQuery($this->model, $q, $this->defaults);
+    }
+
+    public function withDefaults(array $defaults): ModelQuery
+    {
+        return new ModelQuery($this->model, $this->q, $defaults + $this->defaults);
+    }
+
+    /** inserts a model with the query's defaults: $project->tasks()->create(title: 'x') sets project_id */
+    public function create(...$data): Model
+    {
+        if (count($data) === 1 && isset($data[0]) && is_array($data[0])) {
+            $data = $data[0];
+        }
+        $cls = $this->model;
+        return $cls::create($this->defaults + $data);
     }
 
     public function where(string|array $col, mixed $op = null, mixed $val = "\0phpn:none"): ModelQuery
@@ -297,10 +369,14 @@ final class Migrator
             if (isset($done[$name])) {
                 continue;
             }
-            $db->transaction(function (Db $db) use ($name, $batch) {
-                (self::$migrations[$name])()->up($db);
-                $db->sql('INSERT INTO migrations (name, batch) VALUES (?, ?)', [$name, $batch]);
-            });
+            try {
+                $db->transaction(function (Db $db) use ($name, $batch) {
+                    (self::$migrations[$name])()->up($db);
+                    $db->sql('INSERT INTO migrations (name, batch) VALUES (?, ?)', [$name, $batch]);
+                });
+            } catch (\Throwable $e) {
+                throw new \RuntimeException("migration $name failed: " . $e->getMessage(), 0, $e);
+            }
             $ran[] = $name;
         }
         return $ran;
@@ -321,6 +397,22 @@ final class Migrator
                 $db->sql('DELETE FROM migrations WHERE name = ?', [$name]);
             });
             $out[] = $name;
+        }
+        return $out;
+    }
+
+    /**
+     * every known migration (registered files and names recorded in the database), in run order
+     * @return list<array{name: string, batch: ?int, file: bool}> batch null = pending; file false = file is missing
+     */
+    public static function status(Db $db): array
+    {
+        $done = self::applied($db);
+        $names = array_unique(array_merge(array_keys(self::$migrations), array_keys($done)));
+        sort($names);
+        $out = [];
+        foreach ($names as $name) {
+            $out[] = ['name' => $name, 'batch' => $done[$name] ?? null, 'file' => isset(self::$migrations[$name])];
         }
         return $out;
     }

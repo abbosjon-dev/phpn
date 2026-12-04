@@ -81,6 +81,56 @@ A model is `JsonSerializable`: a controller can return `Task`, `?Task` or `list<
 
 `make:model Name` creates `app/Models/Name.php`.
 
+### Relations
+
+A relation is a model method that returns `hasMany()`, `hasOne()` or `belongsTo()`. Foreign keys follow the
+`<snake_case model>_id` convention (`Project` → `project_id`); pass another column name as the second argument.
+
+```php
+class Project extends Model
+{
+    public string $name = '';
+
+    public function tasks(): ModelQuery                  // tasks.project_id = $this->id
+    {
+        return $this->hasMany(Task::class);
+    }
+
+    public function brief(): ?Brief                      // first briefs row with owner = $this->id
+    {
+        return $this->hasOne(Brief::class, 'owner');
+    }
+}
+
+class Task extends Model
+{
+    public int $project_id = 0;
+    public string $title = '';
+
+    public function project(): ?Project                  // projects.id = $this->project_id
+    {
+        return $this->belongsTo(Project::class);
+    }
+}
+```
+
+```php
+$project->tasks()->get();                               // list<Task>
+$project->tasks()->where('done', false)->latest()->count();
+$project->tasks()->create(title: 'Deploy');             // project_id is filled in
+$task->project()?->name;                                // null when project_id is 0 or the row is gone
+```
+
+| Method | Returns | Keys (defaults) |
+|---|---|---|
+| `hasMany(Class, foreignKey, localKey)` | `ModelQuery` (chain `where`, `latest`, `count`, `create` …) | `foreignKey` = `<this model>_id`, `localKey` = `id` |
+| `hasOne(Class, foreignKey, localKey)` | `?Class` (first match) | as `hasMany` |
+| `belongsTo(Class, foreignKey, ownerKey)` | `?Class` | `foreignKey` = `<related model>_id`, `ownerKey` = `id` |
+
+Relations are plain queries run when the method is called: there is no eager loading and no caching (in a loop
+over many rows each call is one query). Relation methods are ordinary methods, so they are not part of
+`toArray()` / JSON output. The return type `ModelQuery` is `Phpn\ModelQuery` (`use Phpn\ModelQuery;`).
+
 ## Migrations
 
 Schema changes live in `database/migrations/`, one class per file. Files run in name order (the name starts with a
@@ -115,7 +165,37 @@ class CreateTasksTable extends Migration
 ```
 
 `up()` runs in a transaction. `$db->table()` (column types above), `$db->drop()` and `$db->sql()` are available.
-`Phpn\Migrator::rollback(db())` undoes the last batch.
+`make:migration add_<column>_to_<table>_table` creates a migration that adds a text column and drops it in `down()`.
+
+### Commands
+
+Migrations can also be applied by hand, without starting the app or the server:
+
+```bash
+phpn migrate                    # run pending migrations (one batch)
+phpn migrate:status             # every migration: batch number and Ran / Pending
+phpn migrate:rollback           # undo the last batch (calls down() in reverse order)
+phpn migrate path/to/project --db /var/lib/tasks.db
+```
+
+```
+Database: tasks.db
+Migration                                  Batch  Status
+2026_12_04_000001_create_tasks_table       1      Ran
+2026_12_04_080718_add_tags_to_tasks_table         Pending
+
+1 ran, 1 pending.
+```
+
+The project is the given directory or the nearest one with `phpn.json`. The database is `--db` (relative to the
+current directory; a DSN such as `pgsql:...` works too), otherwise `PHPN_DB`, otherwise the `db: '...'` argument of
+`new Server(...)` in `server.php`, otherwise `app.db` — the last three relative to the project directory (the server
+and `db()` open their file relative to the directory they are started in, normally the project root). The command
+compiles a small program with the project's migrations, so `up()`/`down()` run exactly as in the app. A failed
+migration prints its name and the error and exits with code 1; the migrations before it stay applied.
+
+From code: `Phpn\Migrator::migrate(db())`, `Phpn\Migrator::rollback(db())`, `Phpn\Migrator::status(db())`
+(list of `['name' => ..., 'batch' => ?int, 'file' => bool]`).
 
 ## PDO
 
