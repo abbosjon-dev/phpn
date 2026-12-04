@@ -35,7 +35,7 @@
 |---|---|
 | `--target` | `native` (default), `android-arm64`, `android-x86_64`, `windows-x64`, `web` |
 | `--ui` | `x11`, `headless`, `win32`, `cocoa`, `web` |
-| `-O0` … `-O3` | C optimization level |
+| `-O0` … `-O3`, `-Os`, `-Oz` | C optimization level (default `-O2`; `--target web`: `-O3`, put `-Oz` after `--target web` for the smallest `.wasm`) |
 | `--cc` | C compiler |
 | `-v` | Print executed commands |
 

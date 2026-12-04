@@ -78,21 +78,61 @@ Console programs and `.js` output (`-o app.js`) get no PWA files.
 
 ![Tasks as an installed app, reloaded offline](../screenshots/tasks-pwa.png)
 
-## Download size
+## Download size and speed
 
-Web builds are optimized for size: the program and runtime are compiled with `-Oz` (wasm-opt runs at the same
-level), and the page's JavaScript is minified by Closure Compiler and contains no node.js support. `examples/tasks`:
+Web builds are compiled with `-O3` by default: the program, the runtime and the wasm-opt pass that runs at link
+time. The page's JavaScript is minified by Closure Compiler and contains no node.js support. `-Oz` is still one
+flag away when the download matters more than CPU time:
 
-| | `-O2`, full fonts | `-Oz`, full fonts | now (`-Oz`, font subsets) |
-|---|---|---|---|
-| `index.wasm` | 7.51 MB (2.62 MB gzip) | 6.74 MB (2.40 MB gzip, 1.68 MB brotli) | 5.65 MB (1.89 MB gzip, 1.33 MB brotli) |
-| `index.js` | 117 KB (32 KB gzip) | 58 KB (22 KB gzip) | 58 KB (22 KB gzip) |
+```bash
+phpn build main.php --target web -Oz -o dist/index.html   # smallest .wasm (the -O flag goes after --target web)
+```
 
-`-Oz` was not measurably slower than `-O2` in a CPU benchmark (loops, arrays, strings, recursion, `usort`). Pass
-`-O2`/`-O3` after `--target web` to optimize for speed instead. `phpn dev` (`-O0`) and `PHPN_WEB_DEBUG=1` skip
-Closure Compiler. Most of the code is ASYNCIFY instrumentation (needed by the blocking event loop and the GC's stack
-scan, see below), so `-sASYNCIFY_IGNORE_INDIRECT` or an `ASYNCIFY_ONLY` list are not used — they would break the
-event loop. The `.wasm` is stored uncompressed (the fonts too), so serve it with gzip or brotli.
+`examples/tasks` (font subsets):
+
+| | `-O3` (default) | `-Oz` |
+|---|---|---|
+| `index.wasm` | 7.06 MB (2.32 MB gzip, 1.56 MB brotli) | 6.04 MB (1.98 MB gzip, 1.37 MB brotli) |
+| `index.js` | 61 KB (23 KB gzip) | 60 KB (23 KB gzip) |
+
+Size and speed of the [benchmark](../internals/performance.md) programs (wasm under node 22, median of 7
+interleaved runs, geometric mean over the 8 programs; sizes are for a program without SQLite):
+
+| Level | `.wasm` | gzip | brotli | speed vs `-Oz` | `fib` | `mandelbrot` | `binary_trees` | `json` | `strings` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `-Oz` | 715 KB | 227 KB | 182 KB | 1.00× | 844 ms | 324 ms | 1480 ms | 1034 ms | 466 ms |
+| `-Os` | 743 KB | 240 KB | 192 KB | 1.18× | 370 ms | 211 ms | 1212 ms | 994 ms | 518 ms |
+| `-O2` | 782 KB | 248 KB | 200 KB | 1.20× | 370 ms | 221 ms | 1288 ms | 975 ms | 528 ms |
+| `-O3` | 782 KB | 253 KB | 201 KB | **1.29×** | 369 ms | 223 ms | 1172 ms | 875 ms | 429 ms |
+
+`-O3` is 1.45–2.3× faster than `-Oz` on numeric code (`fib`, `mandelbrot`: `-Oz` keeps the call overhead of tiny
+helpers) and 5–20% faster on object, array and string code (1.29–1.39× in geometric mean over several runs),
+for a 10–13% bigger download; `-O2` is as big as `-O3` and slower, `-Os` is 4% bigger than `-Oz` for small
+programs but as big as `-O3` for an app. Compiling only the runtime with `-Oz` and the program with `-O3` saved
+little for an app (the program and the UI library are most of the code) and lost half of the gain.
+
+Flags that were measured and are **not** used (all within ±5% of `-O3`, the noise level of the machine): `-flto`
+(+6% size), `-msimd128`, `-sMALLOC=mimalloc` (+14% size) and `-sMALLOC=emmalloc`, `-sINITIAL_MEMORY=64MB`
+(memory still grows on demand: `-sALLOW_MEMORY_GROWTH`).
+
+**ASYNCIFY** is the biggest remaining cost: linking the same programs without it makes them about 1.8× faster
+and 25% smaller (only `fib`/`mandelbrot` still run: the GC needs it). It cannot be narrowed safely:
+
+- the GC calls `emscripten_scan_registers` (it unwinds the whole stack to see pointers held in wasm locals) from
+  every allocation, so almost every function can be on the stack during an unwind;
+- even without that, every function that makes an indirect call (closures, methods, callbacks, destructors) has to
+  be instrumented, because a callback may block (`http()` in a click handler, a generator's `yield`): an
+  `ASYNCIFY_ADVISE` build instruments ~440 of ~760 functions either way;
+- `-sASYNCIFY_IGNORE_INDIRECT` (or an `ASYNCIFY_ONLY` list) is ~1.35× faster but crashes as soon as a collection
+  runs inside a callback (e.g. the SQLite program), so it is not used.
+
+[JSPI](https://github.com/WebAssembly/js-promise-integration) (`-sJSPI`) would remove most of this cost (code that
+does not suspend runs uninstrumented), but it needs a different GC root scan and generator implementation
+(`emscripten_scan_registers` and emscripten fibers are ASYNCIFY-only), node 22 has it only behind
+`--experimental-wasm-jspi`, and not every browser ships it, so phpn stays on ASYNCIFY for now.
+
+`phpn dev` (`-O0`) and `PHPN_WEB_DEBUG=1` skip Closure Compiler. The `.wasm` is stored uncompressed (the fonts too),
+so serve it with gzip or brotli.
 
 **Fonts.** UI apps embed DejaVu Sans and DejaVu Sans Bold. By default these are subsets
 (`runtime/web/DejaVuSans*-subset.ttf`, 407 KB / 222 KB gzip for both instead of 1.47 MB / 736 KB): Latin (with

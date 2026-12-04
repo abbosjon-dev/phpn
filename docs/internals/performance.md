@@ -46,7 +46,7 @@ produced identical output on all engines.
 | PHP + JIT | `php -d opcache.enable_cli=1 -d opcache.jit=tracing -d opcache.jit_buffer_size=64M program.php` |
 | phpn -O2 | `phpn build program.php -O2` (the default level), then `./program` |
 | phpn -O3 | `phpn build program.php -O3` |
-| phpn wasm | `phpn build program.php --target web` (`-Oz`, the web default), run with `node` (`PHPN_WEB_NODE=1`) |
+| phpn wasm | `phpn build program.php --target web` (`-O3`, the web default), run with `node` (`PHPN_WEB_NODE=1`) |
 
 ## Method
 
@@ -77,15 +77,19 @@ Wall time, median of 9 runs (ratio vs PHP without JIT; >1 is faster than PHP):
 
 | Program | PHP 8.3.6 | PHP + JIT | phpn -O2 | phpn -O3 | phpn wasm (node) |
 |---|---:|---:|---:|---:|---:|
-| fib | 530 ms | 201 ms (2.6×) | 113 ms (**4.7×**) | 136 ms (3.9×) | 1197 ms (0.44×) |
-| mandelbrot | 366 ms | 166 ms (2.2×) | 79 ms (**4.6×**) | 78 ms (4.7×) | 362 ms (1.0×) |
-| binary_trees | 865 ms | 587 ms (1.5×) | 344 ms (**2.5×**) | 387 ms (2.2×) | 1543 ms (0.56×) |
-| arrays | 606 ms | 537 ms (1.1×) | 339 ms (**1.8×**) | 377 ms (1.6×) | 1009 ms (0.60×) |
-| sqlite | 367 ms | 324 ms (1.1×) | 296 ms (**1.2×**) | 336 ms (1.1×) | 1860 ms (0.20×) |
-| strings | 237 ms | 197 ms (1.2×) | 215 ms (**1.1×**) | 213 ms (1.1×) | 469 ms (0.51×) |
-| regex | 274 ms | 284 ms (0.96×) | 282 ms (**0.97×**) | 253 ms (1.1×) | 1381 ms (0.20×) |
-| json | 481 ms | 471 ms (1.0×) | 358 ms (**1.3×**) | 314 ms (1.5×) | 1091 ms (0.44×) |
-| **geometric mean** | 1.0× | **1.38×** | **1.90×** | **1.84×** | **0.44×** |
+| fib | 530 ms | 201 ms (2.6×) | 113 ms (**4.7×**) | 136 ms (3.9×) | 358 ms (1.4×) |
+| mandelbrot | 366 ms | 166 ms (2.2×) | 79 ms (**4.6×**) | 78 ms (4.7×) | 198 ms (1.7×) |
+| binary_trees | 865 ms | 587 ms (1.5×) | 344 ms (**2.5×**) | 387 ms (2.2×) | 1246 ms (0.62×) |
+| arrays | 606 ms | 537 ms (1.1×) | 339 ms (**1.8×**) | 377 ms (1.6×) | 665 ms (0.68×) |
+| sqlite | 367 ms | 324 ms (1.1×) | 296 ms (**1.2×**) | 336 ms (1.1×) | 1416 ms (0.22×) |
+| strings | 237 ms | 197 ms (1.2×) | 215 ms (**1.1×**) | 213 ms (1.1×) | 318 ms (0.64×) |
+| regex | 274 ms | 284 ms (0.96×) | 282 ms (**0.97×**) | 253 ms (1.1×) | 1366 ms (0.20×) |
+| json | 481 ms | 471 ms (1.0×) | 358 ms (**1.3×**) | 314 ms (1.5×) | 667 ms (0.54×) |
+| **geometric mean** | 1.0× | **1.38×** | **1.90×** | **1.84×** | **0.59×** |
+
+The wasm column comes from a separate run (`php bench/run.php --engines php,wasm --runs 9`, after the web
+default changed from `-Oz` to `-O3`); its ratios are against PHP in that run (PHP `fib` 502 ms, `json` 362 ms…).
+The same column was 0.44× with `-Oz` in the full run above.
 
 Peak RSS:
 
@@ -116,8 +120,8 @@ noisy than wall time on this VM):
 | regex | 412 → 282 ms | 0.69× → 0.97× | 0.69× → 0.96× | 301 → 210 MB |
 | json | 555 → 358 ms | 0.68× → 1.3× | 0.69× → 1.41× | 330 → 195 MB |
 
-Binary size: about 400 KB (-O2) / 445 KB (-O3) per program, 590 KB with SQLite; wasm about 840 KB
-(+ JS glue), 3 MB with SQLite.
+Binary size: about 400 KB (-O2) / 445 KB (-O3) per program, 590 KB with SQLite; wasm about 780 KB
+with `-O3` (715 KB with `-Oz`; + JS glue), 2.9 MB with SQLite.
 
 ## Reading the numbers
 
@@ -138,11 +142,15 @@ Binary size: about 400 KB (-O2) / 445 KB (-O3) per program, 590 KB with SQLite; 
 - **`-O3` vs `-O2`**: no consistent difference; the default `-O2` is the right choice.
 - **The JIT** helps PHP only on `fib` and `mandelbrot`; on builtin-heavy programs it is neutral.
 - **WebAssembly** is 2–6× slower than native phpn. Reasons: the web build is linked with `ASYNCIFY`
-  (the blocking event loop and the GC's stack scan need it), which instruments functions that may
-  unwind; it is optimized for size (`-Oz`); and V8's wasm code is slower than GCC's native code.
-  On `fib`, building with `-Os` or `-O3` instead of `-Oz` made the wasm about 2× faster for a 3–8%
-  bigger `.wasm`; on the allocation-heavy programs the difference was within noise. `phpn build
-  --target web -O3` keeps the level you pass.
+  (the blocking event loop, `http()`, generators and the GC's stack scan need it), which instruments
+  most functions — linking without it is ~1.8× faster, but it cannot be narrowed safely (see
+  [Web: download size and speed](../platforms/web.md#download-size-and-speed)); and V8's wasm code is
+  slower than GCC's native code. The web default is `-O3`: 1.3× faster than the former `-Oz` in
+  geometric mean (`fib` 2.3×, `mandelbrot` 1.45×) for a 10–13% bigger `.wasm`; `-Oz` after
+  `--target web` still gives the smallest download. On the allocation-heavy programs, the GC used to
+  call `setjmp` in wasm too: emscripten then routes every call in that function through a JavaScript
+  `invoke_*` trampoline, which made `-O2` builds (where the mark loop is inlined there) 2× slower; the
+  web build no longer does that.
 
 ## Caveats
 

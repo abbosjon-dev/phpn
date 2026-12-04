@@ -196,9 +196,10 @@ final class Driver
             }
             $this->cc = $emcc;
             if ($this->optLevel === '-O2') {
-                // the download size matters more than the last few percent of speed: -Oz makes the .wasm
-                // ~12% smaller (examples/tasks: 7.5 -> 6.6 MB) with no measurable slowdown
-                $this->optLevel = '-Oz';
+                // -O3 (clang and wasm-opt) is ~1.35x faster than -Oz on bench/ (2-3x on numeric code: fib,
+                // mandelbrot) for a ~13% bigger download (examples/tasks: 1.37 -> 1.55 MB brotli); -O2 is as
+                // big and slower, -Os/-Oz only save size. `phpn build --target web -Oz` for the smallest .wasm
+                $this->optLevel = '-O3';
             }
         }
         $this->target = $target;
