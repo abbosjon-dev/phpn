@@ -163,9 +163,9 @@ Full project: [`examples/tasks`](examples/tasks); layout: [Project](docs/project
 | Target | Command | Output | Tests |
 |---|---|---|---|
 | Linux x86_64 | `phpn build main.php` | ELF | 42/42 (+ GC stress) |
-| Android ARM64 | `phpn apk`, `phpn aab` | APK, AAB, static binary | 35/35 (qemu) |
-| Windows x64 | `--target windows-x64` | static `.exe` | 35/35 (wine) |
-| macOS | `phpn build main.php` | Mach-O | 38/38 (CI) |
+| Android ARM64 | `phpn apk`, `phpn aab` | APK, AAB, static binary | 38/38 (qemu) |
+| Windows x64 | `--target windows-x64` | static `.exe` | 38/38 (wine) |
+| macOS | `phpn build main.php` | Mach-O | 41/41 (CI) |
 | iOS (experimental) | `phpn ios` | Xcode project (XcodeGen), built on a Mac | CI: simulator build + launch |
 | Web | `--target web` | `.html` + `.js` + `.wasm` (canvas, IndexedDB, installable PWA) | 37/37 (node) |
 
