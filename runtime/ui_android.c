@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -174,8 +175,13 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     if (app_running) return; /* runtime state is global — the program runs once per process */
     app_running = true;
     if (pipe(cmd_pipe) != 0) LOGI("pipe: %s", strerror(errno));
-    if (act->internalDataPath) setenv("TMPDIR", act->internalDataPath, 1);
     redirect_stdio();
+    if (act->internalDataPath) {
+        mkdir(act->internalDataPath, 0700); /* not created until first use on some versions */
+        setenv("TMPDIR", act->internalDataPath, 1);
+        /* relative paths (app.db, caches) live in the app's private files dir, as on iOS (Documents) and web (/data) */
+        if (chdir(act->internalDataPath) != 0) LOGI("chdir(%s): %s", act->internalDataPath, strerror(errno));
+    }
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 16 << 20); /* 16 MB for deep recursion */
