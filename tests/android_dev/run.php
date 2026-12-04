@@ -136,7 +136,7 @@ if ($filter === '' || str_contains('loader', $filter)) {
     [$h, $pipes, $cmd] = harness($harnessBin('sess-1'), $data);
 
     $o = $cmd('start');
-    check(has($o, 'v1: create #1', 'v1: resume', 'v1: queue 0x51', 'v1: window 0x77', 'v1: program starts, taps=0'),
+    check(has($o, 'v1: create #1', 'v1: resume', 'v1: queue 0x51', 'v1: window 0x77', 'v1: rect 0,66,1080,2208', 'v1: program starts, taps=0'),
         'bundled build starts, gets the input queue and the window', implode("\n", $o));
     $cmd('tap');
     $o = $cmd('tap');
@@ -145,8 +145,8 @@ if ($filter === '' || str_contains('loader', $filter)) {
     publish($serve, 'sess-2', "$tmp/v2.so");
     $o = $cmd('wait sess-2');
     check(has($o, 'v1: queue gone 0x51', 'v1: window gone 0x77', 'v1: destroy', 'v1: program ends, taps=2',
-        'v2: create #1', 'v2: resume', 'v2: queue 0x51', 'v2: window 0x77', 'v2: program starts, taps=2', 'running sess-2'),
-        'new build swapped in: window and queue handed over, state kept', implode("\n", $o));
+        'v2: create #1', 'v2: resume', 'v2: queue 0x51', 'v2: window 0x77', 'v2: rect 0,66,1080,2208', 'v2: program starts, taps=2', 'running sess-2'),
+        'new build swapped in: window, queue and content rect handed over, state kept', implode("\n", $o));
     check(before($o, 'v1: program ends, taps=2', 'v2: create #1') && before($o, 'v2: queue 0x51', 'v2: window 0x77'),
         'the old program ends before the new one starts', implode("\n", $o));
     $o = $cmd('tap');

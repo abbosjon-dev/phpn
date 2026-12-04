@@ -51,6 +51,9 @@ scripts with `PHPN_TARGET=android-x86_64` (output: `~/.cache/phpn/android-x86_64
 | Console | Java Activity + JNI, output shown on screen |
 
 UI backend: software renderer + ANativeWindow, touch, on-screen keyboard, dpi, back button, stdout → logcat.
+The UI is laid out in the activity's content rect (the screen without the status and navigation bars, and without
+the on-screen keyboard); the bars' areas repeat the UI's edge pixels. Each change is logged
+(`UI: WxH pixels at X,Y, density D`, tag `phpn`).
 Font: Roboto. The `INTERNET` permission is added automatically when the network is used. Extra permissions: `--permission CAMERA`.
 
 `tools/apk-info.sh app.apk` shows APK contents and signature.
@@ -71,7 +74,7 @@ with `reactivecircus/android-emulator-runner` and runs `tools/ci-android-emulato
    the state (the selected filter) and the process were kept.
 
 Screenshots, logcat and the dev server log are uploaded as the `android-emulator` artifact. Taps are in the app's
-logical pixels (dp) and mapped with the density and window position the app logs (`UI: WxH pixels, density D`);
+logical pixels (dp) and mapped with the density and position the app logs (`UI: WxH pixels at X,Y, density D`);
 the layout was measured with the headless backend. The script works against any device or emulator:
 
 ```bash

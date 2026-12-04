@@ -9,7 +9,7 @@
 #   env: ADB (default: adb from PATH or the SDK), PHPN_TARGET (dev target, default android-x86_64), PHPN_EMU_SKIP_RELOAD=1
 # Needs php with gd (pixel checks), adb with one device. Screenshots, logcat and the dev log go to out-dir.
 # Taps are given in the app's logical pixels (dp): the layout of examples/tasks, measured with the headless backend
-# (bin/phpn build examples/tasks --ui headless; PHPN_UI_SCRIPT) — the sheet is anchored to the bottom of the window.
+# (bin/phpn build examples/tasks --ui headless; PHPN_UI_SCRIPT) — the sheet is anchored to the bottom of the UI.
 set -uo pipefail
 
 APK=${1:?usage: tools/ci-android-emulator.sh <tasks.apk> [out-dir]}
@@ -48,27 +48,24 @@ shot() { "$ADB" exec-out screencap -p > "$OUT/$1" && echo "screenshot: $OUT/$1";
 
 phpn_log() { "$ADB" logcat -d -s phpn:I 2>/dev/null || true; }
 
-# the app's window: WIN_W WIN_H (pixels) and DENSITY from its "UI: WxH pixels, density D" line,
-# LEFT TOP (screen position) from uiautomator (the decor view's bounds), else just below a 24dp status bar
+# the app's UI: WIN_W WIN_H (pixels), LEFT TOP (its position on the screen) and DENSITY from the newest
+# "UI: WxH pixels at X,Y, density D" line (runtime/ui_android.c logs one whenever the UI's area changes: the
+# window's content rect, without the system bars and the soft keyboard); LEFT TOP 0,0 in the older format
 geometry() {
-  local pkg=$1 line bounds
-  line=$(phpn_log | grep -o 'UI: [0-9]*x[0-9]* pixels, density [0-9.]*' | tail -1)
+  local line
+  line=$(phpn_log | grep -Eo 'UI: [0-9]+x[0-9]+ pixels( at [0-9]+,[0-9]+)?, density [0-9.]+' | tail -1)
   WIN_W=$(echo "$line" | sed -E 's/UI: ([0-9]+)x.*/\1/')
   WIN_H=$(echo "$line" | sed -E 's/UI: [0-9]+x([0-9]+).*/\1/')
   DENSITY=$(echo "$line" | sed -E 's/.*density ([0-9.]+).*/\1/')
   LEFT=0
-  TOP=$(awk -v d="$DENSITY" 'BEGIN { printf "%d", 24 * d + 0.5 }')
-  if "$ADB" shell uiautomator dump /sdcard/phpn-ui.xml > /dev/null 2>&1; then
-    "$ADB" exec-out cat /sdcard/phpn-ui.xml > "$OUT/ui-$pkg.xml" 2>/dev/null
-    bounds=$(grep -o "package=\"$pkg\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]" "$OUT/ui-$pkg.xml" | head -1 | grep -o '\[[0-9]*,[0-9]*\]$')
-    if [ -n "$bounds" ]; then
-      LEFT=$(echo "$bounds" | sed -E 's/\[([0-9]+),.*/\1/')
-      TOP=$(echo "$bounds" | sed -E 's/.*,([0-9]+)\]/\1/')
-    fi
+  TOP=0
+  if echo "$line" | grep ' at ' > /dev/null; then
+    LEFT=$(echo "$line" | sed -E 's/.* at ([0-9]+),.*/\1/')
+    TOP=$(echo "$line" | sed -E 's/.* at [0-9]+,([0-9]+).*/\1/')
   fi
   W_DP=$(awk -v w="$WIN_W" -v d="$DENSITY" 'BEGIN { printf "%.1f", w / d }')
   H_DP=$(awk -v h="$WIN_H" -v d="$DENSITY" 'BEGIN { printf "%.1f", h / d }')
-  echo "window: ${WIN_W}x${WIN_H} px at ($LEFT,$TOP), density $DENSITY -> ${W_DP}x${H_DP} dp"
+  echo "UI: ${WIN_W}x${WIN_H} px at ($LEFT,$TOP), density $DENSITY -> ${W_DP}x${H_DP} dp"
   [ -n "$line" ]
 }
 
@@ -142,7 +139,7 @@ check "adb install" "$ADB" install -r "$APK"
 "$ADB" shell am start -W -n "$PKG/android.app.NativeActivity"
 check "app started (UI line in logcat)" wait_for 60 ui_ready
 sleep 3
-geometry "$PKG" || bad "window geometry"
+geometry || bad "UI geometry (logcat)"
 shot 01-launch.png
 
 log "app: add a task (FAB, type, Add)"
@@ -151,11 +148,9 @@ tap "W/2" "H-188" 1                # the Task field (the soft keyboard may resiz
 "$ADB" shell input text 'Emulator%stask'
 sleep 1
 shot 02-typing.png
-if "$ADB" shell dumpsys input_method 2>/dev/null | grep 'mInputShown=true' > /dev/null; then
-  "$ADB" shell input keyevent KEYCODE_BACK   # a soft keyboard is up after all: Back hides it (the IME takes it)
-  sleep 1
-fi
+geometry > /dev/null   # a soft keyboard (if one shows after all) shrinks the UI: the sheet moves up
 tap "W*0.75" "H-261" 2             # the sheet's title: the field loses focus, the keyboard hides
+geometry
 tap "W/2" "H-54" 2                 # Add
 shot 03-task-added.png
 l=$(lum 03-task-added.png "W*0.75" 230)
@@ -186,7 +181,7 @@ else
   check "dev APK built, installed and started" wait_for 600 installed
   check "dev app UI up" wait_for 90 ui_ready
   sleep 3
-  geometry "$DEV_PKG" || bad "window geometry (dev)"
+  geometry || bad "UI geometry (dev, logcat)"
   pid_before=$("$ADB" shell pidof "$DEV_PKG" | tr -d '\r')
   tap "$(seg_x 2)" 94 2            # filter: Done (TaskStore state)
   shot 04-dev-before.png

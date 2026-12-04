@@ -5,7 +5,10 @@
  *   - app thread: the PHP program (phpn_app_main). __ui_poll() waits on the command pipe and the
  *     input queue via this thread's ALooper; __ui_present() copies the software renderer buffer to the ANativeWindow.
  * Window/queue pointers are under a mutex: once the main thread sets them to NULL, the app thread won't touch them.
- * Coordinates: physical pixel / density (dpi/160) = logical pixel (same sizes as desktop). */
+ * Coordinates: physical pixel / density (dpi/160) = logical pixel (same sizes as desktop).
+ * Content rect: the window's surface spans the whole screen (also under the status and navigation bars); the UI is
+ * laid out in the content rect the activity reports (onContentRectChanged: without the system bars, and without the
+ * soft keyboard — adjustResize), the bands outside it repeat the UI's edge pixels. */
 #include "ui_platform.h"
 
 #include <android/configuration.h>
@@ -39,6 +42,8 @@ static ANativeActivity *g_act;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
 static ANativeWindow *g_win;       /* under mu */
+static ARect g_rect;               /* under mu: content rect in window coordinates (empty: the whole window) */
+static int ui_ox, ui_oy;           /* app thread: the UI's offset in the window (input coordinates) */
 static AInputQueue *g_queue;       /* under mu */
 static ALooper *g_looper;          /* the app thread's looper (set under mu) */
 static int cmd_pipe[2] = {-1, -1};
@@ -71,7 +76,13 @@ static void on_window_destroyed(ANativeActivity *a, ANativeWindow *w) {
 
 static void on_window_resized(ANativeActivity *a, ANativeWindow *w) { (void)a; (void)w; send_cmd(CMD_RESIZE); }
 static void on_redraw_needed(ANativeActivity *a, ANativeWindow *w) { (void)a; (void)w; send_cmd(CMD_REDRAW); }
-static void on_content_rect(ANativeActivity *a, const ARect *r) { (void)a; (void)r; send_cmd(CMD_RESIZE); }
+static void on_content_rect(ANativeActivity *a, const ARect *r) {
+    (void)a;
+    pthread_mutex_lock(&mu);
+    g_rect = *r;
+    pthread_mutex_unlock(&mu);
+    send_cmd(CMD_RESIZE);
+}
 static void on_config_changed(ANativeActivity *a) { (void)a; send_cmd(CMD_RESIZE); }
 static void on_pause(ANativeActivity *a) { (void)a; send_cmd(CMD_PAUSE); }
 static void on_resume(ANativeActivity *a) { (void)a; send_cmd(CMD_RESUME); }
@@ -192,9 +203,28 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
 }
 
 /* ---------- platform interface (on the app thread) ---------- */
+/* the UI's box in a window of ww x wh: the content rect if it is valid, else the whole window (under mu) */
+static void content_box(int ww, int wh, int *x, int *y, int *w, int *h) {
+    ARect r = g_rect;
+    if (r.left < 0) r.left = 0;
+    if (r.top < 0) r.top = 0;
+    if (r.right > ww) r.right = ww;
+    if (r.bottom > wh) r.bottom = wh;
+    if (r.right - r.left < 32 || r.bottom - r.top < 32) r = (ARect){0, 0, ww, wh};
+    *x = r.left, *y = r.top, *w = r.right - r.left, *h = r.bottom - r.top;
+}
+
 static void sync_size(void) {
     pthread_mutex_lock(&mu);
-    if (g_win) ui_resize(ANativeWindow_getWidth(g_win), ANativeWindow_getHeight(g_win));
+    if (g_win) {
+        int x, y, w, h;
+        content_box(ANativeWindow_getWidth(g_win), ANativeWindow_getHeight(g_win), &x, &y, &w, &h);
+        if (w != ui_pw || h != ui_ph || x != ui_ox || y != ui_oy) {
+            ui_resize(w, h);
+            ui_ox = x, ui_oy = y;
+            LOGI("UI: %dx%d pixels at %d,%d, density %.2f", w, h, x, y, ui_scale);
+        }
+    }
     pthread_mutex_unlock(&mu);
 }
 
@@ -209,7 +239,8 @@ bool ui_plat_open(const char *title, int w, int h) {
     (*g_act->vm)->AttachCurrentThread(g_act->vm, &app_env, NULL);
     phpn_gc_add_root(&pending, sizeof pending);
 
-    ALooper *lp = ALooper_prepare(0);
+    /* ALLOW_NON_CALLBACKS: the command pipe and the input queue are polled by identifier (no callbacks) */
+    ALooper *lp = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
     ALooper_addFd(lp, cmd_pipe[0], ID_CMD, ALOOPER_EVENT_INPUT, NULL, NULL);
     pthread_mutex_lock(&mu);
     g_looper = lp;
@@ -219,11 +250,15 @@ bool ui_plat_open(const char *title, int w, int h) {
     clock_gettime(CLOCK_REALTIME, &ts);
     ts.tv_sec += 10;
     while (!g_win && !destroyed) if (pthread_cond_timedwait(&cv, &mu, &ts) == ETIMEDOUT) break;
-    bool ok = g_win != NULL;
+    /* no window yet (the app was started in the background, or a hot reload raced the surface): keep running,
+     * CMD_WINDOW brings it — only an activity already destroyed is an error */
+    bool ok = g_win != NULL || !destroyed;
     pthread_mutex_unlock(&mu);
     sync_size();
-    if (!ui_px) ui_resize((int)(w * ui_scale), (int)(h * ui_scale));
-    LOGI("UI: %dx%d pixels, density %.2f", ui_pw, ui_ph, ui_scale);
+    if (!ui_px) {
+        ui_resize((int)(w * ui_scale), (int)(h * ui_scale));
+        LOGI("UI: no window yet, %dx%d pixels, density %.2f", ui_pw, ui_ph, ui_scale);
+    }
     return ok;
 }
 
@@ -232,12 +267,14 @@ void ui_plat_present(void) {
     if (g_win) {
         ANativeWindow_Buffer b;
         if (ANativeWindow_lock(g_win, &b, NULL) == 0) {
-            int w = b.width < ui_pw ? b.width : ui_pw, h = b.height < ui_ph ? b.height : ui_ph;
-            for (int y = 0; y < h; y++) {
+            /* the UI at (ui_ox, ui_oy); outside it (system bars) the nearest edge pixel of the UI */
+            for (int y = 0; y < b.height && ui_pw > 0 && ui_ph > 0; y++) {
                 uint32_t *dst = (uint32_t *)b.bits + (size_t)y * (size_t)b.stride;
-                const uint32_t *src = ui_px + (size_t)y * (size_t)ui_pw;
-                for (int x = 0; x < w; x++) {
-                    uint32_t p = src[x]; /* 0xAARRGGBB -> R,G,B,A in memory */
+                int sy = y - ui_oy < 0 ? 0 : y - ui_oy >= ui_ph ? ui_ph - 1 : y - ui_oy;
+                const uint32_t *src = ui_px + (size_t)sy * (size_t)ui_pw;
+                for (int x = 0; x < b.width; x++) {
+                    int sx = x - ui_ox < 0 ? 0 : x - ui_ox >= ui_pw ? ui_pw - 1 : x - ui_ox;
+                    uint32_t p = src[sx]; /* 0xAARRGGBB -> R,G,B,A in memory */
                     dst[x] = 0xFF000000u | ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF);
                 }
             }
@@ -279,7 +316,7 @@ static bool convert_input(AInputEvent *ev, Value *out, int *handled) {
     *handled = 0;
     if (AInputEvent_getType(ev) == AINPUT_EVENT_TYPE_MOTION) {
         int action = AMotionEvent_getAction(ev) & AMOTION_EVENT_ACTION_MASK;
-        double x = AMotionEvent_getX(ev, 0), y = AMotionEvent_getY(ev, 0);
+        double x = AMotionEvent_getX(ev, 0) - ui_ox, y = AMotionEvent_getY(ev, 0) - ui_oy; /* window -> UI */
         *handled = 1;
         if (action == AMOTION_EVENT_ACTION_DOWN) { *out = ui_pointer_event("down", x, y); return true; }
         if (action == AMOTION_EVENT_ACTION_UP) {

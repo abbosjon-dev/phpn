@@ -40,6 +40,7 @@ static void on_resume(ANativeActivity *a) { (void)a; SAY("resume"); }
 static void on_focus(ANativeActivity *a, int f) { (void)a; (void)f; taps++; save(); SAY("tap, taps=%d", taps); }
 static void on_win(ANativeActivity *a, ANativeWindow *w) { (void)a; SAY("window %p", (void *)w); }
 static void on_win_gone(ANativeActivity *a, ANativeWindow *w) { (void)a; SAY("window gone %p", (void *)w); }
+static void on_rect(ANativeActivity *a, const ARect *r) { (void)a; SAY("rect %d,%d,%d,%d", r->left, r->top, r->right, r->bottom); }
 static void on_queue(ANativeActivity *a, AInputQueue *q) { (void)a; SAY("queue %p", (void *)q); }
 static void on_queue_gone(ANativeActivity *a, AInputQueue *q) { (void)a; SAY("queue gone %p", (void *)q); }
 static void on_destroy(ANativeActivity *a) {
@@ -62,6 +63,7 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t n) {
     a->callbacks->onInputQueueCreated = on_queue;
     a->callbacks->onInputQueueDestroyed = on_queue_gone;
     a->callbacks->onDestroy = on_destroy;
+    a->callbacks->onContentRectChanged = on_rect;
     SAY("create #%d", ++creates);
     if (creates > 1) return;
     pthread_t t;

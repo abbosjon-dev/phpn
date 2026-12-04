@@ -56,6 +56,8 @@ static void *pay_lib;
 static create_fn pay_create;
 static ANativeWindow *g_win;
 static AInputQueue *g_queue;
+static ARect g_rect; /* the last content rect (handed to a new payload) */
+static bool g_has_rect;
 static bool g_resumed;
 
 /* ---- shared with the poller (under mu) ---- */
@@ -77,7 +79,11 @@ static void on_stop(ANativeActivity *a) { FWD(onStop, a); }
 static void on_focus(ANativeActivity *a, int f) { FWD(onWindowFocusChanged, a, f); }
 static void on_config(ANativeActivity *a) { FWD(onConfigurationChanged, a); }
 static void on_low_memory(ANativeActivity *a) { FWD(onLowMemory, a); }
-static void on_content_rect(ANativeActivity *a, const ARect *r) { FWD(onContentRectChanged, a, r); }
+static void on_content_rect(ANativeActivity *a, const ARect *r) {
+    g_rect = *r;
+    g_has_rect = true;
+    FWD(onContentRectChanged, a, r);
+}
 static void on_win_resized(ANativeActivity *a, ANativeWindow *w) { FWD(onNativeWindowResized, a, w); }
 static void on_win_redraw(ANativeActivity *a, ANativeWindow *w) { FWD(onNativeWindowRedrawNeeded, a, w); }
 
@@ -145,6 +151,7 @@ static void start_payload(void *lib, create_fn create) {
     if (g_resumed) FWD(onResume, g_act);
     if (g_queue) FWD(onInputQueueCreated, g_act, g_queue);
     if (g_win) FWD(onNativeWindowCreated, g_act, g_win);
+    if (g_has_rect) FWD(onContentRectChanged, g_act, &g_rect); /* the UI's area (without the system bars) */
 }
 
 static void payload_path(char *out, size_t cap, const char *build) {
@@ -188,6 +195,8 @@ static int on_wake(int fd, int events, void *data) {
     pthread_mutex_lock(&mu);
     ready_build[0] = 0;
     if (!create) snprintf(bad_build, sizeof bad_build, "%s", build);
+    /* current from now on: the poller must not download it again while the old build is stopping */
+    else snprintf(cur_build, sizeof cur_build, "%s", build);
     pthread_mutex_unlock(&mu);
     if (!create) {
         LOGI("hot reload: cannot load build %s: %s", build, lib ? "no ANativeActivity_onCreate" : dlerror());
@@ -195,9 +204,6 @@ static int on_wake(int fd, int events, void *data) {
     }
     stop_payload();
     start_payload(lib, create);
-    pthread_mutex_lock(&mu);
-    snprintf(cur_build, sizeof cur_build, "%s", build);
-    pthread_mutex_unlock(&mu);
     /* the next cold start of the app (in this session) starts from this build */
     char cur[600];
     snprintf(cur, sizeof cur, "%s/current", dev_dir);
@@ -329,6 +335,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     g_act = a;
     g_win = NULL;
     g_queue = NULL;
+    g_has_rect = false;
     g_resumed = false;
     install_callbacks(a);
     if (!pay_lib && !first_start(a)) {

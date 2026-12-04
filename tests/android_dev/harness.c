@@ -38,6 +38,8 @@ int main(int argc, char **argv) {
             cbs.onResume(&act);
             cbs.onInputQueueCreated(&act, (AInputQueue *)0x51);
             cbs.onNativeWindowCreated(&act, (ANativeWindow *)0x77);
+            ARect r = {0, 66, 1080, 2208}; /* below the status bar, above the navigation bar */
+            cbs.onContentRectChanged(&act, &r);
         } else if (!strcmp(line, "tap")) {
             cbs.onWindowFocusChanged(&act, 1);
         } else if (!strncmp(line, "wait ", 5)) {
