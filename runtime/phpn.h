@@ -536,6 +536,7 @@ static inline int64_t phpn_shr_ii(int64_t a, int64_t b) {
 Value phpn_concat(Value a, Value b);
 Value phpn_concat_n(int n, Value *parts);
 Value phpn_concat_assign(Value *dst, Value b);
+void phpn_str_append(Value *dst, const char *s, size_t n); /* .= with raw bytes, no temporary string */
 
 int phpn_cmp_slow(Value a, Value b);
 static inline int phpn_cmp(Value a, Value b) {

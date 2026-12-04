@@ -171,6 +171,22 @@ Full project: [`examples/tasks`](examples/tasks); layout: [Project](docs/project
 
 On ARM64/Windows, 4 tests are native-only (PostgreSQL/MySQL, `fork`); on the web, 5 (also sockets).
 
+## Performance
+
+Median wall time vs `php` 8.3 CLI on the same machine ([`bench/`](bench/run.php), 9 runs; >1× is faster than PHP).
+Details, memory use and caveats: [Performance](docs/internals/performance.md).
+
+| Program | PHP + JIT | phpn (native, -O2) | phpn (wasm, node) |
+|---|---:|---:|---:|
+| fib (calls) | 2.7× | **4.6×** | 0.59× |
+| mandelbrot (float loops) | 1.9× | **4.6×** | 0.99× |
+| binary_trees (objects) | 1.2× | **2.0×** | 0.47× |
+| arrays | 1.2× | **1.6×** | 0.49× |
+| sqlite (PDO) | 1.0× | **0.91×** | 0.20× |
+| strings | 1.1× | **0.87×** | 0.42× |
+| regex | 1.0× | **0.69×** | 0.16× |
+| json | 0.97× | **0.68×** | 0.25× |
+
 ## Documentation
 
 | Section | Pages |
@@ -182,7 +198,7 @@ On ARM64/Windows, 4 tests are native-only (PostgreSQL/MySQL, `fork`); on the web
 | Server | [server.php](docs/server/server.md) · [HTTP server](docs/server/http-server.md) · [Database](docs/server/database.md) |
 | Platforms | [Linux](docs/platforms/linux.md) · [Android](docs/platforms/android.md) · [Windows](docs/platforms/windows.md) · [macOS](docs/platforms/macos.md) · [iOS (experimental)](docs/platforms/ios.md) · [Web](docs/platforms/web.md) |
 | Tools | [Hot reload](docs/tools/hot-reload.md) · [Testing](docs/tools/testing.md) · [Errors](docs/tools/errors.md) · [Packages](docs/tools/packages.md) · [VS Code and CI](docs/tools/editor.md) |
-| Internals | [Architecture](docs/internals/architecture.md) · [Runtime](docs/internals/runtime.md) · [Modules](docs/internals/modules.md) |
+| Internals | [Architecture](docs/internals/architecture.md) · [Runtime](docs/internals/runtime.md) · [Modules](docs/internals/modules.md) · [Performance](docs/internals/performance.md) |
 
 To view as a site: `pip install mkdocs-material && mkdocs serve`.
 

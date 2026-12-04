@@ -74,3 +74,4 @@ nav:
       - Architecture: internals/architecture.md
       - Runtime: internals/runtime.md
       - Modules: internals/modules.md
+      - Performance: internals/performance.md

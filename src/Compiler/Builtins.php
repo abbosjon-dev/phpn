@@ -143,7 +143,7 @@ final class Builtins
 
     public const ALIASES = [
         'join' => 'implode', 'is_integer' => 'is_int', 'is_long' => 'is_int', 'is_double' => 'is_float',
-        'mt_rand' => 'rand', 'sizeof' => 'count', 'key_exists' => 'array_key_exists', 'chop' => 'rtrim',
+        'mt_rand' => 'rand', 'srand' => 'mt_srand', 'sizeof' => 'count', 'key_exists' => 'array_key_exists', 'chop' => 'rtrim',
     ];
 
     /** Constants: name => C expression (or ['str', value]) */

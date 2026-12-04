@@ -124,8 +124,13 @@ PHPN_BUILTIN(substr) {
 static int64_t find_sub(const char *h, size_t hn, const char *n, size_t nn, size_t from) {
     if (nn == 0) return from <= hn ? (int64_t)from : -1;
     if (nn > hn) return -1;
-    for (size_t i = from; i + nn <= hn; i++)
-        if (h[i] == n[0] && memcmp(h + i, n, nn) == 0) return (int64_t)i;
+    /* memchr finds candidate first bytes with SIMD in libc (memmem is missing on mingw) */
+    for (size_t i = from; i + nn <= hn; i++) {
+        const char *q = memchr(h + i, n[0], hn - nn + 1 - i);
+        if (!q) return -1;
+        i = (size_t)(q - h);
+        if (memcmp(h + i, n, nn) == 0) return (int64_t)i;
+    }
     return -1;
 }
 
@@ -180,12 +185,12 @@ static Value replace_one(Value subj, Value search, Value rep) {
     bool any = false;
     while ((p = find_sub(subj.s->data, subj.len, search.s->data, search.len, pos)) >= 0) {
         any = true;
-        phpn_concat_assign(&out, phpn_str(subj.s->data + pos, (size_t)p - pos));
-        phpn_concat_assign(&out, rep);
+        phpn_str_append(&out, subj.s->data + pos, (size_t)p - pos);
+        phpn_str_append(&out, rep.s->data, rep.len);
         pos = (size_t)p + search.len;
     }
     if (!any) return subj;
-    phpn_concat_assign(&out, phpn_str(subj.s->data + pos, subj.len - pos));
+    phpn_str_append(&out, subj.s->data + pos, subj.len - pos);
     return out;
 }
 
@@ -316,16 +321,16 @@ PHPN_BUILTIN(strcmp) {
 static void pad_into(Value *out, const char *s, size_t n, int width, bool left, char padc, bool numeric) {
     int padn = width > (int)n ? width - (int)n : 0;
     if (left) {
-        phpn_concat_assign(out, phpn_str(s, n));
-        for (int i = 0; i < padn; i++) phpn_concat_assign(out, phpn_str(padc == '0' ? "0" : &padc, 1));
+        phpn_str_append(out, s, n);
+        for (int i = 0; i < padn; i++) phpn_str_append(out, padc == '0' ? "0" : &padc, 1);
         return;
     }
     if (numeric && padc == '0' && n && (s[0] == '-' || s[0] == '+')) {
-        phpn_concat_assign(out, phpn_str(s, 1));
+        phpn_str_append(out, s, 1);
         s++; n--;
     }
-    for (int i = 0; i < padn; i++) phpn_concat_assign(out, phpn_str(&padc, 1));
-    phpn_concat_assign(out, phpn_str(s, n));
+    for (int i = 0; i < padn; i++) phpn_str_append(out, &padc, 1);
+    phpn_str_append(out, s, n);
 }
 
 /* PHP exponent: "1.5e+3" (not zero-padded) */
@@ -352,7 +357,7 @@ Value phpn_sprintf(int argc, Value *argv) {
         if (c != '%') {
             uint32_t j = i;
             while (j < n && f[j] != '%') j++;
-            phpn_concat_assign(&out, phpn_str(f + i, j - i));
+            phpn_str_append(&out, f + i, j - i);
             i = j;
             continue;
         }
@@ -390,7 +395,8 @@ Value phpn_sprintf(int argc, Value *argv) {
         switch (spec) {
         case 'd': case 'i': {
             int64_t v = phpn_to_int(a);
-            bl = (size_t)snprintf(buf, sizeof buf, plus && v >= 0 ? "+%lld" : "%lld", (long long)v);
+            bl = plus && v >= 0 ? 1 + phpn_fmt_int(buf + 1, v) : phpn_fmt_int(buf, v);
+            if (plus && v >= 0) buf[0] = '+';
             pad_into(&out, buf, bl, width, left, padc, true);
             break;
         }
@@ -546,20 +552,77 @@ PHPN_BUILTIN(number_format) {
     return out;
 }
 
+/* rand()/mt_rand()/shuffle(): the same Mersenne Twister (MT19937) and range reduction as PHP,
+ * so a program that calls mt_srand($seed) gets the same sequence as under PHP */
+#define MT_N 624
+#define MT_M 397
+#define MT_TWIST(m, u, v) ((m) ^ ((((u) & 0x80000000U) | ((v) & 0x7FFFFFFFU)) >> 1) ^ ((uint32_t)(-(int32_t)((v) & 1U)) & 0x9908b0dfU))
+static uint32_t mt_state[MT_N];
+static int mt_count = MT_N;
 static bool rand_seeded = false;
+static void mt_reload(void) {
+    uint32_t *p = mt_state;
+    int i;
+    for (i = MT_N - MT_M; i--; ++p) *p = MT_TWIST(p[MT_M], p[0], p[1]);
+    for (i = MT_M; --i; ++p) *p = MT_TWIST(p[MT_M - MT_N], p[0], p[1]);
+    *p = MT_TWIST(p[MT_M - MT_N], p[0], mt_state[0]);
+    mt_count = 0;
+}
+void phpn_mt_seed(uint32_t s) {
+    mt_state[0] = s;
+    for (uint32_t i = 1; i < MT_N; i++) mt_state[i] = 1812433253U * (mt_state[i - 1] ^ (mt_state[i - 1] >> 30)) + i;
+    mt_reload();
+    rand_seeded = true;
+}
 static void seed(void) {
     if (!rand_seeded) {
         struct timeval tv; gettimeofday(&tv, NULL);
         srandom((unsigned)(tv.tv_sec ^ tv.tv_usec ^ getpid()));
-        rand_seeded = true;
+        phpn_mt_seed((uint32_t)(tv.tv_sec ^ tv.tv_usec ^ ((uint32_t)getpid() << 16)));
     }
 }
-static int64_t rand_range(int64_t lo, int64_t hi) {
-    seed();
-    uint64_t span = (uint64_t)(hi - lo) + 1;
-    uint64_t r = ((uint64_t)random() << 33) ^ ((uint64_t)random() << 2) ^ (uint64_t)random();
-    return span ? lo + (int64_t)(r % span) : (int64_t)r;
+static bool sys_seeded = false;
+/* random_int(): not tied to mt_srand(), like PHP (where it uses the OS CSPRNG) */
+static uint32_t sys_next(void) {
+    if (!sys_seeded) {
+        struct timeval tv; gettimeofday(&tv, NULL);
+        srandom((unsigned)(tv.tv_sec ^ tv.tv_usec ^ getpid()));
+        sys_seeded = true;
+    }
+    return ((uint32_t)random() << 1) ^ (uint32_t)random();
 }
+static uint32_t mt_next(void) {
+    seed();
+    if (mt_count >= MT_N) mt_reload();
+    uint32_t s1 = mt_state[mt_count++];
+    s1 ^= s1 >> 11;
+    s1 ^= (s1 << 7) & 0x9d2c5680U;
+    s1 ^= (s1 << 15) & 0xefc60000U;
+    return s1 ^ (s1 >> 18);
+}
+static int64_t rand_range_with(uint32_t (*next)(void), int64_t lo, int64_t hi) {
+    uint64_t umax = (uint64_t)hi - (uint64_t)lo;
+    if (umax <= UINT32_MAX) {
+        uint32_t m = (uint32_t)umax, r = next();
+        if (m == UINT32_MAX) return (int64_t)((uint64_t)lo + r);
+        m++;
+        if ((m & (m - 1)) != 0) {
+            uint32_t limit = UINT32_MAX - (UINT32_MAX % m) - 1;
+            while (r > limit) r = next();
+        }
+        return (int64_t)((uint64_t)lo + r % m);
+    }
+    uint64_t r = next();
+    r |= (uint64_t)next() << 32;
+    if (umax == UINT64_MAX) return (int64_t)((uint64_t)lo + r);
+    umax++;
+    if ((umax & (umax - 1)) != 0) {
+        uint64_t limit = UINT64_MAX - (UINT64_MAX % umax) - 1;
+        while (r > limit) { r = next(); r |= (uint64_t)next() << 32; }
+    }
+    return (int64_t)((uint64_t)lo + r % umax);
+}
+static int64_t rand_range(int64_t lo, int64_t hi) { return rand_range_with(mt_next, lo, hi); }
 PHPN_BUILTIN(rand) {
     (void)self_;
     if (argc >= 2) {
@@ -567,13 +630,13 @@ PHPN_BUILTIN(rand) {
         if (hi < lo) { int64_t t = lo; lo = hi; hi = t; }
         return phpn_int(rand_range(lo, hi));
     }
-    return phpn_int(rand_range(0, 2147483647));
+    return phpn_int((int64_t)(mt_next() >> 1));
 }
 PHPN_BUILTIN(random_int) {
     (void)self_; (void)argc;
     int64_t lo = phpn_to_int(ARG(0)), hi = phpn_to_int(ARG(1));
     if (lo > hi) phpn_throwf(&cls_ValueError, "random_int(): Argument #1 ($min) must be less than or equal to argument #2 ($max)");
-    return phpn_int(rand_range(lo, hi));
+    return phpn_int(rand_range_with(sys_next, lo, hi));
 }
 
 PHPN_BUILTIN(microtime) {
@@ -1258,22 +1321,29 @@ PHPN_BUILTIN(function_exists) {
 static void json_str(Value *out, Value s, int64_t flags) {
     const unsigned char *p = (const unsigned char *)s.s->data;
     uint32_t n = s.len;
-    phpn_concat_assign(out, phpn_str("\"", 1));
+    phpn_str_append(out, "\"", 1);
     for (uint32_t i = 0; i < n; i++) {
         unsigned char c = p[i];
         char buf[16];
-        switch (c) {
-        case '"': phpn_concat_assign(out, phpn_str("\\\"", 2)); continue;
-        case '\\': phpn_concat_assign(out, phpn_str("\\\\", 2)); continue;
-        case '/': if (flags & 64) phpn_concat_assign(out, phpn_str("/", 1)); else phpn_concat_assign(out, phpn_str("\\/", 2)); continue;
-        case '\n': phpn_concat_assign(out, phpn_str("\\n", 2)); continue;
-        case '\r': phpn_concat_assign(out, phpn_str("\\r", 2)); continue;
-        case '\t': phpn_concat_assign(out, phpn_str("\\t", 2)); continue;
-        case '\b': phpn_concat_assign(out, phpn_str("\\b", 2)); continue;
-        case '\f': phpn_concat_assign(out, phpn_str("\\f", 2)); continue;
+        if (c >= 0x20 && c != '"' && c != '\\' && c != '/' && (c < 0x80 || (flags & 256))) {
+            uint32_t k = i + 1;
+            while (k < n && p[k] >= 0x20 && p[k] != '"' && p[k] != '\\' && p[k] != '/' && (p[k] < 0x80 || (flags & 256))) k++;
+            phpn_str_append(out, (const char *)p + i, k - i);
+            i = k - 1;
+            continue;
         }
-        if (c < 0x20) { phpn_concat_assign(out, phpn_str(buf, (size_t)snprintf(buf, sizeof buf, "\\u%04x", c))); continue; }
-        if (c < 0x80 || (flags & 256)) { phpn_concat_assign(out, phpn_str((const char *)&p[i], 1)); continue; }
+        switch (c) {
+        case '"': phpn_str_append(out, "\\\"", 2); continue;
+        case '\\': phpn_str_append(out, "\\\\", 2); continue;
+        case '/': if (flags & 64) phpn_str_append(out, "/", 1); else phpn_str_append(out, "\\/", 2); continue;
+        case '\n': phpn_str_append(out, "\\n", 2); continue;
+        case '\r': phpn_str_append(out, "\\r", 2); continue;
+        case '\t': phpn_str_append(out, "\\t", 2); continue;
+        case '\b': phpn_str_append(out, "\\b", 2); continue;
+        case '\f': phpn_str_append(out, "\\f", 2); continue;
+        }
+        if (c < 0x20) { phpn_str_append(out, buf, (size_t)snprintf(buf, sizeof buf, "\\u%04x", c)); continue; }
+        if (c < 0x80 || (flags & 256)) { phpn_str_append(out, (const char *)&p[i], 1); continue; }
         /* UTF-8 -> \uXXXX */
         uint32_t cp; int len;
         if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; len = 2; }
@@ -1284,27 +1354,28 @@ static void json_str(Value *out, Value s, int64_t flags) {
         i += (uint32_t)len - 1;
         if (cp >= 0x10000) {
             cp -= 0x10000;
-            phpn_concat_assign(out, phpn_str(buf, (size_t)snprintf(buf, sizeof buf, "\\u%04x\\u%04x", 0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF))));
-        } else phpn_concat_assign(out, phpn_str(buf, (size_t)snprintf(buf, sizeof buf, "\\u%04x", cp)));
+            phpn_str_append(out, buf, (size_t)snprintf(buf, sizeof buf, "\\u%04x\\u%04x", 0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF)));
+        } else phpn_str_append(out, buf, (size_t)snprintf(buf, sizeof buf, "\\u%04x", cp));
     }
-    phpn_concat_assign(out, phpn_str("\"", 1));
+    phpn_str_append(out, "\"", 1);
 }
 
 static void json_nl(Value *out, int64_t flags, int depth) {
     if (!(flags & 128)) return;
-    phpn_concat_assign(out, phpn_str("\n", 1));
-    for (int i = 0; i < depth; i++) phpn_concat_assign(out, phpn_str("    ", 4));
+    phpn_str_append(out, "\n", 1);
+    for (int i = 0; i < depth; i++) phpn_str_append(out, "    ", 4);
 }
 
 static void json_enc(Value *out, Value v, int64_t flags, int depth) {
     char buf[64];
     switch (v.t) {
-    case T_NULL: phpn_concat_assign(out, phpn_str("null", 4)); return;
-    case T_BOOL: phpn_concat_assign(out, v.i ? phpn_str("true", 4) : phpn_str("false", 5)); return;
-    case T_INT: phpn_concat_assign(out, phpn_str(buf, (size_t)snprintf(buf, sizeof buf, "%lld", (long long)v.i))); return;
+    case T_NULL: phpn_str_append(out, "null", 4); return;
+    case T_BOOL: phpn_str_append(out, v.i ? "true" : "false", v.i ? 4 : 5); return;
+    case T_INT: phpn_str_append(out, buf, (size_t)snprintf(buf, sizeof buf, "%lld", (long long)v.i)); return;
     case T_FLOAT: {
         size_t n = phpn_fmt_double(buf, v.f, 17);
-        phpn_concat_assign(out, phpn_str(buf, n));
+        for (size_t k = 0; k < n; k++) if (buf[k] == 'E') buf[k] = 'e'; /* json_encode(1e22) is 1.0e+22 */
+        phpn_str_append(out, buf, n);
         return;
     }
     case T_STRING: json_str(out, v, flags); return;
@@ -1313,21 +1384,21 @@ static void json_enc(Value *out, Value v, int64_t flags, int depth) {
         bool list = true;
         int64_t i = 0;
         FOREACH(a, e) { if (e->key.t != T_INT || e->key.i != i) { list = false; break; } i++; }
-        if (a->count == 0) { phpn_concat_assign(out, list ? phpn_str("[]", 2) : phpn_str("{}", 2)); return; }
-        phpn_concat_assign(out, phpn_str(list ? "[" : "{", 1));
+        if (a->count == 0) { phpn_str_append(out, list ? "[]" : "{}", 2); return; }
+        phpn_str_append(out, list ? "[" : "{", 1);
         bool first = true;
         FOREACH(a, e) {
-            if (!first) phpn_concat_assign(out, phpn_str(",", 1));
+            if (!first) phpn_str_append(out, ",", 1);
             first = false;
             json_nl(out, flags, depth + 1);
             if (!list) {
                 json_str(out, S(e->key), flags);
-                phpn_concat_assign(out, (flags & 128) ? phpn_str(": ", 2) : phpn_str(":", 1));
+                phpn_str_append(out, ": ", (flags & 128) ? 2 : 1);
             }
             json_enc(out, e->val, flags, depth + 1);
         }
         json_nl(out, flags, depth);
-        phpn_concat_assign(out, phpn_str(list ? "]" : "}", 1));
+        phpn_str_append(out, list ? "]" : "}", 1);
         return;
     }
     case T_OBJECT: {
@@ -1346,23 +1417,23 @@ static void json_enc(Value *out, Value v, int64_t flags, int depth) {
             phpn_arr_set(arr.a, phpn_str(p->name, p->len), o->props[i]);
         }
         if (o->dyn) for (uint32_t i = 0; i < o->dyn->used; i++) if ((o->dyn->e[i].key.t != T_UNDEF)) phpn_arr_set(arr.a, o->dyn->e[i].key, o->dyn->e[i].val);
-        if (arr.a->count == 0) { phpn_concat_assign(out, phpn_str("{}", 2)); return; }
+        if (arr.a->count == 0) { phpn_str_append(out, "{}", 2); return; }
         /* output as an object even if the array is a list */
-        phpn_concat_assign(out, phpn_str("{", 1));
+        phpn_str_append(out, "{", 1);
         bool first = true;
         FOREACH(arr.a, e) {
-            if (!first) phpn_concat_assign(out, phpn_str(",", 1));
+            if (!first) phpn_str_append(out, ",", 1);
             first = false;
             json_nl(out, flags, depth + 1);
             json_str(out, S(e->key), flags);
-            phpn_concat_assign(out, (flags & 128) ? phpn_str(": ", 2) : phpn_str(":", 1));
+            phpn_str_append(out, ": ", (flags & 128) ? 2 : 1);
             json_enc(out, e->val, flags, depth + 1);
         }
         json_nl(out, flags, depth);
-        phpn_concat_assign(out, phpn_str("}", 1));
+        phpn_str_append(out, "}", 1);
         return;
     }
-    default: phpn_concat_assign(out, phpn_str("{}", 2));
+    default: phpn_str_append(out, "{}", 2);
     }
 }
 

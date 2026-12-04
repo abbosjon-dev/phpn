@@ -698,8 +698,10 @@ size_t phpn_fmt_double(char *out, double d, int precision) {
 
     char tmp[64];
     if (precision == 17) {
-        /* shortest round-trip representation */
-        for (int p = 1; p <= 17; p++) {
+        /* shortest round-trip representation. If 15 significant digits round-trip, the shortest
+         * form is those digits without trailing zeros (a double is within 2^-53 relative of its
+         * shortest decimal, far below half a unit in the 15th digit), so only 15, 16, 17 are tried */
+        for (int p = d < 2.2250738585072014e-308 ? 1 : 15; p <= 17; p++) { /* subnormals: fewer digits */
             snprintf(tmp, sizeof tmp, "%.*e", p - 1, d);
             if (strtod(tmp, NULL) == d) break;
         }
@@ -987,27 +989,33 @@ Value phpn_concat_n(int n, Value *parts) {
     return r;
 }
 
-Value phpn_concat_assign(Value *dst, Value b) {
+/* appends n raw bytes to the string in *dst (in place when the buffer has room): the core of .= */
+void phpn_str_append(Value *dst, const char *s, size_t n) {
     if (dst->t != T_STRING) *dst = phpn_to_str(*dst);
-    if (b.t != T_STRING) b = phpn_to_str(b);
-    if (b.len == 0) return *dst;
-    size_t need = (size_t)dst->len + b.len;
+    if (n == 0) return;
+    size_t need = (size_t)dst->len + n;
     if (need > UINT32_MAX) phpn_fatal("String size overflow");
     PBuf *buf = dst->s;
     if (buf != &phpn_empty_buf && buf->used == dst->len && buf->cap >= need) {
-        memcpy(buf->data + dst->len, b.s->data, b.len);
+        memcpy(buf->data + dst->len, s, n);
         buf->used = need;
         dst->len = (uint32_t)need;
-        return *dst;
+        return;
     }
     size_t cap = need * 2 < 32 ? 32 : need * 2;
     PBuf *nb = phpn_alloc_atomic(sizeof(PBuf) + cap + 1);
     nb->cap = cap;
     memcpy(nb->data, dst->s->data, dst->len);
-    memcpy(nb->data + dst->len, b.s->data, b.len);
+    memcpy(nb->data + dst->len, s, n);
     nb->used = need;
     dst->s = nb;
     dst->len = (uint32_t)need;
+}
+
+Value phpn_concat_assign(Value *dst, Value b) {
+    if (dst->t != T_STRING) *dst = phpn_to_str(*dst);
+    if (b.t != T_STRING) b = phpn_to_str(b);
+    phpn_str_append(dst, b.s->data, b.len);
     return *dst;
 }
 

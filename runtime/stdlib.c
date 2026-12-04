@@ -986,7 +986,8 @@ static Value hexout(const unsigned char *d, size_t n, bool raw) {
     if (raw) return phpn_str((const char *)d, n);
     char *o;
     Value r = phpn_str_alloc(n * 2, &o);
-    for (size_t i = 0; i < n; i++) sprintf(o + i * 2, "%02x", d[i]);
+    static const char hx[] = "0123456789abcdef";
+    for (size_t i = 0; i < n; i++) { o[i * 2] = hx[d[i] >> 4]; o[i * 2 + 1] = hx[d[i] & 15]; }
     return r;
 }
 
@@ -1161,7 +1162,8 @@ PHPN_BUILTIN(log2) { (void)self_; (void)argc; return phpn_float(log2(phpn_to_flo
 PHPN_BUILTIN(hypot) { (void)self_; (void)argc; return phpn_float(hypot(phpn_to_float(ARG(0)), phpn_to_float(ARG(1)))); }
 PHPN_BUILTIN(deg2rad) { (void)self_; (void)argc; return phpn_float(phpn_to_float(ARG(0)) * M_PI / 180.0); }
 PHPN_BUILTIN(rad2deg) { (void)self_; (void)argc; return phpn_float(phpn_to_float(ARG(0)) * 180.0 / M_PI); }
-PHPN_BUILTIN(mt_srand) { (void)self_; srandom(HAS(0) ? (unsigned)phpn_to_int(ARG(0)) : (unsigned)time(NULL)); return PHPN_NULL; }
+void phpn_mt_seed(uint32_t s); /* builtins.c: PHP-compatible MT19937 */
+PHPN_BUILTIN(mt_srand) { (void)self_; phpn_mt_seed(HAS(0) ? (uint32_t)phpn_to_int(ARG(0)) : (uint32_t)(time(NULL) ^ ((uint32_t)getpid() << 16))); return PHPN_NULL; }
 PHPN_BUILTIN(mt_getrandmax) { (void)self_; (void)argc; (void)argv; return phpn_int(2147483647); }
 
 static Value base_to_str(uint64_t v, int base) {
@@ -1254,7 +1256,8 @@ static Value jstr(JP *j) {
         run = j->p;
     }
     if (j->p >= j->end) { j->err = true; return PHPN_NULL; }
-    phpn_concat_assign(&out, phpn_str(run, (size_t)(j->p - run)));
+    if (out.len == 0) out = phpn_str(run, (size_t)(j->p - run)); /* no escapes: one exact-size copy */
+    else phpn_str_append(&out, run, (size_t)(j->p - run));
     j->p++;
     return out;
 }
