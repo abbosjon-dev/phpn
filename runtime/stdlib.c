@@ -815,7 +815,7 @@ static Value urlenc(Value s, bool raw) {
     char buf[4];
     for (uint32_t i = 0; i < s.len; i++) {
         unsigned char c = (unsigned char)s.s->data[i];
-        if (isalnum(c) || c == '-' || c == '_' || c == '.' || (raw && c == '~')) phpn_concat_assign(&out, phpn_str((char *)&c, 1));
+        if ((c < 128 && isalnum(c)) || c == '-' || c == '_' || c == '.' || (raw && c == '~')) phpn_concat_assign(&out, phpn_str((char *)&c, 1));
         else if (c == ' ' && !raw) phpn_concat_assign(&out, phpn_str("+", 1));
         else { snprintf(buf, sizeof buf, "%%%02X", c); phpn_concat_assign(&out, phpn_str(buf, 3)); }
     }

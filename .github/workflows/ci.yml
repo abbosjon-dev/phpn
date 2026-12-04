@@ -104,7 +104,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Dependencies
-        run: brew install php pcre2 pkg-config
+        run: |
+          brew install php@8.3 pcre2 pkg-config
+          echo "$(brew --prefix php@8.3)/bin" >> "$GITHUB_PATH"   # same PHP version as the Linux reference
       - name: Tests
         run: php tests/run.php --skip 26_pdo_pg_mysql
       - name: Compile UI (Cocoa)
