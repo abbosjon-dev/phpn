@@ -7,6 +7,7 @@
  * thread (16 MB stack) because its event loop blocks in ui_plat_poll() (ui_ios.m).
  *   - working directory: the app's Documents folder (so app.db and other files persist between launches);
  *   - fonts: DejaVuSans*.ttf from the app bundle (PHPN_UI_FONT / PHPN_UI_FONT_BOLD for ui_soft.c);
+ *   - CA certificates for mbedTLS: cacert.pem from the app bundle (PHPN_CA_FILE), if the exporter added one;
  *   - UI program (-DPHPN_IOS_UI): the root view controller comes from ui_ios.m; when the program ends the app exits;
  *   - console program: stdout/stderr are shown in a read-only text view (and still go to the Xcode console).
  * Written for ARC. */
@@ -134,6 +135,9 @@ static void setup_environment(void) {
     NSString *bold = [NSBundle.mainBundle pathForResource:@"DejaVuSans-Bold" ofType:@"ttf"];
     if (regular) setenv("PHPN_UI_FONT", regular.fileSystemRepresentation, 0);
     if (bold) setenv("PHPN_UI_FONT_BOLD", bold.fileSystemRepresentation, 0);
+    /* https:// via mbedTLS: iOS has no CA bundle file, the exporter ships one (when the program uses http()) */
+    NSString *cas = [NSBundle.mainBundle pathForResource:@"cacert" ofType:@"pem"];
+    if (cas) setenv("PHPN_CA_FILE", cas.fileSystemRepresentation, 0);
 }
 
 static void start_app_thread(void) {

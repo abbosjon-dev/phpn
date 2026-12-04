@@ -166,7 +166,7 @@ Full project: [`examples/tasks`](examples/tasks); layout: [Project](docs/project
 | Android ARM64 | `phpn apk`, `phpn aab` | APK, AAB, static binary | 31/31 (qemu) |
 | Windows x64 | `--target windows-x64` | static `.exe` | 31/31 (wine) |
 | macOS | `phpn build main.php` | Mach-O | CI |
-| iOS | — | planned (requires a Mac and Xcode) | — |
+| iOS (experimental) | `phpn ios` | Xcode project (XcodeGen), built on a Mac | not yet tested on hardware |
 | Web | `--target web` | `.html` + `.js` + `.wasm` (canvas, IndexedDB) | WEBTESTS (node) |
 
 On ARM64/Windows, 4 tests are native-only (PostgreSQL/MySQL, `fork`).
@@ -180,7 +180,7 @@ On ARM64/Windows, 4 tests are native-only (PostgreSQL/MySQL, `fork`).
 | UI | [Templates](docs/ui/templates.md) · [Widgets](docs/ui/widgets.md) · [State](docs/ui/state.md) · [Forms](docs/ui/forms.md) · [Navigation](docs/ui/navigation.md) · [Gestures](docs/ui/gestures.md) · [i18n](docs/ui/i18n.md) · [Phpn\Ui](docs/ui/phpn-ui.md) |
 | Network | [HTTP client](docs/network/http.md) · [Offline queue](docs/network/queue.md) · [WebSocket](docs/network/websocket.md) · [HTTPS](docs/network/tls.md) |
 | Server | [server.php](docs/server/server.md) · [HTTP server](docs/server/http-server.md) · [Database](docs/server/database.md) |
-| Platforms | [Linux](docs/platforms/linux.md) · [Android](docs/platforms/android.md) · [Windows](docs/platforms/windows.md) · [macOS](docs/platforms/macos.md) |
+| Platforms | [Linux](docs/platforms/linux.md) · [Android](docs/platforms/android.md) · [Windows](docs/platforms/windows.md) · [macOS](docs/platforms/macos.md) · [iOS (experimental)](docs/platforms/ios.md) · [Web](docs/platforms/web.md) |
 | Tools | [Hot reload](docs/tools/hot-reload.md) · [Testing](docs/tools/testing.md) · [Errors](docs/tools/errors.md) · [Packages](docs/tools/packages.md) · [VS Code and CI](docs/tools/editor.md) |
 | Internals | [Architecture](docs/internals/architecture.md) · [Runtime](docs/internals/runtime.md) · [Modules](docs/internals/modules.md) |
 

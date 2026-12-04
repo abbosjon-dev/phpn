@@ -16,6 +16,7 @@
 | `phpn test [filter]` | Compile and run the project's `tests/*Test.php` → [Testing](tools/testing.md#project-tests-phpn-test) |
 | `phpn apk <file> -o app.apk` | Signed Android APK |
 | `phpn aab <file> -o app.aab` | App Bundle for Google Play |
+| `phpn ios <file> -o Dir` | Xcode project for iOS (experimental, built on a Mac) → [iOS](platforms/ios.md#options) |
 | `phpn check <file> [--format=json]` | Check only (JSON output for editors) |
 | `phpn emit-c <file>` | Print the generated C code |
 | `phpn emit-php <template.tpl>` | Show the PHP a template compiles to |

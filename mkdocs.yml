@@ -62,6 +62,7 @@ nav:
       - Android: platforms/android.md
       - Windows: platforms/windows.md
       - macOS: platforms/macos.md
+      - iOS (experimental): platforms/ios.md
       - Web (WebAssembly): platforms/web.md
   - Tools:
       - Hot reload: tools/hot-reload.md

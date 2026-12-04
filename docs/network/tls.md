@@ -6,6 +6,7 @@
 | Linux (`PHPN_TLS=mbedtls`) | mbedTLS | `/etc/ssl/certs/ca-certificates.crt` and other standard files |
 | Android | mbedTLS | `/system/etc/security/cacerts` |
 | Windows | mbedTLS | Windows `ROOT` certificate store |
+| iOS (experimental) | mbedTLS (`PHPN_TARGET=ios`) | `cacert.pem` bundled by `phpn ios` → [iOS](../platforms/ios.md#http-client) |
 
 The certificate and host name are always verified. Another CA file: `PHPN_CA_FILE=/path/ca.pem`.
 For testing only: `PHPN_TLS_INSECURE=1` (no verification).

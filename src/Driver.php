@@ -754,6 +754,13 @@ final class Driver
         }
         if (isset($this->modules['tls'])) {
             $vendor['mbedtls'] = self::MODULES['tls']['android']['a'];
+            // iOS has no CA bundle file: ship one (main.m points PHPN_CA_FILE at it)
+            foreach ([getenv('PHPN_CA_FILE') ?: '', '/etc/ssl/certs/ca-certificates.crt', '/etc/ssl/cert.pem'] as $ca) {
+                if ($ca !== '' && is_file($ca)) {
+                    $files['Resources/cacert.pem'] = ['copy' => $ca];
+                    break;
+                }
+            }
         }
         $sdkSettings = [];
         $missing = isset($this->modules['fetch']) && !isset($this->modules['tls']) ? ['mbedtls (https:// in http())'] : [];
@@ -981,7 +988,7 @@ final class Driver
         if ($missing) {
             $miss = "\n## Missing libraries\n\nNot found when this folder was exported: " . implode(', ', $missing) . ".\n"
                 . "Without PCRE2 the `preg_*` functions throw at run time (the database layer and many apps use them);\n"
-                . "without mbedTLS `http()` only supports `http://`.\n\n"
+                . "without mbedTLS `http()` only supports `http://` (plain BSD sockets, so App Transport Security does not apply).\n\n"
                 . "PCRE2 is easiest to add from source — it is then compiled by Xcode for device and simulator alike:\n\n"
                 . "```bash\ncurl -LO https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.bz2 && tar xf pcre2-10.44.tar.bz2\n"
                 . "phpn ios $entry --pcre2-src pcre2-10.44 ...   # or PHPN_PCRE2_SRC=pcre2-10.44\n```\n\n"
