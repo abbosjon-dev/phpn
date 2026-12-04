@@ -530,7 +530,9 @@ static void scan_suspended_gens(void) {
     for (size_t i = 0; i < phpn_n_gens; i++) {
         PGen *g = phpn_gens[i];
         if (is_marked(g) || g == phpn_cur_gen) phpn_gens[j++] = g;
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) && defined(PHPN_WEB_JSPI)
+        else { void phpn_jspi_gen_free(void *); if (g->state == 1 /* SUSPENDED */) phpn_jspi_gen_free(g); }
+#elif defined(__EMSCRIPTEN__)
         else { free(g->fiber); free(g->caller_fiber); }
 #endif
     }
@@ -585,9 +587,10 @@ static size_t sweep(void) {
 }
 
 #ifdef __EMSCRIPTEN__
-/* WebAssembly: pointers can live in wasm locals, invisible in linear memory. emscripten_scan_registers (ASYNCIFY)
+/* WebAssembly: pointers can live in wasm locals, invisible in linear memory. With ASYNCIFY, emscripten_scan_registers
  * unwinds the stack, which writes every live local into an asyncify buffer, and hands us that buffer to scan.
- * Suspended generators (fibers) and the callers of running generators keep their locals in their own buffers. */
+ * Suspended generators (fibers) and the callers of running generators keep their locals in their own buffers.
+ * Builds without ASYNCIFY (programs that never block, and --jspi) spill the locals to the C stack instead. */
 static void scan_asyncify_cb(void *begin, void *end) { scan_between((char *)begin, (char *)end); }
 
 static void scan_fiber_buffer(void *fiber) {
@@ -598,7 +601,16 @@ static void scan_fiber_buffer(void *fiber) {
     if (used > start && used <= start + 64 * 1024) scan_between(start, used);
 }
 
+/* Defined (by the build) when the .wasm was linked without ASYNCIFY: the build then runs Binaryen's --spill-pointers
+ * (after src/WasmSpill.php), which stores every local that may hold a pointer and is live across a call into the
+ * C stack before the call, so the ordinary stack scan sees them and there is nothing to unwind. */
+extern const int phpn_web_spilled __attribute__((weak));
+
 static void scan_wasm_locals(void) {
+#ifdef PHPN_WEB_JSPI
+    return; /* always --spill-pointers */
+#endif
+    if (&phpn_web_spilled) return;
     emscripten_scan_registers(scan_asyncify_cb);
     for (size_t i = 0; i < phpn_n_gens; i++) {
         PGen *g = phpn_gens[i];

@@ -120,6 +120,30 @@ noisy than wall time on this VM):
 | regex | 412 → 282 ms | 0.69× → 0.97× | 0.69× → 0.96× | 301 → 210 MB |
 | json | 555 → 358 ms | 0.68× → 1.3× | 0.69× → 1.41× | 330 → 195 MB |
 
+### WebAssembly without ASYNCIFY (December 2026)
+
+None of the benchmark programs can block, so they are now linked without ASYNCIFY (with `--spill-pointers` for
+the GC and WebAssembly exception handling for `setjmp`). `php bench/run.php --engines php,wasm --runs 5`, once with
+`PHPN_WEB_ASYNC=asyncify` (the former build) and once with the default, wall time (median of 5, node 22):
+
+| Program | ASYNCIFY | no ASYNCIFY | speed-up |
+|---|---:|---:|---:|
+| fib | 438 ms | 318 ms | 1.38× |
+| mandelbrot | 202 ms | 130 ms | 1.55× |
+| binary_trees | 998 ms | 962 ms | 1.04× |
+| arrays | 708 ms | 619 ms | 1.14× |
+| sqlite | 1214 ms | 749 ms | 1.62× |
+| strings | 339 ms | 289 ms | 1.17× |
+| regex | 1380 ms | 955 ms | 1.44× |
+| json | 657 ms | 550 ms | 1.19× |
+| **vs PHP (geometric mean)** | **0.56×** | **0.74×** | **1.33×** |
+
+`binary_trees` gains least: it is dominated by allocation and collection, and the spilled pointers add stores
+before every call. An unsafe build without ASYNCIFY and without spilling is about 1.8× faster than ASYNCIFY, so the
+spilling gives back part of the gain. Sizes: −3% for the programs, +3% with SQLite (`sqlite` used to need
+ASYNCIFY because `PDOStatement` iteration was a generator). Apps that block can use `--jspi`: 1.07–1.58× (about
+1.28× in geometric mean) over ASYNCIFY on the same programs (node 24, CPU time).
+
 Binary size: about 400 KB (-O2) / 445 KB (-O3) per program, 590 KB with SQLite; wasm about 780 KB
 with `-O3` (715 KB with `-Oz`; + JS glue), 2.9 MB with SQLite.
 
@@ -141,16 +165,17 @@ with `-O3` (715 KB with `-Oz`; + JS glue), 2.9 MB with SQLite.
   baseline.
 - **`-O3` vs `-O2`**: no consistent difference; the default `-O2` is the right choice.
 - **The JIT** helps PHP only on `fib` and `mandelbrot`; on builtin-heavy programs it is neutral.
-- **WebAssembly** is 2–6× slower than native phpn. Reasons: the web build is linked with `ASYNCIFY`
-  (the blocking event loop, `http()`, generators and the GC's stack scan need it), which instruments
-  most functions — linking without it is ~1.8× faster, but it cannot be narrowed safely (see
-  [Web: download size and speed](../platforms/web.md#download-size-and-speed)); and V8's wasm code is
-  slower than GCC's native code. The web default is `-O3`: 1.3× faster than the former `-Oz` in
-  geometric mean (`fib` 2.3×, `mandelbrot` 1.45×) for a 10–13% bigger `.wasm`; `-Oz` after
-  `--target web` still gives the smallest download. On the allocation-heavy programs, the GC used to
-  call `setjmp` in wasm too: emscripten then routes every call in that function through a JavaScript
-  `invoke_*` trampoline, which made `-O2` builds (where the mark loop is inlined there) 2× slower; the
-  web build no longer does that.
+- **WebAssembly** is 1.6–3.5× slower than native phpn (without ASYNCIFY; 2–6× with it). Reasons: V8's wasm code is slower than GCC's native code,
+  and programs that can block (UI loop, `http()`, generators) are linked with `ASYNCIFY`, which instruments most
+  functions. Programs that cannot block are linked without it since December 2026 (the GC then finds pointers in
+  wasm locals through Binaryen's `--spill-pointers` instead of `emscripten_scan_registers`), and `--jspi` replaces
+  ASYNCIFY by JSPI for the others — see
+  [Web: ASYNCIFY, no ASYNCIFY, JSPI](../platforms/web.md#asyncify-no-asyncify-jspi). The web default is `-O3`:
+  1.3× faster than the former `-Oz` in geometric mean (`fib` 2.3×, `mandelbrot` 1.45×) for a 10–13% bigger
+  `.wasm`; `-Oz` after `--target web` still gives the smallest download. On the allocation-heavy programs, the GC
+  used to call `setjmp` in wasm too: emscripten then routes every call in that function through a JavaScript
+  `invoke_*` trampoline, which made `-O2` builds (where the mark loop is inlined there) 2× slower; the web build no
+  longer does that.
 
 ## Caveats
 

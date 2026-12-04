@@ -57,6 +57,49 @@ __asm__(".text\n"
         "  ldp d8, d9, [sp, #96]\n  ldp d10, d11, [sp, #112]\n  ldp d12, d13, [sp, #128]\n  ldp d14, d15, [sp, #144]\n"
         "  add sp, sp, #160\n"
         "  ret\n");
+#elif defined(__EMSCRIPTEN__) && defined(PHPN_WEB_JSPI)
+/* WebAssembly with JSPI (phpn build --target web --jspi): each generator body runs in its own JSPI-suspendable
+ * call (phpn_gen_jspi_start, a "promising" export), on its own C stack (g->stack, as on native targets).
+ * gen_switch_in/out call suspending imports; Module.phpnGens keeps per generator the function that wakes the
+ * suspended side. After a switch the wasm stack pointer is set to the stack of the side that runs. */
+#include <emscripten.h>
+#include <emscripten/stack.h>
+void _emscripten_stack_restore(uintptr_t sp);
+
+EM_ASYNC_JS(void, phpn_jspi_resume, (void *g, int first), {
+    const gens = Module.phpnGens || (Module.phpnGens = new Map());
+    let s = gens.get(g);
+    if (first || !s) { s = {}; gens.set(g, s); }
+    await new Promise((resolve) => {
+        s.back = resolve;
+        if (first) {
+            _phpn_gen_jspi_start(g).catch((e) => { s.err = e; s.back && s.back(); });
+        } else {
+            const go = s.go;
+            s.go = null;
+            go();
+        }
+    });
+    if (s.err) { const e = s.err; s.err = null; gens.delete(g); throw e; }
+});
+
+EM_ASYNC_JS(void, phpn_jspi_yield, (void *g, int done), {
+    const s = Module.phpnGens.get(g);
+    const back = s.back;
+    s.back = null;
+    if (done) { Module.phpnGens.delete(g); back(); return new Promise(() => {}); }
+    await new Promise((resolve) => { s.go = resolve; back(); });
+});
+
+/* a garbage generator suspended at a yield: drop its JSPI continuation */
+EM_JS(void, phpn_jspi_gen_free, (void *g), { if (Module.phpnGens) Module.phpnGens.delete(g); });
+
+/* first resume: the generator body starts on its own stack */
+EMSCRIPTEN_KEEPALIVE void phpn_gen_jspi_start(PGen *g) {
+    _emscripten_stack_restore((uintptr_t)g->stack_top);
+    extern void phpn_gen_entry_jspi(void);
+    phpn_gen_entry_jspi();
+}
 #elif defined(__EMSCRIPTEN__)
 /* WebAssembly: emscripten fibers (needs -sASYNCIFY); sp/caller_sp only keep stack addresses for the GC */
 #include <emscripten/fiber.h>
@@ -66,7 +109,18 @@ __asm__(".text\n"
 #error "phpn generators are not supported on this architecture yet"
 #endif
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) && defined(PHPN_WEB_JSPI)
+static __attribute__((noinline)) void gen_switch_in(PGen *g) {
+    g->caller_sp = (void *)emscripten_stack_get_current();
+    phpn_jspi_resume(g, g->sp == g->stack_top /* not started yet */);
+    _emscripten_stack_restore((uintptr_t)g->caller_sp);
+}
+static __attribute__((noinline)) void gen_switch_out(PGen *g) {
+    g->sp = (void *)emscripten_stack_get_current();
+    phpn_jspi_yield(g, g->state == 3 /* GEN_DONE */);
+    _emscripten_stack_restore((uintptr_t)g->sp);
+}
+#elif defined(__EMSCRIPTEN__)
 /* to the generator (from = caller) or back to the caller (from = generator) */
 static void gen_switch_in(PGen *g) {
     g->caller_sp = (void *)emscripten_stack_get_current();
@@ -94,7 +148,11 @@ PGen **phpn_gens = NULL;
 size_t phpn_n_gens = 0;
 static size_t cap_gens = 0;
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) && defined(PHPN_WEB_JSPI)
+void phpn_gen_entry_jspi(void);
+#define gen_entry phpn_gen_entry_jspi
+__attribute__((noinline)) void gen_entry(void) {
+#elif defined(__EMSCRIPTEN__)
 static void gen_entry(void *arg) {
     (void)arg;
 #else
@@ -133,7 +191,9 @@ Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PC
     g->fi = phpn_depth > 0 ? phpn_frames[phpn_depth - 1].fi : NULL;
     g->stack = phpn_alloc_atomic(GEN_STACK_SIZE);
     g->stack_top = (char *)(((uintptr_t)(g->stack + GEN_STACK_SIZE)) & ~(uintptr_t)15);
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && defined(PHPN_WEB_JSPI)
+    g->sp = g->stack_top;
+#elif defined(__EMSCRIPTEN__)
     /* fiber struct + asyncify buffer in one malloc block (not scanned: the spilled pointers live on the C stack) */
     g->fiber = malloc(sizeof(emscripten_fiber_t) + ASYNC_STACK_SIZE);
     g->caller_fiber = malloc(sizeof(emscripten_fiber_t) + ASYNC_STACK_SIZE);

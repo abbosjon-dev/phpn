@@ -1,7 +1,7 @@
 /* phpn module (web target): the http() and ws() transports on top of the browser APIs.
  *
  * __fetch_web(method, url, headers "k: v\n...", body|null, timeout) -> [status, [name => value], body] | string (error)
- *   fetch() with ASYNCIFY: the wasm stack unwinds while JS awaits the response, so the PHP code blocks as with sockets.
+ *   fetch() with ASYNCIFY (or JSPI): the wasm stack is suspended while JS awaits the response, so the PHP code blocks as with sockets.
  *   Works in the browser (CORS applies) and in node 18+ (global fetch; used by the tests).
  * __ws_web_op(op, id, data) — the browser WebSocket for Phpn\Net\Ws:
  *   'open' (data = url) -> id | 0, 'poll' -> [[type, data], ...] (1 open, 2 text, 3 binary, 4 closed, 5 error),

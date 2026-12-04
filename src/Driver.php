@@ -25,6 +25,16 @@ final class Driver
     public ?string $webIcon = null;
     /** web (.html output): the shell page prepared for this build (title, theme color, PWA tags) */
     private ?string $webShell = null;
+    /**
+     * web, set per link by build(): how blocking calls (UI loop, http(), generators) suspend the wasm stack —
+     * 'asyncify' (when the program can block), 'none' (it cannot: linked without ASYNCIFY, 1.1-1.3x faster) or
+     * 'jspi' (--jspi / PHPN_WEB_ASYNC=jspi: JavaScript Promise Integration, Chrome/Edge 137+, node 24 with
+     * --experimental-wasm-jspi; a page also gets an ASYNCIFY build for other browsers).
+     * Without ASYNCIFY the GC finds pointers held in wasm locals through Binaryen's --spill-pointers (webSpill()).
+     */
+    public ?string $webAsync = null;
+    /** web: --jspi (or PHPN_WEB_ASYNC=jspi) — see webAsync */
+    public bool $webJspi = false;
     /** @var array<string, true> enabled modules */
     public array $modules = [];
 
@@ -431,22 +441,47 @@ final class Driver
         $buildDir = $this->cacheDir() . '/build';
         @mkdir($buildDir, 0777, true);
         $cFile = $buildDir . '/' . md5($file . microtime()) . '.c';
-        file_put_contents($cFile, $c);
         $app = null;
         if ($this->target === 'web' && str_ends_with(strtolower($output), '.html') && !getenv('PHPN_WEB_NODE')) {
             $app = $this->webAppInfo($file);
             $this->webShell = $buildDir . '/' . md5($cFile) . '.shell.html';
             file_put_contents($this->webShell, $this->webShellHtml($app, $this->useUi));
         }
+        // web: one link per stack-switching variant; with --jspi a page gets a JSPI build (<name>.jspi.js/.wasm)
+        // and an ASYNCIFY one, and loads the JSPI one where the browser supports it
+        $variants = [[null, $output]];
+        if ($this->target === 'web') {
+            $mode = $this->webAsyncMode($c);
+            $fallback = $mode === 'jspi' ? $this->webAsyncMode($c, false) : $mode;
+            $variants = match (true) {
+                $mode !== 'jspi' || $fallback === 'none' => [[$fallback, $output]],
+                $app !== null => [['jspi', preg_replace('/\.html$/i', '.jspi.js', $output)], [$fallback, $output]],
+                default => [['jspi', $output]],
+            };
+        }
         try {
-            $objs = $this->runtimeObjects();
-            $flags = $this->baseFlags();
-            if ($this->appOptLevel !== null) {
-                $flags[1] = $this->appOptLevel;
+            foreach ($variants as [$mode, $out]) {
+                $this->webAsync = $mode;
+                $src = $c;
+                if ($mode !== null && $mode !== 'asyncify') {
+                    $src .= "\n/* the .wasm gets --spill-pointers (runtime/gc.c) */\nconst int phpn_web_spilled = 1;\n";
+                }
+                file_put_contents($cFile, $src);
+                $objs = $this->runtimeObjects();
+                $flags = $this->baseFlags();
+                if ($this->appOptLevel !== null) {
+                    $flags[1] = $this->appOptLevel;
+                }
+                $cmd = array_merge([$this->cc], $flags, ['-w', '-I', $this->root . '/runtime', $cFile], $objs,
+                    ['-o', $out], $this->linkFlags());
+                $this->run($cmd, 'C compilation failed (this is a phpn bug — please report it with the source file)');
+                if ($mode !== null && $mode !== 'asyncify') {
+                    $this->webSpill(preg_replace('/\.(html|js)$/i', '.wasm', $out));
+                }
             }
-            $cmd = array_merge([$this->cc], $flags, ['-w', '-I', $this->root . '/runtime', $cFile], $objs,
-                ['-o', $output], $this->linkFlags());
-            $this->run($cmd, 'C compilation failed (this is a phpn bug — please report it with the source file)');
+            if (count($variants) === 2) {
+                $this->webJspiLoader($output);
+            }
             if ($app !== null && $this->useUi) {
                 $this->writeWebApp($output, $app);
             }
@@ -485,6 +520,15 @@ final class Driver
         } elseif ($this->target === 'web') {
             $pcre = $this->pcreDir();
             $f = array_merge($f, $pcre ? ['-I', "$pcre/include", '-DPCRE2_STATIC'] : ['-DPHPN_NO_PCRE']);
+            if ($this->webAsync === 'none' || $this->webAsync === 'jspi') {
+                // setjmp/longjmp (PHP exceptions) with WebAssembly exception handling instead of emscripten's
+                // JavaScript invoke_* trampolines (ASYNCIFY cannot use it): 3-10% faster, and JSPI cannot
+                // suspend through JavaScript frames
+                $f[] = '-sSUPPORT_LONGJMP=wasm';
+            }
+            if ($this->webAsync === 'jspi') {
+                $f[] = '-DPHPN_WEB_JSPI';
+            }
         } elseif ($this->target === 'windows-x64') {
             $pcre = $this->pcreDir();
             $f = array_merge($f, $pcre ? ['-I', "$pcre/include", '-DPCRE2_STATIC'] : ['-DPHPN_NO_PCRE']);
@@ -533,13 +577,19 @@ final class Driver
 
     /**
      * WebAssembly: the blocking PHP event loop is kept as is (ASYNCIFY: poll() sleeps with
-     * emscripten_sleep, unwinding the wasm stack so the browser can run; generators are emscripten fibers),
-     * the GC scans the wasm locals via emscripten_scan_registers (the stack is unwound into an asyncify buffer);
+     * emscripten_sleep, unwinding the wasm stack so the browser can run; generators are emscripten fibers;
+     * the GC scans the wasm locals via emscripten_scan_registers). Programs that never block are linked without
+     * ASYNCIFY, and --jspi uses JSPI instead (see $webAsync); both rely on webSpill() for the GC;
      * fonts are embedded, files live in memory (MEMFS), the database persists in IndexedDB (/data).
      */
     private function webLinkFlags(): array
     {
-        $f = ['-sASYNCIFY', '-sASYNCIFY_STACK_SIZE=65536', '-sALLOW_MEMORY_GROWTH=1', '-sSTACK_SIZE=4194304',
+        $async = match ($this->webAsync ?? 'asyncify') {
+            'asyncify' => ['-sASYNCIFY', '-sASYNCIFY_STACK_SIZE=65536'],
+            'jspi' => ['-sJSPI', '-sJSPI_EXPORTS=phpn_gen_jspi_start', '-sSUPPORT_LONGJMP=wasm'],
+            default => ['-sSUPPORT_LONGJMP=wasm'],
+        };
+        $f = [...$async, '-sALLOW_MEMORY_GROWTH=1', '-sSTACK_SIZE=4194304',
             '-sEXIT_RUNTIME=1', '-sENVIRONMENT=web,node',
             '-sEXPORTED_RUNTIME_METHODS=FS', '-lidbfs.js',
             '--shell-file', $this->webShell ?? $this->root . '/runtime/web/shell.html', '--pre-js', $this->root . '/runtime/web/pre.js'];
@@ -563,6 +613,76 @@ final class Driver
             $f = array_merge($f, ['-g2', '-sASSERTIONS=2']);
         }
         return $f;
+    }
+
+    /**
+     * web: 'asyncify' when the program can block (UI loop, http()/WebSocket, generators — emscripten fibers),
+     * otherwise 'none'; --jspi / PHPN_WEB_ASYNC=jspi selects JSPI, PHPN_WEB_ASYNC=asyncify forces ASYNCIFY.
+     */
+    private function webAsyncMode(string $c, bool $jspi = true): string
+    {
+        $env = strtolower((string)getenv('PHPN_WEB_ASYNC'));
+        if ($jspi && ($this->webJspi || $env === 'jspi')) {
+            return 'jspi';
+        }
+        if ($env === 'asyncify') {
+            return 'asyncify';
+        }
+        $blocks = $this->useUi || isset($this->modules['fetch_web']) || str_contains($c, 'phpn_gen_new(');
+        return $blocks ? 'asyncify' : 'none';
+    }
+
+    /**
+     * --jspi page: the emscripten script tag is replaced by a loader that starts <name>.jspi.js when the browser
+     * has JSPI (WebAssembly.Suspending: Chrome/Edge 137+) and the ASYNCIFY build <name>.js otherwise.
+     */
+    private function webJspiLoader(string $page): void
+    {
+        $base = preg_replace('/\.html$/i', '', basename($page));
+        $html = (string)file_get_contents($page);
+        $re = '#<script\b[^>]*\bsrc=["\']?' . preg_quote($base, '#') . '\.js["\']?[^>]*>\s*</script>#i';
+        $js = json_encode("$base.js");
+        $jspi = json_encode("$base.jspi.js");
+        $loader = "<script>(function () { var s = document.createElement('script');\n"
+            . "  s.src = typeof WebAssembly === 'object' && typeof WebAssembly.Suspending === 'function' ? $jspi : $js;\n"
+            . "  s.async = true; document.body.appendChild(s); })();</script>";
+        $n = 0;
+        $html = preg_replace_callback($re, fn () => $loader, $html, 1, $n);
+        if ($n !== 1) {
+            throw new CompileError("$page: the script tag of $base.js was not found (--jspi)");
+        }
+        file_put_contents($page, $html);
+    }
+
+    /**
+     * web without ASYNCIFY: makes pointers held in wasm locals visible to the GC's conservative C stack scan.
+     * WasmSpill adds i32 shadows of i64 locals (phpn values keep pointers in a 64-bit union) and names the stack
+     * pointer, then Binaryen's --spill-pointers stores every i32 local that is live across a call into the
+     * function's C stack frame before the call; the module is optimized again afterwards.
+     */
+    private function webSpill(string $wasm): void
+    {
+        $wasmOpt = dirname(realpath($this->cc) ?: $this->cc, 2) . '/bin/wasm-opt';
+        if (!is_file($wasmOpt)) {
+            $wasmOpt = trim((string)shell_exec('command -v wasm-opt 2>/dev/null')) ?: throw new CompileError('wasm-opt (Binaryen) not found next to emcc');
+        }
+        $tmp = $wasm . '.spill.wasm';
+        try {
+            file_put_contents($tmp, WasmSpill::prepare((string)file_get_contents($wasm)));
+        } catch (\RuntimeException $e) {
+            throw new CompileError("$wasm: " . $e->getMessage() . ' (set PHPN_WEB_ASYNC=asyncify to build without --spill-pointers)');
+        }
+        $opt = $this->appOptLevel ?? $this->optLevel;
+        $features = ['--mvp-features', '--enable-bulk-memory', '--enable-bulk-memory-opt', '--enable-call-indirect-overlong',
+            '--enable-multivalue', '--enable-mutable-globals', '--enable-nontrapping-float-to-int', '--enable-reference-types',
+            '--enable-sign-ext', '--enable-exception-handling'];
+        $cmd = array_merge([$wasmOpt, $tmp, '--spill-pointers'], $opt === '-O0' ? [] : [$opt === '-O1' ? '-O1' : $opt],
+            getenv('PHPN_WEB_DEBUG') ? ['-g'] : [], $features, ['-o', $wasm]);
+        try {
+            $this->run($cmd, 'wasm-opt --spill-pointers failed');
+        } finally {
+            @unlink($tmp);
+        }
     }
 
     /**
@@ -764,7 +884,7 @@ final class Driver
             'icons' => $icons,
         ];
         file_put_contents("$dir/manifest.webmanifest", json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n");
-        $files = [$page, "$base.js", "$base.wasm", "$base.data", 'manifest.webmanifest', 'apple-touch-icon.png'];
+        $files = [$page, "$base.js", "$base.wasm", "$base.data", "$base.jspi.js", "$base.jspi.wasm", 'manifest.webmanifest', 'apple-touch-icon.png'];
         foreach ($icons as $i) {
             $files[] = $i['src'];
         }

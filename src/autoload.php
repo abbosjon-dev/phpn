@@ -21,5 +21,6 @@ require_once __DIR__ . '/Compiler/CodeGen.php';
 require_once __DIR__ . '/Dialect/Bootstrap.php';
 require_once __DIR__ . '/Dialect/Tpl.php';
 require_once __DIR__ . '/Packages.php';
+require_once __DIR__ . '/WasmSpill.php';
 require_once __DIR__ . '/Driver.php';
 require_once __DIR__ . '/Scaffold.php';

@@ -604,11 +604,48 @@ class PDOStatement implements IteratorAggregate
 
     public function getIterator(): Iterator
     {
-        return (function () {
-            while (($row = $this->fetch()) !== false) {
-                yield $row;
-            }
-        })();
+        return new __PdoRowIterator($this);
+    }
+}
+
+/** foreach over a PDOStatement: fetches row by row (an Iterator rather than a generator: on the web a generator
+ * needs ASYNCIFY or JSPI stack switching, a program without one is linked without it and runs faster) */
+final class __PdoRowIterator implements Iterator
+{
+    private mixed $row = false;
+    private int $i = -1;
+
+    public function __construct(private PDOStatement $stmt)
+    {
+    }
+
+    public function rewind(): void
+    {
+        if ($this->i < 0) {
+            $this->i = 0;
+            $this->row = $this->stmt->fetch();
+        }
+    }
+
+    public function valid(): bool
+    {
+        return $this->row !== false;
+    }
+
+    public function current(): mixed
+    {
+        return $this->row;
+    }
+
+    public function key(): mixed
+    {
+        return $this->i;
+    }
+
+    public function next(): void
+    {
+        $this->row = $this->stmt->fetch();
+        $this->i++;
     }
 }
 

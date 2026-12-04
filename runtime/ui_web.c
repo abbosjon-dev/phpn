@@ -1,7 +1,7 @@
 /* phpn UI: web platform (WebAssembly + <canvas>), for `phpn build --target web`.
  * The software renderer (ui_soft.c) draws into ui_px; present() copies it to the canvas with putImageData.
  * Events are queued in JavaScript (pointer, wheel, keyboard, resize) and taken one by one in poll();
- * while the queue is empty poll() sleeps with emscripten_sleep (ASYNCIFY), so the PHP event loop
+ * while the queue is empty poll() sleeps with emscripten_sleep (ASYNCIFY, or JSPI with --jspi), so the PHP event loop
  * (Ui.php: while (true) { $e = poll(); ... }) runs unchanged and the browser stays responsive. */
 #include "ui_platform.h"
 

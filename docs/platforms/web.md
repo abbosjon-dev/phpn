@@ -115,21 +115,58 @@ Flags that were measured and are **not** used (all within ±5% of `-O3`, the noi
 (+6% size), `-msimd128`, `-sMALLOC=mimalloc` (+14% size) and `-sMALLOC=emmalloc`, `-sINITIAL_MEMORY=64MB`
 (memory still grows on demand: `-sALLOW_MEMORY_GROWTH`).
 
-**ASYNCIFY** is the biggest remaining cost: linking the same programs without it makes them about 1.8× faster
-and 25% smaller (only `fib`/`mandelbrot` still run: the GC needs it). It cannot be narrowed safely:
+### ASYNCIFY, no ASYNCIFY, JSPI
 
-- the GC calls `emscripten_scan_registers` (it unwinds the whole stack to see pointers held in wasm locals) from
-  every allocation, so almost every function can be on the stack during an unwind;
-- even without that, every function that makes an indirect call (closures, methods, callbacks, destructors) has to
-  be instrumented, because a callback may block (`http()` in a click handler, a generator's `yield`): an
-  `ASYNCIFY_ADVISE` build instruments ~440 of ~760 functions either way;
-- `-sASYNCIFY_IGNORE_INDIRECT` (or an `ASYNCIFY_ONLY` list) is ~1.35× faster but crashes as soon as a collection
-  runs inside a callback (e.g. the SQLite program), so it is not used.
+A phpn program blocks the way a native one does: the UI loop waits in `poll()`, `http()` waits for `fetch()`,
+a generator switches stacks at `yield`. The browser cannot block, so the wasm stack has to be suspended there.
+emscripten's **ASYNCIFY** does it by instrumenting every function that may be on the stack during a suspension —
+with indirect calls (closures, methods, callbacks) that is most of the program, and it costs speed everywhere.
+phpn now links each program in one of three ways:
 
-[JSPI](https://github.com/WebAssembly/js-promise-integration) (`-sJSPI`) would remove most of this cost (code that
-does not suspend runs uninstrumented), but it needs a different GC root scan and generator implementation
-(`emscripten_scan_registers` and emscripten fibers are ASYNCIFY-only), node 22 has it only behind
-`--experimental-wasm-jspi`, and not every browser ships it, so phpn stays on ASYNCIFY for now.
+| Mode | When | Speed (bench/, vs ASYNCIFY) | Browsers |
+|---|---|---|---|
+| no ASYNCIFY | automatically, when the program cannot block: no UI (`Phpn\Ui`), no `http()`/`ws()`, no generators (`yield`) | **1.33×** (geometric mean; 1.04–1.62×) | all (needs WebAssembly exceptions: Chrome 95, Firefox 100, Safari 15.2) |
+| ASYNCIFY | otherwise (the default for UI apps) | 1.0× | all |
+| JSPI | `phpn build --target web --jspi` (or `PHPN_WEB_ASYNC=jspi`) | **~1.28×** (1.07–1.58×) | Chrome/Edge 137+; a page falls back to ASYNCIFY elsewhere |
+
+`PHPN_WEB_ASYNC=asyncify` forces ASYNCIFY for every program (the former behaviour).
+
+**The GC without ASYNCIFY.** ASYNCIFY was also needed by the GC: it called `emscripten_scan_registers` (which
+unwinds the stack) to see pointers held in wasm locals. Both new modes instead run Binaryen's `--spill-pointers`
+after linking (see *How it works* below), so the conservative C-stack scan sees every pointer that is live across a
+call. This costs about 15–20% on allocation-heavy code compared with an unsafe build without any spilling, and
+about 25% of `.wasm` code size compared with that; against the ASYNCIFY build the module is about the same size
+(−3% for the benchmark programs, +3% with SQLite, +5% for `examples/tasks` with JSPI). It adds a `wasm-opt` run to
+the link (~2 s for a small program, ~15 s for `examples/tasks`). The test suite also passes with a collection on
+every allocation (`PHPN_GC_STRESS=1`) for the benchmark programs and with `PHPN_GC_STRESS=25` for the whole suite,
+in both modes; a build with the spilling switched off fails those stress runs.
+
+Programs without ASYNCIFY also use WebAssembly exception handling for `setjmp`/`longjmp` (PHP exceptions,
+`-sSUPPORT_LONGJMP=wasm`) instead of emscripten's JavaScript `invoke_*` trampolines (3–10% faster); ASYNCIFY
+cannot be combined with it. A library that defined a generator only for convenience can force ASYNCIFY on every
+program that includes it: `PDOStatement` iteration is therefore an `Iterator`, not a generator.
+
+**JSPI** ([JavaScript Promise Integration](https://github.com/WebAssembly/js-promise-integration)) lets the engine
+suspend the wasm stack, so no function is instrumented. With `--jspi` a page gets two builds: `index.jspi.js` /
+`index.jspi.wasm` (JSPI) and the usual ASYNCIFY `index.js` / `index.wasm`; a small loader in `index.html` starts the
+JSPI one when `WebAssembly.Suspending` exists. The service worker caches both. Output to a `.js` file (node) is
+JSPI only: node 24 needs `--experimental-wasm-jspi`, node 22's JSPI is an older, incompatible API. Generators use
+JSPI too (see *How it works*). Checked: the whole test suite under node 24 (`PHPN_WEB_ASYNC=jspi`, with GC
+stress), and `examples/gallery` and `examples/tasks` in headless Chromium 158 render the same screenshots as the
+ASYNCIFY build; with `WebAssembly.Suspending` removed the page falls back to the ASYNCIFY build. JSPI is opt-in
+because Firefox and Safari do not ship it yet, and building twice doubles the link time.
+
+Speed per program, CPU time (minimum of 5 runs, node 24, `bench/programs`):
+
+| | `fib` | `mandelbrot` | `binary_trees` | `json` | `strings` | `arrays` | `regex` | `sqlite` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| ASYNCIFY | 376 ms | 204 ms | 945 ms | 755 ms | 424 ms | 748 ms | 1448 ms | 1605 ms |
+| JSPI | 291 ms | 153 ms | 822 ms | 610 ms | 317 ms | 700 ms | 1115 ms | 1018 ms |
+
+What was tried and is not used: `-sASYNCIFY_IGNORE_INDIRECT` or an `ASYNCIFY_ONLY` list (~1.35× faster, but it
+crashes as soon as a collection or a blocking call happens inside a callback); `wasm-opt --flatten` before
+spilling (it also covers operand-stack values, but adds ~35 s to the `examples/tasks` link — `WasmSpill` handles
+those values directly).
 
 `phpn dev` (`-O0`) and `PHPN_WEB_DEBUG=1` skip Closure Compiler. The `.wasm` is stored uncompressed (the fonts too),
 so serve it with gzip or brotli.
@@ -149,16 +186,23 @@ generated with fonttools by `tools/subset-fonts.sh` (only needed to change the c
 ## How it works
 
 - **Event loop.** A phpn app is an ordinary blocking loop (`while (true) { $e = poll(); … }`). In the browser
-  `poll()` sleeps with `emscripten_sleep` (ASYNCIFY): the wasm stack is unwound, the browser renders and handles
-  input, then the stack is rewound and the loop continues — the PHP code does not change.
-- **GC.** phpn's collector scans the C stack conservatively. In WebAssembly, locals can live in wasm registers that
-  are invisible in memory, so before marking the collector calls `emscripten_scan_registers`, which unwinds the
-  stack into a buffer and scans it (the same approach as the Boehm GC).
-- **Network.** `http()` calls `fetch()` from an `EM_ASYNC_JS` function (`runtime/mod_web_net.c`): ASYNCIFY suspends
-  the wasm stack until the promise settles, so the blocking PHP API stays as it is; the body travels as bytes
-  (binary-safe). `ws()` keeps a browser `WebSocket` per connection whose events are queued in JavaScript and drained
-  by `poll()` every frame.
-- **Generators** run on emscripten fibers instead of the assembly context switch used on x86_64/ARM64.
+  `poll()` sleeps with `emscripten_sleep`: with ASYNCIFY the wasm stack is unwound, the browser renders and handles
+  input, then the stack is rewound and the loop continues; with JSPI (`--jspi`) the engine suspends the wasm stack
+  instead. The PHP code does not change.
+- **GC.** phpn's collector scans the C stack conservatively. In WebAssembly, locals live in wasm registers that
+  are invisible in memory. ASYNCIFY builds call `emscripten_scan_registers` before marking, which unwinds the
+  stack into a buffer and scans it (the same approach as the Boehm GC). Builds without ASYNCIFY run Binaryen's
+  `--spill-pointers` after linking instead: every pointer-sized local that is live across a call is stored into
+  the function's C stack frame before the call, so the ordinary stack scan sees it. `src/WasmSpill.php` prepares
+  the module for it: i64 locals (a phpn value keeps its pointer in a 64-bit union) get an i32 shadow of their low
+  half, and values that wait on the operand stack while a call runs (`f(g(), h())`) are copied into locals.
+- **Network.** `http()` calls `fetch()` from an `EM_ASYNC_JS` function (`runtime/mod_web_net.c`): ASYNCIFY (or
+  JSPI) suspends the wasm stack until the promise settles, so the blocking PHP API stays as it is; the body travels
+  as bytes (binary-safe). `ws()` keeps a browser `WebSocket` per connection whose events are queued in JavaScript
+  and drained by `poll()` every frame.
+- **Generators** run on emscripten fibers with ASYNCIFY. With JSPI each generator body runs in its own suspendable
+  call (`phpn_gen_jspi_start`, a `WebAssembly.promising` export) on its own C stack, and `yield`/resume are
+  suspending imports (`runtime/gen.c`); a switch costs about the same as a fiber switch (~1 µs).
 - Tests: `php tests/run.php --target web` builds every case for node (`-sNODERAWFS`) and compares the output with PHP.
 
 ## Development server
