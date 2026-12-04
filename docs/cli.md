@@ -33,13 +33,13 @@
 
 | Option | Values |
 |---|---|
-| `--target` | `native` (default), `android-arm64`, `windows-x64`, `web` |
+| `--target` | `native` (default), `android-arm64`, `android-x86_64`, `windows-x64`, `web` |
 | `--ui` | `x11`, `headless`, `win32`, `cocoa`, `web` |
 | `-O0` … `-O3` | C optimization level |
 | `--cc` | C compiler |
 | `-v` | Print executed commands |
 
-`run --target android-arm64` runs the binary through qemu-aarch64, `run --target windows-x64` through wine.
+`run --target android-arm64` runs the binary through qemu-aarch64, `run --target android-x86_64` directly (a static binary), `run --target windows-x64` through wine.
 
 ## `apk` / `aab` options
 
@@ -50,6 +50,7 @@
 | `--icon` | `icon.png` |
 | `--version-code`, `--version-name` | `3`, `1.2` |
 | `--permission` | `CAMERA` (repeatable) |
+| `--target` | `android-x86_64` (default `android-arm64`): the APK's ABI |
 | `--keystore`, `--alias` | `release.jks`, `upload` (passwords: `PHPN_KS_PASS`, `PHPN_KEY_PASS`) |
 
 ## Environment variables

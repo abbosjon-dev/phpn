@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build PCRE2 as a static library for Android ARM64 (or PHPN_TARGET=windows-x64 | web | ios | ios-simulator)
+# Build PCRE2 as a static library for Android ARM64 (or PHPN_TARGET=android-x86_64 | windows-x64 | web | ios | ios-simulator)
 # (for the preg_* functions).
 # Usage: tools/build-pcre2-android.sh <pcre2-source-dir> [output-dir]
 # ios / ios-simulator: UNTESTED — needs macOS with Xcode (xcrun). For `phpn ios` the simpler route is
 #   `phpn ios main.php --pcre2-src <pcre2-source-dir>` (Xcode then compiles PCRE2 itself).
 set -euo pipefail
 SRC=${1:?pcre2 source directory required (e.g. pcre2-10.44)}
-TARGET=${PHPN_TARGET:-android-arm64}   # or windows-x64 (mingw-w64), web (emscripten), ios, ios-simulator (Xcode)
+TARGET=${PHPN_TARGET:-android-arm64}   # or android-x86_64, windows-x64 (mingw-w64), web (emscripten), ios, ios-simulator (Xcode)
 OUT=${2:-${PHPN_CACHE:-$HOME/.cache/phpn}/$TARGET/pcre2}
 NDK=${ANDROID_NDK_HOME:-/root/android/android-ndk-r27c}
 if [ "$TARGET" = windows-x64 ]; then
@@ -20,7 +20,9 @@ elif [ "$TARGET" = ios ] || [ "$TARGET" = ios-simulator ]; then
   CC="$(xcrun --sdk $SDK -f clang)"; AR="$(xcrun --sdk $SDK -f ar)"
   EXTRA="-target $TRIPLE -isysroot $(xcrun --sdk $SDK --show-sdk-path)"
 else
-  CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+  TRIPLE=aarch64-linux-android
+  [ "$TARGET" = android-x86_64 ] && TRIPLE=x86_64-linux-android   # emulators, Chromebooks
+  CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/${TRIPLE}24-clang"
   AR="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
 fi
 mkdir -p "$OUT/include" "$OUT/obj"

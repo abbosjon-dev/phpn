@@ -6,7 +6,20 @@ bin/phpn aab main.php -o tasks.aab --name "Tasks" --package com.example.tasks --
     --version-code 3 --version-name 1.2 --keystore release.jks --alias upload
 bin/phpn build --target android-arm64 app.php -o app   # static ARM64 binary
 bin/phpn run --target android-arm64 app.php            # through qemu-aarch64
+bin/phpn apk main.php --target android-x86_64 -o tasks-x86_64.apk   # x86_64 APK: emulators, Chromebooks
 ```
+
+## ABIs
+
+| Target | APK `lib/` | For |
+|---|---|---|
+| `android-arm64` (default) | `arm64-v8a` | phones and tablets |
+| `android-x86_64` | `x86_64` | the x86_64 emulator images (fast with KVM/HVF), Chromebooks |
+
+An APK carries one ABI. The x86_64 emulator images of API 30+ can also run the ARM64 APK through binary
+translation, but slower; build with `--target android-x86_64` for the emulator. `phpn dev --target android-x86_64`
+does the same for hot reload. A static `android-x86_64` binary (`phpn build --target android-x86_64`) runs directly
+on x86_64 Linux (`phpn run --target android-x86_64`, `php tests/run.php --target android-x86_64`).
 
 ## Requirements
 
@@ -27,7 +40,8 @@ tools/build-pcre2-android.sh pcre2-10.44                    # preg_*
 PHPN_TARGET=android-arm64 tools/build-mbedtls.sh mbedtls-3.6.2   # https://
 ```
 
-Output goes to `~/.cache/phpn/android-arm64/` and is linked automatically.
+Output goes to `~/.cache/phpn/android-arm64/` and is linked automatically. For the x86_64 ABI, run the same
+scripts with `PHPN_TARGET=android-x86_64` (output: `~/.cache/phpn/android-x86_64/`).
 
 ## APK layout
 
@@ -45,6 +59,27 @@ Font: Roboto. The `INTERNET` permission is added automatically when the network 
 
 `curl_*`, PostgreSQL, MySQL. HTTPS works through `http()` (mbedTLS).
 
+## Emulator test (CI)
+
+The `android-emulator` job in `.github/workflows/ci.yml` boots an x86_64 emulator (API 30, `pixel_5` profile, KVM)
+with `reactivecircus/android-emulator-runner` and runs `tools/ci-android-emulator.sh`:
+
+1. installs and launches the Tasks example (`--target android-x86_64`), adds a task with `adb shell input`
+   (tap/text) and checks the screenshot, that the process is alive and that logcat has no crash;
+2. starts `phpn dev --target android-x86_64` (it installs the dev APK and sets up `adb reverse`), changes
+   `views/pages/Home.tpl`, waits for `hot reload: build …` in logcat and checks that the app bar changed while
+   the state (the selected filter) and the process were kept.
+
+Screenshots, logcat and the dev server log are uploaded as the `android-emulator` artifact. Taps are in the app's
+logical pixels (dp) and mapped with the density and window position the app logs (`UI: WxH pixels, density D`);
+the layout was measured with the headless backend. The script works against any device or emulator:
+
+```bash
+php bin/phpn apk examples/tasks --target android-x86_64 -o tasks.apk --package com.example.tasks
+tools/ci-android-emulator.sh tasks.apk out/        # ADB=..., PHPN_TARGET=android-arm64 for an ARM device
+```
+
 !!! note "Test status"
-    The full test suite passes on ARM64 under qemu; APKs are checked with `aapt2`. Not tested on a real
+    The full test suite passes on ARM64 under qemu and on x86_64 (static binaries run directly); APKs are checked
+    with `aapt2`. The emulator job is new (`continue-on-error` until it has run green); not yet tested on a real
     device. A static binary under qemu cannot resolve DNS — use an IP address when testing.

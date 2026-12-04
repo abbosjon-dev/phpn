@@ -261,10 +261,12 @@ final class Scaffold
             $snake = $name;
             $studly = str_replace('_', '', ucwords($name, '_'));
             $migTable = preg_match('/^create_(\w+?)_table$/', $name, $mm) || preg_match('/_(?:to|from|in)_(\w+?)(?:_table)?$/', $name, $mm) ? $mm[1] : 'items';
-            // create_x_table: creates / drops the table; add_col_to_x_table: adds / drops a column
+            // create_x_table: creates / drops the table; add_col_to_x_table: adds / drops a column (Blueprint, lib/Schema.php)
+            $blueprint = fn (string $fn, array $lines): string => "Schema::$fn('$migTable', function (Blueprint \$t) {\n"
+                . implode('', array_map(fn ($l) => "            $l\n", $lines)) . '        });';
             [$migUp, $migDown] = str_starts_with($name, 'create_') || !preg_match('/^add_(\w+?)_to_/', $name, $mc)
-                ? ["\$db->table('$migTable', id: 'pk', name: 'text', created: 'now');", "\$db->drop('$migTable');"]
-                : ["\$db->table('$migTable', {$mc[1]}: 'text');", "\$db->sql('ALTER TABLE $migTable DROP COLUMN {$mc[1]}');"];
+                ? [$blueprint('create', ['$t->id();', "\$t->string('name');", '$t->timestamps();']), "Schema::dropIfExists('$migTable');"]
+                : [$blueprint('table', ["\$t->string('{$mc[1]}')->nullable();"]), $blueprint('table', ["\$t->dropColumn('{$mc[1]}');"])];
             foreach (glob("$root/database/migrations/*_$name.php") ?: [] as $dup) {
                 throw new CompileError('migration already exists: ' . basename($dup));
             }
@@ -365,7 +367,8 @@ final class Scaffold
                 class $short extends Model
                 {
                     public string \$name = '';
-                    public int \$created = 0;
+                    public ?int \$created_at = null;
+                    public ?int \$updated_at = null;
                 }
 
                 PHP],
@@ -401,10 +404,12 @@ final class Scaffold
             'migration' => ['database/migrations/' . date('Y_m_d_His') . "_$snake.php", <<<PHP
                 <?php
 
+                use Phpn\\Blueprint;
                 use Phpn\\Migration;
+                use Phpn\\Schema;
                 use Phpn\\Web\\Db;
 
-                /** runs once, when the database is opened (column types: pk, text, int, float, bool, json, now; "?text" nullable; "int = 0" default) */
+                /** runs once, when the database is opened (phpn migrate:rollback runs down()) */
                 class $studly extends Migration
                 {
                     public function up(Db \$db): void

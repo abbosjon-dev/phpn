@@ -21,19 +21,27 @@ final class Db
     public int $queryCount = 0;
     /** open transaction levels (Db::transaction / beginTransaction; > 1 — nested SAVEPOINTs) */
     public int $txDepth = 0;
+    /** PDO driver: sqlite | pgsql | mysql */
+    public string $driver = 'sqlite';
 
-    public function __construct(public string $dsn)
+    public function __construct(public string $dsn, ?string $user = null, ?string $password = null)
     {
-        $this->pdo = new \PDO($dsn);
+        $this->pdo = new \PDO($dsn, $user, $password);
         $this->pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        $this->driver = (string)$this->pdo->getAttribute(\PDO::ATTR_DRIVER_NAME);
+        if ($this->driver === 'sqlite') {
+            $this->pdo->exec('PRAGMA foreign_keys = ON'); // foreign keys of Schema (->constrained()->cascadeOnDelete()) are enforced
+        } elseif ($this->driver === 'mysql') {
+            $this->pdo->exec("SET SESSION sql_mode = CONCAT(@@sql_mode, ',ANSI_QUOTES')"); // "identifiers" as in SQLite / PostgreSQL
+        }
     }
 
-    public static function connect(string $dsn): Db
+    public static function connect(string $dsn, ?string $user = null, ?string $password = null): Db
     {
         if (!str_contains($dsn, ':')) {
             $dsn = 'sqlite:' . $dsn; // only a file name given — SQLite
         }
-        self::$default = new Db($dsn);
+        self::$default = new Db($dsn, $user, $password);
         \Phpn\Migrator::migrate(self::$default); // database/migrations/*.php that have not run yet
         return self::$default;
     }
@@ -84,7 +92,7 @@ final class Db
         $this->pdo->exec("CREATE TABLE IF NOT EXISTS \"$__table\" (" . implode(', ', $defs) . ')');
         // migration: columns added later
         $have = [];
-        foreach ($this->pdo->query("PRAGMA table_info(\"$__table\")")->fetchAll(\PDO::FETCH_ASSOC) as $c) {
+        foreach ($this->columnInfo($__table) as $c) {
             $have[$c['name']] = true;
         }
         foreach ($defs as $col => $d) {
@@ -125,15 +133,15 @@ final class Db
     {
         if (!isset($this->types[$name])) {
             $types = [];
-            foreach ($this->pdo->query("PRAGMA table_info(\"$name\")")->fetchAll(\PDO::FETCH_ASSOC) as $c) {
-                $t = strtoupper((string)$c['type']);
+            foreach ($this->columnInfo($name) as $c) {
+                $t = strtoupper($c['type']);
                 $types[$c['name']] = match (true) {
-                    (int)$c['pk'] === 1 => 'pk',
-                    $t === 'BOOLEAN' => 'bool',
+                    $c['pk'] && str_contains($t, 'INT') => 'pk',
+                    $t === 'BOOLEAN' || $t === 'TINYINT(1)' => 'bool',
                     $t === 'TIMESTAMP' => 'now',
-                    $t === 'JSON TEXT' => 'json',
+                    str_starts_with($t, 'JSON') => 'json',
                     str_contains($t, 'INT') => 'int',
-                    $t === 'REAL' || str_contains($t, 'FLOA') || str_contains($t, 'DOUB') => 'float',
+                    $t === 'REAL' || str_contains($t, 'FLOA') || str_contains($t, 'DOUB') || str_starts_with($t, 'DECIMAL') || str_starts_with($t, 'NUMERIC') => 'float',
                     default => 'text',
                 };
             }
@@ -143,6 +151,52 @@ final class Db
             $this->types[$name] = $types;
         }
         return $this->types[$name];
+    }
+
+    /**
+     * the columns of a table in table order ([] if it does not exist): name, declared type, pk (the auto-increment key)
+     * @return list<array{name: string, type: string, pk: bool}>
+     */
+    public function columnInfo(string $table): array
+    {
+        $out = [];
+        if ($this->driver === 'pgsql' || $this->driver === 'mysql') {
+            $pg = $this->driver === 'pgsql';
+            $st = $this->pdo->prepare($pg
+                ? "SELECT column_name AS name, data_type AS type, CASE WHEN column_default LIKE 'nextval(%' OR is_identity = 'YES' THEN 1 ELSE 0 END AS pk"
+                    . ' FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? ORDER BY ordinal_position'
+                : "SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, CASE WHEN EXTRA LIKE '%auto_increment%' THEN 1 ELSE 0 END AS pk"
+                    . ' FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? ORDER BY ordinal_position');
+            $st->execute([$table]);
+            $json = [];
+            foreach ($st->fetchAll(\PDO::FETCH_ASSOC) as $c) {
+                $out[] = ['name' => (string)$c['name'], 'type' => (string)$c['type'], 'pk' => (int)$c['pk'] === 1];
+                if (!$pg && strtolower((string)$c['type']) === 'longtext') {
+                    $json[] = count($out) - 1;
+                }
+            }
+            if ($json) {
+                // MariaDB: JSON is LONGTEXT with a CHECK (json_valid(`col`)) constraint
+                try {
+                    $st = $this->pdo->prepare('SELECT CHECK_CLAUSE AS c FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ?');
+                    $st->execute([$table]);
+                    $checks = implode(' ', array_column($st->fetchAll(\PDO::FETCH_ASSOC), 'c'));
+                    foreach ($json as $i) {
+                        $n = $out[$i]['name'];
+                        if (str_contains($checks, "json_valid(`$n`)") || str_contains($checks, "json_valid(\"$n\")")) {
+                            $out[$i]['type'] = 'json';
+                        }
+                    }
+                } catch (\PDOException $e) {
+                    // MySQL: JSON columns already report the type json
+                }
+            }
+            return $out;
+        }
+        foreach ($this->pdo->query("PRAGMA table_info(\"$table\")")->fetchAll(\PDO::FETCH_ASSOC) as $c) {
+            $out[] = ['name' => (string)$c['name'], 'type' => (string)$c['type'], 'pk' => (int)$c['pk'] === 1];
+        }
+        return $out;
     }
 
     private static function literal(string $type, string $v): string
@@ -258,9 +312,55 @@ final class Query
     private string $order = '';
     private int $limit = 0;
     private int $offset = 0;
+    private string $select = '*';
+    private string $joins = '';
 
     public function __construct(private Db $db, private string $table)
     {
+    }
+
+    /** quoted column: "col", "table"."col" for 'table.col'; after join() a plain name means the main table's column */
+    private function col(string $c): string
+    {
+        if (str_contains($c, '.')) {
+            [$t, $c] = explode('.', $c, 2);
+            return "\"$t\"." . ($c === '*' ? '*' : "\"$c\"");
+        }
+        return $this->joins !== '' ? "\"{$this->table}\".\"$c\"" : "\"$c\"";
+    }
+
+    /** columns to return: select('posts.*', 'users.name as author') (default *) */
+    public function select(string ...$cols): Query
+    {
+        $q = clone $this;
+        $out = [];
+        foreach ($cols as $c) {
+            $as = '';
+            if (preg_match('/^(.+?)\s+as\s+(\w+)$/i', trim($c), $m)) {
+                [$c, $as] = [$m[1], ' AS "' . $m[2] . '"'];
+            }
+            $out[] = ($c === '*' ? '*' : $q->col($c)) . $as;
+        }
+        $q->select = $out ? implode(', ', $out) : '*';
+        return $q;
+    }
+
+    /** join('users', 'users.id', '=', 'posts.user_id'); after it, plain column names in where() / orderBy() mean this table's */
+    public function join(string $table, string $first, string $op, string $second, string $type = 'INNER'): Query
+    {
+        $q = clone $this;
+        $q->joins .= ' ' . strtoupper($type) . " JOIN \"$table\" ON " . $q->colQ($first) . " $op " . $q->colQ($second);
+        return $q;
+    }
+
+    public function leftJoin(string $table, string $first, string $op, string $second): Query
+    {
+        return $this->join($table, $first, $op, $second, 'LEFT');
+    }
+
+    private function colQ(string $c): string
+    {
+        return str_contains($c, '.') ? $this->col($c) : "\"{$this->table}\".\"$c\"";
     }
 
     /** where('done', false) | where('price', '>', 100) | where(['a' => 1, 'b' => 2]) */
@@ -277,10 +377,10 @@ final class Query
             [$op, $val] = ['=', $op];
         }
         if ($val === null) {
-            $q->where[] = "\"$col\" IS " . ($op === '=' ? '' : 'NOT ') . 'NULL';
+            $q->where[] = $q->col($col) . ' IS ' . ($op === '=' ? '' : 'NOT ') . 'NULL';
             return $q;
         }
-        $q->where[] = "\"$col\" $op ?";
+        $q->where[] = $q->col($col) . " $op ?";
         $q->args[] = is_bool($val) ? (int)$val : $val;
         return $q;
     }
@@ -293,7 +393,7 @@ final class Query
             $q->where[] = '0 = 1';
             return $q;
         }
-        $q->where[] = "\"$col\" IN (" . implode(', ', array_fill(0, count($values), '?')) . ')';
+        $q->where[] = $q->col($col) . ' IN (' . implode(', ', array_fill(0, count($values), '?')) . ')';
         foreach ($values as $v) {
             $q->args[] = is_bool($v) ? (int)$v : $v;
         }
@@ -309,7 +409,7 @@ final class Query
     public function orderBy(string $col, string $dir = 'asc'): Query
     {
         $q = clone $this;
-        $q->order = " ORDER BY \"$col\" " . (strtolower($dir) === 'desc' ? 'DESC' : 'ASC');
+        $q->order = ' ORDER BY ' . $q->col($col) . ' ' . (strtolower($dir) === 'desc' ? 'DESC' : 'ASC');
         return $q;
     }
 
@@ -350,8 +450,8 @@ final class Query
         return $st;
     }
 
-    /** cast a fetched row to the schema types */
-    private function cast(array $row): array
+    /** cast a fetched row to the schema types of this table (columns it does not have are left as they are) */
+    public function castRow(array $row): array
     {
         $types = $this->db->typesOf($this->table);
         if (!$types) {
@@ -375,13 +475,13 @@ final class Query
     /** @return list<array<string, mixed>> */
     public function all(): array
     {
-        $sql = "SELECT * FROM \"{$this->table}\"" . $this->whereSql() . $this->order;
+        $sql = "SELECT {$this->select} FROM \"{$this->table}\"" . $this->joins . $this->whereSql() . $this->order;
         if ($this->limit > 0) {
             $sql .= " LIMIT {$this->limit} OFFSET {$this->offset}";
         }
         $out = [];
         foreach ($this->run($sql, $this->args)->fetchAll(\PDO::FETCH_ASSOC) as $row) {
-            $out[] = $this->cast($row);
+            $out[] = $this->castRow($row);
         }
         return $out;
     }
@@ -414,7 +514,7 @@ final class Query
 
     public function count(): int
     {
-        return (int)$this->run("SELECT COUNT(*) FROM \"{$this->table}\"" . $this->whereSql(), $this->args)->fetchColumn();
+        return (int)$this->run("SELECT COUNT(*) FROM \"{$this->table}\"" . $this->joins . $this->whereSql(), $this->args)->fetchColumn();
     }
 
     public function exists(): bool
@@ -450,6 +550,29 @@ final class Query
         return $this->find((int)$this->db->pdo->lastInsertId()) ?? $data;
     }
 
+    /** inserts rows as they are (no read back, e.g. a table without an id): insert(['a' => 1]) or insert([[...], [...]]) */
+    public function insert(array $rows): int
+    {
+        if ($rows && !array_is_list($rows)) {
+            $rows = [$rows];
+        }
+        foreach ($rows as $row) {
+            $row = $this->values($row);
+            $this->run("INSERT INTO \"{$this->table}\" (\"" . implode('", "', array_keys($row)) . '") VALUES ('
+                . implode(', ', array_fill(0, count($row), '?')) . ')', array_values($row));
+        }
+        return count($rows);
+    }
+
+    /** the WHERE of update() / delete(): with joins — the ids of the matching rows */
+    private function writeWhere(): string
+    {
+        if ($this->joins === '') {
+            return $this->whereSql();
+        }
+        return " WHERE \"id\" IN (SELECT \"{$this->table}\".\"id\" FROM \"{$this->table}\"" . $this->joins . $this->whereSql() . ')';
+    }
+
     /** update(3, done: true) — by id; or where(...)->update(done: true) / update(['done' => true]). Returns the number of changed rows */
     public function update(...$data): int
     {
@@ -468,14 +591,14 @@ final class Query
             return 0;
         }
         $set = implode(', ', array_map(fn ($c) => "\"$c\" = ?", array_keys($data)));
-        return $q->run("UPDATE \"{$this->table}\" SET $set" . $q->whereSql(), array_merge(array_values($data), $q->args))->rowCount();
+        return $q->run("UPDATE \"{$this->table}\" SET $set" . $q->writeWhere(), array_merge(array_values($data), $q->args))->rowCount();
     }
 
     /** delete(3) — by id; or where(...)->delete() */
     public function delete(int|string|null $id = null): int
     {
         $q = $id === null ? $this : $this->where('id', $id);
-        return $q->run("DELETE FROM \"{$this->table}\"" . $q->whereSql(), $q->args)->rowCount();
+        return $q->run("DELETE FROM \"{$this->table}\"" . $q->writeWhere(), $q->args)->rowCount();
     }
 
     /** values of one column: pluck('text') */

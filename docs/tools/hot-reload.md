@@ -29,6 +29,7 @@ cd my-app
 phpn dev --target android                       # adb: install, start, reload on change
 phpn dev --target android --port 9000 --package com.example.app
 phpn dev --target android --lan                 # a phone on the same Wi-Fi, without adb
+phpn dev --target android-x86_64                # the x86_64 emulator images (native, no translation)
 ```
 
 The first build is a **dev APK**. With `adb` (from `$ADB`, `$ANDROID_HOME/platform-tools` or `PATH`) and a device
@@ -68,6 +69,8 @@ installs over (and keeps the data of) an app built with `phpn apk` — but not o
 Limitations:
 
 - UI apps only (`Phpn\App`); console programs: `phpn run --target android-arm64`.
+- One ABI per dev APK: `--target android` is ARM64 (phones; x86_64 emulator images of API 30+ translate it),
+  `--target android-x86_64` builds for the x86_64 emulator images natively (faster).
 - New permissions or a new icon/name need the APK reinstalled: restart `phpn dev` (or use `--reinstall`).
 - Old builds stay loaded in the process (a program's thread may still be finishing when the next one starts), so
   memory grows a little with every reload; reopening the app resets it.
@@ -76,8 +79,11 @@ Limitations:
 - The dev APK is for development only: it downloads and runs code from the dev server. Build releases with `phpn apk`.
 
 `php tests/android_dev/run.php` tests this without a device: the loader on Linux (mock NDK headers, stand-in app
-libraries) against the real dev server router, its HTTP client as a static android-arm64 binary under qemu, and
-`phpn dev --target android --no-adb` on a sample project.
+libraries) against the real dev server router, its HTTP client as a static android-arm64 binary under qemu (and as
+an android-x86_64 binary, run directly), and `phpn dev --target android --no-adb` (and `--target android-x86_64`) on
+a sample project. On a real emulator, the CI job `android-emulator` (`tools/ci-android-emulator.sh`, see
+[Android](../platforms/android.md#emulator-test-ci)) runs `phpn dev --target android-x86_64` on the Tasks example,
+edits a template and checks from logcat and screenshots that the new build was swapped in with the state kept.
 
 ## Browser: `phpn serve-web`
 

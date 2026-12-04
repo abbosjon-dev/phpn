@@ -1,0 +1,65 @@
+pivot tables: post_tag post_tag audio_track_tag null
+
+-- attach
+rows: [{"post_id":1,"tag_id":1,"note":null},{"post_id":1,"tag_id":2,"note":"bulk"},{"post_id":1,"tag_id":3,"note":"bulk"},{"post_id":1,"tag_id":4,"note":"model"},{"post_id":2,"tag_id":1,"note":"first"},{"post_id":2,"tag_id":3,"note":null},{"post_id":3,"tag_id":2,"note":null},{"post_id":3,"tag_id":4,"note":null}]
+a: c('bulk' 1100/1100), db('model' 1100/1100), php(NULL 1000/1000), web('bulk' 1100/1100)
+a->tags (loaded once): c, db, php, web | true
+b plain: php, web pivot keys: {"post_id":2,"tag_id":1}
+inverse: Alpha, Beta | Alpha, Beta
+count / exists: 4 true false
+where / find: db, web | web | NULL
+wherePivot: c, db, web | c, web
+pluck / paginate: ["c","db","php","web"] {"data":[{"id":3,"name":"web","deleted_at":null,"pivot":{"post_id":1,"tag_id":3,"note":"bulk","created_at":1100,"updated_at":1100}}],"page":2,"perPage":3,"total":4,"lastPage":2}
+not a pivot model: NULL false
+
+-- eager loading
+queries: 2
+  Alpha: c('bulk' 1100/1100), db('model' 1100/1100), php(NULL 1000/1000), web('bulk' 1100/1100)
+  Beta: php('first' 1100/1100), web(NULL 1100/1100)
+  Gamma: c(NULL /), db(NULL /)
+nested queries: 3
+  c: Alpha [c, db, php, web]; Gamma [c, db]
+  db: Alpha [c, db, php, web]; Gamma [c, db]
+  php: Alpha [c, db, php, web]; Beta [php, web]
+  web: Alpha [c, db, php, web]; Beta [php, web]
+load: c, db
+json: {"id":2,"title":"Beta","created_at":1000,"updated_at":1000,"tags":[{"id":1,"name":"php","deleted_at":null,"pivot":{"post_id":2,"tag_id":1,"note":"first","created_at":1100,"updated_at":1100}},{"id":3,"name":"web","deleted_at":null,"pivot":{"post_id":2,"tag_id":3,"note":null,"created_at":1100,"updated_at":1100}}]}
+empty: [] []
+
+-- detach
+detach one: 1 -> db, php, web
+detach list: 2 -> php
+detach []: 0
+detach all: 2 -> - rows: [{"post_id":1,"tag_id":1,"note":null},{"post_id":3,"tag_id":2,"note":null},{"post_id":3,"tag_id":4,"note":null}]
+
+-- sync / toggle
+sync: {"attached":[3,2],"detached":[],"updated":[]} -> c, php, web
+sync attrs: {"attached":[4],"detached":[1,2],"updated":[3]} -> db('new' 1300/1300), web('kept' 1200/1300)
+sync same: {"attached":[],"detached":[],"updated":[]}
+sync models: {"attached":[1,3],"detached":[],"updated":[]} -> php, web
+syncWithoutDetaching: {"attached":[2],"detached":[],"updated":[]} -> php, c, web
+sync []: {"attached":[],"detached":[2,4],"updated":[]} -> -
+toggle: {"attached":[1],"detached":[3]} -> db('new' 1300/1300), php(NULL 1400/1400)
+toggle one: {"attached":[3],"detached":[]} -> db, php, web
+updateExistingPivot: 1 0 -> db('changed' 1300/1500), php(NULL 1400/1400), web(NULL 1400/1400)
+create through the relation: new #5 -> db('changed' 1300/1500), new(NULL 1500/1500), php(NULL 1400/1400), web(NULL 1400/1400)
+
+-- soft-deleted related models
+a: new, php, web | count 3 | withTrashed: db, new, php, web
+eager: new, php, web | onlyTrashed: db
+pivot row kept: [{"post_id":1,"tag_id":1,"note":null},{"post_id":1,"tag_id":3,"note":null},{"post_id":1,"tag_id":4,"note":"changed"},{"post_id":1,"tag_id":5,"note":null},{"post_id":2,"tag_id":1,"note":null},{"post_id":2,"tag_id":2,"note":null},{"post_id":2,"tag_id":3,"note":null}]
+restored: db, new, php, web
+
+-- cascade on delete (foreign keys)
+rows after deleting Alpha: [{"post_id":2,"tag_id":1,"note":null},{"post_id":2,"tag_id":2,"note":null},{"post_id":2,"tag_id":3,"note":null}]
+rows after force-deleting web: [{"post_id":2,"tag_id":1,"note":null},{"post_id":2,"tag_id":2,"note":null}]
+
+-- custom table and keys
+  Ann: admin level=3 row=1 member=1, editor level=1 row=2 member=1
+  Bob: editor level=2 row=3 member=2
+editor users (latest first): Bob, Ann
+sync: {"attached":[],"detached":[1],"updated":[2]} -> [{"member_id":1,"group_id":2,"level":5},{"member_id":2,"group_id":2,"level":2}]
+
+-- errors
+attach(): only for a many-to-many relation of a model ($post->tags()->attach(...))
+withPivot(): only for a many-to-many relation of a model ($post->tags()->withPivot(...))

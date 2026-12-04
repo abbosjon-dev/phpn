@@ -2,8 +2,10 @@
 
 ## db()
 
-A compact API over SQLite (in apps and on the server). The schema is declared with `table()` (or in [migrations](#migrations)) and created automatically;
-columns added later are applied with an automatic `ALTER TABLE`.
+A compact API over SQLite (in apps and on the server). The schema is declared with `table()` and created
+automatically — columns added later are applied with an automatic `ALTER TABLE` — or, for real projects, with the
+Laravel-style [schema builder](#schema-builder) (`Schema::create('tasks', function (Blueprint $t) { ... })`) in
+[migrations](#migrations).
 
 ```php
 db()->table('tasks', id: 'pk', title: 'text', done: 'bool = false', created: 'now', priority: "text = 'normal'", due: "text = ''");
@@ -38,6 +40,8 @@ db()->tasks->delete($id);
 | `all()`, `first()`, `find($id)`, `findOrFail($id)` | reading (`findOrFail` → 404) |
 | `count()`, `exists()`, `pluck('column')` | aggregates |
 | `create(...)`, `update($id, ...)`, `delete($id)` | writing |
+| `insert([...])`, `insert([[...], [...]])` | insert rows as they are (no read back — e.g. a table without `id`) |
+| `join('users', 'users.id', '=', 'posts.user_id')`, `leftJoin(...)`, `select('posts.*', 'users.name as author')` | joins; after a join, plain column names in `where` / `orderBy` mean the main table's (`'users.name'` for others) |
 
 Raw SQL: `db()->sql('SELECT … WHERE id = ?', [$id])`. Transactions: `Db::transaction(fn () => …)` — see
 [Transactions](#transactions).
@@ -188,6 +192,78 @@ return Project::with('tasks')->get();
 
 `save()` writes only the columns (`$model->attributes()`), never the loaded relations.
 
+### Many-to-many
+
+`belongsToMany()` links two models through a pivot table. By default the pivot table is both model names in
+snake_case singular, in alphabetical order (`Post` + `Tag` → `post_tag`, `AudioTrack` + `Tag` → `audio_track_tag`)
+with the columns `post_id` and `tag_id`:
+
+```php
+class Post extends Model
+{
+    public function tags(): ModelQuery
+    {
+        return $this->belongsToMany(Tag::class)->withPivot('note')->withTimestamps()->orderBy('name');
+    }
+}
+
+class Tag extends Model
+{
+    public function posts(): ModelQuery
+    {
+        return $this->belongsToMany(Post::class);          // the same post_tag table
+    }
+}
+
+// custom table and keys: belongsToMany(Class, table, foreignPivotKey, relatedPivotKey, parentKey, relatedKey)
+public function roles(): ModelQuery
+{
+    return $this->belongsToMany(Role::class, 'memberships', 'member_id', 'group_id')->withPivot('level');
+}
+```
+
+```php
+Schema::create('post_tag', function (Blueprint $t) {
+    $t->foreignId('post_id')->constrained()->cascadeOnDelete();
+    $t->foreignId('tag_id')->constrained()->cascadeOnDelete();
+    $t->string('note')->nullable();
+    $t->timestamps();                                     // for withTimestamps()
+    $t->primary(['post_id', 'tag_id']);
+});
+```
+
+```php
+$post->tags;                                             // list<Tag> (loaded once, cached)
+$post->tags()->where('name', 'like', 'p%')->count();     // a ModelQuery: where, orderBy, find, paginate ...
+$post->tags[0]->pivot->note;                             // the pivot row: post_id, tag_id + withPivot / timestamps
+Post::with('tags')->get();                               // eager loading: one joined query for all posts
+Tag::with('posts.tags')->get();                          // nested
+
+$post->tags()->attach($tagId);                           // also: [1, 2], $tag, [1 => ['note' => 'x'], 2]
+$post->tags()->attach([1, 2], ['note' => 'bulk']);       // attributes for every new row
+$post->tags()->detach(3);                                // [3, 4], $tag; detach() — all; returns rows removed
+$post->tags()->sync([1, 2, 3]);                          // exactly these: ['attached' => [...], 'detached' => [...], 'updated' => [...]]
+$post->tags()->sync([1 => ['note' => 'x'], 2]);          // with pivot attributes (an existing link is updated)
+$post->tags()->syncWithoutDetaching([4]);
+$post->tags()->toggle([1, 5]);                           // ['attached' => [5], 'detached' => [1]]
+$post->tags()->updateExistingPivot(1, ['note' => 'y']);
+$post->tags()->create(name: 'new');                      // inserts the tag and links it
+$post->tags()->wherePivot('note', 'x')->get();           // a condition on the pivot table
+```
+
+| API | Meaning |
+|---|---|
+| `->withPivot('a', 'b')` | extra pivot columns in `->pivot` (the two keys are always there) |
+| `->withTimestamps()` | `attach()` / `sync()` fill the pivot's `created_at` / `updated_at` (unix seconds), `updateExistingPivot()` updates `updated_at`; both appear in `->pivot` |
+| `->wherePivot('col', ...)` | condition on a pivot column (same arguments as `where`) |
+| `->pivotRelation()` | the pivot table definition (`table`, `foreignPivotKey`, `relatedPivotKey` ...) |
+
+The related rows are read with one `INNER JOIN` of the pivot table; the pivot columns come back as
+`pivot_<column>` and are moved into `$model->pivot` (a `Phpn\Pivot`; `$tag->pivot` is `null` for a model not loaded
+through a many-to-many relation). `->pivot` is part of `toArray()` / JSON, like Laravel. Soft-deleted related models
+are skipped (`->withTrashed()` includes them) — their pivot rows stay. `attach` / `detach` / `sync` / `toggle` only
+change the pivot table.
+
 ### Pagination
 
 `paginate(page, perPage)` on a model query (or `Model::paginate(...)`, or `db()->table->paginate(...)` for rows)
@@ -295,8 +371,9 @@ so models whose tables have no such columns keep working unchanged. `const TIMES
 when the properties exist. The column names are `const CREATED_AT` / `const UPDATED_AT`. In tests, set
 `Model::$now = 1700000000;` to freeze the clock (`0` — the real `time()`).
 
-The columns: `$db->timestamps('posts')` in a migration (after `$db->table('posts', ...)`) adds nullable
-`created_at` / `updated_at` if missing, or declare them yourself with the `?now` type.
+The columns: `$t->timestamps()` in a [schema builder](#schema-builder) migration, or `$db->timestamps('posts')`
+(after `$db->table('posts', ...)`), which adds nullable `created_at` / `updated_at` if missing; or declare them
+yourself with the `?now` type.
 
 ### Soft deletes
 
@@ -341,7 +418,8 @@ relations and eager loading: `$author->posts()`, `Author::with('posts')`, `$comm
 `null` for a trashed parent). A relation method can opt in: `return $this->hasMany(Post::class)->withTrashed();`.
 `refresh()` and the raw `db()->posts` builder see all rows. The column is `const DELETED_AT`; the model should
 declare the property (`public ?int $deleted_at = null;`) so `trashed()` and the JSON output show it.
-`$db->softDeletes('posts')` adds the nullable column in a migration.
+`$t->softDeletes()` ([schema builder](#schema-builder)) or `$db->softDeletes('posts')` adds the nullable column in a
+migration.
 
 ## Transactions
 
@@ -388,28 +466,37 @@ phpn make:migration add_due_to_tasks_table
 ```php
 <?php
 
+use Phpn\Blueprint;
 use Phpn\Migration;
+use Phpn\Schema;
 use Phpn\Web\Db;
 
 class CreateTasksTable extends Migration
 {
     public function up(Db $db): void
     {
-        $db->table('tasks', id: 'pk', title: 'text', done: 'bool = false', created: 'now',
-            priority: "text = 'normal'", due: "text = ''");
+        Schema::create('tasks', function (Blueprint $t) {
+            $t->id();
+            $t->string('title', 200);
+            $t->boolean('done')->default(false);
+            $t->string('priority', 10)->default('normal');
+            $t->date('due')->nullable();
+            $t->timestamps();
+        });
     }
 
     public function down(Db $db): void
     {
-        $db->drop('tasks');
+        Schema::dropIfExists('tasks');
     }
 }
 ```
 
-`up()` runs in a transaction. `$db->table()` (column types above), `$db->drop()` and `$db->sql()` are available,
-plus `$db->timestamps('tasks')` (nullable `created_at`, `updated_at`) and `$db->softDeletes('tasks')` (nullable
-`deleted_at`) for [timestamps](#timestamps) and [soft deletes](#soft-deletes) — call them after `$db->table()`;
-they add the columns when missing, so they also work on an existing table:
+`up()` runs in a transaction, and `Schema` runs on the migrated connection. The [schema builder](#schema-builder)
+is described below. The older compact API still works: `$db->table()` (column types above), `$db->drop()` and
+`$db->sql()`, plus `$db->timestamps('tasks')` (nullable `created_at`, `updated_at`) and `$db->softDeletes('tasks')`
+(nullable `deleted_at`) for [timestamps](#timestamps) and [soft deletes](#soft-deletes) — call them after
+`$db->table()`; they add the columns when missing, so they also work on an existing table:
 
 ```php
 $db->table('posts', id: 'pk', title: 'text');
@@ -417,7 +504,85 @@ $db->timestamps('posts');
 $db->softDeletes('posts');
 // or inline: $db->table('posts', id: 'pk', title: 'text', created_at: '?now', updated_at: '?now', deleted_at: '?now');
 ```
-`make:migration add_<column>_to_<table>_table` creates a migration that adds a text column and drops it in `down()`.
+`make:migration create_<table>_table` writes a `Schema::create()` migration (`id`, `name`, `timestamps`);
+`make:migration add_<column>_to_<table>_table` writes a `Schema::table()` migration that adds a nullable string
+column and drops it in `down()`.
+
+### Schema builder
+
+`Phpn\Schema` and `Phpn\Blueprint` (`lib/Schema.php`) — the Laravel schema builder:
+
+```php
+Schema::create('posts', function (Blueprint $t) {
+    $t->id();
+    $t->foreignId('user_id')->constrained()->cascadeOnDelete();   // users.id; deleting a user deletes the posts
+    $t->string('title', 200);
+    $t->string('slug')->unique();
+    $t->text('body')->nullable();
+    $t->integer('views')->default(0);
+    $t->boolean('published')->default(false);
+    $t->json('meta')->nullable();
+    $t->timestamps();
+    $t->softDeletes();
+    $t->index(['user_id', 'created_at']);
+});
+
+Schema::table('posts', function (Blueprint $t) {
+    $t->float('rating')->default(0);
+    $t->string('category', 50)->nullable()->index();
+    $t->renameColumn('body', 'content');
+    $t->dropColumn('views');
+    $t->dropUnique(['slug']);                 // by columns (default name) or by name
+});
+
+Schema::hasTable('posts');  Schema::hasColumn('posts', 'slug');  Schema::hasColumns('posts', ['a', 'b']);
+Schema::getColumnListing('posts');  Schema::rename('posts', 'articles');  Schema::drop('x');  Schema::dropIfExists('x');
+```
+
+| Column | SQLite | PostgreSQL | MySQL | Read back as |
+|---|---|---|---|---|
+| `id()`, `bigIncrements(c)`, `increments(c)` | `INTEGER PRIMARY KEY AUTOINCREMENT` | `BIGSERIAL` / `SERIAL PRIMARY KEY` | `BIGINT` / `INT UNSIGNED AUTO_INCREMENT` | int |
+| `string(c, 255)`, `char(c, 255)` | `VARCHAR(n)`, `CHAR(n)` | same | same | string |
+| `text`, `mediumText`, `longText` | `TEXT` | `TEXT` | `TEXT`, `MEDIUMTEXT`, `LONGTEXT` | string |
+| `integer`, `bigInteger`, `smallInteger`, `tinyInteger` | `INTEGER` | `INTEGER`, `BIGINT`, `SMALLINT` | `INT`, `BIGINT`, `SMALLINT`, `TINYINT` | int |
+| `unsignedInteger`, `unsignedBigInteger`, `foreignId(c)`, `foreignIdFor(User::class)` | `INTEGER` | `INTEGER` / `BIGINT` | `… UNSIGNED` | int |
+| `float`, `double`, `decimal(c, 8, 2)` | `REAL`, `DECIMAL(8, 2)` | `REAL`, `DOUBLE PRECISION`, `DECIMAL` | `FLOAT`, `DOUBLE`, `DECIMAL` | float |
+| `boolean` | `BOOLEAN` | `BOOLEAN` | `TINYINT(1)` | bool |
+| `timestamp`, `dateTime`, `timestamps()`, `softDeletes()` | `TIMESTAMP` | `BIGINT` | `BIGINT` | int (unix seconds) |
+| `date`, `time` | `DATE`, `TIME` | same | same | string |
+| `json` | `JSON TEXT` | `JSONB` | `JSON` | array |
+| `uuid`, `enum(c, ['a', 'b'])` | `CHAR(36)`, `VARCHAR(255) CHECK (...)` | `UUID`, `VARCHAR(255) CHECK (...)` | `CHAR(36)`, `ENUM(...)` | string |
+
+Timestamps are unix seconds, as [`Phpn\Model`](#timestamps) writes them — not SQL dates. Columns are `NOT NULL`
+unless `->nullable()` (as in Laravel: give a `->default()` or always set the value).
+
+| Modifier | Meaning |
+|---|---|
+| `->nullable()`, `->default($value)` | `NULL` allowed; default (`true`/`false`, numbers, strings, arrays → JSON, `null`) |
+| `->useCurrent()` | `timestamp()` defaults to the insert time (not in `Schema::table()` on SQLite) |
+| `->unique()`, `->index()`, `->primary()` | an index on this column |
+| `->unsigned()` | MySQL `UNSIGNED` |
+| `->constrained(table = '', column = 'id')` | foreign key; the table comes from the column name (`user_id` → `users`, `category_id` → `categories`) |
+| `->references('id')->on('users')` | the same, spelled out |
+| `->cascadeOnDelete()`, `->nullOnDelete()`, `->restrictOnDelete()`, `->cascadeOnUpdate()`, `->onDelete('set null')` | foreign key actions |
+
+| Blueprint | Meaning |
+|---|---|
+| `unique(cols, name)`, `index(cols, name)`, `primary(cols)` | indexes (default names: `posts_slug_unique`, `posts_user_id_created_at_index`) |
+| `foreign(cols, name)->references(...)->on(...)` | a foreign key on existing columns |
+| `dropColumn('a', 'b')`, `dropTimestamps()`, `dropSoftDeletes()`, `renameColumn(from, to)` | change a table (`Schema::table`) |
+| `dropIndex(name or cols)`, `dropUnique(...)`, `dropForeign(...)` | drop an index / a foreign key |
+
+SQLite notes: foreign keys are enforced (`Db` turns on `PRAGMA foreign_keys`); a new foreign key can be added to an
+existing table only together with its new column (`$t->foreignId('x')->nullable()->constrained()`), and
+`dropForeign` is not supported; an indexed column needs `dropIndex()` before `dropColumn()`; a `NOT NULL` column added
+to a table needs a default.
+
+The statements are generated for the connection's driver: `sqlite`, `pgsql` or `mysql`
+(`Db::connect('pgsql:host=…;dbname=…', 'user', 'secret')`; on MySQL the connection uses `ANSI_QUOTES`, so the query
+builder's `"identifiers"` work there too). `Schema::toSql('posts', fn (Blueprint $t) => …, 'pgsql')` returns them
+without running anything (`false` as the fourth argument: the `Schema::table()` statements). `Schema::$db` selects
+another connection (the default is `db()`; migrations set it to the migrated one).
 
 ### Commands
 

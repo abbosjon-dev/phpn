@@ -56,6 +56,25 @@ test('validates input', function () {
 | `toHaveStatus(201)`, `toHaveJson([...])` | HTTP responses (`toHaveJson` checks a subset) |
 | `not()` | negates the next expectation: `expect($x)->not()->toBe(0)` |
 
+UI tests: write a [UI script](#ui-script), point `PHPN_UI_SCRIPT` at it and `require` the app's `main.php`. The app
+runs headlessly (tests are built with the headless UI), `$app->run()` returns when the script ends, and the tests
+check the stores, `app()->path()` or `app()->toasts`:
+
+```php
+<?php
+use App\Stores\GalleryStore;
+
+file_put_contents('ui.txt', "wait 50\ntap 350 728\nwait 400\nswipe 300 215 40 215 250\nwait 500\n");
+putenv('PHPN_UI_SCRIPT=ui.txt');
+require __DIR__ . '/../main.php';
+
+test('swipe deletes the first row', function () {
+    expect(app()->store(GalleryStore::class)->items)->toHaveCount(999);
+});
+```
+
+`examples/gallery/tests/UiTest.php` drives every tab this way.
+
 `beforeEach(fn () => …)` runs before every following test. `phpn new` creates `tests/HelloTest.php`.
 
 ```
@@ -76,6 +95,7 @@ php tests/run.php                          # native
 php tests/run.php 32_fetch                 # filter by name
 PHPN_GC_STRESS=5 php tests/run.php         # GC on every 5th allocation
 php tests/run.php --target android-arm64   # qemu-aarch64
+php tests/run.php --target android-x86_64  # NDK x86_64, static binaries run directly
 php tests/run.php --target windows-x64     # wine
 php tests/run.php --target web             # emscripten + node
 php tests/run.php --skip 26,27
@@ -107,6 +127,7 @@ wait 300          wait (ms)
 tap 180 120       tap (x y, dp)
 down/move/up X Y  drag
 scroll X Y DY     mouse wheel
+swipe X1 Y1 X2 Y2 [MS]   drag in steps (default 300 ms)
 text Hello        type text
 key Enter         key press
 back              Android back

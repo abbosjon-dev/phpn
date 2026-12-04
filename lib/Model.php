@@ -15,6 +15,8 @@
 //   public function tasks(): ModelQuery { return $this->hasMany(Task::class); }        // tasks.project_id
 //   public function project(): ?Project { return $this->belongsTo(Project::class); }   // $this->project_id
 //   public function profile(): ?Profile { return $this->hasOne(Profile::class); }      // profiles.user_id
+//   public function tags(): ModelQuery { return $this->belongsToMany(Tag::class); }    // pivot post_tag
+//   $post->tags()->attach([1, 2]);  ->detach(3);  ->sync([1, 3]);  ->toggle([2]);  $post->tags[0]->pivot->post_id
 //
 // Eager loading (one query per relation instead of one per row) and pagination:
 //   Project::with('tasks')->get();   $project->tasks;   $project->load('tasks');   Task::with('project.brief')->get();
@@ -35,8 +37,11 @@
 // Migrations: database/migrations/2026_12_04_000001_create_tasks_table.php (phpn make:migration create_tasks_table)
 //   class CreateTasksTable extends Migration
 //   {
-//       public function up(Db $db): void { $db->table('tasks', id: 'pk', title: 'text', done: 'bool = false'); }
-//       public function down(Db $db): void { $db->drop('tasks'); }
+//       public function up(Db $db): void
+//       {
+//           Schema::create('tasks', function (Blueprint $t) { $t->id(); $t->string('title'); $t->timestamps(); });
+//       }
+//       public function down(Db $db): void { Schema::dropIfExists('tasks'); }   // (lib/Schema.php; $db->table(...) works too)
 //   }
 // Pending migrations run automatically when the database is opened (db(), new Server(db: ...)).
 
@@ -91,7 +96,12 @@ abstract class Model implements \JsonSerializable
         if (static::TABLE !== '') {
             return static::TABLE;
         }
-        $snake = static::snakeName();
+        return self::plural(static::snakeName());
+    }
+
+    /** English plural of a snake_case name, as table names use it: task -> tasks, category -> categories, box -> boxes */
+    public static function plural(string $snake): string
+    {
         return match (true) {
             str_ends_with($snake, 'y') && !preg_match('/[aeiou]y$/', $snake) => substr($snake, 0, -1) . 'ies',
             (bool)preg_match('/(s|x|z|ch|sh)$/', $snake) => $snake . 'es',
@@ -437,11 +447,43 @@ abstract class Model implements \JsonSerializable
         return $q->where($ownerKey, $val)->first();
     }
 
+    /**
+     * many-to-many through a pivot table: rows of $related linked to this model by $table
+     * (default: both model names in snake_case, alphabetical — Post + Tag -> post_tag, with post_id and tag_id).
+     *   public function tags(): ModelQuery { return $this->belongsToMany(Tag::class); }
+     *   public function roles(): ModelQuery { return $this->belongsToMany(Role::class)->withPivot('level')->withTimestamps(); }
+     *   $post->tags;  Post::with('tags')->get();  $post->tags[0]->pivot->level;
+     *   $post->tags()->attach([1, 2]);  ->detach(3);  ->sync([1, 3]);  ->toggle([2]);  ->updateExistingPivot(1, ['level' => 2]);
+     */
+    protected function belongsToMany(string $related, string $table = '', string $foreignPivotKey = '', string $relatedPivotKey = '',
+        string $parentKey = 'id', string $relatedKey = 'id'): ModelQuery
+    {
+        if ($table === '') {
+            $names = [static::snakeName(), $related::snakeName()];
+            sort($names);
+            $table = implode('_', $names);
+        }
+        $fpk = $foreignPivotKey !== '' ? $foreignPivotKey : static::foreignKey();
+        $rpk = $relatedPivotKey !== '' ? $relatedPivotKey : $related::foreignKey();
+        $rt = $related::table();
+        $parent = self::$describing ? null : $this->$parentKey;
+        $base = db()->from($rt)->join($table, "$table.$rpk", '=', "$rt.$relatedKey");
+        $q = new ModelQuery($related, $base, [], [], 'without', new PivotRelation($table, $fpk, $rpk, $relatedKey, $parent));
+        if (self::$describing) {
+            self::$spec = ['pivot', $related, $fpk, $parentKey];
+            return $q; // without the parent condition: the eager loader adds whereIn()
+        }
+        return $q->where("$table.$fpk", $parent);
+    }
+
     // ---- loaded relations ----
 
     /** $project->tasks — the loaded relation; loaded now (one query) and kept if with()/load() did not load it */
     public function __get(string $name): mixed
     {
+        if ($name === 'pivot' && !array_key_exists('pivot', $this->relations)) {
+            return null; // ->pivot: only models loaded through belongsToMany have it
+        }
         return $this->relation($name);
     }
 
@@ -547,6 +589,9 @@ abstract class Model implements \JsonSerializable
                 : 'undefined relation ' . get_class($first) . '::' . $name . '()');
         }
         [$kind, $related, $fk, $key, $q] = $d;
+        if ($kind === 'pivot') {
+            return self::eagerLoadPivot($models, $name, $fk, $key, $q);
+        }
         $own = $kind === 'belongs' ? $fk : $key;      // column of these models
         $their = $kind === 'belongs' ? $key : $fk;    // column of the related table
         $keys = [];
@@ -572,6 +617,28 @@ abstract class Model implements \JsonSerializable
         return $found;
     }
 
+    /** belongsToMany: one joined query for all the models, grouped by the pivot's foreign key */
+    private static function eagerLoadPivot(array $models, string $name, string $fk, string $key, ModelQuery $q): array
+    {
+        $keys = [];
+        foreach ($models as $m) {
+            $v = $m->$key;
+            if ($v !== null && $v !== 0 && $v !== '') {
+                $keys[(string)$v] = $v;
+            }
+        }
+        $found = $keys ? $q->whereIn($q->pivotRelation()->table . '.' . $fk, array_values($keys))->get() : [];
+        $by = [];
+        foreach ($found as $r) {
+            $pivot = $r->relations['pivot'];
+            $by[(string)$pivot->attributes[$fk]][] = $r;
+        }
+        foreach ($models as $m) {
+            $m->relations[$name] = $by[(string)$m->$key] ?? [];
+        }
+        return $found;
+    }
+
     /** the columns: public properties without loaded relations (what save() writes) */
     public function attributes(): array
     {
@@ -585,7 +652,7 @@ abstract class Model implements \JsonSerializable
     {
         $a = $this->attributes();
         foreach ($this->relations as $name => $v) {
-            if ($v instanceof Model) {
+            if ($v instanceof Model || $v instanceof Pivot) {
                 $a[$name] = $v->toArray();
             } elseif (is_array($v)) {
                 $a[$name] = array_map(fn (Model $m) => $m->toArray(), $v);
@@ -615,46 +682,248 @@ final class ModelQuery
         private array $defaults = [],
         private array $eager = [],
         private string $trashed = 'without', // soft deletes: without | with | only trashed rows
+        private ?PivotRelation $pivot = null, // belongsToMany: the pivot table
     ) {
     }
 
     private function wrap(Query $q): ModelQuery
     {
-        return new ModelQuery($this->model, $q, $this->defaults, $this->eager, $this->trashed);
+        return new ModelQuery($this->model, $q, $this->defaults, $this->eager, $this->trashed, $this->pivot);
     }
 
     public function withDefaults(array $defaults): ModelQuery
     {
-        return new ModelQuery($this->model, $this->q, $defaults + $this->defaults, $this->eager, $this->trashed);
+        return new ModelQuery($this->model, $this->q, $defaults + $this->defaults, $this->eager, $this->trashed, $this->pivot);
     }
 
     /** eager loading: ->with('tasks', 'brief') — each relation is loaded with one extra query by get() / first() / paginate() */
     public function with(string ...$relations): ModelQuery
     {
-        return new ModelQuery($this->model, $this->q, $this->defaults, array_values(array_unique(array_merge($this->eager, $relations))), $this->trashed);
+        return new ModelQuery($this->model, $this->q, $this->defaults, array_values(array_unique(array_merge($this->eager, $relations))), $this->trashed, $this->pivot);
     }
 
     /** soft deletes: include trashed rows */
     public function withTrashed(): ModelQuery
     {
-        return new ModelQuery($this->model, $this->q, $this->defaults, $this->eager, 'with');
+        return new ModelQuery($this->model, $this->q, $this->defaults, $this->eager, 'with', $this->pivot);
     }
 
     /** soft deletes: only trashed rows */
     public function onlyTrashed(): ModelQuery
     {
-        return new ModelQuery($this->model, $this->q, $this->defaults, $this->eager, 'only');
+        return new ModelQuery($this->model, $this->q, $this->defaults, $this->eager, 'only', $this->pivot);
     }
 
     /** the query with the soft delete condition (added when the query runs, so withTrashed() can come anywhere in the chain) */
     private function scoped(): Query
     {
         $cls = $this->model;
+        $q = $this->q;
+        if ($this->pivot !== null) {
+            $q = $q->select(...$this->pivot->columns($cls::table()));
+        }
         if (!$cls::usesSoftDeletes() || $this->trashed === 'with') {
-            return $this->q;
+            return $q;
         }
         $col = $cls::DELETED_AT;
-        return $this->trashed === 'only' ? $this->q->where($col, '!=', null) : $this->q->where($col, null);
+        return $this->trashed === 'only' ? $q->where($col, '!=', null) : $q->where($col, null);
+    }
+
+    /** a fetched row -> model (belongsToMany: the pivot_* columns become $model->pivot) */
+    private function make(array $row): Model
+    {
+        $cls = $this->model;
+        if ($this->pivot === null) {
+            return $cls::hydrate($row);
+        }
+        $cols = [];
+        $pivot = [];
+        foreach ($row as $k => $v) {
+            if (str_starts_with($k, 'pivot_')) {
+                $pivot[substr($k, 6)] = $v;
+            } else {
+                $cols[$k] = $v;
+            }
+        }
+        $m = $cls::hydrate($cols);
+        $m->setRelation('pivot', new Pivot(db()->from($this->pivot->table)->castRow($pivot)));
+        return $m;
+    }
+
+    // ---- many-to-many (belongsToMany) ----
+
+    /** the pivot table definition of a belongsToMany query (null for other queries) */
+    public function pivotRelation(): ?PivotRelation
+    {
+        return $this->pivot;
+    }
+
+    private function pivotOrFail(string $op, bool $parent = true): PivotRelation
+    {
+        if ($this->pivot === null || ($parent && $this->pivot->parentId === null)) {
+            throw new \LogicException("$op(): only for a many-to-many relation of a model (\$post->tags()->$op(...))");
+        }
+        return $this->pivot;
+    }
+
+    /** extra pivot columns to read into ->pivot: ->withPivot('role', 'level') */
+    public function withPivot(string ...$columns): ModelQuery
+    {
+        $p = clone $this->pivotOrFail('withPivot', false);
+        $p->extra = array_values(array_unique(array_merge($p->extra, $columns)));
+        return new ModelQuery($this->model, $this->q, $this->defaults, $this->eager, $this->trashed, $p);
+    }
+
+    /** the pivot has created_at / updated_at (unix seconds): attach() / updateExistingPivot() fill them, ->pivot has them */
+    public function withTimestamps(): ModelQuery
+    {
+        $p = clone $this->pivotOrFail('withTimestamps', false);
+        $p->timestamps = true;
+        return new ModelQuery($this->model, $this->q, $this->defaults, $this->eager, $this->trashed, $p);
+    }
+
+    /** condition on a pivot column: ->wherePivot('role', 'admin') */
+    public function wherePivot(string $col, mixed $op = null, mixed $val = "\0phpn:none"): ModelQuery
+    {
+        return $this->where($this->pivotOrFail('wherePivot', false)->table . '.' . $col, $op, $val);
+    }
+
+    /** ids (or models) -> [id => pivot attributes]: 3 | $tag | [1, 2] | [1 => ['role' => 'x'], 2] */
+    private function pivotIds(mixed $ids): array
+    {
+        $rk = $this->pivot->relatedKey;
+        if ($ids instanceof Model) {
+            return [$ids->$rk => []];
+        }
+        if (!is_array($ids)) {
+            return [$ids => []];
+        }
+        $out = [];
+        foreach ($ids as $k => $v) {
+            if (is_array($v)) {
+                $out[$k] = $v;
+            } elseif ($v instanceof Model) {
+                $out[$v->$rk] = [];
+            } else {
+                $out[$v] = [];
+            }
+        }
+        return $out;
+    }
+
+    /** the related ids linked now */
+    private function pivotCurrent(PivotRelation $p): array
+    {
+        $out = [];
+        foreach (db()->from($p->table)->where($p->foreignPivotKey, $p->parentId)->pluck($p->relatedPivotKey) as $v) {
+            $out[] = is_string($v) && is_numeric($v) ? (int)$v : $v;
+        }
+        return $out;
+    }
+
+    /** links related rows: attach(3), attach([1, 2]), attach($tag), attach([1 => ['role' => 'x']]), attach(3, ['role' => 'x']) */
+    public function attach(mixed $ids, array $attributes = []): void
+    {
+        $p = $this->pivotOrFail('attach');
+        $rows = [];
+        foreach ($this->pivotIds($ids) as $id => $attrs) {
+            $row = [$p->foreignPivotKey => $p->parentId, $p->relatedPivotKey => $id] + $attrs + $attributes;
+            if ($p->timestamps) {
+                $now = Model::freshTimestamp();
+                $row += ['created_at' => $now, 'updated_at' => $now];
+            }
+            $rows[] = $row;
+        }
+        if ($rows) {
+            db()->from($p->table)->insert($rows);
+        }
+    }
+
+    /** unlinks related rows (all when $ids is null); returns the number of pivot rows removed */
+    public function detach(mixed $ids = null): int
+    {
+        $p = $this->pivotOrFail('detach');
+        $q = db()->from($p->table)->where($p->foreignPivotKey, $p->parentId);
+        if ($ids !== null) {
+            $q = $q->whereIn($p->relatedPivotKey, array_keys($this->pivotIds($ids)));
+        }
+        return $q->delete();
+    }
+
+    /**
+     * leaves exactly $ids linked (attributes per id: [1 => ['role' => 'x'], 2]);
+     * returns ['attached' => [...], 'detached' => [...], 'updated' => [...]]
+     */
+    public function sync(mixed $ids, bool $detaching = true): array
+    {
+        $p = $this->pivotOrFail('sync');
+        $current = $this->pivotCurrent($p);
+        $wanted = $this->pivotIds($ids);
+        $changes = ['attached' => [], 'detached' => [], 'updated' => []];
+        if ($detaching) {
+            foreach ($current as $id) {
+                if (!array_key_exists($id, $wanted)) {
+                    $changes['detached'][] = $id;
+                }
+            }
+            if ($changes['detached']) {
+                $this->detach($changes['detached']);
+            }
+        }
+        $attach = [];
+        foreach ($wanted as $id => $attrs) {
+            if (!in_array($id, $current, true)) {
+                $attach[$id] = $attrs;
+                $changes['attached'][] = $id;
+            } elseif ($attrs && $this->updateExistingPivot($id, $attrs) > 0) {
+                $changes['updated'][] = $id;
+            }
+        }
+        if ($attach) {
+            $this->attach($attach);
+        }
+        return $changes;
+    }
+
+    /** sync() that only adds (and updates attributes), never unlinks */
+    public function syncWithoutDetaching(mixed $ids): array
+    {
+        return $this->sync($ids, false);
+    }
+
+    /** unlinks the given ids that are linked, links the others; returns ['attached' => [...], 'detached' => [...]] */
+    public function toggle(mixed $ids): array
+    {
+        $p = $this->pivotOrFail('toggle');
+        $current = $this->pivotCurrent($p);
+        $changes = ['attached' => [], 'detached' => []];
+        $attach = [];
+        foreach ($this->pivotIds($ids) as $id => $attrs) {
+            if (in_array($id, $current, true)) {
+                $changes['detached'][] = $id;
+            } else {
+                $attach[$id] = $attrs;
+                $changes['attached'][] = $id;
+            }
+        }
+        if ($changes['detached']) {
+            $this->detach($changes['detached']);
+        }
+        if ($attach) {
+            $this->attach($attach);
+        }
+        return $changes;
+    }
+
+    /** changes pivot columns of one link: updateExistingPivot(3, ['role' => 'owner']); returns the number of rows changed */
+    public function updateExistingPivot(mixed $id, array $attributes): int
+    {
+        $p = $this->pivotOrFail('updateExistingPivot');
+        if ($p->timestamps && !array_key_exists('updated_at', $attributes)) {
+            $attributes['updated_at'] = Model::freshTimestamp();
+        }
+        $id = array_key_first($this->pivotIds($id));
+        return db()->from($p->table)->where($p->foreignPivotKey, $p->parentId)->where($p->relatedPivotKey, $id)->update($attributes);
     }
 
     /** inserts a model with the query's defaults: $project->tasks()->create(title: 'x') sets project_id */
@@ -664,7 +933,11 @@ final class ModelQuery
             $data = $data[0];
         }
         $cls = $this->model;
-        return $cls::createWith($this->defaults, $data);
+        $m = $cls::createWith($this->defaults, $data);
+        if ($this->pivot !== null && $this->pivot->parentId !== null) {
+            $this->attach($m); // $post->tags()->create(name: 'x') also links it
+        }
+        return $m;
     }
 
     public function where(string|array $col, mixed $op = null, mixed $val = "\0phpn:none"): ModelQuery
@@ -714,7 +987,7 @@ final class ModelQuery
         $cls = $this->model;
         $out = [];
         foreach ($this->scoped()->all() as $row) {
-            $out[] = $cls::hydrate($row);
+            $out[] = $this->make($row);
         }
         if ($this->eager && $out) {
             Model::loadRelations($out, ...$this->eager);
@@ -747,8 +1020,7 @@ final class ModelQuery
         if ($row === null) {
             return null;
         }
-        $cls = $this->model;
-        $m = $cls::hydrate($row);
+        $m = $this->make($row);
         if ($this->eager) {
             Model::loadRelations([$m], ...$this->eager);
         }
@@ -832,6 +1104,62 @@ final class ModelQuery
     }
 }
 
+/** the pivot table of a belongsToMany relation (see Model::belongsToMany()) */
+final class PivotRelation
+{
+    /** @var list<string> extra pivot columns (withPivot()) */
+    public array $extra = [];
+    public bool $timestamps = false;
+
+    public function __construct(
+        public string $table,
+        public string $foreignPivotKey,
+        public string $relatedPivotKey,
+        public string $relatedKey,
+        public mixed $parentId = null,
+    ) {
+    }
+
+    /** the select list: related columns + pivot_* */
+    public function columns(string $relatedTable): array
+    {
+        $cols = ["$relatedTable.*"];
+        $pivot = array_merge([$this->foreignPivotKey, $this->relatedPivotKey], $this->extra, $this->timestamps ? ['created_at', 'updated_at'] : []);
+        foreach (array_unique($pivot) as $c) {
+            $cols[] = "{$this->table}.$c as pivot_$c";
+        }
+        return $cols;
+    }
+}
+
+/** $tag->pivot of a model loaded through belongsToMany: the pivot row's columns ($tag->pivot->role) */
+final class Pivot implements \JsonSerializable
+{
+    public function __construct(public array $attributes = [])
+    {
+    }
+
+    public function __get(string $name): mixed
+    {
+        return $this->attributes[$name] ?? null;
+    }
+
+    public function __isset(string $name): bool
+    {
+        return isset($this->attributes[$name]);
+    }
+
+    public function toArray(): array
+    {
+        return $this->attributes;
+    }
+
+    public function jsonSerialize(): mixed
+    {
+        return $this->attributes;
+    }
+}
+
 /**
  * one page of results: Task::latest()->paginate(page: 2, perPage: 20), db()->tasks->paginate(2)
  * JSON (a controller can return it): {"data": [...], "page": 2, "perPage": 20, "total": 45, "lastPage": 3}
@@ -902,14 +1230,18 @@ final class Migrator
             if (isset($done[$name])) {
                 continue;
             }
+            $prev = Schema::$db;
+            Schema::$db = $db; // Schema::create() ... inside up() runs on this connection
             try {
                 Db::transaction(function (Db $db) use ($name, $batch) {
                     (self::$migrations[$name])()->up($db);
                     $db->sql('INSERT INTO migrations (name, batch) VALUES (?, ?)', [$name, $batch]);
                 }, $db);
             } catch (\Throwable $e) {
+                Schema::$db = $prev;
                 throw new \RuntimeException("migration $name failed: " . $e->getMessage(), 0, $e);
             }
+            Schema::$db = $prev;
             $ran[] = $name;
         }
         return $ran;
@@ -921,15 +1253,21 @@ final class Migrator
         self::applied($db);
         $rows = $db->sql('SELECT name FROM migrations WHERE batch = (SELECT MAX(batch) FROM migrations) ORDER BY name DESC');
         $out = [];
-        foreach ($rows as $r) {
-            $name = $r['name'];
-            Db::transaction(function (Db $db) use ($name) {
-                if (isset(self::$migrations[$name])) {
-                    (self::$migrations[$name])()->down($db);
-                }
-                $db->sql('DELETE FROM migrations WHERE name = ?', [$name]);
-            }, $db);
-            $out[] = $name;
+        $prev = Schema::$db;
+        Schema::$db = $db;
+        try {
+            foreach ($rows as $r) {
+                $name = $r['name'];
+                Db::transaction(function (Db $db) use ($name) {
+                    if (isset(self::$migrations[$name])) {
+                        (self::$migrations[$name])()->down($db);
+                    }
+                    $db->sql('DELETE FROM migrations WHERE name = ?', [$name]);
+                }, $db);
+                $out[] = $name;
+            }
+        } finally {
+            Schema::$db = $prev;
         }
         return $out;
     }
@@ -953,7 +1291,12 @@ final class Migrator
     /** @return array<string, int> applied migration -> batch */
     public static function applied(Db $db): array
     {
-        $db->pdo->exec('CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY, batch INTEGER NOT NULL, ran INTEGER NOT NULL DEFAULT (strftime(\'%s\',\'now\')))');
+        $db->pdo->exec('CREATE TABLE IF NOT EXISTS migrations (name VARCHAR(255) PRIMARY KEY, batch INTEGER NOT NULL, ran BIGINT NOT NULL DEFAULT '
+            . match ($db->driver) {
+                'pgsql' => '(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)::BIGINT)',
+                'mysql' => '(UNIX_TIMESTAMP())',
+                default => "(strftime('%s','now'))",
+            } . ')');
         $out = [];
         foreach ($db->sql('SELECT name, batch FROM migrations') as $r) {
             $out[$r['name']] = (int)$r['batch'];

@@ -1,0 +1,4 @@
+{
+    "name": "phpn/test-model-many-to-many",
+    "autoload": {"psr-4": {"App\\": "app/"}}
+}

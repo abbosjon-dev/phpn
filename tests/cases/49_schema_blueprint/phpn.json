@@ -1,0 +1,4 @@
+{
+    "name": "phpn/test-schema-blueprint",
+    "autoload": {"psr-4": {"App\\": "app/"}}
+}

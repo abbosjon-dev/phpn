@@ -8,8 +8,10 @@ declare(strict_types=1);
  *     framework by harness.c, with stand-in app libraries (mock_payload.c) served by tools/dev-android-router.php:
  *     a new build is swapped in with the window/input queue handed over and the state kept, a broken build is
  *     skipped, a cold start resumes the newest build of the session, a new session starts clean;
- *  2. http   — runtime/android/dev_http.h on Linux and as a static android-arm64 binary under qemu-aarch64-static;
- *  3. cli    — phpn dev --target android --no-adb on tests/cases/33_hot_reload: dev APK, rebuild on change, served builds.
+ *  2. http   — runtime/android/dev_http.h on Linux, as a static android-arm64 binary under qemu-aarch64-static and
+ *              as a static android-x86_64 binary (runs directly);
+ *  3. cli    — phpn dev --target android --no-adb on tests/cases/33_hot_reload: dev APK, rebuild on change, served builds;
+ *              --target android-x86_64: the dev APK carries lib/x86_64 (emulator images).
  *
  *   php tests/android_dev/run.php            # all (2: needs the NDK + qemu, 3: the NDK + SDK — skipped otherwise)
  *   php tests/android_dev/run.php loader     # only the parts whose name contains "loader"
@@ -214,8 +216,18 @@ if ($filter === '' || str_contains('http', $filter)) {
     } else {
         echo "skip android-arm64 (NDK or qemu-aarch64-static not found)\n";
     }
+    $ndkCcX64 = str_replace('/aarch64-linux-android24-clang', '/x86_64-linux-android24-clang', $ndkCc);
+    if (is_file($ndkCcX64) && php_uname('m') === 'x86_64') {
+        [$code, $out] = sh([$ndkCcX64, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-static', '-fno-emulated-tls', __DIR__ . '/http_get.c', '-o', "$tmp/http_get_x86_64"]);
+        check($code === 0, 'builds for android-x86_64 (static)', $out);
+        $bins['android-x86_64'] = "$tmp/http_get_x86_64";
+    }
     foreach ($bins as $name => $runner) {
-        $bin = $runner . escapeshellarg($runner === '' ? "$tmp/http_get" : "$tmp/http_get_arm64");
+        $bin = match (true) {
+            $runner === '' => escapeshellarg("$tmp/http_get"),
+            str_starts_with($runner, '/') => escapeshellarg($runner), // a binary that runs directly
+            default => $runner . escapeshellarg("$tmp/http_get_arm64"),
+        };
         $out = trim((string)shell_exec("$bin 127.0.0.1 $port /__phpn/build"));
         check($out === 'status 200 build h-7', "$name: build id", $out);
         @unlink("$tmp/dl.so");
@@ -282,6 +294,29 @@ if ($filter === '' || str_contains('cli', $filter)) {
         posix_kill(-$pgid, SIGTERM);
         proc_close($p);
         exec('rm -rf ' . escapeshellarg(sys_get_temp_dir() . '/phpn-android-dev-' . md5(realpath($proj) ?: $proj)));
+
+        // --target android-x86_64 (emulator images): the same dev APK for the x86_64 ABI
+        if (is_file(str_replace('/aarch64-linux-android24-clang', '/x86_64-linux-android24-clang', $ndkCc))) {
+            $proj = "$tmp/proj-x86_64";
+            sh(['cp', '-r', "$root/tests/cases/33_hot_reload", $proj]);
+            $port = freePort();
+            $apk = "$tmp/dev-x86_64.apk";
+            $p = proc_open(['setsid', PHP_BINARY, "$root/bin/phpn", 'dev', '--target', 'android-x86_64', '--no-adb', '--port', (string)$port, '-o', $apk],
+                [['file', '/dev/null', 'r'], ['file', $log, 'w'], ['file', $log, 'w']], $pipes, $proj);
+            $pgid = proc_get_status($p)['pid'];
+            for ($i = 0, $b = []; $i < 600 && ($b['version'] ?? 0) < 1; $i++) {
+                usleep(300000);
+                $b = json_decode((string)@file_get_contents("http://127.0.0.1:$port/__phpn/build"), true) ?: [];
+            }
+            [, $list] = sh(['unzip', '-l', $apk]);
+            check(array_key_exists('error', $b) && $b['error'] === null && str_contains($list, 'lib/x86_64/libphpndev.so') && str_contains($list, 'lib/x86_64/libphpnapp.so')
+                && !str_contains($list, 'arm64-v8a'), 'android-x86_64: dev APK with lib/x86_64', json_encode($b) . "\n$list\n" . @file_get_contents($log));
+            $so = (string)@file_get_contents("http://127.0.0.1:$port/__phpn/app-" . ($b['build'] ?? '') . '.so');
+            check(strlen($so) > 20 && unpack('v', $so, 18)[1] === 62, 'android-x86_64: served build is an x86-64 ELF'); // e_machine EM_X86_64
+            posix_kill(-$pgid, SIGTERM);
+            proc_close($p);
+            exec('rm -rf ' . escapeshellarg(sys_get_temp_dir() . '/phpn-android-dev-' . md5(realpath($proj) ?: $proj)));
+        }
     }
 }
 

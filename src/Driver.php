@@ -8,7 +8,7 @@ use Phpn\Compiler\CodeGen;
 
 /**
  * Compilation pipeline: source -> tokens -> AST -> C -> native binary.
- * Targets: native (current machine), android-arm64 (NDK: static binary, .so or .apk).
+ * Targets: native (current machine), android-arm64 / android-x86_64 (NDK: static binary, .so or .apk).
  */
 final class Driver
 {
@@ -56,7 +56,7 @@ final class Driver
         'kit' => ['title' => 'phpn kit', 'detect' => '/\\b(filter|remove_where|group_by)\\s*\\(/', 'lib' => ['lib/kit.php'], 'requires' => ['loop']],
         'view' => ['title' => 'declarative UI (.tpl)', 'detect' => '/Phpn\\\\(View|App|Store)\\b|\\bextends\\s+Store\\b/', 'lib' => ['lib/View.php', 'lib/App.php', 'lib/kit_view.php'],
             'requires' => ['ui', 'kit', 'url', 'i18n']],
-        'web' => ['title' => 'db() and server helpers', 'detect' => '/Phpn\\\\(Web|Server|Model|Migration|FormRequest)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Model.php', 'lib/Server.php', 'lib/kit_web.php'],
+        'web' => ['title' => 'db() and server helpers', 'detect' => '/Phpn\\\\(Web|Server|Model|Migration|FormRequest|Schema|Blueprint)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Model.php', 'lib/Schema.php', 'lib/Server.php', 'lib/kit_web.php'],
             'requires' => ['http', 'kit', 'pdo', 'pdo_sqlite']],
         // https:// on Android/Windows (and on native with PHPN_TLS=mbedtls): tools/build-mbedtls.sh
         'tls' => ['title' => 'TLS (mbedTLS)', 'detect' => '/(?!)/', 'c' => ['mod_tls.c'], 'native_only' => true, 'requires' => ['fetch_thread'],
@@ -81,7 +81,7 @@ final class Driver
     public function uiBackendName(): string
     {
         return $this->uiBackend ?? match (true) {
-            $this->target === 'android-arm64' => $this->shared ? 'android' : 'headless',
+            $this->isAndroid() => $this->shared ? 'android' : 'headless',
             $this->target === 'windows-x64' => 'win32',
             $this->target === 'web' => 'web',
             $this->target === 'ios' => 'ios', // phpn ios (Xcode project export)
@@ -121,7 +121,7 @@ final class Driver
         return self::MODULES[$m]['libs'] ?? [];
     }
 
-    /** Directory of prebuilt module libraries for cross targets (android-arm64, windows-x64) (null if missing) */
+    /** Directory of prebuilt module libraries for cross targets (android-arm64, android-x86_64, windows-x64) (null if missing) */
     private function androidModuleDir(string $m): ?string
     {
         $a = self::MODULES[$m]['android'] ?? null;
@@ -154,6 +154,16 @@ final class Driver
         $this->modules[$name] = true;
     }
     public string $target = 'native';
+    /** Android targets: NDK clang triple and APK ABI directory (android-x86_64: emulators and Chromebooks) */
+    public const ANDROID_TARGETS = [
+        'android-arm64' => ['triple' => 'aarch64-linux-android', 'abi' => 'arm64-v8a'],
+        'android-x86_64' => ['triple' => 'x86_64-linux-android', 'abi' => 'x86_64'],
+    ];
+
+    public function isAndroid(): bool
+    {
+        return isset(self::ANDROID_TARGETS[$this->target]);
+    }
     /** true: shared library (.so) instead of an executable — for Android apps */
     public bool $shared = false;
     /** @var array<string, true> files with declare(strict_types=1) */
@@ -170,8 +180,8 @@ final class Driver
 
     public function setTarget(string $target): void
     {
-        if (!in_array($target, ['native', 'android-arm64', 'windows-x64', 'web'], true)) {
-            throw new CompileError("unknown target: $target (native, android-arm64, windows-x64, web)");
+        if (!in_array($target, ['native', 'android-arm64', 'android-x86_64', 'windows-x64', 'web'], true)) {
+            throw new CompileError("unknown target: $target (native, android-arm64, android-x86_64, windows-x64, web)");
         }
         if ($target === 'web') {
             // WebAssembly via emscripten: emcc from PATH, $EMSDK or /opt/emsdk
@@ -198,8 +208,8 @@ final class Driver
                 throw new CompileError("mingw-w64 not found: {$this->cc} (apt install gcc-mingw-w64-x86-64)");
             }
         }
-        if ($target === 'android-arm64') {
-            $clang = $this->ndk() . '/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang';
+        if (isset(self::ANDROID_TARGETS[$target])) {
+            $clang = $this->ndk() . '/toolchains/llvm/prebuilt/linux-x86_64/bin/' . self::ANDROID_TARGETS[$target]['triple'] . '24-clang';
             if (!is_file($clang)) {
                 throw new CompileError("Android NDK not found: $clang (set ANDROID_NDK_HOME)");
             }
@@ -465,7 +475,7 @@ final class Driver
     private function baseFlags(): array
     {
         $f = ['-std=gnu11', $this->optLevel];
-        if ($this->target === 'android-arm64') {
+        if ($this->isAndroid()) {
             $pcre = $this->pcreDir();
             $f = array_merge($f, ['-fno-emulated-tls'], $pcre ? ['-I', "$pcre/include", '-DPCRE2_STATIC'] : ['-DPHPN_NO_PCRE']);
             if ($this->shared) {
@@ -485,7 +495,7 @@ final class Driver
 
     private function linkFlags(): array
     {
-        if ($this->target === 'android-arm64') {
+        if ($this->isAndroid()) {
             $pcre = $this->pcreDir();
             $libs = $pcre ? ["$pcre/libpcre2-8.a"] : [];
             foreach (array_keys($this->modules) as $m) {
@@ -878,7 +888,7 @@ final class Driver
                 $sources[] = $this->root . '/runtime/' . $c;
             }
         }
-        if ($this->shared && $this->target === 'android-arm64' && !(isset($this->modules['ui']) && $this->uiBackendName() === 'android')) {
+        if ($this->shared && $this->isAndroid() && !(isset($this->modules['ui']) && $this->uiBackendName() === 'android')) {
             $sources[] = $this->root . '/runtime/android/jni_glue.c';
         }
         sort($sources);
@@ -905,10 +915,9 @@ final class Driver
     }
 
     /**
-     * Android app (.apk): PHP code -> libphpnapp.so (ARM64) + Java Activity, signed.
-     */
-    /**
      * Android app: .apk (ready to install) or .aab (App Bundle for Google Play).
+     * ABI: the current target if it is an Android one (setTarget('android-x86_64') -> lib/x86_64, for emulators),
+     * otherwise android-arm64 (lib/arm64-v8a).
      * $opt: package, icon (PNG), versionCode, versionName, permissions (string[]),
      *       keystore, alias (release signing; passwords in the PHPN_KS_PASS / PHPN_KEY_PASS environment variables),
      *       dev (phpn dev --target android: ['build' => id, 'port' => int, 'hosts' => string[], 'payload' => copy of the
@@ -925,8 +934,9 @@ final class Driver
         if ($dev !== null && $aab) {
             throw new CompileError('a dev build is an .apk');
         }
-        $this->setTarget('android-arm64');
+        $this->setTarget($this->isAndroid() ? $this->target : 'android-arm64');
         $this->shared = true;
+        $abi = self::ANDROID_TARGETS[$this->target]['abi'];
         $sdk = $this->sdk();
         $bt = glob("$sdk/build-tools/*");
         rsort($bt);
@@ -940,13 +950,13 @@ final class Driver
         }
 
         $work = $this->cacheDir() . '/apk-' . md5($file . microtime());
-        @mkdir("$work/lib/arm64-v8a", 0777, true);
+        @mkdir("$work/lib/$abi", 0777, true);
         @mkdir("$work/classes", 0777, true);
         @mkdir("$work/java", 0777, true);
         @mkdir("$work/res/mipmap-xxxhdpi", 0777, true);
         @mkdir("$work/flat", 0777, true);
         try {
-            $this->build($file, "$work/lib/arm64-v8a/libphpnapp.so");
+            $this->build($file, "$work/lib/$abi/libphpnapp.so");
 
             $tpl = $this->root . '/runtime/android';
             // UI app: NativeActivity without Java code (ui_android.c); otherwise a Java Activity + JNI for console
@@ -956,11 +966,11 @@ final class Driver
             if ($dev !== null) {
                 if (!$native) {
                     throw new CompileError('phpn dev --target android: hot reload needs a UI app (Phpn\\App); '
-                        . 'run console programs with: phpn run --target android-arm64 ' . basename($file));
+                        . "run console programs with: phpn run --target {$this->target} " . basename($file));
                 }
-                $this->buildDevLoader($dev, "$work/lib/arm64-v8a/libphpndev.so");
+                $this->buildDevLoader($dev, "$work/lib/$abi/libphpndev.so");
                 if (isset($dev['payload'])) {
-                    copy("$work/lib/arm64-v8a/libphpnapp.so", $dev['payload']);
+                    copy("$work/lib/$abi/libphpnapp.so", $dev['payload']);
                 }
                 $perms[] = 'INTERNET'; // the loader polls the dev server
             }
@@ -1005,8 +1015,8 @@ final class Driver
                     @mkdir("$mod/dex");
                     rename("$work/classes.dex", "$mod/dex/classes.dex");
                 }
-                @mkdir("$mod/lib/arm64-v8a", 0777, true);
-                copy("$work/lib/arm64-v8a/libphpnapp.so", "$mod/lib/arm64-v8a/libphpnapp.so");
+                @mkdir("$mod/lib/$abi", 0777, true);
+                copy("$work/lib/$abi/libphpnapp.so", "$mod/lib/$abi/libphpnapp.so");
                 $this->run(['bash', '-c', 'cd ' . escapeshellarg($mod) . ' && zip -q -r ../base.zip .'], 'zip failed');
                 @unlink($output);
                 $this->run(['java', '-jar', $this->bundletool(), 'build-bundle', '--modules=' . "$work/base.zip", '--output=' . $output],
@@ -1018,8 +1028,8 @@ final class Driver
             if (!$native) {
                 $this->run(['bash', '-c', 'cd ' . escapeshellarg($work) . ' && zip -q base.apk classes.dex'], 'zip failed');
             }
-            $this->run(['bash', '-c', 'cd ' . escapeshellarg($work) . ' && zip -q -0 base.apk lib/arm64-v8a/libphpnapp.so'
-                . ($dev !== null ? ' lib/arm64-v8a/libphpndev.so' : '')], 'zip failed');
+            $this->run(['bash', '-c', 'cd ' . escapeshellarg($work) . " && zip -q -0 base.apk lib/$abi/libphpnapp.so"
+                . ($dev !== null ? " lib/$abi/libphpndev.so" : '')], 'zip failed');
             $this->run(["$bt/zipalign", '-f', '-p', '4', "$work/base.apk", "$work/aligned.apk"], 'zipalign failed');
             $this->run(["$bt/apksigner", 'sign', '--ks', $ks, '--ks-key-alias', $alias, '--ks-pass', 'env:PHPN_KS_PASS',
                 '--key-pass', 'env:PHPN_KEY_PASS', '--out', $output, "$work/aligned.apk"], 'apksigner failed', $ksPass, $keyPass);

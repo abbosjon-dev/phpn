@@ -9,6 +9,7 @@ declare(strict_types=1);
  *   php tests/run.php            # all
  *   php tests/run.php strings    # those with "strings" in the name
  *   php tests/run.php --target windows-x64          # mingw + wine
+ *   php tests/run.php --target android-x86_64       # NDK, run directly (android-arm64: qemu)
  *   php tests/run.php --target web                  # emscripten + node
  *   php tests/run.php --skip 26_pdo_pg_mysql        # comma-separated list
  */
@@ -28,6 +29,7 @@ if (($i = array_search('--skip', $args, true)) !== false) {
 $filter = $args[0] ?? '';
 $runner = match ($target) {
     'android-arm64' => 'qemu-aarch64-static ',
+    'android-x86_64' => '', // static bionic binaries run directly on x86_64 Linux
     'windows-x64' => 'WINEDEBUG=-all wine ',
     'web' => 'node ',
     default => '',

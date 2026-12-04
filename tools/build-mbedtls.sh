@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build mbedTLS as a static library for https:// (the http() client, TLS module).
-# Usage: PHPN_TARGET=android-arm64|windows-x64|native|ios|ios-simulator tools/build-mbedtls.sh <mbedtls-source-dir> [output-dir]
+# Usage: PHPN_TARGET=android-arm64|android-x86_64|windows-x64|native|ios|ios-simulator tools/build-mbedtls.sh <mbedtls-source-dir> [output-dir]
 #   ios / ios-simulator: UNTESTED — needs macOS with Xcode (xcrun); used by `phpn ios` for https:// in http()
 #   curl -LO https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.2/mbedtls-3.6.2.tar.bz2 && tar xf mbedtls-3.6.2.tar.bz2
 set -euo pipefail
@@ -10,7 +10,8 @@ OUT=${2:-${PHPN_CACHE:-$HOME/.cache/phpn}/$TARGET/mbedtls}
 NDK=${ANDROID_NDK_HOME:-/root/android/android-ndk-r27c}
 case "$TARGET" in
   windows-x64) CC=x86_64-w64-mingw32-gcc; AR=x86_64-w64-mingw32-ar ;;
-  android-arm64) CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+  android-arm64|android-x86_64)
+                 CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/$([ "$TARGET" = android-x86_64 ] && echo x86_64 || echo aarch64)-linux-android24-clang"
                  AR="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar" ;;
   ios|ios-simulator)   # untested: written without access to a Mac
     SDK=iphoneos; TRIPLE=arm64-apple-ios15.0

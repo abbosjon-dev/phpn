@@ -28,14 +28,14 @@ Project:
 Run and build (defaults to main.php if no file is given):
   phpn run [file.php] [args...]                 Build and run
   phpn dev [-O1] [file.php]                     Rebuild on file change and restart, preserving state (-O0 by default)
-  phpn dev --target android [file.php] [--port 8100] [--lan] [--reinstall] [--no-adb] [-o dev.apk]
+  phpn dev --target android[-x86_64] [file.php] [--port 8100] [--lan] [--reinstall] [--no-adb] [-o dev.apk]
                                                 Android: dev APK (installed and started with adb), new builds are swapped in
-     options: --package com.example.app  --name "App"  --permission CAMERA  -O1
+     options: --package com.example.app  --name "App"  --permission CAMERA  -O1   (android-x86_64: emulator images)
   phpn test [filter] [-O0]                      Compile and run the project's tests/*Test.php (or tests/*.php)
   phpn serve-web [dir] [--port 8000] [-o dist]  Build for the browser, serve it, rebuild and reload the page on change
-  phpn build <file.php> [-o output] [-O0|-O1|-O2|-O3] [--target native|android-arm64|windows-x64|web] [--icon icon.png] [--ui x11|headless|win32|cocoa] [--cc compiler] [-v]
-  phpn run --target android-arm64|windows-x64 <file.php>     (via qemu-aarch64 / wine)
-  phpn apk <file.php> [-o app.apk] [--name "App name"]       Android app (ARM64, signed)
+  phpn build <file.php> [-o output] [-O0|-O1|-O2|-O3] [--target native|android-arm64|android-x86_64|windows-x64|web] [--icon icon.png] [--ui x11|headless|win32|cocoa] [--cc compiler] [-v]
+  phpn run --target android-arm64|android-x86_64|windows-x64 <file.php>   (via qemu-aarch64 / directly / wine)
+  phpn apk <file.php> [-o app.apk] [--name "App name"]       Android app (ARM64, signed; --target android-x86_64: emulator)
   phpn aab <file.php> [-o app.aab] ...                       App Bundle for Google Play
      apk/aab options: --package com.example.app  --icon icon.png  --version-code 2  --version-name 1.1
        --permission CAMERA (repeatable)  --keystore release.jks --alias key  (passwords: PHPN_KS_PASS, PHPN_KEY_PASS)
@@ -220,6 +220,7 @@ function devAndroid(Driver $driver, string $file, array $o): never
                 $d = new Driver(dirname(__DIR__));
                 $d->verbose = $driver->verbose;
                 $d->appOptLevel = $driver->appOptLevel ?? '-O0';
+                $d->setTarget($o['target']);
                 if (!$apkBuilt || $o['reinstall']) {
                     $d->buildApk($file, $apk, $o['name'] ?? ucfirst($base), $o['opt'] + ['dev' => [
                         'build' => $build, 'port' => $port, 'hosts' => $hosts, 'payload' => "$dir/app-$build.so",
@@ -228,7 +229,6 @@ function devAndroid(Driver $driver, string $file, array $o): never
                     $installed = false;
                     fwrite(STDERR, sprintf("\033[32m✓ built %s (%.1fs)\033[0m\n", $apk, microtime(true) - $t));
                 } else {
-                    $d->setTarget('android-arm64');
                     $d->shared = true;
                     $d->build($file, "$dir/app-$build.so.part");
                     rename("$dir/app-$build.so.part", "$dir/app-$build.so");
@@ -595,7 +595,7 @@ try {
             $runner = match ($driver->target) {
                 'android-arm64' => 'qemu-aarch64-static ',
                 'windows-x64' => 'wine ',
-                default => '',
+                default => '', // native, android-x86_64 (a static bionic binary runs on x86_64 Linux)
             };
             $cmdline = $runner . escapeshellarg($bin) . ' ' . implode(' ', array_map('escapeshellarg', $args));
             passthru($cmdline, $code);
@@ -619,6 +619,10 @@ try {
                     $opt[$key] = array_shift($args) ?? fail("$a requires a value");
                 } elseif ($a === '--permission') {
                     $opt['permissions'][] = array_shift($args) ?? fail('--permission requires a value');
+                } elseif ($a === '--target') {
+                    $t = array_shift($args) ?? fail('--target requires a value');
+                    isset(Driver::ANDROID_TARGETS[$t]) || fail("$cmd --target: " . implode(' or ', array_keys(Driver::ANDROID_TARGETS)));
+                    $driver->setTarget($t);
                 } elseif ($a === '-v') {
                     $driver->verbose = true;
                 } else {
@@ -673,13 +677,15 @@ try {
             }
             if (in_array('--target', $args, true)) {
                 // phpn dev --target android [options] [file.php]
-                $o = ['port' => 8100, 'lan' => false, 'reinstall' => false, 'adb' => true, 'out' => null, 'name' => null, 'opt' => []];
+                $o = ['target' => 'android-arm64', 'port' => 8100, 'lan' => false, 'reinstall' => false, 'adb' => true, 'out' => null, 'name' => null, 'opt' => []];
                 $file = null;
                 while ($args) {
                     $a = array_shift($args);
                     if ($a === '--target') {
                         $t = array_shift($args) ?? fail('--target requires a value');
-                        in_array($t, ['android', 'android-arm64'], true) || fail("phpn dev --target: only android (desktop: phpn dev)");
+                        $t = $t === 'android' ? 'android-arm64' : $t;
+                        isset(Driver::ANDROID_TARGETS[$t]) || fail("phpn dev --target: android, android-arm64 or android-x86_64 (desktop: phpn dev)");
+                        $o['target'] = $t;
                     } elseif ($a === '--port') {
                         $o['port'] = (int)(array_shift($args) ?? fail('--port requires a value'));
                     } elseif (in_array($a, ['--lan', '--reinstall'], true)) {
