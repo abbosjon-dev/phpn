@@ -3,6 +3,10 @@
 #   ios     — simulator, scripted UI (PHPN_UI_SCRIPT): tools/ios-gallery-demo.txt, tools/ios-tasks-demo.txt
 #   web     — WebAssembly build in headless chromium:  tools/web-screens.js
 #   linux   — headless backend (the baseline):         the same scripts as iOS, "shot" lines
+#   desktop — the gallery on the real desktop backends, scripted (tools/desktop-gallery-demo.txt) and captured
+#             with tools/desktop-screens.sh: Linux X11 under Xvfb, Windows (Win32) under wine + Xvfb, macOS (Cocoa)
+#             with screencapture. Artifacts desktop-*: whole-screen captures and the app's own frames (desktop-*.png);
+#             not published (publish only takes screens-*).
 #   publish — composites (tools/compose-screens.py), force-pushed as a single commit to the `screenshots` branch
 #             (the source of truth) and copied to screens/ on gh-pages, so they are at
 #             https://abbosjon-dev.github.io/phpn/screens/... (docs/screenshots.md). `mkdocs gh-deploy` replaces the
@@ -27,6 +31,8 @@ on:
       - 'tools/ios-tasks-demo.txt'
       - 'tools/web-screens.js'
       - 'tools/compose-screens.py'
+      - 'tools/desktop-gallery-demo.txt'
+      - 'tools/desktop-screens.sh'
       - '.github/workflows/screenshots.yml'
   workflow_dispatch:
 
@@ -248,6 +254,108 @@ jobs:
         with:
           name: screens-ios
           path: shots/ios/
+          if-no-files-found: ignore
+
+  desktop-linux:
+    name: Desktop Linux (X11, Xvfb)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-mbstring libpcre2-dev libsqlite3-dev libcurl4-openssl-dev gcc \
+            libx11-dev libcairo2-dev xvfb imagemagick fonts-inter fonts-dejavu-core
+      - name: Build (X11 backend)
+        run: php bin/phpn build examples/gallery --ui x11 -o build/gallery
+      - name: Screenshots (Xvfb)
+        run: |
+          xvfb-run -a -s "-screen 0 1280x900x24" \
+            tools/desktop-screens.sh tools/desktop-gallery-demo.txt shots/desktop-linux x11- "$PWD/build/gallery"
+          ls -l shots/desktop-linux
+          test -f shots/desktop-linux/x11-inputs-light.png
+      - name: Desktop input test (X11 backend, the CLIPBOARD selection)
+        run: |
+          php bin/phpn build tests/cases/54_desktop_input/main.php --ui x11 -o build/t54
+          (cd tests/cases/54_desktop_input && xvfb-run -a env PHPN_UI_SCRIPT=ui.txt "$GITHUB_WORKSPACE/build/t54") > t54.out
+          diff t54.out tests/cases/54_desktop_input.expected
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-linux
+          path: shots/desktop-linux/
+          if-no-files-found: ignore
+
+  desktop-windows:
+    name: Desktop Windows (Win32, wine + Xvfb)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-mbstring gcc-mingw-w64-x86-64 wine64 xvfb imagemagick
+          sudo mkdir -p /run/user/$(id -u) && sudo chown $(id -u) /run/user/$(id -u)
+      - name: PCRE2 and SQLite (mingw)
+        env: { PHPN_TARGET: windows-x64 }
+        run: |
+          curl -sSL "$PCRE2_URL" | tar xz
+          bash tools/build-pcre2-android.sh pcre2-10.44
+          curl -sSLO "$SQLITE_URL" && unzip -q sqlite-amalgamation-3460100.zip
+          bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
+      - name: Build (Win32 backend)
+        run: php bin/phpn build examples/gallery --target windows-x64 -o build/gallery.exe
+      - name: Screenshots (wine under Xvfb)
+        env: { WINEDEBUG: -all }
+        run: |
+          wineboot -i || true
+          xvfb-run -a -s "-screen 0 1280x900x24" \
+            tools/desktop-screens.sh tools/desktop-gallery-demo.txt shots/desktop-windows win- wine "$PWD/build/gallery.exe"
+          ls -l shots/desktop-windows
+          test -f shots/desktop-windows/win-inputs-light.png
+      - name: Desktop input test (Win32 backend, the Windows clipboard)
+        env: { WINEDEBUG: -all }
+        run: |
+          php bin/phpn build tests/cases/54_desktop_input/main.php --target windows-x64 -o build/t54.exe
+          (cd tests/cases/54_desktop_input && xvfb-run -a env PHPN_UI_SCRIPT=ui.txt wine "$GITHUB_WORKSPACE/build/t54.exe") |
+            tr -d '\r' | grep -v '^X connection' > t54.out
+          diff t54.out tests/cases/54_desktop_input.expected
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-windows
+          path: shots/desktop-windows/
+          if-no-files-found: ignore
+
+  desktop-macos:
+    name: Desktop macOS (Cocoa)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          brew install php@8.3 pcre2 pkg-config
+          echo "$(brew --prefix php@8.3)/bin" >> "$GITHUB_PATH"
+      - name: Build (Cocoa backend)
+        run: php bin/phpn build examples/gallery -o build/gallery
+      - name: Screenshots (screencapture)
+        run: |
+          tools/desktop-screens.sh tools/desktop-gallery-demo.txt shots/desktop-macos mac- "$PWD/build/gallery"
+          ls -l shots/desktop-macos
+          test -f shots/desktop-macos/desktop-inputs-light.png
+      - name: Desktop input test (Cocoa backend, NSPasteboard)
+        run: |
+          php bin/phpn build tests/cases/54_desktop_input/main.php -o build/t54
+          (cd tests/cases/54_desktop_input && PHPN_UI_SCRIPT=ui.txt "$GITHUB_WORKSPACE/build/t54") > t54.out
+          diff t54.out tests/cases/54_desktop_input.expected
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-macos
+          path: shots/desktop-macos/
           if-no-files-found: ignore
 
   publish:

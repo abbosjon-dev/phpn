@@ -46,7 +46,10 @@ class Server extends Http\Server
         Site::$server = $this;
     }
 
-    /** Middleware: middleware(Cors::class, Auth::class) or fn (Request $r, callable $next) */
+    /**
+     * Global middleware (every request): middleware(Cors::class, 'csrf') or fn (Request $r, callable $next).
+     * Built-in names: auth, auth:token, auth:session, guest, csrf, throttle:60,1, ability:x, cors, log (lib/Auth.php)
+     */
     public function middleware(string|callable ...$mws): static
     {
         foreach ($mws as $m) {
@@ -71,11 +74,37 @@ class Server extends Http\Server
         return $this;
     }
 
-    public function route(string $method, string $pattern, callable|array $handler): static
+    /** route middleware: $s->get('/me', [MeController::class, 'show'], middleware: ['auth', 'throttle:60,1']) */
+    public function get(string $pattern, callable|array $handler, string|array $middleware = []): static
+    {
+        return $this->route('GET', $pattern, $handler, $middleware);
+    }
+
+    public function post(string $pattern, callable|array $handler, string|array $middleware = []): static
+    {
+        return $this->route('POST', $pattern, $handler, $middleware);
+    }
+
+    public function put(string $pattern, callable|array $handler, string|array $middleware = []): static
+    {
+        return $this->route('PUT', $pattern, $handler, $middleware);
+    }
+
+    public function patch(string $pattern, callable|array $handler, string|array $middleware = []): static
+    {
+        return $this->route('PATCH', $pattern, $handler, $middleware);
+    }
+
+    public function delete(string $pattern, callable|array $handler, string|array $middleware = []): static
+    {
+        return $this->route('DELETE', $pattern, $handler, $middleware);
+    }
+
+    public function route(string $method, string $pattern, callable|array $handler, string|array $middleware = []): static
     {
         $h = $this->handler($handler);
         $core = fn (Request $r): mixed => \Phpn\Web\respond($r, $h($r));
-        foreach (array_reverse($this->groupMw) as $m) {
+        foreach (array_reverse(array_merge($this->groupMw, (array)$middleware)) as $m) {
             $mw = self::mw($m);
             $inner = $core;
             $core = fn (Request $r): mixed => $mw($r, fn (Request $x) => Http\Server::toResponse($inner($x)));
@@ -92,7 +121,7 @@ class Server extends Http\Server
         return parent::handler($h);
     }
 
-    /** Cors::class, 'Cors', App\Http\Auth::class or callable -> middleware */
+    /** Cors::class, 'Cors', 'auth', 'throttle:60,1', App\Http\Admin::class or callable -> middleware */
     private static function mw(string|callable $m): callable
     {
         if (!is_string($m)) {
@@ -102,8 +131,27 @@ class Server extends Http\Server
         return match ($m) {
             'Phpn\Web\Cors', 'Cors' => fn (Request $r, callable $n) => Web\Cors::handle($r, $n),
             'Phpn\Web\Log', 'Log' => fn (Request $r, callable $n) => Web\Log::handle($r, $n),
-            default => Site::$middleware[$m] ?? throw new \RuntimeException("middleware not found: $m"),
+            default => Site::$middleware[$m] ?? Middleware::resolve($m) ?? throw new \RuntimeException("middleware not found: $m"),
         };
+    }
+
+    /** every request: a fresh session / auth state; afterwards the session is saved and its cookie set */
+    public function handle(Request $req): Http\Response
+    {
+        $prev = RequestContext::$request;
+        RequestContext::begin($req);
+        try {
+            $res = parent::handle($req);
+            try {
+                $res = Session::finish($res);
+            } catch (\Throwable $e) {
+                fwrite(STDERR, get_class($e) . ': ' . $e->getMessage() . "\n");
+                $res = Http\Response::json(['error' => 'Internal server error'], 500);
+            }
+            return $res;
+        } finally {
+            RequestContext::$request = $prev;
+        }
     }
 
     /** Start the server (in tests — does not listen when Site::$testing = true or under `phpn test`, PHPN_TEST=1) */

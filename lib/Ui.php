@@ -124,6 +124,9 @@ abstract class Widget
 
     public function children(): array { return []; }
 
+    /** mouse cursor over this widget: "text" (I-beam), "pointer" (hand), "" — the parent's / default */
+    public function cursor(): string { return ''; }
+
     public function contains(float $px, float $py): bool
     {
         return $px >= $this->x && $px < $this->x + $this->w && $py >= $this->y && $py < $this->y + $this->h;
@@ -197,10 +200,16 @@ class TextInput extends Widget
 {
     public string $value = '';
     public bool $focused = false;
+    public TextEdit $edit;
 
-    public function __construct(public string $placeholder = '', public ?\Closure $onSubmit = null) {}
+    public function __construct(public string $placeholder = '', public ?\Closure $onSubmit = null)
+    {
+        $this->edit = new TextEdit();
+    }
 
     public function measure(float $maxW): array { return [220, 40]; }
+
+    public function cursor(): string { return 'text'; }
 
     public function draw(): void
     {
@@ -208,13 +217,11 @@ class TextInput extends Widget
         $ty = $this->y + ($this->h - Theme::FONT * 1.25) / 2;
         if ($this->value === '' && !$this->focused) {
             __ui_text($this->x + 12, $ty, $this->placeholder, Theme::FONT, Theme::PLACEHOLDER);
-        } else {
-            __ui_text($this->x + 12, $ty, $this->value, Theme::FONT, Theme::TEXT);
+            return;
         }
-        if ($this->focused) {
-            $cx = $this->x + 13 + __ui_text_width($this->value, Theme::FONT);
-            __ui_line($cx, $this->y + 10, $cx, $this->y + $this->h - 10, Theme::PRIMARY, 1.5);
-        }
+        __ui_clip($this->x + 6, $this->y, $this->w - 12, $this->h);
+        $this->edit->paint($this->value, $this->x + 12, $ty, $this->w - 24, $this->y + 10, $this->h - 20, Theme::FONT, $this->focused);
+        __ui_unclip();
     }
 
     public function event(array $e, App $app): bool
@@ -225,22 +232,285 @@ class TextInput extends Widget
             if ($was !== $this->focused || $this->focused) {
                 __ui_keyboard($this->focused); // mobile: on-screen keyboard (a tap on the focused field brings it back)
             }
-            return $was !== $this->focused;
+            if ($this->focused) {
+                $this->edit->pointer($e, $this->value, $this->x + 12, Theme::FONT);
+                return true;
+            }
+            return $was;
+        }
+        if ($e['type'] === 'move' || $e['type'] === 'up') {
+            return $this->focused && $this->edit->pointer($e, $this->value, $this->x + 12, Theme::FONT);
         }
         if ($e['type'] !== 'key' || !$this->focused) {
             return false;
         }
-        if (isset($e['text'])) {
-            $this->value .= $e['text'];
-        } elseif ($e['key'] === 'Backspace') {
-            $this->value = mb_substr($this->value, 0, -1);
-        } elseif ($e['key'] === 'Enter' && $this->onSubmit !== null) {
+        if ($this->edit->key($e, $this->value) !== TextEdit::NONE) {
+            return true;
+        }
+        if ($e['key'] === 'Enter' && $this->onSubmit !== null) {
             ($this->onSubmit)($this->value);
         } elseif ($e['key'] === 'Escape') {
             $this->focused = false;
             __ui_keyboard(false);
         }
         return true;
+    }
+}
+
+/**
+ * Single-line text editing for text fields: caret, selection (Shift+arrows, mouse drag, double click: a word),
+ * clipboard (Ctrl/Cmd+C, X, V), select all (Ctrl/Cmd+A), word jumps (Ctrl/Alt+arrows). Positions are in characters.
+ * The value itself stays in the widget (passed by reference); this keeps the caret, the selection and the scroll.
+ */
+final class TextEdit
+{
+    const NONE = 0;    // not an editing key
+    const MOVED = 1;   // caret or selection changed (or copied)
+    const CHANGED = 2; // the text changed
+    public int $caret = -1; // -1: at the end
+    public int $anchor = -1;
+    /** password fields: no copy / cut */
+    public bool $secret = false;
+    private float $scroll = 0;
+    private bool $dragging = false;
+    private float $lastDown = -1;
+    private int $lastAt = -1;
+
+    /** caret to the end, no selection (value set from outside) */
+    public function reset(): void
+    {
+        $this->caret = $this->anchor = -1;
+        $this->dragging = false;
+    }
+
+    /** [start, end] of the selection (start === end: just the caret) */
+    public function range(string $v): array
+    {
+        $n = mb_strlen($v);
+        $c = $this->caret < 0 || $this->caret > $n ? $n : $this->caret;
+        $a = $this->anchor < 0 || $this->anchor > $n ? $n : $this->anchor;
+        return [min($a, $c), max($a, $c)];
+    }
+
+    private function pos(string $v): int
+    {
+        $n = mb_strlen($v);
+        return $this->caret < 0 || $this->caret > $n ? $n : $this->caret;
+    }
+
+    public function selected(string $v): string
+    {
+        [$a, $b] = $this->range($v);
+        return mb_substr($v, $a, $b - $a);
+    }
+
+    public function selectAll(string $v): void
+    {
+        $this->anchor = 0;
+        $this->caret = mb_strlen($v);
+    }
+
+    /** replace the selection with $s (typing, paste, delete) */
+    public function insert(string &$v, string $s): void
+    {
+        [$a, $b] = $this->range($v);
+        $v = mb_substr($v, 0, $a) . $s . mb_substr($v, $b);
+        $this->caret = $this->anchor = $a + mb_strlen($s);
+    }
+
+    /** next word boundary from $i in direction $dir (-1 / 1) */
+    private static function word(string $v, int $i, int $dir): int
+    {
+        $n = mb_strlen($v);
+        $isWord = fn (int $k) => $k >= 0 && $k < $n && trim(mb_substr($v, $k, 1)) !== '';
+        if ($dir < 0) {
+            while ($i > 0 && !$isWord($i - 1)) {
+                $i--;
+            }
+            while ($i > 0 && $isWord($i - 1)) {
+                $i--;
+            }
+        } else {
+            while ($i < $n && !$isWord($i)) {
+                $i++;
+            }
+            while ($i < $n && $isWord($i)) {
+                $i++;
+            }
+        }
+        return $i;
+    }
+
+    /** a key event: NONE (not handled — Enter, Escape, Tab ...), MOVED or CHANGED */
+    public function key(array $e, string &$v): int
+    {
+        $key = $e['key'] ?? null;
+        $mod = !empty($e['ctrl']);
+        $shift = !empty($e['shift']);
+        if ($mod && $key === null && isset($e['text']) && strlen((string)$e['text']) === 1) {
+            $key = strtolower((string)$e['text']); // a backend that reports Ctrl+C as text "c" with ctrl
+        }
+        $n = mb_strlen($v);
+        [$a, $b] = $this->range($v);
+        if (isset($e['text']) && !$mod) {
+            $this->insert($v, (string)$e['text']);
+            return self::CHANGED;
+        }
+        if ($mod && is_string($key) && strlen($key) === 1) {
+            switch (strtolower($key)) {
+                case 'a':
+                    $this->selectAll($v);
+                    return self::MOVED;
+                case 'c':
+                    if ($a < $b && !$this->secret) {
+                        __ui_clipboard_set($this->selected($v));
+                    }
+                    return self::MOVED;
+                case 'x':
+                    if ($a === $b || $this->secret) {
+                        return self::MOVED;
+                    }
+                    __ui_clipboard_set($this->selected($v));
+                    $this->insert($v, '');
+                    return self::CHANGED;
+                case 'v':
+                    $t = str_replace(["\r\n", "\n", "\r", "\t"], [' ', ' ', ' ', ' '], (string)__ui_clipboard_get());
+                    if ($t === '') {
+                        return self::MOVED;
+                    }
+                    $this->insert($v, $t);
+                    return self::CHANGED;
+            }
+            return self::NONE;
+        }
+        $word = $mod || !empty($e['alt']);
+        $c = $this->pos($v);
+        switch ($key) {
+            case 'Left':
+            case 'Right':
+                $dir = $key === 'Left' ? -1 : 1;
+                if ($a < $b && !$shift) {
+                    $to = $dir < 0 ? $a : $b;
+                } else {
+                    $to = $word ? self::word($v, $c, $dir) : max(0, min($n, $c + $dir));
+                }
+                break;
+            case 'Home':
+            case 'Up':
+            case 'PageUp':
+                $to = 0;
+                break;
+            case 'End':
+            case 'Down':
+            case 'PageDown':
+                $to = $n;
+                break;
+            case 'Backspace':
+            case 'Delete':
+                if ($a === $b) {
+                    $dir = $key === 'Backspace' ? -1 : 1;
+                    $to = $word ? self::word($v, $c, $dir) : max(0, min($n, $c + $dir));
+                    if ($to === $c) {
+                        return self::MOVED;
+                    }
+                    $this->anchor = $c;
+                    $this->caret = $to;
+                }
+                $this->insert($v, '');
+                return self::CHANGED;
+            default:
+                return self::NONE;
+        }
+        $this->caret = $to;
+        if (!$shift) {
+            $this->anchor = $to;
+        } elseif ($this->anchor < 0 || $this->anchor > $n) {
+            $this->anchor = $c;
+        }
+        return self::MOVED;
+    }
+
+    /** character index at x ($x0: where the text starts on screen) */
+    public function indexAt(string $v, float $x, float $x0, float $size): int
+    {
+        $n = mb_strlen($v);
+        $dx = $x - ($x0 - $this->scroll);
+        $prev = 0.0;
+        for ($i = 1; $i <= $n; $i++) {
+            $w = __ui_text_width(mb_substr($v, 0, $i), $size);
+            if ($dx < ($prev + $w) / 2) {
+                return $i - 1;
+            }
+            $prev = $w;
+        }
+        return $n;
+    }
+
+    /** mouse: down places the caret (Shift+click extends, double click selects a word), dragging selects */
+    public function pointer(array $e, string $v, float $x0, float $size, string $shown = ''): bool
+    {
+        $t = $e['type'];
+        if ($t === 'up') {
+            $was = $this->dragging;
+            $this->dragging = false;
+            return $was;
+        }
+        if ($t === 'move' && !$this->dragging) {
+            return false;
+        }
+        $i = $this->indexAt($shown !== '' ? $shown : $v, (float)$e['x'], $x0, $size);
+        if ($t === 'move') {
+            $old = $this->caret;
+            $this->caret = $i;
+            return $old !== $i;
+        }
+        $now = __ui_now();
+        if ($now - $this->lastDown < 0.4 && $i === $this->lastAt) {
+            // double click: the word under the pointer
+            $this->anchor = self::word($v, min(mb_strlen($v), $i + 1), -1);
+            $this->caret = self::word($v, $this->anchor, 1);
+            $this->lastDown = -1;
+            return true;
+        }
+        $this->lastDown = $now;
+        $this->lastAt = $i;
+        if (empty($e['shift'])) {
+            $this->anchor = $i;
+        } elseif ($this->anchor < 0) {
+            $this->anchor = $this->pos($v);
+        }
+        $this->caret = $i;
+        $this->dragging = true;
+        return true;
+    }
+
+    /**
+     * Draws the text at ($x, $ty) inside a $w wide area (the caller clips), with the selection and the caret
+     * ($cy, $ch: the caret's top and height). Long text scrolls so the caret stays visible.
+     */
+    public function paint(string $shown, float $x, float $ty, float $w, float $cy, float $ch, float $size, bool $focused, int $color = Theme::TEXT): void
+    {
+        $n = mb_strlen($shown);
+        $tw = __ui_text_width($shown, $size);
+        $c = $this->pos($shown);
+        $cx = $c >= $n ? $tw : __ui_text_width(mb_substr($shown, 0, $c), $size);
+        if ($cx - $this->scroll > $w) {
+            $this->scroll = $cx - $w;
+        } elseif ($cx < $this->scroll) {
+            $this->scroll = $cx;
+        }
+        $this->scroll = max(0.0, min($this->scroll, $tw - $w));
+        $ox = $x - $this->scroll;
+        [$a, $b] = $this->range($shown);
+        if ($focused && $a < $b) {
+            $sa = __ui_text_width(mb_substr($shown, 0, $a), $size);
+            $sb = __ui_text_width(mb_substr($shown, 0, $b), $size);
+            __ui_rect($ox + $sa, $cy, $sb - $sa, $ch, (0x48 << 24) | Theme::rgb(Theme::PRIMARY), 2); // translucent accent
+        }
+        __ui_text($ox, $ty, $shown, $size, $color);
+        if ($focused && $a === $b) {
+            __ui_line($ox + $cx + 1, $cy, $ox + $cx + 1, $cy + $ch, Theme::PRIMARY, 1.6);
+        }
     }
 }
 
@@ -533,7 +803,15 @@ final class App
             $this->width = $w;
             $this->height = $h;
         }
+        // desktop live resize (Win32 sizing loop, Cocoa live resize): relayout and repaint while the edge is dragged
+        __ui_live(function (array $e): void {
+            $this->width = $e['w'];
+            $this->height = $e['h'];
+            $this->tick();
+            $this->render();
+        });
         $this->render();
+        $cursor = '';
         while (true) {
             $e = __ui_poll($this->pollTimeout());
             $this->tick();
@@ -561,6 +839,14 @@ final class App
                     if ($this->root->event($e, $this)) {
                         $this->dirty = true;
                     }
+                    if ($type === 'move' || $type === 'up') {
+                        // mouse cursor: I-beam over text fields, a hand over buttons and links
+                        $c = self::cursorOf($this->root);
+                        if ($c !== $cursor) {
+                            $cursor = $c;
+                            __ui_cursor($c === '' ? 'default' : $c);
+                        }
+                    }
                 }
             }
             if ($this->dirty) {
@@ -583,6 +869,18 @@ final class App
 
     /** Save the current window contents to a PNG file */
     public function screenshot(string $path): bool { return __ui_save_png($path); }
+
+    /** cursor of the deepest hovered widget that has one */
+    private static function cursorOf(Widget $w): string
+    {
+        $c = $w->cursor();
+        foreach ($w->children() as $k) {
+            if ($k->hover && ($kc = self::cursorOf($k)) !== '') {
+                $c = $kc;
+            }
+        }
+        return $c;
+    }
 
     private function updateHover(Widget $w, float $x, float $y): bool
     {
@@ -627,6 +925,8 @@ abstract class Scrollable extends Widget
     private float $velocity = 0;
     private float $lastT = 0;
     private int $fling = 0;
+    /** target of the wheel animation in progress */
+    private ?float $wheelTo = null;
 
     public function __construct(public float $height = 0)
     {
@@ -651,6 +951,8 @@ abstract class Scrollable extends Widget
         $app->stop($this->fling);
         $this->fling = $app->animate(220, function (float $t) use ($from, $target) {
             $this->offset = $from + ($target - $from) * $t;
+        }, 'out', function () {
+            $this->wheelTo = null;
         });
     }
 
@@ -669,14 +971,26 @@ abstract class Scrollable extends Widget
         $type = $e['type'];
         $inside = isset($e['x']) && $this->contains($e['x'], $e['y']);
         if ($type === 'scroll') {
-            if (!$inside) {
+            $dy = (float)($e['dy'] ?? 0) * 56; // 56 px per wheel notch
+            if (!$inside || $dy == 0) {
                 return $this->childEvent($e, $app);
             }
-            $this->scrollTo(($this->fling ? $this->offset : $this->offset) + $e['dy'] * 56, $app);
+            if (!empty($e['smooth'])) {
+                // trackpad (precise deltas): follow the fingers, no animation
+                $app->stop($this->fling);
+                $this->fling = 0;
+                $this->wheelTo = null;
+                $this->offset = max(0.0, min($this->maxOffset(), $this->offset + $dy));
+                return true;
+            }
+            // wheel notches in quick succession add up (the animation runs to the sum)
+            $this->wheelTo = max(0.0, min($this->maxOffset(), ($this->wheelTo ?? $this->offset) + $dy));
+            $this->scrollTo($this->wheelTo, $app);
             return true;
         }
         if ($type === 'down' && $inside) {
             $app->stop($this->fling);
+            $this->wheelTo = null;
             $this->dragY = $e['y'];
             $this->dragStart = $this->offset;
             $this->dragging = false;

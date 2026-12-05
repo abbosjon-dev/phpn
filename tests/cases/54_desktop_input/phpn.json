@@ -1,0 +1,4 @@
+{
+    "name": "test/54_desktop_input",
+    "autoload": {"psr-4": {"App\\": "app/"}}
+}

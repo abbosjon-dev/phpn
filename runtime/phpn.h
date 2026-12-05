@@ -307,6 +307,7 @@ extern int phpn_line;
 Value phpn_str(const char *s, size_t n);
 Value phpn_str_cstr(const char *s);
 Value phpn_str_alloc(size_t n, char **out); /* writable string of length n */
+void phpn_os_random(void *buf, size_t n); /* OS CSPRNG (throws Exception on failure) */
 static inline const char *phpn_sdata(Value v) { return v.s->data; }
 
 /* ---------- arrays ---------- */

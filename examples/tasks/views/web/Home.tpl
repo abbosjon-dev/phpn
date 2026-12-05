@@ -4,7 +4,8 @@
 
 {block content}
   <h1>Tasks</h1>
-  <small>{$remaining} left · {$tasks|count} total</small>
+  <small>{$remaining} left · {$tasks|count} total ·
+    {if $user}{$user} <form method="post" action="/logout" style="display:inline">{csrf}<button>Sign out</button></form>{else}<a href="/login">Sign in</a>{/if}</small>
   <ul>
   {foreach $tasks as $t}
     <li class="{if $t->done}done{/if}">

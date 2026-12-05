@@ -818,6 +818,10 @@ final class Root extends Widget
     private int $anim = 0;
     /** open overlays (dialog, sheet, dropdown) — drawn above the page */
     public static array $overlays = [];
+    /** keyboard focus (Tab / Shift+Tab) on a button-like widget (text fields keep their own "focused") */
+    public static ?Node $focus = null;
+    /** last pointer position (cursor shape inside overlays) */
+    private ?array $pointer = null;
 
     public function __construct(private Host $host) {}
 
@@ -895,6 +899,14 @@ final class Root extends Widget
         foreach (self::$overlays as $o) {
             $o->odraw();
         }
+        if (($f = self::$focus) !== null) {
+            if (in_array($f, $this->focusables(), true)) {
+                // keyboard focus ring (Tab)
+                __ui_rect($f->x - 3, $f->y - 3, $f->w + 6, $f->h + 6, -1, min(($f->h + 6) / 2, 13), Theme::PRIMARY, 2);
+            } else {
+                self::$focus = null; // gone from the screen
+            }
+        }
         $bottom = $this->y + $this->h - 50;
         foreach (array_reverse($this->host->toasts) as [$msg]) {
             // long messages wrap so the toast never gets wider than the screen
@@ -945,10 +957,102 @@ final class Root extends Widget
         return ($al << 24) | ($rgb & 0xFFFFFF);
     }
 
+    /** Tab order: text fields, buttons, checkboxes, toggles, pickers of the top overlay (or the page), in tree order */
+    private function focusables(): array
+    {
+        $o = self::top();
+        $out = [];
+        self::collect($o !== null ? $o->kids : ($this->page !== null ? [$this->page] : []), $out);
+        return $out;
+    }
+
+    private static function collect(array $ws, array &$out): void
+    {
+        foreach ($ws as $w) {
+            if ($w instanceof Overlay) {
+                continue; // a separate layer
+            }
+            if ($w instanceof Input || $w instanceof Button || $w instanceof IconButton || $w instanceof Fab
+                || $w instanceof Checkbox || $w instanceof Toggle || $w instanceof Field) {
+                if (empty($w->p['disabled']) && $w->w > 0) {
+                    $out[] = $w;
+                }
+                continue;
+            }
+            self::collect($w->children(), $out);
+        }
+    }
+
+    /** Tab / Shift+Tab: the next / previous focusable widget */
+    private function tab(bool $back): bool
+    {
+        $list = $this->focusables();
+        if ($list === []) {
+            return false;
+        }
+        $cur = -1;
+        foreach ($list as $i => $w) {
+            if ($w === self::$focus || ($w instanceof Input && $w->focused)) {
+                $cur = $i;
+                break;
+            }
+        }
+        $n = count($list);
+        $next = $cur < 0 ? ($back ? $n - 1 : 0) : ($cur + ($back ? -1 : 1) + $n) % $n;
+        if ($cur >= 0 && $list[$cur] instanceof Input) {
+            $list[$cur]->focus(false);
+        }
+        $t = $list[$next];
+        if ($t instanceof Input) {
+            self::$focus = null;
+            $t->focus(true);
+        } else {
+            self::$focus = $t;
+        }
+        return true;
+    }
+
+    public function cursor(): string
+    {
+        $o = self::top();
+        return $o !== null && $this->pointer !== null ? self::cursorIn($o->kids, $this->pointer[0], $this->pointer[1]) : '';
+    }
+
+    private static function cursorIn(array $ws, float $x, float $y): string
+    {
+        foreach ($ws as $w) {
+            if (!$w instanceof Overlay && $w->contains($x, $y)) {
+                $c = self::cursorIn($w->children(), $x, $y);
+                if (($c !== '' ? $c : $w->cursor()) !== '') {
+                    return $c !== '' ? $c : $w->cursor();
+                }
+            }
+        }
+        return '';
+    }
+
     public function event(array $e, App $app): bool
     {
         if ($this->old !== null && in_array($e['type'], ['down', 'up', 'key'], true)) {
             return false; // clicks are ignored during a transition
+        }
+        if (isset($e['x']) && $e['type'] === 'move') {
+            $this->pointer = [$e['x'], $e['y']];
+        }
+        if ($e['type'] === 'down') {
+            self::$focus = null; // the mouse takes over from the keyboard
+        } elseif ($e['type'] === 'key') {
+            $key = $e['key'] ?? '';
+            if ($key === 'Tab') {
+                return $this->tab(!empty($e['shift']));
+            }
+            if (($f = self::$focus) !== null && ($key === 'Enter' || ($e['text'] ?? '') === ' ')) {
+                // Enter / Space activates the focused button: a click in its middle
+                $c = ['x' => $f->x + $f->w / 2, 'y' => $f->y + $f->h / 2, 'button' => 1];
+                $f->event(['type' => 'down'] + $c, $app);
+                $f->event(['type' => 'up'] + $c, $app);
+                return true;
+            }
         }
         if (($o = self::top()) !== null) {
             // modal: only the topmost overlay receives events
@@ -994,6 +1098,16 @@ abstract class Node extends Widget
     }
 
     public function children(): array { return $this->kids; }
+
+    /** mouse cursor: a hand over clickable widgets */
+    public function cursor(): string
+    {
+        if (!empty($this->p['disabled'])) {
+            return '';
+        }
+        return isset($this->p['click']) || $this instanceof Checkbox || $this instanceof Toggle || $this instanceof Field
+            || $this instanceof Segmented || $this instanceof Slider || $this instanceof BottomNav ? 'pointer' : '';
+    }
 
     /** error text below a field (input, checkbox, dropdown...) */
     protected function errorH(): float
@@ -1863,9 +1977,18 @@ final class Input extends Node
 {
     public string $value = '';
     public bool $focused = false;
+    /** caret, selection, clipboard (Phpn\Ui\TextEdit) */
+    public \Phpn\Ui\TextEdit $edit;
 
     /** value last sent through bind */
     private ?string $sent = null;
+
+    public function __construct()
+    {
+        $this->edit = new \Phpn\Ui\TextEdit();
+    }
+
+    public function cursor(): string { return $this->flag('disabled') ? '' : 'text'; }
 
     public function set(array $p, array $kids): void
     {
@@ -1875,6 +1998,9 @@ final class Input extends Node
             $v = (string)$p['value'];
             // value changed from outside (e.g. cleared after submit)
             if (!$this->focused || ($this->sent !== null && $v !== $this->sent)) {
+                if ($v !== $this->value) {
+                    $this->edit->reset();
+                }
                 $this->value = $v;
                 $this->sent = $v;
             }
@@ -1904,13 +2030,8 @@ final class Input extends Node
         if ($this->value === '' && !$this->focused) {
             __ui_text($this->x + 14, $ty, (string)$this->pv('hint', ''), 14, Theme::PLACEHOLDER);
         } else {
-            $tw = __ui_text_width($shown, 14);
-            $shift = max(0.0, $tw - ($this->w - 30)); // long text: keep the end visible
-            __ui_text($this->x + 14 - $shift, $ty, $shown, 14, Theme::TEXT);
-            if ($this->focused) {
-                $cx = $this->x + 15 + $tw - $shift;
-                __ui_line($cx, $y + 11, $cx, $y + $h - 11, Theme::PRIMARY, 1.6);
-            }
+            // long text scrolls so the caret stays visible; selection highlighted
+            $this->edit->paint($shown, $this->x + 14, $ty, $this->w - 30, $y + 11, $h - 22, 14, $this->focused);
         }
         __ui_unclip();
         $this->drawError();
@@ -1923,8 +2044,25 @@ final class Input extends Node
         $this->fire('change', $this->value);
     }
 
+    /** keyboard focus from Tab traversal (true) or taken away (false) */
+    public function focus(bool $on): void
+    {
+        if ($on === $this->focused) {
+            return;
+        }
+        $this->focused = $on;
+        __ui_keyboard($on);
+        if ($on) {
+            $this->edit->selectAll($this->value);
+        } else {
+            $this->fire('blur', $this->value);
+        }
+    }
+
     public function event(array $e, App $app): bool
     {
+        $this->edit->secret = $this->flag('password');
+        $shown = $this->flag('password') ? str_repeat('•', mb_strlen($this->value)) : '';
         if ($e['type'] === 'down') {
             $was = $this->focused;
             $this->focused = $this->contains($e['x'], $e['y']) && !$this->flag('disabled');
@@ -1935,18 +2073,24 @@ final class Input extends Node
                     $this->fire('blur', $this->value);
                 }
             }
+            if ($this->focused) {
+                // the caret goes where the field was clicked; a drag selects
+                return $this->edit->pointer($e, $this->value, $this->x + 14, 14, $shown) || !$was;
+            }
             return $was !== $this->focused;
+        }
+        if ($e['type'] === 'move' || $e['type'] === 'up') {
+            return $this->focused && $this->edit->pointer($e, $this->value, $this->x + 14, 14, $shown);
         }
         if ($e['type'] !== 'key' || !$this->focused) {
             return false;
         }
         $key = $e['key'] ?? null;
-        if (isset($e['text'])) {
-            $this->value .= $e['text'];
+        $r = $this->edit->key($e, $this->value);
+        if ($r === \Phpn\Ui\TextEdit::CHANGED) {
             $this->changed();
-        } elseif ($key === 'Backspace') {
-            $this->value = mb_substr($this->value, 0, -1);
-            $this->changed();
+        } elseif ($r === \Phpn\Ui\TextEdit::MOVED) {
+            return true;
         } elseif ($key === 'Enter') {
             // submit: the field loses the focus, the on-screen keyboard goes down
             $this->focused = false;

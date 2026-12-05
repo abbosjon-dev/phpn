@@ -1,0 +1,62 @@
+# Desktop input on the headless backend (in-memory clipboard). Field centers: name y=98, email y=150, password y=202.
+wait 50
+# type, select the last word (Ctrl+Shift+Left), copy, go to the end, paste
+tap 180 98
+text Hello world
+key ctrl+shift+Left
+key ctrl+c
+key End
+text ,
+key ctrl+v
+key Enter
+# Shift+arrows select, typing replaces the selection; Home, Delete
+tap 180 98
+key shift+Left
+key shift+Left
+key shift+Left
+key shift+Left
+key shift+Left
+text !
+key Home
+key Delete
+text h
+key Enter
+# a paste from another app (the system clipboard on desktop backends)
+clipboard From outside
+tap 180 98
+key ctrl+a
+key ctrl+v
+key Enter
+# Tab: name (all selected), email, password, the Add button, the checkbox; Enter / Space press the focused one;
+# Shift+Tab goes back
+key Tab
+key Tab
+text a@b.c
+key Tab
+text secret
+key Tab
+key Enter
+key Space
+key Tab
+key Space
+key shift+Tab
+key shift+Tab
+key Enter
+# a password field does not copy
+tap 180 202
+key ctrl+a
+key ctrl+c
+key Escape
+# wheel: 10 notches down (to the end), then a trackpad scroll 30 px up: "Show clipboard" is now at y=612..652
+scroll 180 400 10
+wait 300
+wheel 180 300 0 -30
+tap 180 635
+# trackpad back to the top; a mouse drag selects (from the text start to after "a@b"), Ctrl+X cuts it
+wheel 180 300 0 -2000
+drag 30 150 60 150 100
+key ctrl+x
+key Enter
+scroll 180 400 10
+wait 300
+tap 180 600

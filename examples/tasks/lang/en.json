@@ -62,9 +62,24 @@
     "live": "Live updates (WebSocket)",
     "connected": "connected",
     "disconnected": "not connected",
-    "offline": "Offline — showing {n} cached tasks",
+    "offline": "Offline — {n} changes will be sent later",
     "done": "Sent: {sent}, received: {received}",
     "unreachable": "Could not reach the server",
     "error": "Error: {message}"
+  },
+  "auth": {
+    "title": "Account",
+    "account": "Account",
+    "login": "Sign in",
+    "register": "Create account",
+    "logout": "Sign out",
+    "manage": "Manage account",
+    "name": "Name",
+    "email": "Email",
+    "password": "Password",
+    "signed_in_as": "Signed in as {name}",
+    "signed_out": "Signed out",
+    "welcome": "Welcome, {name}",
+    "hint": "Your tasks sync privately with {server}. Without an account the app works offline as before."
   }
 }

@@ -1,8 +1,10 @@
 /* phpn UI: image loading (stb_image: PNG, JPEG, BMP, GIF first frame). Shared by all backends.
- * Images are kept in a table; drawing is backend-specific (ui_soft.c, ui_x11.c — __ui_image). */
+ * Images are kept in a table; drawing is backend-specific (ui_soft.c, ui_x11.c — __ui_image).
+ * Also shared: theme palette, the UI clock, clipboard, mouse cursor and the live-resize callback. */
 #include "phpn.h"
 #include "ui_image.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
@@ -100,4 +102,73 @@ PHPN_BUILTIN(__ui_now) {
     struct timeval tv;
     gettimeofday(&tv, NULL);
     return phpn_float((double)tv.tv_sec + tv.tv_usec / 1e6);
+}
+
+/* ---------- clipboard, mouse cursor, live resize ---------- */
+void (*ui_clipboard_set_hook)(const char *s, size_t n) = NULL;
+char *(*ui_clipboard_get_hook)(size_t *n) = NULL;
+void (*ui_cursor_hook)(const char *name) = NULL;
+static char *clip_mem = NULL;
+static size_t clip_len = 0;
+
+void ui_clipboard_store(const char *s, size_t n) {
+    free(clip_mem);
+    clip_mem = malloc(n + 1);
+    memcpy(clip_mem, s, n);
+    clip_mem[n] = 0;
+    clip_len = n;
+    if (ui_clipboard_set_hook) ui_clipboard_set_hook(s, n);
+}
+
+/* __ui_clipboard_set(text) — copy (Ctrl/Cmd+C, X) */
+PHPN_BUILTIN(__ui_clipboard_set) {
+    (void)self_; (void)argc;
+    Value v = argv[0].t == T_STRING ? argv[0] : phpn_to_str(argv[0]);
+    ui_clipboard_store(v.s->data, v.len);
+    return PHPN_NULL;
+}
+
+/* __ui_clipboard_get() -> string — paste (Ctrl/Cmd+V); "" when there is no text */
+PHPN_BUILTIN(__ui_clipboard_get) {
+    (void)self_; (void)argc; (void)argv;
+    if (ui_clipboard_get_hook) {
+        size_t n = 0;
+        char *t = ui_clipboard_get_hook(&n);
+        if (!t) return phpn_str("", 0);
+        Value r = phpn_str(t, n);
+        free(t);
+        return r;
+    }
+    return phpn_str(clip_mem ? clip_mem : "", clip_mem ? clip_len : 0);
+}
+
+/* __ui_cursor(name) — mouse cursor shape over the window: "default", "text", "pointer" */
+PHPN_BUILTIN(__ui_cursor) {
+    (void)self_; (void)argc;
+    Value v = argv[0].t == T_STRING ? argv[0] : phpn_to_str(argv[0]);
+    char name[32];
+    snprintf(name, sizeof name, "%.*s", (int)v.len, v.s->data);
+    if (getenv("PHPN_UI_TRACE")) fprintf(stderr, "[ui] cursor: %s\n", name);
+    if (ui_cursor_hook) ui_cursor_hook(name);
+    return PHPN_NULL;
+}
+
+static Value live_cb;
+static bool live_set = false, live_busy = false;
+
+/* __ui_live(callable) — called with a "resize" event during a native live resize */
+PHPN_BUILTIN(__ui_live) {
+    (void)self_; (void)argc;
+    if (!live_set) phpn_gc_add_root(&live_cb, sizeof live_cb);
+    live_cb = argv[0];
+    live_set = true;
+    return PHPN_NULL;
+}
+
+bool ui_live_event(Value e) {
+    if (!live_set || live_busy || live_cb.t == T_NULL) return false;
+    live_busy = true;
+    phpn_call_value(live_cb, 1, &e);
+    live_busy = false;
+    return true;
 }

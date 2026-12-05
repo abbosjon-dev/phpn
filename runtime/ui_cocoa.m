@@ -1,10 +1,16 @@
 /* phpn UI: macOS platform layer — NSWindow + software renderer (ui_soft.c).
- * The frame is drawn into an ARGB32 buffer and shown in an NSView as a CGImage (Retina: backingScaleFactor = ui_scale).
- * Events: mouse, trackpad/wheel, keyboard, resize, close.
- * Compiled without ARC (the window and view live until program exit). */
+ * The frame is drawn into an ARGB32 buffer and shown in an NSView as a CGImage (Retina: backingScaleFactor = ui_scale,
+ * followed when the window moves to a screen with another density).
+ * Events: mouse, trackpad (smooth, horizontal too) / wheel, keyboard (Cmd = the shortcut modifier: key "c" with
+ * ctrl; Cmd+Left/Right = Home/End), resize (live: __ui_live while the edge is dragged), close.
+ * Desktop: a menu bar (app menu with Quit, Edit with Cut/Copy/Paste/Select All, Window with Minimize/Zoom/Full Screen),
+ * fullscreen, minimum window size, NSPasteboard clipboard, cursors (arrow, I-beam, hand), scripted input
+ * (PHPN_UI_SCRIPT, ui_script.c). Compiled without ARC (the window and view live until program exit). */
 #import <Cocoa/Cocoa.h>
 
 #include "ui_platform.h"
+#include "ui_image.h"
+#include "ui_script.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,10 +18,10 @@
 
 typedef struct {
     char type[8];
-    double x, y, dy;
+    double x, y, dx, dy;
     const char *key;
     char text[16];
-    bool ctrl;
+    bool ctrl, shift, alt, smooth;
 } MacEv;
 
 #define QMAX 256
@@ -24,6 +30,11 @@ static int q_head = 0, q_len = 0;
 static bool closed = false;
 static NSWindow *window = nil;
 static NSView *view = nil;
+static bool scripted = false;
+static bool fixed_scale = false; /* PHPN_UI_SCALE: ignore screen density changes */
+static NSCursor *cursor = nil;
+static const char *const letters[26] = {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+                                        "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"};
 
 static void push(MacEv e) {
     if (q_len == QMAX) { q_head = (q_head + 1) % QMAX; q_len--; }
@@ -47,7 +58,21 @@ static void push_pointer(const char *type, NSPoint p) {
     strncpy(e.type, type, sizeof e.type - 1);
     e.x = x;
     e.y = y;
+    e.shift = (NSEvent.modifierFlags & NSEventModifierFlagShift) != 0;
     push(e);
+}
+
+/* a shortcut from the menu bar (Edit > Copy ...): the same key event as Ctrl+letter on the other platforms */
+static void push_shortcut(const char *letter) {
+    MacEv m = {0};
+    strcpy(m.type, "key");
+    m.key = letter;
+    m.ctrl = true;
+    push(m);
+}
+
+static void push_resize(void) {
+    push_simple("resize");
 }
 
 static const char *key_name(unsigned short code) {
@@ -63,6 +88,8 @@ static const char *key_name(unsigned short code) {
     case 117: return "Delete";
     case 115: return "Home";
     case 119: return "End";
+    case 116: return "PageUp";
+    case 121: return "PageDown";
     }
     return NULL;
 }
@@ -110,7 +137,7 @@ static const char *key_name(unsigned short code) {
 - (void)mouseDragged:(NSEvent *)e { push_pointer("move", [self pt:e]); }
 - (void)mouseDown:(NSEvent *)e { push_pointer("down", [self pt:e]); }
 - (void)mouseUp:(NSEvent *)e { push_pointer("up", [self pt:e]); }
-- (void)mouseExited:(NSEvent *)e { (void)e; push_pointer("move", NSMakePoint(-1000, -1000)); }
+- (void)mouseExited:(NSEvent *)e { (void)e; push_pointer("move", NSMakePoint(-10000, -10000)); }
 
 - (void)scrollWheel:(NSEvent *)e {
     NSPoint p = [self pt:e];
@@ -118,16 +145,39 @@ static const char *key_name(unsigned short code) {
     strcpy(m.type, "scroll");
     m.x = p.x * ui_scale;
     m.y = p.y * ui_scale;
-    /* trackpad: precise pixel deltas; wheel: lines. Same direction as X11 (down = +) */
-    m.dy = e.hasPreciseScrollingDeltas ? -e.scrollingDeltaY / 40.0 : -e.scrollingDeltaY;
-    if (m.dy != 0) push(m);
+    /* trackpad / Magic Mouse: precise point deltas, followed 1:1 (scroll events count 56 px per notch);
+     * a wheel: lines. Same direction as X11 (down / right = +) */
+    if (e.hasPreciseScrollingDeltas) {
+        m.dy = -e.scrollingDeltaY / 56.0;
+        m.dx = -e.scrollingDeltaX / 56.0;
+        m.smooth = true;
+    } else {
+        m.dy = -e.scrollingDeltaY;
+        m.dx = -e.scrollingDeltaX;
+    }
+    if (m.dy != 0 || m.dx != 0) push(m);
 }
 
 - (void)keyDown:(NSEvent *)e {
     MacEv m = {0};
     strcpy(m.type, "key");
-    m.ctrl = (e.modifierFlags & (NSEventModifierFlagControl | NSEventModifierFlagCommand)) != 0;
+    NSEventModifierFlags f = e.modifierFlags;
+    bool cmd = (f & NSEventModifierFlagCommand) != 0;
+    m.ctrl = (f & (NSEventModifierFlagControl | NSEventModifierFlagCommand)) != 0;
+    m.shift = (f & NSEventModifierFlagShift) != 0;
+    m.alt = (f & NSEventModifierFlagOption) != 0;
     m.key = key_name(e.keyCode);
+    if (m.key && cmd && (!strcmp(m.key, "Left") || !strcmp(m.key, "Right"))) {
+        m.key = !strcmp(m.key, "Left") ? "Home" : "End"; /* Cmd+arrows: line start / end */
+        m.ctrl = false;
+    }
+    if (!m.key && m.ctrl) {
+        /* shortcuts the menu bar did not take: key "c" with ctrl */
+        NSString *c = e.charactersIgnoringModifiers.lowercaseString;
+        unichar ch = c.length == 1 ? [c characterAtIndex:0] : 0;
+        if (ch >= 'a' && ch <= 'z') m.key = letters[ch - 'a'];
+        else return;
+    }
     if (!m.key) {
         const char *t = e.characters.UTF8String;
         if (!t || !t[0] || (unsigned char)t[0] < 32 || (unsigned char)t[0] == 127) return;
@@ -136,12 +186,31 @@ static const char *key_name(unsigned short code) {
     push(m);
 }
 
+/* Edit menu (Cmd+X/C/V/A) — sent to the first responder, this view */
+- (void)cut:(id)sender { (void)sender; push_shortcut("x"); }
+- (void)copy:(id)sender { (void)sender; push_shortcut("c"); }
+- (void)paste:(id)sender { (void)sender; push_shortcut("v"); }
+- (void)selectAll:(id)sender { (void)sender; push_shortcut("a"); }
+
+- (void)resetCursorRects {
+    [self addCursorRect:self.bounds cursor:cursor ?: [NSCursor arrowCursor]];
+}
+
 - (void)setFrameSize:(NSSize)s {
     [super setFrameSize:s];
     int pw = (int)(s.width * ui_scale + 0.5), ph = (int)(s.height * ui_scale + 0.5);
     if (ui_px && (pw != ui_pw || ph != ui_ph)) {
         ui_resize(pw, ph);
-        push_simple("resize");
+        push_resize();
+        if (self.inLiveResize) {
+            /* the live-resize loop does not return to the app's event loop: relayout and repaint now */
+            int lw, lh;
+            ui_logical_size(&lw, &lh);
+            Value ev = ui_event("resize");
+            ui_event_set(ev, "w", phpn_int(lw));
+            ui_event_set(ev, "h", phpn_int(lh));
+            ui_live_event(ev);
+        }
     }
 }
 @end
@@ -150,7 +219,94 @@ static const char *key_name(unsigned short code) {
 @end
 @implementation PhpnDelegate
 - (BOOL)windowShouldClose:(NSWindow *)w { (void)w; push_simple("close"); return NO; }
+- (void)phpnQuit:(id)sender { (void)sender; push_simple("close"); }
+/* moved to a screen with another density (Retina <-> not) */
+- (void)windowDidChangeBackingProperties:(NSNotification *)n {
+    (void)n;
+    if (fixed_scale || !window || window.backingScaleFactor == ui_scale) return;
+    ui_scale = window.backingScaleFactor;
+    NSSize s = view.bounds.size;
+    ui_resize((int)(s.width * ui_scale + 0.5), (int)(s.height * ui_scale + 0.5));
+    push_resize();
+}
 @end
+
+/* ---------- clipboard, cursor ---------- */
+static void clip_set(const char *s, size_t n) {
+    @autoreleasepool {
+        NSString *str = [[NSString alloc] initWithBytes:s length:n encoding:NSUTF8StringEncoding];
+        if (!str) return;
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        [pb clearContents];
+        [pb setString:str forType:NSPasteboardTypeString];
+        [str release];
+    }
+}
+
+static char *clip_get(size_t *n) {
+    char *r = NULL;
+    @autoreleasepool {
+        NSString *str = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+        const char *u = str.UTF8String;
+        if (u) {
+            *n = strlen(u);
+            r = malloc(*n + 1);
+            memcpy(r, u, *n + 1);
+        }
+    }
+    return r;
+}
+
+static void set_cursor(const char *name) {
+    cursor = !strcmp(name, "text") ? [NSCursor IBeamCursor] : !strcmp(name, "pointer") ? [NSCursor pointingHandCursor] : [NSCursor arrowCursor];
+    [cursor set];
+    if (window && view) [window invalidateCursorRectsForView:view];
+}
+
+/* ---------- menu bar ---------- */
+static NSMenuItem *item(NSMenu *m, NSString *title, SEL action, NSString *key) {
+    return [m addItemWithTitle:title action:action keyEquivalent:key];
+}
+
+static void make_menu(NSString *name, id delegate) {
+    NSMenu *bar = [[NSMenu alloc] init];
+    NSMenuItem *appItem = [bar addItemWithTitle:@"" action:NULL keyEquivalent:@""];
+    NSMenu *app = [[NSMenu alloc] initWithTitle:name];
+    item(app, [@"About " stringByAppendingString:name], @selector(orderFrontStandardAboutPanel:), @"");
+    [app addItem:[NSMenuItem separatorItem]];
+    item(app, [@"Hide " stringByAppendingString:name], @selector(hide:), @"h");
+    NSMenuItem *others = item(app, @"Hide Others", @selector(hideOtherApplications:), @"h");
+    others.keyEquivalentModifierMask = NSEventModifierFlagOption | NSEventModifierFlagCommand;
+    item(app, @"Show All", @selector(unhideAllApplications:), @"");
+    [app addItem:[NSMenuItem separatorItem]];
+    item(app, [@"Quit " stringByAppendingString:name], @selector(phpnQuit:), @"q").target = delegate;
+    appItem.submenu = app;
+
+    NSMenuItem *editItem = [bar addItemWithTitle:@"" action:NULL keyEquivalent:@""];
+    NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    item(edit, @"Cut", @selector(cut:), @"x");
+    item(edit, @"Copy", @selector(copy:), @"c");
+    item(edit, @"Paste", @selector(paste:), @"v");
+    item(edit, @"Select All", @selector(selectAll:), @"a");
+    editItem.submenu = edit;
+
+    NSMenuItem *winItem = [bar addItemWithTitle:@"" action:NULL keyEquivalent:@""];
+    NSMenu *win = [[NSMenu alloc] initWithTitle:@"Window"];
+    item(win, @"Minimize", @selector(performMiniaturize:), @"m");
+    item(win, @"Zoom", @selector(performZoom:), @"");
+    [win addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *fs = item(win, @"Enter Full Screen", @selector(toggleFullScreen:), @"f");
+    fs.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand;
+    winItem.submenu = win;
+
+    NSApp.mainMenu = bar;
+    NSApp.windowsMenu = win;
+}
+
+static bool script_resize(int w, int h) {
+    [window setContentSize:NSMakeSize(w, h)];
+    return false; /* setFrameSize: pushes the resize */
+}
 
 bool ui_plat_open(const char *title, int w, int h) {
     @autoreleasepool {
@@ -164,9 +320,13 @@ bool ui_plat_open(const char *title, int w, int h) {
                                                  defer:NO];
         if (!window) return false;
         const char *s = getenv("PHPN_UI_SCALE");
-        ui_scale = s && atof(s) > 0 ? atof(s) : window.backingScaleFactor;
+        fixed_scale = s && atof(s) > 0;
+        ui_scale = fixed_scale ? atof(s) : window.backingScaleFactor;
         window.title = [NSString stringWithUTF8String:title] ?: @"phpn";
         window.delegate = [[PhpnDelegate alloc] init];
+        window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
+        window.contentMinSize = NSMakeSize(w < 320 ? w : 320, h < 240 ? h : 240);
+        make_menu(window.title, window.delegate);
         view = [[PhpnView alloc] initWithFrame:r];
         window.contentView = view;
         window.acceptsMouseMovedEvents = YES;
@@ -178,13 +338,17 @@ bool ui_plat_open(const char *title, int w, int h) {
         [NSApp activateIgnoringOtherApps:YES];
         q_len = 0;
     }
+    ui_clipboard_set_hook = clip_set;
+    ui_clipboard_get_hook = clip_get;
+    ui_cursor_hook = set_cursor;
+    scripted = ui_script_start(&(UiScriptHost){.virtual_clock = false, .resize = script_resize, .shot = ui_write_png});
     return true;
 }
 
 void ui_plat_present(void) {
     if (!view) return;
     [view setNeedsDisplay:YES];
-    [view displayIfNeeded];
+    if (!view.inLiveResize) [view displayIfNeeded]; /* live resize: AppKit draws after the size change */
 }
 
 void ui_plat_keyboard(bool show) { (void)show; }
@@ -202,6 +366,14 @@ static void pump(NSDate *until) {
 Value ui_plat_poll(int timeout_ms) {
     if (closed) return ui_event("close");
     pump([NSDate distantPast]);
+    if (scripted && q_len == 0) {
+        /* scripted input between the real events: the next step, or how long until it is due */
+        int wait = 0;
+        Value se = ui_script_poll(timeout_ms, &wait);
+        if (se.t != T_NULL) return se;
+        if (ui_script_active()) timeout_ms = timeout_ms < 0 || wait < timeout_ms ? wait : timeout_ms;
+        else scripted = false;
+    }
     if (q_len == 0 && timeout_ms != 0)
         pump(timeout_ms < 0 ? [NSDate distantFuture] : [NSDate dateWithTimeIntervalSinceNow:timeout_ms / 1000.0]);
     if (q_len == 0) return PHPN_NULL;
@@ -209,12 +381,18 @@ Value ui_plat_poll(int timeout_ms) {
     q_head = (q_head + 1) % QMAX;
     q_len--;
     if (getenv("PHPN_UI_TRACE")) fprintf(stderr, "[ui] %s %.0f %.0f %s%s\n", e.type, e.x, e.y, e.key ? e.key : "", e.text);
-    if (!strcmp(e.type, "move") || !strcmp(e.type, "down") || !strcmp(e.type, "up")) return ui_pointer_event(e.type, e.x, e.y);
+    if (!strcmp(e.type, "move") || !strcmp(e.type, "down") || !strcmp(e.type, "up")) {
+        Value p = ui_pointer_event(e.type, e.x, e.y);
+        if (e.shift) ui_event_set(p, "shift", phpn_bool(true));
+        return p;
+    }
     Value v = ui_event(e.type);
     if (!strcmp(e.type, "scroll")) {
         ui_event_set(v, "x", phpn_float(e.x / ui_scale));
         ui_event_set(v, "y", phpn_float(e.y / ui_scale));
+        ui_event_set(v, "dx", phpn_float(e.dx));
         ui_event_set(v, "dy", phpn_float(e.dy));
+        if (e.smooth) ui_event_set(v, "smooth", phpn_bool(true));
     } else if (!strcmp(e.type, "resize")) {
         int lw, lh;
         ui_logical_size(&lw, &lh);
@@ -223,6 +401,8 @@ Value ui_plat_poll(int timeout_ms) {
     } else if (!strcmp(e.type, "key")) {
         ui_event_set(v, "key", e.key ? phpn_str_cstr(e.key) : PHPN_NULL);
         ui_event_set(v, "ctrl", phpn_bool(e.ctrl));
+        ui_event_set(v, "shift", phpn_bool(e.shift));
+        ui_event_set(v, "alt", phpn_bool(e.alt));
         if (e.text[0]) ui_event_set(v, "text", phpn_str_cstr(e.text));
     } else if (!strcmp(e.type, "close")) {
         closed = true;
@@ -233,6 +413,10 @@ Value ui_plat_poll(int timeout_ms) {
 void ui_plat_close(void) {
     const char *shot = getenv("PHPN_UI_SHOT");
     if (shot) ui_write_png(shot);
+    ui_script_stop();
+    ui_clipboard_set_hook = NULL;
+    ui_clipboard_get_hook = NULL;
+    ui_cursor_hook = NULL;
     if (window) [window orderOut:nil];
     window = nil;
     view = nil;

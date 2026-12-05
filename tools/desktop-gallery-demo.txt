@@ -1,0 +1,63 @@
+# Scripted input for the gallery example (examples/gallery) on the desktop backends — Linux X11 (Xvfb), Windows
+# (Win32, under wine in CI) and macOS (Cocoa) — in the screenshots workflow (.github/workflows/screenshots.yml).
+# The window opens at the app's size, 400x760 logical pixels: bottom tabs at y=728, x=50, 150, 250, 350; the dark
+# mode switch (moon) in every app bar at (370, 30). At each "mark NAME" tools/desktop-screens.sh captures the whole
+# screen (window frame included) as NAME.png; the 2.5 s after a mark keep the window still meanwhile. "shot" writes
+# the app's own frame (desktop-NAME.png). Shows desktop input: text selection, Tab focus, the wheel.
+#   bin/phpn build examples/gallery -o /tmp/x/gallery     (Linux: X11; macOS: Cocoa)
+#   cd /tmp/x && PHPN_UI_SCRIPT=$PWD/../phpn/tools/desktop-gallery-demo.txt ./gallery
+wait 1500
+mark basics-light
+shot desktop-basics-light.png
+wait 2500
+# Inputs: type a name, select its last word with Ctrl+Shift+Left, Tab to the password field
+tap 150 728
+wait 400
+tap 200 162
+text Ada Lovelace
+key ctrl+shift+Left
+wait 300
+mark inputs-light
+shot desktop-inputs-light.png
+wait 2500
+key Tab
+text secret
+key Tab
+wait 300
+mark inputs-focus-light
+shot desktop-inputs-focus-light.png
+wait 2500
+# Overlays: a dialog, closed with Escape
+tap 250 728
+wait 400
+tap 200 140
+wait 600
+mark overlays-light
+shot desktop-overlays-light.png
+wait 2500
+key Escape
+wait 400
+# Lists: three wheel notches down, then a smooth trackpad scroll back up a little
+tap 350 728
+wait 400
+scroll 200 400 3
+wait 400
+wheel 200 400 0 -40
+wait 200
+mark lists-light
+shot desktop-lists-light.png
+wait 2500
+# dark mode
+tap 370 30
+wait 400
+tap 50 728
+wait 400
+mark basics-dark
+shot desktop-basics-dark.png
+wait 2500
+tap 150 728
+wait 400
+mark inputs-dark
+shot desktop-inputs-dark.png
+wait 2500
+close

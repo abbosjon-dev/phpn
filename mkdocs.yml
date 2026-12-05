@@ -55,12 +55,14 @@ nav:
   - Network:
       - HTTP client: network/http.md
       - Offline queue: network/queue.md
+      - Offline-first sync: network/sync.md
       - WebSocket: network/websocket.md
       - HTTPS (TLS): network/tls.md
   - Server:
       - server.php: server/server.md
       - HTTP server (PHP API): server/http-server.md
       - Database: server/database.md
+      - Authentication and security: server/auth.md
   - Platforms:
       - Linux: platforms/linux.md
       - Android: platforms/android.md

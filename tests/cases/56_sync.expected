@@ -1,0 +1,100 @@
+-- hlc
+000000000005000-000000-n1 < 000000000005000-000001-n1: true
+after observing 9000/3: 000000000009000-000004-n1 true
+parse: [9000,4,"n1"]
+random uuid v4: 1
+-- create on A, everyone pulls
+A pending: 2 rows, outbox 2
+A synced: sent 2, received 0, rejected 0
+B synced: sent 0, received 2, rejected 0
+C synced: sent 0, received 2, rejected 0
+A     : Buy milk [ ] normal | Call mom [ ] high
+B     : Buy milk [ ] normal | Call mom [ ] high
+C     : Buy milk [ ] normal | Call mom [ ] high
+cursors: 2 2 2 server version 2
+nothing new: B synced: sent 0, received 0, rejected 0
+-- offline edits of different fields of the same task merge
+A offline: Cannot connect: A is offline (outbox 1, retry in 1s)
+B synced: sent 1, received 0, rejected 0
+A synced: sent 1, received 1, rejected 0
+B synced: sent 0, received 1, rejected 0
+C synced: sent 0, received 1, rejected 0
+A     : Buy oat milk [x] normal | Call mom [ ] high
+B     : Buy oat milk [x] normal | Call mom [ ] high
+C     : Buy oat milk [x] normal | Call mom [ ] high
+-- same field: the later edit wins, whatever order the pushes arrive in
+B synced: sent 1, received 0, rejected 0
+A synced: sent 1, received 1, rejected 1
+C synced: sent 0, received 1, rejected 0
+A     : Buy oat milk [x] normal | Call mom [ ] normal
+B     : Buy oat milk [x] normal | Call mom [ ] normal
+C     : Buy oat milk [x] normal | Call mom [ ] normal
+-- delete vs edit: the tombstone wins over older edits; newer edits of other fields do not bring the row back
+A synced: sent 1, received 0, rejected 0
+B synced: sent 1, received 1, rejected 0
+A synced: sent 0, received 1, rejected 0
+C synced: sent 0, received 1, rejected 0
+A     : Buy soy milk [x] high (deleted) | Call mom [ ] normal
+B     : Buy soy milk [x] high (deleted) | Call mom [ ] normal
+C     : Buy soy milk [x] high (deleted) | Call mom [ ] normal
+restore on C (deleted_at is a field too: a newer null wins)
+C synced: sent 1, received 0, rejected 0
+A synced: sent 0, received 1, rejected 0
+B synced: sent 0, received 1, rejected 0
+A     : Buy soy milk [x] high | Call mom [ ] normal
+B     : Buy soy milk [x] high | Call mom [ ] normal
+C     : Buy soy milk [x] high | Call mom [ ] normal
+-- duplicate push (the reply was lost) is applied once
+A lost the reply: Connection reset, outbox still 1, server version +1
+A synced: sent 1, received 0, rejected 0
+server version after the retry: +1
+first: ["title"] duplicate=false / again: ["title"] duplicate=true / same version: true
+B synced: sent 0, received 2, rejected 0
+B     : Buy soy milk [x] high | Call mom [x] normal | Once [ ] normal
+-- clock skew: B's clock is an hour behind, yet its edit made after seeing A's wins (HLC)
+A synced: sent 0, received 1, rejected 0
+A synced: sent 1, received 0, rejected 0
+B synced: sent 0, received 1, rejected 0
+B wall clock -3589000 < A 11000 (ms after T0); A stamped 10000/0, B stamps 10000/1
+B synced: sent 1, received 0, rejected 0
+A synced: sent 0, received 1, rejected 0
+A     : Buy soy milk [x] high | Call mom [x] normal | Once (B, later) [ ] normal
+server: Buy soy milk [x] high | Call mom [x] normal | Once (B, later) [ ] normal
+a device clock days ahead is refused
+["title"] clock too far ahead
+invalid row: invalid {"title":"title is required","priority":"priority must be one of: low, normal, high"}
+-- a table without soft deletes: hard deletes travel as tombstones
+B synced: sent 2, received 0, rejected 0
+C synced: sent 0, received 4, rejected 0
+C     : Buy soy milk [x] high | Call mom [x] normal | Once (B, later) [ ] normal | note: shared note | note: scratch
+C synced: sent 1, received 0, rejected 0
+B synced: sent 0, received 1, rejected 0
+B     : Buy soy milk [x] high | Call mom [x] normal | Once (B, later) [ ] normal | note: shared note
+server notes: ["shared note"]
+-- edits made on the server outside sync (REST API) reach the devices
+C synced: sent 0, received 2, rejected 0
+C     : Buy soy milk [x] high | Call mom today [x] normal | Made on the server [ ] normal | Once (B, later) [ ] normal | note: shared note
+-- start(): background cycle, callbacks, backoff on failures
+error: Cannot connect: C is offline
+failures 1, next retry in 1s, offline true
+error: Cannot connect: C is offline
+failures 2, next retry in 2s, offline true
+error: Cannot connect: C is offline
+failures 3, next retry in 4s, offline true
+synced: sent 1, received 0
+tick after 10 s: 0 requests
+synced: sent 0, received 0
+tick after 31 s: 1 requests
+after online(): failures 0, outbox 0
+A synced: sent 0, received 5, rejected 0
+A     : Buy soy milk [x] high | Call mom today [x] normal | Made on the server [ ] normal | Offline idea [ ] normal | Once (B, later) [ ] normal | note: shared note
+-- per-user scope: each user pulls only their rows; the server sets owner on new rows
+ann synced: sent 1, received 0, rejected 0
+bob synced: sent 1, received 0, rejected 0
+ann synced: sent 0, received 0, rejected 0
+ann   : Ann task [ ] normal
+bob   : Bob task [ ] normal
+server owners: ["ann","bob"]
+bob edits ann's row: forbidden
+no user: 401 {"error":"Unauthorized"}
+

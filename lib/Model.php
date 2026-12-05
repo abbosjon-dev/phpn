@@ -79,6 +79,8 @@ abstract class Model implements \JsonSerializable
     const CREATED_AT = 'created_at';
     const UPDATED_AT = 'updated_at';
     const DELETED_AT = 'deleted_at';
+    /** columns left out of toArray() / JSON responses: const HIDDEN = ['password'] */
+    const HIDDEN = [];
 
     /** the time timestamps and soft deletes write (unix seconds); 0 — time(). Set it in tests for stable output */
     public static int $now = 0;
@@ -948,6 +950,9 @@ abstract class Model implements \JsonSerializable
     public function toArray(): array
     {
         $a = $this->attributes();
+        foreach (static::HIDDEN as $h) {
+            unset($a[$h]);
+        }
         foreach ($this->relations as $name => $v) {
             if ($v instanceof Model || $v instanceof Pivot) {
                 $a[$name] = $v->toArray();

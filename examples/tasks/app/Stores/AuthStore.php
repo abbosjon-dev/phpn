@@ -1,0 +1,117 @@
+<?php
+
+namespace App\Stores;
+
+use Phpn\Net\FetchError;
+use Phpn\Store;
+use Phpn\Sync;
+
+/**
+ * The account on the sync server (optional — the app works offline and without one, as before).
+ * Sign in / register returns an API token; it is kept on the device in auth.json in the app's data directory
+ * (the working directory: Android/iOS app sandbox, IndexedDB on the web, next to app.db on desktop) and set on the
+ * server's http() client, so every request to that server — the sync client's too — sends "Authorization: Bearer".
+ */
+class AuthStore extends Store
+{
+    const FILE = 'auth.json';
+
+    public string $server = '';
+    public string $name = '';
+    public string $email = '';
+    public string $error = '';
+    private string $token = '';
+
+    public function __construct()
+    {
+        $this->restore();
+    }
+
+    public function signedIn(): bool
+    {
+        return $this->token !== '';
+    }
+
+    public function login(string $server, string $email, string $password): bool
+    {
+        return $this->authenticate($server, '/api/login', ['email' => $email, 'password' => $password, 'device' => 'app']);
+    }
+
+    public function register(string $server, string $name, string $email, string $password): bool
+    {
+        return $this->authenticate($server, '/api/register', ['name' => $name, 'email' => $email, 'password' => $password, 'device' => 'app']);
+    }
+
+    /** signs out: the server deletes the token (offline: it is only forgotten here) */
+    public function logout(): void
+    {
+        if ($this->token !== '') {
+            try {
+                http($this->server)->post('/api/logout');
+            } catch (FetchError $e) {
+            }
+            $client = http($this->server);
+            unset($client->headers['Authorization']);
+        }
+        $this->token = $this->name = $this->email = '';
+        if (is_file(self::FILE)) {
+            unlink(self::FILE);
+        }
+        $this->resetSync();
+        toast(t('auth.signed_out'));
+    }
+
+    private function authenticate(string $server, string $path, array $data): bool
+    {
+        $this->error = '';
+        try {
+            $r = http($server)->post($path, $data);
+        } catch (FetchError $e) {
+            $fields = $e->fields();
+            $this->error = match (true) {
+                $e->offline() => t('sync.unreachable'),
+                $fields !== [] => implode("\n", $fields),
+                default => is_array($e->data) ? (string)($e->data['error'] ?? $e->getMessage()) : $e->getMessage(),
+            };
+            return false;
+        }
+        $this->server = $server;
+        $this->token = (string)$r['token'];
+        $this->name = (string)$r['user']['name'];
+        $this->email = (string)$r['user']['email'];
+        file_put_contents(self::FILE, json_encode(['server' => $server, 'token' => $this->token, 'name' => $this->name, 'email' => $this->email]));
+        $this->apply();
+        $this->resetSync();
+        toast(t('auth.welcome', name: $this->name));
+        return true;
+    }
+
+    private function restore(): void
+    {
+        $saved = is_file(self::FILE) ? json_decode((string)file_get_contents(self::FILE), true) : null;
+        if (!is_array($saved) || ($saved['token'] ?? '') === '') {
+            return;
+        }
+        $this->server = (string)$saved['server'];
+        $this->token = (string)$saved['token'];
+        $this->name = (string)($saved['name'] ?? '');
+        $this->email = (string)($saved['email'] ?? '');
+        $this->apply();
+    }
+
+    /** http($server) is one shared client per address: the header reaches every later request to it */
+    private function apply(): void
+    {
+        http($this->server)->withToken($this->token);
+    }
+
+    /** another account syncs other rows: the next sync pulls from the start (Phpn\Sync keeps a cursor per server) */
+    private function resetSync(): void
+    {
+        try {
+            Sync::setState(db(), "cursor:{$this->server}/api/sync", '0');
+        } catch (\Throwable $e) {
+            // no sync yet on this device
+        }
+    }
+}

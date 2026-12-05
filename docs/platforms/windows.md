@@ -27,6 +27,14 @@ PHPN_TARGET=windows-x64 tools/build-mbedtls.sh mbedtls-3.6.2
 | HTTPS | mbedTLS + Windows `ROOT` certificate store |
 | Temp | `sys_get_temp_dir()` → `%TEMP%` |
 
+## UI
+
+Win32 window, software renderer. Per-monitor DPI aware (moving the window to a monitor with another scale
+re-renders it sharp), live relayout while resizing, minimum size, F11 fullscreen, the Windows clipboard
+(`CF_UNICODETEXT`), I-beam / hand cursors, wheel and horizontal wheel (precision touchpads scroll smoothly), Ctrl
+shortcuts, Tab focus ([Desktop behaviour](../ui/phpn-ui.md#desktop-behaviour)). No menu bar. `PHPN_UI_SCRIPT` drives
+the real window — CI runs the gallery under wine + Xvfb (`.github/workflows/screenshots.yml`, desktop jobs).
+
 ## Not available
 
 `pcntl_fork` (returns `-1`) — the server runs as a single process. `curl_*`, PostgreSQL, MySQL.

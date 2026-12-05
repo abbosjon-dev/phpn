@@ -32,3 +32,15 @@ function delete(string $path, array $headers = []): \Phpn\Http\Response
     return call('DELETE', $path, null, $headers);
 }
 
+
+/** every following request is made as $user (auth()->user()); actingAs(null) — a guest again */
+function actingAs(?\Phpn\Model $user): void
+{
+    \Phpn\Auth::$actingAs = $user;
+}
+
+/** forgets the cookies (session) that earlier test requests received */
+function clearCookies(): void
+{
+    \Phpn\Web\Site::$cookies = [];
+}

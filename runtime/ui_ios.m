@@ -19,6 +19,7 @@
 #import <UIKit/UIKit.h>
 
 #include "ui_platform.h"
+#include "ui_image.h"
 
 #include <errno.h>
 #include <math.h>
@@ -131,7 +132,8 @@ static void push_key(const char *key, const char *text, bool ctrl) {
 /* ---------- PHPN_UI_SCRIPT: scripted input for automated runs (CI in the simulator) ----------
  * Same commands as the headless backend, coordinates in points:
  *   tap X Y · down/move/up X Y · swipe X1 Y1 X2 Y2 [MS] (down, moves every ~16 ms, up) · scroll X Y DY (wheel, lines)
- *   pinch X Y SCALE · text ... · key NAME · wait MS · back · mark NAME (prints "[ui] mark NAME" to stderr, so a
+ *   drag (= swipe) · wheel X Y DX DY (trackpad pixels, vertical part) · clipboard TEXT (in-memory clipboard)
+ *   pinch X Y SCALE · text ... · key NAME | key ctrl+LETTER · wait MS · back · mark NAME (prints "[ui] mark NAME" to stderr, so a
  *   driver such as CI can take a screenshot at that point; "shot" is ignored here — use simctl io screenshot).
  * Events go into the same queue as real touches and keys. */
 
@@ -162,7 +164,7 @@ static void *script_thread(void *arg) {
                 push_pointer("up", a * s, b * s);
                 push_pointer("move", -1000, -1000);
             }
-        } else if (!strcmp(cmd, "swipe")) {
+        } else if (!strcmp(cmd, "swipe") || !strcmp(cmd, "drag")) {
             double x1 = 0, y1 = 0, x2 = 0, y2 = 0, ms = 300, s = screen_scale > 0 ? screen_scale : 1;
             sscanf(rest, "%lf %lf %lf %lf %lf", &x1, &y1, &x2, &y2, &ms);
             int n = ms > 16 ? (int)(ms / 16) : 1;
@@ -184,9 +186,22 @@ static void *script_thread(void *arg) {
             continue;
         } else if (!strcmp(cmd, "text")) {
             push_key(NULL, rest, false);
+        } else if (!strcmp(cmd, "wheel")) {
+            double dx = 0, dy = 0, s = screen_scale > 0 ? screen_scale : 1;
+            sscanf(rest, "%lf %lf %lf %lf", &a, &b, &dx, &dy);
+            push_gesture("scroll", a * s, b * s, dy / 56.0);
+        } else if (!strcmp(cmd, "clipboard")) {
+            ui_clipboard_store(rest, strlen(rest));
+            continue;
         } else if (!strcmp(cmd, "key")) {
+            static const char *const letters[26] = {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+                                                    "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"};
             const char *k = script_key(rest);
             if (k) push_key(k, NULL, false);
+            else if ((!strncmp(rest, "ctrl+", 5) || !strncmp(rest, "cmd+", 4)) && strlen(strchr(rest, '+') + 1) == 1) {
+                char c = strchr(rest, '+')[1];
+                if (c >= 'a' && c <= 'z') push_key(letters[c - 'a'], NULL, true); /* key "c" with ctrl */
+            }
         } else if (!strcmp(cmd, "wait")) {
             sscanf(rest, "%lf", &a);
             usleep((useconds_t)(a * 1000));

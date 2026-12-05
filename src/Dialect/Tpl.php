@@ -538,7 +538,7 @@ final class TplCompiler
     private const TEXTUAL = ['text', 'title', 'button'];
     /** tags that are never closed */
     private const VOID = ['props', 'state', 'use', 'provide', 'route', 'middleware', 'get', 'post', 'put', 'patch', 'delete',
-        'ws', 'include', 'extends', 'else', 'elseif', 'foreachelse', 'empty', 'slot', 'every'];
+        'ws', 'include', 'extends', 'else', 'elseif', 'foreachelse', 'empty', 'slot', 'every', 'csrf'];
 
     public function __construct(private Project $proj, private string $path, private string $src)
     {
@@ -1453,6 +1453,8 @@ final class TplCompiler
                 return $this->ifChain($nd, fn ($kids, $i2) => $this->html($kids, $i2, $blocks), $ind);
             case 'foreach':
                 return $this->foreachLoop($nd, "''", $ind, fn ($kids, $s, $i2) => $this->html($kids, $i2, $blocks));
+            case 'csrf': // <form method="post">{csrf} ... — the session's CSRF token (lib/Auth.php)
+                return "$pad\$__o .= \\csrf_field();\n";
             case 'include':
                 [$named, $pos] = $this->attrs($nd['args']);
                 $file = $named['file'][1] ?? ($pos[0] ?? throw $this->err('{include "file"}'));

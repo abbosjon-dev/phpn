@@ -4,9 +4,13 @@ namespace App\Models;
 
 use Phpn\Model;
 
-/** Task model: table "tasks" (database/migrations), Task::all(), Task::find($id), $task->save() */
+/**
+ * Task model: table "tasks" (database/migrations), Task::all(), Task::find($id), $task->save().
+ * Synced between devices by Phpn\Sync (column uuid); delete() only sets deleted_at, so deletions sync too.
+ */
 class Task extends Model
 {
+    const SOFT_DELETES = true;
     const PRIORITIES = ['low', 'normal', 'high'];
     /** checked by save() / create() / update(): invalid -> 422 with per-field errors */
     const RULES = ['title' => 'required|string|max:200', 'priority' => 'in:low,normal,high', 'due' => 'nullable|date'];
@@ -18,6 +22,10 @@ class Task extends Model
     public int $created = 0;
     public string $priority = 'normal';
     public string $due = '';
+    public ?int $updated_at = null;
+    public ?int $deleted_at = null;
+    /** the owner (users.id; null — a guest's task); set by the server, never mass-assigned */
+    public ?int $user_id = null;
 
     /** translation key of the status: t($task->status()) */
     public function status(): string

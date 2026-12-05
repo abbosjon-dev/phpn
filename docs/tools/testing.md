@@ -46,6 +46,10 @@ test('validates input', function () {
 });
 ```
 
+Requests keep cookies between calls like a browser (a session login carries over); `clearCookies()` forgets them.
+`actingAs($user)` makes every following request as that user (`actingAs(null)` — a guest again); headers go last:
+`get('/api/me', ['Authorization' => "Bearer $token"])` — see [Authentication](../server/auth.md#testing).
+
 | Expectation | |
 |---|---|
 | `toBe($v)`, `toEqual($v)` | `===`, `==` |
@@ -126,10 +130,15 @@ reconnecting) use it; on the web target they exercise the browser `fetch()` and 
 wait 300          wait (ms)
 tap 180 120       tap (x y, dp)
 down/move/up X Y  drag
-scroll X Y DY     mouse wheel
-swipe X1 Y1 X2 Y2 [MS]   drag in steps (default 300 ms)
+scroll X Y DY     mouse wheel (DY notches, + = down)
+wheel X Y DX DY   trackpad: smooth scrolling by DX, DY pixels
+swipe X1 Y1 X2 Y2 [MS]   drag in steps (default 300 ms); "drag" is the same
 text Hello        type text
-key Enter         key press
+key Enter         key press: Enter, Tab, Escape, Backspace, Delete, Left, Right, Up, Down, Home, End,
+                  PageUp, PageDown, Space or a letter, with modifiers: key ctrl+c, key shift+Tab, key ctrl+shift+Left
+                  (ctrl = cmd: the shortcut modifier)
+clipboard TEXT    put TEXT on the clipboard (as if copied in another app)
+mark NAME         print "[ui] mark NAME" (and to the file PHPN_UI_MARKS) — screenshot drivers wait for it
 back              Android back
 shot screen.png   screenshot
 close             exit
@@ -141,6 +150,13 @@ The headless backend runs the UI on a virtual clock: animations, timers, toasts,
 time move only with `wait` (stepped frame by frame, like the real event loop) and swipe steps, never while the
 machine is busy rendering. A script does the same thing on a fast laptop, a loaded CI runner or under qemu.
 `wait` also sleeps the same real time, so real I/O (`http()`, `ws()`, `fetch()` on the web) keeps going.
+The clipboard is in memory (`__ui_clipboard_get()` reads what the app or `clipboard TEXT` put there).
+
+The desktop backends (X11, Win32, Cocoa) play the same scripts (`runtime/ui_script.c`) in real time, mixed with the
+real input: `PHPN_UI_SCRIPT=s.txt ./app` drives a real window — with the system clipboard, real resizes (`resize W H`
+resizes the window) — and `shot` saves the app's frame. `tests/cases/54_desktop_input` (clipboard, selection,
+Tab focus, wheel) passes on all of them; CI runs it there in the screenshots workflow (Xvfb, wine, macOS runner),
+next to `tools/desktop-screens.sh`, which captures the screen at each `mark`.
 
 ## Server tests
 

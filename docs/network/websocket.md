@@ -48,7 +48,8 @@ public function store(Request $r): array
 ## Example: live sync
 
 `examples/tasks`: when "Live updates" is enabled in Settings, `TaskStore::setLive()` connects to the server's `/live` channel;
-when another device adds a task, a toast appears and the list is synced.
+when another device adds a task, a toast appears and the list is synced (`$sync->listen($ws)`: the server's
+`changed` ping starts a [sync](sync.md) cycle).
 
 ![Live updates](../screenshots/live.png)
 

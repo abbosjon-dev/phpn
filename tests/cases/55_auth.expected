@@ -1,0 +1,64 @@
+== API tokens
+register -> 201 user={"id":1,"name":"Ann","email":"ann@example.com","is_admin":false} token=ok
+register again -> 422 {"error":"The email is already registered"}
+register invalid -> 422 {"error":"Validation failed","errors":{"email":"email must be a valid email address","password":"password must be at least 8 characters"}}
+register throttled -> 429 Retry-After=1..60 X-RateLimit-Remaining=0 {"error":"Too many requests"}
+me without token -> 401 WWW-Authenticate=Bearer {"error":"Unauthenticated"}
+me with a bad token -> 401 {"error":"Unauthenticated"}
+login wrong password -> 401 {"error":"Wrong email or password"}
+login unknown email -> 401 {"error":"Wrong email or password"}
+me (ann) -> 200 X-RateLimit-Limit=100 X-RateLimit-Remaining=99 Set-Cookie=- {"user":{"id":1,"name":"Ann","email":"ann@example.com","is_admin":false},"via":"token","id":1}
+ann adds a note -> 201 {"id":1,"user_id":1,"text":"ann secret"}
+bob adds a note -> 201 {"id":2,"user_id":2,"text":"bob note"}
+ann lists notes -> 200 [{"id":1,"user_id":1,"text":"ann secret"}]
+bob lists notes -> 200 [{"id":2,"user_id":2,"text":"bob note"}]
+admin route (bob) -> 403 {"error":"Admins only"}
+admin route (bob, admin) -> 200 {"admin":true}
+read-only token lists -> 200 [{"id":1,"user_id":1,"text":"ann secret"}]
+read-only token writes -> 403 {"error":"Forbidden","missing":"notes.write"}
+stored: name=phone hash=64 plain stored=no last_used=set
+tokens of ann: 3
+password hashes: $2y$10$+ $2y$10$-
+logout (ann) -> 204
+me after logout -> 401 {"error":"Unauthenticated"}
+read-only still works -> 200 {"user":{"id":1,"name":"Ann","email":"ann@example.com","is_admin":false},"via":"token","id":1}
+expired token -> 401 {"error":"Unauthenticated"}
+== throttle
+5th login (bob, wrong) -> 401 X-RateLimit-Remaining=0 {"error":"Wrong email or password"}
+6th login -> 429 Retry-After=1..60 X-RateLimit-Limit=5 X-RateLimit-Remaining=0 {"error":"Too many requests"}
+after clear: 201
+attempts=3 too many(3)=true remaining(5)=2 in<=30=true
+database store: 2 rows=1
+== sessions + CSRF
+login page -> 200 form token=yes
+cookie: phpn_session=<id>.<sig>; Path=/; Max-Age=7200; HttpOnly; SameSite=Lax
+post without token -> 419 {"error":"CSRF token mismatch"}
+post with a wrong token -> 419 {"error":"CSRF token mismatch"}
+wrong password -> 302 Location=/login
+flash shown: Wrong email or password / email kept: yes
+flash gone: yes
+login (header token) -> 302 Location=/dashboard
+session id changed: yes
+dashboard -> 200 Hello Ann (session) Welcome back
+dashboard again (flash gone) -> 200 Hello Ann (session) -
+login page while logged in -> 302 Location=/
+login page while logged in (json) -> 403 {"error":"Already authenticated"}
+me by session -> 200 {"user":{"id":1,"name":"Ann","email":"ann@example.com","is_admin":false},"via":"session","id":1}
+old session id -> 401 {"error":"Unauthenticated"}
+forged signature -> 401 {"error":"Unauthenticated"}
+a token request ignores the session -> 401 {"error":"Unauthenticated"}
+old csrf token after login -> 419 {"error":"CSRF token mismatch"}
+logout -> 302 Location=/login Set-Cookie=phpn_session=<id>.<sig>; Path=/; Max-Age=7200; HttpOnly; SameSite=Lax
+a new session after logout: yes
+dashboard after logout (page) -> 302 Location=/login
+dashboard after logout (json) -> 401 {"error":"Unauthenticated"}
+sessions left: 0
+home (no session use) -> 200 Set-Cookie=- home
+counter -> 200 {"n":3,"all":{"n":3}}
+stored ids are hashed: yes
+gc: 0
+destroy for user 1: 0
+counter (memory driver) -> 200 Set-Cookie=phpn_session=<id>.<sig>; Path=/; Max-Age=7200; HttpOnly; SameSite=Lax {"n":2,"all":{"n":2}}
+== actingAs
+me (actingAs) -> 200 {"user":{"id":2,"name":"Bob","email":"bob@example.com","is_admin":true},"via":"test","id":2}
+me (guest) -> 401 {"error":"Unauthenticated"}

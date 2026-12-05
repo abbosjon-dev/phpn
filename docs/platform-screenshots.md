@@ -11,6 +11,10 @@ UI library (`lib/View.php`, `lib/Ui.php`) or a UI backend (`runtime/ui_*`) chang
 | Web | the WebAssembly build (`phpn build --target web`) in headless Chromium, phone-sized viewport |
 | Linux | the headless backend (`--ui headless`), the same script as iOS: the reference rendering |
 
+The desktop backends are captured too (not composited here; workflow artifacts `desktop-linux`, `desktop-windows`,
+`desktop-macos`): the gallery on X11 under Xvfb, on Win32 under wine + Xvfb and on Cocoa on a macOS runner, driven by
+`tools/desktop-gallery-demo.txt` (text selection, Tab focus, wheel) and captured by `tools/desktop-screens.sh`.
+
 ## Side by side
 
 ![Gallery (light and dark) and Tasks on Android, iOS, the web and Linux](https://abbosjon-dev.github.io/phpn/screens/compare.png)

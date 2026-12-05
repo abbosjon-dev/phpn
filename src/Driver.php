@@ -66,8 +66,10 @@ final class Driver
         'kit' => ['title' => 'phpn kit', 'detect' => '/\\b(filter|remove_where|group_by)\\s*\\(/', 'lib' => ['lib/kit.php'], 'requires' => ['loop']],
         'view' => ['title' => 'declarative UI (.tpl)', 'detect' => '/Phpn\\\\(View|App|Store)\\b|\\bextends\\s+Store\\b/', 'lib' => ['lib/View.php', 'lib/App.php', 'lib/kit_view.php'],
             'requires' => ['ui', 'kit', 'url', 'i18n']],
-        'web' => ['title' => 'db() and server helpers', 'detect' => '/Phpn\\\\(Web|Server|Model|Migration|FormRequest|Schema|Blueprint|Factory|Seeder)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Model.php', 'lib/Schema.php', 'lib/Factory.php', 'lib/Server.php', 'lib/kit_web.php'],
-            'requires' => ['http', 'kit', 'pdo', 'pdo_sqlite']],
+        'web' => ['title' => 'db() and server helpers', 'detect' => '/Phpn\\\\(Web|Server|Model|Migration|FormRequest|Schema|Blueprint|Factory|Seeder|Auth)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Model.php', 'lib/Schema.php', 'lib/Factory.php', 'lib/Server.php', 'lib/Auth.php', 'lib/kit_web.php'],
+            'requires' => ['http', 'kit', 'pdo', 'pdo_sqlite', 'password']],
+        // password_hash() / password_verify() (bcrypt; crypt() and hash_equals() are in the runtime)
+        'password' => ['title' => 'password hashing', 'detect' => '/\\bpassword_(hash|verify|needs_rehash|get_info|algos)\\s*\\(/', 'lib' => ['lib/password.php']],
         // https:// on Android/Windows (and on native with PHPN_TLS=mbedtls): tools/build-mbedtls.sh
         'tls' => ['title' => 'TLS (mbedTLS)', 'detect' => '/(?!)/', 'c' => ['mod_tls.c'], 'native_only' => true, 'requires' => ['fetch_thread'],
             'android' => ['dir' => 'mbedtls', 'a' => 'libmbedtls_all.a', 'script' => 'tools/build-mbedtls.sh <mbedtls-source>']],
@@ -77,6 +79,8 @@ final class Driver
         'fetch_thread' => ['title' => 'async http() worker threads', 'detect' => '/(?!)/', 'c' => ['mod_fetch_thread.c']],
         'fetch' => ['title' => 'HTTP client (http())', 'detect' => '/(?<![\\w$>:])(http|ws)\\s*\\(\\s*[\'"$]|Phpn\\\\Net\\b/', 'lib' => ['lib/Fetch.php', 'lib/Ws.php', 'lib/kit_fetch.php'],
             'requires' => ['net', 'url', 'kit']],
+        // offline-first model sync (lib/Sync.php): Sync::serve() on the server, Sync::client() / Phpn\Sync\Client on devices
+        'sync' => ['title' => 'model sync', 'detect' => '/Phpn\\\\Sync\\b/', 'lib' => ['lib/Sync.php'], 'requires' => ['web', 'fetch']],
         'i18n' => ['title' => "internationalization (t(), lang/*.json)", 'detect' => '/(?<![\\w$>:\\\\])t\\(\\s*[\'"]|Phpn\\\\I18n\\b|__tpl_m_(t|date|number)\\s*\\(/',
             'lib' => ['lib/i18n.php']],
         // phpn test: expect(), test() (lib/Test.php); with a server — in-process get()/post() ... (Site::$testing = true)
@@ -104,11 +108,11 @@ final class Driver
     private function uiParts(): array
     {
         return match ($this->uiBackendName()) {
-            'x11' => [['ui_x11.c', 'ui_image.c'], ['-lX11', '-lcairo']],
-            'headless' => [['ui_soft.c', 'ui_image.c', 'ui_headless.c'], []],
+            'x11' => [['ui_x11.c', 'ui_image.c', 'ui_script.c'], ['-lX11', '-lcairo']],
+            'headless' => [['ui_soft.c', 'ui_image.c', 'ui_script.c', 'ui_headless.c'], []],
             'android' => [['ui_soft.c', 'ui_image.c', 'ui_android.c'], ['-landroid']],
-            'win32' => [['ui_soft.c', 'ui_image.c', 'ui_win32.c'], ['-lgdi32', '-luser32', '-mwindows', '-mconsole']],
-            'cocoa' => [['ui_soft.c', 'ui_image.c', 'ui_cocoa.m'], ['-framework', 'Cocoa']],
+            'win32' => [['ui_soft.c', 'ui_image.c', 'ui_script.c', 'ui_win32.c'], ['-lgdi32', '-luser32', '-mwindows', '-mconsole']],
+            'cocoa' => [['ui_soft.c', 'ui_image.c', 'ui_script.c', 'ui_cocoa.m'], ['-framework', 'Cocoa']],
             'web' => [['ui_soft.c', 'ui_image.c', 'ui_web.c'], []],
             'ios' => [['ui_soft.c', 'ui_image.c', 'ui_ios.m'], ['-framework', 'UIKit', '-framework', 'QuartzCore']],
             default => throw new CompileError("unknown UI backend: {$this->uiBackend} (x11, headless, android, win32, cocoa, web, ios)"),

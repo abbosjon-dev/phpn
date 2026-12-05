@@ -51,8 +51,9 @@ phpn build server.php        # -> project-server (no UI code, no X11)
 | Method | Meaning |
 |---|---|
 | `get\|post\|put\|patch\|delete('/path/{id}', $handler)` | route; `$handler` is `[Class::class, 'method']` or a closure |
+| `get('/me', $handler, middleware: ['auth', 'throttle:60,1'])` | route middleware ([built-in names](auth.md#middleware)) |
 | `group('/prefix', fn (Server $s) => …, middleware: [...])` | route group |
-| `middleware(Cors::class, Auth::class)` | global middleware |
+| `middleware(Cors::class, 'csrf')` | global middleware (a class, a [built-in name](auth.md#middleware) or a closure) |
 | `ws('/path', $onMessage, $onOpen, $onClose)` | WebSocket; handlers are optional (e.g. only for `broadcast`) |
 | `every(60, fn () => …)` | timer (seconds) |
 | `run()` | start listening (skipped when `Site::$testing = true` in tests) |
@@ -214,6 +215,8 @@ class Auth
 ```
 
 Built in: `Phpn\Web\Cors`, `Phpn\Web\Log`. `bearer($r)` returns the `Authorization: Bearer` value.
+Names for users, sessions, API tokens, CSRF and rate limits (`'auth'`, `'guest'`, `'csrf'`, `'throttle:60,1'` …):
+[Authentication and security](auth.md).
 
 ## HTML templates
 

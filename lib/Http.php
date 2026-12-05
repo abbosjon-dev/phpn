@@ -93,7 +93,8 @@ final class Response
     public const REASONS = [
         200 => 'OK', 201 => 'Created', 204 => 'No Content', 301 => 'Moved Permanently', 302 => 'Found', 304 => 'Not Modified',
         400 => 'Bad Request', 401 => 'Unauthorized', 403 => 'Forbidden', 404 => 'Not Found', 405 => 'Method Not Allowed',
-        409 => 'Conflict', 422 => 'Unprocessable Content', 500 => 'Internal Server Error',
+        409 => 'Conflict', 419 => 'Page Expired', 422 => 'Unprocessable Content', 429 => 'Too Many Requests', 500 => 'Internal Server Error',
+        503 => 'Service Unavailable',
     ];
 
     public function __construct(
@@ -136,7 +137,9 @@ final class Response
         $h = "HTTP/1.1 {$this->status} $reason\r\n";
         $headers = $this->headers + ['Content-Length' => (string)strlen($this->body), 'Connection' => $keepAlive ? 'keep-alive' : 'close', 'Server' => 'phpn'];
         foreach ($headers as $k => $v) {
-            $h .= "$k: $v\r\n";
+            foreach (is_array($v) ? $v : [$v] as $one) { // several Set-Cookie headers: an array
+                $h .= "$k: $one\r\n";
+            }
         }
         return $h . "\r\n" . $this->body;
     }

@@ -630,7 +630,10 @@ final class Site
         return $v($data);
     }
 
-    /** shorthand request for tests: Site::request('POST', '/api/x', ['text' => 'a']) */
+    /** @var array<string, string> tests: cookies set by earlier responses (sessions), sent by Site::request() like a browser */
+    public static array $cookies = [];
+
+    /** shorthand request for tests: Site::request('POST', '/api/x', ['text' => 'a']) — keeps cookies between calls */
     public static function request(string $method, string $path, ?array $json = null, array $headers = []): Response
     {
         if (self::$server === null) {
@@ -645,8 +648,20 @@ final class Site
         foreach ($headers as $k => $v) {
             $h[strtolower($k)] = $v;
         }
-        $headers = $h;
-        return self::$server->handle(new Request($method, $path, $q, $headers, $json !== null ? json_encode($json) : ''));
+        if (self::$cookies && !isset($h['cookie'])) {
+            $h['cookie'] = implode('; ', array_map(fn ($k, $v) => "$k=$v", array_keys(self::$cookies), self::$cookies));
+        }
+        $res = self::$server->handle(new Request($method, $path, $q, $h, $json !== null ? json_encode($json) : '', '127.0.0.1:50000'));
+        foreach ((array)($res->headers['Set-Cookie'] ?? []) as $c) {
+            if (preg_match('/^([^=;\s]+)=([^;]*)/', (string)$c, $m)) {
+                if (str_contains($c, 'Max-Age=0')) {
+                    unset(self::$cookies[$m[1]]);
+                } else {
+                    self::$cookies[$m[1]] = $m[2];
+                }
+            }
+        }
+        return $res;
     }
 }
 

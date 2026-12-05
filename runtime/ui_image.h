@@ -11,4 +11,14 @@ int64_t ui_color(Value v);
  * turns on the virtual clock (headless scripts: time moves only with "wait" and swipe steps). */
 extern bool ui_clock_virtual;
 extern double ui_clock;
+
+/* Clipboard and mouse cursor (ui_image.c, shared by all backends). The builtins __ui_clipboard_get/set keep an
+ * in-memory clipboard (headless tests, mobile); a desktop backend installs hooks to the system clipboard. */
+extern void (*ui_clipboard_set_hook)(const char *s, size_t n);
+extern char *(*ui_clipboard_get_hook)(size_t *n); /* malloc'd UTF-8, or NULL: nothing to paste */
+extern void (*ui_cursor_hook)(const char *name);   /* "default", "text" (I-beam), "pointer" (hand) */
+void ui_clipboard_store(const char *s, size_t n);  /* also used by the "clipboard TEXT" script command */
+/* Live resize: a desktop backend whose window system resizes in a nested loop (Win32 sizing, Cocoa live resize)
+ * hands the "resize" event to the app right away (__ui_live callback: relayout and repaint), true if it was handled. */
+bool ui_live_event(Value e);
 #endif

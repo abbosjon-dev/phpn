@@ -1,0 +1,4 @@
+{
+    "name": "phpn/test-sync",
+    "autoload": {"psr-4": {"App\\": "app/"}}
+}

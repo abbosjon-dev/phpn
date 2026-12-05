@@ -62,9 +62,24 @@
     "live": "Jonli yangilanish (WebSocket)",
     "connected": "ulangan",
     "disconnected": "ulanmagan",
-    "offline": "Tarmoq yo'q — keshdagi {n} ta vazifa ko'rsatildi",
+    "offline": "Tarmoq yo'q — {n} ta o'zgarish keyinroq yuboriladi",
     "done": "Yuborildi: {sent}, olindi: {received}",
     "unreachable": "Serverga ulanib bo'lmadi",
     "error": "Xato: {message}"
+  },
+  "auth": {
+    "title": "Hisob",
+    "account": "Hisob",
+    "login": "Kirish",
+    "register": "Hisob yaratish",
+    "logout": "Chiqish",
+    "manage": "Hisobni boshqarish",
+    "name": "Ism",
+    "email": "Email",
+    "password": "Parol",
+    "signed_in_as": "{name} sifatida kirilgan",
+    "signed_out": "Hisobdan chiqildi",
+    "welcome": "Xush kelibsiz, {name}",
+    "hint": "Vazifalaringiz {server} bilan shaxsiy sinxronlanadi. Hisobsiz ilova avvalgidek oflayn ishlaydi."
   }
 }

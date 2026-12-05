@@ -75,7 +75,8 @@ final class Builtins
         'strnatcmp' => [2, 2], 'strnatcasecmp' => [2, 2], 'str_word_count' => [1, 3], 'levenshtein' => [2, 5],
         'similar_text' => [2, 2], 'base64_encode' => [1, 1], 'base64_decode' => [1, 2], 'bin2hex' => [1, 1], 'hex2bin' => [1, 1],
         'urlencode' => [1, 1], 'rawurlencode' => [1, 1], 'urldecode' => [1, 1], 'http_build_query' => [1, 4],
-        'md5' => [1, 2], 'sha1' => [1, 2], 'crc32' => [1, 1], 'hash' => [2, 4], 'random_bytes' => [1, 1], 'uniqid' => [0, 2],
+        'md5' => [1, 2], 'sha1' => [1, 2], 'crc32' => [1, 1], 'hash' => [2, 4], 'random_bytes' => [1, 1],
+        'hash_hmac' => [3, 4], 'hash_equals' => [2, 2], 'crypt' => [2, 2], 'uniqid' => [0, 2],
         // arrays (extra)
         'array_diff' => [1, -1], 'array_diff_key' => [1, -1], 'array_intersect' => [1, -1], 'array_intersect_key' => [1, -1],
         'array_pad' => [3, 3], 'array_count_values' => [1, 1], 'array_rand' => [1, 2],
@@ -104,7 +105,7 @@ final class Builtins
         '__ui_text' => [5, 6], '__ui_text_width' => [2, 3], '__ui_present' => [0, 0], '__ui_save_png' => [1, 1],
         '__ui_size' => [0, 0], '__ui_poll' => [1, 1], '__ui_close' => [0, 0], '__ui_keyboard' => [1, 1],
         '__ui_clip' => [4, 4], '__ui_unclip' => [0, 0], '__ui_image' => [5, 8], '__ui_image_load' => [1, 1], '__ui_image_from' => [1, 1], '__ui_palette' => [1, 1],
-        '__ui_now' => [0, 0],
+        '__ui_now' => [0, 0], '__ui_clipboard_get' => [0, 0], '__ui_clipboard_set' => [1, 1], '__ui_cursor' => [1, 1], '__ui_live' => [1, 1],
     ];
 
     /** Functions whose first argument is passed by reference (&) */
@@ -236,6 +237,9 @@ final class Builtins
         'MB_CASE_TITLE' => 'phpn_int(2)',
         'SCANDIR_SORT_DESCENDING' => 'phpn_int(1)',
         'DATE_ATOM' => ['str', 'Y-m-d\\TH:i:sP'],
+        // password_hash() (lib/password.php): bcrypt; Argon2 is not available (no libsodium/libargon2 in the runtime)
+        'PASSWORD_DEFAULT' => ['str', '2y'], 'PASSWORD_BCRYPT' => ['str', '2y'], 'PASSWORD_BCRYPT_DEFAULT_COST' => 'phpn_int(10)',
+        'PASSWORD_ARGON2I' => ['str', 'argon2i'], 'PASSWORD_ARGON2ID' => ['str', 'argon2id'],
     ];
 
     public static function resolve(string $lcname): string

@@ -6,6 +6,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #if !defined(__ANDROID__) || __ANDROID_API__ >= 28
 #ifndef _WIN32
 #include <glob.h>
@@ -1084,16 +1085,109 @@ PHPN_BUILTIN(hash) {
     phpn_throwf(&cls_ValueError, "hash(): Argument #1 ($algo) must be a valid hashing algorithm");
 }
 
+/* the OS CSPRNG: random_bytes(), random_int(), password_hash() salts, session ids, tokens */
+void phpn_os_random(void *buf, size_t n) {
+    unsigned char *p = buf;
+#if defined(_WIN32)
+    extern int rand_s(unsigned int *); /* msvcrt: RtlGenRandom */
+    while (n > 0) {
+        unsigned int v;
+        if (rand_s(&v) != 0) phpn_throwf(&cls_Exception, "Could not gather sufficient random data");
+        size_t k = n < sizeof v ? n : sizeof v;
+        memcpy(p, &v, k);
+        p += k;
+        n -= k;
+    }
+#elif defined(__APPLE__)
+    arc4random_buf(p, n);
+#elif defined(__EMSCRIPTEN__)
+    while (n > 0) { /* crypto.getRandomValues() */
+        size_t k = n < 256 ? n : 256;
+        if (getentropy(p, k) != 0) phpn_throwf(&cls_Exception, "Could not gather sufficient random data");
+        p += k;
+        n -= k;
+    }
+#else
+    /* unbuffered (no stdio buffer that forked server workers would share), kept open across calls */
+    static int fd = -1;
+    if (fd < 0) fd = open("/dev/urandom", O_RDONLY);
+    while (n > 0) {
+        ssize_t k = fd < 0 ? -1 : read(fd, p, n);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) phpn_throwf(&cls_Exception, "Could not gather sufficient random data");
+        p += k;
+        n -= (size_t)k;
+    }
+#endif
+}
+
 PHPN_BUILTIN(random_bytes) {
     (void)self_; (void)argc;
     int64_t n = phpn_to_int(ARG(0));
     if (n < 1) phpn_throwf(&cls_ValueError, "random_bytes(): Argument #1 ($length) must be greater than 0");
     char *d;
     Value r = phpn_str_alloc((size_t)n, &d);
-    FILE *f = fopen("/dev/urandom", "rb");
-    if (!f || fread(d, 1, (size_t)n, f) != (size_t)n) for (int64_t i = 0; i < n; i++) d[i] = (char)random();
-    if (f) fclose(f);
+    phpn_os_random(d, (size_t)n);
     return r;
+}
+
+/* hash_hmac(algo, data, key, binary = false): md5, sha1, sha256 */
+PHPN_BUILTIN(hash_hmac) {
+    (void)self_;
+    Value algo = S(ARG(0)), msg = S(ARG(1)), key = S(ARG(2));
+    bool raw = HAS(3) && phpn_truthy(ARG(3));
+    void (*h)(const unsigned char *, size_t, unsigned char *);
+    size_t dl;
+    if (strcasecmp(algo.s->data, "sha256") == 0) { h = sha256; dl = 32; }
+    else if (strcasecmp(algo.s->data, "sha1") == 0) { h = sha1; dl = 20; }
+    else if (strcasecmp(algo.s->data, "md5") == 0) { h = md5; dl = 16; }
+    else phpn_throwf(&cls_ValueError, "hash_hmac(): Argument #1 ($algo) must be a valid cryptographic hashing algorithm");
+    unsigned char k[64] = {0}, d[32];
+    if (key.len > 64) h((const unsigned char *)key.s->data, key.len, k);
+    else memcpy(k, key.s->data, key.len);
+    size_t n = msg.len > dl ? msg.len : dl;
+    unsigned char *buf = malloc(64 + n);
+    for (int i = 0; i < 64; i++) buf[i] = k[i] ^ 0x36;
+    memcpy(buf + 64, msg.s->data, msg.len);
+    h(buf, 64 + msg.len, d);
+    for (int i = 0; i < 64; i++) buf[i] = k[i] ^ 0x5c;
+    memcpy(buf + 64, d, dl);
+    h(buf, 64 + dl, d);
+    free(buf);
+    return hexout(d, dl, raw);
+}
+
+/* hash_equals(known, user): comparison time does not depend on where the strings differ */
+PHPN_BUILTIN(hash_equals) {
+    (void)self_; (void)argc;
+    if (ARG(0).t != T_STRING) phpn_throwf(&cls_TypeError, "hash_equals(): Argument #1 ($known_string) must be of type string, %s given", phpn_type_name(ARG(0)));
+    if (ARG(1).t != T_STRING) phpn_throwf(&cls_TypeError, "hash_equals(): Argument #2 ($user_string) must be of type string, %s given", phpn_type_name(ARG(1)));
+    Value a = ARG(0), b = ARG(1);
+    if (a.len != b.len) return phpn_bool(false);
+    volatile unsigned char r = 0;
+    for (uint32_t i = 0; i < a.len; i++) r |= (unsigned char)(a.s->data[i] ^ b.s->data[i]);
+    return phpn_bool(r == 0);
+}
+
+#include "third_party/crypt_blowfish.h"
+
+/* crypt(string, salt): bcrypt ($2y$ / $2a$ / $2b$) only — what password_hash() and password_verify() use */
+PHPN_BUILTIN(crypt) {
+    (void)self_; (void)argc;
+    Value pw = S(ARG(0)), salt = S(ARG(1));
+    const char *fail = salt.len >= 2 && salt.s->data[0] == '*' && salt.s->data[1] == '0' ? "*1" : "*0";
+    if (salt.len < 29 || memchr(pw.s->data, 0, pw.len)) return phpn_str(fail, 2);
+    /* NUL-terminated copies (a string value is not always terminated at its length) */
+    char out[7 + 22 + 31 + 1 + 1 + 1], st[30], *key = malloc((size_t)pw.len + 1);
+    memcpy(key, pw.s->data, pw.len);
+    key[pw.len] = 0;
+    memcpy(st, salt.s->data, 29);
+    st[29] = 0;
+    char *r = phpn_crypt_blowfish(key, st, out);
+    memset(key, 0, pw.len);
+    free(key);
+    if (r == NULL || r[0] != '$') return phpn_str(fail, 2);
+    return phpn_str(r, strlen(r));
 }
 
 PHPN_BUILTIN(uniqid) {

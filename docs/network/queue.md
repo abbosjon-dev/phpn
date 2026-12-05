@@ -1,6 +1,7 @@
 # Offline queue
 
 With `queue: true`, a write request made without a network goes into an on-disk queue and is sent later.
+For model data edited on several devices, use [offline-first sync](sync.md), which also merges conflicting edits.
 
 ```php
 $api = http($server);

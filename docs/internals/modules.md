@@ -13,7 +13,8 @@ A module is linked automatically depending on what the source uses (`Driver::MOD
 | `net` | `stream_socket_*`, `fsockopen` | sockets | `net.c` |
 | `url` | `parse_url`, `parse_str` | URL | — |
 | `http` | `Phpn\Http` | HTTP + WebSocket server | net, url |
-| `web` | `db()`, `abort()` | `db()`, `Site`, `Cors`, `Log` | pdo |
+| `web` | `db()`, `abort()` | `db()`, `Site`, `Cors`, `Log`, models, auth (`session()`, `auth()`, middleware) | pdo, password |
+| `password` | `password_hash()`, `password_verify()` | bcrypt password hashing (`lib/password.php`) | — (`crypt()` is in the runtime) |
 | `fetch` | `http('…')`, `ws('…')` | HTTP/WS client, cache, queue | net + curl or tls |
 | `tls` | (chosen by fetch) | `https://` | `mod_tls.c`, mbedTLS |
 | `fetch_thread` | (chosen by fetch: tls/socket transports) | async `http()` worker threads | `mod_fetch_thread.c` |

@@ -582,15 +582,11 @@ static void seed(void) {
         phpn_mt_seed((uint32_t)(tv.tv_sec ^ tv.tv_usec ^ ((uint32_t)getpid() << 16)));
     }
 }
-static bool sys_seeded = false;
-/* random_int(): not tied to mt_srand(), like PHP (where it uses the OS CSPRNG) */
+/* random_int(): the OS CSPRNG (not tied to mt_srand()), like PHP */
 static uint32_t sys_next(void) {
-    if (!sys_seeded) {
-        struct timeval tv; gettimeofday(&tv, NULL);
-        srandom((unsigned)(tv.tv_sec ^ tv.tv_usec ^ getpid()));
-        sys_seeded = true;
-    }
-    return ((uint32_t)random() << 1) ^ (uint32_t)random();
+    uint32_t v;
+    phpn_os_random(&v, sizeof v);
+    return v;
 }
 static uint32_t mt_next(void) {
     seed();
