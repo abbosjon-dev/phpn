@@ -150,7 +150,7 @@ final class Driver
         }
         if ($m === 'sign') {
             $mode = $this->signMode();
-            return $mode === 'mbedtls' ? [$this->androidModuleDir('sign') . '/libmbedtls_all.a'] : ($mode === 'openssl' ? ['-lcrypto'] : []);
+            return $mode === 'mbedtls' ? [$this->androidModuleDir('sign') . '/libmbedtls_all.a'] : ($mode === 'openssl' ? array_merge(($o = $this->opensslPrefix()) ? ["-L$o/lib"] : [], ['-lcrypto']) : []);
         }
         if (($this->target !== 'native' || $m === 'tls') && ($dir = $this->androidModuleDir($m)) !== null) {
             return ["$dir/" . self::MODULES[$m]['android']['a']];
@@ -177,9 +177,34 @@ final class Driver
     private function signMode(): string
     {
         if ($this->target === 'native' && (getenv('PHPN_SIGN') === 'openssl' || $this->androidModuleDir('sign') === null)) {
-            return 'openssl';
+            return $this->opensslPrefix() !== null ? 'openssl' : 'none';
         }
         return $this->target !== 'web' && $this->androidModuleDir('sign') !== null ? 'mbedtls' : 'none';
+    }
+
+    /**
+     * where OpenSSL's headers are for a native build: '' — the compiler's default paths, a directory — a Homebrew
+     * prefix (macOS ships no OpenSSL headers), null — not installed (signing then has no backend)
+     */
+    private function opensslPrefix(): ?string
+    {
+        static $found = false, $prefix = null;
+        if ($found) {
+            return $prefix;
+        }
+        $found = true;
+        $dirs = PHP_OS_FAMILY === 'Darwin'
+            ? [getenv('OPENSSL_PREFIX') ?: '', '/opt/homebrew/opt/openssl@3', '/usr/local/opt/openssl@3', '/opt/homebrew/opt/openssl', '/usr/local/opt/openssl']
+            : [getenv('OPENSSL_PREFIX') ?: ''];
+        foreach ($dirs as $d) {
+            if ($d !== '' && is_file("$d/include/openssl/err.h")) {
+                return $prefix = $d;
+            }
+        }
+        if (PHP_OS_FAMILY !== 'Darwin' && (is_file('/usr/include/openssl/err.h') || is_file('/usr/local/include/openssl/err.h'))) {
+            return $prefix = '';
+        }
+        return $prefix = null;
     }
 
     /** extra flags specific to a module's C file (e.g. -I/usr/include/postgresql) */
@@ -188,7 +213,7 @@ final class Driver
         if (basename($src) === 'mod_sign.c') {
             return match ($this->signMode()) {
                 'mbedtls' => ['-I', $this->androidModuleDir('sign') . '/include'],
-                'openssl' => ['-DPHPN_SIGN_OPENSSL'],
+                'openssl' => array_merge(['-DPHPN_SIGN_OPENSSL'], ($o = $this->opensslPrefix()) ? ['-I', "$o/include"] : []),
                 default => ['-DPHPN_SIGN_NONE'],
             };
         }

@@ -1,5 +1,6 @@
 <?php
 // phpn-test: server smtp_server.php — auth extras: mail, signed URLs, password reset, e-mail verification, TOTP 2FA, OAuth
+// phpn-test: no-web (SMTP needs raw sockets, which WebAssembly has not)
 
 use App\Models\User;
 use Phpn\Crypt;

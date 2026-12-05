@@ -3402,7 +3402,22 @@ PHPN_BUILTIN(readfile) {
 
 PHPN_BUILTIN(tmpfile) {
     (void)self_; (void)argc; (void)argv;
-    FILE *fp = tmpfile();
+    FILE *fp = NULL;
+#ifndef _WIN32
+    /* in the temp directory PHP reports (TMPDIR, else /tmp): bionic's tmpfile() uses /data/local/tmp,
+     * which apps (and qemu test runs) cannot write */
+    const char *dir = getenv("TMPDIR");
+    if (!dir || !*dir) dir = "/tmp";
+    char path[4096];
+    snprintf(path, sizeof path, "%s/phpnXXXXXX", dir);
+    int fd = mkstemp(path);
+    if (fd >= 0) {
+        unlink(path);
+        fp = fdopen(fd, "w+b");
+        if (!fp) close(fd);
+    }
+#endif
+    if (!fp) fp = tmpfile();
     return fp ? phpn_res_new(fp, false) : FALSE_V;
 }
 
