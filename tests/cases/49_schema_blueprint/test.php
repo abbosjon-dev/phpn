@@ -1,4 +1,5 @@
 <?php
+// phpn-test: db (php tests/run.php --db pgsql|mysql: PHPN_TEST_DB is the database, otherwise in-memory SQLite)
 // Schema::create / Schema::table with Blueprint (sqlite), Schema::toSql for pgsql / mysql, introspection, the old $db->table() API
 
 use App\Models\Post;
@@ -9,7 +10,7 @@ use Phpn\Model;
 use Phpn\Schema;
 use Phpn\Web\Db;
 
-$db = Db::connect('sqlite::memory:');
+$db = Db::connect(getenv('PHPN_TEST_DB') ?: 'sqlite::memory:');
 Model::$now = 1000;
 
 echo 'migrations: ', implode(', ', array_map(fn (array $m) => $m['name'] . '#' . $m['batch'], Migrator::status($db))), "\n";
@@ -18,12 +19,24 @@ echo 'hasColumn: ', json_encode([Schema::hasColumn('posts', 'slug'), Schema::has
 echo 'hasColumns: ', json_encode([Schema::hasColumns('posts', ['title', 'rating']), Schema::hasColumns('posts', ['title', 'x'])]), "\n";
 echo 'columns: ', implode(' ', Schema::getColumnListing('posts')), "\n";
 
-echo "\n-- sqlite schema\n";
-foreach ($db->sql("SELECT type, name, sql FROM sqlite_master WHERE tbl_name IN ('users', 'posts') AND sql IS NOT NULL ORDER BY tbl_name DESC, type DESC, name") as $r) {
-    echo "{$r['type']} {$r['name']}: {$r['sql']}\n";
-}
-foreach ($db->sql('PRAGMA table_info("posts")') as $c) {
-    echo "  {$c['name']} {$c['type']} notnull={$c['notnull']} default=", var_export($c['dflt_value'], true), "\n";
+echo "\n-- {$db->driver} schema\n";
+if ($db->driver === 'sqlite') {
+    foreach ($db->sql("SELECT type, name, sql FROM sqlite_master WHERE tbl_name IN ('users', 'posts') AND sql IS NOT NULL ORDER BY tbl_name DESC, type DESC, name") as $r) {
+        echo "{$r['type']} {$r['name']}: {$r['sql']}\n";
+    }
+    foreach ($db->sql('PRAGMA table_info("posts")') as $c) {
+        echo "  {$c['name']} {$c['type']} notnull={$c['notnull']} default=", var_export($c['dflt_value'], true), "\n";
+    }
+} else {
+    // PostgreSQL / MySQL: information_schema (the same for both, column types differ)
+    foreach ($db->sql($db->driver === 'pgsql'
+        ? "SELECT column_name AS c, data_type AS t, is_nullable AS n, column_default AS d FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'posts' ORDER BY ordinal_position"
+        : "SELECT COLUMN_NAME AS c, COLUMN_TYPE AS t, IS_NULLABLE AS n, COLUMN_DEFAULT AS d FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'posts' ORDER BY ordinal_position") as $c) {
+        echo "  {$c['c']} {$c['t']} null={$c['n']} default=", var_export($c['d'], true), "\n";
+    }
+    echo '  indexes: ', implode(' ', array_column($db->sql($db->driver === 'pgsql'
+        ? "SELECT indexname AS i FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'posts' ORDER BY indexname"
+        : "SELECT DISTINCT INDEX_NAME AS i FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'posts' ORDER BY INDEX_NAME"), 'i')), "\n";
 }
 echo 'types: ', json_encode($db->typesOf('posts')), "\n";
 
@@ -67,15 +80,19 @@ Schema::table('posts', function (Blueprint $t) {
 });
 Schema::table('posts', fn (Blueprint $t) => $t->dropUnique(['lang']));
 echo 'columns: ', implode(' ', Schema::getColumnListing('posts')), "\n";
-echo 'indexes: ', implode(' ', array_column($db->sql("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'posts' AND sql IS NOT NULL ORDER BY name"), 'name')), "\n";
-$row = db()->from('posts')->first();
+echo 'indexes: ', implode(' ', array_column($db->sql(match ($db->driver) {
+    'pgsql' => "SELECT indexname AS name FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'posts' AND indexname NOT LIKE '%_pkey' ORDER BY indexname",
+    'mysql' => "SELECT DISTINCT INDEX_NAME AS name FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'posts' AND INDEX_NAME <> 'PRIMARY' ORDER BY INDEX_NAME",
+    default => "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'posts' AND sql IS NOT NULL ORDER BY name",
+}), 'name')), "\n";
+$row = db()->from('posts')->oldest()->first();
 echo 'new row: ', json_encode($row), "\n";
 try {
     Schema::table('posts', function (Blueprint $t) {
         $t->foreign('views')->references('id')->on('users');
     });
 } catch (RuntimeException $e) {
-    echo $e->getMessage(), "\n";
+    echo preg_replace('/`\w+`\./', '', $e->getMessage()), "\n"; // views = 0 is not a user id: every database refuses the constraint (MySQL: without the database name)
 }
 try {
     Schema::create('broken', function (Blueprint $t) {
@@ -92,7 +109,7 @@ Schema::create('drafts', function (Blueprint $t) {
     $t->uuid();
     $t->timestamp('seen')->useCurrent();
 });
-db()->from('drafts')->insert(['code' => 'abc', 'uuid' => '0b7c']);
+db()->from('drafts')->insert(['code' => 'abc', 'uuid' => '0b7c3f2e-5d4a-4c1b-9e8f-7a6b5c4d3e2f']);
 $d = db()->from('drafts')->first();
 echo 'useCurrent: ', var_export(is_int($d['seen']) && $d['seen'] > 1700000000, true), ' ', $d['code'], "\n";
 Schema::rename('drafts', 'old_drafts');

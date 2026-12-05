@@ -649,6 +649,7 @@ static void print_uncaught(Value ex) {
 void phpn_throw(Value ex) {
     if (!phpn_instanceof(ex, &cls_Throwable)) phpn_throwf(&cls_Error, "Can only throw objects");
     if (!phpn_try_top) {
+        if (phpn_uncaught_handler(ex)) phpn_terminate(0); /* set_exception_handler(): PHP exits with 0 after it */
         print_uncaught(ex);
         phpn_terminate(255);
     }

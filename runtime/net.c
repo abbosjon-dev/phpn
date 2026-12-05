@@ -354,10 +354,12 @@ size_t phpn_sock_read(PRes *r, char *buf, size_t n) {
 
 /* ===================== trigger_error ===================== */
 static void report(int level, Value msg, int loc) {
-    if (phpn_silence && level != 256) return;
+    msg = S(msg);
+    int r = phpn_error_dispatch(level, msg.s->data, msg.len, loc); /* set_error_handler(), @, error_reporting() */
+    if (r == 2) return;
+    if (r == 1) { if (level == 256) phpn_exit(phpn_int(255)); return; }
     fflush(stdout);
     const char *kind = level == 256 ? "Fatal error" : level == 1024 ? "Notice" : level == 16384 ? "Deprecated" : "Warning";
-    msg = S(msg);
     fprintf(stderr, "PHP %s:  %.*s in %s on line %d\n", kind, (int)msg.len, msg.s->data, phpn_files[(unsigned)loc >> 24], loc & 0xFFFFFF);
     if (level == 256) phpn_exit(phpn_int(255));
 }
@@ -375,7 +377,7 @@ PHPN_BUILTIN(user_error) { return phpn_b_trigger_error(self_, argc, argv); }
 /* for library functions: warning with the caller's line (like PHP internal functions) */
 PHPN_BUILTIN(__warn_caller) {
     (void)self_; (void)argc;
-    report(512, ARG(0), phpn_depth > 0 ? phpn_frames[phpn_depth - 1].line : phpn_line);
+    report(2, ARG(0), phpn_depth > 0 ? phpn_frames[phpn_depth - 1].line : phpn_line); /* E_WARNING, like internal functions */
     return PHPN_NULL;
 }
 

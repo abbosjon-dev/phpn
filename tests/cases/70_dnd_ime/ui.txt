@@ -1,0 +1,53 @@
+# Drag and drop and IME composition on the headless backend. List rows: y=276 + 44 * i, handles at x=28.
+wait 50
+# reorder by the handle: Apples (row 0, y=276) dragged down two rows
+drag 28 276 28 364 300
+wait 300
+# a drag in steps: the other rows make room, Escape cancels it
+down 28 452
+move 28 430
+move 28 380
+move 28 320
+wait 200
+key Escape
+up 28 320
+wait 300
+# auto-scroll: held near the bottom edge the list scrolls; dropped there, Bread lands far down
+down 28 276
+move 28 400
+move 28 505
+wait 600
+up 28 505
+wait 300
+# draggable cards onto the basket; a drop outside a target does nothing
+drag 44 222 250 222 200
+drag 113 222 250 222 200
+drag 44 222 200 600 200
+# files from the OS: onto the basket (its files=), elsewhere (the app's onDrop)
+drop 250 222 /tmp/notes.txt /tmp/photo.png
+drop 180 600 /tmp/other.pdf
+# IME: the preedit is shown at the caret (underlined) and is not part of the value until committed
+tap 180 98
+text ab
+compose に
+compose にほ
+compose 日本 1
+dump ime
+commit 日本
+text c
+key Enter
+# a cancelled composition leaves the text as it was; a composition replaces the selection
+tap 180 98
+compose x
+compose ""
+key ctrl+a
+compose ü
+commit ü
+key Enter
+# the text area: compose across a newline, Ctrl+Enter submits
+tap 180 158
+text one
+key Enter
+compose 二
+commit 二
+key ctrl+Enter

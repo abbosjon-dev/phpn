@@ -772,11 +772,7 @@ Value phpn_get_object_vars(Value obj, PClass *scope) {
     return r;
 }
 
-PHPN_BUILTIN(iterator_to_array) {
-    (void)self_; (void)argc;
-    if (ARG(0).t == T_ARRAY) return phpn_copy(ARG(0));
-    phpn_throwf(&cls_TypeError, "iterator_to_array(): objects are not iterable yet");
-}
+/* iterator_to_array: runtime/misc.c */
 PHPN_BUILTIN(is_numeric) {
     (void)self_; (void)argc;
     Value v = ARG(0);
@@ -1502,6 +1498,44 @@ static void vx(Value *out, Value v, int level) {
         if (level > 1) vx_spaces(out, level - 1);
         phpn_concat_assign(out, phpn_str(")", 1));
         return;
+    case T_OBJECT: {
+        /* \Foo::__set_state(array(...)), (object) array(...) for stdClass, \Enum::Case */
+        PObj *o = v.o;
+        PClass *c = o->cls;
+        if (level > 1) { phpn_concat_assign(out, phpn_str("\n", 1)); vx_spaces(out, level - 1); }
+        if (c->flags & CLS_ENUM) {
+            phpn_concat_assign(out, phpn_str("\\", 1));
+            phpn_concat_assign(out, phpn_str_cstr(c->name));
+            phpn_concat_assign(out, phpn_str("::", 2));
+            phpn_concat_assign(out, o->props[0]);
+            return;
+        }
+        if (c == &cls_stdClass) phpn_concat_assign(out, phpn_str("(object) array(\n", 16));
+        else {
+            phpn_concat_assign(out, phpn_str("\\", 1));
+            phpn_concat_assign(out, phpn_str_cstr(c->name));
+            phpn_concat_assign(out, phpn_str("::__set_state(array(\n", 21));
+        }
+        for (int i = 0; i < c->n_props; i++) {
+            if (o->props[i].t == T_UNDEF) continue;
+            vx_spaces(out, level + 2);
+            vx_str(out, phpn_str(c->props[i].name, c->props[i].len));
+            phpn_concat_assign(out, phpn_str(" => ", 4));
+            vx(out, o->props[i], level + 2);
+            phpn_concat_assign(out, phpn_str(",\n", 2));
+        }
+        if (o->dyn) FOREACH(o->dyn, e) {
+            vx_spaces(out, level + 2);
+            if (e->key.t == T_INT) phpn_concat_assign(out, phpn_str(buf, (size_t)snprintf(buf, sizeof buf, "%lld", (long long)e->key.i)));
+            else vx_str(out, e->key);
+            phpn_concat_assign(out, phpn_str(" => ", 4));
+            vx(out, e->val, level + 2);
+            phpn_concat_assign(out, phpn_str(",\n", 2));
+        }
+        if (level > 1) vx_spaces(out, level - 1);
+        phpn_concat_assign(out, phpn_str(c == &cls_stdClass ? ")" : "))", c == &cls_stdClass ? 1 : 2));
+        return;
+    }
     default:
         phpn_concat_assign(out, phpn_str("\\Closure::__set_state(array(\n))", 31));
     }

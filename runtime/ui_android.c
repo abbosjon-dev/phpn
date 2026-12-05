@@ -16,7 +16,9 @@
  * queue only as key events (non-ASCII text is lost on the way). Instead a hidden EditText (created with JNI, never
  * drawn: the native code owns the surface) takes the focus while the keyboard is up; the main thread reads its text
  * every few ms and hands the difference (typed text, backspaces — also for composing and autocorrect) to the app
- * thread. Key events the IME sends (Enter/the action key, Backspace in an empty field) still come through the input
+ * thread. IME composition: the EditText's composing span (BaseInputConnection.getComposingSpanStart/End) is left
+ * out of that difference and sent as "compose" events instead (the app draws it underlined at its caret); the text
+ * is typed when the IME commits it. Key events the IME sends (Enter/the action key, Backspace in an empty field) still come through the input
  * queue; the text typed before them is flushed first, so the order is kept. */
 #include "ui_platform.h"
 
@@ -83,7 +85,8 @@ static int main_pipe[2] = {-1, -1};
 static int req_kb;      /* 1: show, 2: hide, 0: none (atomic) */
 static int req_bars = -1; /* bit 1: light status bar, bit 2: light navigation bar; -1: none (atomic) */
 static int sent_bars = -1; /* app thread: the last value requested */
-/* soft keyboard text: main thread -> app thread, under kb_mu; '\b' = backspace, the rest UTF-8 text */
+/* soft keyboard text: main thread -> app thread, under kb_mu; '\b' = backspace, '\x01'TEXT'\x02' = the IME's
+ * composing text (preedit), the rest UTF-8 text */
 static pthread_mutex_t kb_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t kb_cv = PTHREAD_COND_INITIALIZER;
 static char *kb_text;
@@ -292,6 +295,30 @@ static void kb_append(const char *s, size_t n) {
     pthread_mutex_unlock(&kb_mu);
 }
 
+static char *kb_comp; /* main thread: the composing text sent last (UTF-8, malloc'd) */
+
+/* the composing span of the EditText's text [start, end), or false: no composition */
+static bool kb_composing(JNIEnv *env, jobject ed, int *start, int *end) {
+    static jclass bic;
+    static jmethodID ms, me;
+    if (!bic) {
+        jclass c = (*env)->FindClass(env, "android/view/inputmethod/BaseInputConnection");
+        if (!jok(env) || !c) return false;
+        bic = (*env)->NewGlobalRef(env, c);
+        ms = (*env)->GetStaticMethodID(env, bic, "getComposingSpanStart", "(Landroid/text/Spannable;)I");
+        me = (*env)->GetStaticMethodID(env, bic, "getComposingSpanEnd", "(Landroid/text/Spannable;)I");
+        if (!jok(env)) { ms = me = NULL; }
+    }
+    if (!ms || !me || !ed) return false;
+    *start = (*env)->CallStaticIntMethod(env, bic, ms, ed);
+    *end = (*env)->CallStaticIntMethod(env, bic, me, ed);
+    if (!jok(env)) return false;
+    if (*start > *end) { int t = *start; *start = *end; *end = t; }
+    return *start >= 0 && *end > *start;
+}
+
+static size_t utf16_to_utf8(const jchar *c, size_t n, char *out);
+
 static bool hi_surr(jchar c) { return c >= 0xD800 && c < 0xDC00; }
 static bool lo_surr(jchar c) { return c >= 0xDC00 && c < 0xE000; }
 
@@ -302,8 +329,24 @@ static void kb_poll(JNIEnv *env) {
     jstring s = (jstring)call_obj(env, ed, "toString", "()Ljava/lang/String;");
     if (!s) return;
     size_t n = (size_t)(*env)->GetStringLength(env, s);
-    const jchar *c = (*env)->GetStringChars(env, s, NULL);
-    if (!c) { jok(env); return; }
+    const jchar *c0 = (*env)->GetStringChars(env, s, NULL);
+    if (!c0) { jok(env); return; }
+    /* the composing span is not typed yet: the committed text is the rest */
+    int cs = 0, ce = 0;
+    bool comp = kb_composing(env, ed, &cs, &ce) && (size_t)ce <= n;
+    jchar *cbuf = NULL;
+    const jchar *c = c0;
+    char *ctext = NULL;
+    if (comp) {
+        cbuf = malloc((n - (size_t)(ce - cs) + 1) * sizeof *cbuf);
+        ctext = malloc((size_t)(ce - cs) * 4 + 1);
+        if (!cbuf || !ctext) { free(cbuf); free(ctext); (*env)->ReleaseStringChars(env, s, c0); return; }
+        memcpy(cbuf, c0, (size_t)cs * sizeof *cbuf);
+        memcpy(cbuf + cs, c0 + ce, (n - (size_t)ce) * sizeof *cbuf);
+        ctext[utf16_to_utf8(c0 + cs, (size_t)(ce - cs), ctext)] = 0;
+        n -= (size_t)(ce - cs);
+        c = cbuf;
+    }
     size_t p = 0;
     while (p < n && p < kb_prev_n && c[p] == kb_prev[p]) p++;
     if (p > 0 && hi_surr(c[p - 1])) p--; /* not between the halves of a surrogate pair */
@@ -333,6 +376,16 @@ static void kb_poll(JNIEnv *env) {
         kb_append(out, o);
         send_cmd(CMD_TEXT);
     }
+    /* the composition changed: '\x01'TEXT'\x02' ("" — it ended) */
+    const char *now = ctext ? ctext : "";
+    if (strcmp(now, kb_comp ? kb_comp : "") != 0) {
+        kb_append("\x01", 1);
+        kb_append(now, strlen(now));
+        kb_append("\x02", 1);
+        send_cmd(CMD_TEXT);
+        free(kb_comp);
+        kb_comp = strdup(now);
+    }
     if (n > kb_prev_cap) {
         jchar *q = realloc(kb_prev, n * sizeof *q);
         if (q) kb_prev = q, kb_prev_cap = n;
@@ -341,7 +394,28 @@ static void kb_poll(JNIEnv *env) {
         memcpy(kb_prev, c, n * sizeof *c);
         kb_prev_n = n;
     }
-    (*env)->ReleaseStringChars(env, s, c);
+    (*env)->ReleaseStringChars(env, s, c0);
+    free(cbuf);
+    free(ctext);
+}
+
+/* UTF-16 -> UTF-8 (out: room for 4 bytes per unit), returns the length */
+static size_t utf16_to_utf8(const jchar *c, size_t n, char *out) {
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        uint32_t u = c[i];
+        if (hi_surr(c[i]) && i + 1 < n && lo_surr(c[i + 1])) u = 0x10000 + ((u - 0xD800) << 10) + (c[++i] - 0xDC00);
+        else if (hi_surr(c[i]) || lo_surr(c[i])) u = 0xFFFD;
+        if (u < 0x80) out[o++] = (char)u;
+        else if (u < 0x800) { out[o++] = (char)(0xC0 | (u >> 6)); out[o++] = (char)(0x80 | (u & 63)); }
+        else if (u < 0x10000) {
+            out[o++] = (char)(0xE0 | (u >> 12)); out[o++] = (char)(0x80 | ((u >> 6) & 63)); out[o++] = (char)(0x80 | (u & 63));
+        } else {
+            out[o++] = (char)(0xF0 | (u >> 18)); out[o++] = (char)(0x80 | ((u >> 12) & 63));
+            out[o++] = (char)(0x80 | ((u >> 6) & 63)); out[o++] = (char)(0x80 | (u & 63));
+        }
+    }
+    return o;
 }
 
 static void kb_timer_set(int ms) {
@@ -632,6 +706,9 @@ static void redirect_stdio(void) {
 /* phpn dev (dev_loader.c): true once the PHP program has returned — the next build may take over the window */
 __attribute__((visibility("default"))) bool phpn_dev_finished(void) { return app_finished; }
 
+/* mod_push.c (UnifiedPush over JNI from the app thread): the activity, NULL once it is destroyed */
+ANativeActivity *phpn_android_activity(void) { return destroyed ? NULL : g_act; }
+
 /* ---------- app thread ---------- */
 static void *app_thread(void *arg) {
     (void)arg;
@@ -898,8 +975,18 @@ static void kb_drain(void) {
             i++;
             continue;
         }
+        if (t[i] == '\x01') { /* the IME's composing text */
+            size_t j = i + 1;
+            while (j < n && t[j] != '\x02') j++;
+            Value e = ui_event("compose");
+            ui_event_set(e, "text", phpn_str(t + i + 1, j - i - 1));
+            ui_event_set(e, "caret", phpn_int(-1));
+            pq_push(e);
+            i = j < n ? j + 1 : j;
+            continue;
+        }
         size_t j = i;
-        while (j < n && t[j] != '\b' && t[j] != '\n') j++;
+        while (j < n && t[j] != '\b' && t[j] != '\n' && t[j] != '\x01') j++;
         Value e = key_event(NULL, NULL);
         ui_event_set(e, "text", phpn_str(t + i, j - i));
         pq_push(e);

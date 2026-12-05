@@ -1,4 +1,5 @@
 <?php
+// phpn-test: db (php tests/run.php --db pgsql|mysql: PHPN_TEST_DB is the database, otherwise in-memory SQLite)
 // Phpn\Model relations (hasMany / belongsTo / hasOne) and Migrator::status / rollback on an in-memory database
 
 use App\Models\Brief;
@@ -7,7 +8,7 @@ use App\Models\Task;
 use Phpn\Migrator;
 use Phpn\Web\Db;
 
-$db = Db::connect('sqlite::memory:'); // pending migrations run here
+$db = Db::connect(getenv('PHPN_TEST_DB') ?: 'sqlite::memory:'); // pending migrations run here
 foreach (Migrator::status($db) as $m) {
     echo $m['name'], ': batch ', $m['batch'] ?? 'pending', "\n";
 }

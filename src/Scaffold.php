@@ -338,9 +338,15 @@ final class Scaffold
             // create_x_table: creates / drops the table; add_col_to_x_table: adds / drops a column (Blueprint, lib/Schema.php)
             $blueprint = fn (string $fn, array $lines): string => "Schema::$fn('$migTable', function (Blueprint \$t) {\n"
                 . implode('', array_map(fn ($l) => "            $l\n", $lines)) . '        });';
-            [$migUp, $migDown] = str_starts_with($name, 'create_') || !preg_match('/^add_(\w+?)_to_/', $name, $mc)
-                ? [$blueprint('create', ['$t->id();', "\$t->string('name');", '$t->timestamps();']), "Schema::dropIfExists('$migTable');"]
-                : [$blueprint('table', ["\$t->string('{$mc[1]}')->nullable();"]), $blueprint('table', ["\$t->dropColumn('{$mc[1]}');"])];
+            // drop_x_from_t_table: drops / re-adds a column; another name with a table (change_x_in_t_table ...): an empty Schema::table()
+            [$migUp, $migDown] = match (true) {
+                (bool)preg_match('/^add_(\w+?)_to_/', $name, $mc) => [$blueprint('table', ["\$t->string('{$mc[1]}')->nullable();"]), $blueprint('table', ["\$t->dropColumn('{$mc[1]}');"])],
+                (bool)preg_match('/^drop_(\w+?)_from_/', $name, $mc) => [$blueprint('table', ["\$t->dropColumn('{$mc[1]}');"]),
+                    $blueprint('table', ["\$t->string('{$mc[1]}')->nullable(); // the column as it was"])],
+                !str_starts_with($name, 'create_') && $migTable !== 'items' => [$blueprint('table', ["// \$t->string('title', 500)->nullable()->change();  \$t->renameColumn('a', 'b');"]),
+                    $blueprint('table', ['// undo up()'])],
+                default => [$blueprint('create', ['$t->id();', "\$t->string('name');", '$t->timestamps();']), "Schema::dropIfExists('$migTable');"],
+            };
             foreach (glob("$root/database/migrations/*_$name.php") ?: [] as $dup) {
                 throw new CompileError('migration already exists: ' . basename($dup));
             }

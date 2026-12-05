@@ -45,7 +45,10 @@ final class Builtins
         // objects
         'is_object' => [1, 1], 'get_class' => [1, 1], 'get_parent_class' => [1, 1], 'method_exists' => [2, 2],
         'property_exists' => [2, 2], 'class_exists' => [1, 2], 'interface_exists' => [1, 2], 'is_a' => [2, 3],
-        'is_subclass_of' => [2, 3], 'spl_object_id' => [1, 1], 'iterator_to_array' => [1, 2],
+        'is_subclass_of' => [2, 3], 'spl_object_id' => [1, 1], 'iterator_to_array' => [1, 2], 'iterator_count' => [1, 1], 'iterator_apply' => [2, 3], 'get_class_vars' => [1, 1],
+        'opendir' => [1, 2], 'readdir' => [0, 1], 'rewinddir' => [0, 1], 'closedir' => [0, 1], 'preg_last_error' => [0, 0], 'preg_last_error_msg' => [0, 0],
+        'iconv' => [3, 3], 'iconv_strlen' => [1, 2], 'iconv_substr' => [2, 4], 'iconv_strpos' => [2, 4], 'iconv_strrpos' => [2, 3],
+        'iconv_get_encoding' => [0, 1], 'iconv_set_encoding' => [2, 2],
         'basename' => [1, 2], 'dirname' => [1, 2],
         // files and streams
         'fopen' => [2, 4], 'fclose' => [1, 1], 'fgets' => [1, 2], 'fgetc' => [1, 1], 'fread' => [2, 2], 'fwrite' => [2, 3],
@@ -124,6 +127,21 @@ final class Builtins
         'error_log' => [1, 4], 'error_reporting' => [0, 1], 'json_validate' => [1, 3],
         // internal: generator operations (for the Generator class in the prelude)
         '__phpn_gen' => [2, 3],
+        // date/time extras, DateTime classes (runtime/datetime.c; classes in lib/DateTime.php)
+        'strftime' => [1, 2], 'gmstrftime' => [1, 2], 'date_parse' => [1, 1],
+        '__dt_init' => [3, 3], '__dt_error' => [0, 0], '__dt_last_errors' => [0, 0], '__dt_format' => [2, 2], '__dt_modify' => [2, 2],
+        '__dt_get' => [2, 2], '__dt_set_ts' => [2, 3], '__dt_set_tz' => [2, 2], '__dt_set_fields' => [5, 6], '__dt_add' => [3, 3],
+        '__dt_diff' => [2, 2], '__dt_from_format' => [4, 4], '__dt_tz_init' => [2, 2], '__dt_tz_offset' => [2, 2],
+        '__dt_tz_transitions' => [3, 3], '__dt_tz_list' => [1, 1], '__dt_interval_parse' => [1, 1], '__dt_interval_from_string' => [1, 1],
+        // output buffering, error/exception handlers, shutdown functions, ini (runtime/ob.c)
+        'ob_start' => [0, 3], 'ob_get_contents' => [0, 0], 'ob_get_length' => [0, 0], 'ob_get_level' => [0, 0], 'ob_end_clean' => [0, 0],
+        'ob_end_flush' => [0, 0], 'ob_get_clean' => [0, 0], 'ob_get_flush' => [0, 0], 'ob_flush' => [0, 0], 'ob_clean' => [0, 0],
+        'ob_implicit_flush' => [0, 1], 'ob_list_handlers' => [0, 0], 'ob_get_status' => [0, 1], 'flush' => [0, 0],
+        'output_add_rewrite_var' => [2, 2], 'set_error_handler' => [1, 2], 'restore_error_handler' => [0, 0],
+        'set_exception_handler' => [1, 1], 'restore_exception_handler' => [0, 0], 'register_shutdown_function' => [1, -1],
+        'ini_get' => [1, 1], 'ini_set' => [2, 2], 'ini_restore' => [1, 1], 'set_time_limit' => [1, 1],
+        // serialize, pack (runtime/serial.c)
+        'serialize' => [1, 1], 'unserialize' => [1, 2], 'pack' => [1, -1], 'unpack' => [2, 3],
         // memory
         'memory_get_usage' => [0, 1], 'memory_get_peak_usage' => [0, 1], 'gc_collect_cycles' => [0, 0],
         'gc_enable' => [0, 0], 'gc_disable' => [0, 0], 'gc_enabled' => [0, 0],
@@ -136,6 +154,7 @@ final class Builtins
         '__ui_size' => [0, 0], '__ui_poll' => [1, 1], '__ui_close' => [0, 0], '__ui_keyboard' => [1, 1],
         '__ui_clip' => [4, 4], '__ui_unclip' => [0, 0], '__ui_image' => [5, 8], '__ui_image_load' => [1, 1], '__ui_image_from' => [1, 1], '__ui_palette' => [1, 1],
         '__ui_now' => [0, 0], '__ui_clipboard_get' => [0, 0], '__ui_clipboard_set' => [1, 1], '__ui_cursor' => [1, 1], '__ui_live' => [1, 1],
+        '__ui_ime' => [4, 4], '__ui_a11y' => [1, 1],
     ];
 
     /** Functions whose first argument is passed by reference (&) */
@@ -147,8 +166,9 @@ final class Builtins
         'fetch_web' => ['__fetch_web' => [5, 5], '__ws_web_op' => [3, 3],
             '__fetch_web_start' => [5, 5], '__fetch_web_poll' => [1, 1], '__fetch_web_cancel' => [1, 1]],
         'fetch_thread' => ['__fetch_thread_start' => [5, 5], '__fetch_thread_poll' => [1, 1], '__fetch_thread_cancel' => [1, 1]],
-        'sign' => ['__phpn_sign' => [3, 3], '__phpn_verify' => [4, 4]],
+        'sign' => ['__phpn_sign' => [3, 3], '__phpn_verify' => [4, 4], '__phpn_p256' => [0, 1], '__phpn_ecdh' => [2, 2], '__phpn_aes_gcm' => [4, 4]],
         'notify' => ['notify' => [1, 3]],
+        'push_client' => ['push_subscribe' => [0, 1], 'push_token' => [0, 0], 'push_platform' => [0, 0], '__push_poll' => [0, 0]],
         'tls' => ['__tls_connect' => [3, 4], '__tls_write' => [2, 2], '__tls_read' => [2, 2], '__tls_close' => [1, 1]],
         'pdo_sqlite' => [
             '__sqlite_open' => [2, 2], '__sqlite_close' => [1, 1], '__sqlite_exec' => [2, 2], '__sqlite_prepare' => [2, 2],
@@ -174,6 +194,8 @@ final class Builtins
         'next' => [1, 1], 'prev' => [1, 1], 'reset' => [1, 1], 'end' => [1, 1], 'settype' => [2, 2],
         // [min, max, position of the by-reference argument]
         'preg_match' => [2, 5, 2], 'preg_match_all' => [2, 5, 2],
+        // -1: prefer-ref, every writable argument is passed as T_REF in argv (ref is NULL)
+        'sscanf' => [2, -1, -1], 'array_multisort' => [1, -1, -1],
     ];
 
     public const ALIASES = [
@@ -205,12 +227,21 @@ final class Builtins
         'STR_PAD_RIGHT' => 'phpn_int(1)',
         'STR_PAD_BOTH' => 'phpn_int(2)',
         'SORT_REGULAR' => 'phpn_int(0)',
+        'SORT_ASC' => 'phpn_int(4)', 'SORT_DESC' => 'phpn_int(3)',
         'SORT_NUMERIC' => 'phpn_int(1)',
         'SORT_STRING' => 'phpn_int(2)',
         'COUNT_RECURSIVE' => 'phpn_int(1)',
         'ARRAY_FILTER_USE_BOTH' => 'phpn_int(1)',
         'ARRAY_FILTER_USE_KEY' => 'phpn_int(2)',
         'JSON_PRETTY_PRINT' => 'phpn_int(128)',
+        'PHP_OUTPUT_HANDLER_START' => 'phpn_int(1)', 'PHP_OUTPUT_HANDLER_WRITE' => 'phpn_int(0)', 'PHP_OUTPUT_HANDLER_FLUSH' => 'phpn_int(4)',
+        'PHP_OUTPUT_HANDLER_CLEAN' => 'phpn_int(2)', 'PHP_OUTPUT_HANDLER_FINAL' => 'phpn_int(8)', 'PHP_OUTPUT_HANDLER_CONT' => 'phpn_int(0)',
+        'PHP_OUTPUT_HANDLER_END' => 'phpn_int(8)', 'PHP_OUTPUT_HANDLER_CLEANABLE' => 'phpn_int(16)', 'PHP_OUTPUT_HANDLER_FLUSHABLE' => 'phpn_int(32)',
+        'PHP_OUTPUT_HANDLER_REMOVABLE' => 'phpn_int(64)', 'PHP_OUTPUT_HANDLER_STDFLAGS' => 'phpn_int(112)',
+        'DATE_COOKIE' => ['str', 'l, d-M-Y H:i:s T'], 'DATE_ISO8601' => ['str', 'Y-m-d\\TH:i:sO'], 'DATE_RFC822' => ['str', 'D, d M y H:i:s O'],
+        'DATE_RFC850' => ['str', 'l, d-M-y H:i:s T'], 'DATE_RFC1036' => ['str', 'D, d M y H:i:s O'], 'DATE_RFC1123' => ['str', 'D, d M Y H:i:s O'],
+        'DATE_RFC7231' => ['str', 'D, d M Y H:i:s \\G\\M\\T'], 'DATE_RFC2822' => ['str', 'D, d M Y H:i:s O'], 'DATE_RFC3339' => ['str', 'Y-m-d\\TH:i:sP'],
+        'DATE_RFC3339_EXTENDED' => ['str', 'Y-m-d\\TH:i:s.vP'], 'DATE_RSS' => ['str', 'D, d M Y H:i:s O'], 'DATE_W3C' => ['str', 'Y-m-d\\TH:i:sP'],
         'ENT_QUOTES' => 'phpn_int(3)', 'ENT_COMPAT' => 'phpn_int(2)', 'ENT_HTML5' => 'phpn_int(48)', 'ENT_NOQUOTES' => 'phpn_int(0)',
         'ENT_HTML401' => 'phpn_int(0)', 'ENT_XML1' => 'phpn_int(16)', 'ENT_XHTML' => 'phpn_int(32)', 'ENT_IGNORE' => 'phpn_int(4)',
         'ENT_SUBSTITUTE' => 'phpn_int(8)', 'ENT_DISALLOWED' => 'phpn_int(128)',
@@ -278,6 +309,9 @@ final class Builtins
         'PREG_SPLIT_DELIM_CAPTURE' => 'phpn_int(2)',
         'PREG_SPLIT_OFFSET_CAPTURE' => 'phpn_int(4)',
         'PREG_GREP_INVERT' => 'phpn_int(1)',
+        'PREG_NO_ERROR' => 'phpn_int(0)', 'PREG_INTERNAL_ERROR' => 'phpn_int(1)', 'PREG_BACKTRACK_LIMIT_ERROR' => 'phpn_int(2)',
+        'PREG_RECURSION_LIMIT_ERROR' => 'phpn_int(3)', 'PREG_BAD_UTF8_ERROR' => 'phpn_int(4)', 'PREG_BAD_UTF8_OFFSET_ERROR' => 'phpn_int(5)',
+        'PREG_JIT_STACKLIMIT_ERROR' => 'phpn_int(6)',
         'JSON_OBJECT_AS_ARRAY' => 'phpn_int(1)',
         'JSON_ERROR_NONE' => 'phpn_int(0)',
         'JSON_ERROR_DEPTH' => 'phpn_int(1)',

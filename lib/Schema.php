@@ -61,21 +61,21 @@ final class Schema
     public static function drop(string $table): void
     {
         $db = self::connection();
-        $db->pdo->exec('DROP TABLE ' . Blueprint::wrap($db->driver, $table));
+        $db->exec('DROP TABLE ' . Blueprint::wrap($db->driver, $table));
         unset($db->types[$table]);
     }
 
     public static function dropIfExists(string $table): void
     {
         $db = self::connection();
-        $db->pdo->exec('DROP TABLE IF EXISTS ' . Blueprint::wrap($db->driver, $table));
+        $db->exec('DROP TABLE IF EXISTS ' . Blueprint::wrap($db->driver, $table));
         unset($db->types[$table]);
     }
 
     public static function rename(string $from, string $to): void
     {
         $db = self::connection();
-        $db->pdo->exec('ALTER TABLE ' . Blueprint::wrap($db->driver, $from) . ' RENAME TO ' . Blueprint::wrap($db->driver, $to));
+        $db->exec('ALTER TABLE ' . Blueprint::wrap($db->driver, $from) . ' RENAME TO ' . Blueprint::wrap($db->driver, $to));
         unset($db->types[$from], $db->types[$to]);
     }
 
@@ -115,20 +115,20 @@ final class Schema
         $db = self::connection();
         $tables = self::getTableListing();
         if ($db->driver === 'sqlite') {
-            $db->pdo->exec('PRAGMA foreign_keys = OFF');
+            $db->exec('PRAGMA foreign_keys = OFF');
         } elseif ($db->driver === 'mysql') {
-            $db->pdo->exec('SET FOREIGN_KEY_CHECKS = 0');
+            $db->exec('SET FOREIGN_KEY_CHECKS = 0');
         }
         try {
             foreach ($tables as $t) {
-                $db->pdo->exec('DROP TABLE IF EXISTS ' . Blueprint::wrap($db->driver, $t) . ($db->driver === 'pgsql' ? ' CASCADE' : ''));
+                $db->exec('DROP TABLE IF EXISTS ' . Blueprint::wrap($db->driver, $t) . ($db->driver === 'pgsql' ? ' CASCADE' : ''));
                 unset($db->types[$t]);
             }
         } finally {
             if ($db->driver === 'sqlite') {
-                $db->pdo->exec('PRAGMA foreign_keys = ON');
+                $db->exec('PRAGMA foreign_keys = ON');
             } elseif ($db->driver === 'mysql') {
-                $db->pdo->exec('SET FOREIGN_KEY_CHECKS = 1');
+                $db->exec('SET FOREIGN_KEY_CHECKS = 1');
             }
         }
     }
@@ -159,10 +159,219 @@ final class Schema
     private static function run(Blueprint $bp): void
     {
         $db = self::connection();
-        foreach ($bp->toSql($db->driver) as $sql) {
-            $db->pdo->exec($sql);
+        try {
+            if ($db->driver === 'sqlite' && !$bp->creating && $bp->needsRebuild($db)) {
+                self::rebuildSqlite($db, $bp);
+                return;
+            }
+            if ($db->driver === 'mysql' && !$bp->creating) {
+                self::dropForeignKeysOfDroppedColumns($db, $bp);
+            }
+            foreach ($bp->toSql($db->driver) as $sql) {
+                $db->exec($sql);
+            }
+        } finally {
+            unset($db->types[$bp->table]); // column types (used to cast values) are read again from the table
         }
-        unset($db->types[$bp->table]); // column types (used to cast values) are read again from the table
+    }
+
+    /** MySQL refuses to drop a column a foreign key uses: its foreign keys are dropped first (PostgreSQL / SQLite rebuild do it themselves) */
+    private static function dropForeignKeysOfDroppedColumns(Db $db, Blueprint $bp): void
+    {
+        $explicit = [];
+        foreach ($bp->changes as [$op, $a]) {
+            if ($op === 'dropForeign') {
+                $explicit[$a] = true;
+            }
+        }
+        foreach ($bp->changes as [$op, $col]) {
+            if ($op !== 'dropColumn') {
+                continue;
+            }
+            $st = $db->pdo->prepare('SELECT CONSTRAINT_NAME AS n FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL');
+            $st->execute([$bp->table, $col]);
+            foreach ($st->fetchAll(\PDO::FETCH_ASSOC) as $r) {
+                if (!isset($explicit[$r['n']])) {
+                    $db->exec('ALTER TABLE ' . Blueprint::wrap('mysql', $bp->table) . ' DROP FOREIGN KEY ' . Blueprint::wrap('mysql', (string)$r['n']));
+                    $explicit[$r['n']] = true;
+                }
+            }
+        }
+    }
+
+    /**
+     * SQLite cannot change a column, drop a foreign key, add one to an existing column or drop an indexed column with
+     * ALTER TABLE: the table is copied into a new one with the changed definition (the steps the SQLite manual gives).
+     * Foreign key checks must be off meanwhile (outside a transaction they are turned off here; migrations turn them off
+     * before their transaction); afterwards PRAGMA foreign_key_check must find no broken reference.
+     */
+    private static function rebuildSqlite(Db $db, Blueprint $bp): void
+    {
+        $t = $bp->table;
+        $q = fn (string $n) => Blueprint::wrap('sqlite', $n);
+        $fkOn = (int)$db->pdo->query('PRAGMA foreign_keys')->fetchColumn() === 1;
+        $toggled = false;
+        if ($fkOn) {
+            if ($db->txDepth > 0) {
+                foreach (self::getTableListing() as $other) {
+                    foreach ($db->pdo->query('PRAGMA foreign_key_list(' . $q($other) . ')')->fetchAll(\PDO::FETCH_ASSOC) as $fk) {
+                        if ($other !== $t && $fk['table'] === $t) {
+                            throw new \RuntimeException("SQLite: changing $t rebuilds it, which needs foreign key checks off — not possible inside a transaction while $other references it (migrations do this for you)");
+                        }
+                    }
+                }
+            } else {
+                $db->exec('PRAGMA foreign_keys = OFF');
+                $toggled = true;
+            }
+        }
+        $own = $db->txDepth === 0;
+        if ($own) {
+            Db::beginTransaction($db);
+        }
+        try {
+            // 1. what ALTER TABLE can do: dropIndex, new columns, renames
+            foreach ($bp->changes as [$op, $a, $b]) {
+                if ($op === 'dropIndex') {
+                    $db->exec('DROP INDEX ' . $q($a));
+                }
+            }
+            foreach ($bp->columns as $c) {
+                if (!$c->change) {
+                    $db->exec('ALTER TABLE ' . $q($t) . ' ADD COLUMN ' . $bp->columnDefinition('sqlite', $c)
+                        . ($c->foreign !== null ? ' ' . $bp->referencesSql('sqlite', $c->foreign) : ''));
+                }
+            }
+            foreach ($bp->changes as [$op, $a, $b]) {
+                if ($op === 'renameColumn') {
+                    $db->exec('ALTER TABLE ' . $q($t) . ' RENAME COLUMN ' . $q($a) . ' TO ' . $q($b));
+                }
+            }
+            // 2. the new definition, from the current CREATE TABLE statement
+            $st = $db->pdo->prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?");
+            $st->execute([$t]);
+            $create = (string)$st->fetchColumn();
+            $body = substr($create, strpos($create, '(') + 1, strrpos($create, ')') - strpos($create, '(') - 1);
+            $cols = [];   // name -> definition
+            $constraints = [];
+            foreach (Blueprint::splitDefinitions($body) as $part) {
+                if (preg_match('/^(CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK)\b/i', $part)) {
+                    $constraints[] = $part;
+                } elseif (preg_match('/^("(?:[^"]|"")+"|`[^`]+`|\[[^\]]+\]|[\w]+)/', $part, $m)) {
+                    $cols[trim($m[1], '"`[]')] = $part;
+                }
+            }
+            $st = $db->pdo->prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL");
+            $st->execute([$t]);
+            $indexes = $st->fetchAll(\PDO::FETCH_ASSOC);
+            $mentions = fn (string $sql, string $col) => (bool)preg_match('/(["`\[]' . preg_quote($col, '/') . '["`\]]|\(\s*' . preg_quote($col, '/') . '\s*[,)])/i', $sql);
+            foreach ($bp->columns as $c) {
+                if ($c->change) {
+                    if (!isset($cols[$c->name])) {
+                        throw new \RuntimeException("change(): column {$t}.{$c->name} does not exist");
+                    }
+                    $def = $bp->columnDefinition('sqlite', $c);
+                    if (preg_match('/\sREFERENCES\s.*$/is', $cols[$c->name], $m) && $c->foreign === null) {
+                        $def .= ' ' . trim($m[0]); // keeps the column's foreign key
+                    }
+                    $cols[$c->name] = $def;
+                }
+            }
+            foreach ($bp->changes as [$op, $a]) {
+                if ($op === 'dropColumn') {
+                    if (!isset($cols[$a])) {
+                        throw new \RuntimeException("dropColumn(): column {$t}.{$a} does not exist");
+                    }
+                    unset($cols[$a]);
+                    foreach ($constraints as $i => $con) {
+                        if ($mentions($con, $a)) {
+                            if (preg_match('/^(CONSTRAINT\s+\S+\s+)?PRIMARY\b/i', $con)) {
+                                throw new \RuntimeException("dropColumn(): {$t}.{$a} is part of the primary key");
+                            }
+                            unset($constraints[$i]);
+                        }
+                    }
+                    foreach ($indexes as $i => $ix) {
+                        if ($mentions((string)$ix['sql'], $a)) {
+                            unset($indexes[$i]);
+                        }
+                    }
+                } elseif ($op === 'dropForeign') {
+                    $found = false;
+                    foreach ($constraints as $i => $con) {
+                        if (preg_match('/FOREIGN\s+KEY\s*\(([^)]*)\)/i', $con, $m)) {
+                            $fcols = array_map(fn ($x) => trim($x, " \"`[]"), explode(',', $m[1]));
+                            if ($bp->indexName('foreign', $fcols) === $a || preg_match('/^CONSTRAINT\s+["`]?' . preg_quote($a, '/') . '["`]?\s/i', $con)) {
+                                unset($constraints[$i]);
+                                $found = true;
+                            }
+                        }
+                    }
+                    foreach ($cols as $name => $def) {
+                        if ($bp->indexName('foreign', [$name]) === $a && preg_match('/\sREFERENCES\s/i', $def)) {
+                            $cols[$name] = (string)preg_replace('/\s+REFERENCES\s.*$/is', '', $def);
+                            $found = true;
+                        }
+                    }
+                    if (!$found) {
+                        throw new \RuntimeException("dropForeign(): no foreign key $a on $t");
+                    }
+                }
+            }
+            foreach ($bp->allForeigns() as $f) {
+                if (!$bp->adds($f->columns[0])) {
+                    $constraints[] = 'FOREIGN KEY (' . implode(', ', array_map($q, $f->columns)) . ') ' . $bp->referencesSql('sqlite', $f);
+                }
+            }
+            foreach ($bp->allIndexes() as [$type, $columns]) {
+                if ($type === 'primary') {
+                    $constraints[] = 'PRIMARY KEY (' . implode(', ', array_map($q, $columns)) . ')';
+                }
+            }
+            // 3. copy: new table, rows, drop the old one, rename, indexes, AUTOINCREMENT counter
+            $tmp = 'phpn_rebuild_' . $t;
+            $seq = null;
+            try {
+                $st = $db->pdo->prepare('SELECT seq FROM sqlite_sequence WHERE name = ?');
+                $st->execute([$t]);
+                $seq = $st->fetchColumn();
+            } catch (\PDOException $e) {
+                // no AUTOINCREMENT table in the database
+            }
+            $names = implode(', ', array_map($q, array_keys($cols)));
+            $db->exec('CREATE TABLE ' . $q($tmp) . ' (' . implode(', ', array_merge(array_values($cols), $constraints)) . ')');
+            $db->exec('INSERT INTO ' . $q($tmp) . " ($names) SELECT $names FROM " . $q($t));
+            $db->exec('DROP TABLE ' . $q($t));
+            $db->exec('ALTER TABLE ' . $q($tmp) . ' RENAME TO ' . $q($t));
+            foreach ($indexes as $ix) {
+                $db->exec((string)$ix['sql']);
+            }
+            if ($seq !== false && $seq !== null) {
+                $db->run('UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = ?', [(int)$seq, $t]);
+            }
+            // 4. new indexes
+            foreach ($bp->toSql('sqlite', true) as $sql) {
+                $db->exec($sql);
+            }
+            if ($toggled) {
+                $bad = $db->pdo->query('PRAGMA foreign_key_check')->fetchAll(\PDO::FETCH_ASSOC);
+                if ($bad) {
+                    throw new \RuntimeException("SQLite: after rebuilding $t, rows of {$bad[0]['table']} reference missing rows of {$bad[0]['parent']}");
+                }
+            }
+            if ($own) {
+                Db::commit($db);
+            }
+        } catch (\Throwable $e) {
+            if ($own) {
+                Db::rollBack($db);
+            }
+            throw $e;
+        } finally {
+            if ($toggled) {
+                $db->exec('PRAGMA foreign_keys = ON');
+            }
+        }
     }
 }
 
@@ -465,8 +674,150 @@ final class Blueprint
         return implode(', ', array_map(fn ($c) => self::wrap($driver, (string)$c), $columns));
     }
 
-    /** @return list<string> the statements for $driver (sqlite | pgsql | mysql) */
-    public function toSql(string $driver): array
+    /** Schema::table() on SQLite: changes ALTER TABLE cannot make (the table is rebuilt) */
+    public function needsRebuild(Db $db): bool
+    {
+        foreach ($this->columns as $c) {
+            if ($c->change) {
+                return true;
+            }
+        }
+        foreach ($this->allForeigns() as $f) {
+            if (count($f->columns) !== 1 || !$this->adds($f->columns[0])) {
+                return true;
+            }
+        }
+        foreach ($this->allIndexes() as [$type]) {
+            if ($type === 'primary') {
+                return true;
+            }
+        }
+        $drop = [];
+        foreach ($this->changes as [$op, $a]) {
+            if ($op === 'dropForeign') {
+                return true;
+            }
+            if ($op === 'dropColumn') {
+                $drop[strtolower($a)] = true;
+            }
+        }
+        if (!$drop) {
+            return false;
+        }
+        // SQLite's DROP COLUMN fails for a column that is indexed, part of a key or of a foreign key
+        $t = self::wrap('sqlite', $this->table);
+        $dropped = [];
+        foreach ($this->changes as [$op, $a]) {
+            if ($op === 'dropIndex') {
+                $dropped[$a] = true;
+            }
+        }
+        foreach ($db->pdo->query("PRAGMA index_list($t)")->fetchAll(\PDO::FETCH_ASSOC) as $ix) {
+            if (isset($dropped[$ix['name']])) {
+                continue;
+            }
+            foreach ($db->pdo->query('PRAGMA index_info(' . self::wrap('sqlite', (string)$ix['name']) . ')')->fetchAll(\PDO::FETCH_ASSOC) as $ic) {
+                if (isset($drop[strtolower((string)$ic['name'])])) {
+                    return true;
+                }
+            }
+        }
+        foreach ($db->pdo->query("PRAGMA foreign_key_list($t)")->fetchAll(\PDO::FETCH_ASSOC) as $fk) {
+            if (isset($drop[strtolower((string)$fk['from'])])) {
+                return true;
+            }
+        }
+        foreach ($db->pdo->query("PRAGMA table_info($t)")->fetchAll(\PDO::FETCH_ASSOC) as $c) {
+            if ((int)$c['pk'] > 0 && isset($drop[strtolower((string)$c['name'])])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** the parts of a CREATE TABLE body: column definitions and table constraints (split at top-level commas) */
+    public static function splitDefinitions(string $body): array
+    {
+        $parts = [];
+        $cur = '';
+        $depth = 0;
+        $quote = '';
+        $n = strlen($body);
+        for ($i = 0; $i < $n; $i++) {
+            $ch = $body[$i];
+            if ($quote !== '') {
+                $cur .= $ch;
+                if ($ch === $quote) {
+                    $quote = '';
+                }
+                continue;
+            }
+            if ($ch === '"' || $ch === "'" || $ch === '`' || $ch === '[') {
+                $quote = $ch === '[' ? ']' : $ch;
+            } elseif ($ch === '(') {
+                $depth++;
+            } elseif ($ch === ')') {
+                $depth--;
+            } elseif ($ch === ',' && $depth === 0) {
+                $parts[] = trim($cur);
+                $cur = '';
+                continue;
+            }
+            $cur .= $ch;
+        }
+        if (trim($cur) !== '') {
+            $parts[] = trim($cur);
+        }
+        return $parts;
+    }
+
+    /** the definition of one column ("name" TYPE NULL DEFAULT ...) */
+    public function columnDefinition(string $driver, ColumnDefinition $c): string
+    {
+        return $this->columnSql($driver, $c);
+    }
+
+    /** REFERENCES "table" ("id") ON DELETE ... of a foreign key */
+    public function referencesSql(string $driver, ForeignKeyDefinition $f): string
+    {
+        return $this->references($driver, $f);
+    }
+
+    /** foreign keys of foreign() and of ->constrained() columns */
+    public function allForeigns(): array
+    {
+        $out = $this->foreigns;
+        foreach ($this->columns as $c) {
+            if ($c->foreign !== null) {
+                $out[] = $c->foreign;
+            }
+        }
+        return $out;
+    }
+
+    /** indexes of index() / unique() / primary() and of the column modifiers: [type, columns, name] */
+    public function allIndexes(): array
+    {
+        $out = [];
+        foreach ($this->columns as $c) {
+            if ($c->primary) {
+                $out[] = ['primary', [$c->name], ''];
+            }
+            if ($c->unique) {
+                $out[] = ['unique', [$c->name], ''];
+            }
+            if ($c->index) {
+                $out[] = ['index', [$c->name], ''];
+            }
+        }
+        return array_merge($out, $this->indexes);
+    }
+
+    /**
+     * @return list<string> the statements for $driver (sqlite | pgsql | mysql)
+     * ($indexesOnly: just the CREATE INDEX statements — the SQLite rebuild does the rest)
+     */
+    public function toSql(string $driver, bool $indexesOnly = false): array
     {
         if (!in_array($driver, ['sqlite', 'pgsql', 'mysql'], true)) {
             throw new \RuntimeException("Schema: unsupported database driver '$driver' (sqlite, pgsql, mysql)");
@@ -492,8 +843,22 @@ final class Blueprint
             $indexes[] = $ix;
         }
         $out = [];
+        if ($indexesOnly) {
+            foreach ($indexes as [$type, $columns, $name]) {
+                if ($type !== 'primary') {
+                    $name = $name !== '' ? $name : $this->indexName($type, $columns);
+                    $out[] = 'CREATE ' . ($type === 'unique' ? 'UNIQUE ' : '') . 'INDEX ' . self::wrap($driver, $name) . " ON $t (" . $this->cols($driver, $columns) . ')';
+                }
+            }
+            return $out;
+        }
         $inline = []; // SQLite, existing table: column -> REFERENCES clause of a new column
         if ($driver === 'sqlite' && !$this->creating) {
+            foreach ($this->columns as $c) {
+                if ($c->change) {
+                    throw new \RuntimeException("SQLite: change() of {$this->table}.{$c->name} rebuilds the table — Schema::table() does it, toSql() cannot show it");
+                }
+            }
             foreach ($foreigns as $f) {
                 if (count($f->columns) !== 1 || !$this->adds($f->columns[0])) {
                     throw new \RuntimeException("SQLite cannot add a foreign key to the existing table {$this->table}: add it with the new column (foreignId()->constrained())");
@@ -519,8 +884,48 @@ final class Blueprint
             $out[] = "CREATE TABLE $t (" . implode(', ', $defs) . ')';
             $foreigns = [];
         } else {
+            // order: drop foreign keys / indexes, renames, change(), drop columns, add columns, then new indexes / foreign keys
+            $renamedFrom = [];
+            foreach ($this->changes as [$op, $a, $b]) {
+                if ($op === 'renameColumn') {
+                    $renamedFrom[$a] = $b;
+                }
+            }
+            $early = []; // change() of a column by its old name (changed, then renamed)
             foreach ($this->columns as $c) {
-                $out[] = "ALTER TABLE $t ADD COLUMN " . $this->columnSql($driver, $c) . ($inline[$c->name] ?? '');
+                if ($c->change && isset($renamedFrom[$c->name]) && !in_array($c->name, $renamedFrom, true)) {
+                    $early[$c->name] = true;
+                }
+            }
+            foreach ($this->changes as [$op, $a, $b]) {
+                if ($op !== 'dropColumn' && $op !== 'renameColumn') {
+                    $out[] = $this->changeStatement($driver, $op, $a, $b);
+                }
+            }
+            foreach ($this->columns as $c) {
+                if ($c->change && isset($early[$c->name])) {
+                    array_push($out, ...$this->changeSql($driver, $c));
+                }
+            }
+            foreach ($this->changes as [$op, $a, $b]) {
+                if ($op === 'renameColumn') {
+                    $out[] = $this->changeStatement($driver, $op, $a, $b);
+                }
+            }
+            foreach ($this->columns as $c) {
+                if ($c->change && !isset($early[$c->name])) {
+                    array_push($out, ...$this->changeSql($driver, $c));
+                }
+            }
+            foreach ($this->changes as [$op, $a, $b]) {
+                if ($op === 'dropColumn') {
+                    $out[] = $this->changeStatement($driver, $op, $a, $b);
+                }
+            }
+            foreach ($this->columns as $c) {
+                if (!$c->change) {
+                    $out[] = "ALTER TABLE $t ADD COLUMN " . $this->columnSql($driver, $c) . ($inline[$c->name] ?? '');
+                }
             }
         }
         foreach ($indexes as $ix) {
@@ -537,26 +942,53 @@ final class Blueprint
         foreach ($foreigns as $f) {
             $out[] = "ALTER TABLE $t ADD CONSTRAINT " . self::wrap($driver, $this->foreignName($f)) . ' FOREIGN KEY (' . $this->cols($driver, $f->columns) . ') ' . $this->references($driver, $f);
         }
-        foreach ($this->changes as $ch) {
-            [$op, $a, $b] = $ch;
-            $out[] = match ($op) {
-                'dropColumn' => "ALTER TABLE $t DROP COLUMN " . self::wrap($driver, $a),
-                'renameColumn' => "ALTER TABLE $t RENAME COLUMN " . self::wrap($driver, $a) . ' TO ' . self::wrap($driver, $b),
-                'dropIndex' => $driver === 'mysql' ? "ALTER TABLE $t DROP INDEX " . self::wrap($driver, $a) : 'DROP INDEX ' . self::wrap($driver, $a),
-                default => match ($driver) {
-                    'mysql' => "ALTER TABLE $t DROP FOREIGN KEY " . self::wrap($driver, $a),
-                    'pgsql' => "ALTER TABLE $t DROP CONSTRAINT " . self::wrap($driver, $a),
-                    default => throw new \RuntimeException("SQLite cannot drop the foreign key $a of {$this->table}"),
-                },
-            };
+        return $out;
+    }
+
+    /** one Schema::table() change: dropColumn, renameColumn, dropIndex, dropForeign */
+    private function changeStatement(string $driver, string $op, string $a, ?string $b): string
+    {
+        $t = self::wrap($driver, $this->table);
+        return match ($op) {
+            'dropColumn' => "ALTER TABLE $t DROP COLUMN " . self::wrap($driver, $a),
+            'renameColumn' => "ALTER TABLE $t RENAME COLUMN " . self::wrap($driver, $a) . ' TO ' . self::wrap($driver, (string)$b),
+            'dropIndex' => $driver === 'mysql' ? "ALTER TABLE $t DROP INDEX " . self::wrap($driver, $a) : 'DROP INDEX ' . self::wrap($driver, $a),
+            default => match ($driver) {
+                'mysql' => "ALTER TABLE $t DROP FOREIGN KEY " . self::wrap($driver, $a),
+                'pgsql' => "ALTER TABLE $t DROP CONSTRAINT " . self::wrap($driver, $a),
+                default => throw new \RuntimeException("SQLite cannot drop the foreign key $a of {$this->table}"),
+            },
+        };
+    }
+
+    /** ALTER statements of a ->change()d column (PostgreSQL: type, NULL, default; MySQL: MODIFY) */
+    private function changeSql(string $driver, ColumnDefinition $c): array
+    {
+        $t = self::wrap($driver, $this->table);
+        $n = self::wrap($driver, $c->name);
+        if ($driver === 'mysql') {
+            return ["ALTER TABLE $t MODIFY " . $this->columnSql($driver, $c)];
+        }
+        if ($c->type === 'increments' || $c->type === 'bigIncrements') {
+            throw new \RuntimeException("change(): {$this->table}.{$c->name} cannot become an auto-increment key");
+        }
+        $type = $this->typeSql($driver, $c);
+        $out = ["ALTER TABLE $t ALTER COLUMN $n TYPE $type USING $n::$type"];
+        $out[] = "ALTER TABLE $t ALTER COLUMN $n " . ($c->nullable ? 'DROP NOT NULL' : 'SET NOT NULL');
+        if ($c->useCurrent) {
+            $out[] = "ALTER TABLE $t ALTER COLUMN $n SET DEFAULT " . Db::nowSql($driver);
+        } elseif ($c->hasDefault) {
+            $out[] = "ALTER TABLE $t ALTER COLUMN $n SET DEFAULT " . self::literal($driver, $c->default);
+        } else {
+            $out[] = "ALTER TABLE $t ALTER COLUMN $n DROP DEFAULT";
         }
         return $out;
     }
 
-    private function adds(string $column): bool
+    public function adds(string $column): bool
     {
         foreach ($this->columns as $c) {
-            if ($c->name === $column) {
+            if ($c->name === $column && !$c->change) {
                 return true;
             }
         }
@@ -599,11 +1031,7 @@ final class Blueprint
         }
         $sql .= $c->nullable ? ' NULL' : ' NOT NULL';
         if ($c->useCurrent) {
-            $sql .= ' DEFAULT ' . match ($driver) {
-                'pgsql' => '(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)::BIGINT)',
-                'mysql' => '(UNIX_TIMESTAMP())',
-                default => "(strftime('%s','now'))",
-            };
+            $sql .= ' DEFAULT ' . Db::nowSql($driver);
         } elseif ($c->hasDefault) {
             $sql .= ' DEFAULT ' . self::literal($driver, $c->default);
         }
@@ -665,9 +1093,21 @@ final class ColumnDefinition
     public bool $unique = false;
     public bool $index = false;
     public ?ForeignKeyDefinition $foreign = null;
+    /** ->change(): alters the existing column instead of adding it */
+    public bool $change = false;
 
     public function __construct(public string $type, public string $name, public array $params = [])
     {
+    }
+
+    /**
+     * Schema::table(): changes the existing column to this definition (type, NULL, default):
+     *   $t->string('title', 500)->nullable()->change();   // PostgreSQL ALTER COLUMN, MySQL MODIFY, SQLite: the table is rebuilt
+     */
+    public function change(): ColumnDefinition
+    {
+        $this->change = true;
+        return $this;
     }
 
     public function nullable(bool $value = true): ColumnDefinition

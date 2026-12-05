@@ -47,7 +47,7 @@ scripts with `PHPN_TARGET=android-x86_64` (output: `~/.cache/phpn/android-x86_64
 
 | Program type | APK |
 |---|---|
-| UI (`.tpl` or `Phpn\Ui`) | NativeActivity: `libphpnapp.so` + manifest, no Java/dex |
+| UI (`.tpl` or `Phpn\Ui`) | NativeActivity: `libphpnapp.so` + manifest, no Java/dex (with `push_subscribe()`: a small `classes.dex` with the UnifiedPush receiver — [remote push](../ui/notifications.md#remote-push)) |
 | Console | Java Activity + JNI, output shown on screen |
 
 UI backend: software renderer + ANativeWindow, touch, on-screen keyboard, dpi, back button, stdout → logcat.

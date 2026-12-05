@@ -620,8 +620,9 @@ static void scan_wasm_locals(void) {
 }
 #endif
 
-static int gc_debug = -1; /* PHPN_GC_DEBUG: statistics at exit (collections, time spent collecting) */
-static double gc_secs;
+static int gc_debug = -1; /* PHPN_GC_DEBUG / PHPN_GC_STATS: statistics at exit (collections, heap, pause times) */
+static double gc_secs, gc_max_pause;
+static int gc_stats_on(void) { return getenv("PHPN_GC_DEBUG") != NULL || getenv("PHPN_GC_STATS") != NULL; }
 
 static double now_secs(void) {
     struct timespec ts;
@@ -632,7 +633,7 @@ static double now_secs(void) {
 void phpn_gc_collect(void) {
     if (gc_running || !stack_bottom) return;
     gc_running = true;
-    if (gc_debug < 0) gc_debug = getenv("PHPN_GC_DEBUG") != NULL;
+    if (gc_debug < 0) gc_debug = gc_stats_on();
     double t0 = gc_debug ? now_secs() : 0;
 #ifdef __EMSCRIPTEN__
     /* no setjmp here: wasm has no registers to spill (scan_wasm_locals covers the locals), and a function that
@@ -670,7 +671,11 @@ void phpn_gc_collect(void) {
     phpn_gc_runs++;
     since_gc = 0;
     threshold = live_bytes > MIN_THRESHOLD ? live_bytes : MIN_THRESHOLD;
-    if (gc_debug) gc_secs += now_secs() - t0;
+    if (gc_debug) {
+        double pause = now_secs() - t0;
+        gc_secs += pause;
+        if (pause > gc_max_pause) gc_max_pause = pause;
+    }
     gc_running = false;
 }
 
@@ -699,8 +704,9 @@ void phpn_run_dtors(void) {
 }
 
 void phpn_gc_shutdown(void) {
-    if (getenv("PHPN_GC_DEBUG"))
-        fprintf(stderr, "[gc] runs=%zu time=%.1fms live=%zuKB peak=%zuKB pages=%zu large=%zu\n", phpn_gc_runs, gc_secs * 1e3,
+    if (gc_stats_on())
+        fprintf(stderr, "[gc] runs=%zu time=%.1fms max_pause=%.2fms avg_pause=%.2fms live=%zuKB peak=%zuKB pages=%zu large=%zu\n",
+                phpn_gc_runs, gc_secs * 1e3, gc_max_pause * 1e3, phpn_gc_runs ? gc_secs * 1e3 / (double)phpn_gc_runs : 0.0,
                 live_bytes >> 10, peak_bytes >> 10, n_pages, n_large);
     phpn_run_dtors();
     /* objects still alive at program exit — in reverse order like PHP (last created first) */

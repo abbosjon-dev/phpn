@@ -9,9 +9,14 @@
  *   - fonts: DejaVuSans*.ttf from the app bundle (PHPN_UI_FONT / PHPN_UI_FONT_BOLD for ui_soft.c);
  *   - CA certificates for mbedTLS: cacert.pem from the app bundle (PHPN_CA_FILE), if the exporter added one;
  *   - UI program (-DPHPN_IOS_UI): the root view controller comes from ui_ios.m; when the program ends the app exits;
- *   - console program: stdout/stderr are shown in a read-only text view (and still go to the Xcode console).
+ *   - console program: stdout/stderr are shown in a read-only text view (and still go to the Xcode console);
+ *   - push notifications (-DPHPN_PUSH, the program uses push_subscribe()): APNs registration, the device token and
+ *     received / tapped notifications for runtime/mod_push.c (UNTESTED on a device: compiled in CI only).
  * Written for ARC. */
 #import <UIKit/UIKit.h>
+#ifdef PHPN_PUSH
+#import <UserNotifications/UserNotifications.h>
+#endif
 
 #include <pthread.h>
 #include <setjmp.h>
@@ -150,6 +155,124 @@ static void start_app_thread(void) {
     pthread_attr_destroy(&attr);
 }
 
+/* ---------- remote push notifications (APNs) for runtime/mod_push.c ----------
+ * push_subscribe() asks for permission and calls registerForRemoteNotifications; the device token (hex) arrives in
+ * the app delegate. Events for the program: 't' token, 'm' a notification arrived while the app is in front (not
+ * shown by the system then) or a silent one (content-available), 'o' the user tapped a notification, 'e' an error.
+ * The data of 'm' / 'o' is JSON: {"title", "body", "data": {the payload's other keys}}. */
+#ifdef PHPN_PUSH
+char *phpn_ios_push_subscribe(void);
+char *phpn_ios_push_token(void);
+char *phpn_ios_push_poll(int *type);
+
+static NSMutableArray<NSArray *> *push_queue;
+static NSString *push_device_token;
+static NSObject *push_lock;
+
+static void push_enqueue(NSString *type, NSString *data) {
+    @synchronized (push_lock) {
+        if (!push_queue) push_queue = [NSMutableArray array];
+        if (push_queue.count >= 100) [push_queue removeObjectAtIndex:0];
+        [push_queue addObject:@[type, data ?: @""]];
+    }
+}
+
+static char *push_strdup(NSString *s) {
+    const char *u = s.UTF8String;
+    return u ? strdup(u) : NULL;
+}
+
+/* an APNs payload ({"aps": {"alert": ...}, ...}) as the JSON the program reads */
+static NSString *push_json(NSDictionary *userInfo) {
+    NSMutableDictionary *data = [NSMutableDictionary dictionary];
+    NSString *title = @"", *body = @"";
+    for (id key in userInfo) {
+        if (![key isKindOfClass:[NSString class]]) continue;
+        if ([key isEqualToString:@"aps"]) {
+            id alert = [userInfo[key] isKindOfClass:[NSDictionary class]] ? userInfo[key][@"alert"] : nil;
+            if ([alert isKindOfClass:[NSString class]]) body = alert;
+            else if ([alert isKindOfClass:[NSDictionary class]]) {
+                if ([alert[@"title"] isKindOfClass:[NSString class]]) title = alert[@"title"];
+                if ([alert[@"body"] isKindOfClass:[NSString class]]) body = alert[@"body"];
+            }
+        } else if ([NSJSONSerialization isValidJSONObject:@{key : userInfo[key]}]) {
+            data[key] = userInfo[key];
+        }
+    }
+    NSData *j = [NSJSONSerialization dataWithJSONObject:@{@"title" : title, @"body" : body, @"data" : data} options:0 error:nil];
+    return j ? [[NSString alloc] initWithData:j encoding:NSUTF8StringEncoding] : @"{}";
+}
+
+@interface PhpnPushCenterDelegate : NSObject <UNUserNotificationCenterDelegate>
+@end
+
+@implementation PhpnPushCenterDelegate
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    (void)center;
+    if ([notification.request.trigger isKindOfClass:[UNPushNotificationTrigger class]]) {
+        /* a remote notification while the app is in front: the program gets it (on_push), the system shows nothing */
+        push_enqueue(@"m", push_json(notification.request.content.userInfo));
+        completionHandler(UNNotificationPresentationOptionNone);
+        return;
+    }
+    /* notify(): shown as a banner also in front (as ui_ios.m's own delegate does) */
+    if (@available(iOS 14.0, *)) completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound);
+    else completionHandler(UNNotificationPresentationOptionAlert | UNNotificationPresentationOptionSound);
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+    didReceiveNotificationResponse:(UNNotificationResponse *)response
+             withCompletionHandler:(void (^)(void))completionHandler {
+    (void)center;
+    if ([response.notification.request.trigger isKindOfClass:[UNPushNotificationTrigger class]]) {
+        push_enqueue(@"o", push_json(response.notification.request.content.userInfo));
+    }
+    completionHandler();
+}
+@end
+
+static PhpnPushCenterDelegate *push_center_delegate;
+
+/* main thread, at launch: before the launch finishes, so a tap that started the app is delivered */
+static void push_setup(void) {
+    push_lock = [NSObject new];
+    push_center_delegate = [PhpnPushCenterDelegate new];
+    [UNUserNotificationCenter currentNotificationCenter].delegate = push_center_delegate;
+}
+
+/* runtime/mod_push.c (program thread) */
+char *phpn_ios_push_subscribe(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UNUserNotificationCenter *c = [UNUserNotificationCenter currentNotificationCenter];
+        [c requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
+                         completionHandler:^(BOOL granted, NSError *error) {
+            if (!granted) push_enqueue(@"e", error ? error.localizedDescription : @"notification permission denied");
+            /* the token is useful even without permission (silent notifications) */
+            dispatch_async(dispatch_get_main_queue(), ^{ [UIApplication.sharedApplication registerForRemoteNotifications]; });
+        }];
+    });
+    return phpn_ios_push_token();
+}
+
+char *phpn_ios_push_token(void) {
+    @synchronized (push_lock) {
+        return push_device_token ? push_strdup(push_device_token) : NULL;
+    }
+}
+
+char *phpn_ios_push_poll(int *type) {
+    @synchronized (push_lock) {
+        if (!push_queue.count) return NULL;
+        NSArray *e = push_queue[0];
+        [push_queue removeObjectAtIndex:0];
+        *type = [e[0] characterAtIndex:0];
+        return push_strdup(e[1]);
+    }
+}
+#endif
+
 /* ---------- UIKit lifecycle ---------- */
 
 @interface PhpnAppDelegate : UIResponder <UIApplicationDelegate>
@@ -159,6 +282,9 @@ static void start_app_thread(void) {
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
     (void)app; (void)options;
     setup_environment();
+#ifdef PHPN_PUSH
+    push_setup();
+#endif
 #ifndef PHPN_IOS_UI
     g_console = [[PhpnConsoleController alloc] init]; /* collects output until its view is shown */
     redirect_stdio();
@@ -175,6 +301,35 @@ static void start_app_thread(void) {
     c.delegateClass = NSClassFromString(@"PhpnSceneDelegate");
     return c;
 }
+
+#ifdef PHPN_PUSH
+- (void)application:(UIApplication *)app didRegisterForRemoteNotificationsWithDeviceToken:(NSData *)deviceToken {
+    (void)app;
+    const unsigned char *b = deviceToken.bytes;
+    NSMutableString *hex = [NSMutableString stringWithCapacity:deviceToken.length * 2];
+    for (NSUInteger i = 0; i < deviceToken.length; i++) [hex appendFormat:@"%02x", b[i]];
+    BOOL changed;
+    @synchronized (push_lock) {
+        changed = ![hex isEqualToString:push_device_token ?: @""];
+        push_device_token = [hex copy];
+    }
+    if (changed) push_enqueue(@"t", hex);
+}
+
+- (void)application:(UIApplication *)app didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
+    (void)app;
+    push_enqueue(@"e", [NSString stringWithFormat:@"APNs registration failed: %@", error.localizedDescription]);
+}
+
+/* silent notifications (content-available, background mode remote-notification); alerts come through the delegate above */
+- (void)application:(UIApplication *)app didReceiveRemoteNotification:(NSDictionary *)userInfo
+    fetchCompletionHandler:(void (^)(UIBackgroundFetchResult))completionHandler {
+    (void)app;
+    id aps = userInfo[@"aps"];
+    if (!([aps isKindOfClass:[NSDictionary class]] && aps[@"alert"])) push_enqueue(@"m", push_json(userInfo));
+    completionHandler(UIBackgroundFetchResultNewData);
+}
+#endif
 @end
 
 @interface PhpnSceneDelegate : UIResponder <UIWindowSceneDelegate>

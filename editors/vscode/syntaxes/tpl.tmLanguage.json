@@ -1,0 +1,435 @@
+{
+    "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+    "name": "phpn template",
+    "scopeName": "text.html.phpn-tpl",
+    "fileTypes": [
+        "tpl"
+    ],
+    "patterns": [
+        {
+            "include": "#tpl"
+        },
+        {
+            "include": "text.html.basic"
+        }
+    ],
+    "injections": {
+        "L:text.html.phpn-tpl meta.tag - meta.embedded - comment.block.tpl": {
+            "patterns": [
+                {
+                    "include": "#tpl"
+                }
+            ]
+        },
+        "L:text.html.phpn-tpl string.quoted - meta.embedded - comment.block.tpl": {
+            "patterns": [
+                {
+                    "include": "#tpl"
+                }
+            ]
+        }
+    },
+    "repository": {
+        "tpl": {
+            "patterns": [
+                {
+                    "include": "#comment"
+                },
+                {
+                    "include": "#script"
+                },
+                {
+                    "include": "#literal"
+                },
+                {
+                    "include": "#close"
+                },
+                {
+                    "include": "#control"
+                },
+                {
+                    "include": "#expression"
+                },
+                {
+                    "include": "#tag"
+                }
+            ]
+        },
+        "comment": {
+            "name": "comment.block.tpl",
+            "begin": "\\{\\*",
+            "end": "\\*\\}",
+            "beginCaptures": [
+                {
+                    "name": "punctuation.definition.comment.begin.tpl"
+                }
+            ],
+            "endCaptures": [
+                {
+                    "name": "punctuation.definition.comment.end.tpl"
+                }
+            ]
+        },
+        "script": {
+            "begin": "(\\{)(script)\\b([^}]*)(\\})",
+            "end": "(\\{/)(script)(\\})",
+            "beginCaptures": {
+                "1": {
+                    "name": "punctuation.section.embedded.begin.tpl"
+                },
+                "2": {
+                    "name": "keyword.control.tpl"
+                },
+                "3": {
+                    "patterns": [
+                        {
+                            "include": "#attributes"
+                        }
+                    ]
+                },
+                "4": {
+                    "name": "punctuation.section.embedded.end.tpl"
+                }
+            },
+            "endCaptures": {
+                "1": {
+                    "name": "punctuation.section.embedded.begin.tpl"
+                },
+                "2": {
+                    "name": "keyword.control.tpl"
+                },
+                "3": {
+                    "name": "punctuation.section.embedded.end.tpl"
+                }
+            },
+            "contentName": "meta.embedded.block.php source.php",
+            "patterns": [
+                {
+                    "include": "source.php"
+                }
+            ]
+        },
+        "literal": {
+            "begin": "(\\{)(literal)(\\})",
+            "end": "(\\{/)(literal)(\\})",
+            "contentName": "string.unquoted.literal.tpl",
+            "beginCaptures": {
+                "1": {
+                    "name": "punctuation.section.embedded.begin.tpl"
+                },
+                "2": {
+                    "name": "keyword.control.tpl"
+                },
+                "3": {
+                    "name": "punctuation.section.embedded.end.tpl"
+                }
+            },
+            "endCaptures": {
+                "1": {
+                    "name": "punctuation.section.embedded.begin.tpl"
+                },
+                "2": {
+                    "name": "keyword.control.tpl"
+                },
+                "3": {
+                    "name": "punctuation.section.embedded.end.tpl"
+                }
+            }
+        },
+        "close": {
+            "match": "(\\{/)(?:(script|literal|if|elseif|else|foreach|foreachelse|for|while|list|empty|await|block|extends|include|slot|use|props|state|provide|literal|break|continue|every|route|middleware|get|post|put|patch|delete|ws|csrf)|([A-Z][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*))(\\})",
+            "captures": {
+                "1": {
+                    "name": "punctuation.section.embedded.begin.tpl"
+                },
+                "2": {
+                    "name": "keyword.control.tpl"
+                },
+                "3": {
+                    "name": "entity.name.type.component.tpl"
+                },
+                "4": {
+                    "name": "entity.name.tag.tpl"
+                },
+                "5": {
+                    "name": "punctuation.section.embedded.end.tpl"
+                }
+            }
+        },
+        "control": {
+            "name": "meta.embedded.tpl",
+            "begin": "(\\{)(if|elseif|else|foreach|foreachelse|for|while|list|empty|await|block|extends|include|slot|use|props|state|provide|literal|break|continue|every|route|middleware|get|post|put|patch|delete|ws|csrf)(?=[\\s}])",
+            "end": "\\}",
+            "beginCaptures": {
+                "1": {
+                    "name": "punctuation.section.embedded.begin.tpl"
+                },
+                "2": {
+                    "name": "keyword.control.tpl"
+                }
+            },
+            "endCaptures": [
+                {
+                    "name": "punctuation.section.embedded.end.tpl"
+                }
+            ],
+            "patterns": [
+                {
+                    "match": "\\b(as)\\b",
+                    "name": "keyword.operator.as.tpl"
+                },
+                {
+                    "match": "(?<=\\{use\\s|\\{props\\s)\\s*([A-Z][A-Za-z0-9_\\\\]*)",
+                    "captures": {
+                        "1": {
+                            "name": "entity.name.type.class.tpl"
+                        }
+                    }
+                },
+                {
+                    "match": "\\b(int|float|string|bool|array|mixed|callable|\\?)\\b(?=\\s*\\$)",
+                    "name": "storage.type.tpl"
+                },
+                {
+                    "include": "#php"
+                }
+            ]
+        },
+        "expression": {
+            "name": "meta.embedded.expression.tpl",
+            "begin": "(\\{)(?=[\\$'\"(\\[!-]|\\d|[A-Za-z_][A-Za-z0-9_]*\\s*\\()",
+            "end": "\\}",
+            "beginCaptures": {
+                "1": {
+                    "name": "punctuation.section.embedded.begin.tpl"
+                }
+            },
+            "endCaptures": [
+                {
+                    "name": "punctuation.section.embedded.end.tpl"
+                }
+            ],
+            "patterns": [
+                {
+                    "include": "#php"
+                }
+            ]
+        },
+        "tag": {
+            "name": "meta.embedded.tag.tpl",
+            "begin": "(\\{)(?:([A-Z][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*))(?=[\\s}])",
+            "end": "\\}",
+            "beginCaptures": {
+                "1": {
+                    "name": "punctuation.section.embedded.begin.tpl"
+                },
+                "2": {
+                    "name": "entity.name.type.component.tpl"
+                },
+                "3": {
+                    "name": "entity.name.tag.tpl"
+                }
+            },
+            "endCaptures": [
+                {
+                    "name": "punctuation.section.embedded.end.tpl"
+                }
+            ],
+            "patterns": [
+                {
+                    "include": "#attributes"
+                }
+            ]
+        },
+        "attributes": {
+            "patterns": [
+                {
+                    "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(=)",
+                    "captures": {
+                        "1": {
+                            "name": "entity.other.attribute-name.tpl"
+                        },
+                        "2": {
+                            "name": "punctuation.separator.key-value.tpl"
+                        }
+                    }
+                },
+                {
+                    "name": "meta.embedded.handler.tpl",
+                    "begin": "\\{",
+                    "end": "\\}",
+                    "beginCaptures": [
+                        {
+                            "name": "punctuation.section.block.begin.tpl"
+                        }
+                    ],
+                    "endCaptures": [
+                        {
+                            "name": "punctuation.section.block.end.tpl"
+                        }
+                    ],
+                    "patterns": [
+                        {
+                            "include": "#php"
+                        }
+                    ]
+                },
+                {
+                    "include": "#php"
+                },
+                {
+                    "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b",
+                    "name": "entity.other.attribute-name.flag.tpl"
+                }
+            ]
+        },
+        "php": {
+            "patterns": [
+                {
+                    "include": "#strings"
+                },
+                {
+                    "match": "(\\$)this\\b",
+                    "name": "variable.language.this.tpl"
+                },
+                {
+                    "match": "(\\$)[A-Za-z_][A-Za-z0-9_]*(@(?:iteration|index|first|last|total))?",
+                    "name": "variable.other.tpl"
+                },
+                {
+                    "match": "(->|\\?->)\\s*([A-Za-z_][A-Za-z0-9_]*)(?=\\s*\\()",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.operator.class.tpl"
+                        },
+                        "2": {
+                            "name": "entity.name.function.method.tpl"
+                        }
+                    }
+                },
+                {
+                    "match": "(->|\\?->)\\s*([A-Za-z_][A-Za-z0-9_]*)",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.operator.class.tpl"
+                        },
+                        "2": {
+                            "name": "variable.other.property.tpl"
+                        }
+                    }
+                },
+                {
+                    "match": "([A-Z][A-Za-z0-9_\\\\]*)(::)",
+                    "captures": {
+                        "1": {
+                            "name": "entity.name.type.class.tpl"
+                        },
+                        "2": {
+                            "name": "keyword.operator.class.tpl"
+                        }
+                    }
+                },
+                {
+                    "match": "(\\|)\\s*([A-Za-z_][A-Za-z0-9_]*)",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.operator.filter.tpl"
+                        },
+                        "2": {
+                            "name": "support.function.filter.tpl"
+                        }
+                    }
+                },
+                {
+                    "match": "\\b(true|false|null)\\b",
+                    "name": "constant.language.tpl"
+                },
+                {
+                    "match": "\\b(fn|function|use|new|instanceof|match|as|and|or|not)\\b",
+                    "name": "keyword.other.tpl"
+                },
+                {
+                    "match": "\\b\\d+(\\.\\d+)?\\b",
+                    "name": "constant.numeric.tpl"
+                },
+                {
+                    "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(?=\\s*\\()",
+                    "name": "entity.name.function.tpl"
+                },
+                {
+                    "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(:)(?!:)",
+                    "captures": {
+                        "1": {
+                            "name": "entity.name.variable.parameter.named.tpl"
+                        },
+                        "2": {
+                            "name": "punctuation.separator.tpl"
+                        }
+                    }
+                },
+                {
+                    "match": "=>|===|!==|==|!=|<=|>=|&&|\\|\\||\\?\\?|[-+*/%.<>!?=]",
+                    "name": "keyword.operator.tpl"
+                },
+                {
+                    "begin": "\\(",
+                    "end": "\\)",
+                    "patterns": [
+                        {
+                            "include": "#php"
+                        }
+                    ]
+                },
+                {
+                    "begin": "\\[",
+                    "end": "\\]",
+                    "patterns": [
+                        {
+                            "include": "#php"
+                        }
+                    ]
+                }
+            ]
+        },
+        "strings": {
+            "patterns": [
+                {
+                    "name": "string.quoted.single.tpl",
+                    "begin": "'",
+                    "end": "'",
+                    "patterns": [
+                        {
+                            "match": "\\\\['\\\\]",
+                            "name": "constant.character.escape.tpl"
+                        }
+                    ]
+                },
+                {
+                    "name": "string.quoted.double.tpl",
+                    "begin": "\"",
+                    "end": "\"",
+                    "patterns": [
+                        {
+                            "match": "\\\\.",
+                            "name": "constant.character.escape.tpl"
+                        },
+                        {
+                            "name": "meta.interpolation.tpl",
+                            "begin": "\\{(?=\\$)",
+                            "end": "\\}",
+                            "patterns": [
+                                {
+                                    "include": "#php"
+                                }
+                            ]
+                        },
+                        {
+                            "match": "\\$[A-Za-z_][A-Za-z0-9_]*",
+                            "name": "variable.other.tpl"
+                        }
+                    ]
+                }
+            ]
+        }
+    }
+}

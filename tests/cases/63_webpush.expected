@@ -1,0 +1,81 @@
+
+== RFC 8291 test vector ==
+plaintext: When I grow up, I want to be a watermelon
+as_public: BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8
+ecdh_secret: kyrL1jIIOHEzg3sM2ZWRHDRB62YACZhhSlknJ672kSs
+ecdh from the other side agrees: true
+body: DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN
+equals the RFC body: true
+decrypted: When I grow up, I want to be a watermelon
+
+== round trips ==
+0 bytes -> 110 bytes, decrypts: true
+11 bytes -> 121 bytes, decrypts: true
+3000 bytes -> 3110 bytes, decrypts: true
+fresh key and salt per message: true
+wrong auth: RuntimeException: Web Push message does not decrypt (wrong keys or a damaged message)
+flipped byte: RuntimeException: Web Push message does not decrypt (wrong keys or a damaged message)
+too large: LengthException: Web Push payload too large: at most 4079 bytes (push services accept ~4 KB)
+bad point: RuntimeException: ECDH failed: invalid public key
+AES-256-GCM too: true
+
+== VAPID ==
+mismatched keys: VAPID keys: the public key does not belong to the private key
+new key pair: 65 + 32 bytes
+header shape: vapid t=<jwt>, k=BAKJxVpcMJ3Xfg0pUL9eyxz2HYSBrcLEC_6IuFOd2pn08y4zoGJfm_y3XClST15f_jDMpApH2IRCvarzJzW6vzI
+jwt header: {"alg":"ES256","typ":"JWT"}
+claims: aud=https://fcm.googleapis.com sub=mailto:push-test@example.com exp in 12 h: true
+signature: 64 bytes (r || s)
+cached per origin: true, another origin: true
+
+== subscriptions ==
+parsed: endpoint /push/browser-1, p256dh 65 bytes, auth 16 bytes
+plain endpoint: {"endpoint":"https:\/\/ntfy.example.com\/upAbc?up=1","p256dh":null,"auth":null}
+"{\"endpoint\":\"ftp:\/\/x\"}" -> NULL
+"{\"keys\":{}}" -> NULL
+"not json" -> NULL
+"{\"endpoint\":\"https:\/\/x\",\"keys\":{\"p256dh\":\"AAAA\",\"auth\":\"BBBB\"}}" -> NULL
+
+== sending to the fake push service ==
+result: {"token":"/push/browser-1","platform":"web","ok":true,"status":201,"id":null,"error":null}
+service got: {"path":"/push/browser-1","encoding":"aes128gcm","content_type":"application/octet-stream","ttl":"60","urgency":"high","topic":"greeting","vapid":"ok","sub":"mailto:push-test@example.com","payload":"{\"title\":\"Hello\",\"body\":\"from phpn ✓\"}"}
+result: {"token":"/push/browser-1","platform":"web","ok":true,"status":201,"id":null,"error":null}
+service got: {"path":"/push/browser-1","encoding":"aes128gcm","content_type":"application/octet-stream","ttl":"2419200","urgency":null,"topic":null,"vapid":"ok","sub":"mailto:push-test@example.com","payload":"plain text payload"}
+web /push/browser-1 user 7
+android /push/unifiedpush-plain user 7
+web /push/gone user 8
+android fcm-token-1 user 7
+platform guesses: web web ios
+result: {"token":"/push/browser-1","platform":"web","ok":true,"status":201,"id":null,"error":null}
+service got: {"path":"/push/browser-1","encoding":"aes128gcm","content_type":"application/octet-stream","ttl":"2419200","urgency":null,"topic":"task-3","vapid":"ok","sub":"mailto:push-test@example.com","payload":"{\"title\":\"Due today\",\"body\":\"Pay rent\",\"data\":{\"task\":3},\"url\":\"/task/3\",\"tag\":\"task-3\"}"}
+result: {"token":"/push/unifiedpush-plain","platform":"android","ok":true,"status":201,"id":null,"error":null}
+service got: {"path":"/push/unifiedpush-plain","encoding":"","content_type":"application/json","ttl":"2419200","urgency":null,"topic":null,"vapid":"ok","sub":"mailto:push-test@example.com","payload":"{\"title\":\"Plain\",\"body\":\"unencrypted\"}"}
+result: {"token":"/push/gone","platform":"web","ok":false,"status":410,"id":null,"error":"Unsubscribed"}
+service got: {"path":"/push/gone","encoding":"aes128gcm","content_type":"application/octet-stream","ttl":"2419200","urgency":null,"topic":null,"vapid":"ok","sub":"mailto:push-test@example.com","payload":"{\"title\":\"\",\"body\":\"expired\"}"}
+gone endpoint unregistered: true
+result: {"token":"/push/browser-1","platform":"web","ok":true,"status":201,"id":null,"error":null}
+service got: {"path":"/push/browser-1","encoding":"aes128gcm","content_type":"application/octet-stream","ttl":"2419200","urgency":null,"topic":null,"vapid":"none","sub":null,"payload":"no VAPID"}
+
+== fake driver ==
+web /push/browser-1: {"title":"Fake","body":"recorded","data":{"n":1}}
+android /push/unifiedpush-plain: {"title":"Fake","body":"recorded","data":{"n":1}}
+android fcm-token-1: {"message":{"token":"fcm-token-1","notification":{"title":"Fake","body":"recorded"},"data":{"n":"1"}}}
+
+== device route ==
+POST 201 {"token":"https://push.example.net/send/xyz","platform":"web"}
+POST 201 {"token":"https://push.example.net/send/xyz","platform":"android"}
+POST 422 {"error":"Validation failed","errors":{"token":"invalid Web Push subscription"}}
+[{"token":"https:\/\/push.example.net\/send\/xyz","platform":"android","user_id":"u-1"}]
+DELETE 204, left: 0
+
+== client ==
+platform known: true
+NULL
+string(16) "stand-in-token-1"
+{"type":"token","token":"stand-in-token-1"}
+string(16) "stand-in-token-1"
+{"type":"message","title":"Due today","body":"Pay rent","data":{"task":3},"url":"/task/3","payload":"{\"title\":\"Due today\",\"body\":\"Pay rent\",\"data\":{\"task\":3},\"url\":\"/task/3\"}"}
+{"type":"message","title":"","body":"just text","data":[],"url":null,"payload":"just text"}
+{"type":"open","title":"FCM style","body":"b","data":{"k":"v"},"url":null,"payload":"{\"notification\":{\"title\":\"FCM style\",\"body\":\"b\"},\"data\":{\"k\":\"v\"}}"}
+{"type":"message","title":"T","body":"B","data":{"extra":1},"url":null,"payload":"{\"title\":\"T\",\"body\":\"B\",\"extra\":1}"}
+{"type":"error","error":"no UnifiedPush distributor"}

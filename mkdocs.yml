@@ -52,6 +52,9 @@ nav:
       - Gestures: ui/gestures.md
       - Internationalization (i18n): ui/i18n.md
       - Notifications: ui/notifications.md
+      - Text input and IME: ui/text-input.md
+      - Accessibility: ui/accessibility.md
+      - Right to left: ui/rtl.md
       - Low level (Phpn\Ui): ui/phpn-ui.md
   - Network:
       - HTTP client: network/http.md
@@ -63,6 +66,7 @@ nav:
       - server.php: server/server.md
       - HTTP server (PHP API): server/http-server.md
       - Database: server/database.md
+      - Query builder: server/query-builder.md
       - Authentication and security: server/auth.md
       - Background jobs (queue): server/queue-jobs.md
       - Task scheduler: server/scheduler.md
@@ -86,6 +90,9 @@ nav:
       - Errors and stack traces: tools/errors.md
       - Packages: tools/packages.md
       - Editor and CI: tools/editor.md
+      - Language server: tools/lsp.md
+      - Debugging: tools/debugging.md
+      - Profiling and doctor: tools/profiling.md
   - Internals:
       - Architecture: internals/architecture.md
       - Runtime: internals/runtime.md

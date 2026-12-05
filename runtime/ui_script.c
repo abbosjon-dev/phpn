@@ -14,6 +14,16 @@
  *   clipboard TEXT                              put TEXT on the clipboard (the system one on desktop backends)
  *   wait MS | resize W H | shot FILE.png | back | close
  *   mark NAME                                   prints "[ui] mark NAME" (stderr, and the file PHPN_UI_MARKS if set)
+ *   rclick X Y                                  right (secondary) mouse button click: down + up with button 3
+ *   longpress X Y [MS]                          touch press held MS ms (default 600), then released
+ *   drop X Y PATH...                            files dropped from the OS at X Y ("dragover", then "drop")
+ *   compose TEXT [CARET]                        IME composition: TEXT is the preedit ("" cancels), CARET in chars
+ *   commit TEXT                                 IME commit: ends the composition, TEXT is typed
+ *   dump WHAT                                   asks the app to print state to stdout: a11y (the semantic tree),
+ *                                               a11y-json (the tree as a platform bridge gets it, one line),
+ *                                               ime (the caret rect reported to the input method)
+ *   a11y ACTION LABEL|#ID                       an assistive technology action on a node: tap, focus, set=VALUE,
+ *                                               increment, decrement, dismiss
  * Headless: the UI (animations, timers, toasts, long press, fling velocity — __ui_now) sees time move only with
  * "wait MS" (stepped frame by frame, as the event loop asks) and swipe steps, so a run does the same thing on a fast
  * machine, a busy CI runner or under qemu; "wait" also sleeps the same real time, so real I/O keeps going.
@@ -42,6 +52,8 @@ static struct { int i, n; double x1, y1, x2, y2, step, next_at; } sw;
 static double wait_left = 0;  /* virtual clock: milliseconds of "wait" left */
 static double wait_until = 0; /* real clock: end of the "wait" (ms) */
 static double clock_ms = 0;   /* virtual time since the start */
+static Value after;           /* longpress: the "up" sent once the hold time has passed */
+static bool has_after = false;
 
 static double now_ms(void) {
     struct timeval tv;
@@ -122,6 +134,7 @@ bool ui_script_start(const UiScriptHost *h) {
     if (!path || !*path) return false;
     if (!(script = fopen(path, "r"))) phpn_throwf(&cls_Error, "UI: failed to open script: %s", path);
     phpn_gc_add_root(&pending, sizeof pending);
+    phpn_gc_add_root(&after, sizeof after);
     active = true;
     return true;
 }
@@ -155,6 +168,7 @@ Value ui_script_poll(int timeout_ms, int *wait_ms) {
         }
         wait_until = 0;
     }
+    if (has_after) { has_after = false; return after; }
     if (sw.n > 0) {
         if (!host.virtual_clock) {
             double left = sw.next_at - now_ms();
@@ -196,6 +210,79 @@ Value ui_script_poll(int timeout_ms, int *wait_ms) {
             sw.step = ms / sw.n;
             sw.next_at = now_ms() + sw.step;
             return pointer("down", sw.x1, sw.y1);
+        }
+        if (!strcmp(cmd, "rclick")) { /* rclick X Y — secondary button (context menu) */
+            sscanf(rest, "%lf %lf", &a, &b);
+            Value e = pointer("down", a, b);
+            ui_script_set(e, "button", phpn_int(3));
+            pending = pointer("up", a, b);
+            ui_script_set(pending, "button", phpn_int(3));
+            has_pending = true;
+            return e;
+        }
+        if (!strcmp(cmd, "longpress")) { /* longpress X Y [MS] — a touch held still */
+            double ms = 600;
+            sscanf(rest, "%lf %lf %lf", &a, &b, &ms);
+            Value e = pointer("down", a, b);
+            ui_script_set(e, "touch", phpn_bool(true));
+            after = pointer("up", a, b);
+            ui_script_set(after, "touch", phpn_bool(true));
+            has_after = true;
+            if (host.virtual_clock) wait_left = ms;
+            else wait_until = now_ms() + ms;
+            return e;
+        }
+        if (!strcmp(cmd, "drop")) { /* drop X Y PATH... — OS file drop */
+            int n = 0;
+            sscanf(rest, "%lf %lf %n", &a, &b, &n);
+            Value paths = phpn_arr(4);
+            char buf[4096];
+            snprintf(buf, sizeof buf, "%s", rest + n);
+            for (char *t = strtok(buf, " \t"); t; t = strtok(NULL, " \t")) phpn_arr_push(paths.a, phpn_str_cstr(t));
+            Value e = ui_script_event("dragover");
+            ui_script_set(e, "x", phpn_float(a));
+            ui_script_set(e, "y", phpn_float(b));
+            pending = ui_script_event("drop");
+            ui_script_set(pending, "x", phpn_float(a));
+            ui_script_set(pending, "y", phpn_float(b));
+            ui_script_set(pending, "paths", paths);
+            has_pending = true;
+            return e;
+        }
+        if (!strcmp(cmd, "compose")) { /* compose TEXT [CARET] — IME preedit; a trailing number is the caret */
+            char buf[4096];
+            snprintf(buf, sizeof buf, "%s", rest);
+            long caret = -1;
+            char *sp = strrchr(buf, ' ');
+            if (sp && sp[1]) {
+                char *end;
+                long c = strtol(sp + 1, &end, 10);
+                if (!*end) { caret = c; *sp = 0; }
+            }
+            if (!strcmp(buf, "\"\"")) buf[0] = 0;
+            Value e = ui_script_event("compose");
+            ui_script_set(e, "text", phpn_str_cstr(buf));
+            ui_script_set(e, "caret", phpn_int(caret));
+            return e;
+        }
+        if (!strcmp(cmd, "commit")) return key_event(NULL, rest, false, false, false);
+        if (!strcmp(cmd, "dump")) {
+            Value e = ui_script_event("dump");
+            ui_script_set(e, "what", phpn_str_cstr(rest));
+            return e;
+        }
+        if (!strcmp(cmd, "a11y")) { /* a11y ACTION TARGET — TARGET: a label, or #ID */
+            char act[64] = "";
+            int n = 0;
+            sscanf(rest, "%63s %n", act, &n);
+            Value e = ui_script_event("a11y");
+            char *eq = strchr(act, '=');
+            if (eq) { *eq = 0; ui_script_set(e, "value", phpn_str_cstr(eq + 1)); }
+            ui_script_set(e, "action", phpn_str_cstr(act));
+            const char *t = rest + n;
+            if (t[0] == '#') ui_script_set(e, "id", phpn_int(atoll(t + 1)));
+            else ui_script_set(e, "label", phpn_str_cstr(t));
+            return e;
         }
         if (!strcmp(cmd, "pinch")) { /* pinch X Y SCALE — two-finger zoom (touch screens) */
             double scale = 1;

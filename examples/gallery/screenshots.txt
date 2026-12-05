@@ -50,3 +50,40 @@ key Escape
 tap 50 728
 wait 300
 shot /tmp/claude-0/gallery/basics-dark.png
+tap 250 728
+wait 300
+swipe 200 600 200 200 300
+wait 800
+tap 313 429
+wait 500
+tap 200 523
+wait 600
+tap 200 160
+text Bread, milk
+key Enter
+text Call the bank
+rclick 120 150
+wait 300
+shot /tmp/claude-0/gallery/text-dark.png
+key Escape
+back
+wait 400
+tap 200 573
+wait 600
+down 42 214
+wait 100
+move 42 230
+move 42 260
+move 42 290
+move 42 310
+wait 300
+shot /tmp/claude-0/gallery/reorder-dark.png
+up 42 310
+wait 400
+back
+wait 400
+tap 200 623
+wait 600
+shot /tmp/claude-0/gallery/rtl-dark.png
+back
+wait 400

@@ -533,9 +533,10 @@ final class TplCompiler
         'empty_state' => 'EmptyState', 'image' => 'Image', 'progress' => 'Progress', 'icon' => 'Icon',
         'tabs' => 'Tabs', 'tab' => 'Tab', 'bottom_nav' => 'BottomNav', 'nav_item' => 'NavItem', 'dialog' => 'Dialog',
         'sheet' => 'Sheet', 'dropdown' => 'Dropdown', 'date_picker' => 'DatePicker', 'grid' => 'Grid', 'image_card' => 'ImageCard',
+        'textarea' => 'TextArea', 'item' => 'MenuItem', 'handle' => 'DragHandle',
     ];
     /** widgets whose text is written inside them: {text}Hello {$name}{/text} */
-    private const TEXTUAL = ['text', 'title', 'button'];
+    private const TEXTUAL = ['text', 'title', 'button', 'item'];
     /** tags that are never closed */
     private const VOID = ['props', 'state', 'use', 'provide', 'route', 'middleware', 'get', 'post', 'put', 'patch', 'delete',
         'ws', 'include', 'extends', 'else', 'elseif', 'foreachelse', 'empty', 'slot', 'every', 'csrf'];
@@ -763,7 +764,9 @@ final class TplCompiler
      * is a string: `icon=search`, `name=title`, even when the script has a function with that name.
      */
     private const EVENTS = ['tap' => 1, 'hold' => 1, 'swipe' => 1, 'refresh' => 1, 'click' => 1, 'change' => 1, 'enter' => 1,
-        'blur' => 1, 'close' => 1];
+        'blur' => 1, 'close' => 1, 'submit' => 1, 'drop' => 1, 'files' => 1, 'reorder' => 1];
+    /** callback attributes whose {action} gets named parameters instead of $value */
+    private const ACTION_PARAMS = ['reorder' => ['from', 'to']];
 
     /** does attribute $k (of a widget, or a component prop of type $type) take a function? */
     private static function isCallbackAttr(string $k, ?string $type = null): bool
@@ -780,9 +783,12 @@ final class TplCompiler
      * a bare word is a string — except in a callback attribute ($callback), where the name of a {script} function
      * is that function.
      */
-    private function attrPhp(array $v, bool $callback = false): string
+    private function attrPhp(array $v, bool $callback = false, string $attr = ''): string
     {
         [$kind, $code] = $v;
+        if ($kind === 'action' && isset(self::ACTION_PARAMS[$attr])) {
+            return $this->action($code, self::ACTION_PARAMS[$attr]);
+        }
         if ($kind === 'flag') {
             return 'true';
         }
@@ -798,27 +804,30 @@ final class TplCompiler
         return $this->e($code);
     }
 
-    /** {code} -> closure; $value — the value passed by the widget (input text, checkbox state) */
-    private function action(string $code): string
+    /** {code} -> closure; $value — the value passed by the widget (input text, checkbox state); $params: other names */
+    private function action(string $code, array $params = ['value']): string
     {
         $saved = $this->locals;
-        $this->locals['value'] = true;
+        foreach ($params as $pn) {
+            $this->locals[$pn] = true;
+        }
         $stmts = array_values(array_filter(array_map('trim', Expr::splitTop($code, ';')), fn ($x) => $x !== ''));
         $php = array_map(fn ($s) => $this->e($s), $stmts);
         $this->locals = $saved;
+        $sig = implode(', ', array_map(fn ($pn) => "\$$pn = null", $params));
         if (count($php) === 1 && !preg_match('/^(echo|print|if|foreach|for|while|unset|return|global|static)\b/', $stmts[0])) {
-            return "fn (\$value = null) => {$php[0]}";
+            return "fn ($sig) => {$php[0]}";
         }
-        $use = $this->uses($code);
-        return 'function ($value = null)' . $use . ' { ' . implode('; ', $php) . '; }';
+        $use = $this->uses($code, [], $params);
+        return "function ($sig)" . $use . ' { ' . implode('; ', $php) . '; }';
     }
 
     /** use(...) for the closure — the local variables it uses */
-    private function uses(string $code, array $extra = []): string
+    private function uses(string $code, array $extra = [], array $params = ['value']): string
     {
         $vars = array_keys(array_intersect_key(Expr::vars($code), $this->locals));
         $vars = array_values(array_unique(array_merge($vars, $extra)));
-        $vars = array_filter($vars, fn ($v) => $v !== 'value' && $v !== 'this');
+        $vars = array_filter($vars, fn ($v) => !in_array($v, $params, true) && $v !== 'value' && $v !== 'this');
         return $vars ? ' use ($' . implode(', $', $vars) . ')' : '';
     }
 
@@ -1089,10 +1098,27 @@ final class TplCompiler
                 $props['bind'] = 'function ($value)' . $this->uses($v[1]) . " { $target = \$value; }";
                 continue;
             }
-            $props[$k] = $this->attrPhp($v, self::isCallbackAttr($k));
+            $props[$k] = $this->attrPhp($v, self::isCallbackAttr($k), $k);
         }
         $code = '';
         $kidsVar = '[]';
+        // {menu}{item ...}{/menu} inside a widget: its context menu (right click / long press), not a child
+        $menu = null;
+        $rest = [];
+        foreach ($nd['kids'] as $kd) {
+            if ($kd['type'] === 'tag' && $kd['name'] === 'menu') {
+                $menu = array_merge($menu ?? [], $kd['kids']);
+            } else {
+                $rest[] = $kd;
+            }
+        }
+        if ($menu !== null) {
+            $mv = '$__menu' . (++$this->uid);
+            $items = array_values(array_filter($menu, fn ($k) => !($k['type'] === 'text' && trim($k['s']) === '')));
+            $code .= "$pad$mv = [];\n" . $this->ui($items, $mv, $sfx, $ind);
+            $props['menu'] = $mv;
+            $nd['kids'] = $rest;
+        }
         $kids = array_values(array_filter($nd['kids'], fn ($k) => !($k['type'] === 'text' && trim($k['s']) === '')));
         if (in_array($name, self::TEXTUAL, true) && $kids && !isset($props['text'])) {
             $tv = '$__txt' . (++$this->uid);
@@ -1258,7 +1284,7 @@ final class TplCompiler
         }
         foreach ($named as $kk => $vv) {
             if ($kk !== 'key') {
-                $props[$kk] = $this->attrPhp($vv, self::isCallbackAttr($kk));
+                $props[$kk] = $this->attrPhp($vv, self::isCallbackAttr($kk), $kk);
             }
         }
         $code = "$pad\$__t$id = " . $this->e($expr) . ";\n$pad\$__keys$id = array_keys(\$__t$id);\n$pad\$__t$id = array_values(\$__t$id);\n";

@@ -47,7 +47,25 @@ static uint64_t hashb(const char *s, size_t n) {
 }
 
 /* compile "/pattern/flags" (with a cache) */
+/* preg_last_error(): PREG_NO_ERROR, INTERNAL (bad pattern), BACKTRACK_LIMIT, RECURSION_LIMIT, BAD_UTF8, BAD_UTF8_OFFSET, JIT_STACKLIMIT */
+static int preg_err;
+static Regex *compile_(Value pat, const char *fn);
 static Regex *compile(Value pat, const char *fn) {
+    preg_err = 0;
+    Regex *r = compile_(pat, fn);
+    if (!r) preg_err = 1;
+    return r;
+}
+PHPN_BUILTIN(preg_last_error) { (void)self_; (void)argc; (void)argv; return phpn_int(preg_err); }
+PHPN_BUILTIN(preg_last_error_msg) {
+    (void)self_; (void)argc; (void)argv;
+    static const char *msgs[] = {"No error", "Internal error", "Backtrack limit exhausted", "Recursion limit exhausted",
+        "Malformed UTF-8 characters, possibly incorrectly encoded", "The offset did not correspond to the beginning of a valid UTF-8 code point",
+        "JIT stack limit exhausted"};
+    return phpn_str_cstr(msgs[preg_err >= 0 && preg_err <= 6 ? preg_err : 1]);
+}
+
+static Regex *compile_(Value pat, const char *fn) {
     static Regex *last; /* the same pattern as the previous call (a loop): no hashing */
     pat = S(pat);
     if (last && last->klen == pat.len && memcmp(last->key, pat.s->data, pat.len) == 0) return last;
@@ -159,7 +177,9 @@ static int run(Regex *re, Value subj, size_t off, uint32_t opts, Match *m) {
         m->rc = pcre2_match(re->code, (PCRE2_SPTR)subj.s->data, subj.len, off, opts, m->md, ctx);
     m->ov = pcre2_get_ovector_pointer(m->md);
     if (m->rc < -1) {
-        if (m->rc == PCRE2_ERROR_UTF8_ERR1 || (m->rc <= PCRE2_ERROR_UTF8_ERR1 && m->rc >= PCRE2_ERROR_UTF8_ERR21)) phpn_warn("Malformed UTF-8 characters, possibly incorrectly encoded");
+        preg_err = m->rc == PCRE2_ERROR_MATCHLIMIT ? 2 : m->rc == PCRE2_ERROR_DEPTHLIMIT ? 3 : m->rc == PCRE2_ERROR_BADUTFOFFSET ? 5
+                 : m->rc == PCRE2_ERROR_JIT_STACKLIMIT ? 6 : (m->rc <= PCRE2_ERROR_UTF8_ERR1 && m->rc >= PCRE2_ERROR_UTF8_ERR21) ? 4 : 1;
+        /* like PHP: no warning, the code is available through preg_last_error() */
         return -2;
     }
     return m->rc;

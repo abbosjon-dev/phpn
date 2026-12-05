@@ -48,7 +48,7 @@ after deleting Ann (cascade / set null): 2 editor: [null,null]
 columns: id user_id title slug content views published price meta created_at updated_at deleted_at rating category editor_id published_at lang
 indexes: posts_category_index posts_slug_unique posts_user_id_created_at_index
 new row: {"id":3,"user_id":2,"title":"By Bob","slug":"by-bob","content":null,"views":0,"published":false,"price":0,"meta":null,"created_at":1000,"updated_at":1000,"deleted_at":null,"rating":0,"category":null,"editor_id":null,"published_at":null,"lang":null}
-SQLite cannot add a foreign key to the existing table posts: add it with the new column (foreignId()->constrained())
+SQLite: after rebuilding posts, rows of posts reference missing rows of users
 foreign key broken(user_id): the referenced table is missing (->on('users') or ->constrained())
 
 -- rename / drop
@@ -74,27 +74,27 @@ drop missing: error
   CREATE UNIQUE INDEX `posts_slug_unique` ON `posts` (`slug`);
   CREATE INDEX `posts_user_id_created_at_index` ON `posts` (`user_id`, `created_at`)
 [pgsql alter]
-  ALTER TABLE "posts" ADD COLUMN "category_id" BIGINT NULL;
-  ALTER TABLE "posts" ADD PRIMARY KEY ("id", "user_id");
-  ALTER TABLE "posts" ADD CONSTRAINT "posts_owner_fk" FOREIGN KEY ("owner_id") REFERENCES "people" ("uid") ON DELETE RESTRICT ON UPDATE CASCADE;
-  ALTER TABLE "posts" ADD CONSTRAINT "posts_category_id_foreign" FOREIGN KEY ("category_id") REFERENCES "categories" ("id") ON DELETE SET NULL;
+  DROP INDEX "posts_slug_unique";
+  DROP INDEX "posts_user_id_created_at_index";
+  ALTER TABLE "posts" DROP CONSTRAINT "posts_user_id_foreign";
   ALTER TABLE "posts" RENAME COLUMN "body" TO "content";
   ALTER TABLE "posts" DROP COLUMN "views";
   ALTER TABLE "posts" DROP COLUMN "meta";
-  DROP INDEX "posts_slug_unique";
-  DROP INDEX "posts_user_id_created_at_index";
-  ALTER TABLE "posts" DROP CONSTRAINT "posts_user_id_foreign"
+  ALTER TABLE "posts" ADD COLUMN "category_id" BIGINT NULL;
+  ALTER TABLE "posts" ADD PRIMARY KEY ("id", "user_id");
+  ALTER TABLE "posts" ADD CONSTRAINT "posts_owner_fk" FOREIGN KEY ("owner_id") REFERENCES "people" ("uid") ON DELETE RESTRICT ON UPDATE CASCADE;
+  ALTER TABLE "posts" ADD CONSTRAINT "posts_category_id_foreign" FOREIGN KEY ("category_id") REFERENCES "categories" ("id") ON DELETE SET NULL
 [mysql alter]
-  ALTER TABLE `posts` ADD COLUMN `category_id` BIGINT UNSIGNED NULL;
-  ALTER TABLE `posts` ADD PRIMARY KEY (`id`, `user_id`);
-  ALTER TABLE `posts` ADD CONSTRAINT `posts_owner_fk` FOREIGN KEY (`owner_id`) REFERENCES `people` (`uid`) ON DELETE RESTRICT ON UPDATE CASCADE;
-  ALTER TABLE `posts` ADD CONSTRAINT `posts_category_id_foreign` FOREIGN KEY (`category_id`) REFERENCES `categories` (`id`) ON DELETE SET NULL;
+  ALTER TABLE `posts` DROP INDEX `posts_slug_unique`;
+  ALTER TABLE `posts` DROP INDEX `posts_user_id_created_at_index`;
+  ALTER TABLE `posts` DROP FOREIGN KEY `posts_user_id_foreign`;
   ALTER TABLE `posts` RENAME COLUMN `body` TO `content`;
   ALTER TABLE `posts` DROP COLUMN `views`;
   ALTER TABLE `posts` DROP COLUMN `meta`;
-  ALTER TABLE `posts` DROP INDEX `posts_slug_unique`;
-  ALTER TABLE `posts` DROP INDEX `posts_user_id_created_at_index`;
-  ALTER TABLE `posts` DROP FOREIGN KEY `posts_user_id_foreign`
+  ALTER TABLE `posts` ADD COLUMN `category_id` BIGINT UNSIGNED NULL;
+  ALTER TABLE `posts` ADD PRIMARY KEY (`id`, `user_id`);
+  ALTER TABLE `posts` ADD CONSTRAINT `posts_owner_fk` FOREIGN KEY (`owner_id`) REFERENCES `people` (`uid`) ON DELETE RESTRICT ON UPDATE CASCADE;
+  ALTER TABLE `posts` ADD CONSTRAINT `posts_category_id_foreign` FOREIGN KEY (`category_id`) REFERENCES `categories` (`id`) ON DELETE SET NULL
 [sqlite alter] ALTER TABLE "posts" ADD COLUMN "user_id" INTEGER NULL REFERENCES "users" ("id")
 Schema: unsupported database driver 'oracle' (sqlite, pgsql, mysql)
 

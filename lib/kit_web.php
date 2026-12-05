@@ -1,10 +1,10 @@
 <?php
 // phpn kit (server): db(), abort(), view(), broadcast(), session(), auth(), csrf_token(), csrf_field()
 
-/** default database: new Server(db: '...') or PHPN_DB, otherwise app.db (SQLite) */
+/** default database: new Server(db: '...') or PHPN_DB / DATABASE_URL / DB_CONNECTION + DB_HOST ..., otherwise app.db (SQLite) */
 function db(): \Phpn\Web\Db
 {
-    return \Phpn\Web\Db::$default ?? \Phpn\Web\Db::connect(getenv('PHPN_DB') ?: 'app.db');
+    return \Phpn\Web\Db::$default ?? \Phpn\Web\Db::connect(getenv('PHPN_DB') ?: (\Phpn\Web\Db::envDsn() ?? 'app.db'));
 }
 
 /** stop the request with an error: abort(404), abort(403, 'Access denied') */

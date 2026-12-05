@@ -19,6 +19,8 @@ final class Driver
     /** phpn test: always link lib/Test.php (and the server test helpers when the program uses the server) */
     public bool $testMode = false;
     public array $extraCflags = [];
+    /** phpn debug: the program's C gets `#line` directives and -g, and is kept next to the binary (<output>.c) */
+    public bool $debug = false;
     public bool $verbose = false;
     public bool $useUi = false;
     /** web: PNG for the installable app's icons (default: phpn.json "icon", then icon.png in the project, then a generated one) */
@@ -102,9 +104,17 @@ final class Driver
             'libs' => ['-lcrypto'], 'cflags' => ['-DPHPN_SIGN_OPENSSL'],
             'android' => ['dir' => 'mbedtls', 'a' => 'libmbedtls_all.a', 'script' => 'tools/build-mbedtls.sh <mbedtls-source>']],
         // server-side push notifications (FCM HTTP v1, APNs): lib/Push.php
-        'push' => ['title' => 'push notifications (server)', 'detect' => '/Phpn\\\\Push\\b/', 'lib' => ['lib/Push.php'], 'requires' => ['web', 'fetch', 'sign']],
+        'push' => ['title' => 'push notifications (server)', 'detect' => '/Phpn\\\\Push\\b/', 'lib' => ['lib/Push.php'], 'requires' => ['web', 'fetch', 'sign', 'queue']],
         // notify(title, body): a local notification (Android, iOS, web, desktop) — runtime/mod_notify.c + the UI backends
         'notify' => ['title' => 'local notifications', 'detect' => '/(?<![\\w$>:\\\\])(?<!function )notify\\s*\\(/', 'c' => ['mod_notify.c']],
+        // receiving remote pushes in an app: push_subscribe(), on_push() — runtime/mod_push.c (web Push API, Android
+        // UnifiedPush receiver runtime/android/push/, iOS APNs in runtime/ios/main.m) + lib/kit_push.php
+        'push_client' => ['title' => 'push notifications (app)', 'detect' => '/(?<![\\w$>:\\\\])(?<!function )(push_subscribe|push_token|push_platform|on_push)\\s*\\(/',
+            'c' => ['mod_push.c'], 'lib' => ['lib/kit_push.php'], 'requires' => ['loop']],
+        // DateTime, DateTimeImmutable, DateTimeZone, DateInterval, DatePeriod, date_create() ... (lib/DateTime.php; C part: runtime/datetime.c)
+        'datetime' => ['title' => 'DateTime classes', 'detect' => '/\\b(DateTime(Immutable|Zone|Interface)?|DateInterval|DatePeriod|Date\\w*Exception|date_(create\\w*|diff|add|sub|format|modify|interval_\\w+|timestamp_\\w+|timezone_\\w+|offset_get|date_set|time_set|isodate_set|get_last_errors)|timezone_\\w+)\\b/', 'lib' => ['lib/DateTime.php']],
+        // unserialize(): objects of unknown (or not allowed) classes become __PHP_Incomplete_Class (lib/serialize.php)
+        'serialize' => ['title' => 'unserialize()', 'detect' => '/\\bunserialize\\s*\\(/', 'lib' => ['lib/serialize.php']],
         'tpl' => ['title' => 'template modifiers', 'detect' => '/\\b__tpl_(m_\\w+|e)\\s*\\(/', 'lib' => ['lib/tpl.php'], 'requires' => ['url']],
     ];
 
@@ -130,7 +140,7 @@ final class Driver
             'x11' => [['ui_x11.c', 'ui_image.c', 'ui_script.c'], ['-lX11', '-lcairo']],
             'headless' => [['ui_soft.c', 'ui_image.c', 'ui_script.c', 'ui_headless.c'], []],
             'android' => [['ui_soft.c', 'ui_image.c', 'ui_android.c'], ['-landroid']],
-            'win32' => [['ui_soft.c', 'ui_image.c', 'ui_script.c', 'ui_win32.c'], ['-lgdi32', '-luser32', '-mwindows', '-mconsole']],
+            'win32' => [['ui_soft.c', 'ui_image.c', 'ui_script.c', 'ui_win32.c'], ['-lgdi32', '-luser32', '-limm32', '-lshell32', '-mwindows', '-mconsole']],
             'cocoa' => [['ui_soft.c', 'ui_image.c', 'ui_script.c', 'ui_cocoa.m'], ['-framework', 'Cocoa']],
             'web' => [['ui_soft.c', 'ui_image.c', 'ui_web.c'], []],
             'ios' => [['ui_soft.c', 'ui_image.c', 'ui_ios.m'], ['-framework', 'UIKit', '-framework', 'QuartzCore', '-framework', 'UserNotifications']],
@@ -226,6 +236,20 @@ final class Driver
             }
         }
         return [];
+    }
+
+    /** PDO drivers to link besides the detected ones: PHPN_PDO=pgsql,mysql and phpn.json "pdo": ["pgsql"] */
+    private function extraPdoDrivers(string $file): array
+    {
+        $out = array_filter(array_map('trim', explode(',', (string)getenv('PHPN_PDO'))));
+        $json = self::projectRootFor($file) . '/phpn.json';
+        if (is_file($json)) {
+            $cfg = json_decode((string)file_get_contents($json), true);
+            if (is_array($cfg) && isset($cfg['pdo'])) {
+                $out = array_merge($out, (array)$cfg['pdo']);
+            }
+        }
+        return array_values(array_unique(array_map('strval', $out)));
     }
 
     private function enableModule(string $name): void
@@ -426,6 +450,15 @@ final class Driver
         if ($this->testMode) {
             $this->enableModule(isset($this->modules['web']) ? 'test_web' : 'test');
         }
+        // PDO drivers whose DSN is not in the source (PHPN_DB / DB_URL from the environment): phpn.json "pdo": ["pgsql", "mysql"]
+        // or PHPN_PDO=pgsql,mysql at build time — linked on native builds only (other targets have SQLite)
+        if (isset($this->modules['pdo']) && $this->target === 'native') {
+            foreach ($this->extraPdoDrivers($file) as $drv) {
+                if (in_array($drv, ['sqlite', 'pgsql', 'mysql'], true)) {
+                    $this->enableModule('pdo_' . $drv);
+                }
+            }
+        }
         if (isset($this->modules['pdo']) && !isset($this->modules['pdo_pgsql']) && !isset($this->modules['pdo_mysql'])) {
             $this->enableModule('pdo_sqlite'); // keeps the old behavior even when the DSN is in a variable
         }
@@ -462,6 +495,7 @@ final class Driver
         $gen = new CodeGen($file);
         $gen->files = $exp->files;
         $gen->modules = array_keys($this->modules);
+        $gen->lineDirectives = $this->debug;
         foreach ($exp->files as $i => $f) {
             if (isset($this->strictFiles[$f])) {
                 $gen->strictFiles[$i] = true;
@@ -529,6 +563,11 @@ final class Driver
         $buildDir = $this->cacheDir() . '/build';
         @mkdir($buildDir, 0777, true);
         $cFile = $buildDir . '/' . md5($file . microtime()) . '.c';
+        if ($this->debug) {
+            require_once __DIR__ . '/Tools/Debug.php';
+            $cFile = (realpath(dirname($output)) ?: dirname($output)) . '/' . basename($output) . '.c';
+            $c = \Phpn\Tools\Debug::finishC($c, $cFile);
+        }
         $app = null;
         if ($this->target === 'web' && str_ends_with(strtolower($output), '.html') && !getenv('PHPN_WEB_NODE')) {
             $app = $this->webAppInfo($file);
@@ -560,6 +599,9 @@ final class Driver
                 if ($this->appOptLevel !== null) {
                     $flags[1] = $this->appOptLevel;
                 }
+                if ($this->debug) {
+                    $flags[] = '-g';
+                }
                 $cmd = array_merge([$this->cc], $flags, ['-w', '-I', $this->root . '/runtime', $cFile], $objs,
                     ['-o', $out], $this->linkFlags());
                 $this->run($cmd, 'C compilation failed (this is a phpn bug — please report it with the source file)');
@@ -578,7 +620,9 @@ final class Driver
                 @unlink($this->webShell);
                 $this->webShell = null;
             }
-            if (!getenv('PHPN_KEEP_C')) {
+            if ($this->debug) {
+                // kept for the debugger (generated helpers between PHP statements point at it)
+            } elseif (!getenv('PHPN_KEEP_C')) {
                 @unlink($cFile);
             } else {
                 fwrite(STDERR, "phpn: C file kept: $cFile\n");
@@ -680,7 +724,8 @@ final class Driver
         $f = [...$async, '-sALLOW_MEMORY_GROWTH=1', '-sSTACK_SIZE=4194304',
             '-sEXIT_RUNTIME=1', '-sENVIRONMENT=web,node',
             '-sEXPORTED_RUNTIME_METHODS=FS', '-lidbfs.js',
-            '--shell-file', $this->webShell ?? $this->root . '/runtime/web/shell.html', '--pre-js', $this->root . '/runtime/web/pre.js'];
+            '--shell-file', $this->webShell ?? $this->root . '/runtime/web/shell.html', '--pre-js', $this->root . '/runtime/web/pre.js',
+            '--pre-js', $this->root . '/runtime/web/ui_extras.js'];
         if ($this->webShell !== null && !getenv('PHPN_WEB_DEBUG') && ($this->appOptLevel ?? $this->optLevel) !== '-O0') {
             // the page (.html) runs only in the browser: drop the node support code and minify the JS with
             // Closure Compiler (index.js 114 -> ~60 KB); not for phpn dev (-O0), where the link has to be fast
@@ -716,7 +761,7 @@ final class Driver
         if ($env === 'asyncify') {
             return 'asyncify';
         }
-        $blocks = $this->useUi || isset($this->modules['fetch_web']) || str_contains($c, 'phpn_gen_new(');
+        $blocks = $this->useUi || isset($this->modules['fetch_web']) || isset($this->modules['push_client']) || str_contains($c, 'phpn_gen_new(');
         return $blocks ? 'asyncify' : 'none';
     }
 
@@ -984,6 +1029,7 @@ final class Driver
         $sw = strtr((string)file_get_contents($this->root . '/runtime/web/sw.js'), [
             '%PHPN_VERSION%' => substr($hash, 0, 12),
             '%PHPN_FILES%' => json_encode($files, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            '%PHPN_NAME%' => json_encode($app['title'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), // notification title fallback
         ]);
         file_put_contents("$dir/sw.js", $sw);
     }
@@ -1170,6 +1216,9 @@ final class Driver
             $tpl = $this->root . '/runtime/android';
             // UI app: NativeActivity without Java code (ui_android.c); otherwise a Java Activity + JNI for console
             $native = isset($this->modules['ui']) && $this->uiBackendName() === 'android';
+            // push_subscribe() in a UI app: the UnifiedPush receiver (runtime/android/push/*.java) goes into classes.dex
+            $push = $native && isset($this->modules['push_client']);
+            $hasDex = !$native || $push;
             // permissions: INTERNET is added automatically if network modules are used
             $perms = $opt['permissions'] ?? [];
             if ($dev !== null) {
@@ -1186,8 +1235,8 @@ final class Driver
             if (array_intersect(array_keys($this->modules), ['net', 'http', 'curl', 'pdo_pgsql', 'pdo_mysql'])) {
                 array_push($perms, 'INTERNET', 'ACCESS_NETWORK_STATE');
             }
-            if (isset($this->modules['notify'])) {
-                $perms[] = 'POST_NOTIFICATIONS'; // notify(): asked for at runtime on Android 13+
+            if (isset($this->modules['notify']) || $push) {
+                $perms[] = 'POST_NOTIFICATIONS'; // notify(), push notifications: asked for at runtime on Android 13+
             }
             $permXml = '';
             foreach (array_unique($perms) as $perm) {
@@ -1201,19 +1250,32 @@ final class Driver
             if ($dev !== null) {
                 $manifest = str_replace('android:value="phpnapp"', 'android:value="phpndev"', $manifest);
             }
+            if ($push) {
+                $manifest = self::pushManifest($manifest);
+            }
             file_put_contents("$work/AndroidManifest.xml", $manifest);
             copy($icon, "$work/res/mipmap-xxxhdpi/ic_launcher.png");
             $this->run(["$bt/aapt2", 'compile', '-o', "$work/flat", "$work/res/mipmap-xxxhdpi/ic_launcher.png"], 'aapt2 compile failed');
             $this->run(array_merge(["$bt/aapt2", 'link', '-o', "$work/base.apk", '-I', $androidJar, '--manifest', "$work/AndroidManifest.xml",
                 '--min-sdk-version', '24', '--target-sdk-version', (string)(int)($opt['targetSdk'] ?? 34)], $aab ? ['--proto-format'] : [], glob("$work/flat/*.flat")),
                 'aapt2 link failed');
-            if (!$native) {
-                $javaDir = "$work/java/" . str_replace('.', '/', $package);
-                @mkdir($javaDir, 0777, true);
-                file_put_contents("$javaDir/MainActivity.java", str_replace('{{PACKAGE}}', $package, file_get_contents("$tpl/MainActivity.java")));
-                $this->run(['javac', '--release', '8', '-classpath', $androidJar, '-d', "$work/classes", "$javaDir/MainActivity.java"],
-                    'javac failed');
-                $classes = glob("$work/classes/" . str_replace('.', '/', $package) . '/*.class');
+            if ($hasDex) {
+                $java = $push ? glob("$tpl/push/*.java") : [];
+                if (!$native) {
+                    $javaDir = "$work/java/" . str_replace('.', '/', $package);
+                    @mkdir($javaDir, 0777, true);
+                    file_put_contents("$javaDir/MainActivity.java", str_replace('{{PACKAGE}}', $package, file_get_contents("$tpl/MainActivity.java")));
+                    $java[] = "$javaDir/MainActivity.java";
+                }
+                $this->run(array_merge(['javac', '--release', '8', '-nowarn', '-classpath', $androidJar, '-d', "$work/classes"], $java), 'javac failed');
+                $classes = [];
+                $it = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator("$work/classes", \FilesystemIterator::SKIP_DOTS));
+                foreach ($it as $f) {
+                    if (str_ends_with($f->getPathname(), '.class')) {
+                        $classes[] = $f->getPathname();
+                    }
+                }
+                sort($classes);
                 $this->run(array_merge(["$bt/d8", '--min-api', '24', '--lib', $androidJar, '--output', $work], $classes), 'd8 failed');
             }
             [$ks, $alias, $ksPass, $keyPass] = $this->signingKey($opt);
@@ -1223,7 +1285,7 @@ final class Driver
                 @mkdir("$mod/manifest", 0777, true);
                 $this->run(['unzip', '-q', '-o', "$work/base.apk", '-d', $mod], 'unzip failed');
                 rename("$mod/AndroidManifest.xml", "$mod/manifest/AndroidManifest.xml");
-                if (!$native) {
+                if ($hasDex) {
                     @mkdir("$mod/dex");
                     rename("$work/classes.dex", "$mod/dex/classes.dex");
                 }
@@ -1237,7 +1299,7 @@ final class Driver
                     '-sigalg', 'SHA256withRSA', '-digestalg', 'SHA-256', $output, $alias], 'jarsigner failed', $ksPass, $keyPass);
                 return;
             }
-            if (!$native) {
+            if ($hasDex) {
                 $this->run(['bash', '-c', 'cd ' . escapeshellarg($work) . ' && zip -q base.apk classes.dex'], 'zip failed');
             }
             $this->run(['bash', '-c', 'cd ' . escapeshellarg($work) . " && zip -q -0 base.apk lib/$abi/libphpnapp.so"
@@ -1250,6 +1312,23 @@ final class Driver
                 exec('rm -rf ' . escapeshellarg($work));
             }
         }
+    }
+
+    /**
+     * NativeActivity manifest of an app that receives pushes: code (classes.dex with phpn.push.PushReceiver), the
+     * UnifiedPush connector broadcasts it receives, and the distributor query (package visibility, Android 11+)
+     */
+    private static function pushManifest(string $manifest): string
+    {
+        $receiver = "\n        <!-- push_subscribe(): UnifiedPush (runtime/android/push/PushReceiver.java) -->\n"
+            . "        <receiver android:name=\"phpn.push.PushReceiver\" android:exported=\"true\" android:enabled=\"true\">\n"
+            . "            <intent-filter>\n";
+        foreach (['MESSAGE', 'UNREGISTERED', 'NEW_ENDPOINT', 'REGISTRATION_FAILED'] as $a) {
+            $receiver .= "                <action android:name=\"org.unifiedpush.android.connector.$a\" />\n";
+        }
+        $receiver .= "            </intent-filter>\n        </receiver>";
+        $manifest = preg_replace('/android:hasCode="false">/', 'android:hasCode="true">' . $receiver, $manifest, 1);
+        return preg_replace('/(\n\s*<application\b)/', "\n    <queries>\n        <intent><action android:name=\"org.unifiedpush.android.distributor.REGISTER\" /></intent>\n    </queries>$1", $manifest, 1);
     }
 
     /** phpn dev --target android: the hot reload host library (runtime/android/dev_loader.c) */
@@ -1340,7 +1419,9 @@ final class Driver
         // PCRE2 (preg_*): compiled from source inside the Xcode project (--pcre2-src / PHPN_PCRE2_SRC, works for
         // device and simulator alike) or prebuilt static libraries per SDK; mbedTLS (https:// in http()): prebuilt only
         $vendor = [];
-        $defs = array_merge(['$(inherited)', 'PHPN_LIB=1', 'PHPN_IOS=1'], $ui ? ['PHPN_IOS_UI=1'] : []);
+        // push_subscribe(): APNs registration in ios/main.m, the aps-environment entitlement, background mode
+        $push = isset($this->modules['push_client']);
+        $defs = array_merge(['$(inherited)', 'PHPN_LIB=1', 'PHPN_IOS=1'], $ui ? ['PHPN_IOS_UI=1'] : [], $push ? ['PHPN_PUSH=1'] : []);
         $inc = ['$(inherited)', '$(SRCROOT)/Sources/phpn'];
         $extraSources = [];
         $pcreSrc = $opt['pcre2Src'] ?? (getenv('PHPN_PCRE2_SRC') ?: null);
@@ -1393,7 +1474,7 @@ final class Driver
             $sdkSettings["OTHER_LDFLAGS[sdk=$sdk*]"] = $sLibs;
         }
 
-        $frameworks = $ui ? ['UIKit', 'QuartzCore', 'UserNotifications'] : ['UIKit']; // UserNotifications: notify() in ui_ios.m
+        $frameworks = $ui ? ['UIKit', 'QuartzCore', 'UserNotifications'] : ($push ? ['UIKit', 'UserNotifications'] : ['UIKit']); // notify(), push
         $deps = array_map(fn ($f) => ['sdk' => "$f.framework"], $frameworks);
         foreach (array_keys($this->modules) as $m) {
             if (isset(self::IOS_SYSTEM_LIBS[$m])) {
@@ -1430,7 +1511,7 @@ final class Driver
                         'ASSETCATALOG_COMPILER_APPICON_NAME' => 'AppIcon',
                         'CODE_SIGN_STYLE' => 'Automatic',
                         'ENABLE_BITCODE' => 'NO',
-                    ], $team !== null ? ['DEVELOPMENT_TEAM' => $team] : [], $sdkSettings),
+                    ], $team !== null ? ['DEVELOPMENT_TEAM' => $team] : [], $push ? ['CODE_SIGN_ENTITLEMENTS' => 'App.entitlements'] : [], $sdkSettings),
                     'configs' => ['Release' => ['GCC_OPTIMIZATION_LEVEL' => '2']], // like phpn build -O2
                 ],
             ]],
@@ -1440,6 +1521,15 @@ final class Driver
         $files['project.yml'] = "# XcodeGen spec written by `phpn ios` — regenerate the project with: xcodegen\n"
             . self::yaml($spec);
         $files['Info.plist'] = self::iosInfoPlist($display, (bool)array_intersect(array_keys($this->modules), ['net', 'http', 'fetch']));
+        if ($push) {
+            // Push Notifications capability: development APNs while debugging; an App Store / TestFlight export signs
+            // with the distribution profile, whose aps-environment (production) replaces this value
+            $files['App.entitlements'] = '<?xml version="1.0" encoding="UTF-8"?>' . "\n"
+                . '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' . "\n"
+                . "<plist version=\"1.0\">\n<dict>\n\t<key>aps-environment</key>\n\t<string>development</string>\n</dict>\n</plist>\n";
+            // silent (content-available) notifications wake the app
+            $files['Info.plist'] = preg_replace('#</dict>\s*</plist>\s*$#', "\t<key>UIBackgroundModes</key>\n\t<array>\n\t\t<string>remote-notification</string>\n\t</array>\n</dict>\n</plist>\n", $files['Info.plist']);
+        }
         // privacy manifest (App Store): the runtime calls stat() (file_exists, filemtime...) -> "file timestamp" API,
         // only for files inside the app container; no tracking, no collected data
         $files['Resources/PrivacyInfo.xcprivacy'] = '<?xml version="1.0" encoding="UTF-8"?>' . "\n"

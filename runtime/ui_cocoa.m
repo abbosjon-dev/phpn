@@ -6,6 +6,9 @@
  * Desktop: a menu bar (app menu with Quit, Edit with Cut/Copy/Paste/Select All, Window with Minimize/Zoom/Full Screen),
  * fullscreen, minimum window size, NSPasteboard clipboard, cursors (arrow, I-beam, hand), scripted input
  * (PHPN_UI_SCRIPT, ui_script.c: the window keeps the asked size even on a small screen, the real mouse is ignored).
+ * Right / middle buttons (button 3 / 2: context menus), input methods (NSTextInputClient: marked text -> "compose"
+ * events drawn by the app, the candidate window at the reported caret), files dropped from Finder (file URLs ->
+ * "dragover" / "drop" events).
  * A frame marks only its damaged rectangles (ui_damage) for redrawing.
  * Compiled without ARC (the window and view live until program exit). */
 #import <Cocoa/Cocoa.h>
@@ -20,11 +23,13 @@
 #include <string.h>
 
 typedef struct {
-    char type[8];
+    char type[12];
     double x, y, dx, dy;
     const char *key;
     char text[16];
     bool ctrl, shift, alt, smooth;
+    int button; /* pointer: 2 middle, 3 right (0/1 left); compose: the caret */
+    char *big;  /* malloc'd: compose / commit text, dropped paths ('\n'-separated) */
 } MacEv;
 
 #define QMAX 256
@@ -43,8 +48,10 @@ static NSCursor *cursor = nil;
 static const char *const letters[26] = {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
                                         "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"};
 
+static void ime_rect(int x, int y, int w, int h);
+
 static void push(MacEv e) {
-    if (q_len == QMAX) { q_head = (q_head + 1) % QMAX; q_len--; }
+    if (q_len == QMAX) { free(queue[q_head].big); q_head = (q_head + 1) % QMAX; q_len--; }
     queue[(q_head + q_len) % QMAX] = e;
     q_len++;
 }
@@ -67,6 +74,22 @@ static void push_pointer(const char *type, NSPoint p) {
     e.x = x;
     e.y = y;
     e.shift = (NSEvent.modifierFlags & NSEventModifierFlagShift) != 0;
+    push(e);
+}
+
+static void push_button(const char *type, NSPoint p, int button) {
+    if (scripted) return;
+    push_pointer(type, p);
+    queue[(q_head + q_len - 1) % QMAX].button = button;
+}
+
+/* input method text: "compose" (the marked text and its caret) or "commit" (typed) */
+static void push_text(const char *type, NSString *s, int caret) {
+    MacEv e = {0};
+    strncpy(e.type, type, sizeof e.type - 1);
+    const char *u = s.UTF8String;
+    e.big = strdup(u ? u : "");
+    e.button = caret;
     push(e);
 }
 
@@ -102,7 +125,9 @@ static const char *key_name(unsigned short code) {
     return NULL;
 }
 
-@interface PhpnView : NSView
+@interface PhpnView : NSView <NSTextInputClient> {
+    NSString *marked; /* the input method's composition (retained), nil — none */
+}
 @end
 
 @implementation PhpnView
@@ -146,6 +171,92 @@ static const char *key_name(unsigned short code) {
 - (void)mouseDown:(NSEvent *)e { push_pointer("down", [self pt:e]); }
 - (void)mouseUp:(NSEvent *)e { push_pointer("up", [self pt:e]); }
 - (void)mouseExited:(NSEvent *)e { (void)e; push_pointer("move", NSMakePoint(-10000, -10000)); }
+- (void)rightMouseDown:(NSEvent *)e { push_button("down", [self pt:e], 3); }
+- (void)rightMouseUp:(NSEvent *)e { push_button("up", [self pt:e], 3); }
+- (void)rightMouseDragged:(NSEvent *)e { push_pointer("move", [self pt:e]); }
+- (void)otherMouseDown:(NSEvent *)e { push_button("down", [self pt:e], 2); }
+- (void)otherMouseUp:(NSEvent *)e { push_button("up", [self pt:e], 2); }
+/* no AppKit context menu: the app opens its own (right click -> button 3) */
+- (NSMenu *)menuForEvent:(NSEvent *)e { (void)e; return nil; }
+
+/* ---- files dragged from Finder ---- */
+- (NSDragOperation)dragAt:(id<NSDraggingInfo>)info type:(const char *)type {
+    NSPoint p = [self convertPoint:[info draggingLocation] fromView:nil];
+    MacEv m = {0};
+    strncpy(m.type, type, sizeof m.type - 1);
+    m.x = p.x * ui_scale;
+    m.y = p.y * ui_scale;
+    push(m);
+    return NSDragOperationCopy;
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info { return [self dragAt:info type:"dragover"]; }
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info { return [self dragAt:info type:"dragover"]; }
+- (void)draggingExited:(id<NSDraggingInfo>)info { (void)info; push_simple("dragleave"); }
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
+    NSArray *urls = [[info draggingPasteboard] readObjectsForClasses:@[ [NSURL class] ]
+                                                             options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+    NSMutableString *all = [NSMutableString string];
+    for (NSURL *u in urls) {
+        if (!u.path) continue;
+        if (all.length) [all appendString:@"\n"];
+        [all appendString:u.path];
+    }
+    NSPoint p = [self convertPoint:[info draggingLocation] fromView:nil];
+    MacEv m = {0};
+    strcpy(m.type, "drop");
+    m.x = p.x * ui_scale;
+    m.y = p.y * ui_scale;
+    m.big = strdup(all.UTF8String ? all.UTF8String : "");
+    push(m);
+    return YES;
+}
+
+/* ---- NSTextInputClient: the input method's composition is drawn by the app ---- */
+static NSString *plain(id s) { return [s isKindOfClass:[NSAttributedString class]] ? [(NSAttributedString *)s string] : (NSString *)s; }
+- (void)insertText:(id)string replacementRange:(NSRange)r {
+    (void)r;
+    NSString *s = plain(string);
+    bool had = marked != nil;
+    [marked release];
+    marked = nil;
+    if (had) push_text("compose", @"", 0);
+    if (s.length) push_text("commit", s, 0);
+}
+- (void)setMarkedText:(id)string selectedRange:(NSRange)sel replacementRange:(NSRange)r {
+    (void)r;
+    NSString *s = plain(string);
+    [marked release];
+    marked = s.length ? [s copy] : nil;
+    /* the caret: UTF-16 units -> code points */
+    NSUInteger loc = sel.location <= s.length ? sel.location : s.length;
+    int caret = (int)([[s substringToIndex:loc] lengthOfBytesUsingEncoding:NSUTF32LittleEndianStringEncoding] / 4);
+    push_text("compose", s ?: @"", caret);
+}
+- (void)unmarkText {
+    if (marked) {
+        NSString *s = [marked autorelease];
+        marked = nil;
+        push_text("compose", @"", 0);
+        push_text("commit", s, 0);
+    }
+}
+- (NSRange)selectedRange { return NSMakeRange(marked ? marked.length : 0, 0); }
+- (NSRange)markedRange { return marked ? NSMakeRange(0, marked.length) : NSMakeRange(NSNotFound, 0); }
+- (BOOL)hasMarkedText { return marked != nil; }
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)r actualRange:(NSRangePointer)a {
+    (void)r; (void)a;
+    return nil;
+}
+- (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText { return @[]; }
+/* the caret rect the app reported (__ui_ime), in screen coordinates: the candidate window opens below it */
+- (NSRect)firstRectForCharacterRange:(NSRange)r actualRange:(NSRangePointer)a {
+    (void)r; (void)a;
+    NSRect v = NSMakeRect(ui_ime_rect[0], ui_ime_rect[1], ui_ime_rect[2] > 0 ? ui_ime_rect[2] : 1, ui_ime_rect[3]);
+    NSRect w = [self convertRect:v toView:nil];
+    return self.window ? [self.window convertRectToScreen:w] : w;
+}
+- (NSUInteger)characterIndexForPoint:(NSPoint)p { (void)p; return NSNotFound; }
+- (void)doCommandBySelector:(SEL)sel { (void)sel; }
 
 - (void)scrollWheel:(NSEvent *)e {
     if (scripted) return;
@@ -168,6 +279,8 @@ static const char *key_name(unsigned short code) {
 }
 
 - (void)keyDown:(NSEvent *)e {
+    /* a composition in progress: every key goes to the input method (Enter commits, Escape cancels...) */
+    if (marked) { [self interpretKeyEvents:@[ e ]]; return; }
     MacEv m = {0};
     strcpy(m.type, "key");
     NSEventModifierFlags f = e.modifierFlags;
@@ -190,7 +303,9 @@ static const char *key_name(unsigned short code) {
     if (!m.key) {
         const char *t = e.characters.UTF8String;
         if (!t || !t[0] || (unsigned char)t[0] < 32 || (unsigned char)t[0] == 127) return;
-        strncpy(m.text, t, sizeof m.text - 1);
+        /* typed text goes through the input method (it may start a composition, or call insertText:) */
+        [self interpretKeyEvents:@[ e ]];
+        return;
     }
     push(m);
 }
@@ -349,6 +464,7 @@ bool ui_plat_open(const char *title, int w, int h) {
         make_menu(window.title, window.delegate);
         view = [[PhpnView alloc] initWithFrame:r];
         window.contentView = view;
+        [view registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
         window.acceptsMouseMovedEvents = YES;
         [window makeFirstResponder:view];
         [window center];
@@ -373,6 +489,7 @@ bool ui_plat_open(const char *title, int w, int h) {
     ui_clipboard_set_hook = clip_set;
     ui_clipboard_get_hook = clip_get;
     ui_cursor_hook = set_cursor;
+    ui_ime_hook = ime_rect;
     scripted = ui_script_start(&(UiScriptHost){.virtual_clock = false, .resize = script_resize, .shot = ui_write_png});
     return true;
 }
@@ -396,6 +513,12 @@ void ui_plat_present(void) {
 }
 
 void ui_plat_keyboard(bool show) { (void)show; }
+
+/* the caret moved: the input method asks firstRectForCharacterRange: again */
+static void ime_rect(int x, int y, int w, int h) {
+    (void)x; (void)y; (void)w; (void)h;
+    if (view) [[view inputContext] invalidateCharacterCoordinates];
+}
 
 static void pump(NSDate *until) {
     @autoreleasepool {
@@ -428,7 +551,35 @@ Value ui_plat_poll(int timeout_ms) {
     if (!strcmp(e.type, "move") || !strcmp(e.type, "down") || !strcmp(e.type, "up")) {
         Value p = ui_pointer_event(e.type, e.x, e.y);
         if (e.shift) ui_event_set(p, "shift", phpn_bool(true));
+        if (e.button > 1) ui_event_set(p, "button", phpn_int(e.button));
         return p;
+    }
+    if (!strcmp(e.type, "drop") || !strcmp(e.type, "dragover")) {
+        Value p = ui_pointer_event(e.type, e.x, e.y);
+        if (e.big) {
+            Value paths = phpn_arr(4);
+            for (char *t = e.big, *nl; t && *t; t = nl ? nl + 1 : NULL) {
+                nl = strchr(t, '\n');
+                phpn_arr_push(paths.a, phpn_str(t, nl ? (size_t)(nl - t) : strlen(t)));
+            }
+            ui_event_set(p, "paths", paths);
+            free(e.big);
+        }
+        return p;
+    }
+    if (!strcmp(e.type, "compose") || !strcmp(e.type, "commit")) {
+        bool comp = !strcmp(e.type, "compose"); /* else commit: the text is typed */
+        Value v = ui_event(comp ? "compose" : "key");
+        ui_event_set(v, "text", phpn_str_cstr(e.big ? e.big : ""));
+        if (comp) ui_event_set(v, "caret", phpn_int(e.button));
+        else {
+            ui_event_set(v, "key", PHPN_NULL);
+            ui_event_set(v, "ctrl", phpn_bool(false));
+            ui_event_set(v, "shift", phpn_bool(false));
+            ui_event_set(v, "alt", phpn_bool(false));
+        }
+        free(e.big);
+        return v;
     }
     Value v = ui_event(e.type);
     if (!strcmp(e.type, "scroll")) {
@@ -461,6 +612,7 @@ void ui_plat_close(void) {
     ui_clipboard_set_hook = NULL;
     ui_clipboard_get_hook = NULL;
     ui_cursor_hook = NULL;
+    ui_ime_hook = NULL;
     if (window) [window orderOut:nil];
     window = nil;
     view = nil;

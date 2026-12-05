@@ -2,7 +2,8 @@
 
 ## db()
 
-A compact API over SQLite (in apps and on the server). The schema is declared with `table()` and created
+A compact API over SQLite (in apps and on the server), PostgreSQL and MySQL / MariaDB (on the server — see
+[Connections](#connections)). The schema is declared with `table()` and created
 automatically — columns added later are applied with an automatic `ALTER TABLE` — or, for real projects, with the
 Laravel-style [schema builder](#schema-builder) (`Schema::create('tasks', function (Blueprint $t) { ... })`) in
 [migrations](#migrations).
@@ -16,18 +17,18 @@ db()->tasks->where('done', false)->latest()->page(2)->all();
 db()->tasks->delete($id);
 ```
 
-| Column type | SQLite |
-|---|---|
-| `pk` | `INTEGER PRIMARY KEY AUTOINCREMENT` |
-| `int` | `INTEGER` |
-| `bool` | `BOOLEAN` (comes back as `true/false` in PHP) |
-| `float` | `REAL` |
-| `json` | `JSON TEXT` (arrays are encoded automatically) |
-| `?text` | nullable |
-| `text` | `TEXT` |
-| `now` | `TIMESTAMP`: creation time (unix seconds) |
-| `?now` | nullable `TIMESTAMP` the code fills (model `created_at` / `updated_at` / `deleted_at`) |
-| `type = value` | default value |
+| Column type | SQLite | PostgreSQL | MySQL |
+|---|---|---|---|
+| `pk` | `INTEGER PRIMARY KEY AUTOINCREMENT` | `BIGSERIAL PRIMARY KEY` | `BIGINT AUTO_INCREMENT PRIMARY KEY` |
+| `int` | `INTEGER` | `BIGINT` | `BIGINT` |
+| `bool` | `BOOLEAN` (comes back as `true/false` in PHP) | `BOOLEAN` | `TINYINT(1)` |
+| `float` | `REAL` | `DOUBLE PRECISION` | `DOUBLE` |
+| `json` | `JSON TEXT` (arrays are encoded automatically) | `JSONB` | `JSON` |
+| `?text` | nullable | | |
+| `text` | `TEXT` | `TEXT` | `TEXT` |
+| `now` | `TIMESTAMP`: creation time (unix seconds) | `BIGINT` | `BIGINT` |
+| `?now` | nullable `TIMESTAMP` the code fills (model `created_at` / `updated_at` / `deleted_at`) | `BIGINT NULL` | `BIGINT NULL` |
+| `type = value` | default value | | |
 
 | Query method | Meaning |
 |---|---|
@@ -43,12 +44,50 @@ db()->tasks->delete($id);
 | `insert([...])`, `insert([[...], [...]])` | insert rows as they are (no read back — e.g. a table without `id`) |
 | `join('users', 'users.id', '=', 'posts.user_id')`, `leftJoin(...)`, `select('posts.*', 'users.name as author')` | joins; after a join, plain column names in `where` / `orderBy` mean the main table's (`'users.name'` for others) |
 
+The full list — nested conditions, joins with closures, subqueries, `groupBy` / `having`, unions, `Db::raw()`,
+aggregates, `chunk()` / `lazy()`, cursor pagination, `upsert()`, `increment()`, JSON paths (`meta->lang`) and
+locks — is in [Query builder](query-builder.md).
+
 Raw SQL: `db()->sql('SELECT … WHERE id = ?', [$id])`. Transactions: `Db::transaction(fn () => …)` — see
 [Transactions](#transactions).
 `db()->queryCount` counts the statements run through `sql()` and the query builder (handy in tests).
-Database file: `new Server(db: 'x.db')` on the server, otherwise `PHPN_DB` or `app.db` in the current directory.
+Database: `new Server(db: 'x.db')` on the server, otherwise `PHPN_DB`, `DATABASE_URL` / `DB_*` or `app.db` in the
+current directory (see [Connections](#connections)).
 Column types are kept in the declared SQL type, so values are cast correctly even when the table was created by an
 earlier run or a migration.
+
+## Connections
+
+```php
+Db::connect('app.db');                                              // SQLite file (also 'sqlite::memory:')
+Db::connect('pgsql:host=127.0.0.1;dbname=shop', 'app', 'secret');   // a PDO DSN
+Db::connect('postgres://app:secret@db.internal:5432/shop?sslmode=require');
+Db::connect('mysql://app:secret@127.0.0.1:3306/shop');              // also mariadb://
+Db::connect($dsn, read: 'pgsql:host=replica;dbname=shop');          // a read replica
+new Server(db: 'pgsql://app:secret@127.0.0.1/shop');
+```
+
+`Db::connect()` opens the default connection (`db()`, models, `Schema`) and runs the pending
+[migrations](#migrations). Without an explicit database, `new Server()` and `db()` use, in order: `PHPN_DB`,
+`DATABASE_URL` (or `DB_URL`), `DB_CONNECTION` (`sqlite`, `pgsql`, `mysql`) with `DB_HOST`, `DB_PORT`, `DB_DATABASE`,
+`DB_USERNAME`, `DB_PASSWORD`, then the `db:` argument / `app.db`. `Db::parseDsn($url)` and `Db::envDsn()` show the
+resulting PDO DSN.
+
+| Behaviour | Details |
+|---|---|
+| One connection per worker | each process opens one connection and keeps it for every request; a worker forked by `new Server(workers: 4)` opens its own (the parent's socket is never shared or closed) |
+| Reconnect | a lost connection (server restart, idle timeout, `server has gone away`) is reopened and the statement run again — once, and only outside a transaction (inside one the error is thrown). `Db::beginTransaction()` also reconnects. `$db->reconnects` counts them; `$db->ping()` checks |
+| End of request | the server rolls back a transaction a request left open (`$db->afterRequest()`) |
+| Read replica | `DB_READ_HOST=10.0.0.2` (the same DSN with another host) or `read:`: query-builder `SELECT`s and `Db::select()` go to the replica, except inside a transaction; writes and `db()->sql()` always use the primary |
+| Statement cache | PostgreSQL / MySQL: prepared statements are kept per connection (64 by default, `$db->statementCache`; `0` turns it off) and reused for the same SQL; schema changes clear it |
+| Session settings | SQLite: `PRAGMA foreign_keys = ON`; MySQL: `ANSI_QUOTES` (so `"identifiers"` work everywhere) |
+
+`Db::select($sql, $bindings)`, `Db::statement($sql, $bindings)` and `Db::scalar($sql, $bindings)` run raw SQL on the
+default connection.
+
+The PostgreSQL and MySQL client libraries are linked when the source contains a DSN literal (`'pgsql:...'`,
+`'mysql://...'`). When the DSN only comes from the environment, list the drivers in `phpn.json`
+(`"pdo": ["pgsql"]`) or set `PHPN_PDO=pgsql,mysql` for the build.
 
 ## Models
 
@@ -419,6 +458,11 @@ public function index(int $page = 1, string $q = ''): Paginator      // use Phpn
 A page after the last one has empty `data` (and skips the page query); an empty result is
 `{"data": [], "page": 1, "perPage": 20, "total": 0, "lastPage": 1}`.
 
+`->withLinks()` (the current request's path and query string) or `->withPath('/api/tasks', $query)` adds `from`, `to`
+and `links` (`first`, `last`, `prev`, `next` URLs); `$p->url(3)` is the URL of page 3. For long or fast-changing
+lists, `cursorPaginate(perPage, $cursor)` pages by key instead of offset — see
+[Query builder → Pagination](query-builder.md#pagination).
+
 ### Validation
 
 `const RULES` lists the rules a model must satisfy, in the same syntax as `$r->validate()`, form requests and
@@ -547,6 +591,129 @@ declare the property (`public ?int $deleted_at = null;`) so `trashed()` and the 
 `$t->softDeletes()` ([schema builder](#schema-builder)) or `$db->softDeletes('posts')` adds the nullable column in a
 migration.
 
+### Casts
+
+`const CASTS` converts columns when they are read and when they are assigned through `create()` / `fill()` /
+`update()`. Declare such properties as `mixed` (or a matching type):
+
+```php
+class Order extends Model
+{
+    const CASTS = [
+        'total' => 'decimal:2',      // "12.50" (a string, exact)
+        'paid' => 'bool',
+        'meta' => 'array',           // JSON in a text column <-> PHP array
+        'qty' => 'int',
+        'placed_at' => 'datetime',   // "2026-01-01 00:00:00" (UTC) from unix seconds or a date string; datetime:Y/m/d for a format
+        'shipped_on' => 'date',      // "2026-01-03"
+        'seen' => 'timestamp',       // unix seconds from a date string
+    ];
+    public mixed $total = '0.00';
+    public mixed $meta = null;
+    // ...
+}
+```
+
+Casts: `array` / `json`, `bool`, `int`, `float`, `string`, `decimal:<places>`, `date`, `datetime[:format]`,
+`timestamp`. `null` stays `null`. `datetime` / `date` values are strings for now (store them in a string or date
+column; the timestamp columns of `timestamps()` hold unix seconds); `Model::castDateTime()` is the hook that will
+return `DateTimeImmutable` objects, and a model can override it. `Model::castValue('decimal:1', '2.25')` applies a
+cast by hand.
+
+### Accessors and mutators
+
+```php
+class Member extends Model
+{
+    const HIDDEN = ['password'];
+    const APPENDS = ['full_name'];            // accessors included in toArray() / JSON
+
+    public function getFullNameAttribute(): string      // $member->full_name
+    {
+        return "$this->first_name $this->last_name";
+    }
+
+    public function setEmailAttribute(string $v): string // create() / fill() / update(): the value to store
+    {
+        return strtolower(trim($v));
+    }
+}
+```
+
+An accessor `get<Name>Attribute()` is read as `$model->name` (snake_case); `isset($model->name)` works. A mutator
+`set<Name>Attribute($value)` returns the value to store; it runs for mass assignment (`create`, `fill`, `forceFill`,
+`update`), not for rows read from the database or for direct property writes.
+
+### Model events
+
+```php
+class Article extends Model
+{
+    const OBSERVERS = [ArticleObserver::class];
+
+    protected static function booted(): void          // once, before the model's first query or save
+    {
+        static::creating(fn (Article $a) => $a->slug = strtolower(str_replace(" ", "-", $a->title)));
+        static::saving(fn (Article $a) => $a->title !== '');   // false cancels the save
+        static::deleting(function (Article $a) {
+            return $a->status !== 'locked';                     // false cancels the delete
+        });
+    }
+}
+
+class ArticleObserver                       // methods named after the events
+{
+    public function created(Article $a): void { Log::info("article $a->id"); }
+    public function deleted(Article $a): void { ... }
+}
+
+Article::observe(new AuditObserver());      // or register at runtime
+Article::listen('saved', fn (Article $a) => cache_forget('articles'));
+Model::withoutEvents(fn () => Article::create(title: 'Imported'));   // e.g. in seeders
+```
+
+| Event | When | `false` cancels |
+|---|---|---|
+| `saving` → `creating` → (INSERT) → `created` → `saved` | `save()` / `create()` of a new model | `saving`, `creating` |
+| `saving` → `updating` → (UPDATE) → `updated` → `saved` | `save()` / `update()` of an existing model | `saving`, `updating` |
+| `deleting` → `deleted` | `delete()` (soft or real), `forceDelete()` | `deleting` |
+| `restoring` → `restored` | `restore()` | `restoring` |
+
+A cancelled `save()` leaves the model unsaved (`id` stays 0 for a new one); a cancelled `delete()` returns `false`.
+Changes a `creating` / `saving` listener makes to the model are written. Query-level `update()` / `delete()`
+(`Article::where(...)->delete()`) run one statement and fire no events. `Article::flushEventListeners()` removes the
+listeners (tests).
+
+### Scopes
+
+```php
+class Article extends Model
+{
+    protected static function booted(): void
+    {
+        static::addGlobalScope('visible', fn (ModelQuery $q) => $q->where('hidden', false));   // every query
+    }
+
+    public function scopeStatus(ModelQuery $q, string $status): void   // local scope: Article::status('published')
+    {
+        $q->where('status', $status);                                  // change $q in place, or return a query
+    }
+
+    public function scopePopular(ModelQuery $q): ModelQuery
+    {
+        return $q->where('views', '>=', 10);
+    }
+}
+
+Article::status('published')->popular()->latest()->get();
+Article::query()->when($onlyPopular, fn (ModelQuery $q) => $q->popular());
+Article::query()->withoutGlobalScope('visible')->count();
+Article::query()->withoutGlobalScopes()->get();
+```
+
+Global scopes and soft deletes are applied when the query runs, around the whole `WHERE` (an `orWhere()` cannot
+bypass them), and also to aggregates, `paginate()`, `find()`, `update()` and `delete()` on queries.
+
 ## Transactions
 
 ```php
@@ -618,7 +785,9 @@ class CreateTasksTable extends Migration
 }
 ```
 
-`up()` runs in a transaction, and `Schema` runs on the migrated connection. The [schema builder](#schema-builder)
+`up()` and `down()` run in a transaction (on PostgreSQL and SQLite the schema change is undone with it when they
+fail; MySQL commits DDL statements immediately), and `Schema` runs on the migrated connection. `down()` undoes
+`up()`: `migrate:rollback`, `migrate:reset` and `migrate:refresh` call it. The [schema builder](#schema-builder)
 is described below. The older compact API still works: `$db->table()` (column types above), `$db->drop()` and
 `$db->sql()`, plus `$db->timestamps('tasks')` (nullable `created_at`, `updated_at`) and `$db->softDeletes('tasks')`
 (nullable `deleted_at`) for [timestamps](#timestamps) and [soft deletes](#soft-deletes) — call them after
@@ -630,9 +799,14 @@ $db->timestamps('posts');
 $db->softDeletes('posts');
 // or inline: $db->table('posts', id: 'pk', title: 'text', created_at: '?now', updated_at: '?now', deleted_at: '?now');
 ```
-`make:migration create_<table>_table` writes a `Schema::create()` migration (`id`, `name`, `timestamps`);
-`make:migration add_<column>_to_<table>_table` writes a `Schema::table()` migration that adds a nullable string
-column and drops it in `down()`.
+`make:migration` writes `up()` and `down()` from the name:
+
+| Name | `up()` | `down()` |
+|---|---|---|
+| `create_<table>_table` | `Schema::create()` (`id`, `name`, `timestamps`) | `Schema::dropIfExists()` |
+| `add_<column>_to_<table>_table` | adds a nullable string column | drops it |
+| `drop_<column>_from_<table>_table` | `dropColumn()` | adds it back (nullable) |
+| any other name with `_<table>_table` / `_to_<table>` / `_in_<table>` (`change_title_in_posts_table`) | an empty `Schema::table()` with `change()` / `renameColumn()` hints | the same, to fill in |
 
 ### Schema builder
 
@@ -701,10 +875,29 @@ unless `->nullable()` (as in Laravel: give a `->default()` or always set the val
 | `dropIndex(name or cols)`, `dropUnique(...)`, `dropForeign(...)` | drop an index / a foreign key |
 | `morphs('name')`, `nullableMorphs('name')`, `dropMorphs('name')` | `name_type` + `name_id` and their index, for [polymorphic relations](#polymorphic-relations) |
 
-SQLite notes: foreign keys are enforced (`Db` turns on `PRAGMA foreign_keys`); a new foreign key can be added to an
-existing table only together with its new column (`$t->foreignId('x')->nullable()->constrained()`), and
-`dropForeign` is not supported; an indexed column needs `dropIndex()` before `dropColumn()`; a `NOT NULL` column added
-to a table needs a default.
+#### Changing columns
+
+```php
+Schema::table('books', function (Blueprint $t) {
+    $t->renameColumn('pages', 'page_count');
+    $t->dropColumn('isbn');                              // its indexes (and, on MySQL, its foreign keys) go too
+    $t->string('title', 200)->change();                  // new type / length
+    $t->decimal('rating', 4, 1)->default(0)->change();   // the full new definition: type, nullable, default
+    $t->dropForeign(['author_id']);
+    $t->foreign('editor_id')->references('id')->on('users');
+});
+```
+
+`->change()` redefines an existing column: PostgreSQL gets `ALTER COLUMN ... TYPE ... USING`, `SET/DROP NOT NULL`
+and `SET/DROP DEFAULT`, MySQL `MODIFY`. Give the complete definition (a column that was nullable stays nullable only
+with `->nullable()`).
+
+SQLite cannot alter columns in place, so `change()`, `dropForeign()`, a new foreign key on an existing column, a new
+primary key and `dropColumn()` of a column with an index or foreign key **rebuild the table**: phpn creates the new
+table, copies the rows, drops the old one, renames the new one and recreates the indexes, with foreign key checks off
+meanwhile and `PRAGMA foreign_key_check` afterwards (a migration whose data breaks a new foreign key fails and is
+rolled back). Renames, new columns and plain drops use `ALTER TABLE`. Foreign keys are enforced (`Db` turns on
+`PRAGMA foreign_keys`); a `NOT NULL` column added to a table needs a default; `VARCHAR` lengths are not checked.
 
 The statements are generated for the connection's driver: `sqlite`, `pgsql` or `mysql`
 (`Db::connect('pgsql:host=…;dbname=…', 'user', 'secret')`; on MySQL the connection uses `ANSI_QUOTES`, so the query
@@ -718,8 +911,12 @@ Migrations can also be applied by hand, without starting the app or the server:
 
 ```bash
 phpn migrate                    # run pending migrations (one batch)
+phpn migrate --step             # ... each in its own batch (so rollback --step=1 undoes exactly one)
 phpn migrate:status             # every migration: batch number and Ran / Pending
 phpn migrate:rollback           # undo the last batch (calls down() in reverse order)
+phpn migrate:rollback --step=2  # undo the last 2 migrations, whatever their batches
+phpn migrate:reset              # undo every migration (down(), newest first)
+phpn migrate:refresh            # reset, then migrate again (--seed: then the seeders)
 phpn migrate:fresh              # drop every table and run all migrations again (--seed: then the seeders)
 phpn migrate path/to/project --db /var/lib/tasks.db
 ```
@@ -740,8 +937,13 @@ and `db()` open their file relative to the directory they are started in, normal
 compiles a small program with the project's migrations, so `up()`/`down()` run exactly as in the app. A failed
 migration prints its name and the error and exits with code 1; the migrations before it stay applied.
 
-From code: `Phpn\Migrator::migrate(db())`, `Phpn\Migrator::rollback(db())`, `Phpn\Migrator::fresh(db())`, `Phpn\Migrator::status(db())`
-(list of `['name' => ..., 'batch' => ?int, 'file' => bool]`).
+Each `phpn migrate` run is one batch (the `batch` column of the `migrations` table); a rollback undoes the newest
+batch. `fresh` drops the tables without calling `down()`; `refresh` calls every `down()` first.
+
+From code (each returns the migration names it ran or undid): `Migrator::migrate(db())`, `Migrator::migrate(db(), step: true)`,
+`Migrator::rollback(db())`, `Migrator::rollback(db(), 2)`, `Migrator::reset(db())`, `Migrator::refresh(db())`,
+`Migrator::fresh(db())`, `Migrator::lastBatch(db())`, and `Migrator::status(db())` (a list of
+`['name' => ..., 'batch' => ?int, 'file' => bool]`).
 
 ## Factories and seeders
 
@@ -881,5 +1083,6 @@ Full `PDO` / `PDOStatement`: prepare, bind (including `bindParam`), fetch modes,
 | `pgsql:host=…;dbname=…` | libpq (real prepared statements, `$1`) | native |
 | `mysql:host=…;dbname=…` | libmariadb (utf8mb4) | native |
 
-The driver is chosen from the DSN prefix, and only the required library is linked. Results are compared against real PHP
+The driver is chosen from the DSN prefix, and only the required library is linked (a DSN that only comes from the
+environment: `"pdo": ["pgsql", "mysql"]` in `phpn.json` or `PHPN_PDO=pgsql` at build time). Results are compared against real PHP
 (on PostgreSQL 16 and MariaDB servers).

@@ -1,0 +1,655 @@
+/* phpn: serialize()/unserialize() (PHP's format), pack()/unpack() */
+#define _GNU_SOURCE
+#include "phpn.h"
+
+#include <ctype.h>
+#include <stdarg.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#define ARG(i) (argv[i])
+#define HAS(i) (argc > (i) && argv[i].t != T_NULL)
+#define S(v) ((v).t == T_STRING ? (v) : phpn_to_str(v))
+#define FALSE_V phpn_bool(false)
+#define FOREACH(A_, E_) for (PEntry *E_ = (A_)->e, *E_##_end = (A_)->e + (A_)->used; E_ < E_##_end; E_++) if ((E_->key.t != T_UNDEF))
+
+extern Value phpn_b___warn_caller(PClosure *, int, Value *);
+static void warnf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void warnf(const char *fmt, ...) {
+    char b[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    Value a[1] = {phpn_str_cstr(b)};
+    phpn_b___warn_caller(NULL, 1, a);
+}
+
+/* ===================== serialize ===================== */
+
+typedef struct { Value out; PObj **objs; int64_t *ids; size_t n, cap; int64_t counter; } Ser;
+
+static void sput(Ser *s, const char *p, size_t n) { phpn_str_append_own(&s->out, p, n); }
+static void sputs(Ser *s, const char *p) { sput(s, p, strlen(p)); }
+static void sputf(Ser *s, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void sputf(Ser *s, const char *fmt, ...) {
+    char b[128];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    sput(s, b, (size_t)n);
+}
+static void sstr(Ser *s, const char *p, size_t n) {
+    sputf(s, "s:%zu:\"", n);
+    sput(s, p, n);
+    sput(s, "\";", 2);
+}
+
+static void ser(Ser *s, Value v);
+
+static void ser_prop_key(Ser *s, const PPropInfo *p) {
+    if (p->vis == VIS_PRIVATE) {
+        size_t cl = strlen(p->decl->name);
+        sputf(s, "s:%zu:\"", cl + p->len + 2);
+        sput(s, "\0", 1);
+        sput(s, p->decl->name, cl);
+        sput(s, "\0", 1);
+        sput(s, p->name, p->len);
+        sput(s, "\";", 2);
+    } else if (p->vis == VIS_PROTECTED) {
+        sputf(s, "s:%u:\"", p->len + 3);
+        sput(s, "\0*\0", 3);
+        sput(s, p->name, p->len);
+        sput(s, "\";", 2);
+    } else {
+        sstr(s, p->name, p->len);
+    }
+}
+
+static void ser_array_body(Ser *s, PArr *a) {
+    sputf(s, "%u:{", a->count);
+    FOREACH(a, e) {
+        if (e->key.t == T_INT) sputf(s, "i:%lld;", (long long)e->key.i);
+        else sstr(s, e->key.s->data, e->key.len);
+        ser(s, e->val);
+    }
+    sput(s, "}", 1);
+}
+
+static void ser_object(Ser *s, Value v) {
+    PObj *o = v.o;
+    PClass *c = o->cls;
+    size_t cl = strlen(c->name);
+    if (c->flags & CLS_ENUM) {
+        Value name = o->props[0];
+        sputf(s, "E:%zu:\"%s:%.*s\";", cl + 1 + name.len, c->name, (int)name.len, name.s->data);
+        return;
+    }
+    const PMethodInfo *m = phpn_find_method(c, "__serialize", 11);
+    if (m) {
+        Value arr = m->fn(v, c, 0, NULL);
+        if (arr.t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s::__serialize() must return an array", c->name);
+        sputf(s, "O:%zu:\"%s\":", cl, c->name);
+        ser_array_body(s, arr.a);
+        return;
+    }
+    m = phpn_find_method(c, "__sleep", 7);
+    if (m) {
+        Value names = m->fn(v, c, 0, NULL);
+        if (names.t != T_ARRAY) {
+            warnf("serialize(): __sleep should return an array only containing the names of instance-variables to serialize");
+            sputs(s, "N;");
+            return;
+        }
+        sputf(s, "O:%zu:\"%s\":%u:{", cl, c->name, names.a->count);
+        FOREACH(names.a, e) {
+            Value n = S(e->val);
+            int found = -1;
+            for (int i = 0; i < c->n_props; i++) {
+                const PPropInfo *p = &c->props[i];
+                if (p->len == n.len && memcmp(p->name, n.s->data, n.len) == 0 && (p->vis != VIS_PRIVATE || p->decl == c || found < 0)) found = i;
+            }
+            if (found >= 0 && o->props[found].t != T_UNDEF) {
+                ser_prop_key(s, &c->props[found]);
+                ser(s, o->props[found]);
+                continue;
+            }
+            Value *dv = o->dyn ? phpn_arr_lookup(o->dyn, n) : NULL;
+            if (dv) { sstr(s, n.s->data, n.len); ser(s, *dv); continue; }
+            if (found >= 0) {
+                warnf("serialize(): \"%.*s\" returned as member variable from __sleep() but does not exist", (int)n.len, n.s->data);
+                continue;
+            }
+            warnf("serialize(): \"%.*s\" returned as member variable from __sleep() but does not exist", (int)n.len, n.s->data);
+            sstr(s, n.s->data, n.len);
+            s->counter++;
+            sputs(s, "N;");
+        }
+        sput(s, "}", 1);
+        return;
+    }
+    uint32_t cnt = 0;
+    for (int i = 0; i < c->n_props; i++) if (o->props[i].t != T_UNDEF) cnt++;
+    if (o->dyn) cnt += o->dyn->count;
+    sputf(s, "O:%zu:\"%s\":%u:{", cl, c->name, cnt);
+    for (int i = 0; i < c->n_props; i++) {
+        if (o->props[i].t == T_UNDEF) continue;
+        ser_prop_key(s, &c->props[i]);
+        ser(s, o->props[i]);
+    }
+    if (o->dyn) FOREACH(o->dyn, e) {
+        if (e->key.t == T_INT) sputf(s, "i:%lld;", (long long)e->key.i);
+        else sstr(s, e->key.s->data, e->key.len);
+        ser(s, e->val);
+    }
+    sput(s, "}", 1);
+}
+
+static void ser(Ser *s, Value v) {
+    char b[64];
+    s->counter++;
+    switch (v.t) {
+    case T_NULL: case T_UNDEF: sputs(s, "N;"); return;
+    case T_BOOL: sputs(s, v.i ? "b:1;" : "b:0;"); return;
+    case T_INT: sputf(s, "i:%lld;", (long long)v.i); return;
+    case T_FLOAT: {
+        size_t n = phpn_fmt_double(b, v.f, 17);
+        sput(s, "d:", 2);
+        sput(s, b, n);
+        sput(s, ";", 1);
+        return;
+    }
+    case T_STRING: sstr(s, v.s->data, v.len); return;
+    case T_ARRAY: sput(s, "a:", 2); ser_array_body(s, v.a); return;
+    case T_OBJECT: {
+        for (size_t i = 0; i < s->n; i++) {
+            if (s->objs[i] == v.o) { sputf(s, "r:%lld;", (long long)s->ids[i]); return; }
+        }
+        if (s->n == s->cap) {
+            s->cap = s->cap ? s->cap * 2 : 16;
+            s->objs = phpn_realloc(s->objs, s->cap * sizeof(PObj *));
+            s->ids = phpn_realloc(s->ids, s->cap * sizeof(int64_t));
+        }
+        s->objs[s->n] = v.o;
+        s->ids[s->n++] = s->counter;
+        ser_object(s, v);
+        return;
+    }
+    case T_CLOSURE: phpn_throwf(&cls_Exception, "Serialization of 'Closure' is not allowed");
+    default: sputs(s, "i:0;");
+    }
+}
+
+PHPN_BUILTIN(serialize) {
+    (void)self_; (void)argc;
+    Ser s = {phpn_str("", 0), NULL, NULL, 0, 0, 0};
+    ser(&s, ARG(0));
+    return phpn_str_own_finish(s.out);
+}
+
+/* ===================== unserialize ===================== */
+
+typedef struct {
+    const char *p, *start, *end;
+    Value *vals; size_t n, cap; /* values by number, for r:/R: */
+    Value allowed; /* T_BOOL or T_ARRAY of lowercase names */
+    int depth, max_depth;
+    Value *wakeups; size_t nw, capw;
+} Uns;
+
+static bool class_allowed(Uns *u, const char *name, size_t len) {
+    if (u->allowed.t == T_BOOL) return u->allowed.i != 0;
+    FOREACH(u->allowed.a, e) {
+        Value n = S(e->val);
+        if (n.len == len && strncasecmp(n.s->data, name, len) == 0) return true;
+    }
+    return false;
+}
+
+static void push_val(Uns *u, Value v) {
+    if (u->n == u->cap) {
+        u->cap = u->cap ? u->cap * 2 : 32;
+        u->vals = phpn_realloc(u->vals, u->cap * sizeof(Value));
+    }
+    u->vals[u->n++] = v;
+}
+
+static bool rd_int(Uns *u, int64_t *out, char term) {
+    const char *p = u->p;
+    bool neg = false;
+    if (p < u->end && (*p == '-' || *p == '+')) { neg = *p == '-'; p++; }
+    if (p >= u->end || !isdigit((unsigned char)*p)) return false;
+    uint64_t v = 0;
+    while (p < u->end && isdigit((unsigned char)*p)) v = v * 10 + (uint64_t)(*p++ - '0');
+    if (p >= u->end || *p != term) return false;
+    u->p = p + 1;
+    *out = neg ? -(int64_t)v : (int64_t)v;
+    return true;
+}
+static bool expect(Uns *u, char c) {
+    if (u->p < u->end && *u->p == c) { u->p++; return true; }
+    return false;
+}
+
+static bool uns(Uns *u, Value *out);
+
+/* string body: N:"...";  (after "s:") */
+static bool rd_str(Uns *u, Value *out) {
+    int64_t n;
+    if (!rd_int(u, &n, ':') || n < 0 || !expect(u, '"') || u->end - u->p < n + 2) return false;
+    *out = phpn_str(u->p, (size_t)n);
+    u->p += n;
+    return expect(u, '"');
+}
+
+static bool uns_array_into(Uns *u, int64_t n, Value *arr, Value obj, PClass *cls) {
+    if (!expect(u, '{')) return false;
+    for (int64_t i = 0; i < n; i++) {
+        Value k, v;
+        if (u->p >= u->end) return false;
+        if (*u->p == 'i' && u->p[1] == ':') { u->p += 2; int64_t ki; if (!rd_int(u, &ki, ';')) return false; k = phpn_int(ki); }
+        else if (*u->p == 's' && u->p[1] == ':') { u->p += 2; if (!rd_str(u, &k) || !expect(u, ';')) return false; }
+        else return false;
+        if (!uns(u, &v)) return false;
+        if (arr) { phpn_arr_set(arr->a, phpn_key_norm(k), v); continue; }
+        /* object property: "\0Class\0name" (private), "\0*\0name" (protected), "name" */
+        Value ks = S(k);
+        const char *name = ks.s->data;
+        size_t len = ks.len;
+        PClass *scope = cls;
+        if (len > 0 && name[0] == 0) {
+            const char *z = memchr(name + 1, 0, len - 1);
+            if (z) {
+                if (!(z - name == 2 && name[1] == '*')) {
+                    PClass *pc = phpn_class_lookup(name + 1, (size_t)(z - name - 1), false);
+                    if (pc) scope = pc;
+                }
+                len -= (size_t)(z + 1 - name);
+                name = z + 1;
+            }
+        }
+        phpn_silence++;
+        int slot = -1;
+        for (int s = 0; s < cls->n_props; s++) {
+            const PPropInfo *pp = &cls->props[s];
+            if (pp->len == len && memcmp(pp->name, name, len) == 0 && (pp->vis != VIS_PRIVATE || pp->decl == scope)) { slot = s; break; }
+        }
+        if (slot < 0) for (int s = 0; s < cls->n_props; s++) {
+            const PPropInfo *pp = &cls->props[s];
+            if (pp->len == len && memcmp(pp->name, name, len) == 0) { slot = s; break; }
+        }
+        if (slot >= 0) obj.o->props[slot] = v;
+        else {
+            if (!obj.o->dyn) obj.o->dyn = phpn_arr_new(8);
+            phpn_arr_set(obj.o->dyn, phpn_key_norm(phpn_str(name, len)), v);
+        }
+        phpn_silence--;
+    }
+    return expect(u, '}');
+}
+
+static PClass *incomplete_class(void) { return phpn_class_lookup("__PHP_Incomplete_Class", 22, false); }
+
+static bool uns(Uns *u, Value *out) {
+    if (u->p + 1 >= u->end) return false;
+    char t = *u->p;
+    if (t == 'N') { if (u->p[1] != ';') return false; u->p += 2; *out = PHPN_NULL; push_val(u, *out); return true; }
+    if (u->p[1] != ':') return false;
+    u->p += 2;
+    switch (t) {
+    case 'b': { int64_t b; if (!rd_int(u, &b, ';') || (b != 0 && b != 1)) return false; *out = phpn_bool(b); push_val(u, *out); return true; }
+    case 'i': { int64_t i; if (!rd_int(u, &i, ';')) return false; *out = phpn_int(i); push_val(u, *out); return true; }
+    case 'd': {
+        const char *e = memchr(u->p, ';', (size_t)(u->end - u->p));
+        if (!e) return false;
+        char b[64];
+        size_t n = (size_t)(e - u->p);
+        if (n == 0 || n >= sizeof b) return false;
+        memcpy(b, u->p, n);
+        b[n] = 0;
+        double d;
+        if (strcmp(b, "INF") == 0) d = INFINITY;
+        else if (strcmp(b, "-INF") == 0) d = -INFINITY;
+        else if (strcmp(b, "NAN") == 0) d = NAN;
+        else { char *q; d = strtod(b, &q); if (*q) return false; }
+        u->p = e + 1;
+        *out = phpn_float(d);
+        push_val(u, *out);
+        return true;
+    }
+    case 's': if (!rd_str(u, out) || !expect(u, ';')) return false; push_val(u, *out); return true;
+    case 'S': return false;
+    case 'a': {
+        int64_t n;
+        if (!rd_int(u, &n, ':') || n < 0) return false;
+        if (u->max_depth > 0 && u->depth >= u->max_depth) {
+            warnf("unserialize(): Maximum depth of %d exceeded. The depth limit can be changed using the max_depth unserialize() option or the unserialize_max_depth ini setting", u->max_depth);
+            return false;
+        }
+        Value arr = phpn_arr((uint32_t)(n < 1024 ? n : 1024));
+        size_t idx = u->n;
+        push_val(u, arr);
+        u->depth++;
+        bool ok = uns_array_into(u, n, &arr, PHPN_NULL, NULL);
+        u->depth--;
+        u->vals[idx] = arr;
+        *out = arr;
+        return ok;
+    }
+    case 'r': case 'R': {
+        int64_t i;
+        if (!rd_int(u, &i, ';') || i < 1 || (size_t)i > u->n) return false;
+        *out = u->vals[i - 1];
+        if (t == 'r') push_val(u, *out);
+        return true;
+    }
+    case 'E': {
+        Value s;
+        if (!rd_str(u, &s) || !expect(u, ';')) return false;
+        const char *c = memchr(s.s->data, ':', s.len);
+        if (!c) return false;
+        PClass *cls = phpn_class_lookup(s.s->data, (size_t)(c - s.s->data), false);
+        if (!cls || !(cls->flags & CLS_ENUM)) {
+            warnf("unserialize(): Class '%.*s' not found", (int)(c - s.s->data), s.s->data);
+            return false;
+        }
+        char name[256];
+        snprintf(name, sizeof name, "%.*s", (int)(s.len - (size_t)(c + 1 - s.s->data)), c + 1);
+        *out = phpn_class_const(cls, name);
+        push_val(u, *out);
+        return true;
+    }
+    case 'O': case 'C': {
+        Value name;
+        if (!rd_str(u, &name) || !expect(u, ':')) return false;
+        int64_t n;
+        if (!rd_int(u, &n, ':') || n < 0) return false;
+        PClass *cls = class_allowed(u, name.s->data, name.len) ? phpn_class_lookup(name.s->data, name.len, false) : NULL;
+        bool incomplete = cls == NULL || (cls->flags & (CLS_ABSTRACT | CLS_INTERFACE | CLS_ENUM | CLS_TRAIT));
+        if (incomplete) cls = incomplete_class();
+        if (!cls) cls = &cls_stdClass;
+        if (t == 'C') {
+            /* Serializable: C:len:"Class":len:{data} */
+            if (!expect(u, '{') || u->end - u->p < n + 1) return false;
+            Value data = phpn_str(u->p, (size_t)n);
+            u->p += n;
+            if (!expect(u, '}')) return false;
+            Value obj = phpn_new(cls);
+            push_val(u, obj);
+            const PMethodInfo *m = incomplete ? NULL : phpn_find_method(cls, "unserialize", 11);
+            if (m) m->fn(obj, cls, 1, &data);
+            *out = obj;
+            return true;
+        }
+        Value obj = phpn_new(cls);
+        size_t idx = u->n;
+        push_val(u, obj);
+        if (incomplete) {
+            phpn_silence++;
+            phpn_prop_assign(obj, "__PHP_Incomplete_Class_Name", 27, NULL, NULL, name);
+            phpn_silence--;
+        }
+        u->depth++;
+        const PMethodInfo *um = incomplete ? NULL : phpn_find_method(cls, "__unserialize", 13);
+        bool ok;
+        if (um) {
+            Value arr = phpn_arr((uint32_t)(n < 64 ? n : 64));
+            ok = uns_array_into(u, n, &arr, PHPN_NULL, NULL);
+            if (ok) um->fn(obj, cls, 1, &arr);
+        } else {
+            ok = uns_array_into(u, n, NULL, obj, cls);
+            if (ok && !incomplete && phpn_find_method(cls, "__wakeup", 8)) {
+                if (u->nw == u->capw) {
+                    u->capw = u->capw ? u->capw * 2 : 8;
+                    u->wakeups = phpn_realloc(u->wakeups, u->capw * sizeof(Value));
+                }
+                u->wakeups[u->nw++] = obj;
+            }
+        }
+        u->depth--;
+        u->vals[idx] = obj;
+        *out = obj;
+        return ok;
+    }
+    }
+    return false;
+}
+
+PHPN_BUILTIN(unserialize) {
+    (void)self_;
+    Value s = S(ARG(0));
+    Uns u = {s.s->data, s.s->data, s.s->data + s.len, NULL, 0, 0, phpn_bool(true), 0, 0, NULL, 0, 0};
+    if (HAS(1) && ARG(1).t == T_ARRAY) {
+        Value *a = phpn_arr_lookup(ARG(1).a, phpn_str_cstr("allowed_classes"));
+        if (a) {
+            if (a->t == T_ARRAY) u.allowed = *a;
+            else if (a->t == T_BOOL) u.allowed = *a;
+            else phpn_throwf(&cls_TypeError, "unserialize(): Option \"allowed_classes\" must be an array or of type bool, %s given", phpn_type_name(*a));
+        }
+        Value *md = phpn_arr_lookup(ARG(1).a, phpn_str_cstr("max_depth"));
+        if (md) u.max_depth = (int)phpn_to_int(*md);
+    }
+    if (u.max_depth == 0) u.max_depth = 4096;
+    if (s.len == 0) return FALSE_V;
+    Value out;
+    if (!uns(&u, &out) || u.p != u.end) {
+        char msg[96];
+        snprintf(msg, sizeof msg, "unserialize(): Error at offset %lld of %u bytes", (long long)(u.p - u.start), s.len);
+        phpn_error(8, msg);
+        return FALSE_V;
+    }
+    for (size_t i = 0; i < u.nw; i++) {
+        const PMethodInfo *m = phpn_find_method(u.wakeups[i].o->cls, "__wakeup", 8);
+        if (m) m->fn(u.wakeups[i], u.wakeups[i].o->cls, 0, NULL);
+    }
+    return out;
+}
+
+/* ===================== pack / unpack ===================== */
+
+static void put_uint(Value *out, uint64_t v, int size, bool big) {
+    char b[8];
+    for (int i = 0; i < size; i++) b[big ? size - 1 - i : i] = (char)(v >> (8 * i));
+    phpn_str_append_own(out, b, (size_t)size);
+}
+
+static int code_size(char c) {
+    switch (c) {
+    case 'c': case 'C': return 1;
+    case 's': case 'S': case 'n': case 'v': return 2;
+    case 'i': case 'I': case 'l': case 'L': case 'N': case 'V': case 'f': case 'g': case 'G': return 4;
+    case 'q': case 'Q': case 'J': case 'P': case 'd': case 'e': case 'E': return 8;
+    }
+    return 0;
+}
+
+PHPN_BUILTIN(pack) {
+    (void)self_;
+    Value fmt = S(ARG(0));
+    const char *f = fmt.s->data, *fe = f + fmt.len;
+    int ai = 1;
+    Value out = phpn_str("", 0);
+    while (f < fe) {
+        char c = *f++;
+        int64_t count = 1;
+        bool star = false;
+        if (f < fe && *f == '*') { star = true; f++; }
+        else if (f < fe && isdigit((unsigned char)*f)) { count = 0; while (f < fe && isdigit((unsigned char)*f)) count = count * 10 + (*f++ - '0'); }
+        switch (c) {
+        case 'a': case 'A': case 'Z': case 'h': case 'H': {
+            if (ai >= argc) phpn_throwf(&cls_ValueError, "Type %c: not enough arguments", c);
+            Value s = S(ARG(ai));
+            ai++;
+            if (c == 'h' || c == 'H') {
+                int64_t nib = star ? (int64_t)s.len : count;
+                if (nib > (int64_t)s.len) { warnf("pack(): Type %c: not enough characters in string", c); nib = s.len; }
+                for (int64_t i = 0; i < nib; i += 2) {
+                    int hi = 0, lo = 0;
+                    for (int k = 0; k < 2; k++) {
+                        if (i + k >= nib) break;
+                        char ch = s.s->data[i + k];
+                        int v = isdigit((unsigned char)ch) ? ch - '0' : (tolower((unsigned char)ch) >= 'a' && tolower((unsigned char)ch) <= 'f') ? tolower((unsigned char)ch) - 'a' + 10 : -1;
+                        if (v < 0) { warnf("pack(): Type %c: illegal hex digit %c", c, ch); v = 0; }
+                        if (k == 0) hi = v; else lo = v;
+                    }
+                    char byte = c == 'H' ? (char)(hi << 4 | lo) : (char)(lo << 4 | hi);
+                    phpn_str_append_own(&out, &byte, 1);
+                }
+                break;
+            }
+            int64_t n = star ? (int64_t)s.len + (c == 'Z') : count;
+            for (int64_t i = 0; i < n; i++) {
+                char ch;
+                if (c == 'Z' && i == n - 1) ch = 0;
+                else ch = i < (int64_t)s.len ? s.s->data[i] : (c == 'A' ? ' ' : 0);
+                phpn_str_append_own(&out, &ch, 1);
+            }
+            break;
+        }
+        case 'x':
+            for (int64_t i = 0; i < (star ? 0 : count); i++) phpn_str_append_own(&out, "\0", 1);
+            break;
+        case 'X': {
+            int64_t n = star ? 0 : count;
+            if (n > (int64_t)out.len) { warnf("pack(): Type X: outside of string"); n = out.len; }
+            out.len -= (uint32_t)n;
+            out.s->used = out.len;
+            break;
+        }
+        case '@': {
+            int64_t pos = star ? out.len : count;
+            if (pos > (int64_t)out.len) while ((int64_t)out.len < pos) phpn_str_append_own(&out, "\0", 1);
+            else { out.len = (uint32_t)pos; out.s->used = out.len; }
+            break;
+        }
+        default: {
+            int sz = code_size(c);
+            if (!sz) phpn_throwf(&cls_ValueError, "Type %c: unknown format code", c);
+            int64_t n = star ? argc - ai : count;
+            if (ai + n > argc) phpn_throwf(&cls_ValueError, "Type %c: too few arguments", c);
+            for (int64_t i = 0; i < n; i++) {
+                Value v = ARG(ai++);
+                if (c == 'f' || c == 'g' || c == 'G') {
+                    float fl = (float)phpn_to_float(v);
+                    uint32_t bits;
+                    memcpy(&bits, &fl, 4);
+                    put_uint(&out, bits, 4, c == 'G');
+                } else if (c == 'd' || c == 'e' || c == 'E') {
+                    double d = phpn_to_float(v);
+                    uint64_t bits;
+                    memcpy(&bits, &d, 8);
+                    put_uint(&out, bits, 8, c == 'E');
+                } else {
+                    put_uint(&out, (uint64_t)phpn_to_int(v), sz, c == 'n' || c == 'N' || c == 'J');
+                }
+            }
+        }
+        }
+    }
+    if (ai < argc) warnf("pack(): %d arguments unused", argc - ai);
+    return phpn_str_own_finish(out);
+}
+
+static uint64_t get_uint(const unsigned char *p, int size, bool big) {
+    uint64_t v = 0;
+    for (int i = 0; i < size; i++) v |= (uint64_t)p[big ? size - 1 - i : i] << (8 * i);
+    return v;
+}
+
+PHPN_BUILTIN(unpack) {
+    (void)self_;
+    Value fmt = S(ARG(0)), data = S(ARG(1));
+    int64_t pos = HAS(2) ? phpn_to_int(ARG(2)) : 0;
+    if (pos < 0 || pos > (int64_t)data.len) phpn_throwf(&cls_ValueError, "unpack(): Argument #3 ($offset) must be contained in argument #2 ($data)");
+    const unsigned char *d = (const unsigned char *)data.s->data + pos;
+    int64_t len = (int64_t)data.len - pos, at = 0;
+    const char *f = fmt.s->data, *fe = f + fmt.len;
+    Value r = phpn_arr(8);
+    while (f < fe) {
+        char c = *f++;
+        int64_t count = 1;
+        bool star = false, has_count = false;
+        if (f < fe && *f == '*') { star = true; f++; }
+        else if (f < fe && isdigit((unsigned char)*f)) { count = 0; has_count = true; while (f < fe && isdigit((unsigned char)*f)) count = count * 10 + (*f++ - '0'); }
+        const char *ns = f;
+        while (f < fe && *f != '/') f++;
+        Value name = phpn_str(ns, (size_t)(f - ns));
+        if (f < fe) f++;
+        switch (c) {
+        case 'a': case 'A': case 'Z': case 'h': case 'H': {
+            int64_t n = star ? len - at : count;
+            if (c == 'h' || c == 'H') {
+                int64_t bytes = (n + 1) / 2;
+                if (star) { bytes = len - at; n = bytes * 2; }
+                if (at + bytes > len) { warnf("unpack(): Type %c: not enough input, need %lld, have %lld", c, (long long)bytes, (long long)(len - at)); return FALSE_V; }
+                char *buf;
+                Value s = phpn_str_alloc((size_t)n, &buf);
+                for (int64_t i = 0; i < n; i++) {
+                    unsigned char b = d[at + i / 2];
+                    int nib = (i % 2 == 0) == (c == 'H') ? b >> 4 : b & 15;
+                    buf[i] = "0123456789abcdef"[nib];
+                }
+                at += bytes;
+                phpn_arr_set(r.a, phpn_key_norm(name.len ? name : phpn_int(1)), s);
+                break;
+            }
+            if (at + n > len) { warnf("unpack(): Type %c: not enough input, need %lld, have %lld", c, (long long)n, (long long)(len - at)); return FALSE_V; }
+            int64_t sl = n;
+            if (c == 'A') { while (sl > 0 && (d[at + sl - 1] == ' ' || d[at + sl - 1] == 0 || d[at + sl - 1] == '\t' || d[at + sl - 1] == '\r' || d[at + sl - 1] == '\n')) sl--; }
+            else if (c == 'Z') { const void *z = memchr(d + at, 0, (size_t)n); if (z) sl = (const unsigned char *)z - (d + at); }
+            phpn_arr_set(r.a, phpn_key_norm(name.len ? name : phpn_int(1)), phpn_str((const char *)d + at, (size_t)sl));
+            at += n;
+            break;
+        }
+        case 'x': at += star ? 0 : count; if (at > len) { warnf("unpack(): Type x: outside of string"); return FALSE_V; } break;
+        case 'X': {
+            int64_t n = star ? 0 : count;
+            if (n > at) { warnf("unpack(): Type X: outside of string"); n = at; }
+            at -= n;
+            break;
+        }
+        case '@': at = star ? at : count; if (at > len) { warnf("unpack(): Type @: outside of string"); return FALSE_V; } break;
+        default: {
+            int sz = code_size(c);
+            if (!sz) phpn_throwf(&cls_ValueError, "Type %c: unknown format code", c);
+            int64_t n = star ? (len - at) / sz : count;
+            for (int64_t i = 0; i < n; i++) {
+                if (at + sz > len) {
+                    warnf("unpack(): Type %c: not enough input, need %d, have %lld", c, sz, (long long)(len - at));
+                    return FALSE_V;
+                }
+                const unsigned char *p = d + at;
+                Value v;
+                switch (c) {
+                case 'c': v = phpn_int((int8_t)p[0]); break;
+                case 'C': v = phpn_int(p[0]); break;
+                case 's': v = phpn_int((int16_t)get_uint(p, 2, false)); break;
+                case 'S': case 'v': v = phpn_int((uint16_t)get_uint(p, 2, false)); break;
+                case 'n': v = phpn_int((uint16_t)get_uint(p, 2, true)); break;
+                case 'i': case 'l': v = phpn_int((int32_t)get_uint(p, 4, false)); break;
+                case 'I': case 'L': case 'V': v = phpn_int((uint32_t)get_uint(p, 4, false)); break;
+                case 'N': v = phpn_int((uint32_t)get_uint(p, 4, true)); break;
+                case 'q': case 'Q': case 'P': v = phpn_int((int64_t)get_uint(p, 8, false)); break;
+                case 'J': v = phpn_int((int64_t)get_uint(p, 8, true)); break;
+                case 'f': case 'g': case 'G': { uint32_t b = (uint32_t)get_uint(p, 4, c == 'G'); float fl; memcpy(&fl, &b, 4); v = phpn_float(fl); break; }
+                default: { uint64_t b = get_uint(p, 8, c == 'E'); double db; memcpy(&db, &b, 8); v = phpn_float(db); break; }
+                }
+                Value key;
+                if (name.len == 0) key = phpn_int(i + 1);
+                else if (has_count || star) {
+                    char kb[32];
+                    int kn = snprintf(kb, sizeof kb, "%lld", (long long)(i + 1));
+                    key = phpn_concat(name, phpn_str(kb, (size_t)kn));
+                } else key = name;
+                phpn_arr_set(r.a, phpn_key_norm(key), v);
+                at += sz;
+            }
+        }
+        }
+    }
+    return r;
+}

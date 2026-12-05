@@ -1,28 +1,89 @@
 {
   "name": "phpn",
   "displayName": "phpn — PHP native compiler",
-  "description": "Compile PHP code into native programs with phpn: run/build/check commands and errors shown on save",
-  "version": "0.1.0",
+  "description": "phpn for VS Code: language server (diagnostics, hover, go to definition, completion, rename) for .php and .tpl, template syntax highlighting, run/build/test tasks and a native debugger",
+  "version": "0.2.0",
   "publisher": "phpn",
   "license": "Apache-2.0",
   "engines": { "vscode": "^1.75.0" },
-  "categories": ["Programming Languages", "Linters"],
-  "activationEvents": ["onLanguage:php"],
+  "categories": ["Programming Languages", "Linters", "Debuggers"],
+  "activationEvents": ["onLanguage:php", "onLanguage:phpn-tpl", "onDebugResolve:phpn", "onDebugDynamicConfigurations:phpn", "workspaceContains:phpn.json"],
   "main": "./extension.js",
   "contributes": {
+    "languages": [
+      {
+        "id": "phpn-tpl",
+        "aliases": ["phpn template", "tpl"],
+        "extensions": [".tpl"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "phpn-tpl",
+        "scopeName": "text.html.phpn-tpl",
+        "path": "./syntaxes/tpl.tmLanguage.json",
+        "embeddedLanguages": {
+          "meta.embedded.block.php": "php",
+          "source.php": "php",
+          "source.css": "css",
+          "source.js": "javascript"
+        }
+      }
+    ],
     "commands": [
       { "command": "phpn.run", "title": "phpn: Run", "icon": "$(play)" },
+      { "command": "phpn.debug", "title": "phpn: Debug", "icon": "$(debug-alt)" },
       { "command": "phpn.build", "title": "phpn: Build native program" },
+      { "command": "phpn.test", "title": "phpn: Run tests" },
       { "command": "phpn.check", "title": "phpn: Check" },
-      { "command": "phpn.apk", "title": "phpn: Build Android APK" }
+      { "command": "phpn.profile", "title": "phpn: Profile (flame graph)" },
+      { "command": "phpn.apk", "title": "phpn: Build Android APK" },
+      { "command": "phpn.doctor", "title": "phpn: Doctor (check toolchains)" },
+      { "command": "phpn.restartServer", "title": "phpn: Restart language server" }
     ],
     "menus": {
       "editor/title/run": [
-        { "command": "phpn.run", "when": "resourceLangId == php", "group": "navigation" }
+        { "command": "phpn.run", "when": "resourceLangId == php", "group": "navigation@1" },
+        { "command": "phpn.debug", "when": "resourceLangId == php", "group": "navigation@2" }
       ]
     },
     "keybindings": [
       { "command": "phpn.run", "key": "ctrl+f5", "when": "editorLangId == php" }
+    ],
+    "breakpoints": [
+      { "language": "php" },
+      { "language": "phpn-tpl" }
+    ],
+    "debuggers": [
+      {
+        "type": "phpn",
+        "label": "phpn (native, gdb)",
+        "languages": ["php"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": { "type": "string", "description": "PHP entry file (built with -g and #line mapping before the session)", "default": "${file}" },
+              "args": { "type": "array", "items": { "type": "string" }, "description": "Command-line arguments", "default": [] },
+              "cwd": { "type": "string", "description": "Working directory of the program", "default": "${workspaceFolder}" },
+              "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Extra environment variables", "default": {} },
+              "stopOnEntry": { "type": "boolean", "description": "Stop at the first line of the program", "default": false },
+              "gdbPath": { "type": "string", "description": "gdb executable", "default": "gdb" }
+            }
+          }
+        },
+        "initialConfigurations": [
+          { "type": "phpn", "request": "launch", "name": "phpn: debug current file", "program": "${file}", "cwd": "${fileDirname}" }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "phpn: Launch",
+            "description": "Build the PHP file natively with debug info and debug it with gdb",
+            "body": { "type": "phpn", "request": "launch", "name": "phpn: ${1:debug}", "program": "^\"\\${workspaceFolder}/${2:main.php}\"", "args": [], "stopOnEntry": false }
+          }
+        ]
+      }
     ],
     "configuration": {
       "title": "phpn",
@@ -32,10 +93,15 @@
           "default": "phpn",
           "description": "Path to the phpn command (e.g. /home/user/phpn/bin/phpn)"
         },
+        "phpn.languageServer": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start `phpn lsp` for diagnostics, hover, go to definition, completion, symbols and rename (.php and .tpl)"
+        },
         "phpn.checkOnSave": {
           "type": "boolean",
           "default": true,
-          "description": "Run `phpn check` on save and show errors in the Problems panel"
+          "description": "Without the language server: run `phpn check` on save and show errors in the Problems panel"
         },
         "phpn.buildArgs": {
           "type": "array",
@@ -61,8 +127,9 @@
         "type": "phpn",
         "required": ["command"],
         "properties": {
-          "command": { "type": "string", "enum": ["run", "build", "check", "apk"] },
-          "file": { "type": "string" }
+          "command": { "type": "string", "enum": ["run", "build", "test", "check", "profile", "apk", "doctor"], "description": "phpn subcommand" },
+          "file": { "type": "string", "description": "Entry file (run, build, check, profile, apk)" },
+          "args": { "type": "array", "items": { "type": "string" }, "description": "Extra arguments" }
         }
       }
     ]

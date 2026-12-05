@@ -1,4 +1,5 @@
 <?php
+// phpn-test: db (php tests/run.php --db pgsql|mysql: PHPN_TEST_DB is the database, otherwise in-memory SQLite)
 // Phpn\Model timestamps / soft deletes, Db::transaction (nested SAVEPOINTs), $db->timestamps() / softDeletes()
 
 use App\Models\Account;
@@ -8,7 +9,7 @@ use App\Models\Post;
 use Phpn\Model;
 use Phpn\Web\Db;
 
-$db = Db::connect('sqlite::memory:');
+$db = Db::connect(getenv('PHPN_TEST_DB') ?: 'sqlite::memory:');
 
 function titles(array $posts): string
 {

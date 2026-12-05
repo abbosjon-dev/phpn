@@ -3,7 +3,7 @@
 use App\Controllers\TaskController;
 use Phpn\Server;
 
-$server = new Server(db: 'sqlite::memory:', log: false);
+$server = new Server(db: getenv('PHPN_TEST_DB') ?: 'sqlite::memory:', log: false);
 
 $server->post('/projects/{project}/tasks', [TaskController::class, 'store']);
 $server->get('/tasks/{id}', [TaskController::class, 'show']);

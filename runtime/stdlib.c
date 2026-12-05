@@ -1592,129 +1592,7 @@ PHPN_BUILTIN(json_last_error_msg) {
     return phpn_str_cstr(json_err == 0 ? "No error" : json_err == 1 ? "Maximum stack depth exceeded" : "Syntax error");
 }
 
-/* ===================== date and time ===================== */
-
-static char cur_tz[64] = "UTC";
-static void tz_init(void) {
-    static bool done = false;
-    if (done) return;
-    done = true;
-    setenv("TZ", cur_tz, 1);
-    tzset();
-}
-
-PHPN_BUILTIN(date_default_timezone_set) {
-    (void)self_; (void)argc;
-    Value t = S(ARG(0));
-    snprintf(cur_tz, sizeof cur_tz, "%.*s", (int)t.len, t.s->data);
-    setenv("TZ", cur_tz, 1);
-    tzset();
-    return phpn_bool(true);
-}
-PHPN_BUILTIN(date_default_timezone_get) { (void)self_; (void)argc; (void)argv; tz_init(); return phpn_str_cstr(cur_tz); }
-
-static const char *DAYS[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
-static const char *MONTHS[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
-
-/* ISO-8601 week number and year (strftime %V/%G is missing in the Windows CRT) */
-static int iso_p(int y) { return (y + y / 4 - y / 100 + y / 400) % 7; }
-static int iso_weeks(int y) { return (iso_p(y) == 4 || iso_p(y - 1) == 3) ? 53 : 52; }
-static int iso_week(const struct tm *tm, int *year) {
-    int y = tm->tm_year + 1900, wd = (tm->tm_wday + 6) % 7;
-    int w = (tm->tm_yday - wd + 10) / 7;
-    if (w < 1) { y--; w = iso_weeks(y); }
-    else if (w > iso_weeks(y)) { y++; w = 1; }
-    *year = y;
-    return w;
-}
-
-static Value format_date(Value fmt, time_t t, bool gmt) {
-    tz_init();
-    struct tm tm;
-    if (gmt) gmtime_r(&t, &tm); else localtime_r(&t, &tm);
-    Value out = phpn_str("", 0);
-    char b[64];
-    fmt = S(fmt);
-    for (uint32_t i = 0; i < fmt.len; i++) {
-        char c = fmt.s->data[i];
-        int n = 0;
-        long off = gmt ? 0 : PHPN_TM_GMTOFF(tm, t);
-        switch (c) {
-        case 'd': n = snprintf(b, sizeof b, "%02d", tm.tm_mday); break;
-        case 'D': n = snprintf(b, sizeof b, "%.3s", DAYS[tm.tm_wday]); break;
-        case 'j': n = snprintf(b, sizeof b, "%d", tm.tm_mday); break;
-        case 'l': n = snprintf(b, sizeof b, "%s", DAYS[tm.tm_wday]); break;
-        case 'N': n = snprintf(b, sizeof b, "%d", tm.tm_wday ? tm.tm_wday : 7); break;
-        case 'S': { int d = tm.tm_mday; const char *s = (d % 10 == 1 && d != 11) ? "st" : (d % 10 == 2 && d != 12) ? "nd" : (d % 10 == 3 && d != 13) ? "rd" : "th"; n = snprintf(b, sizeof b, "%s", s); break; }
-        case 'w': n = snprintf(b, sizeof b, "%d", tm.tm_wday); break;
-        case 'z': n = snprintf(b, sizeof b, "%d", tm.tm_yday); break;
-        case 'W': { int y; n = snprintf(b, sizeof b, "%02d", iso_week(&tm, &y)); break; }
-        case 'F': n = snprintf(b, sizeof b, "%s", MONTHS[tm.tm_mon]); break;
-        case 'm': n = snprintf(b, sizeof b, "%02d", tm.tm_mon + 1); break;
-        case 'M': n = snprintf(b, sizeof b, "%.3s", MONTHS[tm.tm_mon]); break;
-        case 'n': n = snprintf(b, sizeof b, "%d", tm.tm_mon + 1); break;
-        case 't': { static const int md[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}; int y = tm.tm_year + 1900; int d = md[tm.tm_mon] + (tm.tm_mon == 1 && ((y % 4 == 0 && y % 100) || y % 400 == 0)); n = snprintf(b, sizeof b, "%d", d); break; }
-        case 'L': { int y = tm.tm_year + 1900; n = snprintf(b, sizeof b, "%d", (y % 4 == 0 && y % 100) || y % 400 == 0); break; }
-        case 'o': { int y; iso_week(&tm, &y); n = snprintf(b, sizeof b, "%d", y); break; }
-        case 'Y': n = snprintf(b, sizeof b, "%d", tm.tm_year + 1900); break;
-        case 'y': n = snprintf(b, sizeof b, "%02d", (tm.tm_year + 1900) % 100); break;
-        case 'a': n = snprintf(b, sizeof b, "%s", tm.tm_hour < 12 ? "am" : "pm"); break;
-        case 'A': n = snprintf(b, sizeof b, "%s", tm.tm_hour < 12 ? "AM" : "PM"); break;
-        case 'g': n = snprintf(b, sizeof b, "%d", tm.tm_hour % 12 ? tm.tm_hour % 12 : 12); break;
-        case 'G': n = snprintf(b, sizeof b, "%d", tm.tm_hour); break;
-        case 'h': n = snprintf(b, sizeof b, "%02d", tm.tm_hour % 12 ? tm.tm_hour % 12 : 12); break;
-        case 'H': n = snprintf(b, sizeof b, "%02d", tm.tm_hour); break;
-        case 'i': n = snprintf(b, sizeof b, "%02d", tm.tm_min); break;
-        case 's': n = snprintf(b, sizeof b, "%02d", tm.tm_sec); break;
-        case 'u': n = snprintf(b, sizeof b, "000000"); break;
-        case 'v': n = snprintf(b, sizeof b, "000"); break;
-        case 'e': n = snprintf(b, sizeof b, "%s", gmt ? "UTC" : cur_tz); break;
-        case 'I': n = snprintf(b, sizeof b, "%d", tm.tm_isdst > 0); break;
-        case 'O': case 'P': case 'p': {
-            if (c == 'p' && off == 0) { n = snprintf(b, sizeof b, "Z"); break; }
-            long a = off < 0 ? -off : off;
-            n = snprintf(b, sizeof b, c == 'O' ? "%c%02ld%02ld" : "%c%02ld:%02ld", off < 0 ? '-' : '+', a / 3600, a % 3600 / 60);
-            break;
-        }
-        case 'T': n = snprintf(b, sizeof b, "%s", gmt ? "GMT" : PHPN_TM_ZONE(tm)); break;
-        case 'Z': n = snprintf(b, sizeof b, "%ld", off); break;
-        case 'c': {
-            long a = off < 0 ? -off : off;
-            n = snprintf(b, sizeof b, "%04d-%02d-%02dT%02d:%02d:%02d%c%02ld:%02ld", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, off < 0 ? '-' : '+', a / 3600, a % 3600 / 60);
-            break;
-        }
-        case 'r': {
-            long a = off < 0 ? -off : off;
-            n = snprintf(b, sizeof b, "%.3s, %02d %.3s %04d %02d:%02d:%02d %c%02ld%02ld", DAYS[tm.tm_wday], tm.tm_mday, MONTHS[tm.tm_mon], tm.tm_year + 1900, tm.tm_hour, tm.tm_min, tm.tm_sec, off < 0 ? '-' : '+', a / 3600, a % 3600 / 60);
-            break;
-        }
-        case 'U': n = snprintf(b, sizeof b, "%lld", (long long)t); break;
-        case '\\': if (i + 1 < fmt.len) { i++; b[0] = fmt.s->data[i]; n = 1; } break;
-        default: b[0] = c; n = 1;
-        }
-        if (n > 0) phpn_concat_assign(&out, phpn_str(b, (size_t)n));
-    }
-    return out;
-}
-
-PHPN_BUILTIN(date) { (void)self_; return format_date(ARG(0), HAS(1) ? (time_t)phpn_to_int(ARG(1)) : time(NULL), strcmp(cur_tz, "UTC") == 0); }
-PHPN_BUILTIN(gmdate) { (void)self_; return format_date(ARG(0), HAS(1) ? (time_t)phpn_to_int(ARG(1)) : time(NULL), true); }
-
-PHPN_BUILTIN(mktime) {
-    (void)self_;
-    tz_init();
-    time_t now = time(NULL);
-    struct tm tm;
-    localtime_r(&now, &tm);
-    if (HAS(0)) tm.tm_hour = (int)phpn_to_int(ARG(0));
-    if (HAS(1)) tm.tm_min = (int)phpn_to_int(ARG(1));
-    if (HAS(2)) tm.tm_sec = (int)phpn_to_int(ARG(2));
-    if (HAS(3)) tm.tm_mon = (int)phpn_to_int(ARG(3)) - 1;
-    if (HAS(4)) tm.tm_mday = (int)phpn_to_int(ARG(4));
-    if (HAS(5)) tm.tm_year = (int)phpn_to_int(ARG(5)) - 1900;
-    tm.tm_isdst = -1;
-    return phpn_int((int64_t)mktime(&tm));
-}
+/* ===================== date and time: runtime/datetime.c ===================== */
 
 PHPN_BUILTIN(checkdate) {
     (void)self_; (void)argc;
@@ -1723,68 +1601,6 @@ PHPN_BUILTIN(checkdate) {
     if (m < 1 || m > 12 || d < 1 || y < 1) return phpn_bool(false);
     int max = md[m - 1] + (m == 2 && ((y % 4 == 0 && y % 100) || y % 400 == 0));
     return phpn_bool(d <= max);
-}
-
-/* strtotime: ISO dates, @timestamp, now/today/tomorrow/yesterday/midnight and "+N unit" */
-PHPN_BUILTIN(strtotime) {
-    (void)self_;
-    tz_init();
-    char *s = cstr(ARG(0));
-    time_t base = HAS(1) ? (time_t)phpn_to_int(ARG(1)) : time(NULL);
-    struct tm tm;
-    localtime_r(&base, &tm);
-    char *p = s;
-    bool any = false;
-    while (*p) {
-        while (*p == ' ' || *p == ',') p++;
-        if (!*p) break;
-        int y, mo, d, h, mi, sec, n;
-        if (*p == '@') { long long ts = strtoll(p + 1, &p, 10); time_t t = (time_t)ts; localtime_r(&t, &tm); any = true; continue; }
-        if (sscanf(p, "%4d-%2d-%2d%n", &y, &mo, &d, &n) == 3 || sscanf(p, "%4d/%2d/%2d%n", &y, &mo, &d, &n) == 3) {
-            tm.tm_year = y - 1900; tm.tm_mon = mo - 1; tm.tm_mday = d; tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
-            p += n; any = true;
-            if (*p == 'T' || *p == ' ') {
-                int n2 = 0;
-                sec = 0;
-                if (sscanf(p + 1, "%2d:%2d:%2d%n", &h, &mi, &sec, &n2) >= 2 || sscanf(p + 1, "%2d:%2d%n", &h, &mi, &n2) == 2) {
-                    tm.tm_hour = h; tm.tm_min = mi; tm.tm_sec = sec; p += 1 + n2;
-                }
-            }
-            continue;
-        }
-        if (sscanf(p, "%2d:%2d:%2d%n", &h, &mi, &sec, &n) == 3 || (sec = 0, sscanf(p, "%2d:%2d%n", &h, &mi, &n) == 2)) {
-            tm.tm_hour = h; tm.tm_min = mi; tm.tm_sec = sec; p += n; any = true; continue;
-        }
-        if (strncasecmp(p, "now", 3) == 0) { p += 3; any = true; continue; }
-        if (strncasecmp(p, "today", 5) == 0 || strncasecmp(p, "midnight", 8) == 0) { p += tolower(*p) == 't' ? 5 : 8; tm.tm_hour = tm.tm_min = tm.tm_sec = 0; any = true; continue; }
-        if (strncasecmp(p, "tomorrow", 8) == 0) { p += 8; tm.tm_mday++; tm.tm_hour = tm.tm_min = tm.tm_sec = 0; any = true; continue; }
-        if (strncasecmp(p, "yesterday", 9) == 0) { p += 9; tm.tm_mday--; tm.tm_hour = tm.tm_min = tm.tm_sec = 0; any = true; continue; }
-        int sign = 1;
-        if (*p == '+' || *p == '-') { sign = *p == '-' ? -1 : 1; p++; }
-        else if (strncasecmp(p, "next ", 5) == 0) { p += 5; n = 0; }
-        long amount = 1;
-        if (isdigit((unsigned char)*p)) amount = strtol(p, &p, 10);
-        while (*p == ' ') p++;
-        amount *= sign;
-        const char *u = p;
-        while (*p && isalpha((unsigned char)*p)) p++;
-        size_t ul = (size_t)(p - u);
-        if (ul == 0) { free(NULL); return phpn_bool(false); }
-        if (strncasecmp(u, "sec", 3) == 0) tm.tm_sec += (int)amount;
-        else if (strncasecmp(u, "min", 3) == 0) tm.tm_min += (int)amount;
-        else if (strncasecmp(u, "hour", 4) == 0) tm.tm_hour += (int)amount;
-        else if (strncasecmp(u, "day", 3) == 0) tm.tm_mday += (int)amount;
-        else if (strncasecmp(u, "week", 4) == 0 && !(ul > 4 && strncasecmp(u, "weekday", 7) == 0)) tm.tm_mday += (int)amount * 7;
-        else if (strncasecmp(u, "fortnight", 9) == 0) tm.tm_mday += (int)amount * 14;
-        else if (strncasecmp(u, "month", 5) == 0) tm.tm_mon += (int)amount;
-        else if (strncasecmp(u, "year", 4) == 0) tm.tm_year += (int)amount;
-        else return phpn_bool(false);
-        any = true;
-        if (strncasecmp(p, " ago", 4) == 0) { p += 4; /* "ago" — reverses the sign (simplified) */ }
-    }
-    if (!any) return phpn_bool(false);
-    tm.tm_isdst = -1;
-    return phpn_int((int64_t)mktime(&tm));
 }
 
 /* ===================== UTF-8 (mb_*) ===================== */
@@ -3309,48 +3125,7 @@ PHPN_BUILTIN(gmmktime) {
     return phpn_int(days * 86400 + f[0] * 3600 + f[1] * 60 + f[2]);
 }
 
-static void tm_of(int argc, Value *argv, struct tm *tm, time_t *t) {
-    tz_init();
-    *t = argc > 0 && ARG(0).t != T_NULL ? (time_t)phpn_to_int(ARG(0)) : time(NULL);
-    if (strcmp(cur_tz, "UTC") == 0) gmtime_r(t, tm); else localtime_r(t, tm);
-}
-
-PHPN_BUILTIN(getdate) {
-    (void)self_;
-    struct tm tm;
-    time_t t;
-    tm_of(argc, argv, &tm, &t);
-    Value r = phpn_arr(11);
-    phpn_arr_set(r.a, phpn_str_cstr("seconds"), phpn_int(tm.tm_sec));
-    phpn_arr_set(r.a, phpn_str_cstr("minutes"), phpn_int(tm.tm_min));
-    phpn_arr_set(r.a, phpn_str_cstr("hours"), phpn_int(tm.tm_hour));
-    phpn_arr_set(r.a, phpn_str_cstr("mday"), phpn_int(tm.tm_mday));
-    phpn_arr_set(r.a, phpn_str_cstr("wday"), phpn_int(tm.tm_wday));
-    phpn_arr_set(r.a, phpn_str_cstr("mon"), phpn_int(tm.tm_mon + 1));
-    phpn_arr_set(r.a, phpn_str_cstr("year"), phpn_int(tm.tm_year + 1900));
-    phpn_arr_set(r.a, phpn_str_cstr("yday"), phpn_int(tm.tm_yday));
-    phpn_arr_set(r.a, phpn_str_cstr("weekday"), phpn_str_cstr(DAYS[tm.tm_wday]));
-    phpn_arr_set(r.a, phpn_str_cstr("month"), phpn_str_cstr(MONTHS[tm.tm_mon]));
-    phpn_arr_set(r.a, phpn_int(0), phpn_int((int64_t)t));
-    return r;
-}
-
-PHPN_BUILTIN(localtime) {
-    (void)self_;
-    struct tm tm;
-    time_t t;
-    tm_of(argc, argv, &tm, &t);
-    bool assoc = argc > 1 && phpn_truthy(ARG(1));
-    static const char *keys[] = {"tm_sec", "tm_min", "tm_hour", "tm_mday", "tm_mon", "tm_year", "tm_wday", "tm_yday", "tm_isdst"};
-    int64_t v[] = {tm.tm_sec, tm.tm_min, tm.tm_hour, tm.tm_mday, tm.tm_mon, tm.tm_year, tm.tm_wday, tm.tm_yday, tm.tm_isdst > 0};
-    Value r = phpn_arr(9);
-    for (int i = 0; i < 9; i++) {
-        if (assoc) phpn_arr_set(r.a, phpn_str_cstr(keys[i]), phpn_int(v[i]));
-        else phpn_arr_push(r.a, phpn_int(v[i]));
-    }
-    return r;
-}
-
+PHPN_BUILTIN(date);
 PHPN_BUILTIN(idate) {
     (void)self_;
     Value f = S(ARG(0));
@@ -3606,13 +3381,7 @@ PHPN_BUILTIN(error_log) {
     return phpn_bool(true);
 }
 
-static int64_t err_level = 32767;
-PHPN_BUILTIN(error_reporting) {
-    (void)self_;
-    int64_t old = err_level;
-    if (argc > 0 && ARG(0).t != T_NULL) err_level = phpn_to_int(ARG(0));
-    return phpn_int(old);
-}
+/* error_reporting(): runtime/ob.c */
 
 PHPN_BUILTIN(json_validate) {
     (void)self_; (void)argc;

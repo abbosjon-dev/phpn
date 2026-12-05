@@ -24,9 +24,10 @@ A module is linked automatically depending on what the source uses (`Driver::MOD
 | `pdo_pgsql` | `'pgsql:'` | PostgreSQL | `mod_pgsql.c`, libpq |
 | `pdo_mysql` | `'mysql:'` | MySQL/MariaDB | `mod_mysql.c`, libmariadb |
 | `queue` | `Phpn\Queue`, `Phpn\Job`, `Phpn\Schedule`, `Phpn\Cron` | background jobs, scheduler | web |
-| `sign` | `Phpn\Jwt` (required by `push`) | JWT RS256/ES256 signing | `mod_sign.c`, mbedTLS or libcrypto |
-| `push` | `Phpn\Push` | FCM / APNs push, device registry | web, fetch, sign |
+| `sign` | `Phpn\Jwt` (required by `push`) | JWT RS256/ES256 signing; P-256 ECDH and AES-GCM for Web Push | `mod_sign.c`, mbedTLS or libcrypto |
+| `push` | `Phpn\Push` | FCM / APNs / Web Push, device registry | web, fetch, sign, queue |
 | `notify` | `notify()` | local notifications | `mod_notify.c` + UI backends |
+| `push_client` | `push_subscribe()`, `on_push()` | receiving pushes in an app (Web Push, UnifiedPush, APNs) | `mod_push.c`, `lib/kit_push.php`; APK: `runtime/android/push/*.java`; iOS: `ios/main.m` |
 
 On cross targets (Android, Windows), C libraries are taken from prebuilt copies in `~/.cache/phpn/<target>/`;
 if one is missing, that module is not available on the target.

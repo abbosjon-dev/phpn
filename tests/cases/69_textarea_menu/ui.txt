@@ -1,0 +1,105 @@
+# Text area and context menus on the headless backend (in-memory clipboard).
+wait 50
+# Notes (y=98..160, 2 rows): typing wraps and grows the area to 3 rows; Enter inserts a newline
+tap 180 128
+text The quick brown fox jumps over the lazy dog and keeps running far away
+key Enter
+text Second line
+# Up keeps the column (line 2 of the wrap), Shift+Up selects across the line break up into line 1
+key Up
+key shift+Up
+key ctrl+c
+# layout now: Name y=230, "Right-click me" y=270, Plain y=290..372, Show clipboard y=420, Show error y=470
+tap 180 420
+# Ctrl+End, Shift+Home selects the last line; typing replaces it
+tap 180 128
+key ctrl+End
+key shift+Home
+text Last
+key ctrl+Home
+key shift+End
+key ctrl+c
+tap 180 420
+# Name input: right click opens Cut / Copy / Paste / Select all; the keyboard picks "Select all", then Copy
+tap 180 230
+text hello world
+rclick 100 230
+wait 50
+key Down
+key Down
+key Down
+key Down
+key Enter
+rclick 100 230
+wait 50
+key Down
+key Down
+key Enter
+tap 180 420
+# a click on "Cut" (the first item, at the pointer), then a long press (touch) and "Paste" twice
+rclick 100 230
+wait 50
+tap 150 253
+key Enter
+longpress 60 230
+wait 50
+tap 150 333
+key End
+longpress 60 230
+wait 50
+tap 150 333
+key Enter
+# the custom {menu} of a text node: right click; Escape closes it without a choice; disabled items are skipped
+rclick 60 270
+wait 50
+key Escape
+rclick 60 270
+wait 50
+key Up
+key Enter
+rclick 60 270
+wait 50
+tap 120 293
+# a click outside closes the menu (and does not reach what is under it)
+rclick 60 270
+wait 50
+tap 300 600
+tap 60 270
+# the plain area: max length 40, Enter is a newline
+tap 180 330
+text 0123456789
+key Enter
+text abcdefghijklmnopqrstuvwxyz0123456789
+# Ctrl+Enter in Notes submits the form (valid: saved, reset; the area shrinks back to 2 rows)
+tap 180 128
+key ctrl+Enter
+wait 50
+# empty: the form shows the error (Show error is at y=450 again)
+tap 180 128
+key ctrl+Enter
+wait 50
+tap 180 450
+# scrolling: 6 lines in Notes (at most 4 rows tall, then it scrolls to keep the caret visible)
+tap 180 128
+text line 1
+key Enter
+text line 2
+key Enter
+text line 3
+key Enter
+text line 4
+key Enter
+text line 5
+key Enter
+text line 6
+scroll 180 140 -3
+wait 50
+# the wheel scrolled to the top: a tap on the second row is on "line 2"
+tap 200 138
+key shift+Home
+key ctrl+c
+tap 180 441
+# Ctrl+Enter sends all six lines
+tap 180 150
+key ctrl+End
+key ctrl+Enter

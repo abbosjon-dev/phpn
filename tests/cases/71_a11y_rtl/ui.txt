@@ -1,0 +1,37 @@
+# Accessibility and right-to-left layout on the headless backend.
+wait 50
+dump a11y
+# assistive technology actions, by label
+a11y set=Ada Name
+a11y focus Name
+key Enter
+a11y tap Agree
+a11y tap Wi-Fi
+a11y tap Save
+a11y tap Delete
+a11y tap Open details
+a11y increment Reorder One
+a11y decrement Reorder Three
+a11y tap No such thing
+wait 300
+dump a11y
+# the context menu is in the tree while open
+rclick 100 163
+wait 50
+dump a11y
+a11y tap Select all
+key Escape
+a11y tap Right to left
+wait 300
+dump a11y
+# typing Arabic into the right-to-left input; Home goes to the logical start
+tap 180 219
+text سلام
+key Home
+text ي
+key Enter
+tap 50 168
+# the row with dir=ltr inside the page keeps left to right; the app bar's back button is on the right
+a11y back مرحبا بالعالم
+wait 300
+dump a11y

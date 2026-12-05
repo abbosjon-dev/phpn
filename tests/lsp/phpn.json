@@ -1,0 +1,5 @@
+{
+    "name": "test/lsp",
+    "autoload": {"psr-4": {"App\\": "app/"}},
+    "require": {}
+}

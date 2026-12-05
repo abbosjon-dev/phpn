@@ -30,7 +30,7 @@ The backend and all logic are PHP. A `.tpl` file only describes the screen struc
 | UI | Declarative widgets, stores, forms, overlays, animation, gestures, i18n → [Widgets](ui/widgets.md) |
 | Network | `http()` client, offline cache and queue, WebSocket, HTTPS (curl / mbedTLS / browser fetch) → [HTTP](network/http.md) |
 | Server | Routes → controllers, middleware, WebSocket, multi-process, SQLite/PostgreSQL/MySQL → [Server](server/server.md) |
-| Data | Models (Active Record), relations, eager loading, pagination, migrations → [Database](server/database.md) |
+| Data | SQLite, PostgreSQL, MySQL; models (Active Record), relations, eager loading, casts, events, scopes, pagination, migrations → [Database](server/database.md), [Query builder](server/query-builder.md) |
 | Platforms | Linux x86_64, Android ARM64 (APK/AAB), Windows x64, macOS, iOS (Xcode project), Web (WebAssembly, PWA) → [Platforms](platforms/linux.md) |
 | Tools | `phpn new`, `make:*`, `phpn dev` / `serve-web` (hot reload), `phpn test`, `phpn migrate`, precise errors, PSR-4, VS Code → [Commands](cli.md) |
 

@@ -701,7 +701,7 @@ bool phpn_platform_notify(const char *title, const char *body, int id) {
         UNUserNotificationCenter *c = [UNUserNotificationCenter currentNotificationCenter];
         if (!note_delegate) {
             note_delegate = [PhpnNoteDelegate new];
-            c.delegate = note_delegate;
+            if (!c.delegate) c.delegate = note_delegate; /* push (ios/main.m, PHPN_PUSH) has its own, which shows these too */
         }
         [c requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
                          completionHandler:^(BOOL granted, NSError *error) {

@@ -31,7 +31,10 @@
                     {/foreach}
                 {/tab}
                 {tab text=t('overlays.more')}
-                    {empty_state icon=more title=t('overlays.more')}
+                    {text muted wrap}{'overlays.more_text'|t}{/text}
+                    {button full icon=edit click={go('/overlays/text')}}{'text.open'|t}{/button}
+                    {button full icon=list click={go('/overlays/reorder')}}{'reorder.open'|t}{/button}
+                    {button full icon=forward click={go('/overlays/rtl')}}{'rtl.open'|t}{/button}
                 {/tab}
             {/tabs}
         {/Section}

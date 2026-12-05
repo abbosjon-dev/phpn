@@ -1,0 +1,39 @@
+-- dsn
+app.db                                                           -> ["sqlite:app.db",null,null]
+sqlite::memory:                                                  -> ["sqlite::memory:",null,null]
+sqlite:///var/data/app.db                                        -> ["sqlite:\/var\/data\/app.db",null,null]
+pgsql:host=db;dbname=app                                         -> ["pgsql:host=db;dbname=app",null,null]
+postgres://app:s%40cret@db.internal:6432/shop?sslmode=require    -> ["pgsql:host=db.internal;port=6432;dbname=shop;sslmode=require","app","s@cret"]
+postgresql://localhost/app                                       -> ["pgsql:host=localhost;dbname=app",null,null]
+mysql://root:pw@127.0.0.1:3307/app                               -> ["mysql:host=127.0.0.1;port=3307;dbname=app;charset=utf8mb4","root","pw"]
+mariadb://u@db/app                                               -> ["mysql:host=db;dbname=app;charset=utf8mb4","u",null]
+unsupported database URL scheme 'redis' (pgsql, mysql, sqlite)
+replica: pgsql:host=replica-1;port=5432;dbname=app | mysql:host=10.0.0.2;dbname=app
+
+-- environment
+none: null
+DB_CONNECTION: pgsql:host=db;port=5433;dbname=shop;user=app;password=pw
+sqlite: sqlite:shop
+DATABASE_URL wins: mysql://u:p@h/app
+
+-- read replica
+builder SELECT: from the replica
+Db::select: from the replica
+raw sql() (primary): from the primary
+in a transaction (primary): from the primary
+write goes to the primary: 1 2 / replica: 1
+
+-- reconnect
+query after the server closed the connection: 2 reconnects: 1
+beginTransaction() reconnects too: true reconnects: 2
+in a transaction: the error is thrown (no silent retry)
+ping: true reconnects: 3
+lostConnection: [true,true,false]
+
+-- fork
+parent connection still works: 3 notes, reconnects: 3
+
+-- afterRequest
+open transaction rolled back: 0 0
+statement cache: true
+cached statements reused: ok

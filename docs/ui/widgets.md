@@ -4,7 +4,9 @@
 
 Every widget on one screen: the [widget gallery](#widget-gallery) example (`examples/gallery`).
 
-Flags are written without a value: `{button primary full}`. Every widget accepts `key`, `grow`, `width`, `height`.
+Flags are written without a value: `{button primary full}`. Every widget accepts `key`, `grow`, `width`, `height`,
+`label` (the name screen readers announce, see [Accessibility](accessibility.md)) and `dir` (`rtl` / `ltr`, see
+[Right to left](rtl.md)).
 
 ## Layout
 
@@ -26,7 +28,7 @@ Flags are written without a value: `{button primary full}`. Every widget accepts
 | `text` | `size`, `bold`, `muted`, `upper`, `strike`, `wrap`, `align`, `color`, `tap` |
 | `title` | `size` |
 | `icon` | `name`, `size`, `color`, `muted` |
-| `image` | `src`, `width`, `height`, `radius`, `fit` (`cover|contain|fill`); `assets/…` images are embedded |
+| `image` | `src`, `width`, `height`, `radius`, `fit` (`cover|contain|fill`), `alt` (`alt=""`: decorative); `assets/…` images are embedded |
 | `image_card` | `"Title"`, `src`, `subtitle`, `ratio`, `badge`, `radius`, `tap` |
 | `empty_state` | `icon`, `title`, `text` (or `subtitle`) |
 | `progress` (`value` 0..1), `spinner` (`size`) | status |
@@ -38,7 +40,8 @@ Flags are written without a value: `{button primary full}`. Every widget accepts
 | `button` | `icon`, `primary`, `danger`, `ghost`, `small`, `full`, `disabled`, `click` |
 | `icon_button` | `icon`, `primary`, `ghost`, `size`, `click` |
 | `fab` | `icon`, `click` |
-| `input` | `bind`, `label`, `hint`, `password`, `full`, `enter`, `change`, `blur`, `disabled`, `form`/`name` |
+| `input` | `bind`, `label`, `hint`, `password`, `full`, `enter`, `change`, `blur`, `disabled`, `readonly`, `maxlength`, `form`/`name` |
+| `textarea` | multi-line: `bind`, `label`, `hint`, `rows` (3), `max_rows` (grows up to it, then scrolls), `maxlength` (with a counter), `submit` (Ctrl/Cmd+Enter), `change`, `disabled`, `readonly`, `form`/`name` — [Text input](text-input.md) |
 | `checkbox`, `toggle` | `bind`, `label`, `change`, `disabled` |
 | `segmented` | `bind`, `options` (`['k' => 'Text']`), `change` |
 | `slider` | `bind`, `min` (0), `max` (1), `step`, `label`, `change` (on release), `disabled` |
@@ -57,6 +60,44 @@ Flags are written without a value: `{button primary full}`. Every widget accepts
 
 Virtual: only visible rows are built (10,000 rows are no problem), also inside a tab or a sheet. `animate` slides new rows in,
 `refresh` enables pull-to-refresh ([Gestures](gestures.md)), `row_height` sets a fixed row height.
+
+### Reordering and drag and drop
+
+![A row being dragged by its handle](../screenshots/gallery-reorder.png)
+
+```smarty
+{list $items as $it row_height=44 gap=0 reorder={move($from, $to)}}
+    {row gap=10}{handle}{text}{$it}{/text}{/row}
+{/list}
+
+{card drag="red"}{text}Red{/text}{/card}
+{card drop={$basket[] = $value} files={$paths = $value}}{text}Basket{/text}{/card}
+```
+
+`reorder` makes the rows draggable by their `{handle}` (without a handle: after a long press). While a row is
+dragged the others slide out of its way, the list scrolls by itself near its top and bottom edges, Escape cancels,
+and on release the callback gets `$from` and `$to` (indexes; the callback moves the item in its array). `drag=VALUE`
+makes any node draggable (a chip labelled `drag_label=` or the node's text follows the pointer); `drop={...}` on a
+node accepts it (`$value` is the dragged node's `drag` value). Files dragged from the OS onto the window go to the
+node under the pointer with `files={...}` (`$value`: a list of paths), else to `$app->onDrop(fn (array $paths) => …)`.
+Native file drops: X11 (XDND), Windows (`WM_DROPFILES`), macOS (`NSDraggingDestination`) and the web (the files are
+written to `/drop/NAME` in the in-memory file system); Android and iOS have none. The script command
+`drop X Y PATH...` simulates one.
+
+### Context menus
+
+```smarty
+{card}
+    {text}Right-click me{/text}
+    {menu}
+        {item icon=copy tap={copy()}}Copy{/item}
+        {item icon=trash disabled}Delete{/item}
+    {/menu}
+{/card}
+```
+
+A `{menu}` inside any widget opens on a right click (desktop, web) or a long press (touch screens). Text fields
+have their own (Cut, Copy, Paste, Select all). See [Text input](text-input.md#context-menus).
 
 ## Overlays and sections
 
@@ -167,8 +208,10 @@ copying files. Other paths are read from the file system at run time.
 
 ## Icons
 
-Drawn from vector strokes: `plus close check back chevron-left chevron-right chevron-up chevron-down menu search
-trash settings edit moon sun user list info home calendar grid star heart more`.
+Drawn from vector strokes: `plus close check back forward arrow-left arrow-right chevron-left chevron-right chevron-up
+chevron-down menu search trash settings edit moon sun user list info home calendar grid star heart more grip copy cut
+paste select`. In a right-to-left layout the direction icons (`back`, `forward`, `arrow-*`, `chevron-left/right`) are
+mirrored.
 
 ## Theme
 
@@ -189,7 +232,8 @@ near-black, whichever contrasts more, unless `on_primary` is given.
 page on four route tabs: **Basics** (text, buttons, icons, progress, images, empty state, dark mode and language),
 **Inputs** (fields, checkbox, toggle, segmented, dropdown, slider, date picker, a validated form), **Overlays**
 (dialog, bottom sheets including a scrolling one and one with a 500-row list, toast, tabs) and **Lists** (1,000
-virtual rows with pull to refresh, swipe to delete, a grid and a detail page).
+virtual rows with pull to refresh, swipe to delete, a grid and a detail page). The **More** tab on the Overlays page
+opens text areas with context menus, a reorderable list with drag and drop, and a right-to-left page.
 
 ```bash
 phpn run examples/gallery

@@ -172,3 +172,42 @@ bool ui_live_event(Value e) {
     live_busy = false;
     return true;
 }
+
+/* ---------- IME caret rect, accessibility tree ---------- */
+void (*ui_ime_hook)(int x, int y, int w, int h) = NULL;
+void (*ui_a11y_hook)(const char *json, size_t n) = NULL;
+int ui_ime_rect[4] = {0, 0, 0, 0};
+static char *a11y_last = NULL;
+static size_t a11y_last_len = 0;
+
+/* __ui_ime(x, y, w, h) — caret rect of the focused text input (logical px), for the IME candidate window;
+ * w = 0 and h = 0: no text input has focus */
+PHPN_BUILTIN(__ui_ime) {
+    (void)self_; (void)argc;
+    int r[4];
+    for (int i = 0; i < 4; i++) {
+        Value v = argv[i];
+        r[i] = v.t == T_INT ? (int)v.i : v.t == T_FLOAT ? (int)v.f : 0;
+    }
+    memcpy(ui_ime_rect, r, sizeof r);
+    if (getenv("PHPN_UI_TRACE")) fprintf(stderr, "[ui] ime: %d %d %d %d\n", r[0], r[1], r[2], r[3]);
+    if (ui_ime_hook) ui_ime_hook(r[0], r[1], r[2], r[3]);
+    return PHPN_NULL;
+}
+
+/* __ui_a11y(json) — publishes the semantic tree (JSON) to the platform accessibility layer; unchanged trees are
+ * not sent twice. __ui_a11y('') -> true when this platform has an accessibility bridge (the app then builds trees). */
+PHPN_BUILTIN(__ui_a11y) {
+    (void)self_; (void)argc;
+    Value v = argv[0].t == T_STRING ? argv[0] : phpn_to_str(argv[0]);
+    if (v.len == 0) return phpn_bool(ui_a11y_hook != NULL);
+    if (!ui_a11y_hook) return phpn_bool(false);
+    if (a11y_last && a11y_last_len == v.len && memcmp(a11y_last, v.s->data, v.len) == 0) return phpn_bool(true);
+    free(a11y_last);
+    a11y_last = malloc(v.len + 1);
+    memcpy(a11y_last, v.s->data, v.len);
+    a11y_last[v.len] = 0;
+    a11y_last_len = v.len;
+    ui_a11y_hook(a11y_last, v.len);
+    return phpn_bool(true);
+}

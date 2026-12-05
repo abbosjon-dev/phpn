@@ -12,6 +12,11 @@ declare(strict_types=1);
  *   php tests/run.php --target android-x86_64       # NDK, run directly (android-arm64: qemu)
  *   php tests/run.php --target web                  # emscripten + node
  *   php tests/run.php --skip 26_pdo_pg_mysql        # comma-separated list
+ *   php tests/run.php --db pgsql                    # the ORM tests ("phpn-test: db") on PostgreSQL
+ *   php tests/run.php --db mysql                    # ... on MySQL / MariaDB
+ *   php tests/run.php --db 'pgsql:host=…;dbname=…;user=…;password=…'   # another server (the database is emptied!)
+ * With --db, every test marked "phpn-test: db" runs with PHPN_TEST_DB set to the DSN on an emptied database and is
+ * compared against <name>.<driver>.expected when that file exists, otherwise against <name>.expected.
  */
 
 $root = dirname(__DIR__);
@@ -25,6 +30,16 @@ $skipList = [];
 if (($i = array_search('--skip', $args, true)) !== false) {
     $skipList = explode(',', $args[$i + 1]);
     array_splice($args, $i, 2);
+}
+$testDb = null;
+if (($i = array_search('--db', $args, true)) !== false) {
+    $testDb = match ($args[$i + 1] ?? '') {
+        'pgsql' => getenv('PHPN_TEST_PGSQL') ?: 'pgsql:host=127.0.0.1;port=5432;dbname=phpn_test;user=phpn;password=phpn',
+        'mysql' => getenv('PHPN_TEST_MYSQL') ?: 'mysql:host=127.0.0.1;port=3306;dbname=phpn_test;user=phpn;password=phpn',
+        default => $args[$i + 1],
+    };
+    array_splice($args, $i, 2);
+    putenv('PHPN_PDO=' . substr($testDb, 0, strpos($testDb, ':'))); // the DSN comes from the environment: link its driver
 }
 $filter = $args[0] ?? '';
 $runner = match ($target) {
@@ -42,6 +57,28 @@ $targetFlag = $target === 'native' ? '' : ' --target ' . escapeshellarg($target)
 // tests: *.php (compared against PHP) and project folders (test.php or main.php + ui.txt) — compared against .expected
 $files = array_merge(glob(__DIR__ . '/cases/*.php'), glob(__DIR__ . '/cases/*/test.php'), glob(__DIR__ . '/cases/*/main.php'));
 usort($files, fn ($a, $b) => strcmp(testName($a), testName($b)));
+
+/** --db: drops everything in the test database (real PHP's PDO), so every test starts from an empty one */
+function resetTestDb(string $dsn): void
+{
+    $kv = [];
+    foreach (explode(';', substr($dsn, strpos($dsn, ':') + 1)) as $part) {
+        if (str_contains($part, '=')) {
+            [$k, $v] = explode('=', $part, 2);
+            $kv[trim($k)] = trim($v);
+        }
+    }
+    $pdo = new PDO($dsn, $kv['user'] ?? null, $kv['password'] ?? null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    if (str_starts_with($dsn, 'pgsql:')) {
+        $pdo->exec('DROP SCHEMA public CASCADE');
+        $pdo->exec('CREATE SCHEMA public');
+    } else {
+        $pdo->exec('SET FOREIGN_KEY_CHECKS = 0');
+        foreach ($pdo->query('SHOW FULL TABLES')->fetchAll(PDO::FETCH_NUM) as $r) {
+            $pdo->exec(($r[1] === 'VIEW' ? 'DROP VIEW `' : 'DROP TABLE `') . str_replace('`', '``', $r[0]) . '`');
+        }
+    }
+}
 
 function testName(string $f): string
 {
@@ -109,7 +146,14 @@ foreach ($files as $file) {
         $skip++;
         continue;
     }
-    if (is_file(__DIR__ . "/cases/$name.expected")) {
+    if ($testDb !== null && !str_contains(file_get_contents($file, false, null, 0, 300), 'phpn-test: db')) {
+        continue; // --db: only the database tests
+    }
+    $dbDriver = $testDb !== null ? substr($testDb, 0, strpos($testDb, ':')) : '';
+    if ($testDb !== null && is_file(__DIR__ . "/cases/$name.$dbDriver.expected")) {
+        $expected = file(__DIR__ . "/cases/$name.$dbDriver.expected", FILE_IGNORE_NEW_LINES);
+        $expCode = 0;
+    } elseif (is_file(__DIR__ . "/cases/$name.expected")) {
         // phpn-specific APIs (e.g. Phpn\Http) — the expected output is in a file
         $expected = file(__DIR__ . "/cases/$name.expected", FILE_IGNORE_NEW_LINES);
         $expCode = 0;
@@ -133,6 +177,10 @@ foreach ($files as $file) {
         $state = "$tmp/$name.state.json";
         @unlink($state);
         $env .= 'PHPN_DEV_STATE=' . escapeshellarg($state) . ' ';
+    }
+    if ($testDb !== null) {
+        resetTestDb($testDb);
+        $env .= 'PHPN_TEST_DB=' . escapeshellarg($testDb) . ' ';
     }
     $server = null;
     if (preg_match('/phpn-test: server (\S+)/', file_get_contents($file, false, null, 0, 200), $sm)) {

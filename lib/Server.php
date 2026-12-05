@@ -41,7 +41,7 @@ class Server extends Http\Server
     ) {
         $this->log = $log;
         // PHPN_DB (deployments: an absolute path or a DSN in the environment file) wins over the db: in the code
-        $db = getenv('PHPN_DB') ?: $db;
+        $db = getenv('PHPN_DB') ?: (Db::envDsn() ?? $db); // DATABASE_URL / DB_URL / DB_CONNECTION + DB_HOST ... also work
         if ($db !== null && !in_array('--health', __phpn_args(), true)) { // --health only asks the running server
             Db::connect($db);
         }
@@ -194,6 +194,7 @@ class Server extends Http\Server
             return $res;
         } finally {
             RequestContext::$request = $prev;
+            Db::$default?->afterRequest(); // the worker's connection serves the next request: no transaction left open
         }
     }
 

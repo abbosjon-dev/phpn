@@ -25,13 +25,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-sqlite3 php8.3-curl php8.3-pgsql php8.3-mysql \
-            libpcre2-dev libsqlite3-dev libcurl4-openssl-dev libpq-dev libmariadb-dev gcc
+            libpcre2-dev libsqlite3-dev libcurl4-openssl-dev libpq-dev libmariadb-dev gcc gdb
       - name: Tests
         run: |
           sudo phpdismod xdebug || true
           php tests/run.php
       - name: Tests (GC stress)
         run: PHPN_GC_STRESS=5 php tests/run.php
+      - name: ORM tests (PostgreSQL / MariaDB)
+        run: |
+          php tests/run.php --db pgsql
+          php tests/run.php --db mysql
       - name: Compile examples
         run: |
           for f in examples/*.php; do
@@ -54,8 +58,18 @@ jobs:
           php "$phpn" test Customer
       - name: Deploy generators and phpn deploy (simulated server)
         run: php tests/deploy.php
+      - name: Developer tools (language server, debugger, profiler, doctor)
+        run: |
+          php tests/lsp.php
+          php tests/dap.php
+          php tests/profile.php
+          php tests/doctor.php
+          php bin/phpn doctor --target native
       - name: VS Code extension
-        run: node --check editors/vscode/extension.js
+        run: |
+          node --check editors/vscode/extension.js
+          node --check editors/vscode/lsp-client.js
+          node -e "for (const f of ['package.json', 'language-configuration.json', 'syntaxes/tpl.tmLanguage.json']) JSON.parse(require('fs').readFileSync('editors/vscode/' + f))"
 
   android:
     name: Tests (Android ARM64, qemu)
@@ -218,7 +232,7 @@ jobs:
           brew install php@8.3 pcre2 pkg-config
           echo "$(brew --prefix php@8.3)/bin" >> "$GITHUB_PATH"   # same PHP version as the Linux reference
       - name: Tests
-        run: php tests/run.php --skip 26_pdo_pg_mysql
+        run: php tests/run.php --skip 26_pdo_pg_mysql,68_db_connection
       - name: Compile UI (Cocoa)
         run: php bin/phpn build examples/contacts.php -o contacts
 

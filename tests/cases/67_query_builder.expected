@@ -1,0 +1,112 @@
+insert: 3
+insertGetId: 4
+create: {"id":5,"name":"Eve","email":"eve@example.com","country":"fr","vip":false,"score":10,"meta":null}
+
+-- where
+nested (fn returns): Ann, Dan
+nested (in place): Bob, Cid
+orWhere: Ann, Eve
+whereNull / NotNull: Cid, Eve | 4
+between / notIn: Ann, Bob, Cid | Cid, Dan, Eve
+whereColumn: Joins, Draft, Locks
+whereRaw: Dan
+whereNot: Bob, Cid
+array of conditions: Bob, Cid
+search (any case): Ann, Dan
+when: Ann, Dan / Ann, Bob
+
+-- joins
+join: Hello/Bob, Intro/Ann, Joins/Ann, Unions/Dan
+leftJoin + closure: Ann:2, Bob:1, Cid:0, Dan:1, Eve:0
+rightJoin (users without posts): Cid, Eve
+join + count: 5
+
+-- subqueries
+whereIn (builder): Ann, Dan
+whereIn (closure): Ann, Dan
+whereExists: Ann, Bob, Dan
+whereNotExists: Cid, Eve
+selectSub: Ann:3, Bob:1, Cid:0, Dan:2, Eve:0
+fromSub: 4:310, 1:160, 2:75
+joinSub: Dan:300, Ann:120, Bob:75
+where = (subquery): Unions
+
+-- groupBy / having
+havingRaw: 1:3:160, 4:2:310
+having: [{"published":false,"n":2},{"published":true,"n":4}]
+distinct: ["de","fr","uz"] count: 3
+grouped count: 3
+
+-- unions
+union: Ann, Bob, Dan, Eve
+unionAll + limit: Ann, Ann, Dan
+union count: 4
+
+-- raw / aggregates
+Db::raw select: Ann:100, Bob:40
+orderBy raw: Ann, Bob
+count / sum / avg / min / max: 6 545 90.83 0 300
+with where: 535 Joins null 0
+sum decimal: 26.75 types: int int
+exists: [true,false,true]
+value / pluck keyed: bob@example.com {"1":"Ann","4":"Dan"}
+
+-- chunk / lazy
+chunk: 1:Intro, Joins, Draft, Hello | 2:Unions, Locks
+chunk stop: Unions, Intro false
+chunkById: Draft, Locks left: 0
+lazy: Intro, Joins, Draft, Hello, Unions, Locks
+each stops: 3
+
+-- pagination
+paginate: {"titles":"Unions, Locks","page":2,"perPage":4,"total":6,"lastPage":2,"from":5,"to":6,"links":{"first":"\/api\/posts?q=x&page=1","last":"\/api\/posts?q=x&page=2","prev":"\/api\/posts?q=x&page=1","next":null}}
+page 1 links: {"first":"\/p?page=1","last":"\/p?page=2","prev":null,"next":"\/p?page=2"}
+cursor 1: Intro, Joins, Draft, Hello more: true prev: null
+cursor 2: Unions, Locks more: false
+cursor back: Intro, Joins, Draft, Hello prev: null
+cursor desc: Unions, Intro, Hello | Joins, Locks, Draft keys: ["data","perPage","nextCursor","prevCursor","hasMore","links"]
+bad cursor: 400
+
+-- writes
+increment: 1 125
+decrement + extra: 1 {"views":123,"updated_at":2000}
+update raw: 2 [51,20,35,81,10]
+update with join: 1 76
+insertOrIgnore: 1 6
+upsert: ok [{"day":"2026-01-01","hits":50,"note":null},{"day":"2026-01-02","hits":7,"note":null},{"day":"2026-01-03","hits":1,"note":"new"}]
+upsert expression: 107
+updateOrInsert: {"day":"2026-01-04","hits":44,"note":null} rows: 4
+delete with join: 1 left: 3
+lockForUpdate: 11
+
+-- json
+meta->lang: Bob
+meta->age > 30: Ann, Dan
+meta->admin: Ann / Bob, Dan
+whereJsonContains: Ann, Bob | Intro, Joins, Unions | all of: Unions
+whereJsonDoesntContain: Hello, Locks
+whereJsonLength: Intro, Unions
+orderBy json: Dan, Ann, Bob
+
+-- models
+scope (in place): Intro, Unions | default arg: Intro, Hello, Unions
+scopes chained: Unions, Intro, Hello
+static builder methods: Hello, Intro
+whereHas: Ann, Dan
+has / doesntHave: Ann, Dan | Cid, Eve, Fay
+whereHas on relation conditions: Ann, Bob, Dan
+withCount: Ann:3, Bob:1, Cid:0, Dan:2
+orWhere grouped with relation: Hello
+aggregates: 539 12.25 66
+firstWhere / value: 40 Joins
+model chunk: App\Models\Post x4, App\Models\Post x2
+model lazy: Intro, Joins, Hello, Unions
+model cursor: Locks, Unions, Hello, Draft ["data","perPage","nextCursor","prevCursor","hasMore"]
+model increment: 1
+  views / updated_at: 3 1000
+model upsert: ok {"id":3,"user_id":1,"title":"Draft 2","views":0,"published":false,"price":0,"tags":null,"created_at":1002,"updated_at":3000}
+firstOrCreate: Bob Gus 7
+updateOrCreate: 7 7
+toBase rows: {"title":"Intro"}
+Call to undefined method App\Models\Post::nonsense() (not a query method or a scope: scopeNonsense())
+relation delete keeps OR inside: 0 6

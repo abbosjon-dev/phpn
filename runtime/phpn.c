@@ -52,16 +52,24 @@ void phpn_match_error(Value v) {
 }
 
 void phpn_shutdown(void) {
+    phpn_run_shutdown();
     phpn_gc_shutdown();
+    phpn_ob_end_all();
     fflush(stdout);
 }
 
-void phpn_write(const char *s, size_t n) { if (n) fwrite(s, 1, n, stdout); }
+void phpn_write(const char *s, size_t n) {
+    if (!n) return;
+    if (phpn_ob_level) phpn_ob_write(s, n); /* ob_start() */
+    else fwrite(s, 1, n, stdout);
+}
 
 jmp_buf *phpn_exit_jmp = NULL;
 int phpn_exit_code = 0;
 
 void phpn_terminate(int code) {
+    phpn_run_shutdown();
+    phpn_ob_end_all();
     fflush(stdout);
     fflush(stderr);
     if (phpn_exit_jmp) {
@@ -88,21 +96,25 @@ void phpn_fatal(const char *fmt, ...) {
 }
 
 void phpn_warn(const char *fmt, ...) {
-    if (phpn_silence) return;
-    fflush(stdout);
+    char msg[2048];
     va_list ap;
     va_start(ap, fmt);
-    fputs("PHP Warning:  ", stderr);
-    vfprintf(stderr, fmt, ap);
-    fprintf(stderr, " in %s on line %d\n", phpn_files[(unsigned)phpn_line >> 24], phpn_line & 0xFFFFFF);
+    int n = vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
+    if (n < 0) n = 0;
+    if (n >= (int)sizeof msg) n = (int)sizeof msg - 1;
+    if (phpn_error_dispatch(2, msg, (size_t)n, phpn_line)) return; /* set_error_handler(), @, error_reporting() */
+    fflush(stdout);
+    fprintf(stderr, "PHP Warning:  %s in %s on line %d\n", msg, phpn_files[(unsigned)phpn_line >> 24], phpn_line & 0xFFFFFF);
 }
 
 void phpn_exit(Value v) {
     int code = 0;
     if (v.t == T_STRING) phpn_echo(v);
     else if (v.t == T_INT) code = (int)v.i;
+    phpn_run_shutdown();
     phpn_gc_shutdown();
+    phpn_ob_end_all();
     phpn_terminate(code);
 }
 
@@ -1206,6 +1218,8 @@ int phpn_cmp_slow(Value a, Value b) {
     if (a.t == T_CLOSURE && b.t == T_CLOSURE) return a.c == b.c ? 0 : 1;
     if (a.t == T_OBJECT && b.t == T_OBJECT) {
         if (a.o == b.o) return 0;
+        int dr;
+        if (a.o->cls->n_ifaces && phpn_dt_compare(a, b, &dr)) return dr; /* DateTimeInterface: by instant */
         if (a.o->cls != b.o->cls) return 1;
         for (int i = 0; i < a.o->cls->n_props; i++) {
             int r = phpn_cmp(a.o->props[i], b.o->props[i]);
@@ -1239,6 +1253,8 @@ bool phpn_loose_eq_slow(Value a, Value b) {
     if (a.t == T_ARRAY && b.t == T_ARRAY) return arrays_loose_eq(a.a, b.a);
     if (a.t == T_OBJECT && b.t == T_OBJECT) {
         if (a.o == b.o) return true;
+        int dr;
+        if (a.o->cls->n_ifaces && phpn_dt_compare(a, b, &dr)) return dr == 0; /* DateTimeInterface: by instant */
         if (a.o->cls != b.o->cls) return false;
         for (int i = 0; i < a.o->cls->n_props; i++)
             if (!phpn_loose_eq(a.o->props[i], b.o->props[i])) return false;
@@ -1492,6 +1508,7 @@ void phpn_var_dump(Value v, int level) {
         phpn_write("object(", 7); phpn_write(c->name, strlen(c->name)); phpn_write(b, (size_t)n);
         for (int i = 0; i < c->n_props; i++) {
             const PPropInfo *p = &c->props[i];
+            if (o->props[i].t == T_UNDEF && !p->type) continue; /* unset() untyped property: not shown, like PHP */
             for (int k = 0; k < level + 1; k++) phpn_write(" ", 1);
             phpn_write("[\"", 2); phpn_write(p->name, p->len); phpn_write("\"", 1);
             if (p->vis == VIS_PROTECTED) phpn_write(":protected", 10);

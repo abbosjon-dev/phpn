@@ -71,7 +71,15 @@ Schedule::job(new RemindDueTasks())->dailyAt('09:00')->name('remind due tasks');
 Schedule::attach($server, queue: true);
 // FCM credentials (a service-account JSON file) in FCM_CREDENTIALS; without them pushes are printed to STDERR
 ($fcm = getenv('FCM_CREDENTIALS')) ? Push::fcm($fcm) : Push::log();
-Push::routes($server, '/api/devices'); // the app reports its device token: POST {token, platform}, DELETE {token}
+// Web Push (the browser build) and UnifiedPush (Android without Google services): the VAPID key pair from
+// `phpn push:vapid`; the app asks for the public key (GET /api/push/key) before it subscribes
+if (($vapidPublic = getenv('VAPID_PUBLIC_KEY')) && ($vapidPrivate = getenv('VAPID_PRIVATE_KEY'))) {
+    Push::vapid($vapidPublic, $vapidPrivate, getenv('VAPID_SUBJECT') ?: 'mailto:admin@example.com');
+}
+$server->get('/api/push/key', fn (): array => ['publicKey' => Push::$vapid !== null ? \Phpn\Jwt::b64(Push::$vapid['publicKey']) : '']);
+// the app reports its device token after sign-in: POST {token, platform}, DELETE {token}. The token picks the channel
+// when a reminder is sent: an APNs device token (iOS), an FCM token, or a Web Push subscription (browser, UnifiedPush)
+Push::routes($server, '/api/devices');
 
 $server->ws('/live');
 $server->get('/', [PageController::class, 'home']);

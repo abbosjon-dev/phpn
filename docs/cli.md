@@ -14,8 +14,10 @@
 | `phpn make:model <Name>` | `app/Models/Name.php` (`Phpn\Model`) → [Database](server/database.md#models) |
 | `phpn make:request <Name>` | `app/Http/Requests/Name.php` (`Phpn\FormRequest`) → [Form requests](server/server.md#form-requests) |
 | `phpn make:migration <name>` | `database/migrations/<date>_<name>.php` → [Migrations](server/database.md#migrations) |
-| `phpn migrate [dir] [--db path]` | Run pending migrations of the project → [Migration commands](server/database.md#commands) |
-| `phpn migrate:rollback [dir] [--db path]` | Undo the last batch of migrations |
+| `phpn migrate [dir] [--db path] [--step]` | Run pending migrations of the project as one batch (`--step`: one batch each) → [Migration commands](server/database.md#commands) |
+| `phpn migrate:rollback [dir] [--db path] [--step=N]` | Undo the last batch of migrations (`--step=N`: the last N migrations) |
+| `phpn migrate:reset [dir] [--db path]` | Undo every migration (calls each `down()`, newest first) |
+| `phpn migrate:refresh [dir] [--db path] [--seed]` | `migrate:reset`, then `migrate` (`--seed`: then `DatabaseSeeder`) |
 | `phpn migrate:status [dir] [--db path]` | List migrations with their batch: Ran / Pending |
 | `phpn migrate:fresh [dir] [--db path] [--seed]` | Drop every table and run all migrations again (`--seed`: then `DatabaseSeeder`) |
 | `phpn migrate --seed [--seeder X]` | Migrate, then run the seeders → [Seeders](server/database.md#seeders) |
@@ -44,8 +46,14 @@
 | `phpn deploy:fly [server.php]` | `fly.toml` (and a `Dockerfile`) → [Fly.io](deploy/server.md#flyio) |
 | `phpn deploy user@host [server.php] [--dry-run]` | Build, upload over SSH to `releases/<time>`, migrate, switch `current`, reload, health check with rollback → [phpn deploy](deploy/server.md#phpn-deploy-userhost) |
 | `phpn release:keygen` | Ed25519 key pair for update feeds → [Updates](deploy/updates.md) |
+| `phpn push:vapid` | VAPID key pair for Web Push (`Push::vapid()`, `push_subscribe()`) → [Push](server/push.md#web-push) |
 | `phpn release:feed <files> --version X [--key k] [--base-url u]` | Signed update feed (`feed.json`) for `Phpn\Update` → [Updates](deploy/updates.md#publishing-a-release) |
 | `phpn check <file> [--format=json]` | Check only (JSON output for editors) |
+| `phpn lsp` | Language server over stdio (LSP 3.17) for `.php` and `.tpl`: diagnostics, hover, definition, completion, symbols, rename → [Language server](tools/lsp.md) |
+| `phpn debug [file.php] [-o out] [--build-only] [--lldb] [args]` | Build with `-g` and `#line` mapping and start gdb with phpn's pretty-printers → [Debugging](tools/debugging.md) |
+| `phpn dap` | Debug Adapter Protocol server over stdio (drives gdb), for VS Code and other DAP clients → [Debugging](tools/debugging.md#vs-code) |
+| `phpn profile [file.php] [-o prefix] [--hz N] [--top N] [-- args]` | Sampling profiler: folded stacks, flame graph HTML and a top-N table → [Profiling](tools/profiling.md) |
+| `phpn doctor [--target T] [--json] [--network]` | Check toolchains, SDKs and prebuilt libraries, with the command that fixes each problem → [Doctor](tools/profiling.md#phpn-doctor) |
 | `phpn emit-c <file>` | Print the generated C code |
 | `phpn emit-php <template.tpl>` | Show the PHP a template compiles to |
 | `phpn init [name]` | Create `phpn.json` |
@@ -98,6 +106,9 @@
 | `PHPN_TLS=mbedtls` | Use mbedTLS instead of curl on native → [TLS](network/tls.md) |
 | `PHPN_CA_FILE` | CA certificates file |
 | `PHPN_GC_STRESS=N`, `PHPN_GC_DEBUG=1` | GC stress mode / statistics |
+| `PHPN_GC_STATS=1` | Print one GC summary line at exit (runs, total and max pause, live and peak heap) → [Profiling](tools/profiling.md#gc-statistics) |
+| `PHPN_PROFILE=out.folded` | Any phpn binary: sample PHP stacks with `SIGPROF` and write folded stacks (and `out.folded.lines`) at exit; costs nothing when unset → [Profiling](tools/profiling.md#phpn_profile-any-binary) |
+| `PHPN_PROFILE_HZ=N` | Sampling rate for `PHPN_PROFILE` (default 997) |
 | `PHPN_UI_SCALE`, `PHPN_UI_SCRIPT`, `PHPN_UI_FONT` | UI scale, headless script, font |
 | `PHPN_COLOR=1`, `NO_COLOR` | Colored error output |
 | `PORT`, `PHPN_DB`, `PHPN_WORKERS` | Server port, database and worker count at run time → [Server deploy](deploy/server.md#environment) |

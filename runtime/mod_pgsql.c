@@ -53,6 +53,9 @@ static void set_err(PgHandle *h, const char *state, int status, const char *msg)
     h->msg[n] = 0;
 }
 
+/* server NOTICEs ("relation ... already exists, skipping") are dropped, as PHP's pdo_pgsql does */
+static void pg_quiet_notice(void *arg, const char *msg) { (void)arg; (void)msg; }
+
 /* __pg_connect(conninfo) -> int | [sqlstate, code, message] */
 PHPN_BUILTIN(__pg_connect) {
     (void)self_; (void)argc;
@@ -66,6 +69,7 @@ PHPN_BUILTIN(__pg_connect) {
         return phpn_arr_value(r);
     }
     PQsetClientEncoding(c, "UTF8");
+    PQsetNoticeProcessor(c, pg_quiet_notice, NULL);
     PgHandle *h = calloc(1, sizeof *h);
     h->conn = c;
     strcpy(h->state, "00000");

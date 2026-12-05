@@ -16,6 +16,6 @@ class Author extends Model
 
     public function allPosts(): ModelQuery
     {
-        return $this->hasMany(Post::class)->withTrashed();
+        return $this->hasMany(Post::class)->withTrashed()->oldest(); // PostgreSQL returns updated rows in another order without ORDER BY
     }
 }

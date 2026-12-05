@@ -6,12 +6,16 @@
  * High DPI: per-monitor aware — the monitor's density (96 dpi = 1.0) is ui_scale, and it follows the window to
  * another monitor (WM_DPICHANGED); overridden by PHPN_UI_SCALE.
  * Desktop: live relayout while the window edge is dragged (the sizing loop is modal: __ui_live), minimum size,
- * F11 fullscreen, clipboard (CF_UNICODETEXT), cursors (arrow, I-beam, hand), scripted input (PHPN_UI_SCRIPT). */
+ * F11 fullscreen, clipboard (CF_UNICODETEXT), cursors (arrow, I-beam, hand), scripted input (PHPN_UI_SCRIPT),
+ * right / middle buttons (button 3 / 2: context menus), files dropped from Explorer (WM_DROPFILES -> "drop"), input
+ * methods (WM_IME_COMPOSITION -> "compose" events drawn by the app; the candidate window at the reported caret). */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <imm.h>
+#include <shellapi.h>
 
 #include "ui_platform.h"
 #include "ui_image.h"
@@ -30,11 +34,13 @@
 #endif
 
 typedef struct {
-    char type[8];
+    char type[12];
     double x, y, dx, dy;
     const char *key;
     char text[8];
     bool ctrl, shift, alt, smooth;
+    int button;  /* pointer: 1 left, 2 middle, 3 right; compose: the caret */
+    char *big;   /* malloc'd: compose / commit text, dropped paths ('\n'-separated) */
 } WinEv;
 
 #define QMAX 256
@@ -54,7 +60,7 @@ static DWORD style = WS_OVERLAPPEDWINDOW;
 static UINT(WINAPI *dpi_for_window)(HWND) = NULL;
 
 static void push(WinEv e) {
-    if (q_len == QMAX) { q_head = (q_head + 1) % QMAX; q_len--; } /* drop the oldest */
+    if (q_len == QMAX) { free(queue[q_head].big); q_head = (q_head + 1) % QMAX; q_len--; } /* drop the oldest */
     queue[(q_head + q_len) % QMAX] = e;
     q_len++;
 }
@@ -78,6 +84,29 @@ static void push_pointer(const char *type, double x, double y) {
     e.x = x;
     e.y = y;
     e.shift = down(VK_SHIFT);
+    push(e);
+}
+
+static void push_button(const char *type, double x, double y, int button) {
+    push_pointer(type, x, y);
+    queue[(q_head + q_len - 1) % QMAX].button = button;
+}
+
+/* UTF-16 -> malloc'd UTF-8 */
+static char *narrow(const wchar_t *w, int n) {
+    int k = WideCharToMultiByte(CP_UTF8, 0, w, n, NULL, 0, NULL, NULL);
+    char *s = malloc((size_t)(k > 0 ? k : 0) + 1);
+    if (k > 0) WideCharToMultiByte(CP_UTF8, 0, w, n, s, k, NULL, NULL);
+    s[k > 0 ? k : 0] = 0;
+    return s;
+}
+
+/* input method: the composition string (preedit) and its caret; "" — the composition ended */
+static void push_compose(char *text, int caret) {
+    WinEv e = {0};
+    strcpy(e.type, "compose");
+    e.big = text;
+    e.button = caret;
     push(e);
 }
 
@@ -274,6 +303,66 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_LBUTTONDOWN: SetCapture(h); push_pointer("down", GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
     case WM_LBUTTONUP: ReleaseCapture(); push_pointer("up", GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
+    case WM_RBUTTONDOWN: push_button("down", GET_X_LPARAM(lp), GET_Y_LPARAM(lp), 3); return 0;
+    case WM_RBUTTONUP: push_button("up", GET_X_LPARAM(lp), GET_Y_LPARAM(lp), 3); return 0;
+    case WM_MBUTTONDOWN: push_button("down", GET_X_LPARAM(lp), GET_Y_LPARAM(lp), 2); return 0;
+    case WM_MBUTTONUP: push_button("up", GET_X_LPARAM(lp), GET_Y_LPARAM(lp), 2); return 0;
+    case WM_DROPFILES: { /* files dropped from Explorer */
+        HDROP d = (HDROP)wp;
+        POINT p = {0, 0};
+        DragQueryPoint(d, &p);
+        UINT n = DragQueryFileW(d, 0xFFFFFFFF, NULL, 0);
+        size_t cap = 1, len = 0;
+        char *all = calloc(1, 1);
+        for (UINT i = 0; i < n; i++) {
+            UINT k = DragQueryFileW(d, i, NULL, 0);
+            wchar_t *w = malloc(sizeof(wchar_t) * (k + 1));
+            DragQueryFileW(d, i, w, k + 1);
+            char *u = narrow(w, (int)k);
+            free(w);
+            size_t ul = strlen(u);
+            cap = len + ul + 2;
+            all = realloc(all, cap);
+            if (len) all[len++] = '\n';
+            memcpy(all + len, u, ul + 1);
+            len += ul;
+            free(u);
+        }
+        DragFinish(d);
+        WinEv e = {0};
+        strcpy(e.type, "drop");
+        e.x = p.x;
+        e.y = p.y;
+        e.big = all;
+        push(e);
+        return 0;
+    }
+    case WM_IME_STARTCOMPOSITION: return 0; /* the app draws the composition at its caret */
+    case WM_IME_COMPOSITION: {
+        HIMC imc = ImmGetContext(h);
+        if (!imc) break;
+        if (lp & GCS_RESULTSTR) { /* committed: typed text */
+            LONG bytes = ImmGetCompositionStringW(imc, GCS_RESULTSTR, NULL, 0);
+            wchar_t *w = malloc((size_t)bytes + sizeof(wchar_t));
+            ImmGetCompositionStringW(imc, GCS_RESULTSTR, w, (DWORD)bytes);
+            WinEv e = {0};
+            strcpy(e.type, "commit");
+            e.big = narrow(w, (int)(bytes / sizeof(wchar_t)));
+            free(w);
+            push(e);
+        }
+        if (lp & GCS_COMPSTR) {
+            LONG bytes = ImmGetCompositionStringW(imc, GCS_COMPSTR, NULL, 0);
+            wchar_t *w = malloc((size_t)(bytes > 0 ? bytes : 0) + sizeof(wchar_t));
+            if (bytes > 0) ImmGetCompositionStringW(imc, GCS_COMPSTR, w, (DWORD)bytes);
+            int caret = (lp & GCS_CURSORPOS) ? (int)ImmGetCompositionStringW(imc, GCS_CURSORPOS, NULL, 0) : -1;
+            push_compose(narrow(w, (int)(bytes > 0 ? bytes / sizeof(wchar_t) : 0)), caret);
+            free(w);
+        }
+        ImmReleaseContext(h, imc);
+        return 0;
+    }
+    case WM_IME_ENDCOMPOSITION: push_compose(calloc(1, 1), 0); return 0;
     case WM_MOUSELEAVE:
         tracking = false;
         if (GetCapture() != h) push_pointer("move", -10000, -10000);
@@ -333,6 +422,21 @@ static wchar_t *widen(const char *s) {
     return w;
 }
 
+/* the app's caret rect (logical px): the IME candidate window opens below it, the composition window at it */
+static void ime_rect(int x, int y, int w, int h) {
+    if (!hwnd) return;
+    HIMC imc = ImmGetContext(hwnd);
+    if (!imc) return;
+    if (h > 0) {
+        LONG px = (LONG)(x * ui_scale + 0.5), py = (LONG)(y * ui_scale + 0.5), ph = (LONG)(h * ui_scale + 0.5);
+        COMPOSITIONFORM cf = {CFS_POINT, {px, py}, {0, 0, 0, 0}};
+        ImmSetCompositionWindow(imc, &cf);
+        CANDIDATEFORM cand = {0, CFS_EXCLUDE, {px, py + ph}, {px, py, px + (LONG)(w * ui_scale + 1), py + ph}};
+        ImmSetCandidateWindow(imc, &cand);
+    }
+    ImmReleaseContext(hwnd, imc);
+}
+
 static bool script_resize(int w, int h) {
     int ww, wh;
     window_size(w, h, &ww, &wh);
@@ -388,6 +492,8 @@ bool ui_plat_open(const char *title, int w, int h) {
     ui_clipboard_set_hook = clip_set;
     ui_clipboard_get_hook = clip_get;
     ui_cursor_hook = set_cursor;
+    ui_ime_hook = ime_rect;
+    DragAcceptFiles(hwnd, TRUE);
     scripted = ui_script_start(&(UiScriptHost){.virtual_clock = false, .resize = script_resize, .shot = ui_write_png});
     return true;
 }
@@ -441,7 +547,33 @@ Value ui_plat_poll(int timeout_ms) {
     if (!strcmp(e.type, "move") || !strcmp(e.type, "down") || !strcmp(e.type, "up")) {
         Value p = ui_pointer_event(e.type, e.x, e.y);
         if (e.shift) ui_event_set(p, "shift", phpn_bool(true));
+        if (e.button > 1) ui_event_set(p, "button", phpn_int(e.button));
         return p;
+    }
+    if (!strcmp(e.type, "drop")) {
+        Value p = ui_pointer_event("drop", e.x, e.y);
+        Value paths = phpn_arr(4);
+        for (char *t = e.big, *nl; t && *t; t = nl ? nl + 1 : NULL) {
+            nl = strchr(t, '\n');
+            phpn_arr_push(paths.a, phpn_str(t, nl ? (size_t)(nl - t) : strlen(t)));
+        }
+        ui_event_set(p, "paths", paths);
+        free(e.big);
+        return p;
+    }
+    if (!strcmp(e.type, "compose") || !strcmp(e.type, "commit")) {
+        bool comp = !strcmp(e.type, "compose"); /* else commit: the text is typed */
+        Value v = ui_event(comp ? "compose" : "key");
+        ui_event_set(v, "text", phpn_str_cstr(e.big ? e.big : ""));
+        if (comp) ui_event_set(v, "caret", phpn_int(e.button));
+        else {
+            ui_event_set(v, "key", PHPN_NULL);
+            ui_event_set(v, "ctrl", phpn_bool(false));
+            ui_event_set(v, "shift", phpn_bool(false));
+            ui_event_set(v, "alt", phpn_bool(false));
+        }
+        free(e.big);
+        return v;
     }
     Value v = ui_event(e.type);
     if (!strcmp(e.type, "scroll")) {
@@ -474,6 +606,7 @@ void ui_plat_close(void) {
     ui_clipboard_set_hook = NULL;
     ui_clipboard_get_hook = NULL;
     ui_cursor_hook = NULL;
+    ui_ime_hook = NULL;
     if (hwnd) DestroyWindow(hwnd);
     hwnd = NULL;
 }

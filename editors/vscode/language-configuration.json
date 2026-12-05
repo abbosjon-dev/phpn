@@ -1,0 +1,17 @@
+{
+  "comments": { "blockComment": ["{*", "*}"] },
+  "brackets": [["{", "}"], ["[", "]"], ["(", ")"], ["<", ">"]],
+  "autoClosingPairs": [
+    { "open": "{", "close": "}" },
+    { "open": "[", "close": "]" },
+    { "open": "(", "close": ")" },
+    { "open": "'", "close": "'", "notIn": ["string", "comment"] },
+    { "open": "\"", "close": "\"", "notIn": ["string"] },
+    { "open": "{*", "close": " *}", "notIn": ["string"] }
+  ],
+  "surroundingPairs": [["{", "}"], ["[", "]"], ["(", ")"], ["'", "'"], ["\"", "\""]],
+  "indentationRules": {
+    "increaseIndentPattern": "^\\s*\\{(?!/|\\*|\\$|else|elseif|foreachelse|empty|props|state|use|provide|include|extends|slot|csrf|route|middleware|get|post|put|patch|delete|ws|every)[A-Za-z_]\\w*\\b[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}\\s*$|^\\s*\\{(else|elseif|foreachelse|empty)\\b[^}]*\\}\\s*$",
+    "decreaseIndentPattern": "^\\s*\\{(/|else\\b|elseif\\b|foreachelse\\b|empty\\b)"
+  }
+}

@@ -23,7 +23,9 @@ Project:
   phpn make:request <Name>      app/Http/Requests/Name.php (Phpn\FormRequest: rules(), authorize(), validated())
   phpn make:migration <name>    database/migrations/<date>_<name>.php  (runs once when the database opens)
   phpn migrate [dir] [--db path]           Run pending migrations (db: PHPN_DB, server.php db: '...', or app.db)
-  phpn migrate:rollback [dir] [--db path]  Undo the last batch of migrations
+  phpn migrate:rollback [dir] [--db path] [--step=N]  Undo the last batch (or the last N migrations): down()
+  phpn migrate:reset [dir] [--db path]     Undo every migration (down() in reverse order)
+  phpn migrate:refresh [dir] [--db path] [--seed]  migrate:reset, then migrate
   phpn migrate:status [dir] [--db path]    List migrations: ran (with batch) / pending
   phpn migrate:fresh [dir] [--db path] [--seed]   Drop all tables and run every migration again
   phpn migrate --seed [--seeder X] ...     Migrate, then run the seeders (DatabaseSeeder or --seeder)
@@ -67,12 +69,19 @@ Deploy and release (docs/deploy/):
   phpn release:keygen [release.key]      Ed25519 key pair for signed updates (Phpn\Update)
   phpn release:feed [dist|files...] --version 1.2.0 [--base-url URL] [--key release.key] [-o feed.json]
   phpn android:keystore [release.jks] [--alias upload] [--dname "CN=..."]   (passwords: PHPN_KS_PASS, PHPN_KEY_PASS)
+  phpn push:vapid [--json]               VAPID key pair for Web Push (Push::vapid() on the server, push_subscribe() in the app)
   apk/aab: --release (needs a keystore, versions from phpn.json)  --target-sdk 35;  ios: --release [--export-method app-store-connect|release-testing]
 
 Tools:
   phpn check <file.php> [--format=json]   Check only (json: for editors)
   phpn emit-c <file.php>                  Show the generated C code
   phpn emit-php <template.tpl>            Show the PHP a template compiles to
+  phpn lsp                                Language server (stdio, LSP) for editors: diagnostics, hover, completion...
+  phpn debug [file.php] [args]            Build with debug info (-g, #line → PHP lines) and start gdb on it
+  phpn dap                                Debug adapter (DAP over stdio, drives gdb) for VS Code and other editors
+  phpn profile [file.php] [-o prefix] [--hz N] [args]   Sampling profiler: flame graph (.html) + folded stacks
+  phpn profile --from out.folded [-o prefix]            Flame graph + table from a PHPN_PROFILE run
+  phpn doctor [--target T] [--json] [--network]   Check toolchains, SDKs and prebuilt libraries, with fix commands
   phpn init [name]                        Create phpn.json in the current directory
   phpn install                            Install phpn.json dependencies into vendor/
 
@@ -81,6 +90,8 @@ Environment variables:
   CFLAGS       Extra C flags
   PHPN_CACHE   Runtime cache location
   PHPN_KEEP_C  If 1, the generated .c file is not deleted
+  PHPN_PROFILE=out.folded   Any built program: write a CPU profile (folded stacks) at exit (PHPN_PROFILE_HZ: rate)
+  PHPN_GC_STATS=1           Any built program: GC statistics at exit (collections, heap, pause times)
 
 TXT;
 
@@ -467,32 +478,41 @@ use Phpn\Web\Db;
 $action = $argv[1] ?? 'status';
 $dsn = $argv[2] ?? 'app.db';
 $seed = $argv[3] ?? ''; // seeder class to run after migrate / fresh, or for seed
+$step = (int)($argv[4] ?? 0); // rollback: the last N migrations; migrate: one batch per migration
 // new Db() instead of Db::connect(): connect() would run the pending migrations first
-$db = new Db(str_contains($dsn, ':') ? $dsn : 'sqlite:' . $dsn);
+[$dsn, $user, $password] = Db::parseDsn($dsn);
+$db = new Db($dsn, $user, $password);
 Db::$default = $db;
 try {
-    if ($action === 'migrate' || $action === 'fresh') {
+    if ($action === 'reset' || $action === 'refresh') {
+        $done = Migrator::reset($db);
+        foreach ($done as $name) {
+            echo "Rolled back: $name\n";
+        }
+        echo $done ? count($done) . " migration(s) rolled back.\n" : "Nothing to roll back.\n";
+    }
+    if ($action === 'migrate' || $action === 'fresh' || $action === 'refresh') {
         if ($action === 'fresh') {
             Schema::$db = $db;
             Schema::dropAllTables();
             Schema::$db = null;
             echo "Dropped all tables.\n";
         }
-        $ran = Migrator::migrate($db);
+        $ran = Migrator::migrate($db, $step > 0);
         foreach ($ran as $name) {
             echo "Migrated:    $name\n";
         }
         echo $ran ? count($ran) . " migration(s) applied.\n" : "Nothing to migrate.\n";
     }
-    if ($seed !== '' && in_array($action, ['migrate', 'fresh', 'seed'], true)) {
+    if ($seed !== '' && in_array($action, ['migrate', 'fresh', 'refresh', 'seed'], true)) {
         Seeder::$verbose = true;
         Db::transaction(fn () => Seeder::seed($seed), $db); // one transaction: fast on SQLite, nothing half-seeded on errors
         echo "Database seeding completed.\n";
     }
-    if ($action === 'migrate' || $action === 'fresh' || $action === 'seed') {
+    if (in_array($action, ['migrate', 'fresh', 'seed', 'reset', 'refresh'], true)) {
         // done
     } elseif ($action === 'rollback') {
-        $done = Migrator::rollback($db);
+        $done = Migrator::rollback($db, $step);
         foreach ($done as $name) {
             echo "Rolled back: $name\n";
         }
@@ -528,7 +548,7 @@ PHP;
 /** database of a project: PHPN_DB, server.php `new Server(db: '...')`, otherwise app.db (what db() opens) */
 function projectDb(string $root): string
 {
-    $db = getenv('PHPN_DB') ?: null;
+    $db = getenv('PHPN_DB') ?: (getenv('DATABASE_URL') ?: (getenv('DB_URL') ?: null));
     if ($db === null && is_file("$root/server.php")
         && preg_match('/\bdb\s*:\s*[\'"]([^\'"]+)[\'"]/', (string)file_get_contents("$root/server.php"), $m)) {
         $db = $m[1];
@@ -537,19 +557,25 @@ function projectDb(string $root): string
     return str_contains($db, ':') || $db[0] === '/' ? $db : "$root/$db";
 }
 
-/** phpn migrate | migrate:rollback | migrate:status | migrate:fresh | db:seed [dir] [--db path] [--seed] [--class X] */
+/** phpn migrate | migrate:rollback | migrate:reset | migrate:refresh | migrate:status | migrate:fresh | db:seed [dir] [--db path] [--seed] [--class X] [--step=N] */
 function migrateCmd(Driver $driver, string $cmd, array $args): never
 {
     $dir = null;
     $db = null;
     $seed = '';
+    $step = 0;
     while ($args) {
         $a = array_shift($args);
-        if ($a === '--db') {
+        if ($a === '--step' && in_array($cmd, ['migrate', 'migrate:rollback'], true)) {
+            // rollback: --step N (or --step=N) migrations; migrate: --step — one batch per migration
+            $step = $cmd === 'migrate:rollback' ? (int)(array_shift($args) ?? fail('--step requires a number')) : 1;
+        } elseif (str_starts_with($a, '--step=') && in_array($cmd, ['migrate', 'migrate:rollback'], true)) {
+            $step = max(1, (int)substr($a, 7));
+        } elseif ($a === '--db') {
             $db = array_shift($args) ?? fail('--db requires a value');
         } elseif (str_starts_with($a, '--db=')) {
             $db = substr($a, 5);
-        } elseif ($a === '--seed' && in_array($cmd, ['migrate', 'migrate:fresh'], true)) {
+        } elseif ($a === '--seed' && in_array($cmd, ['migrate', 'migrate:fresh', 'migrate:refresh'], true)) {
             $seed = $seed !== '' ? $seed : 'DatabaseSeeder';
         } elseif (in_array($a, ['--class', '--seeder'], true)) {
             $seed = array_shift($args) ?? fail("$a requires a value");
@@ -574,9 +600,9 @@ function migrateCmd(Driver $driver, string $cmd, array $args): never
     }
     $db ??= projectDb($root);
     $action = ['migrate' => 'migrate', 'migrate:rollback' => 'rollback', 'migrate:status' => 'status',
-        'migrate:fresh' => 'fresh', 'db:seed' => 'seed'][$cmd];
-    if ($seed !== '' && !in_array($action, ['migrate', 'fresh', 'seed'], true)) {
-        fail("phpn $cmd: --seed / --class are for migrate, migrate:fresh and db:seed");
+        'migrate:fresh' => 'fresh', 'db:seed' => 'seed', 'migrate:reset' => 'reset', 'migrate:refresh' => 'refresh'][$cmd];
+    if ($seed !== '' && !in_array($action, ['migrate', 'fresh', 'refresh', 'seed'], true)) {
+        fail("phpn $cmd: --seed / --class are for migrate, migrate:fresh, migrate:refresh and db:seed");
     }
     if ($action === 'seed' && $seed === '') {
         $seed = 'DatabaseSeeder';
@@ -586,13 +612,18 @@ function migrateCmd(Driver $driver, string $cmd, array $args): never
     $src = "$root/.phpn-migrate-" . getmypid() . '.php';
     $bin = sys_get_temp_dir() . '/phpn-migrate-' . getmypid() . '-' . bin2hex(random_bytes(4));
     file_put_contents($src, MIGRATE_PROGRAM);
+    if (preg_match('#^(pgsql:|postgres(ql)?://)#i', $db)) {
+        putenv('PHPN_PDO=pgsql'); // the DSN is a runtime argument: link the driver explicitly
+    } elseif (preg_match('#^(mysql:|mysql://|mariadb://)#i', $db)) {
+        putenv('PHPN_PDO=mysql');
+    }
     try {
         $driver->appOptLevel ??= '-O0';
         $bin = $driver->build($src, $bin);
     } finally {
         @unlink($src);
     }
-    $proc = proc_open([$bin, $action, $db, $seed], [STDIN, STDOUT, STDERR], $pipes, $root);
+    $proc = proc_open([$bin, $action, $db, $seed, (string)$step], [STDIN, STDOUT, STDERR], $pipes, $root);
     $code = proc_close($proc);
     @unlink($bin);
     exit($code);
@@ -896,6 +927,8 @@ try {
         case 'migrate:rollback':
         case 'migrate:status':
         case 'migrate:fresh':
+        case 'migrate:reset':
+        case 'migrate:refresh':
         case 'db:seed':
             migrateCmd($driver, $cmd, $args);
         case 'queue:work':
@@ -1012,6 +1045,46 @@ try {
         case 'android:keystore':
             require_once __DIR__ . '/../src/Deploy.php';
             exit(Phpn\Deploy::cli($driver, $cmd, $args));
+
+        case 'profile':
+            require_once __DIR__ . '/../src/Tools/Profile.php';
+            exit(Phpn\Tools\Profile::cli($driver, $args));
+
+        case 'debug':
+            require_once __DIR__ . '/../src/Tools/Debug.php';
+            exit(Phpn\Tools\Debug::cli($driver, $args));
+
+        case 'dap':
+            require_once __DIR__ . '/../src/Tools/Dap.php';
+            exit((new Phpn\Tools\Dap(dirname(__DIR__)))->run());
+
+        case 'lsp':
+            require_once __DIR__ . '/../src/Lsp/Server.php';
+            exit((new Phpn\Lsp\Server(dirname(__DIR__)))->run());
+
+        case 'doctor':
+            require_once __DIR__ . '/../src/Tools/Doctor.php';
+            exit(Phpn\Tools\Doctor::cli(dirname(__DIR__), $args));
+
+        case 'push:vapid':
+            // Web Push application server keys (RFC 8292): P-256, printed as base64url (raw 65-byte public, 32-byte private)
+            if (!function_exists('openssl_pkey_new')) {
+                fail('phpn push:vapid needs PHP\'s openssl extension (or run Phpn\\Push::vapidKeys() in a phpn program)');
+            }
+            $k = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']) ?: fail('openssl: cannot create a P-256 key');
+            $ec = openssl_pkey_get_details($k)['ec'];
+            $b64 = fn (string $s): string => rtrim(strtr(base64_encode($s), '+/', '-_'), '=');
+            $pad = fn (string $s): string => str_pad($s, 32, "\0", STR_PAD_LEFT);
+            $pub = $b64("\x04" . $pad($ec['x']) . $pad($ec['y']));
+            $priv = $b64($pad($ec['d']));
+            if (in_array('--json', $args, true)) {
+                echo json_encode(['publicKey' => $pub, 'privateKey' => $priv], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), "\n";
+                break;
+            }
+            echo "VAPID_PUBLIC_KEY=$pub\nVAPID_PRIVATE_KEY=$priv\n\n"
+                . "server.php:  Push::vapid(getenv('VAPID_PUBLIC_KEY'), getenv('VAPID_PRIVATE_KEY'), 'mailto:you@example.com');\n"
+                . "app:         push_subscribe('$pub');   // the public key only; keep the private key on the server\n";
+            break;
 
         case 'install':
             $dir = getcwd();

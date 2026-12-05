@@ -63,6 +63,7 @@ Do not edit the exported files by hand — change the PHP code and export again.
 | `Resources/` | DejaVu Sans fonts (UI programs), `Assets.xcassets` (icon), `PrivacyInfo.xcprivacy` (privacy manifest), `cacert.pem` (when https is available) |
 | `Vendor/` | PCRE2 sources (`--pcre2-src`) or prebuilt static libraries per SDK |
 | `Info.plist`, `project.yml`, `README.md` | app metadata (scene manifest, orientations), XcodeGen spec, build instructions |
+| `App.entitlements` | only when the app calls `push_subscribe()`: `aps-environment` (APNs) — see [remote push](../ui/notifications.md#remote-push) |
 
 Build settings mirror `phpn build`: `-std=gnu11` (`GCC_C_LANGUAGE_STANDARD`), `-O2` in Release, generated code
 without warnings, ARC for the Objective-C files, `libsqlite3.tbd` (system SQLite) for `db()`/PDO, UIKit and

@@ -20,5 +20,9 @@ $app->route('/inputs', 'pages/Inputs');
 $app->route('/overlays', 'pages/Overlays');
 $app->route('/lists', 'pages/Lists');
 $app->route('/lists/{id}', 'pages/Item');
+// opened from the Overlays tab (Tabs > More): text areas and context menus, drag and drop, right to left
+$app->route('/overlays/text', 'pages/Text');
+$app->route('/overlays/reorder', 'pages/Reorder');
+$app->route('/overlays/rtl', 'pages/Rtl');
 
 $app->run();

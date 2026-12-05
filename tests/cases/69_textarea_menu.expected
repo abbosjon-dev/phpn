@@ -1,0 +1,15 @@
+clipboard: "rown fox jumps over the lazy dog and ke"
+clipboard: "The quick brown fox jumps over the lazy"
+clipboard: "hello world"
+name: ""
+name: "hello world world"
+menu: delete row
+menu: copy row
+row tapped
+note: "0123456789"
+note: "0123456789\n"
+note: "0123456789\nabcdefghijklmnopqrstuvwxyz012"
+saved: "The quick brown fox jumps over the lazy dog and keeps running far away\nLast"
+errors: "notes is required"
+clipboard: "line 2"
+saved: "line 1\nline 2\nline 3\nline 4\nline 5\nline 6"

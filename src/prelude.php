@@ -77,7 +77,24 @@ class Error implements Throwable
     }
 }
 
-class ErrorException extends Exception {}
+class ErrorException extends Exception
+{
+    protected int $severity = E_ERROR;
+
+    public function __construct($message = '', $code = 0, $severity = E_ERROR, $filename = null, $line = null, $previous = null)
+    {
+        parent::__construct($message, $code, $previous);
+        $this->severity = $severity;
+        if ($filename !== null) {
+            $this->file = $filename;
+        }
+        if ($line !== null) {
+            $this->line = $line;
+        }
+    }
+
+    final public function getSeverity(): int { return $this->severity; }
+}
 class LogicException extends Exception {}
 class BadFunctionCallException extends LogicException {}
 class BadMethodCallException extends BadFunctionCallException {}

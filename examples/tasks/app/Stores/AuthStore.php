@@ -11,6 +11,8 @@ use Phpn\Sync;
  * Sign in / register returns an API token; it is kept on the device in auth.json in the app's data directory
  * (the working directory: Android/iOS app sandbox, IndexedDB on the web, next to app.db on desktop) and set on the
  * server's http() client, so every request to that server — the sync client's too — sends "Authorization: Bearer".
+ * Push notifications: after sign-in the app subscribes (push_subscribe(): APNs on iOS, UnifiedPush on Android, Web Push
+ * in the browser) and reports the token to POST /api/devices, so the server's reminders reach this device.
  */
 class AuthStore extends Store
 {
@@ -21,10 +23,18 @@ class AuthStore extends Store
     public string $email = '';
     public string $error = '';
     private string $token = '';
+    /** the push token reported to the server (sent again only when it changes) */
+    private string $pushToken = '';
 
     public function __construct()
     {
+        on_push(function (array $e): void {
+            $this->onPush($e);
+        });
         $this->restore();
+        if ($this->signedIn() && push_platform() !== 'web') {
+            $this->enablePush(); // the browser asks for permission only after a tap (sign-in)
+        }
     }
 
     public function signedIn(): bool
@@ -49,6 +59,13 @@ class AuthStore extends Store
             try {
                 http($this->server)->post('/api/logout');
             } catch (FetchError $e) {
+            }
+            if ($this->pushToken !== '') {
+                try {
+                    http($this->server)->delete('/api/devices?' . http_build_query(['token' => $this->pushToken])); // no reminders for the next user
+                } catch (FetchError $e) {
+                }
+                $this->pushToken = '';
             }
             $client = http($this->server);
             unset($client->headers['Authorization']);
@@ -83,7 +100,53 @@ class AuthStore extends Store
         $this->apply();
         $this->resetSync();
         toast(t('auth.welcome', name: $this->name));
+        $this->enablePush();
         return true;
+    }
+
+    /**
+     * subscribes to push notifications; the token (now, or in a later 'token' event) goes to the server.
+     * Web Push / UnifiedPush need the server's VAPID public key (empty when the server has none configured).
+     */
+    public function enablePush(): void
+    {
+        $key = '';
+        if (push_platform() === 'web' || push_platform() === 'android') {
+            try {
+                $key = (string)(http($this->server)->get('/api/push/key')['publicKey'] ?? '');
+            } catch (FetchError $e) {
+                return; // offline: the next sign-in or start tries again
+            }
+            if ($key === '') {
+                return; // the server sends no Web Push
+            }
+        }
+        $token = push_subscribe($key);
+        if ($token !== null) {
+            $this->reportPushToken($token);
+        }
+    }
+
+    private function onPush(array $e): void
+    {
+        if ($e['type'] === 'token') {
+            $this->reportPushToken($e['token']);
+        } elseif ($e['type'] === 'message' && $e['body'] !== '') {
+            toast($e['title'] !== '' ? "{$e['title']}: {$e['body']}" : $e['body']); // arrived while the app is open
+        }
+    }
+
+    private function reportPushToken(string $token): void
+    {
+        if ($token === $this->pushToken || !$this->signedIn()) {
+            return;
+        }
+        try {
+            http($this->server)->post('/api/devices', ['token' => $token, 'platform' => push_platform() ?: 'android']);
+            $this->pushToken = $token;
+        } catch (FetchError $e) {
+            // offline: reported on the next start
+        }
     }
 
     private function restore(): void

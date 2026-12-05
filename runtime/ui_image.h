@@ -21,4 +21,11 @@ void ui_clipboard_store(const char *s, size_t n);  /* also used by the "clipboar
 /* Live resize: a desktop backend whose window system resizes in a nested loop (Win32 sizing, Cocoa live resize)
  * hands the "resize" event to the app right away (__ui_live callback: relayout and repaint), true if it was handled. */
 bool ui_live_event(Value e);
+/* IME: the app reports the caret rect of the focused text input (__ui_ime, logical px; w = h = 0 — no focus);
+ * a backend positions its candidate / preedit window there. */
+extern void (*ui_ime_hook)(int x, int y, int w, int h);
+extern int ui_ime_rect[4];
+/* Accessibility: the app publishes its semantic tree as JSON (__ui_a11y); a backend with a screen reader
+ * bridge (web: hidden ARIA DOM mirror) installs this hook. Actions come back as {type:"a11y"} events. */
+extern void (*ui_a11y_hook)(const char *json, size_t n);
 #endif

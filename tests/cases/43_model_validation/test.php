@@ -1,4 +1,5 @@
 <?php
+// phpn-test: db (php tests/run.php --db pgsql|mysql: PHPN_TEST_DB is the database, otherwise in-memory SQLite)
 // phpn-test: Model RULES / FILLABLE / GUARDED, Phpn\FormRequest, route model binding (Site::$testing, no network)
 
 use App\Models\Project;

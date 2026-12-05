@@ -83,6 +83,7 @@
     "about": "Haqida",
     "news": "Yangiliklar",
     "more": "Yana",
+    "more_text": "Yana vidjetlar: matn kiritish, sudrab tashlash, o'ngdan chapga.",
     "about_text": "Har bir yorliq o'z aylantirish joyini saqlaydi.",
     "news_line": "{n}-yangilik"
   },
@@ -100,5 +101,42 @@
     "item": "Element",
     "favorite": "Sevimli",
     "back": "Ro'yxatga qaytish"
+  },
+  "text": {
+    "title": "Matn",
+    "open": "Matn maydonlari va menyular",
+    "area": "Matn maydoni",
+    "notes_hint": "Eslatmalar",
+    "area_help": "Enter yangi qator boshlaydi; maydon 6 qatorgacha o'sadi, keyin aylantiriladi. Kesish, nusxalash, qo'yish uchun o'ng tugma (uzoq bosish).",
+    "form": "Formada",
+    "feedback": "Fikr",
+    "send": "Yuborish",
+    "sent": "Yuborildi: {n} belgi",
+    "menu": "Kontekst menyu",
+    "menu_help": "Quyidagi kartani o'ng tugma bilan bosing yoki sensorli ekranda uzoq bosing.",
+    "menu_target": "O'z menyusi bor karta",
+    "copy": "Nusxalash",
+    "star": "Yulduzcha",
+    "starred": "Yulduzcha qo'yildi",
+    "copied": "Nusxalandi"
+  },
+  "reorder": {
+    "title": "Sudrab tashlash",
+    "open": "Tartiblash va sudrash",
+    "list": "Tartiblanadigan ro'yxat",
+    "help": "Qatorni dastagidan sudrang; chetlarga yaqinlashganda ro'yxat aylanadi.",
+    "drag": "Nishonga sudrash",
+    "red": "Qizil",
+    "blue": "Ko'k",
+    "basket": "Savat: {n}",
+    "files": "Tashlandi: {names}",
+    "files_help": "Fayllarni ish stolidan savatga tashlang."
+  },
+  "rtl": {
+    "open": "O'ngdan chapga",
+    "sample": "Namuna matn",
+    "layout": "Ko'zgu tartib",
+    "mixed": "Ichida chapdan o'ngga",
+    "ltr_row": "Bu qator chapdan o'ngga qoladi"
   }
 }

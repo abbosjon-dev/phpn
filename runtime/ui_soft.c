@@ -302,6 +302,46 @@ static void ensure_fonts(void) {
     if (!fonts[1].ok) { fonts[1] = fonts[0]; fake_bold = true; }
 }
 
+/* Fallback fonts for scripts the UI font lacks (Hebrew, Arabic, CJK...): a glyph from U+0590 up that the main font
+ * does not have is taken from the first fallback that has it (loaded on first need). PHPN_UI_FONT_FALLBACK: a list of
+ * .ttf/.ttc files separated by ';' tried first. Code points below U+0590 always use the main font. */
+#define NFALLBACK 8
+static Font fallback[NFALLBACK];
+static int nfallback = -1;
+
+static void ensure_fallback(void) {
+    if (nfallback >= 0) return;
+    nfallback = 0;
+    static const char *paths[] = {
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+        "/system/fonts/NotoNaskhArabic-Regular.ttf", "/system/fonts/NotoSansHebrew-Regular.ttf", "/system/fonts/NotoSansCJK-Regular.ttc",
+        "C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\tahoma.ttf", "C:\\Windows\\Fonts\\msyh.ttc",
+        "/System/Library/Fonts/SFArabic.ttf", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/System/Library/Fonts/ArialHB.ttc", NULL};
+    char buf[2048];
+    const char *env = getenv("PHPN_UI_FONT_FALLBACK");
+    if (env && *env) {
+        snprintf(buf, sizeof buf, "%s", env);
+        for (char *t = strtok(buf, ";"); t && nfallback < NFALLBACK; t = strtok(NULL, ";"))
+            if (load_font(&fallback[nfallback], t)) nfallback++;
+    }
+    for (int i = 0; paths[i] && nfallback < NFALLBACK; i++)
+        if (load_font(&fallback[nfallback], paths[i])) nfallback++;
+}
+
+/* the font that draws code point cp */
+static Font *font_for(uint32_t cp, int bold) {
+    Font *f = &fonts[bold];
+    if (cp < 0x590 || stbtt_FindGlyphIndex(&f->info, (int)cp)) return f;
+    ensure_fallback();
+    for (int i = 0; i < nfallback; i++)
+        if (stbtt_FindGlyphIndex(&fallback[i].info, (int)cp)) return &fallback[i];
+    return f;
+}
+
 /* glyph cache: (code point, size*4, bold) -> bitmap */
 typedef struct Glyph { uint32_t cp; int size4; int bold; int w, h, xoff, yoff; unsigned char *bmp; struct Glyph *next; } Glyph;
 #define GCACHE 2048
@@ -312,7 +352,7 @@ static Glyph *glyph(uint32_t cp, double px_size, int bold) {
     unsigned h = (cp * 2654435761u ^ (unsigned)size4 * 40503u ^ (unsigned)bold) & (GCACHE - 1);
     for (Glyph *g = gcache[h]; g; g = g->next)
         if (g->cp == cp && g->size4 == size4 && g->bold == bold) return g;
-    Font *f = &fonts[bold];
+    Font *f = font_for(cp, bold);
     float sc = stbtt_ScaleForMappingEmToPixels(&f->info, (float)(size4 / 4.0));
     Glyph *g = calloc(1, sizeof *g);
     g->cp = cp;
@@ -341,6 +381,13 @@ static double text_advance_raw(const unsigned char *s, size_t n, double px_size,
     for (size_t i = 0; i < n;) {
         uint32_t cp = utf8_next(s, n, &i);
         int adv, lsb;
+        Font *gf = font_for(cp, bold);
+        if (gf != f) { /* a fallback font: its own scale, no kerning across fonts */
+            stbtt_GetCodepointHMetrics(&gf->info, (int)cp, &adv, &lsb);
+            w += stbtt_ScaleForMappingEmToPixels(&gf->info, (float)px_size) * adv;
+            prev = 0;
+            continue;
+        }
         stbtt_GetCodepointHMetrics(&f->info, (int)cp, &adv, &lsb);
         if (prev) w += sc * stbtt_GetCodepointKernAdvance(&f->info, (int)prev, (int)cp);
         w += sc * adv;
@@ -361,6 +408,8 @@ static void text_extent_raw(const unsigned char *s, size_t n, double px_size, in
     int x0 = 1 << 30, y0 = 1 << 30, x1 = -(1 << 30), y1 = -(1 << 30);
     for (size_t i = 0; i < n;) {
         uint32_t cp = utf8_next(s, n, &i);
+        Font *gf = font_for(cp, bold);
+        if (gf != f) prev = 0;
         if (prev) pen += sc * stbtt_GetCodepointKernAdvance(&f->info, (int)prev, (int)cp);
         Glyph *g = glyph(cp, px_size, bold);
         if (g->w > 0 && g->h > 0) {
@@ -371,10 +420,10 @@ static void text_extent_raw(const unsigned char *s, size_t n, double px_size, in
             if (gy + g->h > y1) y1 = gy + g->h;
         }
         int adv, lsb;
-        stbtt_GetCodepointHMetrics(&f->info, (int)cp, &adv, &lsb);
-        pen += sc * adv;
+        stbtt_GetCodepointHMetrics(&gf->info, (int)cp, &adv, &lsb);
+        pen += (gf == f ? sc : stbtt_ScaleForMappingEmToPixels(&gf->info, (float)px_size)) * adv;
         if (bold && fake_bold) pen += px_size * 0.01;
-        prev = cp;
+        prev = gf == f ? cp : 0;
     }
     ext[0] = x0; ext[1] = y0; ext[2] = x1; ext[3] = y1;
 }
@@ -432,6 +481,8 @@ static void draw_text(double x, double y_top, const unsigned char *s, size_t n, 
     uint32_t prev = 0;
     for (size_t i = 0; i < n;) {
         uint32_t cp = utf8_next(s, n, &i);
+        Font *gf = font_for(cp, bold);
+        if (gf != f) prev = 0;
         if (prev) pen += sc * stbtt_GetCodepointKernAdvance(&f->info, (int)prev, (int)cp);
         Glyph *g = glyph(cp, px_size, bold);
         int gx = (int)lround(pen) + g->xoff, gy = (int)lround(base) + g->yoff;
@@ -443,10 +494,10 @@ static void draw_text(double x, double y_top, const unsigned char *s, size_t n, 
                         if (a) blend(gx + k + passes, gy + j, rgb, a / 255.0);
                     }
         int adv, lsb;
-        stbtt_GetCodepointHMetrics(&f->info, (int)cp, &adv, &lsb);
-        pen += sc * adv;
+        stbtt_GetCodepointHMetrics(&gf->info, (int)cp, &adv, &lsb);
+        pen += (gf == f ? sc : stbtt_ScaleForMappingEmToPixels(&gf->info, (float)px_size)) * adv;
         if (bold && fake_bold) pen += px_size * 0.01;
-        prev = cp;
+        prev = gf == f ? cp : 0;
     }
 }
 

@@ -587,6 +587,8 @@ static inline bool phpn_loose_eq(Value a, Value b) {
 bool phpn_strict_eq(Value a, Value b);
 
 Value phpn_cast(Value v, int type);
+/* DateTimeInterface objects compare by instant (runtime/datetime.c); false if a or b is not one */
+bool phpn_dt_compare(Value a, Value b, int *res);
 
 /* ---------- callable values ---------- */
 Value phpn_closure_new(PCallFn fn, const char *name, int n, Value *caps);
@@ -600,6 +602,14 @@ void phpn_argc_check(const char *fname, int argc, int min, int max);
 /* ---------- I/O and errors ---------- */
 void phpn_echo(Value v);
 void phpn_write(const char *s, size_t n);
+/* output buffering, error/exception handlers, shutdown functions (runtime/ob.c) */
+extern int phpn_ob_level;
+void phpn_ob_write(const char *s, size_t n);
+void phpn_ob_end_all(void);
+int phpn_error_dispatch(int level, const char *msg, size_t len, int loc); /* 2 handled, 1 hidden, 0 print */
+void phpn_error(int level, const char *msg);
+bool phpn_uncaught_handler(Value ex);
+void phpn_run_shutdown(void);
 __attribute__((noreturn)) void phpn_fatal(const char *fmt, ...);
 __attribute__((noreturn)) void phpn_exit(Value v);
 /* terminate the process; in library mode (Android) returns to the caller via longjmp */

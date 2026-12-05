@@ -1,0 +1,46 @@
+-- accessors / mutators
+mutated: ann@example.com hashed:terces
+accessor: Ann Lee AL isset: [true,false]
+json (HIDDEN + APPENDS): {"id":1,"first_name":"Ann","last_name":"Lee","email":"ann@example.com","active":true,"logins":0,"full_name":"Ann Lee"}
+stored: ann@example.com hashed:terces
+read (no mutator on load): hashed:terces
+update mutates: ann@new.org
+forceFill mutates too: raw@x
+
+-- casts
+after create: ["12.50",true,{"gift":true,"note":"hi"},3,"2026-01-01 00:00:00","2026-01-03",1767312000]
+read back: ["12.50",true,{"gift":true,"note":"hi"},3,"2026-01-01 00:00:00","2026-01-03",1767312000]
+stored: [12.5,"3",{"gift":true,"note":"hi"},"2026-01-03",1767312000]
+array cast saved: {"gift":false}
+nulls stay null: [null,null,null,"0.00",false]
+castValue: [false,true,"2.3","1970\/01\/02",[1,2],"5"]
+
+-- events
+create: creating Hello World; observer created #1 hello-world | slug: hello-world
+update: updating Hello Again; observer updated #1
+cancelled: saving cancelled | id: 0 rows: 1
+cancelled update: saving cancelled | stored: Hello Again
+delete refused: false delete refused Locked | still there: true
+soft delete: true observer deleted #1
+restore: true observer restored #1
+withoutEvents: - | slug not set: ""
+query update fires no events: -
+listen(): creating Extra Listener; observer created #4 extra-listener; saved #4
+
+-- scopes
+global scope: 7 visible, 8 in all, 8 with trashed
+local scope with arg: Alpha, Beta
+chained scopes: Alpha | Delta
+orWhere keeps the scope: Alpha
+whereIn / find with scope: Beta null
+scope in when(): Delta, Alpha
+aggregates with scope: 53 103
+paginate with scope: 7
+
+-- helpers
+firstOrCreate existing: published -
+firstOrCreate new: new omega creating Omega; observer created #9 omega; saved #9
+updateOrCreate: done updating Omega; observer updated #9; saved #9
+firstOrNew: 0 Unsaved
+instance increment: 1 5 2000 db: 5
+instance decrement: 1 4

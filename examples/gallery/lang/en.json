@@ -83,6 +83,7 @@
     "about": "About",
     "news": "News",
     "more": "More",
+    "more_text": "More widgets: text input, drag and drop, right to left.",
     "about_text": "Each tab keeps its own scroll position.",
     "news_line": "News item {n}"
   },
@@ -100,5 +101,42 @@
     "item": "Item",
     "favorite": "Favorite",
     "back": "Back to the list"
+  },
+  "text": {
+    "title": "Text",
+    "open": "Text areas and menus",
+    "area": "Text area",
+    "notes_hint": "Notes",
+    "area_help": "Enter starts a new line; the area grows up to 6 rows, then scrolls. Right-click (long press) for Cut, Copy, Paste.",
+    "form": "In a form",
+    "feedback": "Feedback",
+    "send": "Send",
+    "sent": "Sent: {n} characters",
+    "menu": "Context menu",
+    "menu_help": "Right-click the card below, or long-press it on a touch screen.",
+    "menu_target": "A card with its own menu",
+    "copy": "Copy",
+    "star": "Star",
+    "starred": "Starred",
+    "copied": "Copied"
+  },
+  "reorder": {
+    "title": "Drag and drop",
+    "open": "Reorder and drag",
+    "list": "Reorderable list",
+    "help": "Drag a row by its handle; near the edges the list scrolls.",
+    "drag": "Drag to a target",
+    "red": "Red",
+    "blue": "Blue",
+    "basket": "Basket: {n}",
+    "files": "Dropped: {names}",
+    "files_help": "Drop files from the desktop onto the basket."
+  },
+  "rtl": {
+    "open": "Right to left",
+    "sample": "Sample text",
+    "layout": "Mirrored layout",
+    "mixed": "Left to right inside",
+    "ltr_row": "This row stays left to right"
   }
 }

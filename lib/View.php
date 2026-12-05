@@ -7,6 +7,8 @@
 namespace Phpn\View;
 
 use Phpn\Ui\App;
+use Phpn\Ui\Bidi;
+use Phpn\Ui\Dir;
 use Phpn\Ui\Theme;
 use Phpn\Ui\Widget;
 
@@ -584,6 +586,8 @@ class Host
         public string $locale = 'en',
         /** page transition: slide | fade | none */
         public string $transition = 'slide',
+        /** layout direction: ltr | rtl | auto (right to left for ar, he, fa, ur ... locales) */
+        public string $dir = 'auto',
     ) {
         self::$cur = $this;
         \Phpn\I18n::$locale = $this->syncedLocale = $locale;
@@ -604,6 +608,21 @@ class Host
             }
             return true;
         };
+    }
+
+    /** files dropped on the window from the OS, where no node has files={...}: fn (array $paths, array $event) */
+    public ?\Closure $onFiles = null;
+
+    /** $app->onDrop(fn (array $paths) => ...) — files dragged from the OS (file manager, desktop) onto the window */
+    public function onDrop(\Closure $fn): void
+    {
+        $this->onFiles = $fn;
+    }
+
+    /** the window is laid out right to left (dir=rtl, or dir=auto and a right-to-left locale) */
+    public function isRtl(): bool
+    {
+        return $this->dir === 'rtl' || ($this->dir === 'auto' && Dir::isRtlLocale($this->locale));
     }
 
     public function provide(object $store): void
@@ -739,6 +758,9 @@ class Host
         if (Hold::tick()) { // background tasks (\PhpnLoop) are run by Ui::tick()
             $changed = true;
         }
+        if (Root::tickPress()) { // a long press with a finger opens the context menu
+            $changed = true;
+        }
         $now = __ui_now();
         $n = count($this->toasts);
         $this->toasts = array_values(array_filter($this->toasts, fn ($t) => $t[1] > $now));
@@ -752,6 +774,7 @@ class Host
             $this->locale = \Phpn\I18n::$locale;
         }
         \Phpn\I18n::$locale = $this->syncedLocale = $this->locale;
+        $this->ui->rtl = $this->isRtl();
         if ($this->appliedDark !== $this->dark) {
             $this->appliedDark = $this->dark;
             Theme::custom(($this->dark ? $this->darkTheme : $this->theme)->palette());
@@ -822,8 +845,20 @@ final class Root extends Widget
     public static ?Node $focus = null;
     /** last pointer position (cursor shape inside overlays) */
     private ?array $pointer = null;
+    /** the open context menu (right click, long press): drawn above everything */
+    public static ?ContextMenu $context = null;
+    /** a finger held down (long press -> context menu): [x, y, time, scrolls] */
+    private static ?array $press = null;
+    /** the release of a long press that opened a menu is not a tap */
+    private static bool $swallowUp = false;
+    private static ?Root $cur = null;
+    /** phones and tablets: a long press is how a context menu opens */
+    private static ?bool $mobile = null;
 
-    public function __construct(private Host $host) {}
+    public function __construct(private Host $host)
+    {
+        self::$cur = $this;
+    }
 
     public function measure(float $maxW): array { return [$maxW, 0]; }
 
@@ -837,6 +872,7 @@ final class Root extends Widget
     {
         parent::layout($x, $y, $w, $h);
         $this->host->applyTheme();
+        Dir::$rtl = $this->rtl = $this->host->isRtl();
         if ($this->host->pending !== 0 && $this->page !== null && $this->host->transition !== 'none') {
             // new transition: the current tree becomes the "old page"
             $this->old = $this->page;
@@ -864,6 +900,9 @@ final class Root extends Widget
             $o instanceof Menu || $o instanceof Calendar ? $pops[] = $o : $base[] = $o;
         }
         self::$overlays = array_merge($base, $pops);
+        if (self::$context !== null) {
+            self::$overlays[] = self::$context;
+        }
         foreach (self::$overlays as $o) {
             $o->olayout($x, $y, $w, $h);
         }
@@ -899,6 +938,7 @@ final class Root extends Widget
         foreach (self::$overlays as $o) {
             $o->odraw();
         }
+        Drag::draw();
         if (($f = self::$focus) !== null) {
             if (in_array($f, $this->focusables(), true)) {
                 // keyboard focus ring (Tab)
@@ -915,7 +955,7 @@ final class Root extends Widget
             $line = '';
             foreach (explode(' ', $msg) as $word) {
                 $try = $line === '' ? $word : "$line $word";
-                if ($line !== '' && __ui_text_width($try, 14) > $maxText) {
+                if ($line !== '' && Bidi::width($try, 14) > $maxText) {
                     $lines[] = $line;
                     $line = $word;
                 } else {
@@ -925,7 +965,7 @@ final class Root extends Widget
             $lines[] = $line;
             $textW = 0;
             foreach ($lines as $l) {
-                $textW = max($textW, min($maxText, __ui_text_width($l, 14)));
+                $textW = max($textW, min($maxText, Bidi::width($l, 14)));
             }
             $tw = $textW + 32;
             $th = 20 * count($lines) + 20;
@@ -933,7 +973,7 @@ final class Root extends Widget
             $y = $bottom - $th;
             __ui_rect($tx, $y, $tw, $th, Theme::isDarkColor() ? 0xE5E7EB : 0x1F2937, min(20, $th / 2));
             foreach ($lines as $i => $l) {
-                __ui_text($tx + 16, $y + 11 + 20 * $i, $l, 14, Theme::isDarkColor() ? 0x111827 : 0xFFFFFF);
+                Bidi::text($tx + 16, $y + 11 + 20 * $i, $l, 14, Theme::isDarkColor() ? 0x111827 : 0xFFFFFF);
             }
             $bottom = $y - 8;
         }
@@ -972,7 +1012,7 @@ final class Root extends Widget
             if ($w instanceof Overlay) {
                 continue; // a separate layer
             }
-            if ($w instanceof Input || $w instanceof Button || $w instanceof IconButton || $w instanceof Fab
+            if ($w instanceof TextField || $w instanceof Button || $w instanceof IconButton || $w instanceof Fab
                 || $w instanceof Checkbox || $w instanceof Toggle || $w instanceof Field) {
                 if (empty($w->p['disabled']) && $w->w > 0) {
                     $out[] = $w;
@@ -992,18 +1032,18 @@ final class Root extends Widget
         }
         $cur = -1;
         foreach ($list as $i => $w) {
-            if ($w === self::$focus || ($w instanceof Input && $w->focused)) {
+            if ($w === self::$focus || ($w instanceof TextField && $w->focused)) {
                 $cur = $i;
                 break;
             }
         }
         $n = count($list);
         $next = $cur < 0 ? ($back ? $n - 1 : 0) : ($cur + ($back ? -1 : 1) + $n) % $n;
-        if ($cur >= 0 && $list[$cur] instanceof Input) {
+        if ($cur >= 0 && $list[$cur] instanceof TextField) {
             $list[$cur]->focus(false);
         }
         $t = $list[$next];
-        if ($t instanceof Input) {
+        if ($t instanceof TextField) {
             self::$focus = null;
             $t->focus(true);
         } else {
@@ -1031,6 +1071,126 @@ final class Root extends Widget
         return '';
     }
 
+    /** accessibility: the page, or only the open overlays (they are modal) */
+    public function a11yChildren(): array
+    {
+        return self::$overlays ?: ($this->page ? [$this->page] : []);
+    }
+
+    /** widgets that receive pointer events now: the top overlay's content, or the page */
+    private function layer(): array
+    {
+        $o = self::top();
+        if ($o !== null) {
+            return $o instanceof ContextMenu ? [] : $o->content();
+        }
+        return $this->page !== null ? [$this->page] : [];
+    }
+
+    /** the deepest widget under (x, y) that $ok accepts (of siblings, the one drawn later wins) */
+    public static function deepest(array $ws, float $x, float $y, \Closure $ok): ?Widget
+    {
+        for ($i = count($ws) - 1; $i >= 0; $i--) {
+            $w = $ws[$i];
+            if ($w instanceof Overlay || !$w->contains($x, $y)) {
+                continue;
+            }
+            $d = self::deepest($w->children(), $x, $y, $ok);
+            if ($d !== null) {
+                return $d;
+            }
+            if ($ok($w)) {
+                return $w;
+            }
+        }
+        return null;
+    }
+
+    /** a text field (cut / copy / paste menu) or a node with {menu} under the point */
+    private function menuTarget(float $x, float $y): ?Widget
+    {
+        return self::deepest($this->layer(), $x, $y, fn (Widget $w) => ($w instanceof TextField && !$w->flag('disabled'))
+            || ($w instanceof Node && !empty($w->p['menu'])));
+    }
+
+    /** opens the context menu of what is under (x, y); false: nothing there has one */
+    private function openContext(float $x, float $y, bool $touch): bool
+    {
+        $t = $this->menuTarget($x, $y);
+        if ($t === null) {
+            return false;
+        }
+        if ($t instanceof TextField) {
+            $t->contextAt($x, $y, $touch);
+            $items = $t->editItems();
+        } else {
+            $items = array_values(array_filter((array)$t->p['menu'], fn ($i) => $i instanceof Widget));
+        }
+        if ($items === []) {
+            return false;
+        }
+        self::$context = new ContextMenu($items, $x, $y);
+        Host::$cur?->ui->invalidate();
+        return true;
+    }
+
+    private static function mobile(): bool
+    {
+        if (self::$mobile === null) {
+            $p = __phpn_platform();
+            self::$mobile = str_starts_with($p, 'android') || str_starts_with($p, 'ios');
+        }
+        return self::$mobile;
+    }
+
+    /** called every frame: a finger held still for 0.5 s on a text field or a {menu} node opens its menu */
+    public static function tickPress(): bool
+    {
+        $p = self::$press;
+        if ($p === null || self::$cur === null) {
+            return false;
+        }
+        if ($p[3] !== \Phpn\Ui\Gesture::$scrolls || \Phpn\Ui\Gesture::$owner !== null || Drag::$source !== null || (Hold::$node !== null)) {
+            self::$press = null; // scrolled, swiped, dragged, or the node has its own hold= action
+            return false;
+        }
+        if (__ui_now() - $p[2] < 0.5) {
+            return false;
+        }
+        self::$press = null;
+        if (self::$cur->openContext($p[0], $p[1], true)) {
+            self::$swallowUp = true;
+            return true;
+        }
+        return false;
+    }
+
+    /** files dragged from the OS: dragover (highlight the target), dragleave, drop (paths) */
+    private function osDrop(array $e): bool
+    {
+        $t = $e['type'];
+        if ($t === 'dragleave') {
+            Drag::$osTarget = null;
+            return true;
+        }
+        $target = isset($e['x']) ? self::deepest($this->layer(), (float)$e['x'], (float)$e['y'], fn (Widget $w) => $w instanceof Node && isset($w->p['files'])) : null;
+        if ($t === 'dragover') {
+            Drag::$osTarget = $target;
+            return true;
+        }
+        Drag::$osTarget = null;
+        $paths = [];
+        foreach ((array)($e['paths'] ?? []) as $pth) {
+            $paths[] = (string)$pth;
+        }
+        if ($target instanceof Node) {
+            $target->trigger('files', $paths);
+        } elseif ($this->host->onFiles !== null) {
+            ($this->host->onFiles)($paths, $e);
+        }
+        return true;
+    }
+
     public function event(array $e, App $app): bool
     {
         if ($this->old !== null && in_array($e['type'], ['down', 'up', 'key'], true)) {
@@ -1038,6 +1198,41 @@ final class Root extends Widget
         }
         if (isset($e['x']) && $e['type'] === 'move') {
             $this->pointer = [$e['x'], $e['y']];
+        }
+        $type = $e['type'];
+        if ($type === 'drop' || $type === 'dragover' || $type === 'dragleave') {
+            return $this->osDrop($e);
+        }
+        // a drag of a draggable node (drag=...) owns the moves and the release
+        $d = Drag::event($e, $this->layer());
+        if ($d !== null) {
+            return $d;
+        }
+        $button = (int)($e['button'] ?? 1);
+        if (($type === 'down' || $type === 'up') && $button !== 1) {
+            // right click: the context menu (other buttons do nothing)
+            if ($type === 'down' && $button === 3) {
+                if (self::$context !== null && !self::$context->inside($e['x'], $e['y'])) {
+                    self::$context->dismiss();
+                }
+                return $this->openContext($e['x'], $e['y'], false) || self::$context !== null;
+            }
+            return false;
+        }
+        if ($type === 'down' && self::$context !== null && !self::$context->inside($e['x'], $e['y'])) {
+            self::$context->dismiss(); // a click elsewhere closes the menu and goes on to what is there
+        }
+        if ($type === 'down') {
+            self::$swallowUp = false;
+            self::$press = !empty($e['touch']) || self::mobile() ? [$e['x'], $e['y'], __ui_now(), \Phpn\Ui\Gesture::$scrolls] : null;
+        } elseif ($type === 'move' && self::$press !== null && (abs($e['x'] - self::$press[0]) > 8 || abs($e['y'] - self::$press[1]) > 8)) {
+            self::$press = null;
+        } elseif ($type === 'up') {
+            self::$press = null;
+            if (self::$swallowUp) {
+                self::$swallowUp = false;
+                return true; // the release after a long press that opened a menu
+            }
         }
         if ($e['type'] === 'down') {
             self::$focus = null; // the mouse takes over from the keyboard
@@ -1118,16 +1313,16 @@ abstract class Node extends Widget
     protected function drawError(): void
     {
         if (!empty($this->p['error'])) {
-            __ui_text($this->x + 2, $this->y + $this->h - 16, (string)$this->p['error'], 12, Theme::DANGER);
+            Bidi::text($this->x + 2, $this->y + $this->h - 16, (string)$this->p['error'], 12, Theme::DANGER);
         }
     }
 
-    protected function pv(string $k, mixed $def = null): mixed
+    public function pv(string $k, mixed $def = null): mixed
     {
         return $this->p[$k] ?? $def;
     }
 
-    protected function flag(string $k): bool
+    public function flag(string $k): bool
     {
         return !empty($this->p[$k]);
     }
@@ -1140,6 +1335,36 @@ abstract class Node extends Widget
         }
         $f(...$args);
         return true;
+    }
+
+    public function a11yFocused(): bool { return Root::$focus === $this; }
+
+    /** dir="rtl" / "ltr" / "auto" on a node: its own direction (Flex and Scaffold pass it on to their children) */
+    public function layout(float $x, float $y, float $w, float $h): void
+    {
+        parent::layout($x, $y, $w, $h);
+        if (isset($this->p['dir'])) {
+            $this->rtl = Dir::resolve($this->p['dir'], $this->rtl);
+        }
+    }
+
+    /** runs a callback attribute from outside the node (drops, context menus, accessibility actions) */
+    public function trigger(string $k, mixed ...$args): bool
+    {
+        return $this->fire($k, ...$args);
+    }
+
+    /** accessibility: a node with tap= / click= is a button named by the text inside it (or label=) */
+    public function a11y(): ?array
+    {
+        if (isset($this->p['tap']) || isset($this->p['click'])) {
+            return ['role' => 'button', 'label' => isset($this->p['label']) ? (string)$this->p['label'] : null, 'leaf' => true,
+                'states' => $this->flag('disabled') ? ['disabled'] : [], 'actions' => ['tap']];
+        }
+        if (isset($this->p['drop']) || isset($this->p['files'])) {
+            return ['role' => 'group', 'label' => isset($this->p['label']) ? (string)$this->p['label'] : null, 'states' => ['droptarget']];
+        }
+        return null;
     }
 
     public function draw(): void
@@ -1278,20 +1503,26 @@ abstract class Node extends Widget
         __ui_opacity($a);
         Icons::draw((string)$this->pv('swipe_icon', 'trash'), $ix, $this->y + $this->h / 2 - ($label !== '' ? 8 : 0), 22, 0xFFFFFF);
         if ($label !== '') {
-            $lw = __ui_text_width($label, 11, true);
-            __ui_text($ix - $lw / 2, $this->y + $this->h / 2 + 8, $label, 11, 0xFFFFFF, true);
+            $lw = Bidi::width($label, 11, true);
+            Bidi::text($ix - $lw / 2, $this->y + $this->h / 2 + 8, $label, 11, 0xFFFFFF, true);
         }
         __ui_opacity(1);
+    }
+
+    /** fit() for other classes */
+    public static function clip(string $s, float $size, float $w, bool $bold = false): string
+    {
+        return self::fit($s, $size, $bold, $w);
     }
 
     /** text: truncated with "…" if it does not fit */
     protected static function fit(string $s, float $size, bool $bold, float $w): string
     {
-        if ($w <= 0 || __ui_text_width($s, $size, $bold) <= $w) {
+        if ($w <= 0 || Bidi::width($s, $size, $bold) <= $w) {
             return $s;
         }
         $n = mb_strlen($s);
-        while ($n > 0 && __ui_text_width(mb_substr($s, 0, $n) . '…', $size, $bold) > $w) {
+        while ($n > 0 && Bidi::width(mb_substr($s, 0, $n) . '…', $size, $bold) > $w) {
             $n--;
         }
         return mb_substr($s, 0, $n) . '…';
@@ -1332,6 +1563,17 @@ abstract class Flex extends Node
     public function layout(float $x, float $y, float $w, float $h): void
     {
         parent::layout($x, $y, $w, $h);
+        $saved = Dir::$rtl;
+        if (isset($this->p['dir'])) {
+            Dir::$rtl = $this->rtl = Dir::resolve($this->p['dir'], $saved);
+        }
+        $this->place($x, $y, $w, $h);
+        Dir::$rtl = $saved;
+    }
+
+    /** lays out the children (mirrored when right to left: rows run from the right, start/end swap) */
+    private function place(float $x, float $y, float $w, float $h): void
+    {
         $pad = $this->pad();
         $gap = $this->gap();
         $iw = $w - 2 * $pad;
@@ -1364,14 +1606,15 @@ abstract class Flex extends Node
             if ($this->vertical()) {
                 $ch = $grows[$i] ? $free / $growers : $ch;
                 $cw2 = $align === 'stretch' || ($stack && ($k instanceof Row || $k->grow)) ? $iw : min($cw, $iw);
-                $cx = $x + $pad + match ($align) { 'center' => ($iw - $cw2) / 2, 'end' => $iw - $cw2, default => 0 };
+                $off = match ($align) { 'center' => ($iw - $cw2) / 2, 'end' => $iw - $cw2, default => 0 };
+                $cx = $x + $pad + ($this->rtl ? $iw - $cw2 - $off : $off);
                 $k->layout($cx, $pos, $cw2, $ch);
                 $pos += $ch + $gap;
             } else {
                 $cw = $grows[$i] ? $free / $growers : $cw;
                 $ch2 = $align === 'stretch' ? $ih : min($ch, $ih);
                 $cy = $y + $pad + match ($align) { 'start' => 0, 'end' => $ih - $ch2, default => ($ih - $ch2) / 2 };
-                $k->layout($pos, $cy, $cw, $ch2);
+                $k->layout($this->rtl ? $x + $w - ($pos - $x) - $cw : $pos, $cy, $cw, $ch2);
                 $pos += $cw + $gap;
             }
         }
@@ -1644,7 +1887,7 @@ class Text extends Node
             $line = '';
             foreach (preg_split('/ +/', $para) as $word) {
                 $try = $line === '' ? $word : "$line $word";
-                if ($line !== '' && __ui_text_width($try, $this->size(), $this->bold()) > $w) {
+                if ($line !== '' && Bidi::width($try, $this->size(), $this->bold()) > $w) {
                     $out[] = $line;
                     $line = $word;
                 } else {
@@ -1661,7 +1904,7 @@ class Text extends Node
         $lines = $this->lines($maxW);
         $w = 0.0;
         foreach ($lines as $l) {
-            $w = max($w, __ui_text_width($l, $this->size(), $this->bold()));
+            $w = max($w, Bidi::width($l, $this->size(), $this->bold()));
         }
         return [$this->flag('wrap') ? min($w, $maxW) : $w, $this->size() * 1.45 * count($lines)];
     }
@@ -1675,9 +1918,13 @@ class Text extends Node
         $c = $this->col();
         foreach ($lines as $l) {
             $l = self::fit($l, $size, $this->bold(), $this->w);
-            $tw = __ui_text_width($l, $size, $this->bold());
-            $x = $this->x + match ((string)$this->pv('align', 'start')) { 'center' => ($this->w - $tw) / 2, 'end' => $this->w - $tw, default => 0 };
-            __ui_text($x, $y + ($lh - $size * 1.25) / 2, $l, $size, $c, $this->bold());
+            $tw = Bidi::width($l, $size, $this->bold());
+            $align = (string)$this->pv('align', 'start');
+            if ($this->rtl && $align !== 'center') { // right to left: start is the right edge
+                $align = $align === 'end' ? 'start' : 'end';
+            }
+            $x = $this->x + match ($align) { 'center' => ($this->w - $tw) / 2, 'end' => $this->w - $tw, default => 0 };
+            Bidi::text($x, $y + ($lh - $size * 1.25) / 2, $l, $size, $c, $this->bold(), $this->rtl);
             if ($this->flag('strike')) {
                 $ly = $y + $lh / 2 + 1;
                 __ui_line($x, $ly, $x + $tw, $ly, $c, 1.3);
@@ -1690,12 +1937,26 @@ class Text extends Node
     {
         return isset($this->p['tap']) && $this->clicked($e) && $this->fire('tap');
     }
+
+    public function a11y(): ?array
+    {
+        $label = isset($this->p['label']) ? (string)$this->p['label'] : (string)$this->pv('text', '');
+        if (isset($this->p['tap'])) {
+            return ['role' => 'link', 'label' => $label, 'actions' => ['tap']];
+        }
+        return $label === '' ? null : ['role' => 'text', 'label' => $label];
+    }
 }
 
 final class Title extends Text
 {
     protected function size(): float { return (float)$this->pv('size', 24); }
     protected function bold(): bool { return true; }
+
+    public function a11y(): ?array
+    {
+        return ['role' => 'heading', 'label' => isset($this->p['label']) ? (string)$this->p['label'] : (string)$this->pv('text', '')];
+    }
 }
 
 // ===================================================================== icons
@@ -1703,6 +1964,21 @@ final class Title extends Text
 /** Icons are drawn from lines (no font needed) */
 final class Icons
 {
+    /** icons that point somewhere are mirrored in right-to-left layouts (back, chevrons) */
+    public static function dir(string $name, bool $rtl): string
+    {
+        if (!$rtl) {
+            return $name;
+        }
+        return match ($name) {
+            'back', 'arrow-left' => 'forward',
+            'forward', 'arrow-right' => 'back',
+            'chevron-left' => 'chevron-right',
+            'chevron-right' => 'chevron-left',
+            default => $name,
+        };
+    }
+
     public static function draw(string $name, float $cx, float $cy, float $s, int $c): void
     {
         $u = $s / 24; // 24-unit grid
@@ -1729,6 +2005,42 @@ final class Icons
                 $l(19, 12, 5, 12);
                 $l(5, 12, 11, 6);
                 $l(5, 12, 11, 18);
+                break;
+            case 'forward':
+            case 'arrow-right':
+                $l(5, 12, 19, 12);
+                $l(19, 12, 13, 6);
+                $l(19, 12, 13, 18);
+                break;
+            case 'grip': // drag handle: two columns of dots
+                foreach ([-3, 3] as $gx) {
+                    foreach ([-6, 0, 6] as $gy) {
+                        __ui_circle($cx + $gx * $u, $cy + $gy * $u, 1.7 * $u, $c);
+                    }
+                }
+                break;
+            case 'copy':
+                __ui_rect($cx - 7 * $u, $cy - 7 * $u, 10 * $u, 12 * $u, -1, 2 * $u, $c, 1.8 * $u);
+                __ui_rect($cx - 3 * $u, $cy - 3 * $u, 10 * $u, 12 * $u, Theme::SURFACE, 2 * $u, $c, 1.8 * $u);
+                break;
+            case 'cut':
+                __ui_circle($cx - 4 * $u, $cy + 6 * $u, 3 * $u, $c);
+                __ui_circle($cx - 4 * $u, $cy + 6 * $u, 1.6 * $u, Theme::SURFACE);
+                __ui_circle($cx + 4 * $u, $cy + 6 * $u, 3 * $u, $c);
+                __ui_circle($cx + 4 * $u, $cy + 6 * $u, 1.6 * $u, Theme::SURFACE);
+                $l(9.5, 15.5, 16, 4);
+                $l(14.5, 15.5, 8, 4);
+                break;
+            case 'paste':
+                __ui_rect($cx - 7 * $u, $cy - 6 * $u, 14 * $u, 15 * $u, -1, 2 * $u, $c, 1.8 * $u);
+                __ui_rect($cx - 3.5 * $u, $cy - 8.5 * $u, 7 * $u, 4 * $u, $c, 1.5 * $u);
+                $l(9, 12, 15, 12, 1.6);
+                $l(9, 15.5, 15, 15.5, 1.6);
+                break;
+            case 'select':
+                __ui_rect($cx - 8 * $u, $cy - 7 * $u, 16 * $u, 14 * $u, -1, 2 * $u, $c, 1.6 * $u);
+                $l(8, 10, 16, 10, 1.6);
+                $l(8, 14, 13, 14, 1.6);
                 break;
             case 'chevron-right':
                 $l(9, 6, 15, 12);
@@ -1875,7 +2187,7 @@ final class Icon extends Node
     public function draw(): void
     {
         $c = isset($this->p['color']) ? color($this->p['color']) : ($this->flag('muted') ? Theme::MUTED : Theme::TEXT);
-        Icons::draw((string)$this->pv('name', $this->pv('icon', '')), $this->x + $this->w / 2, $this->y + $this->h / 2, min($this->w, $this->h), $c);
+        Icons::draw(Icons::dir((string)$this->pv('name', $this->pv('icon', '')), $this->rtl), $this->x + $this->w / 2, $this->y + $this->h / 2, min($this->w, $this->h), $c);
     }
 }
 
@@ -1883,12 +2195,18 @@ final class Icon extends Node
 
 final class Button extends Node
 {
+    public function a11y(): ?array
+    {
+        return ['role' => 'button', 'label' => isset($this->p['label']) ? (string)$this->p['label'] : $this->label(), 'leaf' => true,
+            'states' => $this->flag('disabled') ? ['disabled'] : [], 'actions' => ['tap']];
+    }
+
     private function label(): string { return (string)$this->pv('text', ''); }
 
     public function measure(float $maxW): array
     {
         $small = $this->flag('small');
-        $w = __ui_text_width($this->label(), $small ? 13 : 14, true) + ($small ? 22 : 32) + ($this->pv('icon') ? 26 : 0);
+        $w = Bidi::width($this->label(), $small ? 13 : 14, true) + ($small ? 22 : 32) + ($this->pv('icon') ? 26 : 0);
         return [$this->flag('full') ? $maxW : $w, $small ? 32 : 42];
     }
 
@@ -1908,15 +2226,20 @@ final class Button extends Node
         __ui_rect($this->x, $this->y, $this->w, $this->h, $bg, min($this->h / 2, 10), $border, 1);
         $size = $this->flag('small') ? 13 : 14;
         $label = $this->label();
-        $tw = __ui_text_width($label, $size, true);
+        $tw = Bidi::width($label, $size, true);
         $icon = (string)$this->pv('icon', '');
         $total = $tw + ($icon !== '' ? ($label !== '' ? 26 : 18) : 0);
         $x = $this->x + ($this->w - $total) / 2;
+        if ($icon !== '' && $this->rtl) { // right to left: the icon after (right of) the label
+            Icons::draw(Icons::dir($icon, true), $x + $total - 9, $this->y + $this->h / 2, 18, $fg);
+            Bidi::text($x, $this->y + ($this->h - $size * 1.25) / 2, $label, $size, $fg, true, true);
+            return;
+        }
         if ($icon !== '') {
-            Icons::draw($icon, $x + 9, $this->y + $this->h / 2, 18, $fg);
+            Icons::draw(Icons::dir($icon, $this->rtl), $x + 9, $this->y + $this->h / 2, 18, $fg);
             $x += 26;
         }
-        __ui_text($x, $this->y + ($this->h - $size * 1.25) / 2, $label, $size, $fg, true);
+        Bidi::text($x, $this->y + ($this->h - $size * 1.25) / 2, $label, $size, $fg, true, $this->rtl);
     }
 
     public function event(array $e, App $app): bool
@@ -1927,6 +2250,13 @@ final class Button extends Node
 
 final class IconButton extends Node
 {
+    public function a11y(): ?array
+    {
+        // the label= (or the icon name, as a last resort: an icon button should have a label)
+        return ['role' => 'button', 'label' => (string)($this->p['label'] ?? $this->p['alt'] ?? $this->pv('icon', '')), 'leaf' => true,
+            'states' => $this->flag('disabled') ? ['disabled'] : [], 'actions' => ['tap']];
+    }
+
     public function measure(float $maxW): array
     {
         $s = (float)$this->pv('size', 40);
@@ -1943,7 +2273,7 @@ final class IconButton extends Node
             __ui_circle($this->x + $r, $this->y + $r, $r, Theme::HOVER);
         }
         $c = $primary ? Theme::ON_PRIMARY : (isset($this->p['color']) ? color($this->p['color']) : ($this->flag('ghost') ? Theme::MUTED : Theme::TEXT));
-        Icons::draw((string)$this->pv('icon', ''), $this->x + $r, $this->y + $r, $this->w * 0.5, $c);
+        Icons::draw(Icons::dir((string)$this->pv('icon', ''), $this->rtl), $this->x + $r, $this->y + $r, $this->w * 0.5, $c);
     }
 
     public function event(array $e, App $app): bool
@@ -1955,6 +2285,11 @@ final class IconButton extends Node
 /** floating action button: scaffold places it in the bottom-right corner */
 final class Fab extends Node
 {
+    public function a11y(): ?array
+    {
+        return ['role' => 'button', 'label' => (string)($this->p['label'] ?? $this->pv('icon', 'plus')), 'leaf' => true, 'actions' => ['tap']];
+    }
+
     public function measure(float $maxW): array { return [56, 56]; }
 
     public function draw(): void
@@ -1972,8 +2307,11 @@ final class Fab extends Node
 
 // ===================================================================== input
 
-/** text field: bind (two-way), hint, label, enter, change, password */
-final class Input extends Node
+/**
+ * Base of {input} and {textarea}: the value (bind, form), focus, editing (Phpn\Ui\TextEdit), maxlength, readonly,
+ * IME composition, the cut / copy / paste context menu and the accessibility node.
+ */
+abstract class TextField extends Node
 {
     public string $value = '';
     public bool $focused = false;
@@ -1981,7 +2319,7 @@ final class Input extends Node
     public \Phpn\Ui\TextEdit $edit;
 
     /** value last sent through bind */
-    private ?string $sent = null;
+    protected ?string $sent = null;
 
     public function __construct()
     {
@@ -2005,39 +2343,20 @@ final class Input extends Node
                 $this->sent = $v;
             }
         }
+        $this->edit->maxLength = (int)($p['maxlength'] ?? 0);
     }
 
-    private function labelH(): float { return $this->pv('label') !== null ? 22 : 0; }
+    protected function labelH(): float { return $this->pv('label') !== null ? 22 : 0; }
 
-    public function measure(float $maxW): array
+    /** where the text starts on screen (pointer -> character) */
+    abstract protected function textX(): float;
+
+    protected function readonly(): bool
     {
-        return [$this->flag('full') ? $maxW : 220, 44 + $this->labelH() + $this->errorH()];
+        return $this->flag('readonly') || $this->flag('disabled');
     }
 
-    public function draw(): void
-    {
-        $y = $this->y;
-        if (($label = $this->pv('label')) !== null) {
-            __ui_text($this->x + 2, $y, (string)$label, 13, Theme::MUTED, true);
-            $y += $this->labelH();
-        }
-        $h = $this->h - $this->labelH() - $this->errorH();
-        $err = !empty($this->p['error']);
-        __ui_rect($this->x, $y, $this->w, $h, Theme::SURFACE, 10, $err ? Theme::DANGER : ($this->focused ? Theme::PRIMARY : Theme::BORDER), $this->focused || $err ? 2 : 1);
-        $ty = $y + ($h - 14 * 1.25) / 2;
-        $shown = $this->flag('password') ? str_repeat('•', mb_strlen($this->value)) : $this->value;
-        __ui_clip($this->x + 8, $y, $this->w - 16, $h);
-        if ($this->value === '' && !$this->focused) {
-            __ui_text($this->x + 14, $ty, (string)$this->pv('hint', ''), 14, Theme::PLACEHOLDER);
-        } else {
-            // long text scrolls so the caret stays visible; selection highlighted
-            $this->edit->paint($shown, $this->x + 14, $ty, $this->w - 30, $y + 11, $h - 22, 14, $this->focused);
-        }
-        __ui_unclip();
-        $this->drawError();
-    }
-
-    private function changed(): void
+    protected function changed(): void
     {
         $this->sent = $this->value;
         $this->fire('bind', $this->value);
@@ -2055,8 +2374,151 @@ final class Input extends Node
         if ($on) {
             $this->edit->selectAll($this->value);
         } else {
+            $this->edit->preedit = '';
             $this->fire('blur', $this->value);
         }
+    }
+
+    /** a key through TextEdit; a read-only field keeps its value (selection and copy still work) */
+    protected function editKey(array $e): int
+    {
+        $v = $this->value;
+        $r = $this->edit->key($e, $v);
+        if ($r === \Phpn\Ui\TextEdit::CHANGED && $this->readonly()) {
+            return \Phpn\Ui\TextEdit::MOVED;
+        }
+        $this->value = $v;
+        return $r;
+    }
+
+    /** IME composition (preedit) from the platform's input method */
+    protected function composeEvent(array $e): bool
+    {
+        if (!$this->focused || $this->readonly()) {
+            return false;
+        }
+        if ($this->edit->compose($this->value, (string)($e['text'] ?? ''), (int)($e['caret'] ?? -1)) === \Phpn\Ui\TextEdit::CHANGED) {
+            $this->changed();
+        }
+        return true;
+    }
+
+    /** right click / long press: focus; the caret moves under the pointer unless it is inside the selection (a finger selects the word) */
+    public function contextAt(float $x, float $y, bool $touch): void
+    {
+        if (!$this->focused) {
+            $this->focused = true;
+            __ui_keyboard(true);
+        }
+        $shown = $this->flag('password') ? str_repeat('•', mb_strlen($this->value)) : $this->value;
+        $i = $this->edit->hit($shown, $x, $y, $this->textX(), 14);
+        [$a, $b] = $this->edit->range($this->value);
+        if ($touch) {
+            if ($a === $b || $i < $a || $i > $b) {
+                $this->edit->selectWord($this->value, $i);
+            }
+        } elseif ($a === $b || $i < $a || $i > $b) {
+            $this->edit->moveTo($this->value, $i);
+        }
+    }
+
+    /** the edit menu: Cut, Copy, Paste, Select all (unavailable ones are disabled) */
+    public function editItems(): array
+    {
+        [$a, $b] = $this->edit->range($this->value);
+        $sel = $a < $b;
+        $secret = $this->flag('password');
+        $ro = $this->readonly();
+        $mac = str_starts_with(__phpn_platform(), 'macos') || str_starts_with(__phpn_platform(), 'ios');
+        $sc = fn (string $k) => ($mac ? '⌘' : 'Ctrl+') . $k;
+        return [
+            MenuItem::make(self::tr('menu.cut', 'Cut'), 'cut', function () {
+                if ($this->edit->cut($this->value)) {
+                    $this->changed();
+                }
+            }, !$sel || $secret || $ro, $sc('X')),
+            MenuItem::make(self::tr('menu.copy', 'Copy'), 'copy', fn () => $this->edit->copy($this->value), !$sel || $secret, $sc('C')),
+            MenuItem::make(self::tr('menu.paste', 'Paste'), 'paste', function () {
+                if ($this->edit->paste($this->value)) {
+                    $this->changed();
+                }
+            }, $ro, $sc('V')),
+            MenuItem::make(self::tr('menu.select_all', 'Select all'), 'select', fn () => $this->edit->selectAll($this->value), $this->value === '', $sc('A')),
+        ];
+    }
+
+    /** a translation if the app has one (lang/*.json), else the English text */
+    protected static function tr(string $key, string $en): string
+    {
+        return \Phpn\I18n::has($key) ? \Phpn\I18n::get($key) : $en;
+    }
+
+    public function a11y(): ?array
+    {
+        $states = [];
+        foreach (['focused' => $this->focused, 'disabled' => $this->flag('disabled'), 'readonly' => $this->flag('readonly'),
+            'invalid' => !empty($this->p['error']), 'protected' => $this->flag('password'), 'multiline' => $this instanceof TextArea] as $k => $on) {
+            if ($on) {
+                $states[] = $k;
+            }
+        }
+        $label = (string)($this->p['label'] ?? $this->p['hint'] ?? '');
+        return ['role' => 'textbox', 'label' => $label, 'value' => $this->flag('password') ? str_repeat('•', mb_strlen($this->value)) : $this->value,
+            'states' => $states, 'actions' => ['focus', 'set']];
+    }
+
+    public function a11yAction(string $action, mixed $value, App $app): bool
+    {
+        if ($action === 'focus') {
+            Root::$focus = null;
+            $this->focus(true);
+            return true;
+        }
+        if ($action === 'set' && !$this->readonly()) {
+            $this->value = (string)$value;
+            $this->edit->reset();
+            $this->changed();
+            return true;
+        }
+        return parent::a11yAction($action, $value, $app);
+    }
+}
+
+/** text field: bind (two-way), hint, label, enter, change, password, maxlength, readonly */
+final class Input extends TextField
+{
+    protected function textX(): float { return $this->x + 14; }
+
+    public function measure(float $maxW): array
+    {
+        return [$this->flag('full') ? $maxW : 220, 44 + $this->labelH() + $this->errorH()];
+    }
+
+    public function draw(): void
+    {
+        $y = $this->y;
+        if (($label = $this->pv('label')) !== null) {
+            $lx = $this->rtl ? $this->x + $this->w - 2 - Bidi::width((string)$label, 13, true) : $this->x + 2;
+            Bidi::text($lx, $y, (string)$label, 13, Theme::MUTED, true);
+            $y += $this->labelH();
+        }
+        $h = $this->h - $this->labelH() - $this->errorH();
+        $err = !empty($this->p['error']);
+        __ui_rect($this->x, $y, $this->w, $h, Theme::SURFACE, 10, $err ? Theme::DANGER : ($this->focused ? Theme::PRIMARY : Theme::BORDER), $this->focused || $err ? 2 : 1);
+        $ty = $y + ($h - 14 * 1.25) / 2;
+        $shown = $this->flag('password') ? str_repeat('•', mb_strlen($this->value)) : $this->value;
+        __ui_clip($this->x + 8, $y, $this->w - 16, $h);
+        if ($this->value === '' && !$this->focused) {
+            $hint = (string)$this->pv('hint', '');
+            $hx = $this->rtl ? $this->x + $this->w - 14 - Bidi::width($hint, 14) : $this->x + 14;
+            Bidi::text($hx, $ty, $hint, 14, Theme::PLACEHOLDER);
+        } else {
+            // long text scrolls so the caret stays visible; selection highlighted
+            $this->edit->rtl = $this->rtl;
+            $this->edit->paint($shown, $this->x + 14, $ty, $this->w - 30, $y + 11, $h - 22, 14, $this->focused);
+        }
+        __ui_unclip();
+        $this->drawError();
     }
 
     public function event(array $e, App $app): bool
@@ -2070,6 +2532,7 @@ final class Input extends Node
                 // mobile: the on-screen keyboard; a tap on the focused field brings it back (hidden with Back)
                 __ui_keyboard($this->focused);
                 if ($was && !$this->focused) {
+                    $this->edit->preedit = '';
                     $this->fire('blur', $this->value);
                 }
             }
@@ -2082,11 +2545,14 @@ final class Input extends Node
         if ($e['type'] === 'move' || $e['type'] === 'up') {
             return $this->focused && $this->edit->pointer($e, $this->value, $this->x + 14, 14, $shown);
         }
+        if ($e['type'] === 'compose') {
+            return $this->composeEvent($e);
+        }
         if ($e['type'] !== 'key' || !$this->focused) {
             return false;
         }
         $key = $e['key'] ?? null;
-        $r = $this->edit->key($e, $this->value);
+        $r = $this->editKey($e);
         if ($r === \Phpn\Ui\TextEdit::CHANGED) {
             $this->changed();
         } elseif ($r === \Phpn\Ui\TextEdit::MOVED) {
@@ -2105,12 +2571,161 @@ final class Input extends Node
     }
 }
 
+/**
+ * Multi-line text field: {textarea bind=$notes label="Notes" hint="..." rows=3 max_rows=8 maxlength=500 submit=send}
+ * Wraps at word boundaries; rows — the visible lines (default 3); max_rows — grows with its text up to that many lines,
+ * then scrolls (mouse wheel, drag-select, the caret is kept visible). Enter inserts a line break, Ctrl/Cmd+Enter
+ * calls submit. maxlength shows a counter. Works with form=$f name=... like {input}.
+ */
+final class TextArea extends TextField
+{
+    public function __construct()
+    {
+        parent::__construct();
+        $this->edit->multiline = true;
+    }
+
+    private const PAD = 11;
+    private const SIZE = 14;
+
+    protected function textX(): float { return $this->x + 14; }
+
+    /** the error / counter line under the box */
+    private function footH(): float
+    {
+        return !empty($this->p['error']) || (int)($this->p['maxlength'] ?? 0) > 0 ? 20 : 0;
+    }
+
+    /** visible lines for the current text: rows, growing up to max_rows */
+    private function rowsFor(float $w): int
+    {
+        $rows = max(1, (int)$this->pv('rows', 3));
+        $max = max($rows, (int)$this->pv('max_rows', $rows));
+        $n = count($this->edit->wrap($this->value, max(10.0, $w - 28), self::SIZE));
+        return max($rows, min($max, $n));
+    }
+
+    public function measure(float $maxW): array
+    {
+        $w = isset($this->p['width']) ? min($maxW, (float)$this->p['width']) : $maxW;
+        $this->edit->wrap('', 10, self::SIZE); // line height
+        return [$w, $this->rowsFor($w) * $this->edit->lineH + 2 * self::PAD + $this->labelH() + $this->footH()];
+    }
+
+    public function draw(): void
+    {
+        $y = $this->y;
+        if (($label = $this->pv('label')) !== null) {
+            $lx = $this->rtl ? $this->x + $this->w - 2 - Bidi::width((string)$label, 13, true) : $this->x + 2;
+            Bidi::text($lx, $y, (string)$label, 13, Theme::MUTED, true);
+            $y += $this->labelH();
+        }
+        $h = $this->h - $this->labelH() - $this->footH();
+        $err = !empty($this->p['error']);
+        __ui_rect($this->x, $y, $this->w, $h, Theme::SURFACE, 10, $err ? Theme::DANGER : ($this->focused ? Theme::PRIMARY : Theme::BORDER), $this->focused || $err ? 2 : 1);
+        $iw = $this->w - 28;
+        $ih = $h - 2 * self::PAD;
+        if ($this->value === '' && !$this->focused) {
+            $hint = (string)$this->pv('hint', '');
+            $hx = $this->rtl ? $this->x + $this->w - 14 - Bidi::width($hint, self::SIZE) : $this->x + 14;
+            $this->edit->wrap('', $iw, self::SIZE);
+            Bidi::text($hx, $y + self::PAD + ($this->edit->lineH - self::SIZE * 1.25) / 2, $hint, self::SIZE, Theme::PLACEHOLDER);
+        } else {
+            $this->edit->rtl = $this->rtl;
+            $this->edit->paintArea($this->value, $this->x + 14, $y + self::PAD, $iw, $ih, self::SIZE, $this->focused);
+            if ($this->edit->scrolls($ih)) { // a thin scrollbar
+                $total = count($this->edit->lines) * $this->edit->lineH;
+                $th = max(18.0, $ih * $ih / $total);
+                $off = $this->edit->scrollTop();
+                __ui_rect($this->x + $this->w - 6, $y + self::PAD + ($ih - $th) * $off / max(1.0, $total - $ih), 3, $th, Theme::SCROLLBAR, 1.5);
+            }
+        }
+        if ($err) {
+            Bidi::text($this->x + 2, $this->y + $this->h - 16, (string)$this->p['error'], 12, Theme::DANGER);
+        }
+        if (($max = (int)($this->p['maxlength'] ?? 0)) > 0) {
+            $c = mb_strlen($this->value) . '/' . $max;
+            $cw = Bidi::width($c, 12);
+            Bidi::text($this->rtl ? $this->x + 2 : $this->x + $this->w - 2 - $cw, $this->y + $this->h - 16, $c, 12, mb_strlen($this->value) >= $max ? Theme::DANGER : Theme::MUTED);
+        }
+    }
+
+    /** the text area box (without the label and the footer line) */
+    private function inBox(float $px, float $py): bool
+    {
+        $y = $this->y + $this->labelH();
+        return $px >= $this->x && $px < $this->x + $this->w && $py >= $y && $py < $this->y + $this->h - $this->footH();
+    }
+
+    public function event(array $e, App $app): bool
+    {
+        $t = $e['type'];
+        $this->edit->wrap($this->value, $this->w - 28, self::SIZE); // the lines the keys move through
+        if ($t === 'down') {
+            $was = $this->focused;
+            $this->focused = $this->inBox($e['x'], $e['y']) && !$this->flag('disabled');
+            if ($was !== $this->focused || $this->focused) {
+                __ui_keyboard($this->focused);
+                if ($was && !$this->focused) {
+                    $this->edit->preedit = '';
+                    $this->fire('blur', $this->value);
+                }
+            }
+            if ($this->focused) {
+                return $this->edit->pointer($e, $this->value, $this->x + 14, self::SIZE) || !$was;
+            }
+            return $was !== $this->focused;
+        }
+        if ($t === 'move' || $t === 'up') {
+            return $this->focused && $this->edit->pointer($e, $this->value, $this->x + 14, self::SIZE);
+        }
+        if ($t === 'scroll' && isset($e['x']) && $this->inBox($e['x'], $e['y'])) {
+            return $this->edit->scrollBy((float)($e['dy'] ?? 0) * (!empty($e['smooth']) ? 56 : $this->edit->lineH * 3));
+        }
+        if ($t === 'compose') {
+            return $this->composeEvent($e);
+        }
+        if ($t !== 'key' || !$this->focused) {
+            return false;
+        }
+        $key = $e['key'] ?? null;
+        $r = $this->editKey($e);
+        if ($r === \Phpn\Ui\TextEdit::CHANGED) {
+            $this->changed();
+        } elseif ($r === \Phpn\Ui\TextEdit::MOVED) {
+            return true;
+        } elseif ($key === 'Enter') {
+            if (!empty($e['ctrl'])) {
+                $this->fire('submit', $this->value); // Ctrl/Cmd+Enter
+            } elseif (!$this->readonly()) {
+                $this->edit->insert($this->value, "\n");
+                $this->changed();
+            }
+        } elseif ($key === 'Escape') {
+            $this->focused = false;
+            $this->edit->preedit = '';
+            __ui_keyboard(false);
+            $this->fire('blur', $this->value);
+        }
+        return true;
+    }
+}
+
 final class Checkbox extends Node
 {
+    public function a11y(): ?array
+    {
+        $st = (bool)$this->pv('value', false) ? ['checked'] : [];
+        if ($this->flag('disabled')) {
+            $st[] = 'disabled';
+        }
+        return ['role' => 'checkbox', 'label' => (string)$this->pv('label', ''), 'states' => $st, 'actions' => ['tap'], 'leaf' => true];
+    }
+
     public function measure(float $maxW): array
     {
         $t = (string)$this->pv('label', '');
-        return [22 + ($t !== '' ? 10 + __ui_text_width($t, 14) : 0), 28];
+        return [22 + ($t !== '' ? 10 + Bidi::width($t, 14) : 0), 28];
     }
 
     public function draw(): void
@@ -2129,7 +2744,7 @@ final class Checkbox extends Node
             __ui_rect($this->x, $by, 22, 22, Theme::SURFACE, 7, $this->hover ? Theme::PRIMARY : Theme::BORDER, 1.6);
         }
         if (($t = (string)$this->pv('label', '')) !== '') {
-            __ui_text($this->x + 32, $this->y + ($this->h - 17.5) / 2, $t, 14, Theme::TEXT);
+            Bidi::text($this->x + 32, $this->y + ($this->h - 17.5) / 2, $t, 14, Theme::TEXT);
         }
         if ($off) {
             __ui_opacity(1);
@@ -2151,6 +2766,15 @@ final class Checkbox extends Node
 
 final class Toggle extends Node
 {
+    public function a11y(): ?array
+    {
+        $st = (bool)$this->pv('value', false) ? ['checked'] : [];
+        if ($this->flag('disabled')) {
+            $st[] = 'disabled';
+        }
+        return ['role' => 'switch', 'label' => (string)$this->pv('label', ''), 'states' => $st, 'actions' => ['tap'], 'leaf' => true];
+    }
+
     private float $pos = -1;
 
     public function measure(float $maxW): array
@@ -2166,7 +2790,7 @@ final class Toggle extends Node
             $this->pos = $on ? 1.0 : 0.0;
         }
         if (($t = (string)$this->pv('label', '')) !== '') {
-            __ui_text($this->x, $this->y + ($this->h - 17.5) / 2, $t, 14, Theme::TEXT);
+            Bidi::text($this->x, $this->y + ($this->h - 17.5) / 2, $t, 14, Theme::TEXT);
         }
         $tx = $this->x + $this->w - 46;
         $ty = $this->y + ($this->h - 26) / 2;
@@ -2202,6 +2826,35 @@ final class Toggle extends Node
  */
 final class Slider extends Node
 {
+    public function a11y(): ?array
+    {
+        return ['role' => 'slider', 'label' => (string)$this->pv('label', ''), 'value' => $this->shown(),
+            'states' => $this->flag('disabled') ? ['disabled'] : [], 'actions' => ['increment', 'decrement', 'set'], 'leaf' => true];
+    }
+
+    /** increment / decrement: one step (or a tenth of the range); set: a value */
+    public function a11yAction(string $action, mixed $value, App $app): bool
+    {
+        if ($this->flag('disabled')) {
+            return false;
+        }
+        [$min, $max] = $this->range();
+        $step = (float)$this->pv('step', 0) ?: ($max - $min) / 10;
+        $v = (float)$this->pv('value', $min);
+        if ($action === 'increment' || $action === 'decrement') {
+            $v += $action === 'increment' ? $step : -$step;
+        } elseif ($action === 'set' && is_numeric($value)) {
+            $v = (float)$value;
+        } else {
+            return false;
+        }
+        $v = max($min, min($max, $v));
+        $this->p['value'] = $v;
+        $this->fire('bind', $this->intish($v));
+        $this->fire('change', $this->intish($v));
+        return true;
+    }
+
     private bool $drag = false;
 
     private function range(): array
@@ -2243,9 +2896,9 @@ final class Slider extends Node
         }
         $y = $this->y;
         if (($label = $this->pv('label')) !== null) {
-            __ui_text($this->x + 2, $y, (string)$label, 13, Theme::MUTED, true);
+            Bidi::text($this->x + 2, $y, (string)$label, 13, Theme::MUTED, true);
             $v = $this->shown();
-            __ui_text($this->x + $this->w - 2 - __ui_text_width($v, 13, true), $y, $v, 13, Theme::TEXT, true);
+            Bidi::text($this->x + $this->w - 2 - Bidi::width($v, 13, true), $y, $v, 13, Theme::TEXT, true);
             $y += $this->labelH();
         }
         $cy = $y + 15;
@@ -2327,6 +2980,11 @@ final class Slider extends Node
 /** one of several options: options = [value => label] */
 final class Segmented extends Node
 {
+    public function a11y(): ?array
+    {
+        return ['role' => 'radiogroup', 'label' => (string)$this->pv('label', ''), 'value' => (string)($this->opts()[(string)$this->pv('value')] ?? $this->pv('value', ''))];
+    }
+
     public function measure(float $maxW): array { return [$maxW, 38]; }
 
     private function opts(): array
@@ -2349,8 +3007,8 @@ final class Segmented extends Node
                 __ui_rect($sx, $this->y + 3, $sw, $this->h - 6, Theme::SURFACE, 8, Theme::BORDER, 1);
             }
             $label = self::fit((string)$label, 13, true, $sw - 12);
-            $tw = __ui_text_width($label, 13, true);
-            __ui_text($sx + ($sw - $tw) / 2, $this->y + ($this->h - 16.25) / 2, $label, 13, $sel ? Theme::TEXT : Theme::MUTED, true);
+            $tw = Bidi::width($label, 13, true);
+            Bidi::text($sx + ($sw - $tw) / 2, $this->y + ($this->h - 16.25) / 2, $label, 13, $sel ? Theme::TEXT : Theme::MUTED, true);
             $i++;
         }
     }
@@ -2377,6 +3035,12 @@ final class Segmented extends Node
 
 final class Progress extends Node
 {
+    public function a11y(): ?array
+    {
+        $v = max(0.0, min(1.0, (float)$this->pv('value', 0)));
+        return ['role' => 'progressbar', 'label' => (string)$this->pv('label', ''), 'value' => round($v * 100) . '%'];
+    }
+
     public function measure(float $maxW): array { return [$maxW, 10]; }
 
     public function draw(): void
@@ -2393,6 +3057,11 @@ final class Progress extends Node
 /** spinning loading indicator */
 final class Spinner extends Node
 {
+    public function a11y(): ?array
+    {
+        return ['role' => 'progressbar', 'label' => (string)$this->pv('label', ''), 'states' => ['busy']];
+    }
+
     private int $timer = 0;
     private float $drawn = 0;
 
@@ -2444,6 +3113,16 @@ final class Assets
 
 final class Image extends Node
 {
+    /** alt= names the image for screen readers; alt="" marks it decorative (left out of the tree) */
+    public function a11y(): ?array
+    {
+        if (isset($this->p['alt']) && (string)$this->p['alt'] === '') {
+            return null;
+        }
+        return ['role' => 'image', 'label' => (string)($this->p['alt'] ?? $this->p['label'] ?? ''), 'leaf' => true, 'src' => $this->src,
+            'actions' => isset($this->p['tap']) || isset($this->p['click']) ? ['tap'] : []];
+    }
+
     private ?\Phpn\Ui\Image $img = null;
     private string $src = '';
 
@@ -2489,14 +3168,14 @@ final class EmptyState extends Node
         __ui_circle($cx, $y + 30, 30, Theme::PRIMARY_SOFT);
         Icons::draw((string)$this->pv('icon', 'info'), $cx, $y + 30, 28, Theme::PRIMARY);
         $t = self::fit((string)$this->pv('title', $this->pv('text', '')), 16, true, $this->w - 16);
-        $tw = __ui_text_width($t, 16, true);
-        __ui_text($cx - $tw / 2, $y + 74, $t, 16, Theme::TEXT, true);
+        $tw = Bidi::width($t, 16, true);
+        Bidi::text($cx - $tw / 2, $y + 74, $t, 16, Theme::TEXT, true);
         // the line below the title: subtitle=, or text= when title= is given too
         $s = (string)$this->pv('subtitle', $this->pv('title') !== null ? $this->pv('text', '') : '');
         if ($s !== '') {
             $s = self::fit($s, 13, false, $this->w - 16);
-            $sw = __ui_text_width($s, 13);
-            __ui_text($cx - $sw / 2, $y + 100, $s, 13, Theme::MUTED);
+            $sw = Bidi::width($s, 13);
+            Bidi::text($cx - $sw / 2, $y + 100, $s, 13, Theme::MUTED);
         }
     }
 }
@@ -2690,6 +3369,14 @@ final class VList extends \Phpn\Ui\Scrollable
     private function count(): int { return (int)($this->p['count'] ?? 0); }
     private function gap(): float { return (float)($this->p['gap'] ?? 10); }
 
+    private function fire(string $k, mixed ...$args): void
+    {
+        $f = $this->p[$k] ?? null;
+        if ($f !== null && empty($this->p['disabled'])) {
+            $f(...$args);
+        }
+    }
+
     private function row(int $i): Widget
     {
         return $this->rows[$i] ??= ($this->p['builder'])($i);
@@ -2742,11 +3429,288 @@ final class VList extends \Phpn\Ui\Scrollable
                 $this->seen[$id] = true;
                 $dx = isset($this->appear[$id]) ? 40 * (1 - $this->appear[$id]) : 0.0;
             }
-            $r->layout($x + $dx, $y + $i * $step - $this->offset, $w - 8, $this->rowH);
+            $r->layout($x + $dx, $this->rowY($r, $i, $step), $w - 8, $this->rowH);
             $keep[$i] = $r;
+        }
+        if ($this->dragFrom >= 0 && $this->dragFrom < $n && !isset($keep[$this->dragFrom])) {
+            $r = $this->row($this->dragFrom); // the dragged row stays even when it is scrolled out
+            $r->layout($x, $this->rowY($r, $this->dragFrom, $step), $w - 8, $this->rowH);
+            $keep[$this->dragFrom] = $r;
         }
         $this->rows = $keep;
         $this->first = false;
+        if (isset($this->p['reorder'])) {
+            if (count(self::$lists) > 32) {
+                self::$lists = [];
+            }
+            self::$lists[spl_object_id($this)] = $this;
+            foreach ($this->rows as $r) {
+                $hd = self::handleOf($r);
+                if ($hd !== null) {
+                    $hd->rowText = Drag::textOf($r);
+                }
+            }
+        }
+    }
+
+    // ---- {list reorder=...}: a row is dragged by its {handle} (or, without one, after a long press) to a new place
+
+    private int $dragFrom = -1;
+    private int $dragTo = -1;
+    /** pointer y, and its distance from the dragged row's top */
+    private float $dragY = 0;
+    private float $grabDy = 0;
+    private ?Widget $dragRow = null;
+    /** a press on a row without a handle: [row, x, y, time] (held 0.45 s: the drag starts) */
+    private ?array $press = null;
+    private int $timer = 0;
+    /** row => displacement (px) while the other rows make room, eased toward its target every frame */
+    private array $shift = [];
+    /** the dropped row slides from where it was let go into its slot */
+    private ?Widget $settleRow = null;
+    private float $settleFrom = 0;
+    private float $settleT = 1.0;
+    /** lists with reorder= of the last frames (accessibility: a handle moves its row) */
+    private static array $lists = [];
+
+    /** where row $i is drawn: its slot, displaced while another row is dragged over it */
+    private function rowY(Widget $r, int $i, float $step): float
+    {
+        $slot = $this->y + $i * $step - $this->offset;
+        if ($i === $this->dragFrom) {
+            return max($this->y - $this->rowH / 2, min($this->y + $this->h - $this->rowH / 2, $this->dragY - $this->grabDy));
+        }
+        $slot += $this->shift[$i] ?? 0.0;
+        if ($r === $this->settleRow) {
+            return $this->settleFrom + ($slot - $this->settleFrom) * $this->settleT;
+        }
+        return $slot;
+    }
+
+    private function stepH(): float { return $this->rowH + $this->gap(); }
+
+    /** the row a dragged row over pointer y would land on */
+    private function updateTarget(): void
+    {
+        $n = $this->count();
+        $this->dragTo = max(0, min($n - 1, (int)round(($this->dragY - $this->grabDy - $this->y + $this->offset) / $this->stepH())));
+    }
+
+    /** the displacement row $i moves to so the dragged row fits at its target */
+    private function targetShift(int $i): float
+    {
+        [$f, $t] = [$this->dragFrom, $this->dragTo];
+        if ($i === $f) {
+            return 0.0;
+        }
+        if ($f < $t && $i > $f && $i <= $t) {
+            return -$this->stepH();
+        }
+        if ($f > $t && $i >= $t && $i < $f) {
+            return $this->stepH();
+        }
+        return 0.0;
+    }
+
+    private static function handleOf(Widget $w): ?DragHandle
+    {
+        if ($w instanceof DragHandle) {
+            return $w;
+        }
+        foreach ($w->children() as $k) {
+            $h = self::handleOf($k);
+            if ($h !== null) {
+                return $h;
+            }
+        }
+        return null;
+    }
+
+    private static function hasHandle(Widget $w): bool
+    {
+        if ($w instanceof DragHandle) {
+            return true;
+        }
+        foreach ($w->children() as $k) {
+            if (self::hasHandle($k)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static function holds(Widget $w, Widget $t): bool
+    {
+        if ($w === $t) {
+            return true;
+        }
+        foreach ($w->children() as $k) {
+            if (self::holds($k, $t)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function startDrag(int $i, float $py, App $app): void
+    {
+        $this->dragFrom = $this->dragTo = $i;
+        $this->grabDy = $py - ($this->y + $i * $this->stepH() - $this->offset);
+        $this->dragY = $py;
+        $this->dragRow = $this->rows[$i] ?? null;
+        $this->press = null;
+        $this->shift = [];
+        $this->cancelDrag();
+        \Phpn\Ui\Gesture::$owner = $this;
+        \Phpn\Ui\Gesture::$scrolls++; // a pending tap or long press on the row is cancelled
+        $this->ensureTimer($app);
+    }
+
+    private function ensureTimer(App $app): void
+    {
+        if ($this->timer === 0) {
+            $this->timer = $app->every(16, fn () => $this->tickDrag($app));
+        }
+    }
+
+    private function stopTimer(App $app): void
+    {
+        $app->stop($this->timer);
+        $this->timer = 0;
+    }
+
+    /** every frame while a row is pressed or dragged: the long press, auto-scroll near the edges, rows making room */
+    private function tickDrag(App $app): bool
+    {
+        if ($this->dragFrom < 0) {
+            if ($this->press !== null && __ui_now() - $this->press[3] >= 0.45 && \Phpn\Ui\Gesture::$owner === null && Hold::$node === null) {
+                $this->startDrag($this->press[0], $this->press[2], $app);
+                return true;
+            }
+            if ($this->press === null) {
+                $this->stopTimer($app);
+            }
+            return false;
+        }
+        $edge = 48.0;
+        $v = 0.0;
+        if ($this->dragY < $this->y + $edge) {
+            $v = -min(1.0, ($this->y + $edge - $this->dragY) / $edge) * 14;
+        } elseif ($this->dragY > $this->y + $this->h - $edge) {
+            $v = min(1.0, ($this->dragY - ($this->y + $this->h - $edge)) / $edge) * 14;
+        }
+        if ($v != 0) {
+            $this->offset = max(0.0, min($this->maxOffset(), $this->offset + $v));
+        }
+        $this->updateTarget();
+        $step = $this->stepH();
+        $first = max(0, (int)floor($this->offset / $step) - 1);
+        $last = min($this->count() - 1, (int)floor(($this->offset + $this->h) / $step) + 1);
+        for ($i = $first; $i <= $last; $i++) {
+            $target = $this->targetShift($i);
+            $cur = $this->shift[$i] ?? 0.0;
+            $this->shift[$i] = abs($target - $cur) < 0.5 ? $target : $cur + ($target - $cur) * 0.35;
+        }
+        return true;
+    }
+
+    private function drop(App $app): void
+    {
+        [$from, $to] = [$this->dragFrom, $this->dragTo];
+        $this->settleRow = $this->dragRow;
+        $this->settleFrom = max($this->y - $this->rowH / 2, min($this->y + $this->h - $this->rowH / 2, $this->dragY - $this->grabDy));
+        $this->dragFrom = $this->dragTo = -1;
+        $this->dragRow = null;
+        $this->shift = [];
+        $this->stopTimer($app);
+        if (\Phpn\Ui\Gesture::$owner === $this) {
+            \Phpn\Ui\Gesture::$owner = null;
+        }
+        if ($this->settleRow !== null) {
+            $this->settleT = 0.0;
+            $app->animate(180, function (float $t) {
+                $this->settleT = $t;
+            }, 'out', function () {
+                $this->settleRow = null;
+                $this->settleT = 1.0;
+            });
+        }
+        if ($from !== $to) {
+            $this->fire('reorder', $from, $to);
+        }
+    }
+
+    public function event(array $e, App $app): bool
+    {
+        if (isset($this->p['reorder']) && empty($this->p['disabled'])) {
+            $r = $this->reorderEvent($e, $app);
+            if ($r !== null) {
+                return $r;
+            }
+        }
+        return parent::event($e, $app);
+    }
+
+    /** null: not a reorder gesture (the list scrolls, the rows get the event) */
+    private function reorderEvent(array $e, App $app): ?bool
+    {
+        $t = $e['type'];
+        if ($this->dragFrom >= 0) {
+            if (isset($e['y']) && $t !== 'scroll') {
+                $this->dragY = (float)$e['y'];
+                $this->updateTarget();
+            }
+            if ($t === 'up') {
+                $this->drop($app);
+            } elseif ($t === 'key' && ($e['key'] ?? '') === 'Escape') {
+                $this->dragTo = $this->dragFrom; // cancelled: back to its place
+                $this->drop($app);
+            }
+            return true;
+        }
+        if ($t === 'down' && isset($e['x']) && $this->contains($e['x'], $e['y']) && (int)($e['button'] ?? 1) === 1) {
+            $i = (int)floor(($e['y'] - $this->y + $this->offset) / $this->stepH());
+            $row = $this->rows[$i] ?? null;
+            if ($row === null || !$row->contains($e['x'], $e['y'])) {
+                return null;
+            }
+            if (Root::deepest([$row], $e['x'], $e['y'], fn (Widget $w) => $w instanceof DragHandle) !== null) {
+                $this->startDrag($i, $e['y'], $app);
+                return true;
+            }
+            if (!self::hasHandle($row)) {
+                $this->press = [$i, $e['x'], $e['y'], __ui_now()];
+                $this->ensureTimer($app);
+            }
+            return null;
+        }
+        if ($this->press !== null && ($t === 'up' || ($t === 'move' && (abs($e['x'] - $this->press[1]) > 8 || abs($e['y'] - $this->press[2]) > 8)))) {
+            $this->press = null;
+        }
+        return null;
+    }
+
+    /** accessibility: the row holding handle $h moves by $dir (-1 up, 1 down) */
+    public static function moveByHandle(DragHandle $h, int $dir): bool
+    {
+        foreach (self::$lists as $l) {
+            foreach ($l->rows as $i => $r) {
+                if (self::holds($r, $h)) {
+                    $to = max(0, min($l->count() - 1, $i + $dir));
+                    if ($to !== $i) {
+                        $l->fire('reorder', $i, $to);
+                    }
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public function a11y(): ?array
+    {
+        return ['role' => 'list', 'label' => (string)($this->p['label'] ?? ''), 'value' => $this->count() . ' items',
+            'states' => isset($this->p['reorder']) ? ['reorderable'] : []];
     }
 
     public function draw(): void
@@ -2756,7 +3720,12 @@ final class VList extends \Phpn\Ui\Scrollable
             return;
         }
         __ui_clip($this->x, $this->y, $this->w, $this->h);
-        foreach ($this->rows as $r) {
+        $lifted = null;
+        foreach ($this->rows as $i => $r) {
+            if ($i === $this->dragFrom || ($this->dragFrom < 0 && $r === $this->settleRow)) {
+                $lifted = $r; // drawn last, above the others
+                continue;
+            }
             $a = $this->appear[spl_object_id($r)] ?? null;
             if ($a !== null) {
                 __ui_opacity($a);
@@ -2765,6 +3734,12 @@ final class VList extends \Phpn\Ui\Scrollable
             if ($a !== null) {
                 __ui_opacity(1);
             }
+        }
+        if ($lifted !== null) {
+            $k = $this->dragFrom >= 0 ? 1.0 : 1 - $this->settleT;
+            __ui_rect($lifted->x + 2, $lifted->y + 5, $lifted->w - 4, $lifted->h, Root::argb(0x000000, 0.16 * $k), 14);
+            __ui_rect($lifted->x, $lifted->y, $lifted->w, $lifted->h, Root::argb(Theme::rgb(Theme::SURFACE), $k), 12);
+            $lifted->draw();
         }
         __ui_unclip();
         $this->drawScrollbar();
@@ -2945,7 +3920,7 @@ abstract class Overlay extends Node
     }
 
     /** children that receive events (the pane, if there is one) */
-    protected function content(): array
+    public function content(): array
     {
         return $this->pane !== null ? [$this->pane] : $this->kids;
     }
@@ -2961,6 +3936,20 @@ abstract class Overlay extends Node
 /** {dialog bind=$open title="Delete?"}...{row}{button}...{/row}{/dialog} */
 final class Dialog extends Overlay
 {
+    public function a11y(): ?array
+    {
+        return ['role' => 'dialog', 'label' => (string)$this->pv('title', ''), 'actions' => ['dismiss'], 'bounds' => $this->box];
+    }
+
+    public function a11yAction(string $action, mixed $value, App $app): bool
+    {
+        if ($action !== 'dismiss') {
+            return false;
+        }
+        $this->dismiss();
+        return true;
+    }
+
     private float $th = 0;
 
     public function olayout(float $x, float $y, float $w, float $h): void
@@ -2985,7 +3974,7 @@ final class Dialog extends Overlay
         __ui_rect($dx, $dy + 4, $dw, $dh, Root::argb(0x000000, 0.12), 18);
         __ui_rect($dx, $dy, $dw, $dh, Theme::SURFACE, 18);
         if (($t = $this->pv('title')) !== null) {
-            __ui_text($dx + 24, $dy + 22, self::fit((string)$t, 18, true, $dw - 48), 18, Theme::TEXT, true);
+            Bidi::text($dx + 24, $dy + 22, self::fit((string)$t, 18, true, $dw - 48), 18, Theme::TEXT, true);
         }
         $this->drawKids();
         __ui_opacity(1);
@@ -2999,6 +3988,20 @@ final class Dialog extends Overlay
  */
 final class Sheet extends Overlay
 {
+    public function a11y(): ?array
+    {
+        return ['role' => 'dialog', 'label' => (string)$this->pv('title', ''), 'actions' => ['dismiss'], 'bounds' => $this->box];
+    }
+
+    public function a11yAction(string $action, mixed $value, App $app): bool
+    {
+        if ($action !== 'dismiss') {
+            return false;
+        }
+        $this->dismiss();
+        return true;
+    }
+
     /** drag offset (px down) */
     private float $drag = 0;
     private ?array $press = null;
@@ -3058,7 +4061,7 @@ final class Sheet extends Overlay
         __ui_rect($sx, $sy, $sw, $sh + 24, Theme::SURFACE, 22);
         __ui_rect($sx + $sw / 2 - 20, $sy + 10, 40, 5, $this->dragging ? Theme::MUTED : Theme::BORDER, 3);
         if (($t = $this->pv('title')) !== null) {
-            __ui_text($sx + 20, $sy + 28, self::fit((string)$t, 18, true, $sw - 40), 18, Theme::TEXT, true);
+            Bidi::text($sx + 20, $sy + 28, self::fit((string)$t, 18, true, $sw - 40), 18, Theme::TEXT, true);
         }
         __ui_clip($sx, $sy, $sw, max(0, min($sh, $this->y + $this->h - $sy)));
         $this->drawKids();
@@ -3188,7 +4191,7 @@ final class Menu extends Overlay
             if ($i === $this->hi || $sel) {
                 __ui_rect($mx + 4, $ry, $mw - 8, 44, $sel ? Theme::mix(Theme::SURFACE, Theme::PRIMARY, 0.12) : Theme::HOVER, 8);
             }
-            __ui_text($mx + 16, $ry + 13, self::fit((string)$label, 14, $sel, $mw - 56), 14, $sel ? Theme::PRIMARY : Theme::TEXT, $sel);
+            Bidi::text($mx + 16, $ry + 13, self::fit((string)$label, 14, $sel, $mw - 56), 14, $sel ? Theme::PRIMARY : Theme::TEXT, $sel);
             if ($sel) {
                 Icons::draw('check', $mx + $mw - 26, $ry + 22, 18, Theme::PRIMARY);
             }
@@ -3226,6 +4229,404 @@ final class Menu extends Overlay
     }
 }
 
+/**
+ * {item text="Rename" icon=edit tap={rename()} shortcut="F2" disabled=$locked} — an entry of a {menu} (a context menu
+ * opened by a right click or a long press on its parent node). {divider} separates groups.
+ */
+final class MenuItem extends Node
+{
+    /** set by the menu when another item has an icon: the text lines up with theirs */
+    public bool $indent = false;
+
+    /** an item built in code (the text fields' Cut / Copy / Paste menu) */
+    public static function make(string $text, string $icon, \Closure $tap, bool $disabled = false, string $shortcut = ''): MenuItem
+    {
+        $m = new MenuItem();
+        $m->set(['text' => $text, 'icon' => $icon, 'tap' => $tap, 'disabled' => $disabled, 'shortcut' => $shortcut], []);
+        return $m;
+    }
+
+    public function measure(float $maxW): array
+    {
+        $sc = (string)$this->pv('shortcut', '');
+        return [Bidi::width((string)$this->pv('text', ''), 14) + 32 + ($this->pv('icon') ? 30 : 0) + ($sc !== '' ? Bidi::width($sc, 12) + 24 : 0), 40];
+    }
+
+    public function enabled(): bool { return !$this->flag('disabled') && isset($this->p['tap']); }
+
+    /** drawn by the menu: $hi — highlighted (pointer or keyboard) */
+    public function paint(bool $hi): void
+    {
+        if ($hi) {
+            __ui_rect($this->x + 4, $this->y, $this->w - 8, $this->h, Theme::HOVER, 8);
+        }
+        $c = $this->enabled() ? Theme::TEXT : Theme::PLACEHOLDER;
+        $icon = (string)$this->pv('icon', '');
+        $text = (string)$this->pv('text', '');
+        $sc = (string)$this->pv('shortcut', '');
+        $tw = Bidi::width($text, 14);
+        $ty = $this->y + ($this->h - 17.5) / 2;
+        if ($this->rtl) {
+            $x = $this->x + $this->w - 16;
+            if ($icon !== '') {
+                Icons::draw($icon, $x - 9, $this->y + $this->h / 2, 18, $this->enabled() ? Theme::MUTED : Theme::PLACEHOLDER);
+            }
+            if ($icon !== '' || $this->indent) {
+                $x -= 30;
+            }
+            Bidi::text($x - $tw, $ty, $text, 14, $c, false, true);
+            if ($sc !== '') {
+                Bidi::text($this->x + 16, $ty + 1, $sc, 12, Theme::PLACEHOLDER);
+            }
+            return;
+        }
+        $x = $this->x + 16;
+        if ($icon !== '') {
+            Icons::draw($icon, $x + 9, $this->y + $this->h / 2, 18, $this->enabled() ? Theme::MUTED : Theme::PLACEHOLDER);
+        }
+        if ($icon !== '' || $this->indent) {
+            $x += 30;
+        }
+        Bidi::text($x, $ty, $text, 14, $c);
+        if ($sc !== '') {
+            Bidi::text($this->x + $this->w - 16 - Bidi::width($sc, 12), $ty + 1, $sc, 12, Theme::PLACEHOLDER);
+        }
+    }
+
+    public function draw(): void {}
+    public function event(array $e, App $app): bool { return false; }
+
+    public function a11y(): ?array
+    {
+        return ['role' => 'menuitem', 'label' => (string)$this->pv('text', ''), 'value' => $this->pv('shortcut'),
+            'states' => $this->enabled() ? [] : ['disabled'], 'actions' => ['tap']];
+    }
+
+    public function a11yAction(string $action, mixed $value, App $app): bool
+    {
+        if ($action !== 'tap' || !$this->enabled()) {
+            return false;
+        }
+        Root::$context?->dismiss();
+        $this->trigger('tap');
+        return true;
+    }
+}
+
+/**
+ * A context menu: opened by Root at the pointer (right click on desktop, long press on touch screens) for a text field
+ * (Cut / Copy / Paste / Select all) or a node with a {menu}. Kept inside the window (it opens to the left / upwards
+ * near the edges). Keyboard: Up / Down, Home / End, Enter or Space activates, Escape closes; a click elsewhere closes it.
+ */
+final class ContextMenu extends Overlay
+{
+    private int $hi = -1;
+
+    /** @param list<Widget> $items MenuItem (or Divider) nodes */
+    public function __construct(public array $items = [], public float $px = 0, public float $py = 0)
+    {
+        $this->k = 0.0;
+        $this->animateTo(1.0);
+    }
+
+    protected function animMs(): float { return 120; }
+    protected function isOpen(): bool { return true; }
+
+    public function dismiss(): void
+    {
+        if (Root::$context === $this) {
+            Root::$context = null;
+        }
+        Root::$overlays = array_values(array_filter(Root::$overlays, fn ($o) => $o !== $this));
+        Host::$cur?->ui->invalidate();
+    }
+
+    public function inside(float $x, float $y): bool
+    {
+        [$bx, $by, $bw, $bh] = $this->box;
+        return $x >= $bx && $x < $bx + $bw && $y >= $by && $y < $by + $bh;
+    }
+
+    public function olayout(float $x, float $y, float $w, float $h): void
+    {
+        $this->x = $x; $this->y = $y; $this->w = $w; $this->h = $h;
+        $this->rtl = Dir::$rtl;
+        $mw = 180.0;
+        $mh = 8.0;
+        $icons = false;
+        foreach ($this->items as $it) {
+            $icons = $icons || ($it instanceof MenuItem && (string)$it->pv('icon', '') !== '');
+        }
+        foreach ($this->items as $it) {
+            if ($it instanceof MenuItem) {
+                $it->indent = $icons;
+            }
+            $mw = max($mw, $it->measure($w)[0] + ($icons && $it instanceof MenuItem && !$it->pv('icon') ? 30 : 0));
+            $mh += $it instanceof MenuItem ? 40 : 9;
+        }
+        $mw = min($mw, $w - 16);
+        // open at the pointer (to its left in a right-to-left layout), flipped to stay inside the window
+        $mx = $this->rtl ? $this->px - $mw : $this->px;
+        if ($mx + $mw > $x + $w - 8) {
+            $mx = $this->px - $mw;
+        }
+        if ($mx < $x + 8) {
+            $mx = min($this->px, $x + $w - 8 - $mw);
+        }
+        $mx = max($x + 8, $mx);
+        $my = $this->py + $mh > $y + $h - 8 ? $this->py - $mh : $this->py;
+        $my = max($y + 8, min($my, $y + $h - 8 - $mh));
+        $this->box = [$mx, $my, $mw, $mh];
+        $iy = $my + 4;
+        foreach ($this->items as $it) {
+            $ih = $it instanceof MenuItem ? 40.0 : 9.0;
+            $it->layout($mx, $iy, $mw, $ih);
+            $iy += $ih;
+        }
+    }
+
+    public function odraw(): void
+    {
+        [$mx, $my, $mw, $mh] = $this->box;
+        __ui_opacity($this->k);
+        __ui_rect($mx, $my + 4, $mw, $mh, Root::argb(0x000000, 0.12), 12);
+        __ui_rect($mx, $my, $mw, $mh, Theme::SURFACE, 12, Theme::BORDER, 1);
+        foreach ($this->items as $i => $it) {
+            if ($it instanceof MenuItem) {
+                $it->paint($i === $this->hi && $it->enabled());
+            } else {
+                __ui_line($mx + 10, $it->y + 4.5, $mx + $mw - 10, $it->y + 4.5, Theme::BORDER, 1);
+            }
+        }
+        __ui_opacity(1);
+    }
+
+    public function a11y(): ?array { return ['role' => 'menu', 'label' => '', 'bounds' => $this->box]; }
+    public function a11yChildren(): array { return array_values(array_filter($this->items, fn ($i) => $i instanceof MenuItem)); }
+
+    /** the item index under the point (-1: none) */
+    private function at(float $x, float $y): int
+    {
+        foreach ($this->items as $i => $it) {
+            if ($it instanceof MenuItem && $it->contains($x, $y)) {
+                return $i;
+            }
+        }
+        return -1;
+    }
+
+    /** the next enabled item from $from in direction $dir */
+    private function step(int $from, int $dir): int
+    {
+        $n = count($this->items);
+        for ($k = 1; $k <= $n; $k++) {
+            $i = (($from + $dir * $k) % $n + $n) % $n;
+            if ($this->items[$i] instanceof MenuItem && $this->items[$i]->enabled()) {
+                return $i;
+            }
+        }
+        return -1;
+    }
+
+    private function activate(int $i): void
+    {
+        $it = $this->items[$i] ?? null;
+        if (!$it instanceof MenuItem || !$it->enabled()) {
+            return;
+        }
+        $this->dismiss();
+        $it->trigger('tap');
+    }
+
+    public function oevent(array $e, App $app): bool
+    {
+        $t = $e['type'];
+        if ($t === 'key') {
+            $key = $e['key'] ?? (($e['text'] ?? '') === ' ' ? 'Space' : null);
+            if ($key === 'Escape') {
+                $this->dismiss();
+            } elseif ($key === 'Up') {
+                $this->hi = $this->step($this->hi < 0 ? 0 : $this->hi, -1);
+            } elseif ($key === 'Down' || $key === 'Tab') {
+                $this->hi = $this->step($this->hi < 0 ? -1 : $this->hi, 1);
+            } elseif ($key === 'Home') {
+                $this->hi = $this->step(-1, 1);
+            } elseif ($key === 'End') {
+                $this->hi = $this->step(0, -1);
+            } elseif (($key === 'Enter' || $key === 'Space') && $this->hi >= 0) {
+                $this->activate($this->hi);
+            }
+            return true;
+        }
+        if (!isset($e['x'])) {
+            return false;
+        }
+        if ($t === 'move') {
+            $i = $this->at($e['x'], $e['y']);
+            $this->hi = $i >= 0 && $this->items[$i]->enabled() ? $i : -1;
+            return true;
+        }
+        if ($t === 'up' && $this->inside($e['x'], $e['y'])) {
+            $i = $this->at($e['x'], $e['y']);
+            if ($i >= 0) {
+                $this->activate($i);
+            }
+            return true;
+        }
+        return $t === 'down' || $t === 'up';
+    }
+}
+
+/** {handle} — the grip of a row in a {list reorder}: dragging it moves the row */
+final class DragHandle extends Node
+{
+    /** the text of its row (set by the list): the accessibility label "Reorder <text>" */
+    public string $rowText = '';
+
+    public function measure(float $maxW): array
+    {
+        $s = (float)$this->pv('size', 24);
+        return [$s, $s];
+    }
+
+    public function cursor(): string { return 'pointer'; }
+
+    public function draw(): void
+    {
+        Icons::draw('grip', $this->x + $this->w / 2, $this->y + $this->h / 2, min($this->w, $this->h), $this->hover ? Theme::TEXT : Theme::MUTED);
+    }
+
+    public function a11y(): ?array
+    {
+        $row = $this->rowText !== '' ? ' ' . $this->rowText : '';
+        return ['role' => 'button', 'label' => (string)$this->pv('label', 'Reorder' . $row), 'actions' => ['increment', 'decrement']];
+    }
+
+    /** a screen reader moves the row up (decrement) or down (increment) */
+    public function a11yAction(string $action, mixed $value, App $app): bool
+    {
+        return ($action === 'increment' || $action === 'decrement') && VList::moveByHandle($this, $action === 'increment' ? 1 : -1);
+    }
+}
+
+/**
+ * Drag and drop between nodes: {card drag=$task} is draggable (press and move), {column drop={moveTo($value, 'done')}}
+ * accepts it ($value is the dragged node's drag= value). While dragging a chip with the label follows the pointer
+ * (drag_label=, else the node's text) and the drop target under it is outlined. Files dragged from the OS onto the
+ * window go to the node under the pointer that has files={...} ($value: list of paths), else to $app->onDrop().
+ */
+final class Drag
+{
+    /** pressed on a draggable node; becomes a drag once the pointer moves 8 px */
+    public static ?Node $armed = null;
+    public static ?Node $source = null;
+    public static mixed $payload = null;
+    public static float $x = 0;
+    public static float $y = 0;
+    private static float $sx = 0;
+    private static float $sy = 0;
+    /** the drop target under the pointer */
+    public static ?Node $over = null;
+    /** a node with files= under files dragged from the OS */
+    public static ?Widget $osTarget = null;
+    private static string $label = '';
+
+    /** Root: null — not part of a drag (the event goes on), bool — handled */
+    public static function event(array $e, array $layer): ?bool
+    {
+        $t = $e['type'];
+        if ($t === 'down' && (int)($e['button'] ?? 1) === 1 && isset($e['x'])) {
+            $d = Root::deepest($layer, $e['x'], $e['y'], fn (Widget $w) => $w instanceof Node && array_key_exists('drag', $w->p) && !$w->flag('disabled'));
+            self::$armed = $d instanceof Node ? $d : null;
+            self::$sx = $e['x'];
+            self::$sy = $e['y'];
+            return null;
+        }
+        if (self::$source === null) {
+            if ($t === 'move' && self::$armed !== null && (abs($e['x'] - self::$sx) > 8 || abs($e['y'] - self::$sy) > 8)
+                && \Phpn\Ui\Gesture::$owner === null) {
+                self::$source = self::$armed;
+                self::$armed = null;
+                self::$payload = self::$source->p['drag'];
+                self::$label = isset(self::$source->p['drag_label']) ? (string)self::$source->p['drag_label'] : self::textOf(self::$source);
+                \Phpn\Ui\Gesture::$owner = self::$source; // scrolling parents let go
+                \Phpn\Ui\Gesture::$scrolls++;               // pending long presses and taps are cancelled
+            } elseif ($t === 'up') {
+                self::$armed = null;
+                return null;
+            } else {
+                return null;
+            }
+        }
+        if (isset($e['x'])) {
+            self::$x = $e['x'];
+            self::$y = $e['y'];
+            $src = self::$source;
+            $o = Root::deepest($layer, $e['x'], $e['y'], fn (Widget $w) => $w instanceof Node && isset($w->p['drop']) && $w !== $src);
+            self::$over = $o instanceof Node ? $o : null;
+        }
+        if ($t === 'up') {
+            $target = self::$over;
+            $payload = self::$payload;
+            self::end();
+            $target?->trigger('drop', $payload);
+            return true;
+        }
+        if ($t === 'key' && ($e['key'] ?? '') === 'Escape') {
+            self::end();
+            return true;
+        }
+        return $t === 'move' || $t === 'down';
+    }
+
+    public static function end(): void
+    {
+        if (\Phpn\Ui\Gesture::$owner === self::$source) {
+            \Phpn\Ui\Gesture::$owner = null;
+        }
+        self::$source = self::$over = self::$armed = null;
+        self::$payload = null;
+        Host::$cur?->ui->invalidate();
+    }
+
+    /** the text inside a node (the drag chip's label) */
+    public static function textOf(Widget $w): string
+    {
+        if ($w instanceof Text) {
+            return (string)($w->p['text'] ?? '');
+        }
+        $out = [];
+        foreach ($w->children() as $k) {
+            $t = self::textOf($k);
+            if ($t !== '') {
+                $out[] = $t;
+            }
+        }
+        return implode(' ', $out);
+    }
+
+    /** Root::draw: the target outline and the chip under the pointer */
+    public static function draw(): void
+    {
+        foreach ([self::$over, self::$osTarget] as $o) {
+            if ($o !== null) {
+                __ui_rect($o->x - 2, $o->y - 2, $o->w + 4, $o->h + 4, Root::argb(Theme::rgb(Theme::PRIMARY), 0.08), 12, Theme::PRIMARY, 2);
+            }
+        }
+        if (self::$source === null) {
+            return;
+        }
+        $label = self::$label !== '' ? self::$label : '…';
+        $tw = min(220.0, Bidi::width($label, 14));
+        $w = $tw + 28;
+        $x = self::$x + 12;
+        $y = self::$y + 8;
+        __ui_rect($x, $y + 3, $w, 34, Root::argb(0x000000, 0.18), 17);
+        __ui_rect($x, $y, $w, 34, Theme::SURFACE, 17, Theme::PRIMARY, 1.5);
+        Bidi::text($x + 14, $y + 8, Node::clip($label, 14, $tw), 14, Theme::TEXT);
+    }
+}
+
 /** base for field-style pickers (dropdown, date_picker): label, hint, error */
 abstract class Field extends Node
 {
@@ -3240,10 +4641,23 @@ abstract class Field extends Node
     abstract protected function icon(): string;
     abstract protected function active(): bool;
 
+    public function a11y(): ?array
+    {
+        $st = $this->active() ? ['expanded'] : [];
+        if (!empty($this->p['error'])) {
+            $st[] = 'invalid';
+        }
+        if ($this->flag('disabled')) {
+            $st[] = 'disabled';
+        }
+        return ['role' => 'combobox', 'label' => (string)($this->p['label'] ?? $this->p['hint'] ?? ''), 'value' => $this->shown(),
+            'states' => $st, 'actions' => ['tap'], 'leaf' => true];
+    }
+
     public function draw(): void
     {
         if (isset($this->p['label'])) {
-            __ui_text($this->x + 2, $this->y, (string)$this->p['label'], 13, Theme::MUTED, true);
+            Bidi::text($this->x + 2, $this->y, (string)$this->p['label'], 13, Theme::MUTED, true);
         }
         $y = $this->y + $this->fieldTop();
         $err = !empty($this->p['error']);
@@ -3252,7 +4666,7 @@ abstract class Field extends Node
         $txt = $this->shown();
         $ph = $txt === '';
         $txt = $ph ? (string)$this->pv('hint', 'Select') : $txt;
-        __ui_text($this->x + 14, $y + 14, self::fit($txt, 15, false, $this->w - 54), 15, $ph ? Theme::PLACEHOLDER : Theme::TEXT);
+        Bidi::text($this->x + 14, $y + 14, self::fit($txt, 15, false, $this->w - 54), 15, $ph ? Theme::PLACEHOLDER : Theme::TEXT);
         Icons::draw($this->icon(), $this->x + $this->w - 24, $y + 23, 18, Theme::MUTED);
         $this->drawError();
     }
@@ -3387,7 +4801,7 @@ final class DatePicker extends Field
             return;
         }
         if (isset($this->p['label'])) {
-            __ui_text($this->x + 2, $this->y, (string)$this->p['label'], 13, Theme::MUTED, true);
+            Bidi::text($this->x + 2, $this->y, (string)$this->p['label'], 13, Theme::MUTED, true);
         }
         $y = $this->y + $this->fieldTop();
         __ui_rect($this->x, $y, $this->w, Month::H + 8, Theme::SURFACE, 14, !empty($this->p['error']) ? Theme::DANGER : Theme::BORDER, 1);
@@ -3542,8 +4956,8 @@ final class Month
     {
         [$months, $week] = \Phpn\I18n::calendar();
         $title = $months[$this->m - 1] . ' ' . $this->y;
-        $tw = __ui_text_width($title, 17, true);
-        __ui_text($bx + ($bw - $tw) / 2, $by + 15, $title, 17, Theme::TEXT, true);
+        $tw = Bidi::width($title, 17, true);
+        Bidi::text($bx + ($bw - $tw) / 2, $by + 15, $title, 17, Theme::TEXT, true);
         foreach ([-1, 1] as $d) {
             $cx = $d < 0 ? $bx + 26 : $bx + $bw - 26;
             if ($this->canShift($d)) {
@@ -3553,8 +4967,8 @@ final class Month
         }
         $cw = $bw / 7;
         foreach ($week as $i => $wd) {
-            $ww = __ui_text_width($wd, 12, true);
-            __ui_text($bx + $i * $cw + ($cw - $ww) / 2, $by + 52, $wd, 12, $i >= 5 ? Theme::DANGER : Theme::MUTED, true);
+            $ww = Bidi::width($wd, 12, true);
+            Bidi::text($bx + $i * $cw + ($cw - $ww) / 2, $by + 52, $wd, 12, $i >= 5 ? Theme::DANGER : Theme::MUTED, true);
         }
         $sel = substr($sel, 0, 10);
         $today = date('Y-m-d');
@@ -3573,8 +4987,8 @@ final class Month
                 $c = $ok ? Theme::PRIMARY : $c;
             }
             $t = (string)$d;
-            $tw = __ui_text_width($t, 14, $iso === $today || $iso === $sel);
-            __ui_text($mx - $tw / 2, $cy + 11, $t, 14, $c, $iso === $today || $iso === $sel);
+            $tw = Bidi::width($t, 14, $iso === $today || $iso === $sel);
+            Bidi::text($mx - $tw / 2, $cy + 11, $t, 14, $c, $iso === $today || $iso === $sel);
         }
     }
 
@@ -3636,10 +5050,10 @@ final class Calendar extends Overlay
         [$bx, , $bw] = $this->box;
         [, , [$today, $clear]] = \Phpn\I18n::calendar();
         $out = [];
-        $tw = __ui_text_width($today, 14, true) + 28;
+        $tw = Bidi::width($today, 14, true) + 28;
         $out['today'] = [$today, $bx + $bw - 12 - $tw, $tw];
         if ($this->clearable()) {
-            $out['clear'] = [$clear, $bx + 12, __ui_text_width($clear, 14, true) + 28];
+            $out['clear'] = [$clear, $bx + 12, Bidi::width($clear, 14, true) + 28];
         }
         return $out;
     }
@@ -3655,7 +5069,7 @@ final class Calendar extends Overlay
         $fy = $by + $bh - 46;
         foreach ($this->footer() as $k => [$label, $fx, $fw]) {
             __ui_rect($fx, $fy, $fw, 36, $k === 'today' ? Theme::PRIMARY_SOFT : Theme::HOVER, 10);
-            __ui_text($fx + 14, $fy + 9, $label, 14, $k === 'today' ? Theme::PRIMARY : Theme::DANGER, true);
+            Bidi::text($fx + 14, $fy + 9, $label, 14, $k === 'today' ? Theme::PRIMARY : Theme::DANGER, true);
         }
         __ui_opacity(1);
     }
@@ -3712,6 +5126,25 @@ final class Tab extends ScrollColumn
 /** {tabs bind=$i}{tab "All"}...{/tab}{tab "Done"}...{/tab}{/tabs} — value: tab index or value= */
 final class Tabs extends Node
 {
+    public function a11y(): ?array
+    {
+        $labels = [];
+        foreach ($this->kids as $i => $k) {
+            $labels[] = (string)($k->p['text'] ?? ('Tab ' . ($i + 1)));
+        }
+        // value: the selected tab; select=N picks another one
+        return ['role' => 'tablist', 'label' => implode(', ', $labels), 'value' => $labels[$this->sel] ?? '', 'actions' => ['select']];
+    }
+
+    public function a11yAction(string $action, mixed $value, App $app): bool
+    {
+        if ($action !== 'select' || !is_numeric($value) || !isset($this->kids[(int)$value])) {
+            return false;
+        }
+        $this->select((int)$value, $app);
+        return true;
+    }
+
     private int $sel = 0;
     private float $ind = -1;
     private int $anim = 0;
@@ -3772,19 +5205,19 @@ final class Tabs extends Node
             $on = $i === $this->sel;
             $icon = (string)($k->p['icon'] ?? '');
             $label = self::fit($label, 14, true, $tw - ($icon !== '' ? 40 : 16));
-            $lw = __ui_text_width($label, 14, true) + ($icon !== '' ? 24 : 0);
+            $lw = Bidi::width($label, 14, true) + ($icon !== '' ? 24 : 0);
             $lx = $this->x + $i * $tw + ($tw - $lw) / 2;
             $c = $on ? Theme::PRIMARY : Theme::MUTED;
             if ($icon !== '') {
                 Icons::draw($icon, $lx + 9, $this->y + 24, 18, $c);
                 $lx += 24;
             }
-            __ui_text($lx, $this->y + 15, $label, 14, $c, true);
+            Bidi::text($lx, $this->y + 15, $label, 14, $c, true);
             if (isset($k->p['badge'])) {
                 $b = (string)$k->p['badge'];
-                $bw = max(18, __ui_text_width($b, 11, true) + 10);
-                __ui_rect($lx + __ui_text_width($label, 14, true) + 6, $this->y + 14, $bw, 18, $on ? Theme::PRIMARY : Theme::BORDER, 9);
-                __ui_text($lx + __ui_text_width($label, 14, true) + 6 + ($bw - __ui_text_width($b, 11, true)) / 2, $this->y + 16, $b, 11, $on ? Theme::ON_PRIMARY : Theme::TEXT, true);
+                $bw = max(18, Bidi::width($b, 11, true) + 10);
+                __ui_rect($lx + Bidi::width($label, 14, true) + 6, $this->y + 14, $bw, 18, $on ? Theme::PRIMARY : Theme::BORDER, 9);
+                Bidi::text($lx + Bidi::width($label, 14, true) + 6 + ($bw - Bidi::width($b, 11, true)) / 2, $this->y + 16, $b, 11, $on ? Theme::ON_PRIMARY : Theme::TEXT, true);
             }
         }
         __ui_rect($this->x + $this->ind * $tw + 12, $this->y + 45, $tw - 24, 3, Theme::PRIMARY, 1.5);
@@ -3905,13 +5338,13 @@ final class BottomNav extends Node
             Icons::draw((string)($k->p['icon'] ?? 'more'), $mx, $this->y + 23, 22, $c);
             if (isset($k->p['badge']) && $k->p['badge'] !== '' && $k->p['badge'] !== 0) {
                 $b = (string)$k->p['badge'];
-                $bw = max(16, __ui_text_width($b, 10, true) + 8);
+                $bw = max(16, Bidi::width($b, 10, true) + 8);
                 __ui_rect($mx + 6, $this->y + 6, $bw, 16, Theme::DANGER, 8);
-                __ui_text($mx + 6 + ($bw - __ui_text_width($b, 10, true)) / 2, $this->y + 7.5, $b, 10, 0xFFFFFF, true);
+                Bidi::text($mx + 6 + ($bw - Bidi::width($b, 10, true)) / 2, $this->y + 7.5, $b, 10, 0xFFFFFF, true);
             }
             $t = self::fit((string)($k->p['text'] ?? ''), 12, $on, $k->w - 8);
-            $tw = __ui_text_width($t, 12, $on);
-            __ui_text($mx - $tw / 2, $this->y + 42, $t, 12, $c, $on);
+            $tw = Bidi::width($t, 12, $on);
+            Bidi::text($mx - $tw / 2, $this->y + 42, $t, 12, $c, $on);
         }
     }
 
@@ -4068,22 +5501,22 @@ final class ImageCard extends Node
             $hue = [0x6366F1, 0x0EA5E9, 0x10B981, 0xF59E0B, 0xEF4444, 0x8B5CF6][$seed % 6];
             __ui_rect($this->x, $this->y, $this->w, $ih + $r, isset($this->p['color']) ? color($this->p['color']) : $hue, $r);
             $l = mb_strtoupper(mb_substr((string)$this->pv('title', '?'), 0, 1));
-            $lw = __ui_text_width($l, 34, true);
-            __ui_text($this->x + ($this->w - $lw) / 2, $this->y + $ih / 2 - 22, $l, 34, 0xFFFFFF, true);
+            $lw = Bidi::width($l, 34, true);
+            Bidi::text($this->x + ($this->w - $lw) / 2, $this->y + $ih / 2 - 22, $l, 34, 0xFFFFFF, true);
         }
         __ui_unclip();
         if (($b = $this->pv('badge')) !== null && $b !== '') {
-            $bw = __ui_text_width((string)$b, 11, true) + 14;
+            $bw = Bidi::width((string)$b, 11, true) + 14;
             __ui_rect($this->x + 10, $this->y + 10, $bw, 22, Root::argb(0x000000, 0.55), 11);
-            __ui_text($this->x + 17, $this->y + 14, (string)$b, 11, 0xFFFFFF, true);
+            Bidi::text($this->x + 17, $this->y + 14, (string)$b, 11, 0xFFFFFF, true);
         }
         $ty = $this->y + $ih + 12;
         if (($t = $this->pv('title')) !== null) {
-            __ui_text($this->x + 12, $ty, self::fit((string)$t, 15, true, $this->w - 24), 15, Theme::TEXT, true);
+            Bidi::text($this->x + 12, $ty, self::fit((string)$t, 15, true, $this->w - 24), 15, Theme::TEXT, true);
             $ty += 24;
         }
         if (($st = $this->pv('subtitle')) !== null) {
-            __ui_text($this->x + 12, $ty, self::fit((string)$st, 13, false, $this->w - 24), 13, Theme::MUTED);
+            Bidi::text($this->x + 12, $ty, self::fit((string)$st, 13, false, $this->w - 24), 13, Theme::MUTED);
         }
         foreach ($this->kids as $k) {
             $k->draw();
@@ -4111,6 +5544,15 @@ final class AppBar extends Node
     public function layout(float $x, float $y, float $w, float $h): void
     {
         parent::layout($x, $y, $w, $h);
+        if ($this->rtl) { // right to left: the back button on the right, the actions on the left
+            $cx = $x + 10;
+            foreach (array_reverse($this->kids) as $k) {
+                [$cw, $ch] = $k->measure($w);
+                $k->layout($cx, $y + ($h - $ch) / 2, $cw, $ch);
+                $cx += $cw + 4;
+            }
+            return;
+        }
         $cx = $x + $w - 10;
         foreach (array_reverse($this->kids) as $k) {
             [$cw, $ch] = $k->measure($w);
@@ -4122,7 +5564,24 @@ final class AppBar extends Node
 
     private function backHit(array $e): bool
     {
-        return isset($e['x']) && $e['x'] < $this->x + 52 && $e['y'] >= $this->y && $e['y'] < $this->y + $this->h;
+        if (!isset($e['x']) || $e['y'] < $this->y || $e['y'] >= $this->y + $this->h) {
+            return false;
+        }
+        return $this->rtl ? $e['x'] >= $this->x + $this->w - 52 : $e['x'] < $this->x + 52;
+    }
+
+    public function a11y(): ?array
+    {
+        return ['role' => 'toolbar', 'label' => (string)$this->pv('title', ''), 'actions' => $this->flag('back') ? ['back'] : []];
+    }
+
+    public function a11yAction(string $action, mixed $value, App $app): bool
+    {
+        if ($action !== 'back' || !$this->flag('back')) {
+            return false;
+        }
+        Host::$cur?->back();
+        return true;
     }
 
     public function draw(): void
@@ -4131,10 +5590,11 @@ final class AppBar extends Node
         __ui_line($this->x, $this->y + $this->h - 0.5, $this->x + $this->w, $this->y + $this->h - 0.5, Theme::BORDER, 1);
         $tx = $this->x + 18;
         if ($this->flag('back')) {
-            if ($this->hover && ($this->hx ?? 99) < 52) {
-                __ui_circle($this->x + 28, $this->y + $this->h / 2, 18, Theme::HOVER);
+            $bx = $this->rtl ? $this->x + $this->w - 28 : $this->x + 28;
+            if ($this->hover && ($this->rtl ? ($this->hx ?? 0) >= $this->w - 52 : ($this->hx ?? 99) < 52)) {
+                __ui_circle($bx, $this->y + $this->h / 2, 18, Theme::HOVER);
             }
-            Icons::draw('back', $this->x + 28, $this->y + $this->h / 2, 22, Theme::TEXT);
+            Icons::draw(Icons::dir('back', $this->rtl), $bx, $this->y + $this->h / 2, 22, Theme::TEXT);
             $tx = $this->x + 56;
         }
         $title = (string)$this->pv('title', '');
@@ -4143,7 +5603,10 @@ final class AppBar extends Node
             $actionsW += $k->w + 4;
         }
         $title = self::fit($title, 19, true, $this->w - ($tx - $this->x) - $actionsW - 16);
-        __ui_text($tx, $this->y + ($this->h - 19 * 1.25) / 2, $title, 19, Theme::TEXT, true);
+        if ($this->rtl) { // mirrored: tx is measured from the right edge
+            $tx = $this->x + $this->w - ($tx - $this->x) - Bidi::width($title, 19, true);
+        }
+        Bidi::text($tx, $this->y + ($this->h - 19 * 1.25) / 2, $title, 19, Theme::TEXT, true, $this->rtl);
         parent::draw();
     }
 
@@ -4175,6 +5638,16 @@ final class Scaffold extends Node
 
     public function layout(float $x, float $y, float $w, float $h): void
     {
+        $saved = Dir::$rtl;
+        if (isset($this->p['dir'])) { // dir="rtl" on a page: everything on it runs right to left
+            Dir::$rtl = Dir::resolve($this->p['dir'], $saved);
+        }
+        $this->place($x, $y, $w, $h);
+        Dir::$rtl = $saved;
+    }
+
+    private function place(float $x, float $y, float $w, float $h): void
+    {
         parent::layout($x, $y, $w, $h);
         $top = $y;
         $rest = [];
@@ -4189,7 +5662,7 @@ final class Scaffold extends Node
                 $k->layout($x, $top, $w, 60);
                 $top += 60;
             } elseif ($k instanceof Fab) {
-                $k->layout($x + $w - 56 - 20, $y + $h - 56 - 24 - $navH, 56, 56);
+                $k->layout($this->rtl ? $x + 20 : $x + $w - 56 - 20, $y + $h - 56 - 24 - $navH, 56, 56);
             } elseif ($k instanceof BottomNav) {
                 $k->layout($x, $y + $h - 64, $w, 64);
             } elseif ($k instanceof Overlay) {

@@ -1,4 +1,5 @@
 <?php
+// phpn-test: db (php tests/run.php --db pgsql|mysql: PHPN_TEST_DB is the database, otherwise in-memory SQLite)
 // Phpn\Model eager loading (with / load / $model->relation) and pagination (Paginator)
 
 use App\Models\Brief;
@@ -6,7 +7,7 @@ use App\Models\Project;
 use App\Models\Task;
 use Phpn\Web\Db;
 
-$db = Db::connect('sqlite::memory:');
+$db = Db::connect(getenv('PHPN_TEST_DB') ?: 'sqlite::memory:');
 
 $web = Project::create(name: 'Website');
 $app = Project::create(name: 'App');

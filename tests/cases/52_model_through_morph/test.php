@@ -1,4 +1,5 @@
 <?php
+// phpn-test: db (php tests/run.php --db pgsql|mysql: PHPN_TEST_DB is the database, otherwise in-memory SQLite)
 // Phpn\Model: hasManyThrough / hasOneThrough, polymorphic relations (morphTo, morphMany, morphOne, morphToMany, morphedByMany),
 // Model::morphMap(), Blueprint morphs() / nullableMorphs(), eager loading of all of them
 
@@ -17,7 +18,7 @@ use Phpn\Model;
 use Phpn\Schema;
 use Phpn\Web\Db;
 
-$db = Db::connect('sqlite::memory:');
+$db = Db::connect(getenv('PHPN_TEST_DB') ?: 'sqlite::memory:');
 
 function names(array $models): string
 {
@@ -179,4 +180,8 @@ foreach ($posts as $p) {
 foreach ($tags as $t) {
     echo "  {$t->name}: posts ", names($t->posts), ' videos ', names($t->videos), "\n";
 }
-echo 'json: ', json_encode(Video::with('tags', 'comments')->find($v1->id)), "\n";
+$v = Video::with('tags', 'comments')->find($v1->id);
+$tags = $v->tags;
+usort($tags, fn (Tag $a, Tag $b) => $b->id <=> $a->id); // no ORDER BY in the relation: PostgreSQL / MySQL may return another order
+$v->setRelation('tags', $tags);
+echo 'json: ', json_encode($v), "\n";

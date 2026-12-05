@@ -2,8 +2,12 @@
  * The software renderer (ui_soft.c) draws into ui_px; present() copies the damaged rectangles to the canvas with putImageData.
  * Events are queued in JavaScript (pointer, wheel, keyboard, resize) and taken one by one in poll();
  * while the queue is empty poll() sleeps with emscripten_sleep (ASYNCIFY, or JSPI with --jspi), so the PHP event loop
- * (Ui.php: while (true) { $e = poll(); ... }) runs unchanged and the browser stays responsive. */
+ * (Ui.php: while (true) { $e = poll(); ... }) runs unchanged and the browser stays responsive.
+ * Text input, IME and accessibility extras live in runtime/web/ui_extras.js (a --pre-js): right / middle buttons and
+ * touch, composition events, dropped files (written to /drop/), the caret rect for the input method, and the
+ * accessibility mirror (invisible ARIA elements over the canvas, built from the app's semantic tree). */
 #include "ui_platform.h"
+#include "ui_image.h"
 
 #include <emscripten.h>
 #include <stdio.h>
@@ -109,6 +113,9 @@ EM_JS(int, web_ui_next, (double *nums, char *buf, int cap), {
     if (e[0] === 5 || e[0] === 6) {
         stringToUTF8(e[1], buf, cap);
         HEAPF64[nums >> 3] = e[2] || 0;
+    } else if (e[0] >= 9) { /* ui_extras.js: a string, then up to 4 numbers */
+        stringToUTF8(String(e[1] || ''), buf, cap);
+        for (var k = 2; k < e.length && k < 6; k++) HEAPF64[(nums >> 3) + k - 2] = e[k] || 0;
     } else {
         for (var i = 1; i < e.length && i < 4; i++) HEAPF64[(nums >> 3) + i - 1] = e[i];
     }
@@ -120,9 +127,26 @@ EM_JS(void, web_persist, (void), {
     if (Module.phpnPersist) Module.phpnPersist();
 });
 
+/* ui_extras.js: input extras, the IME caret rect, the accessibility mirror */
+EM_JS(void, web_ui_extras, (void), {
+    if (Module['phpnInputExtras']) Module['phpnInputExtras'](Module['canvas'], Module.phpnInput, Module.phpnEvents);
+});
+EM_JS(void, web_ui_ime, (int x, int y, int w, int h), {
+    if (Module['phpnImeRect']) Module['phpnImeRect'](x, y, w, h);
+});
+EM_JS(void, web_ui_a11y, (const char *json), {
+    if (Module['phpnA11y']) Module['phpnA11y'](UTF8ToString(json));
+});
+
+static void ime_hook(int x, int y, int w, int h) { web_ui_ime(x, y, w, h); }
+static void a11y_hook(const char *json, size_t n) { (void)n; web_ui_a11y(json); }
+
 EM_JS(void, web_ui_keyboard, (int show), {
     var input = Module.phpnInput;
     if (!input) return;
+    /* a screen reader is in the accessibility mirror (ui_extras.js): its text field keeps the focus */
+    var a = document.activeElement;
+    if (a && a.closest && a.closest('#phpn-a11y')) return;
     if (show) input.focus({preventScroll: true}); else input.blur();
 });
 
@@ -135,6 +159,9 @@ bool ui_plat_open(const char *title, int w, int h) {
     web_ui_size(&cw, &ch, &dpr);
     ui_scale = dpr > 0 ? dpr : 1;
     ui_resize((int)(cw * ui_scale + 0.5), (int)(ch * ui_scale + 0.5));
+    web_ui_extras();
+    ui_ime_hook = ime_hook;
+    ui_a11y_hook = a11y_hook;
     return true;
 }
 
@@ -190,8 +217,8 @@ Value ui_plat_poll(int timeout_ms) {
 }
 
 static Value poll_events(int timeout_ms) {
-    double nums[3] = {0, 0, 0};
-    char buf[1024];
+    double nums[5] = {0, 0, 0, 0, 0};
+    char buf[8192];
     double start = last_return > 0 ? last_return : emscripten_get_now();
     bool yielded = false;
     for (;;) {
@@ -228,6 +255,40 @@ static Value poll_events(int timeout_ms) {
             return e;
         }
         case 8: return ui_event("back");
+        case 9: { /* IME composition */
+            Value e = ui_event("compose");
+            ui_event_set(e, "text", phpn_str_cstr(buf));
+            ui_event_set(e, "caret", phpn_int((int64_t)nums[0]));
+            return e;
+        }
+        case 10: return ui_pointer_event("dragover", nums[0], nums[1]);
+        case 11: return ui_event("dragleave");
+        case 12: { /* dropped files: paths in /drop/ */
+            Value e = ui_pointer_event("drop", nums[0], nums[1]);
+            Value paths = phpn_arr(4);
+            for (char *s = buf, *nl; *s; s = nl ? nl + 1 : s + strlen(s)) {
+                nl = strchr(s, '\n');
+                phpn_arr_push(paths.a, phpn_str(s, nl ? (size_t)(nl - s) : strlen(s)));
+                if (!nl) break;
+            }
+            ui_event_set(e, "paths", paths);
+            return e;
+        }
+        case 13: { /* accessibility action from the mirror: "action\nvalue", node id */
+            Value e = ui_event("a11y");
+            char *nl = strchr(buf, '\n');
+            if (nl) *nl = 0;
+            ui_event_set(e, "action", phpn_str_cstr(buf));
+            if (nl && nl[1]) ui_event_set(e, "value", phpn_str_cstr(nl + 1));
+            ui_event_set(e, "id", phpn_int((int64_t)nums[0]));
+            return e;
+        }
+        case 14: { /* a pointer with a secondary button or a touch */
+            Value e = ui_pointer_event(buf, nums[0], nums[1]);
+            if (nums[2] > 1) ui_event_set(e, "button", phpn_int((int64_t)nums[2]));
+            if (nums[3] != 0) ui_event_set(e, "touch", phpn_bool(true));
+            return e;
+        }
         default: break;
         }
         double now = emscripten_get_now();

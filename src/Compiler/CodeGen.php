@@ -80,6 +80,9 @@ final class CodeGen
     private array $loops = [];
     private int $curLine = 0;
 
+    /** phpn debug: `#line` directives before statements so gdb/lldb map the C code back to PHP lines (off: no change) */
+    public bool $lineDirectives = false;
+
     /** whether the UI module (Phpn\Ui) is used — links against X11/cairo */
     /** @var string[] enabled modules (ui, net, curl, pdo ...) */
     public array $modules = [];
@@ -647,6 +650,14 @@ final class CodeGen
         $this->out[] = str_repeat('    ', $this->indent) . $line;
     }
 
+    /** `#line N "file.php"` (phpn debug only): the following C lines belong to this PHP statement */
+    private function emitLineDirective(A\Node $n): void
+    {
+        if ($n->line > 0) {
+            $this->out[] = '#line ' . $n->line . ' ' . $this->cStr($this->files[$n->fileIdx] ?? $this->file);
+        }
+    }
+
     private function tmp(): string
     {
         return '_t' . (++$this->tmpN);
@@ -820,6 +831,9 @@ final class CodeGen
         $this->curLine = $s->line;
         if ($s->line && !($s instanceof A\Block || $s instanceof A\Nop || $s instanceof A\FunctionDecl
                 || $s instanceof A\ClassDecl || $s instanceof A\InlineHtml || $s instanceof A\Global_)) {
+            if ($this->lineDirectives) {
+                $this->emitLineDirective($s);
+            }
             $this->emit('PHPN_STMT(' . (($s->fileIdx << 24) | $s->line) . ');');
         }
         switch (true) {
@@ -1795,7 +1809,7 @@ final class CodeGen
         $meta = Builtins::REF_FUNCS[$name];
         $hasSpread = false;
         foreach ($e->args as $i => $arg) {
-            if ($arg->unpack && $i <= ($meta[2] ?? 0)) {
+            if ($arg->unpack && $i <= ($meta[2] ?? 0) && ($meta[2] ?? 0) !== -1) {
                 $this->error("Argument unpacking is not supported for the by-reference argument of $name()", $arg);
             }
             $hasSpread = $hasSpread || $arg->unpack;
@@ -1804,6 +1818,11 @@ final class CodeGen
             $this->checkArity($name, $meta, count($e->args), $e);
         }
         $refPos = $meta[2] ?? 0;
+        if ($refPos === -1) {
+            // prefer-ref (sscanf, array_multisort): writable arguments go as T_REF, the others by value
+            $a = $this->callArgs($e->args, [], array_fill(0, count($e->args), true));
+            return self::wrap($a['pre'], "phpn_br_$name(NULL, {$a['argc']}, {$a['argv']})");
+        }
         $p = $this->tmp();
         $ptr = '(Value[]){PHPN_NULL}'; // when the by-reference argument is omitted (e.g. preg_match($p, $s))
         if (isset($e->args[$refPos])) {
@@ -2003,6 +2022,9 @@ final class CodeGen
         if ($c->isArrow) {
             $this->inferTypes($c->params, $closureBody, "closure$id", $captures);
             $this->typedParamsAlias($c->params);
+            if ($this->lineDirectives) {
+                $this->emitLineDirective($c->arrowExpr->line ? $c->arrowExpr : $c);
+            }
             $this->emit('PHPN_STMT(' . (($c->arrowExpr->fileIdx << 24) | ($c->arrowExpr->line ?: $c->line)) . ');');
             $this->emit('return ' . $this->checkReturn($this->copyExpr($c->arrowExpr), $c->arrowExpr) . ';');
         } else {

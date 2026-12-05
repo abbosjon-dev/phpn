@@ -4,7 +4,9 @@
  * Desktop integration: HiDPI (Xft.dpi or PHPN_UI_SCALE: the app works in logical pixels), a minimum window size,
  * F11 toggles fullscreen (_NET_WM_STATE), the CLIPBOARD selection (copy / paste, UTF-8), mouse cursors
  * (I-beam, hand), wheel scrolling (buttons 4-7: vertical and horizontal), scripted input (PHPN_UI_SCRIPT,
- * ui_script.c — the events are mixed with the real ones). */
+ * ui_script.c — the events are mixed with the real ones), input methods (XIM: on-the-spot preedit callbacks
+ * -> "compose" events drawn by the app, else over-the-spot at the caret rect the app reports), files dropped from
+ * other apps (XDND, text/uri-list -> "dragover" / "drop" events). */
 #include "phpn.h"
 #include "ui_image.h"
 #include "ui_script.h"
@@ -15,6 +17,7 @@
 #include <X11/Xutil.h>
 #include <X11/cursorfont.h>
 #include <X11/keysym.h>
+#include <locale.h>
 #include <cairo/cairo-xlib.h>
 #include <cairo/cairo.h>
 #include <math.h>
@@ -42,6 +45,19 @@ static cairo_surface_t *back;   /* double-buffered drawing: first to an image, t
 static cairo_t *cr;
 static cairo_surface_t *xsurf;
 static const char *font_regular = "Inter";
+
+/* events produced inside callbacks (input method, drag and drop), handed out by __ui_poll first */
+static Value evq[16];
+static int evq_n = 0;
+static bool evq_rooted = false;
+static XIMStyle im_style = 0;
+static int ime_x = 0, ime_y = 0, ime_h = 0;
+/* XDND: atoms, the source window and the last drop position (physical px) */
+static Atom a_xdnd_aware, a_xdnd_enter, a_xdnd_position, a_xdnd_status, a_xdnd_leave, a_xdnd_drop, a_xdnd_finished,
+    a_xdnd_selection, a_xdnd_copy, a_uri_list, a_xdnd_prop;
+static Window dnd_source = None;
+static bool dnd_has_uris = false;
+static int dnd_x = 0, dnd_y = 0;
 
 static double g_opacity = 1.0;
 static void set_color(int64_t c) {
@@ -184,6 +200,282 @@ static bool script_shot(const char *path) {
     return cairo_surface_write_to_png(back, path) == CAIRO_STATUS_SUCCESS;
 }
 
+static Value ev(const char *type);
+static void evset(Value e, const char *k, Value v);
+
+static void evq_push(Value e) {
+    if (!evq_rooted) { phpn_gc_add_root(evq, sizeof evq); evq_rooted = true; }
+    if (evq_n < (int)(sizeof evq / sizeof evq[0])) evq[evq_n++] = e;
+}
+
+static Value evq_pop(void) {
+    if (evq_n == 0) return PHPN_NULL;
+    Value e = evq[0];
+    memmove(evq, evq + 1, sizeof(Value) * (size_t)(evq_n - 1));
+    evq_n--;
+    evq[evq_n] = PHPN_NULL;
+    return e;
+}
+
+/* ---------- input method (XIM) ---------- */
+static uint32_t preedit[256]; /* the composition, as code points */
+static int preedit_n = 0, preedit_caret = 0;
+
+static size_t utf8_put(char *o, uint32_t c) {
+    if (c < 0x80) { o[0] = (char)c; return 1; }
+    if (c < 0x800) { o[0] = (char)(0xC0 | c >> 6); o[1] = (char)(0x80 | (c & 0x3F)); return 2; }
+    if (c < 0x10000) { o[0] = (char)(0xE0 | c >> 12); o[1] = (char)(0x80 | ((c >> 6) & 0x3F)); o[2] = (char)(0x80 | (c & 0x3F)); return 3; }
+    o[0] = (char)(0xF0 | c >> 18); o[1] = (char)(0x80 | ((c >> 12) & 0x3F)); o[2] = (char)(0x80 | ((c >> 6) & 0x3F)); o[3] = (char)(0x80 | (c & 0x3F));
+    return 4;
+}
+
+static void compose_event(void) {
+    char buf[256 * 4 + 1];
+    size_t n = 0;
+    for (int i = 0; i < preedit_n; i++) n += utf8_put(buf + n, preedit[i]);
+    Value e = ev("compose");
+    evset(e, "text", phpn_str(buf, n));
+    evset(e, "caret", phpn_int(preedit_caret));
+    evq_push(e);
+}
+
+static int pe_start(XIC ic, XPointer cd, XPointer d) { (void)ic; (void)cd; (void)d; preedit_n = preedit_caret = 0; return -1; }
+static void pe_done(XIC ic, XPointer cd, XPointer d) {
+    (void)ic; (void)cd; (void)d;
+    if (preedit_n) { preedit_n = preedit_caret = 0; compose_event(); }
+}
+/* the input method changed part of the composition: chg_first, chg_length replaced by text */
+static void pe_draw(XIC ic, XPointer cd, XIMPreeditDrawCallbackStruct *d) {
+    (void)ic; (void)cd;
+    uint32_t ins[256];
+    int ni = 0;
+    if (d->text) {
+        if (d->text->encoding_is_wchar) {
+            for (int i = 0; i < d->text->length && ni < 256; i++) ins[ni++] = (uint32_t)d->text->string.wide_char[i];
+        } else if (d->text->string.multi_byte) {
+            wchar_t w[256];
+            size_t k = mbstowcs(w, d->text->string.multi_byte, 256);
+            for (size_t i = 0; k != (size_t)-1 && i < k && ni < 256; i++) ins[ni++] = (uint32_t)w[i];
+        }
+    }
+    int first = d->chg_first < 0 ? 0 : d->chg_first > preedit_n ? preedit_n : d->chg_first;
+    int len = d->chg_length < 0 ? 0 : first + d->chg_length > preedit_n ? preedit_n - first : d->chg_length;
+    int tail = preedit_n - first - len;
+    if (first + ni + tail > 256) ni = 256 - first - tail;
+    memmove(preedit + first + ni, preedit + first + len, sizeof(uint32_t) * (size_t)tail);
+    memcpy(preedit + first, ins, sizeof(uint32_t) * (size_t)ni);
+    preedit_n = first + ni + tail;
+    preedit_caret = d->caret < 0 ? 0 : d->caret > preedit_n ? preedit_n : d->caret;
+    compose_event();
+}
+static void pe_caret(XIC ic, XPointer cd, XIMPreeditCaretCallbackStruct *d) {
+    (void)ic; (void)cd;
+    if (d->direction == XIMAbsolutePosition) preedit_caret = d->position;
+    else if (d->direction == XIMForwardChar && preedit_caret < preedit_n) preedit_caret++;
+    else if (d->direction == XIMBackwardChar && preedit_caret > 0) preedit_caret--;
+    else if (d->direction == XIMLineStart) preedit_caret = 0;
+    else if (d->direction == XIMLineEnd) preedit_caret = preedit_n;
+    d->position = preedit_caret;
+    compose_event();
+}
+
+/* the app's caret rect (logical px): the over-the-spot preedit / candidate window goes there */
+static void ime_rect(int x, int y, int w, int h) {
+    (void)w;
+    if (!xic) return;
+    if (h <= 0) { XUnsetICFocus(xic); return; }
+    XSetICFocus(xic);
+    ime_x = (int)lround(x * S);
+    ime_y = (int)lround(y * S);
+    ime_h = (int)lround(h * S);
+    if (im_style & XIMPreeditPosition) {
+        XPoint spot = {(short)ime_x, (short)(ime_y + ime_h)};
+        XVaNestedList a = XVaCreateNestedList(0, XNSpotLocation, &spot, NULL);
+        XSetICValues(xic, XNPreeditAttributes, a, NULL);
+        XFree(a);
+    }
+}
+
+static void open_im(void) {
+    const char *cur = setlocale(LC_CTYPE, NULL);
+    if (!cur || !strcmp(cur, "C") || !strcmp(cur, "POSIX"))
+        if (!setlocale(LC_CTYPE, "")) setlocale(LC_CTYPE, "C.UTF-8");
+    if (XSupportsLocale()) XSetLocaleModifiers("");
+    xim = XOpenIM(dpy, NULL, NULL, NULL);
+    if (!xim) { XSetLocaleModifiers("@im=none"); xim = XOpenIM(dpy, NULL, NULL, NULL); }
+    if (!xim) return;
+    XIMStyles *styles = NULL;
+    XGetIMValues(xim, XNQueryInputStyle, &styles, NULL);
+    /* preferred: on-the-spot (the app draws the preedit), then over-the-spot, then root window */
+    XIMStyle want[] = {XIMPreeditCallbacks | XIMStatusNothing, XIMPreeditPosition | XIMStatusNothing,
+                       XIMPreeditNothing | XIMStatusNothing};
+    for (int w = 0; w < 3 && !im_style && styles; w++)
+        for (int i = 0; i < styles->count_styles; i++)
+            if (styles->supported_styles[i] == want[w]) { im_style = want[w]; break; }
+    if (styles) XFree(styles);
+    if (!im_style) im_style = XIMPreeditNothing | XIMStatusNothing;
+    if (getenv("PHPN_UI_TRACE")) fprintf(stderr, "[ui] xim style: %s\n", im_style & XIMPreeditCallbacks ? "callbacks" : im_style & XIMPreeditPosition ? "position" : "nothing");
+    if (im_style & XIMPreeditCallbacks) {
+        static XIMCallback cb_start, cb_done, cb_draw, cb_caret;
+        cb_start.callback = (XIMProc)(void (*)(void))(int (*)(XIC, XPointer, XPointer))pe_start;
+        cb_done.callback = (XIMProc)pe_done;
+        cb_draw.callback = (XIMProc)pe_draw;
+        cb_caret.callback = (XIMProc)pe_caret;
+        XVaNestedList a = XVaCreateNestedList(0, XNPreeditStartCallback, &cb_start, XNPreeditDoneCallback, &cb_done,
+                                              XNPreeditDrawCallback, &cb_draw, XNPreeditCaretCallback, &cb_caret, NULL);
+        xic = XCreateIC(xim, XNInputStyle, im_style, XNClientWindow, win, XNFocusWindow, win, XNPreeditAttributes, a, NULL);
+        XFree(a);
+    } else if (im_style & XIMPreeditPosition) {
+        XPoint spot = {0, 0};
+        XVaNestedList a = XVaCreateNestedList(0, XNSpotLocation, &spot, NULL);
+        xic = XCreateIC(xim, XNInputStyle, im_style, XNClientWindow, win, XNFocusWindow, win, XNPreeditAttributes, a, NULL);
+        XFree(a);
+    }
+    if (!xic) {
+        im_style = XIMPreeditNothing | XIMStatusNothing;
+        xic = XCreateIC(xim, XNInputStyle, im_style, XNClientWindow, win, XNFocusWindow, win, NULL);
+    }
+    if (xic) {
+        long mask = 0;
+        XGetICValues(xic, XNFilterEvents, &mask, NULL);
+        if (mask) {
+            XWindowAttributes wa;
+            XGetWindowAttributes(dpy, win, &wa);
+            XSelectInput(dpy, win, wa.your_event_mask | mask);
+        }
+        ui_ime_hook = ime_rect;
+    }
+}
+
+/* ---------- files dropped from other apps (XDND, protocol version 5) ---------- */
+static void dnd_init(void) {
+    a_xdnd_aware = XInternAtom(dpy, "XdndAware", False);
+    a_xdnd_enter = XInternAtom(dpy, "XdndEnter", False);
+    a_xdnd_position = XInternAtom(dpy, "XdndPosition", False);
+    a_xdnd_status = XInternAtom(dpy, "XdndStatus", False);
+    a_xdnd_leave = XInternAtom(dpy, "XdndLeave", False);
+    a_xdnd_drop = XInternAtom(dpy, "XdndDrop", False);
+    a_xdnd_finished = XInternAtom(dpy, "XdndFinished", False);
+    a_xdnd_selection = XInternAtom(dpy, "XdndSelection", False);
+    a_xdnd_copy = XInternAtom(dpy, "XdndActionCopy", False);
+    a_uri_list = XInternAtom(dpy, "text/uri-list", False);
+    a_xdnd_prop = XInternAtom(dpy, "PHPN_XDND", False);
+    Atom version = 5;
+    XChangeProperty(dpy, win, a_xdnd_aware, XA_ATOM, 32, PropModeReplace, (unsigned char *)&version, 1);
+}
+
+static void dnd_send(Window to, Atom type, long l1, long l2, long l3, long l4) {
+    XEvent e = {0};
+    e.xclient.type = ClientMessage;
+    e.xclient.window = to;
+    e.xclient.message_type = type;
+    e.xclient.format = 32;
+    e.xclient.data.l[0] = (long)win;
+    e.xclient.data.l[1] = l1;
+    e.xclient.data.l[2] = l2;
+    e.xclient.data.l[3] = l3;
+    e.xclient.data.l[4] = l4;
+    XSendEvent(dpy, to, False, NoEventMask, &e);
+    XFlush(dpy);
+}
+
+static int hexv(int c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
+
+/* text/uri-list -> list of local paths (file:// URIs, percent-decoded; comments and other schemes skipped) */
+static Value uri_paths(const char *d, size_t n) {
+    Value list = phpn_arr(4);
+    size_t i = 0;
+    while (i < n) {
+        size_t j = i;
+        while (j < n && d[j] != '\r' && d[j] != '\n') j++;
+        if (j > i && d[i] != '#') {
+            const char *u = d + i;
+            size_t un = j - i;
+            if (un > 7 && !strncmp(u, "file://", 7)) {
+                u += 7; un -= 7;
+                const char *sl = memchr(u, '/', un); /* skip the host part (file://host/path) */
+                if (sl) { un -= (size_t)(sl - u); u = sl; }
+                char *path = malloc(un + 1);
+                size_t k = 0;
+                for (size_t q = 0; q < un; q++) {
+                    if (u[q] == '%' && q + 2 < un && hexv(u[q + 1]) >= 0 && hexv(u[q + 2]) >= 0) {
+                        path[k++] = (char)(hexv(u[q + 1]) * 16 + hexv(u[q + 2]));
+                        q += 2;
+                    } else path[k++] = u[q];
+                }
+                phpn_arr_push(list.a, phpn_str(path, k));
+                free(path);
+            }
+        }
+        i = j + 1;
+    }
+    return list;
+}
+
+static Value pointer_ev(const char *type, int x, int y);
+
+/* XDND client messages; returns an event or PHPN_NULL */
+static Value dnd_message(XClientMessageEvent *m) {
+    if (m->message_type == a_xdnd_enter) {
+        dnd_source = (Window)m->data.l[0];
+        dnd_has_uris = false;
+        if (m->data.l[1] & 1) { /* more than 3 types: in the XdndTypeList property */
+            Atom type;
+            int fmt;
+            unsigned long items, after;
+            unsigned char *data = NULL;
+            if (XGetWindowProperty(dpy, dnd_source, XInternAtom(dpy, "XdndTypeList", False), 0, 1024, False, XA_ATOM,
+                                   &type, &fmt, &items, &after, &data) == Success && data) {
+                for (unsigned long i = 0; i < items; i++) if (((Atom *)data)[i] == a_uri_list) dnd_has_uris = true;
+                XFree(data);
+            }
+        } else {
+            for (int i = 2; i <= 4; i++) if ((Atom)m->data.l[i] == a_uri_list) dnd_has_uris = true;
+        }
+        return PHPN_NULL;
+    }
+    if (m->message_type == a_xdnd_position) {
+        int rx = (int)((m->data.l[2] >> 16) & 0xFFFF), ry = (int)(m->data.l[2] & 0xFFFF);
+        Window child;
+        XTranslateCoordinates(dpy, DefaultRootWindow(dpy), win, rx, ry, &dnd_x, &dnd_y, &child);
+        dnd_source = (Window)m->data.l[0];
+        /* accept (bit 0) and ask for positions everywhere (empty rectangle), copy action */
+        dnd_send(dnd_source, a_xdnd_status, dnd_has_uris ? 1 : 0, 0, 0, dnd_has_uris ? (long)a_xdnd_copy : None);
+        return dnd_has_uris ? pointer_ev("dragover", dnd_x, dnd_y) : PHPN_NULL;
+    }
+    if (m->message_type == a_xdnd_leave) {
+        dnd_source = None;
+        return ev("dragleave");
+    }
+    if (m->message_type == a_xdnd_drop) {
+        dnd_source = (Window)m->data.l[0];
+        if (!dnd_has_uris) { dnd_send(dnd_source, a_xdnd_finished, 0, None, 0, 0); return ev("dragleave"); }
+        XConvertSelection(dpy, a_xdnd_selection, a_uri_list, a_xdnd_prop, win, (Time)m->data.l[2]);
+        XFlush(dpy);
+        return PHPN_NULL; /* the "drop" event follows with the SelectionNotify */
+    }
+    return PHPN_NULL;
+}
+
+/* the dropped data arrived */
+static Value dnd_data(XSelectionEvent *se) {
+    Value r = PHPN_NULL;
+    if (se->property != None) {
+        Atom type;
+        int fmt;
+        unsigned long items, after;
+        unsigned char *data = NULL;
+        if (XGetWindowProperty(dpy, win, a_xdnd_prop, 0, 1 << 24, True, AnyPropertyType, &type, &fmt, &items, &after, &data) == Success && data) {
+            r = pointer_ev("drop", dnd_x, dnd_y);
+            evset(r, "paths", uri_paths((const char *)data, items));
+            XFree(data);
+        }
+    }
+    if (dnd_source != None) dnd_send(dnd_source, a_xdnd_finished, r.t != T_NULL ? 1 : 0, r.t != T_NULL ? (long)a_xdnd_copy : None, 0, 0);
+    dnd_source = None;
+    return r.t != T_NULL ? r : ev("dragleave");
+}
+
 PHPN_BUILTIN(__ui_open) {
     (void)self_; (void)argc;
     Value title = S(argv[0]);
@@ -208,7 +500,7 @@ PHPN_BUILTIN(__ui_open) {
     Xutf8SetWMProperties(dpy, win, t, t, NULL, 0, sh, NULL, &ch);
     XFree(sh);
     XSelectInput(dpy, win, ExposureMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask |
-                               LeaveWindowMask | StructureNotifyMask);
+                               LeaveWindowMask | StructureNotifyMask | FocusChangeMask);
     wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(dpy, win, &wm_delete, 1);
     a_clipboard = XInternAtom(dpy, "CLIPBOARD", False);
@@ -225,8 +517,8 @@ PHPN_BUILTIN(__ui_open) {
     ui_clipboard_set_hook = clip_set;
     ui_clipboard_get_hook = clip_get;
     ui_cursor_hook = set_cursor;
-    xim = XOpenIM(dpy, NULL, NULL, NULL);
-    if (xim) xic = XCreateIC(xim, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, win, NULL);
+    open_im();
+    dnd_init();
     XMapWindow(dpy, win);
     xsurf = cairo_xlib_surface_create(dpy, win, DefaultVisual(dpy, scr), PW, PH);
     ensure_backbuffer();
@@ -398,6 +690,7 @@ static Value pointer_ev(const char *type, int x, int y) {
 PHPN_BUILTIN(__ui_poll) {
     (void)self_; (void)argc;
     int64_t timeout = phpn_to_int(argv[0]);
+    if (evq_n) return evq_pop();
     if (scripted && !XPending(dpy)) {
         /* scripted input between the real events: the next step, or how long until it is due */
         int wait = 0;
@@ -417,7 +710,7 @@ PHPN_BUILTIN(__ui_poll) {
     }
     XEvent e;
     XNextEvent(dpy, &e);
-    if (XFilterEvent(&e, None)) return PHPN_NULL;
+    if (XFilterEvent(&e, None)) return evq_pop(); /* the input method took it (preedit callbacks may have queued) */
     switch (e.type) {
     case Expose: return e.xexpose.count == 0 ? ev("expose") : PHPN_NULL;
     case ConfigureNotify:
@@ -434,7 +727,20 @@ PHPN_BUILTIN(__ui_poll) {
         }
         return PHPN_NULL;
     case ClientMessage:
-        if ((Atom)e.xclient.data.l[0] == wm_delete) return ev("close");
+        if (e.xclient.message_type != a_xdnd_enter && e.xclient.message_type != a_xdnd_position &&
+            e.xclient.message_type != a_xdnd_leave && e.xclient.message_type != a_xdnd_drop) {
+            if ((Atom)e.xclient.data.l[0] == wm_delete) return ev("close");
+            return PHPN_NULL;
+        }
+        return dnd_message(&e.xclient);
+    case SelectionNotify:
+        if (e.xselection.selection == a_xdnd_selection) return dnd_data(&e.xselection);
+        return PHPN_NULL;
+    case FocusIn:
+        if (xic && ime_h > 0) XSetICFocus(xic);
+        return PHPN_NULL;
+    case FocusOut:
+        if (xic) XUnsetICFocus(xic);
         return PHPN_NULL;
     case SelectionRequest: clip_answer(&e.xselectionrequest); return PHPN_NULL;
     case SelectionClear: return PHPN_NULL; /* another app owns the clipboard now */
@@ -463,6 +769,8 @@ PHPN_BUILTIN(__ui_poll) {
         KeySym ks = 0;
         Status st = 0;
         int n = xic ? Xutf8LookupString(xic, &e.xkey, buf, sizeof buf - 1, &ks, &st) : XLookupString(&e.xkey, buf, sizeof buf - 1, &ks, NULL);
+        if (xic && st == XBufferOverflow) n = 0;
+        if (xic && st == XLookupChars) ks = NoSymbol; /* committed text from the input method */
         if (ks == XK_F11) { toggle_fullscreen(); return PHPN_NULL; }
         bool ctrl = e.xkey.state & ControlMask, alt = e.xkey.state & Mod1Mask;
         const char *kn = key_name(ks);
@@ -491,6 +799,9 @@ PHPN_BUILTIN(__ui_close) {
     ui_clipboard_set_hook = NULL;
     ui_clipboard_get_hook = NULL;
     ui_cursor_hook = NULL;
+    ui_ime_hook = NULL;
+    if (xic) { XDestroyIC(xic); xic = NULL; }
+    if (xim) { XCloseIM(xim); xim = NULL; }
     if (dpy) { XDestroyWindow(dpy, win); XCloseDisplay(dpy); dpy = NULL; }
     return PHPN_NULL;
 }

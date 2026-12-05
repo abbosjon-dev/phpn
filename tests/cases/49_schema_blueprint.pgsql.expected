@@ -1,0 +1,99 @@
+migrations: 2026_01_01_000001_create_users_table#1, 2026_01_01_000002_create_posts_table#1, 2026_01_02_000001_add_rating_to_posts_table#1
+hasTable: [true,true,false]
+hasColumn: [true,true,false,false]
+hasColumns: [true,false]
+columns: id user_id title slug body views published price meta due created_at updated_at deleted_at rating category editor_id
+
+-- pgsql schema
+  id bigint null=NO default='nextval(\'posts_id_seq\'::regclass)'
+  user_id bigint null=NO default=NULL
+  title character varying null=NO default=NULL
+  slug character varying null=NO default=NULL
+  body text null=YES default=NULL
+  views integer null=NO default='0'
+  published boolean null=NO default='false'
+  price numeric null=NO default='0'
+  meta jsonb null=YES default=NULL
+  due date null=YES default=NULL
+  created_at bigint null=YES default=NULL
+  updated_at bigint null=YES default=NULL
+  deleted_at bigint null=YES default=NULL
+  rating real null=NO default='0'
+  category character varying null=YES default=NULL
+  editor_id bigint null=YES default=NULL
+  indexes: posts_category_index posts_pkey posts_slug_unique posts_user_id_created_at_index
+types: {"id":"pk","user_id":"int","title":"text","slug":"text","body":"text","views":"int","published":"bool","price":"float","meta":"json","due":"text","created_at":"int","updated_at":"int","deleted_at":"int","rating":"float","category":"text","editor_id":"int"}
+
+-- defaults and casts
+user: {"id":1,"name":"Ann","email":"ann@example.com","role":"reader","created_at":1000,"updated_at":1000}
+post: {"id":1,"user_id":1,"title":"Hello","slug":"hello","body":null,"views":0,"published":false,"price":9.5,"meta":{"tags":["a","b"]},"due":null,"rating":0,"category":null,"editor_id":null,"created_at":1000,"updated_at":1000,"deleted_at":null}
+row: {"id":1,"user_id":1,"title":"Hello","slug":"hello","body":null,"views":0,"published":false,"price":9.5,"meta":{"tags":["a","b"]},"due":null,"created_at":1000,"updated_at":1000,"deleted_at":null,"rating":0,"category":null,"editor_id":null}
+
+-- constraints
+duplicate slug: blocked
+duplicate email: blocked
+unknown user_id: blocked
+enum value: blocked
+missing title: blocked
+null body: ok
+posts: 4 editor: [null,null,1,null]
+after deleting Ann (cascade / set null): 2 editor: [null,null]
+
+-- Schema::table
+columns: id user_id title slug content views published price meta created_at updated_at deleted_at rating category editor_id published_at lang
+indexes: posts_category_index posts_slug_unique posts_user_id_created_at_index
+new row: {"id":6,"user_id":4,"title":"By Bob","slug":"by-bob","content":null,"views":0,"published":false,"price":0,"meta":null,"created_at":1000,"updated_at":1000,"deleted_at":null,"rating":0,"category":null,"editor_id":null,"published_at":null,"lang":null}
+SQLSTATE[23503]: Foreign key violation: 7 ERROR:  insert or update on table "posts" violates foreign key constraint "posts_views_foreign"
+DETAIL:  Key (views)=(0) is not present in table "users".
+foreign key broken(user_id): the referenced table is missing (->on('users') or ->constrained())
+
+-- rename / drop
+useCurrent: true abc
+[false,true] code uuid seen
+dropped: false
+drop missing: error
+
+-- old API still works
+[{"id":1,"name":"x","done":false,"created_at":null,"updated_at":null}] id name done created_at updated_at
+
+-- SQL for other drivers
+[sqlite]
+  CREATE TABLE "posts" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "user_id" INTEGER NOT NULL, "title" VARCHAR(200) NOT NULL, "body" TEXT NULL, "views" INTEGER NOT NULL DEFAULT 0, "published" BOOLEAN NOT NULL DEFAULT 0, "price" DECIMAL(10, 2) NOT NULL DEFAULT 1.5, "meta" JSON TEXT NULL, "status" VARCHAR(255) NOT NULL DEFAULT 'draft' CHECK ("status" IN ('draft', 'it''s live')), "position" INTEGER NOT NULL DEFAULT 0, "seen_at" TIMESTAMP NOT NULL DEFAULT (strftime('%s','now')), "created_at" TIMESTAMP NULL, "updated_at" TIMESTAMP NULL, "deleted_at" TIMESTAMP NULL, FOREIGN KEY ("user_id") REFERENCES "users" ("id") ON DELETE CASCADE);
+  CREATE UNIQUE INDEX "posts_slug_unique" ON "posts" ("slug");
+  CREATE INDEX "posts_user_id_created_at_index" ON "posts" ("user_id", "created_at")
+[pgsql]
+  CREATE TABLE "posts" ("id" BIGSERIAL PRIMARY KEY, "user_id" BIGINT NOT NULL, "title" VARCHAR(200) NOT NULL, "body" TEXT NULL, "views" INTEGER NOT NULL DEFAULT 0, "published" BOOLEAN NOT NULL DEFAULT FALSE, "price" DECIMAL(10, 2) NOT NULL DEFAULT 1.5, "meta" JSONB NULL, "status" VARCHAR(255) NOT NULL DEFAULT 'draft' CHECK ("status" IN ('draft', 'it''s live')), "position" INTEGER NOT NULL DEFAULT 0, "seen_at" BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)::BIGINT), "created_at" BIGINT NULL, "updated_at" BIGINT NULL, "deleted_at" BIGINT NULL, CONSTRAINT "posts_user_id_foreign" FOREIGN KEY ("user_id") REFERENCES "users" ("id") ON DELETE CASCADE);
+  CREATE UNIQUE INDEX "posts_slug_unique" ON "posts" ("slug");
+  CREATE INDEX "posts_user_id_created_at_index" ON "posts" ("user_id", "created_at")
+[mysql]
+  CREATE TABLE `posts` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, `user_id` BIGINT UNSIGNED NOT NULL, `title` VARCHAR(200) NOT NULL, `body` TEXT NULL, `views` INT NOT NULL DEFAULT 0, `published` TINYINT(1) NOT NULL DEFAULT 0, `price` DECIMAL(10, 2) NOT NULL DEFAULT 1.5, `meta` JSON NULL, `status` ENUM('draft', 'it''s live') NOT NULL DEFAULT 'draft', `position` INT UNSIGNED NOT NULL DEFAULT 0, `seen_at` BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()), `created_at` BIGINT NULL, `updated_at` BIGINT NULL, `deleted_at` BIGINT NULL, CONSTRAINT `posts_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE);
+  CREATE UNIQUE INDEX `posts_slug_unique` ON `posts` (`slug`);
+  CREATE INDEX `posts_user_id_created_at_index` ON `posts` (`user_id`, `created_at`)
+[pgsql alter]
+  DROP INDEX "posts_slug_unique";
+  DROP INDEX "posts_user_id_created_at_index";
+  ALTER TABLE "posts" DROP CONSTRAINT "posts_user_id_foreign";
+  ALTER TABLE "posts" RENAME COLUMN "body" TO "content";
+  ALTER TABLE "posts" DROP COLUMN "views";
+  ALTER TABLE "posts" DROP COLUMN "meta";
+  ALTER TABLE "posts" ADD COLUMN "category_id" BIGINT NULL;
+  ALTER TABLE "posts" ADD PRIMARY KEY ("id", "user_id");
+  ALTER TABLE "posts" ADD CONSTRAINT "posts_owner_fk" FOREIGN KEY ("owner_id") REFERENCES "people" ("uid") ON DELETE RESTRICT ON UPDATE CASCADE;
+  ALTER TABLE "posts" ADD CONSTRAINT "posts_category_id_foreign" FOREIGN KEY ("category_id") REFERENCES "categories" ("id") ON DELETE SET NULL
+[mysql alter]
+  ALTER TABLE `posts` DROP INDEX `posts_slug_unique`;
+  ALTER TABLE `posts` DROP INDEX `posts_user_id_created_at_index`;
+  ALTER TABLE `posts` DROP FOREIGN KEY `posts_user_id_foreign`;
+  ALTER TABLE `posts` RENAME COLUMN `body` TO `content`;
+  ALTER TABLE `posts` DROP COLUMN `views`;
+  ALTER TABLE `posts` DROP COLUMN `meta`;
+  ALTER TABLE `posts` ADD COLUMN `category_id` BIGINT UNSIGNED NULL;
+  ALTER TABLE `posts` ADD PRIMARY KEY (`id`, `user_id`);
+  ALTER TABLE `posts` ADD CONSTRAINT `posts_owner_fk` FOREIGN KEY (`owner_id`) REFERENCES `people` (`uid`) ON DELETE RESTRICT ON UPDATE CASCADE;
+  ALTER TABLE `posts` ADD CONSTRAINT `posts_category_id_foreign` FOREIGN KEY (`category_id`) REFERENCES `categories` (`id`) ON DELETE SET NULL
+[sqlite alter] ALTER TABLE "posts" ADD COLUMN "user_id" INTEGER NULL REFERENCES "users" ("id")
+Schema: unsupported database driver 'oracle' (sqlite, pgsql, mysql)
+
+-- rollback
+rolled back: 2026_01_02_000001_add_rating_to_posts_table, 2026_01_01_000002_create_posts_table, 2026_01_01_000001_create_users_table
+tables left: [false,false,true]

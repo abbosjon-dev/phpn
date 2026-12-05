@@ -1,0 +1,35 @@
+-- migrate on connect
+status: create_authors_table:1, create_books_table:1, alter_books_table:1, drop_author_id_from_books_table:1
+books: id title page_count rating lang
+
+-- rollback --step=2
+rolled back: drop_author_id_from_books_table, alter_books_table
+status: create_authors_table:1, create_books_table:1, alter_books_table:-, drop_author_id_from_books_table:-
+books: id title pages rating author_id isbn | indexes: books_isbn_index
+
+-- migrate (step: one batch each)
+ran: alter_books_table, drop_author_id_from_books_table
+status: create_authors_table:1, create_books_table:1, alter_books_table:2, drop_author_id_from_books_table:3 last batch: 3
+books: id title page_count rating lang | indexes: -
+rows kept: [{"id":1,"title":"Alpha","page_count":120,"rating":4,"lang":"en"},{"id":2,"title":"Beta","page_count":80,"rating":3,"lang":"en"}]
+longer title + decimal rating: 120 4.5
+author deleted (no foreign key now): 2 books
+
+-- rollback (last batch only)
+rolled back: drop_author_id_from_books_table
+books: id title page_count rating lang author_id
+rows: [{"id":1,"title":"Alpha","page_count":120,"rating":4,"lang":"en","author_id":null},{"id":2,"title":"Beta","page_count":80,"rating":3,"lang":"en","author_id":null}]
+nullOnDelete from down(): null
+rolled back: alter_books_table
+books: id title pages rating author_id isbn | indexes: books_isbn_index
+rows: [{"id":1,"title":"Alpha","pages":120,"rating":4,"author_id":null,"isbn":null},{"id":2,"title":"Beta","pages":80,"rating":3,"author_id":null,"isbn":null}]
+title is VARCHAR(50) again: yes
+status: create_authors_table:1, create_books_table:1, alter_books_table:-, drop_author_id_from_books_table:-
+
+-- reset / refresh
+reset: create_books_table, create_authors_table
+tables after reset: [false,false,true] status: create_authors_table:-, create_books_table:-, alter_books_table:-, drop_author_id_from_books_table:-
+migrate: create_authors_table, create_books_table, alter_books_table, drop_author_id_from_books_table batch: 1
+refresh: create_authors_table, create_books_table, alter_books_table, drop_author_id_from_books_table authors: 0 status: create_authors_table:1, create_books_table:1, alter_books_table:1, drop_author_id_from_books_table:1
+rollback --step=10: drop_author_id_from_books_table, alter_books_table, create_books_table, create_authors_table | again: -
+fresh: create_authors_table, create_books_table, alter_books_table, drop_author_id_from_books_table status: create_authors_table:1, create_books_table:1, alter_books_table:1, drop_author_id_from_books_table:1
