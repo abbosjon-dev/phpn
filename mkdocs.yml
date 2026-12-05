@@ -35,6 +35,10 @@ nav:
       - Installation and first program: getting-started.md
       - Commands (CLI): cli.md
       - Project structure: project.md
+  - Tutorials:
+      - Blog: tutorials/blog.md
+      - Chat: tutorials/chat.md
+      - Admin panel (make:crud): tutorials/crud.md
   - Language:
       - PHP support: language/php.md
       - Standard library: language/stdlib.md

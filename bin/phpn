@@ -13,6 +13,7 @@ phpn — a tool that compiles PHP code into native programs (Linux, Windows, mac
 
 Project:
   phpn new <name>               New project: main.php, server.php, app/, views/, lang/
+  phpn new <name> --template X  New project from a template: blank, blog, chat, crud, api (phpn new --list)
   phpn make:page <Name>         views/pages/Name.tpl       (UI page)
   phpn make:component <Name>    views/components/Name.tpl  (UI component)
   phpn make:view <Name>         views/web/Name.tpl         (HTML template)
@@ -29,6 +30,8 @@ Project:
   phpn db:seed [dir] [--class X] [--db path]   Run database/seeders/DatabaseSeeder.php (or --class UserSeeder)
   phpn make:factory <Name>      database/factories/NameFactory.php (Post::factory()->count(3)->create())
   phpn make:seeder <Name>       database/seeders/NameSeeder.php    (phpn db:seed --class=NameSeeder)
+  phpn make:crud <Name> field:type ...   Resource: migration, model, factory, API controller + routes, app pages, test
+                                (types: string text integer decimal boolean date email; name:string? = nullable)
 
 Run and build (defaults to main.php if no file is given):
   phpn run [file.php] [args...]                 Build and run
@@ -813,13 +816,42 @@ try {
             break;
 
         case 'new':
-            $dir = array_shift($args) ?? fail("phpn new <name>");
-            $files = Phpn\Scaffold::project($dir);
-            echo "Project created: $dir\n";
+            $dir = null;
+            $template = 'blank';
+            while ($args) {
+                $a = array_shift($args);
+                if ($a === '--list') {
+                    foreach (Phpn\Scaffold::templates() as $t => $desc) {
+                        printf("  %-7s %s\n", $t, $desc);
+                    }
+                    exit(0);
+                } elseif ($a === '--template' || $a === '-t') {
+                    $template = array_shift($args) ?? fail("$a requires a value (phpn new --list)");
+                } elseif (str_starts_with($a, '--template=')) {
+                    $template = substr($a, 11);
+                } elseif ($dir === null && !str_starts_with($a, '-')) {
+                    $dir = $a;
+                } else {
+                    fail("unknown argument: $a");
+                }
+            }
+            $dir ?? fail("phpn new <name> [--template blank|blog|chat|crud|api]   (phpn new --list)");
+            $files = Phpn\Scaffold::project($dir, $template);
+            echo "Project created: $dir" . ($template !== 'blank' ? " (template: $template)" : '') . "\n";
             foreach ($files as $f) {
                 echo '  ', substr($f, strlen($dir) + 1), "\n";
             }
-            echo "\n  cd $dir\n  phpn run              # app\n  phpn run server.php   # server\n";
+            echo "\n  cd $dir\n";
+            foreach (Phpn\Scaffold::templateInfo($template)['next'] ?? ['phpn run              # app', 'phpn run server.php   # server'] as $line) {
+                echo "  $line\n";
+            }
+            break;
+
+        case 'make:crud':
+            $name = array_shift($args) ?? fail("phpn make:crud <Name> field:type ...  (e.g. phpn make:crud Product name:string price:decimal)");
+            foreach (Phpn\Scaffold::crud($name, $args, projectDir()) as $rel) {
+                echo str_contains($rel, ' (') ? 'Updated: ' : 'Created: ', $rel, "\n";
+            }
             break;
 
         case 'make:page':

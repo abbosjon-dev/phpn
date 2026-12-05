@@ -39,6 +39,19 @@ jobs:
             php bin/phpn check "$f"
           done
           (cd examples/project && php ../../bin/phpn install && php ../../bin/phpn run main.php)
+      - name: Project templates (phpn new --template, phpn make:crud)
+        run: |
+          phpn="$GITHUB_WORKSPACE/bin/phpn"
+          php "$phpn" new --list
+          for t in blank blog chat crud api; do
+            echo "::group::template $t"
+            php "$phpn" new "$RUNNER_TEMP/tpl/$t" --template "$t"
+            (cd "$RUNNER_TEMP/tpl/$t" && php "$phpn" test && php "$phpn" build server.php -o "$RUNNER_TEMP/tpl/$t-server")
+            echo "::endgroup::"
+          done
+          cd "$RUNNER_TEMP/tpl/crud"
+          php "$phpn" make:crud Customer name:string email:email 'phone:string?' vip:boolean 'since:date?'
+          php "$phpn" test Customer
       - name: VS Code extension
         run: node --check editors/vscode/extension.js
 

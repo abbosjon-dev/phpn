@@ -887,6 +887,10 @@ final class TplCompiler
             . "        \$__c->__key = \$__k;\n        \$__c->__slot = \$__slot;\n" . $assign
             . "        return \$__c->__render();\n    }\n\n";
         $c .= "    public function __mount(): void\n    {\n";
+        // stores first: a {state} initializer may read one ({state $f = form(...)->fill($store->row($id))})
+        foreach ($state ? $uses : [] as $k => $cls) {
+            $c .= "        \$this->$k = \\Phpn\\View\\Host::\$cur->store(\\" . $this->proj->fqcn($cls) . "::class);\n";
+        }
         foreach ($state as $k => $v) {
             $c .= "        \$this->$k = " . $this->e($v) . ";\n";
         }

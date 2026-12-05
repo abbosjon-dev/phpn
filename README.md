@@ -18,6 +18,7 @@ bin/phpn run examples/tasks/server.php     # server (http://localhost:8080)
 bin/phpn apk examples/tasks/main.php       # Android APK
 bin/phpn build examples/tasks --target web -o dist/index.html   # browser (WebAssembly)
 bin/phpn new my-app                        # new project
+bin/phpn new my-blog --template blog       # or: chat, crud, api (phpn new --list)
 ```
 
 Requirements: PHP 8.1+, GCC or Clang. Details: [Installation](docs/getting-started.md).
@@ -199,6 +200,7 @@ Details, memory use and caveats: [Performance](docs/internals/performance.md).
 | Section | Pages |
 |---|---|
 | Getting started | [Installation](docs/getting-started.md) · [Commands](docs/cli.md) · [Project structure](docs/project.md) |
+| Tutorials | [Blog](docs/tutorials/blog.md) · [Chat](docs/tutorials/chat.md) · [Admin panel (make:crud)](docs/tutorials/crud.md) |
 | Language | [PHP support](docs/language/php.md) · [Standard library](docs/language/stdlib.md) · [Limitations](docs/language/limitations.md) |
 | UI | [Templates](docs/ui/templates.md) · [Widgets](docs/ui/widgets.md) · [State](docs/ui/state.md) · [Forms](docs/ui/forms.md) · [Navigation](docs/ui/navigation.md) · [Gestures](docs/ui/gestures.md) · [i18n](docs/ui/i18n.md) · [Phpn\Ui](docs/ui/phpn-ui.md) |
 | Network | [HTTP client](docs/network/http.md) · [Offline queue](docs/network/queue.md) · [WebSocket](docs/network/websocket.md) · [HTTPS](docs/network/tls.md) |

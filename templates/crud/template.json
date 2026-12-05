@@ -1,0 +1,11 @@
+{
+    "description": "CRUD: an admin app over a JSON API; phpn make:crud Model field:type ... adds a resource (the template starts with Product)",
+    "crud": ["Product name:string price:decimal stock:integer description:text? active:boolean"],
+    "next": [
+        "phpn migrate --seed        # demo products",
+        "phpn run server.php        # API: http://localhost:8080/api/products",
+        "phpn run                   # the admin app",
+        "phpn make:crud Customer name:string email:email phone:string? vip:boolean",
+        "phpn test"
+    ]
+}

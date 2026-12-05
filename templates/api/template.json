@@ -1,0 +1,10 @@
+{
+    "description": "API: a JSON-only server (projects and tasks) with resources, form request validation, token auth and tests",
+    "next": [
+        "phpn migrate --seed        # demo data",
+        "phpn run server.php        # http://localhost:8080/api",
+        "curl localhost:8080/api/projects",
+        "curl -H 'Authorization: Bearer dev-token' -d '{\"name\": \"Launch\"}' localhost:8080/api/projects",
+        "phpn test"
+    ]
+}

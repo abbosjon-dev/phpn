@@ -76,6 +76,9 @@ function increment(): void
 
 ## Next
 
+Start from a template instead of an empty project: `phpn new --list` shows them, `phpn new my-blog --template blog` creates one (`blank`, `blog`, `chat`, `crud`, `api`).
+
+- Tutorials: [Blog](tutorials/blog.md) · [Chat](tutorials/chat.md) · [Admin panel (make:crud)](tutorials/crud.md)
 - [Project structure](project.md) — how a full app is organized
 - [Templates](ui/templates.md) — `.tpl` syntax
 - [Server](server/server.md) — `server.php`, controllers

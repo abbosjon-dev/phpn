@@ -1,0 +1,51 @@
+<?php
+
+namespace App\Controllers;
+
+use App\Models\Comment;
+use App\Models\Post;
+use App\Models\Tag;
+use Phpn\Http\Request;
+
+/** JSON API for the reader app (main.php): /api/posts, /api/posts/{slug}, comments, tags */
+class ApiController
+{
+    // GET /api/posts?page=2&tag=php -> {"data": [...summaries], "page": 2, "perPage": 5, "total": 12, "lastPage": 3}
+    public function posts(int $page = 1, string $tag = ''): array
+    {
+        $query = Post::live()->with('tags');
+        if ($tag !== '') {
+            $t = Tag::where('slug', $tag)->first();
+            $query = $t === null ? $query->where('id', 0) : $t->posts()->where('published', true)->latest('published_at')->with('tags');
+        }
+        $p = $query->paginate($page, Post::PER_PAGE);
+        return ['data' => array_map(fn (Post $post) => $post->summary(), $p->data)] + $p->toArray();
+    }
+
+    // GET /api/posts/welcome -> the post with its markdown body, rendered html and comments
+    public function post(string $slug): ?array
+    {
+        $post = Post::bySlug($slug);
+        if ($post === null) {
+            return null;
+        }
+        return $post->summary() + [
+            'body' => $post->body,
+            'html' => $post->html(),
+            'comments' => array_map(fn (Comment $c) => $c->toArray(), $post->comments()->get()),
+        ];
+    }
+
+    // POST /api/posts/welcome/comments {"author": "Ann", "body": "..."} -> 201, 422 with errors
+    public function comment(string $slug, Request $r): ?Comment
+    {
+        $post = Post::bySlug($slug);
+        return $post === null ? null : $post->comments()->create(Comment::fillable($r->all()));
+    }
+
+    // GET /api/tags
+    public function tags(): array
+    {
+        return array_map(fn (Tag $t) => ['name' => $t->name, 'slug' => $t->slug], Tag::query()->orderBy('name')->get());
+    }
+}

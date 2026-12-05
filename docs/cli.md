@@ -3,6 +3,9 @@
 | Command | Purpose |
 |---|---|
 | `phpn new <name>` | New project: `main.php`, `server.php`, `app/`, `views/`, `lang/` → [Project](project.md) |
+| `phpn new <name> --template <t>` | Start from a template: `blank`, `blog`, `chat`, `crud`, `api` → [Tutorials](tutorials/blog.md) |
+| `phpn new --list` | List the templates |
+| `phpn make:crud <Model> field:type ...` | Migration, model, factory, controller, API routes, list and form pages, test (types: `string`, `email`, `text`, `integer`, `decimal`, `boolean`, `date`; `?` = nullable) → [Admin panel](tutorials/crud.md) |
 | `phpn make:page <Name>` | `views/pages/Name.tpl` |
 | `phpn make:component <Name>` | `views/components/Name.tpl` |
 | `phpn make:view <Name>` | `views/web/Name.tpl` (HTML) |

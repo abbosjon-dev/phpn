@@ -1,0 +1,9 @@
+{
+    "description": "Blog: server-rendered HTML (markdown posts, tags, comments, admin, pagination, RSS) + a native reader app",
+    "next": [
+        "phpn migrate --seed        # demo posts",
+        "phpn run server.php        # http://localhost:8080  (admin: /admin, admin / secret)",
+        "phpn run                   # the reader app (uses the server's /api)",
+        "phpn test"
+    ]
+}
