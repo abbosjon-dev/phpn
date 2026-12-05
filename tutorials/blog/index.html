@@ -1,0 +1,2916 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A compiler that turns PHP code into native programs">
+      
+      
+      
+      
+        <link rel="prev" href="../../project/">
+      
+      
+        <link rel="next" href="../chat/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Blog - phpn</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="deep-purple" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#tutorial-a-blog" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="phpn" class="md-header__button md-logo" aria-label="phpn" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            phpn
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Blog
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="deep-purple" data-md-color-accent="indigo"  aria-label="Dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="deep-purple" data-md-color-accent="indigo"  aria-label="Light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/abbosjon-dev/phpn" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    abbosjon-dev/phpn
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="phpn" class="md-nav__button md-logo" aria-label="phpn" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    phpn
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/abbosjon-dev/phpn" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    abbosjon-dev/phpn
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation and first program
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Commands (CLI)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../project/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project structure
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorials
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Tutorials
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Blog
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Blog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-create-the-project" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Create the project
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-the-data-posts-tags-comments" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. The data: posts, tags, comments
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-markdown" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Markdown
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-pages-and-pagination" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Pages and pagination
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-comments-a-form-with-validation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Comments: a form with validation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-the-admin-area" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. The admin area
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-rss" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. RSS
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8-the-json-api-and-the-reader-app" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. The JSON API and the reader app
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#9-tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        9. Tests
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#10-ship-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        10. Ship it
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../chat/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Chat
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../crud/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Admin panel (make:crud)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Language
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Language
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/php/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    PHP support
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/stdlib/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standard library
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/limitations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UI
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    UI
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Templates (.tpl)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/widgets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Widgets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/state/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State and stores
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/forms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/navigation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Navigation and animation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/gestures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Gestures
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/i18n/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Internationalization (i18n)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/notifications/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Notifications
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/phpn-ui/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Low level (Phpn\Ui)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Network
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Network
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/http/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTTP client
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/queue/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Offline queue
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/sync/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Offline-first sync
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/websocket/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    WebSocket
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/tls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTTPS (TLS)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Server
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    server.php
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/http-server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTTP server (PHP API)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/database/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Database
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/auth/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Authentication and security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/queue-jobs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Background jobs (queue)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/scheduler/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task scheduler
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/push/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Push notifications
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/mail/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mail
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Platforms
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/linux/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Linux
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/android/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Android
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/windows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Windows
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/macos/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    macOS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/ios/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    iOS (experimental)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/web/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Web (WebAssembly)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platform-screenshots/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Screenshots (every platform)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deploy
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Deploy
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Servers (Docker, systemd, SSH)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/stores/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    App stores and desktop packages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/updates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Automatic updates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tools
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Tools
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/hot-reload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Hot reload
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/testing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/errors/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Errors and stack traces
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/packages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Packages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/editor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Editor and CI
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Internals
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Internals
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../internals/architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../internals/runtime/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Runtime
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../internals/modules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Modules
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../internals/performance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-create-the-project" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Create the project
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-the-data-posts-tags-comments" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. The data: posts, tags, comments
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-markdown" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Markdown
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-pages-and-pagination" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Pages and pagination
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-comments-a-form-with-validation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Comments: a form with validation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-the-admin-area" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. The admin area
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-rss" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. RSS
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8-the-json-api-and-the-reader-app" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. The JSON API and the reader app
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#9-tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        9. Tests
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#10-ship-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        10. Ship it
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="tutorial-a-blog">Tutorial: a blog<a class="headerlink" href="#tutorial-a-blog" title="Permanent link">&para;</a></h1>
+<p>Build a blog with server-rendered HTML pages — Markdown posts, tags, comments, an admin area, pagination and an RSS
+feed — and a native reader app (desktop, Android, web) that reads the same posts through a JSON API. Everything is
+PHP, compiled by phpn into one server binary and one app.</p>
+<p><img alt="The blog in a browser" src="../../screenshots/tutorial-blog-web.png" /></p>
+<h2 id="1-create-the-project">1. Create the project<a class="headerlink" href="#1-create-the-project" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code>phpn<span class="w"> </span>new<span class="w"> </span>myblog<span class="w"> </span>--template<span class="w"> </span>blog
+<span class="nb">cd</span><span class="w"> </span>myblog
+phpn<span class="w"> </span>migrate<span class="w"> </span>--seed<span class="w">        </span><span class="c1"># blog.db: a welcome post, 11 demo posts, tags, comments, one draft</span>
+phpn<span class="w"> </span>run<span class="w"> </span>server.php<span class="w">        </span><span class="c1"># http://localhost:8080</span>
+</code></pre></div>
+<p><code>phpn new --list</code> shows every template. The project has the usual layout (<a href="../../project/">Project structure</a>):</p>
+<div class="highlight"><pre><span></span><code>myblog/
+├── server.php                  routes: pages, admin, RSS, /api
+├── main.php                    the reader app
+├── app/Models/                 Post, Tag, Comment
+├── app/Controllers/            BlogController, AdminController, FeedController, ApiController
+├── app/Support/Markdown.php    Markdown → HTML (server) and → blocks (app)
+├── app/Http/AdminAuth.php      the admin password
+├── views/web/                  HTML templates (Layout, Index, Post, admin/Posts, admin/Form)
+├── views/pages/, components/   the app's screens
+├── database/                   migration, factories, seeder
+└── tests/                      MarkdownTest, BlogTest, ApiTest, AppTest
+</code></pre></div>
+<h2 id="2-the-data-posts-tags-comments">2. The data: posts, tags, comments<a class="headerlink" href="#2-the-data-posts-tags-comments" title="Permanent link">&para;</a></h2>
+<p>One migration creates the tables (<code>database/migrations/…_create_blog_tables.php</code>). Tags are many-to-many through
+<code>post_tag</code>; comments belong to a post and go when it is deleted:</p>
+<div class="highlight"><pre><span></span><code><span class="x">Schema::create('post_tag', function (Blueprint $t) {</span>
+<span class="x">    $t-&gt;foreignId('post_id')-&gt;constrained()-&gt;cascadeOnDelete();</span>
+<span class="x">    $t-&gt;foreignId('tag_id')-&gt;constrained()-&gt;cascadeOnDelete();</span>
+<span class="x">    $t-&gt;primary(['post_id', 'tag_id']);</span>
+<span class="x">});</span>
+</code></pre></div>
+<p>The model declares the relations and the rules (<code>app/Models/Post.php</code>):</p>
+<div class="highlight"><pre><span></span><code><span class="x">class Post extends Model</span>
+<span class="x">{</span>
+<span class="x">    const RULES = ['title' =&gt; 'required|string|max:200', 'body' =&gt; 'required|string', 'slug' =&gt; 'required|max:220'];</span>
+<span class="x">    const FILLABLE = ['title', 'body', 'published'];</span>
+
+<span class="x">    public string $title = '';</span>
+<span class="x">    public string $slug = '';</span>
+<span class="x">    public string $body = '';</span>
+<span class="x">    public bool $published = false;</span>
+<span class="x">    public ?int $published_at = null;</span>
+
+<span class="x">    public function tags(): ModelQuery</span>
+<span class="x">    {</span>
+<span class="x">        return $this-&gt;belongsToMany(Tag::class)-&gt;orderBy('name');</span>
+<span class="x">    }</span>
+
+<span class="x">    public function comments(): ModelQuery</span>
+<span class="x">    {</span>
+<span class="x">        return $this-&gt;hasMany(Comment::class)-&gt;oldest();</span>
+<span class="x">    }</span>
+
+<span class="x">    public static function live(): ModelQuery            // published posts, newest first</span>
+<span class="x">    {</span>
+<span class="x">        return Post::where('published', true)-&gt;latest('published_at');</span>
+<span class="x">    }</span>
+<span class="x">}</span>
+</code></pre></div>
+<p><code>$post-&gt;syncTags('php, Native apps')</code> creates missing tags and calls <code>$post-&gt;tags()-&gt;sync([...])</code>. See
+<a href="../../server/database/#many-to-many">Database</a> for the relation API.</p>
+<h2 id="3-markdown">3. Markdown<a class="headerlink" href="#3-markdown" title="Permanent link">&para;</a></h2>
+<p>There is no Markdown library to install: <code>app/Support/Markdown.php</code> is a small renderer in plain PHP (headings,
+paragraphs, <code>**bold**</code>, <code>*italic*</code>, <code>`code`</code>, links, images, lists, quotes, code blocks, rules). It escapes raw
+HTML and only allows <code>http(s)</code>, <code>mailto</code> and relative link targets, so comments and posts cannot inject scripts.</p>
+<div class="highlight"><pre><span></span><code><span class="x">Markdown::toHtml("# Hello\n\nSome **bold** text");   // &lt;h1&gt;Hello&lt;/h1&gt;\n&lt;p&gt;Some &lt;strong&gt;bold&lt;/strong&gt; text&lt;/p&gt;</span>
+<span class="x">Markdown::blocks($post-&gt;body);                       // [['type' =&gt; 'heading', 'level' =&gt; 1, 'text' =&gt; 'Hello'], ...]</span>
+<span class="x">Markdown::excerpt($post-&gt;body, 160);                 // the first paragraph as plain text</span>
+</code></pre></div>
+<p>The server uses <code>toHtml()</code>; the app draws <code>blocks()</code> with widgets. <code>tests/MarkdownTest.php</code> pins the output.</p>
+<h2 id="4-pages-and-pagination">4. Pages and pagination<a class="headerlink" href="#4-pages-and-pagination" title="Permanent link">&para;</a></h2>
+<p><code>server.php</code> maps URLs to controllers:</p>
+<div class="highlight"><pre><span></span><code><span class="x">$server-&gt;get('/', [BlogController::class, 'index']);</span>
+<span class="x">$server-&gt;get('/posts/{slug}', [BlogController::class, 'show']);</span>
+<span class="x">$server-&gt;post('/posts/{slug}/comments', [BlogController::class, 'comment']);</span>
+<span class="x">$server-&gt;get('/tags/{slug}', [BlogController::class, 'tag']);</span>
+<span class="x">$server-&gt;get('/feed.xml', [FeedController::class, 'rss']);</span>
+</code></pre></div>
+<p><code>index()</code> hands a <a href="../../server/database/#pagination"><code>Paginator</code></a> to the template — five posts per page,
+their tags loaded with one extra query (<code>with('tags')</code>):</p>
+<div class="highlight"><pre><span></span><code><span class="x">public function index(int $page = 1): Response</span>
+<span class="x">{</span>
+<span class="x">    return view('web/Index', [</span>
+<span class="x">        'title' =&gt; 'My blog', 'heading' =&gt; '', 'base' =&gt; '/',</span>
+<span class="x">        'posts' =&gt; Post::live()-&gt;with('tags')-&gt;paginate($page, Post::PER_PAGE),</span>
+<span class="x">    ]);</span>
+<span class="x">}</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="cp">{</span><span class="nf">foreach</span> <span class="nv">$posts</span><span class="o">-&gt;</span><span class="na">data</span> <span class="na">as</span> <span class="nv">$post</span><span class="cp">}</span>
+<span class="x">  &lt;article&gt;</span>
+<span class="x">    &lt;h2&gt;&lt;a href="/posts/</span><span class="cp">{</span><span class="nv">$post</span><span class="o">-&gt;</span><span class="na">slug</span><span class="cp">}</span><span class="x">"&gt;</span><span class="cp">{</span><span class="nv">$post</span><span class="o">-&gt;</span><span class="na">title</span><span class="cp">}</span><span class="x">&lt;/a&gt;&lt;/h2&gt;</span>
+<span class="x">    &lt;div class="meta"&gt;</span><span class="cp">{</span><span class="nv">$post</span><span class="o">-&gt;</span><span class="na">date</span><span class="o">()|</span><span class="na">date_format</span><span class="o">:</span><span class="s1">'M j, Y'</span><span class="cp">}</span>
+<span class="x">      </span><span class="cp">{</span><span class="nf">foreach</span> <span class="nv">$post</span><span class="o">-&gt;</span><span class="na">tags</span> <span class="na">as</span> <span class="nv">$tag</span><span class="cp">}</span><span class="x"> &lt;a class="tag" href="/tags/</span><span class="cp">{</span><span class="nv">$tag</span><span class="o">-&gt;</span><span class="na">slug</span><span class="cp">}</span><span class="x">"&gt;#</span><span class="cp">{</span><span class="nv">$tag</span><span class="o">-&gt;</span><span class="na">name</span><span class="cp">}</span><span class="x">&lt;/a&gt;</span><span class="cp">{</span><span class="nf">/foreach</span><span class="cp">}</span>
+<span class="x">    &lt;/div&gt;</span>
+<span class="x">    &lt;p&gt;</span><span class="cp">{</span><span class="nv">$post</span><span class="o">-&gt;</span><span class="na">excerpt</span><span class="o">()</span><span class="cp">}</span><span class="x">&lt;/p&gt;</span>
+<span class="x">  &lt;/article&gt;</span>
+<span class="cp">{</span><span class="nf">/foreach</span><span class="cp">}</span>
+<span class="x">&lt;nav class="pager"&gt;</span>
+<span class="x">  </span><span class="cp">{</span><span class="nf">if</span> <span class="nv">$posts</span><span class="o">-&gt;</span><span class="na">page</span> <span class="o">&gt;</span> <span class="m">1</span><span class="cp">}</span><span class="x">&lt;a href="</span><span class="cp">{</span><span class="nv">$base</span><span class="cp">}</span><span class="x">?page=</span><span class="cp">{</span><span class="nv">$posts</span><span class="o">-&gt;</span><span class="na">page</span> <span class="o">-</span> <span class="m">1</span><span class="cp">}</span><span class="x">"&gt;← Newer&lt;/a&gt;</span><span class="cp">{</span><span class="nf">/if</span><span class="cp">}</span>
+<span class="x">  &lt;span&gt;Page </span><span class="cp">{</span><span class="nv">$posts</span><span class="o">-&gt;</span><span class="na">page</span><span class="cp">}</span><span class="x"> of </span><span class="cp">{</span><span class="nv">$posts</span><span class="o">-&gt;</span><span class="na">lastPage</span><span class="cp">}</span><span class="x">&lt;/span&gt;</span>
+<span class="x">  </span><span class="cp">{</span><span class="nf">if</span> <span class="nv">$posts</span><span class="o">-&gt;</span><span class="na">hasMore</span><span class="o">()</span><span class="cp">}</span><span class="x">&lt;a href="</span><span class="cp">{</span><span class="nv">$base</span><span class="cp">}</span><span class="x">?page=</span><span class="cp">{</span><span class="nv">$posts</span><span class="o">-&gt;</span><span class="na">page</span> <span class="o">+</span> <span class="m">1</span><span class="cp">}</span><span class="x">"&gt;Older →&lt;/a&gt;</span><span class="cp">{</span><span class="nf">/if</span><span class="cp">}</span>
+<span class="x">&lt;/nav&gt;</span>
+</code></pre></div>
+<p>The post page prints the rendered Markdown unescaped — <code>{$post-&gt;html() nofilter}</code> — because the renderer already
+escaped it. Every other <code>{$…}</code> is HTML-escaped automatically.</p>
+<p><img alt="A post with comments" src="../../screenshots/tutorial-blog-post-web.png" /></p>
+<h2 id="5-comments-a-form-with-validation">5. Comments: a form with validation<a class="headerlink" href="#5-comments-a-form-with-validation" title="Permanent link">&para;</a></h2>
+<p>The comment form is a plain HTML <code>&lt;form method="post"&gt;</code>. The controller creates the comment through the relation;
+<code>Comment::RULES</code> are checked on create, and a failure throws an <code>HttpError</code> with a message per field. Instead of
+the JSON 422 an API would answer, the page is shown again with the errors and what the visitor typed:</p>
+<div class="highlight"><pre><span></span><code><span class="x">public function comment(string $slug, Request $r): ?Response</span>
+<span class="x">{</span>
+<span class="x">    $post = Post::bySlug($slug);</span>
+<span class="x">    if ($post === null) {</span>
+<span class="x">        return null;                                   // 404</span>
+<span class="x">    }</span>
+<span class="x">    $input = ['author' =&gt; trim((string)$r-&gt;input('author', '')), 'body' =&gt; trim((string)$r-&gt;input('body', ''))];</span>
+<span class="x">    try {</span>
+<span class="x">        $post-&gt;comments()-&gt;create(Comment::fillable($input));</span>
+<span class="x">    } catch (HttpError $e) {</span>
+<span class="x">        return $this-&gt;page($post, $input, $e-&gt;errors(), 422);</span>
+<span class="x">    }</span>
+<span class="x">    return Response::redirect("/posts/{$post-&gt;slug}#comments");</span>
+<span class="x">}</span>
+</code></pre></div>
+<h2 id="6-the-admin-area">6. The admin area<a class="headerlink" href="#6-the-admin-area" title="Permanent link">&para;</a></h2>
+<p><code>/admin</code> lists every post, drafts included, with forms to create, edit and delete. HTML forms only send <code>GET</code> and
+<code>POST</code>, so updating is <code>POST /admin/posts/{post}</code> and deleting <code>POST /admin/posts/{post}/delete</code> (with a
+<code>confirm()</code> in the browser). <code>{post}</code> is <a href="../../server/server/#route-model-binding">route model binding</a>: a missing
+post is a 404 before the controller runs.</p>
+<div class="highlight"><pre><span></span><code><span class="x">$server-&gt;group('/admin', function (Server $s) {</span>
+<span class="x">    $s-&gt;get('', [AdminController::class, 'index']);</span>
+<span class="x">    $s-&gt;get('/posts/new', [AdminController::class, 'create']);</span>
+<span class="x">    $s-&gt;post('/posts', [AdminController::class, 'store']);</span>
+<span class="x">    $s-&gt;get('/posts/{post}/edit', [AdminController::class, 'edit']);</span>
+<span class="x">    $s-&gt;post('/posts/{post}', [AdminController::class, 'update']);</span>
+<span class="x">    $s-&gt;post('/posts/{post}/delete', [AdminController::class, 'destroy']);</span>
+<span class="x">}, middleware: [AdminAuth::class]);</span>
+</code></pre></div>
+<p><code>AdminAuth</code> is a <a href="../../server/server/#middleware">middleware</a> that asks for HTTP Basic credentials — the user
+<code>ADMIN_USER</code> and password <code>ADMIN_PASSWORD</code> (default <code>admin</code> / <code>secret</code>; set your own before going online):</p>
+<div class="highlight"><pre><span></span><code><span class="nv">ADMIN_PASSWORD</span><span class="o">=</span><span class="s1">'long and secret'</span><span class="w"> </span>phpn<span class="w"> </span>run<span class="w"> </span>server.php
+</code></pre></div>
+<p><img alt="Editing a post" src="../../screenshots/tutorial-blog-admin.png" /></p>
+<h2 id="7-rss">7. RSS<a class="headerlink" href="#7-rss" title="Permanent link">&para;</a></h2>
+<p><code>FeedController::rss()</code> builds RSS 2.0 by hand: the 20 newest posts, each with its link and the rendered HTML as the
+description. Links are absolute: <code>APP_URL</code>, otherwise the request's <code>Host</code> header.</p>
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>localhost:8080/feed.xml
+</code></pre></div>
+<h2 id="8-the-json-api-and-the-reader-app">8. The JSON API and the reader app<a class="headerlink" href="#8-the-json-api-and-the-reader-app" title="Permanent link">&para;</a></h2>
+<p>The same models serve JSON for the app (<code>ApiController</code>):</p>
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span><span class="s1">'localhost:8080/api/posts?page=2'</span><span class="w">        </span><span class="c1"># {"data": [{"title", "slug", "excerpt", "date", "tags"}], "page": 2, ...}</span>
+curl<span class="w"> </span>localhost:8080/api/posts/welcome<span class="w">         </span><span class="c1"># the post: body (Markdown), html, comments</span>
+curl<span class="w"> </span>-d<span class="w"> </span><span class="s1">'{"author": "Ann", "body": "Nice!"}'</span><span class="w"> </span>localhost:8080/api/posts/welcome/comments
+</code></pre></div>
+<p>The app (<code>main.php</code>) keeps its state in <code>app/Stores/BlogStore.php</code>. Requests run with
+<a href="../../network/http/#async-requests"><code>http()-&gt;async()</code></a>, so the screen never freezes, and <code>cache: true</code> keeps the last
+answer for offline use:</p>
+<div class="highlight"><pre><span></span><code><span class="x">public function more(): void</span>
+<span class="x">{</span>
+<span class="x">    $this-&gt;loading = true;</span>
+<span class="x">    http($this-&gt;server)-&gt;async()-&gt;get('/api/posts', ['page' =&gt; $this-&gt;page + 1], cache: true)</span>
+<span class="x">        -&gt;then(function (array $d) {</span>
+<span class="x">            $this-&gt;posts = array_merge($this-&gt;posts, $d['data']);</span>
+<span class="x">            $this-&gt;page = $d['page'];</span>
+<span class="x">            $this-&gt;lastPage = $d['lastPage'];</span>
+<span class="x">        })</span>
+<span class="x">        -&gt;catch(fn (FetchError $e) =&gt; $this-&gt;error = self::message($e))</span>
+<span class="x">        -&gt;finally(fn () =&gt; $this-&gt;loading = false);</span>
+<span class="x">}</span>
+</code></pre></div>
+<p>The post page draws the Markdown blocks with widgets (<code>views/components/Prose.tpl</code>) — the same <code>Markdown</code> class
+the server uses is compiled into the app:</p>
+<div class="highlight"><pre><span></span><code><span class="cp">{</span><span class="nf">foreach</span> <span class="nv">$blocks</span> <span class="na">as</span> <span class="nv">$b</span><span class="cp">}</span>
+<span class="x">    </span><span class="cp">{</span><span class="nf">if</span> <span class="nv">$b.type</span> <span class="o">==</span> <span class="s1">'heading'</span><span class="cp">}</span>
+<span class="x">        </span><span class="cp">{</span><span class="nf">title</span> <span class="na">size</span><span class="o">=(</span><span class="nv">$b.level</span> <span class="o">==</span> <span class="m">1</span> <span class="o">?</span> <span class="m">24</span> <span class="o">:</span> <span class="m">20</span><span class="o">)</span><span class="cp">}{</span><span class="nf">Markdown</span><span class="o">::</span><span class="na">plain</span><span class="o">(</span><span class="nv">$b.text</span><span class="o">)</span><span class="cp">}{</span><span class="nf">/title</span><span class="cp">}</span>
+<span class="x">    </span><span class="cp">{</span><span class="nf">elseif</span> <span class="nv">$b.type</span> <span class="o">==</span> <span class="s1">'list'</span><span class="cp">}</span>
+<span class="x">        </span><span class="cp">{</span><span class="nf">foreach</span> <span class="nv">$b.items</span> <span class="na">as</span> <span class="nv">$item</span><span class="cp">}</span>
+<span class="x">            </span><span class="cp">{</span><span class="nf">row</span> <span class="na">gap</span><span class="o">=</span><span class="m">8</span><span class="cp">}{</span><span class="nf">text</span> <span class="na">color</span><span class="o">=</span><span class="na">primary</span> <span class="na">bold</span><span class="cp">}</span><span class="x">•</span><span class="cp">{</span><span class="nf">/text</span><span class="cp">}{</span><span class="nf">text</span> <span class="na">wrap</span> <span class="na">grow</span><span class="cp">}{</span><span class="nf">Markdown</span><span class="o">::</span><span class="na">plain</span><span class="o">(</span><span class="nv">$item</span><span class="o">)</span><span class="cp">}{</span><span class="nf">/text</span><span class="cp">}{</span><span class="nf">/row</span><span class="cp">}</span>
+<span class="x">        </span><span class="cp">{</span><span class="nf">/foreach</span><span class="cp">}</span>
+<span class="x">    </span><span class="cp">{</span><span class="nf">else</span><span class="cp">}</span>
+<span class="x">        </span><span class="cp">{</span><span class="nf">text</span> <span class="na">wrap</span><span class="cp">}{</span><span class="nf">Markdown</span><span class="o">::</span><span class="na">plain</span><span class="o">(</span><span class="nv">$b.text</span><span class="o">)</span><span class="cp">}{</span><span class="nf">/text</span><span class="cp">}</span>
+<span class="x">    </span><span class="cp">{</span><span class="nf">/if</span><span class="cp">}</span>
+<span class="cp">{</span><span class="nf">/foreach</span><span class="cp">}</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Post list</th>
+<th>A post</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><img alt="Reader app: posts" src="../../screenshots/tutorial-blog-app.png" /></td>
+<td><img alt="Reader app: a post" src="../../screenshots/tutorial-blog-app-post.png" /></td>
+</tr>
+</tbody>
+</table>
+<div class="highlight"><pre><span></span><code>phpn<span class="w"> </span>run<span class="w">                                         </span><span class="c1"># desktop (reads http://127.0.0.1:8080, or BLOG_SERVER)</span>
+phpn<span class="w"> </span>build<span class="w"> </span>--target<span class="w"> </span>web<span class="w"> </span>main.php<span class="w"> </span>-o<span class="w"> </span>dist/index.html<span class="w">   </span><span class="c1"># browser (CORS is on in server.php)</span>
+phpn<span class="w"> </span>apk<span class="w"> </span>main.php<span class="w">                                </span><span class="c1"># Android — set the server address with the gear icon</span>
+</code></pre></div>
+<h2 id="9-tests">9. Tests<a class="headerlink" href="#9-tests" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code>phpn<span class="w"> </span><span class="nb">test</span>
+</code></pre></div>
+<p><code>tests/BlogTest.php</code> requires <code>server.php</code> (it does not listen under <code>phpn test</code>) and calls it in-process with a fresh
+database. Factories make the posts; <code>form()</code> posts URL-encoded fields like a browser:</p>
+<div class="highlight"><pre><span></span><code><span class="x">test('admin: create, validate, edit and delete a post', function () {</span>
+<span class="x">    $bad = form('/admin/posts', ['title' =&gt; '', 'body' =&gt; ''], ADMIN);</span>
+<span class="x">    expect($bad)-&gt;toHaveStatus(422);</span>
+<span class="x">    expect($bad-&gt;body)-&gt;toContain('title is required');</span>
+
+<span class="x">    $r = form('/admin/posts', ['title' =&gt; 'Release notes!', 'body' =&gt; '# v1', 'tags' =&gt; 'news, php', 'published' =&gt; '1'], ADMIN);</span>
+<span class="x">    expect($r)-&gt;toHaveStatus(302);</span>
+<span class="x">    expect(get('/posts/release-notes')-&gt;body)-&gt;toContain('&lt;h1&gt;v1&lt;/h1&gt;');</span>
+<span class="x">});</span>
+</code></pre></div>
+<p><code>tests/AppTest.php</code> starts the app headlessly (<a href="../../tools/testing/#ui-script">UI script</a>) without a server and
+checks that it reports the unreachable server instead of crashing.</p>
+<h2 id="10-ship-it">10. Ship it<a class="headerlink" href="#10-ship-it" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code>phpn<span class="w"> </span>build<span class="w"> </span>server.php<span class="w">            </span><span class="c1"># ./myblog-server — one native binary, no PHP needed on the server</span>
+<span class="nv">PORT</span><span class="o">=</span><span class="m">80</span><span class="w"> </span><span class="nv">ADMIN_PASSWORD</span><span class="o">=</span>…<span class="w"> </span>./myblog-server
+</code></pre></div>
+<p>Ideas to continue: an <code>excerpt</code> field, images uploaded in the admin, comment moderation (a <code>approved</code> column checked
+in <code>Post::comments()</code>), or a search box (<code>Post::live()-&gt;search('title', $q)</code>).</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../../project/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Project structure">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                Project structure
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../chat/" class="md-footer__link md-footer__link--next" aria-label="Next: Chat">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Chat
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "content.code.copy", "search.highlight"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
