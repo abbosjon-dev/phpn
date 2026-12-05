@@ -227,3 +227,81 @@ All changes were checked against PHP's output (test suite, `tests/fuzz.sh`, diff
 `md5`/`crc32`/float formatting/`json_*`), under AddressSanitizer with `PHPN_GC_STRESS`, and on the web
 (wasm) and Windows targets. The new test `51_string_builders` covers builder growth across size
 classes.
+
+## UI rendering
+
+The software renderer (`runtime/ui_soft.c`) draws every UI that is not X11/cairo: the web (WebAssembly +
+`<canvas>`), Android, iOS, Windows, macOS and the headless test backend. Measured on the widget gallery
+(`examples/gallery`, 400×760 logical pixels) in December 2026.
+
+### The problem
+
+In headless Chromium at `deviceScaleFactor: 3` the gallery showed about one frame every 4–12 s, while
+2× ran at ~60 fps and the Tasks app was fine at 3×. Two things combined:
+
+- **Redrawing when nothing changed.** `App::render()` repaints the whole window, and the Basics page
+  has a `{spinner}`, whose 50 ms timer asks for a redraw forever — even when it is scrolled out of
+  view (it is still drawn, only clipped). So the app rasterized and presented the full screen about
+  20 times a second with nothing visibly changing (1200×2280 = 2.7 Mpx per frame at 3×).
+- **Slow primitives.** `fill_rrect` / `stroke_rrect` computed a signed distance (`sqrt`) for every pixel
+  of a shape's bounding box — including the empty inside of an outline — and ignored the clip while
+  looping (a card scrolled 2000 px off-screen still walked all its pixels). callgrind at scale 3: 95%
+  of all instructions in `__ui_rect` + `sd_rrect`. Images did a bilinear sample in `double` and three
+  `lround()` calls per pixel.
+
+At 3× one frame cost ~65 ms of CPU natively and more in wasm; together with the JavaScript BGRA→RGBA
+loop over 2.7 Mpx and `putImageData` of the whole canvas, the browser's main thread never got a gap
+for its own frames: `requestAnimationFrame` ran 0.2 times a second while the app presented 15 frames
+a second that nobody saw, and input took ~4 s to show up. At 2× the same work just fit.
+
+### What changed
+
+| Change | Where |
+|---|---|
+| **Display list + damage tracking.** The `__ui_*` drawing calls of a frame are recorded (with their physical-pixel bounding box, already clipped; calls that are clipped away or off-screen are dropped). `__ui_present` matches the list against the previous frame's (hash + exact compare, in order) and rasterizes only the boxes of operations that appeared, disappeared or changed order — every pixel outside them is provably the same as before. Up to 16 damaged rectangles (overlapping ones merged; more than 70% of the screen → the whole screen). A frame where nothing changed is neither rasterized nor presented. | `ui_soft.c` |
+| Damaged rectangles are passed to the platform (`ui_damage`, `ui_damage_n` in `ui_platform.h`); a backend may copy only them. `expose`/`resize` events and a new buffer force a full frame; a frame that does not start with a full-screen `__ui_clear` is always drawn whole. `PHPN_UI_FULL_REDRAW=1` turns damage tracking off (for comparisons). | `ui_soft.c`, `ui_platform.h` |
+| **Web present copies only the damaged rectangles**: the BGRA→RGBA swizzle runs in C into a staging buffer that is wrapped as `ImageData` without a copy, then `putImageData(img, x, y)` per rectangle (was: a JavaScript loop over the whole canvas every frame). | `ui_web.c` |
+| **Web frame pacing**: the poll timeout counts from the previous return (the start of the app's frame), not from the moment it starts waiting, so a 20 ms frame of an animation is followed by a short yield, not 16 ms more (was ~27 fps instead of ~50). It still yields to the browser at least once per poll. | `ui_web.c` |
+| **Span-based rounded rectangles**: in each row, the run away from the corners and the left/right edges needs no per-pixel distance — near the top/bottom edge the distance depends only on the row, deeper inside the coverage is exactly 1 (fill) or 0 (outline interior). The run is filled with one weight (a plain store when opaque); only ~r pixels at each end of a row get `sd_rrect`. Rows above/below the shape are skipped. Bit-identical to the per-pixel version (the run is kept one pixel inside its exact bounds). | `ui_soft.c` |
+| Every primitive loops only over its box ∩ clip ∩ damaged rectangle. | `ui_soft.c` |
+| **Images**: source columns and weights computed once per column, rounded-corner runs as for rectangles, bilinear interpolation in 8.8 fixed point (at most 1 level per channel off the former `double` result). | `ui_soft.c` |
+| Text metrics cache (string, size, weight → advance and glyph box): layout measures the same strings every frame; the display list needs each text's box. | `ui_soft.c` |
+
+### Results
+
+Native, headless backend (`--ui headless`, `-O2`), CPU time per frame on the 4-vCPU VM above (scripted:
+the Basics page scrolled to the spinner; *idle* = 3 s with the spinner visible, *scroll* = four 400 ms
+swipes, every frame is a full repaint):
+
+| | before 2× | before 3× | after 2× | after 3× |
+|---|---:|---:|---:|---:|
+| idle frame (spinner tick) | 32 ms | 65 ms | 1.9 ms | 1.3 ms¹ |
+| scroll frame (whole screen) | 38 ms | 80 ms | 5.6 ms | 12.3 ms |
+| frames presented in the 3 s idle | 59 | 59 | 30 (only the 24×24 spinner) | 30 |
+
+¹ Within noise of 2×: the PHP side (rebuild + layout + display list) dominates; the raster is a few
+thousand pixels.
+
+Web (`--target web`, headless Chromium 400×760 CSS px, synthetic input dispatched in the page);
+*presents* = frames the app drew and copied to the canvas, *rAF* = frames the browser could show:
+
+| | before 2× | before 3× | after 2× | after 3× |
+|---|---:|---:|---:|---:|
+| idle at the top (spinner off-screen): presents / rAF per s | 19.6 / 58 | 15 / **0.2** | 0 / 60 | 0 / 60 |
+| spinner visible: presents / rAF / Mpx copied per s | 19.3 / 59 / 23.5 | — ² | 10 / 60 / 0.02 | 10 / 60 / 0.05 |
+| wheel scrolling: presents / rAF per s | 21 / 60 | — ² | 50 / 59 | 34 / 60 |
+| drag scrolling: presents / rAF per s | 23 / 42 | — ² | 48 / 60 | 32 / 55 |
+
+² The page did not answer: scripted input and even `page.evaluate()` timed out after 300–900 s.
+
+The Tasks app (`examples/tasks`) presents nothing while idle at 2× and 3× (rAF 60).
+
+### Checking the pixels
+
+`examples/gallery/screenshots.txt` and a 23-shot stress script (wheel and swipe scrolling, flings, hover
+moves, typing, sheet/dialog/page transitions and the dark-mode switch caught mid-animation, the spinner)
+were rendered with the old and the new renderer at scales 2 and 3 and compared pixel by pixel. With the
+`double` image path the result was identical (0 different pixels in all 33 images, and identical to
+`PHPN_UI_FULL_REDRAW=1`), so damage tracking and the span fills change nothing. The fixed-point image
+interpolation changes at most 1 level of one channel on a few image pixels (10 pixels in the 3× gallery
+screenshots, ~2800 of 2.7 M in frames that show a whole photo).

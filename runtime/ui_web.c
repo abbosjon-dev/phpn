@@ -1,5 +1,5 @@
 /* phpn UI: web platform (WebAssembly + <canvas>), for `phpn build --target web`.
- * The software renderer (ui_soft.c) draws into ui_px; present() copies it to the canvas with putImageData.
+ * The software renderer (ui_soft.c) draws into ui_px; present() copies the damaged rectangles to the canvas with putImageData.
  * Events are queued in JavaScript (pointer, wheel, keyboard, resize) and taken one by one in poll();
  * while the queue is empty poll() sleeps with emscripten_sleep (ASYNCIFY, or JSPI with --jspi), so the PHP event loop
  * (Ui.php: while (true) { $e = poll(); ... }) runs unchanged and the browser stays responsive. */
@@ -90,19 +90,13 @@ EM_JS(void, web_ui_size, (int *w, int *h, double *dpr), {
     HEAPF64[dpr >> 3] = Module.phpnDpr;
 });
 
-EM_JS(void, web_ui_present, (uint32_t *px, int w, int h), {
+/* show one damaged rectangle: rgba (rw × rh, R G B A bytes, prepared in C) is wrapped as ImageData without a copy */
+EM_JS(void, web_ui_present, (int w, int h, unsigned char *rgba, int x0, int y0, int rw, int rh), {
     var canvas = Module['canvas'];
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     var ctx = Module.phpnCtx || (Module.phpnCtx = canvas.getContext('2d'));
-    // ui_px is 0xAARRGGBB (little endian: B G R A in memory) -> RGBA for ImageData
-    var src = new Uint8Array(HEAPU8.buffer, px, w * h * 4);
-    var img = Module.phpnImg;
-    if (!img || img.width !== w || img.height !== h) img = Module.phpnImg = ctx.createImageData(w, h);
-    var d = img.data;
-    for (var i = 0; i < d.length; i += 4) {
-        d[i] = src[i + 2]; d[i + 1] = src[i + 1]; d[i + 2] = src[i]; d[i + 3] = 255;
-    }
-    ctx.putImageData(img, 0, 0);
+    var img = new ImageData(new Uint8ClampedArray(HEAPU8.buffer, rgba, rw * rh * 4), rw, rh);
+    ctx.putImageData(img, x0, y0);
 });
 
 /* next event: type (0 — none); numbers into nums[0..2]; text into buf */
@@ -144,16 +138,62 @@ bool ui_plat_open(const char *title, int w, int h) {
     return true;
 }
 
-void ui_plat_present(void) { web_ui_present(ui_px, ui_pw, ui_ph); }
+/* only the damaged rectangles go to the canvas: a blinking cursor or a spinner costs a few thousand pixels,
+ * not the whole (3x density) screen. ui_px is 0xAARRGGBB (B G R A in memory) -> R G B A for ImageData. */
+void ui_plat_present(void) {
+    static uint32_t *rgba = NULL;
+    static size_t cap = 0;
+    static int cw = 0, ch = 0;
+    int all[4] = {0, 0, ui_pw, ui_ph};
+    bool resized = cw != ui_pw || ch != ui_ph; /* a new canvas size clears it: copy everything */
+    cw = ui_pw;
+    ch = ui_ph;
+    int n = resized ? 1 : ui_damage_n;
+    for (int k = 0; k < n; k++) {
+        const int *d = resized ? all : ui_damage[k];
+        int rw = d[2] - d[0], rh = d[3] - d[1];
+        if (rw <= 0 || rh <= 0) continue;
+        size_t need = (size_t)rw * (size_t)rh;
+        if (need > cap) {
+            free(rgba);
+            cap = need;
+            rgba = malloc(cap * 4);
+            if (!rgba) { cap = 0; return; }
+        }
+        uint32_t *o = rgba;
+        for (int y = d[1]; y < d[3]; y++) {
+            const uint32_t *s = ui_px + (size_t)y * (size_t)ui_pw + d[0];
+            for (int x = 0; x < rw; x++) {
+                uint32_t p = s[x];
+                o[x] = (p & 0xFF00FF00u) | ((p >> 16) & 0xFFu) | ((p & 0xFFu) << 16) | 0xFF000000u;
+            }
+            o += rw;
+        }
+        web_ui_present(ui_pw, ui_ph, (unsigned char *)rgba, d[0], d[1], rw, rh);
+    }
+}
 
 void ui_plat_keyboard(bool show) { web_ui_keyboard(show ? 1 : 0); }
 
 static double last_persist = 0;
+static double last_return = 0; /* when the previous poll returned: the start of the app's current frame */
 
+static Value poll_events(int timeout_ms);
+
+/* The timeout counts from the previous return, not from now: the app asks for the next animation frame in
+ * 16 ms, and the time it spent drawing this one is part of those 16 ms (otherwise a 20 ms frame
+ * would wait 16 ms more and animate at 27 fps instead of 50). It still yields to the browser at least once. */
 Value ui_plat_poll(int timeout_ms) {
+    Value e = poll_events(timeout_ms);
+    last_return = emscripten_get_now();
+    return e;
+}
+
+static Value poll_events(int timeout_ms) {
     double nums[3] = {0, 0, 0};
     char buf[1024];
-    int waited = 0;
+    double start = last_return > 0 ? last_return : emscripten_get_now();
+    bool yielded = false;
     for (;;) {
         int t = web_ui_next(nums, buf, (int)sizeof buf);
         switch (t) {
@@ -190,12 +230,13 @@ Value ui_plat_poll(int timeout_ms) {
         case 8: return ui_event("back");
         default: break;
         }
-        if (timeout_ms >= 0 && waited >= timeout_ms) return PHPN_NULL;
         double now = emscripten_get_now();
+        if (timeout_ms >= 0 && yielded && now - start >= timeout_ms) return PHPN_NULL;
         if (now - last_persist > 1500) { last_persist = now; web_persist(); }
-        /* yield to the browser (one frame); the PHP loop continues when we resume */
-        emscripten_sleep(timeout_ms >= 0 && timeout_ms - waited < 16 ? (unsigned)(timeout_ms - waited) : 16);
-        waited += 16;
+        /* yield to the browser (at most one frame); the PHP loop continues when we resume */
+        double left = timeout_ms < 0 ? 16 : timeout_ms - (now - start);
+        emscripten_sleep(left > 16 ? 16 : left > 0 ? (unsigned)left : 0);
+        yielded = true;
     }
 }
 

@@ -189,6 +189,9 @@ generated with fonttools by `tools/subset-fonts.sh` (only needed to change the c
   `poll()` sleeps with `emscripten_sleep`: with ASYNCIFY the wasm stack is unwound, the browser renders and handles
   input, then the stack is rewound and the loop continues; with JSPI (`--jspi`) the engine suspends the wasm stack
   instead. The PHP code does not change.
+- **Drawing.** The software renderer records each frame as a display list and redraws only what changed since the
+  previous one; `present()` copies just those rectangles to the canvas (`putImageData` with a position), and an
+  unchanged frame is not copied at all. See [Performance: UI rendering](../internals/performance.md#ui-rendering).
 - **GC.** phpn's collector scans the C stack conservatively. In WebAssembly, locals live in wasm registers that
   are invisible in memory. ASYNCIFY builds call `emscripten_scan_registers` before marking, which unwinds the
   stack into a buffer and scans it (the same approach as the Boehm GC). Builds without ASYNCIFY run Binaryen's

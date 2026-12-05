@@ -6,6 +6,12 @@
 extern uint32_t *ui_px;     /* physical pixels, 0xAARRGGBB */
 extern int ui_pw, ui_ph;    /* physical size */
 extern double ui_scale;     /* logical -> physical (screen density) */
+/* rectangles redrawn by the frame being presented (physical pixels, x0 y0 x1 y1, end exclusive):
+ * ui_plat_present() may copy only these; the rest of ui_px is unchanged since the previous present */
+#define UI_DAMAGE_MAX 16
+extern int ui_damage[UI_DAMAGE_MAX][4];
+extern int ui_damage_n;
+void ui_invalidate_all(void); /* the next frame is drawn and presented whole (lost window contents) */
 
 void ui_resize(int pw, int ph);
 void ui_logical_size(int *w, int *h);
