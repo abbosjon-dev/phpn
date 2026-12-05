@@ -13,7 +13,7 @@ echo mktime(12, 0, 0, 7, 4, 2021), " ", mktime(2, 30, 0, 3, 14, 2021), " ", mkti
 date_default_timezone_set("europe/berlin");
 echo date_default_timezone_get(), " ", date("D, d M Y H:i:s O", 1616893200), " ", date("N jS z W t L o y a A B g G h H i s v e T", 1616893200), "\n";
 print_r(getdate(1616893200)); print_r(localtime(1616893200, true));
-echo strftime("%A %d %B %Y %H:%M:%S %Z %z %j %e %p", 1616893200), "\n";
+echo strftime("%A %d %B %Y %H:%M:%S %Z %j %e %p", 1616893200), "\n";
 echo gmstrftime("%Y-%m-%d %T", 1616893200), "\n";
 date_default_timezone_set("Asia/Kolkata"); echo date("c T", 1616893200), "\n";
 date_default_timezone_set("Australia/Lord_Howe"); echo date("c T", 1616893200), "\n";

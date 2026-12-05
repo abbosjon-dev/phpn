@@ -53,6 +53,12 @@ $exe = match ($target) { 'windows-x64' => '.exe', 'web' => '.js', default => '' 
 if ($target === 'web') {
     putenv('PHPN_WEB_NODE=1'); // node with direct access to the host file system (NODERAWFS)
 }
+// UI tests measure text: pin the bundled DejaVu font so widths match on every host (macOS would pick Arial)
+foreach (['PHPN_UI_FONT' => 'DejaVuSans.ttf', 'PHPN_UI_FONT_BOLD' => 'DejaVuSans-Bold.ttf'] as $k => $f) {
+    if (getenv($k) === false) {
+        putenv("$k=" . dirname(__DIR__) . "/runtime/web/$f");
+    }
+}
 $targetFlag = $target === 'native' ? '' : ' --target ' . escapeshellarg($target);
 // tests: *.php (compared against PHP) and project folders (test.php or main.php + ui.txt) — compared against .expected
 $files = array_merge(glob(__DIR__ . '/cases/*.php'), glob(__DIR__ . '/cases/*/test.php'), glob(__DIR__ . '/cases/*/main.php'));
