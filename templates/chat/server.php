@@ -10,6 +10,7 @@ use Phpn\Web\Cors;
 
 $server = new Server(port: 8080, db: 'chat.db'); // one worker: broadcast() reaches the clients of its own process
 $server->middleware(Cors::class);
+$server->health(); // GET /up -> {"status": "ok"}: load balancers, Docker HEALTHCHECK, phpn deploy
 
 $server->group('/api', function (Server $s) {
     $s->get('/rooms', [ChatController::class, 'rooms']);

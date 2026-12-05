@@ -214,7 +214,8 @@ class Auth
 }
 ```
 
-Built in: `Phpn\Web\Cors`, `Phpn\Web\Log`. `bearer($r)` returns the `Authorization: Bearer` value.
+Built in: `Phpn\Web\Cors`, `Phpn\Web\Log`. `bearer()` returns the `Authorization: Bearer` token of the current request
+(`bearer($r)` or `$r->bearerToken()` for a given one), or `null` — in controllers, middleware, form requests and `.tpl` views. A program that declares its own `bearer()` keeps it (the helper is then not linked; `Phpn\Web\bearer()` stays available).
 Names for users, sessions, API tokens, CSRF and rate limits (`'auth'`, `'guest'`, `'csrf'`, `'throttle:60,1'` …):
 [Authentication and security](auth.md).
 

@@ -206,6 +206,7 @@ Details, memory use and caveats: [Performance](docs/internals/performance.md).
 | Network | [HTTP client](docs/network/http.md) · [Offline queue](docs/network/queue.md) · [WebSocket](docs/network/websocket.md) · [HTTPS](docs/network/tls.md) |
 | Server | [server.php](docs/server/server.md) · [HTTP server](docs/server/http-server.md) · [Database](docs/server/database.md) |
 | Platforms | [Linux](docs/platforms/linux.md) · [Android](docs/platforms/android.md) · [Windows](docs/platforms/windows.md) · [macOS](docs/platforms/macos.md) · [iOS (experimental)](docs/platforms/ios.md) · [Web](docs/platforms/web.md) |
+| Deploy | [Servers (Docker, systemd, SSH)](docs/deploy/server.md) · [App stores and desktop packages](docs/deploy/stores.md) · [Automatic updates](docs/deploy/updates.md) |
 | Tools | [Hot reload](docs/tools/hot-reload.md) · [Testing](docs/tools/testing.md) · [Errors](docs/tools/errors.md) · [Packages](docs/tools/packages.md) · [VS Code and CI](docs/tools/editor.md) |
 | Internals | [Architecture](docs/internals/architecture.md) · [Runtime](docs/internals/runtime.md) · [Modules](docs/internals/modules.md) · [Performance](docs/internals/performance.md) |
 

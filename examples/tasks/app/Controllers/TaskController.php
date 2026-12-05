@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Http\Requests\StoreTaskRequest;
+use App\Jobs\SendTaskReminder;
 use App\Models\Task;
 use Phpn\Http\Request;
 
@@ -25,6 +26,7 @@ class TaskController
     {
         $task = Task::createWith(['user_id' => auth()->id()], $req->validated());
         broadcast('/live', ['type' => 'created', 'title' => $task->title]);
+        $this->remind($task);
         return $task;
     }
 
@@ -37,8 +39,12 @@ class TaskController
     // PUT /api/tasks/{task}  — mass assignment: only Task::FILLABLE columns, checked against Task::RULES
     public function update(Task $task, Request $r): Task
     {
+        $due = $task->due;
         $this->own($task)->update($r->all());
         broadcast('/live', ['type' => 'updated', 'id' => $task->id]);
+        if ($task->due !== $due) {
+            $this->remind($task);
+        }
         return $task;
     }
 
@@ -55,6 +61,14 @@ class TaskController
         $this->own($task)->delete();
         broadcast('/live', ['type' => 'deleted', 'id' => $task->id]);
         return true;
+    }
+
+    /** due today: a push reminder now (tasks due later get theirs from the daily RemindDueTasks run, server.php) */
+    private function remind(Task $task): void
+    {
+        if ($task->due === date('Y-m-d') && !$task->done) {
+            dispatch(new SendTaskReminder($task->id));
+        }
     }
 
     /** another user's task is answered like a missing one (404), so ids of other users' tasks are not revealed */

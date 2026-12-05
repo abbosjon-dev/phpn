@@ -1,17 +1,23 @@
 <?php
 // Tasks — REST API + web page.  phpn run server.php  ->  http://localhost:8080
 
+use App\Controllers\AccountController;
 use App\Controllers\AuthController;
 use App\Controllers\PageController;
 use App\Controllers\TaskController;
 use App\Models\Task;
+use App\Jobs\RemindDueTasks;
 use Phpn\Http\Request;
+use Phpn\Push;
+use Phpn\Queue;
+use Phpn\Schedule;
 use Phpn\Server;
 use Phpn\Sync;
 use Phpn\Web\Cors;
 
 $server = new Server(port: 8080, db: 'tasks.db');
 $server->middleware(Cors::class);
+$server->health(); // GET /up -> {"status": "ok"}: load balancers, Docker HEALTHCHECK, phpn deploy
 
 $server->group('/api', function (Server $s) {
     $s->get('/tasks', [TaskController::class, 'index']);
@@ -38,7 +44,34 @@ $server->group('', function (Server $s) {
     $s->get('/login', [PageController::class, 'loginForm'], middleware: 'guest');
     $s->post('/login', [PageController::class, 'login'], middleware: ['guest', 'throttle:10,1,login']);
     $s->post('/logout', [PageController::class, 'logout']);
+    // forgotten password (an e-mailed link) and the two-factor step of the login
+    $s->get('/forgot-password', [AccountController::class, 'forgotForm'], middleware: 'guest');
+    $s->post('/forgot-password', [AccountController::class, 'sendLink'], middleware: ['guest', 'throttle:5,1,forgot']);
+    $s->get('/reset-password', [AccountController::class, 'resetForm'], middleware: 'guest');
+    $s->post('/reset-password', [AccountController::class, 'resetPassword'], middleware: ['guest', 'throttle:10,1,reset']);
+    $s->get('/two-factor', [AccountController::class, 'challengeForm'], middleware: 'guest');
+    $s->post('/two-factor', [AccountController::class, 'challenge'], middleware: ['guest', 'throttle:10,1,two-factor']);
 }, middleware: ['csrf']);
+// the same for the app (JSON); two-factor setup for signed-in users
+$server->group('/api', function (Server $s) {
+    $s->post('/forgot-password', [AccountController::class, 'forgot']);
+    $s->post('/reset-password', [AccountController::class, 'reset']);
+}, middleware: ['throttle:10,1,password']);
+$server->group('/api/two-factor', function (Server $s) {
+    $s->post('', [AccountController::class, 'enableTwoFactor']);
+    $s->post('/confirm', [AccountController::class, 'confirmTwoFactor']);
+    $s->delete('', [AccountController::class, 'disableTwoFactor'], middleware: '2fa');
+}, middleware: ['auth']);
+
+// reminders (docs/server/queue-jobs.md, scheduler.md, push.md): open tasks due today get a push notification at 09:00
+// (and at once when created due today). Jobs wait in the database; this server process runs the schedule and the queue
+// itself (opt-in) — or run `phpn queue:work` and `phpn schedule:run` (cron) separately. Under `phpn test` jobs run at once.
+Queue::use('database');
+Schedule::job(new RemindDueTasks())->dailyAt('09:00')->name('remind due tasks');
+Schedule::attach($server, queue: true);
+// FCM credentials (a service-account JSON file) in FCM_CREDENTIALS; without them pushes are printed to STDERR
+($fcm = getenv('FCM_CREDENTIALS')) ? Push::fcm($fcm) : Push::log();
+Push::routes($server, '/api/devices'); // the app reports its device token: POST {token, platform}, DELETE {token}
 
 $server->ws('/live');
 $server->get('/', [PageController::class, 'home']);

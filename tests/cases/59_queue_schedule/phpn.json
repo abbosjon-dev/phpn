@@ -1,0 +1,4 @@
+{
+    "name": "phpn/test-queue-schedule",
+    "autoload": {"psr-4": {"App\\": "app/"}}
+}

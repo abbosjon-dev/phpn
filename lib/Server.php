@@ -40,15 +40,58 @@ class Server extends Http\Server
         bool $log = true,
     ) {
         $this->log = $log;
-        if ($db !== null) {
+        // PHPN_DB (deployments: an absolute path or a DSN in the environment file) wins over the db: in the code
+        $db = getenv('PHPN_DB') ?: $db;
+        if ($db !== null && !in_array('--health', __phpn_args(), true)) { // --health only asks the running server
             Db::connect($db);
         }
         Site::$server = $this;
     }
 
     /**
+     * Health endpoint for load balancers, Docker HEALTHCHECK and `phpn deploy` (GET /up -> 200 {"status": "ok"}).
+     * $check: extra readiness check (false or an exception -> 503); with a database, `SELECT 1` runs first.
+     * `./server --health` asks a running server on this machine (exit code 0 = healthy) — no curl needed in images;
+     * `./server --migrate` only runs the pending migrations and exits (used by `phpn deploy` before switching releases).
+     */
+    public function health(string $path = '/up', ?callable $check = null): static
+    {
+        $this->healthPath = $path;
+        return $this->get($path, function () use ($check) {
+            try {
+                Db::$default?->sql('SELECT 1');
+                if ($check !== null && $check() === false) {
+                    return Http\Response::json(['status' => 'unavailable'], 503);
+                }
+            } catch (\Throwable $e) {
+                return Http\Response::json(['status' => 'unavailable', 'error' => $e->getMessage()], 503);
+            }
+            return ['status' => 'ok'];
+        });
+    }
+
+    private string $healthPath = '/up';
+
+    /** --health: GET http://127.0.0.1:PORT/up -> exit code 0 (200) or 1 */
+    private function probe(int $port): int
+    {
+        $c = @stream_socket_client("tcp://127.0.0.1:$port", $en, $es, 3);
+        if (!$c) {
+            fwrite(STDERR, "unhealthy: cannot connect to 127.0.0.1:$port\n");
+            return 1;
+        }
+        stream_set_timeout($c, 5);
+        fwrite($c, "GET {$this->healthPath} HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        $line = (string)fgets($c);
+        fclose($c);
+        $ok = (bool)preg_match('#^HTTP/\S+ 2\d\d#', $line);
+        fwrite($ok ? STDOUT : STDERR, ($ok ? 'healthy: ' : 'unhealthy: ') . trim($line) . "\n");
+        return $ok ? 0 : 1;
+    }
+
+    /**
      * Global middleware (every request): middleware(Cors::class, 'csrf') or fn (Request $r, callable $next).
-     * Built-in names: auth, auth:token, auth:session, guest, csrf, throttle:60,1, ability:x, cors, log (lib/Auth.php)
+     * Built-in names: auth, auth:token, auth:session, guest, csrf, throttle:60,1, ability:x, cors, log, signed, verified, 2fa (lib/Auth.php)
      */
     public function middleware(string|callable ...$mws): static
     {
@@ -158,8 +201,18 @@ class Server extends Http\Server
     public function run(): void
     {
         Site::$server = $this;
+        $args = __phpn_args();
+        if (in_array('--health', $args, true)) {
+            exit($this->probe((int)(getenv('PORT') ?: $this->port)));
+        }
+        if (in_array('--migrate', $args, true)) {
+            // `phpn deploy`: run the new release's pending migrations (new Server(db: ...) / PHPN_DB) before it takes traffic
+            fwrite(STDOUT, Db::$default !== null ? "migrations: up to date\n" : "migrations: no database configured\n");
+            exit(0);
+        }
         if (!Site::$testing && getenv('PHPN_TEST') !== '1') {
-            $this->listen($this->host, (int)(getenv('PORT') ?: $this->port), $this->max, null, $this->workers);
+            $this->listen($this->host, (int)(getenv('PORT') ?: $this->port), $this->max, null,
+                (int)(getenv('PHPN_WORKERS') ?: $this->workers));
         }
     }
 }

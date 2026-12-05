@@ -27,6 +27,13 @@ final class Request
         return $this->headers[strtolower($name)] ?? $default;
     }
 
+    /** the token of "Authorization: Bearer <token>", or null (also: bearer() in server code and templates) */
+    public function bearerToken(): ?string
+    {
+        $h = (string)($this->headers['authorization'] ?? '');
+        return strncasecmp($h, 'Bearer ', 7) === 0 && trim(substr($h, 7)) !== '' ? trim(substr($h, 7)) : null;
+    }
+
     public function json(): mixed
     {
         return json_decode($this->body, true);
@@ -293,6 +300,8 @@ class Server
     /** max requests per keep-alive connection and idle timeout (seconds) */
     public int $keepAliveMax = 1000;
     public int $idleTimeout = 15;
+    /** graceful shutdown: seconds to wait for requests in progress after SIGTERM before closing them */
+    public int $shutdownTimeout = 10;
 
     /**
      * WebSocket route: $onMessage(WebSocket $ws, string $message), $onOpen(WebSocket $ws), $onClose(WebSocket $ws, int $code)
@@ -343,7 +352,10 @@ class Server
     public function listen(string $host = '127.0.0.1', int $port = 8080, ?int $maxRequests = null, ?callable $onReady = null, int $workers = 1): void
     {
         $multi = $workers > 1 && function_exists('__prefork');
-        $server = $multi ? __sock_server("tcp://$host:$port", 511, true) : stream_socket_server("tcp://$host:$port", $errno, $errstr);
+        // systemd socket activation (deploy:systemd .socket unit) or a reload (SIGHUP): the socket is already open as fd 3
+        $inherited = __listen_fd();
+        $server = $inherited !== false ? $inherited
+            : ($multi ? __sock_server("tcp://$host:$port", 511, true) : stream_socket_server("tcp://$host:$port", $errno, $errstr));
         if ($server === false) {
             throw new \RuntimeException("Cannot listen on $host:$port" . ($multi ? '' : " — $errstr"));
         }
@@ -362,19 +374,47 @@ class Server
             if ($this->worker === 0) {
                 return; // supervisor: workers have finished
             }
-            if (is_resource($server)) {
-                fclose($server); // already closed in a respawned worker
-            }
-            $server = __sock_server("tcp://$bindHost:$real", 511, true);
-            if ($server === false) {
-                [, $msg] = __sock_error();
-                throw new \RuntimeException("Worker {$this->worker}: cannot listen — $msg");
-            }
+            if ($inherited === false) {
+                if (is_resource($server)) {
+                    fclose($server); // already closed in a respawned worker
+                }
+                $server = __sock_server("tcp://$bindHost:$real", 511, true);
+                if ($server === false) {
+                    [, $msg] = __sock_error();
+                    throw new \RuntimeException("Worker {$this->worker}: cannot listen — $msg");
+                }
+            } // inherited socket: the workers share its queue
         }
         stream_set_blocking($server, false);
+        // graceful shutdown: SIGTERM/SIGINT stop accepting, finish the requests in progress, then return;
+        // SIGHUP (single process) also hands the socket to a fresh copy of the program (zero-downtime reload)
+        __sig_watch();
+        $stopAt = null;
+        $reload = false;
+        $accepting = true;
         $nextId = 1;
         while ($maxRequests === null || $this->served < $maxRequests) {
-            $read = ['srv' => $server];
+            if (($sig = __sig_take()) !== 0) {
+                if ($stopAt !== null) {
+                    break; // second signal: stop now
+                }
+                $reload = $sig === 1 && !$multi;
+                $stopAt = microtime(true) + $this->shutdownTimeout;
+                $accepting = false;
+                if ($this->log) {
+                    fwrite(STDERR, 'phpn http: ' . ($reload ? 'reloading' : 'shutting down') . ', finishing '
+                        . count($this->conns) . " connection(s)\n");
+                }
+                foreach ($this->conns as $c) {
+                    if ($c->ws !== null) {
+                        $this->drop($c, 1001);
+                    }
+                }
+            }
+            if ($stopAt !== null && (!$this->conns || microtime(true) >= $stopAt)) {
+                break;
+            }
+            $read = $accepting ? ['srv' => $server] : [];
             foreach ($this->conns as $id => $c) {
                 $read[$id] = $c->sock;
             }
@@ -383,7 +423,17 @@ class Server
             foreach ($this->timers as [$at]) {
                 $wait = min($wait, max(0.0, $at - microtime(true)));
             }
+            if ($stopAt !== null) {
+                $wait = min($wait, 0.05);
+            }
             stream_select($read, $w, $e, 0, (int)($wait * 1e6));
+            if ($stopAt !== null && microtime(true) > $stopAt - $this->shutdownTimeout + 0.25) {
+                foreach ($this->conns as $id => $c) {
+                    if ($c->buf === '' && !isset($read[$id])) {
+                        $this->drop($c, 1001); // idle keep-alive connection: no request arrived in time
+                    }
+                }
+            }
             foreach ($read as $id => $sock) {
                 if ($id === 'srv') {
                     $c = @stream_socket_accept($server, 0, $peer);
@@ -405,6 +455,9 @@ class Server
                 $conn->buf .= $data;
                 $conn->last = time();
                 $conn->ws === null ? $this->processHttp($conn) : $this->processWs($conn);
+                if ($stopAt !== null && $conn->buf === '') {
+                    $this->drop($conn, 1001); // shutting down: no more keep-alive requests
+                }
                 if ($maxRequests !== null && $this->served >= $maxRequests) {
                     break;
                 }
@@ -426,7 +479,16 @@ class Server
         foreach ($this->conns as $c) {
             $this->drop($c, 1001);
         }
+        if ($reload && !__listen_reexec($server)) {
+            fwrite(STDERR, "phpn http: reload failed (exec), stopping\n");
+        }
         fclose($server);
+        if ($stopAt !== null && $this->log) {
+            fwrite(STDERR, "phpn http: stopped\n");
+        }
+        if ($stopAt !== null && $this->worker > 0) {
+            exit(0); // a worker stopped by its supervisor does not go on into the rest of the script
+        }
     }
 
     private function drop(Conn $c, int $code): void

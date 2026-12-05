@@ -1,0 +1,268 @@
+
+== cron ==
+from Fri 2026-03-06 08:14
+* * * * *                due now: yes  next: Fri 2026-03-06 08:15, Fri 2026-03-06 08:16
+*/15 * * * *             due now: no   next: Fri 2026-03-06 08:15, Fri 2026-03-06 08:30
+0 3 * * *                due now: no   next: Sat 2026-03-07 03:00, Sun 2026-03-08 03:00
+30 9 * * 1-5             due now: no   next: Fri 2026-03-06 09:30, Mon 2026-03-09 09:30
+0 0 1 * *                due now: no   next: Wed 2026-04-01 00:00, Fri 2026-05-01 00:00
+0 12 * * sun             due now: no   next: Sun 2026-03-08 12:00, Sun 2026-03-15 12:00
+5,35 */6 * * *           due now: no   next: Fri 2026-03-06 12:05, Fri 2026-03-06 12:35
+0 0 13 * fri             due now: no   next: Fri 2026-03-13 00:00, Fri 2026-03-20 00:00
+@hourly                  due now: no   next: Fri 2026-03-06 09:00, Fri 2026-03-06 10:00
+@weekly                  due now: no   next: Sun 2026-03-08 00:00, Sun 2026-03-15 00:00
+0 22 * * 7               due now: no   next: Sun 2026-03-08 22:00, Sun 2026-03-15 22:00
+10-20/5 8 * jan,jul *    due now: no   next: Wed 2026-07-01 08:10, Wed 2026-07-01 08:15
+0 0 29 2 *               due now: no   next: Tue 2028-02-29 00:00, Sun 2032-02-29 00:00
+rejected: cron expression needs 5 fields: 0 3 * *
+rejected: value 61 out of range (0-59) in cron expression: 61 * * * *
+rejected: value 24 out of range (0-23) in cron expression: * 24 * * *
+rejected: bad step '0' in cron expression: */0 * * * *
+rejected: bad value 'x' in cron expression: x * * * *
+rejected: bad range in cron expression: 5-1 * * * *
+rejected: value 0 out of range (1-31) in cron expression: * * 0 * *
+rejected: value 13 out of range (1-12) in cron expression: * * * 13 *
+valid(@daily): true, valid(@often): false
+days matching '0 0 13 * 5' in 2026: 61
+
+== sync driver ==
+default connection: sync
+  report for user 7 as pdf (attempt 1)
+NULL
+  report for user 8 as csv (attempt 1)
+dispatch_sync:   hello sync! hello sync!
+greeted
+  failed() called: LogicException: sync failure tags=a,b
+rethrown: sync failure
+
+== Queue::fake ==
+3 pushed, 2 SendReport
+  user 1 pdf queue=default delay=0
+  user 2 html queue=reports delay=30
+
+== payloads ==
+{"job":"App\\Jobs\\SendReport","args":{"userId":5,"format":"xls","note":"monthly"}}
+{"job":"App\\Jobs\\AlwaysFails","args":{"why":"x","tags":["t1"]}}
+{"job":"App\\Jobs\\Cleanup","args":[]}
+App\Jobs\SendReport 9 pdf NULL
+error: unknown job class: Nope (not compiled into this program)
+error: invalid job payload
+registered: AlwaysFails, Cleanup, Flaky, Greet, SendReport
+
+== database driver ==
+default connection: database
+ids: 1 2 3 4; tables: failed_jobs, jobs
+sizes: default=3 mail=1
+-- worker (stop when empty)
+[2026-03-06 10:00:00] App\Jobs\SendReport #1 RUNNING
+  report for user 1 as pdf (attempt 1)
+[2026-03-06 10:00:00] App\Jobs\SendReport #1 DONE
+ran 1
+-- +30s, --once on mail,default
+[2026-03-06 10:00:30] Greet #3 RUNNING
+  hello mail queue!
+[2026-03-06 10:00:30] Greet #3 DONE
+ran 1
+[2026-03-06 10:00:30] App\Jobs\SendReport #4 RUNNING
+  report for user 3 as html (later) (attempt 1)
+[2026-03-06 10:00:30] App\Jobs\SendReport #4 DONE
+ran 1
+ran 0
+-- worker loop with sleep (the fake clock moves), at most 2 jobs
+[2026-03-06 10:01:30] App\Jobs\SendReport #5 RUNNING
+  report for user 4 as pdf (attempt 1)
+[2026-03-06 10:01:30] App\Jobs\SendReport #5 DONE
+[2026-03-06 10:01:30] App\Jobs\SendReport #2 RUNNING
+  report for user 2 as csv (attempt 1)
+[2026-03-06 10:01:30] App\Jobs\SendReport #2 DONE
+ran 2
+now 10:01:30, sizes: default=2
+
+== retries, backoff, failed jobs ==
+[2026-03-06 11:00:00] App\Jobs\SendReport #6 RUNNING
+  report for user 5 as pdf (attempt 1)
+[2026-03-06 11:00:00] App\Jobs\SendReport #6 DONE
+[2026-03-06 11:00:00] App\Jobs\SendReport #7 RUNNING
+  report for user 6 as pdf (attempt 1)
+[2026-03-06 11:00:00] App\Jobs\SendReport #7 DONE
+[2026-03-06 11:00:00] App\Jobs\Flaky #8 RUNNING
+[2026-03-06 11:00:00] App\Jobs\Flaky #8 RETRY in 10s: twice broke (run 1)
+[2026-03-06 11:00:00] App\Jobs\Flaky #9 RUNNING
+[2026-03-06 11:00:00] App\Jobs\Flaky #9 RETRY in 10s: forever broke (run 1)
+[2026-03-06 11:00:00] App\Jobs\AlwaysFails #10 RUNNING
+[2026-03-06 11:00:00] App\Jobs\AlwaysFails #10 RETRY in 5s: bad input
+round 0 at +0s: ran 5, waiting 3
+[2026-03-06 11:00:10] App\Jobs\AlwaysFails #10 RUNNING (attempt 2)
+[2026-03-06 11:00:10] App\Jobs\AlwaysFails #10 FAILED: bad input
+  failed() called: LogicException: bad input tags=x
+[2026-03-06 11:00:10] App\Jobs\Flaky #8 RUNNING (attempt 2)
+[2026-03-06 11:00:10] App\Jobs\Flaky #8 RETRY in 30s: twice broke (run 2)
+[2026-03-06 11:00:10] App\Jobs\Flaky #9 RUNNING (attempt 2)
+[2026-03-06 11:00:10] App\Jobs\Flaky #9 RETRY in 30s: forever broke (run 2)
+round 1 at +10s: ran 3, waiting 2
+round 2 at +20s: ran 0, waiting 2
+round 3 at +30s: ran 0, waiting 2
+[2026-03-06 11:00:40] App\Jobs\Flaky #8 RUNNING (attempt 3)
+  twice worked on attempt 3
+[2026-03-06 11:00:40] App\Jobs\Flaky #8 DONE
+[2026-03-06 11:00:40] App\Jobs\Flaky #9 RUNNING (attempt 3)
+[2026-03-06 11:00:40] App\Jobs\Flaky #9 FAILED: forever broke (run 3)
+round 4 at +40s: ran 2, waiting 0
+round 5 at +50s: ran 0, waiting 0
+failed #1 App\Jobs\AlwaysFails on default at 11:00:10: LogicException: bad input
+failed #2 App\Jobs\Flaky on default at 11:00:40: RuntimeException: forever broke (run 3)
+-- queue:failed
+1     2026-03-06 11:00:10  default    App\Jobs\AlwaysFails
+      LogicException: bad input
+2     2026-03-06 11:00:40  default    App\Jobs\Flaky
+      RuntimeException: forever broke (run 3)
+-- retry 2
+1 failed job(s) pushed back onto the queue.
+[2026-03-06 11:01:00] App\Jobs\Flaky #11 RUNNING
+  forever worked on attempt 1
+[2026-03-06 11:01:00] App\Jobs\Flaky #11 DONE
+failed left: 1
+0 failed job(s) pushed back onto the queue.
+-- retry all (fails again), then forget all
+retried 1
+[2026-03-06 11:01:00] App\Jobs\AlwaysFails #12 RUNNING
+[2026-03-06 11:01:00] App\Jobs\AlwaysFails #12 RETRY in 5s: bad input
+[2026-03-06 11:01:05] App\Jobs\AlwaysFails #12 RUNNING (attempt 2)
+[2026-03-06 11:01:05] App\Jobs\AlwaysFails #12 FAILED: bad input
+  failed() called: LogicException: bad input tags=x
+forgot 1, failed left: 0
+-- a payload this program cannot load
+[2026-03-06 11:01:05] #13 FAILED (cannot load: unknown job class: App\Jobs\Gone (not compiled into this program))
+1 failed
+
+== two workers, one database ==
+reserved: w1:#1 w2:#2 w1:#3 w2:#4 w1:#5
+nothing left for w2: NULL
+after 61s w2 gets #1 (attempt 2)
+[2026-03-06 11:02:06] App\Jobs\SendReport #1 RUNNING (attempt 2)
+  report for user 1 as pdf (attempt 2)
+[2026-03-06 11:02:06] App\Jobs\SendReport #1 DONE
+jobs left: 4
+
+== scheduler ==
+-- schedule:list
+0 3 * * *        App\Jobs\Cleanup                     next: 2026-03-07 03:00
+* * * * *        heartbeat                            next: 2026-03-07 02:56
+*/5 * * * *      every-5                              next: 2026-03-07 03:00
+0 * * * *        broken                               next: 2026-03-07 03:00
+30 8 * * 1       weekly report                        next: 2026-03-09 08:30
+15 9 * * *       weekdays                             next: 2026-03-07 09:15
+5 1,13 * * *     twice                                next: 2026-03-07 13:05
+0 6 15 * *       monthly                              next: 2026-03-15 06:00
+-- ticking minute by minute from 02:55 to 03:06 (twice per minute: the second tick does nothing)
+[2026-03-07 02:55:20] Ran: every-5
+[2026-03-07 02:56:20] Ran: heartbeat
+  cleanup #1
+[2026-03-07 03:00:20] Ran: App\Jobs\Cleanup
+[2026-03-07 03:00:20] Ran: heartbeat
+[2026-03-07 03:00:20] Ran: every-5
+[2026-03-07 03:00:20] Failed: broken — RuntimeException: boom
+[2026-03-07 03:02:20] Ran: heartbeat
+[2026-03-07 03:04:20] Ran: heartbeat
+[2026-03-07 03:05:20] Ran: every-5
+[2026-03-07 03:06:20] Ran: heartbeat
+closure runs: five heartbeat heartbeat five heartbeat heartbeat five heartbeat
+-- withoutOverlapping: the lock is held (a run still going in another process)
+[2026-03-07 04:00:00] Ran: heartbeat
+[2026-03-07 04:00:00] Skipped (still running): every-5
+[2026-03-07 04:00:00] Failed: broken — RuntimeException: boom
+[2026-03-07 04:00:00] Ran: heartbeat
+[2026-03-07 04:00:00] Ran: every-5
+[2026-03-07 04:00:00] Failed: broken — RuntimeException: boom
+locked after run: false
+-- a lock left by a crashed run expires
+bool(true)
+-- due on Monday 2026-03-09 08:30: every-5, weekly report
+-- schedule:work for 3 minutes from 13:04:30
+[2026-03-09 13:04:30] Ran: heartbeat
+[2026-03-09 13:05:00] Ran: every-5
+[2026-03-09 13:05:00] Ran: twice
+[2026-03-09 13:06:00] Ran: heartbeat
+now 13:06:00
+-- bad time
+bad time (HH:MM): 25:00
+tasks after clear: 0
+
+== jwt ==
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1MSIsImV4cCI6MTc3MzA2MTYyMH0.FvYmocP6t5IA3qO2ye3kNTLBu-1zMhx2Tcz4fdFb0pU
+{"sub":"u1","exp":1773061620}
+rejected: JWT signature does not match
+rejected: JWT signature does not match
+rejected: JWT expired
+RS256: 437 chars, sha1 5c36e82148d666ee784545411341e93ae6b7bff3 (PKCS#1 v1.5 is deterministic)
+RS256 verifies with the public key: {"iss":"phpn","iat":1700000000}
+ES256 signature: 64 bytes (r || s); verifies: {"iss":"TEAM","iat":1700000000}
+DER round trip: true
+wrong key: false
+
+== Push::fake ==
+[{"token":"fcm-token-a","platform":"android","user_id":"3"},{"token":"abababababababababababababababababababababababababababababababab","platform":"ios","user_id":"1"},{"token":"fcm-token-b","platform":"android","user_id":"2"}]
+[{"token":"fcm-token-b","platform":"android","ok":true,"status":200,"id":"fake-1","error":null}]
+android fcm-token-b: {"message":{"token":"fcm-token-b","notification":{"title":"Hello","body":"World"},"data":{"task":"7","urgent":"true","tags":"[\"a\"]"}}}
+ios abababababababababababababababababababababababababababababababab: {"aps":{"alert":{"title":"For user 1","body":"only the iPhone is left"},"sound":"default","badge":3}}
+ios cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd: {"aps":{"alert":{"body":"guessing platforms"},"sound":"default"}}
+android unknown-token: {"message":{"token":"unknown-token","notification":{"body":"guessing platforms"}}}
+1 sent to fcm-token-b
+
+== FCM (fake transport) ==
+[{"token":"fcm-token-a","platform":"android","ok":true,"status":200,"id":"projects\/demo-app\/messages\/0:1700000000","error":null}]
+[{"token":"fcm-token-b","platform":"android","ok":false,"status":404,"id":null,"error":"UNREGISTERED"}]
+POST https://oauth2.googleapis.com/token
+  Content-Type: application/x-www-form-urlencoded
+  grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer
+  assertion sha1 24e9106b7b26fd6c3e5fe4d7599a822c661be4ea, claims {"iss":"push@demo-app.iam.gserviceaccount.com","scope":"https:\/\/www.googleapis.com\/auth\/firebase.messaging","aud":"https:\/\/oauth2.googleapis.com\/token","iat":1700000000,"exp":1700003600}
+POST https://fcm.googleapis.com/v1/projects/demo-app/messages:send
+  Authorization: Bearer ya29.fake
+  Content-Type: application/json; charset=UTF-8
+  {"message":{"token":"fcm-token-a","notification":{"title":"Live","body":"via FCM"},"data":{"id":"1"},"android":{"priority":"HIGH","ttl":"600s","notification":{"channel_id":"reminders"}}}}
+POST https://fcm.googleapis.com/v1/projects/demo-app/messages:send
+  Authorization: Bearer ya29.fake
+  Content-Type: application/json; charset=UTF-8
+  {"message":{"token":"fcm-token-b","notification":{"body":"stale token"}}}
+fcm-token-b still registered: false
+requests with a cached access token: 1
+requests after it expired: 2
+
+== APNs (fake transport) ==
+[{"token":"abababababababababababababababababababababababababababababababab","platform":"ios","ok":true,"status":200,"id":null,"error":null}]
+[{"token":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","platform":"ios","ok":false,"status":410,"id":null,"error":"Unregistered"}]
+POST https://api.sandbox.push.apple.com/3/device/abababababababababababababababababababababababababababababababab (HTTP/2)
+  authorization: bearer <ES256 JWT, verified: {"iss":"TEAM42","iat":1700003600}>
+  apns-topic: com.example.tasks
+  apns-push-type: alert
+  apns-priority: 10
+  content-type: application/json
+  apns-collapse-id: task-9
+  {"aps":{"alert":{"title":"Hi iPhone","body":"from APNs"},"sound":"default","badge":1},"id":9}
+POST https://api.sandbox.push.apple.com/3/device/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd (HTTP/2)
+  authorization: bearer <ES256 JWT, verified: {"iss":"TEAM42","iat":1700003600}>
+  apns-topic: com.example.tasks
+  apns-push-type: alert
+  apns-priority: 10
+  content-type: application/json
+  {"aps":{"alert":{"body":"gone"},"sound":"default"}}
+POST https://api.sandbox.push.apple.com/3/device/abababababababababababababababababababababababababababababababab (HTTP/2)
+  authorization: bearer <ES256 JWT, verified: {"iss":"TEAM42","iat":1700003600}>
+  apns-topic: com.example.tasks
+  apns-push-type: background
+  apns-priority: 5
+  content-type: application/json
+  {"aps":{"content-available":1},"sync":1}
+one provider token reused: true
+
+== device routes ==
+POST 201 {"token":"new-device","platform":"web"}
+POST 422 {"error":"Validation failed","errors":{"token":"token is required"}}
+POST 422 {"error":"Validation failed","errors":{"platform":"platform must be one of: android, ios, web"}}
+DELETE 204
+[{"token":"abababababababababababababababababababababababababababababababab","platform":"ios","user_id":"1"},{"token":"new-device","platform":"web","user_id":"u-5"}]
+[{"token":"new-device","platform":"web","user_id":"u-5"}]
+
+== notify() ==
+bool(true)
+bool(false)

@@ -8,6 +8,7 @@ use Phpn\Web\Cors;
 
 $server = new Server(port: 8080, db: 'admin.db');
 $server->middleware(Cors::class); // the web build of the app calls the API from another origin
+$server->health(); // GET /up -> {"status": "ok"}: load balancers, Docker HEALTHCHECK, phpn deploy
 
 $server->group('/api', function (Server $s) {
     // phpn make:crud: api routes

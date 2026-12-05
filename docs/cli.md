@@ -22,6 +22,12 @@
 | `phpn db:seed [dir] [--class X] [--db path]` | Run `database/seeders/DatabaseSeeder.php` (or `--class=UserSeeder`) |
 | `phpn make:factory <Name>` | `database/factories/NameFactory.php` (`Post::factory()->count(3)->create()`) → [Factories](server/database.md#factories) |
 | `phpn make:seeder <Name>` | `database/seeders/NameSeeder.php` |
+| `phpn queue:work [--once] [--queue=a,b] [--sleep=3] [--stop-when-empty] [--max-jobs=N] [--max-time=S]` | Run queued jobs (`Queue::use('database')` in `server.php`) → [Background jobs](server/queue-jobs.md) |
+| `phpn queue:failed` | List failed jobs |
+| `phpn queue:retry <id\|all>` / `queue:forget <id\|all>` | Put failed jobs back on their queue / delete them |
+| `phpn queue:clear [--queue=x]` | Delete the waiting jobs of a queue |
+| `phpn schedule:run` | Run the scheduled tasks due now (from the system cron, every minute) → [Scheduler](server/scheduler.md) |
+| `phpn schedule:work` / `schedule:list` | Run the scheduler every minute in the foreground / list tasks and their next run |
 | `phpn run [file.php] [args]` | Compile and run (defaults to `main.php`) |
 | `phpn build [file.php] -o <name>` | Build a binary (`--target web` → `.html` + `.js` + `.wasm`, see [Web](platforms/web.md)) |
 | `phpn dev [-O1] [file.php]` | Rebuild on file change and restart while keeping state (`-O0` by default) → [Hot reload](tools/hot-reload.md) |
@@ -29,8 +35,16 @@
 | `phpn serve-web [dir] [--port 8000] [-o dist]` | Build for the browser, serve on localhost, rebuild and reload the page on change → [Hot reload](tools/hot-reload.md#browser-phpn-serve-web) |
 | `phpn test [filter]` | Compile and run the project's `tests/*Test.php` → [Testing](tools/testing.md#project-tests-phpn-test) |
 | `phpn apk <file> -o app.apk` | Signed Android APK |
-| `phpn aab <file> -o app.aab` | App Bundle for Google Play |
-| `phpn ios <file> -o Dir` | Xcode project for iOS (experimental, built on a Mac) → [iOS](platforms/ios.md#options) |
+| `phpn aab <file> -o app.aab [--release]` | App Bundle for Google Play (`--release`: upload key and versions from `phpn.json` required) → [App stores](deploy/stores.md#google-play-android-app-bundle) |
+| `phpn android:keystore [release.jks]` | Create an upload key with `keytool` (password from `PHPN_KS_PASS`) |
+| `phpn ios <file> -o Dir [--release]` | Xcode project for iOS (experimental, built on a Mac; `--release`: `exportOptions.plist` + `archive.sh`) → [iOS](platforms/ios.md#options), [App stores](deploy/stores.md#apple-app-store-and-testflight-ios) |
+| `phpn package [file] --target linux\|windows\|macos` | Desktop packages: tar.gz/AppImage, zip + Inno Setup script, `.app` + `.dmg` → [Desktop packages](deploy/stores.md#desktop-packages) |
+| `phpn deploy:docker [server.php]` | `Dockerfile` (static scratch or distroless image) and `.dockerignore` → [Server deploy](deploy/server.md#docker) |
+| `phpn deploy:systemd [server.php]` | systemd service and socket units, env file, `install.sh` → [systemd](deploy/server.md#systemd-your-own-server) |
+| `phpn deploy:fly [server.php]` | `fly.toml` (and a `Dockerfile`) → [Fly.io](deploy/server.md#flyio) |
+| `phpn deploy user@host [server.php] [--dry-run]` | Build, upload over SSH to `releases/<time>`, migrate, switch `current`, reload, health check with rollback → [phpn deploy](deploy/server.md#phpn-deploy-userhost) |
+| `phpn release:keygen` | Ed25519 key pair for update feeds → [Updates](deploy/updates.md) |
+| `phpn release:feed <files> --version X [--key k] [--base-url u]` | Signed update feed (`feed.json`) for `Phpn\Update` → [Updates](deploy/updates.md#publishing-a-release) |
 | `phpn check <file> [--format=json]` | Check only (JSON output for editors) |
 | `phpn emit-c <file>` | Print the generated C code |
 | `phpn emit-php <template.tpl>` | Show the PHP a template compiles to |
@@ -59,7 +73,20 @@
 | `--version-code`, `--version-name` | `3`, `1.2` |
 | `--permission` | `CAMERA` (repeatable) |
 | `--target` | `android-x86_64` (default `android-arm64`): the APK's ABI |
-| `--keystore`, `--alias` | `release.jks`, `upload` (passwords: `PHPN_KS_PASS`, `PHPN_KEY_PASS`) |
+| `--keystore`, `--alias` | `release.jks`, `upload` (passwords: `PHPN_KS_PASS`, `PHPN_KEY_PASS`; keystore also `PHPN_KEYSTORE`) |
+| `--release` | store build: requires a keystore and your own package; versions from `phpn.json` (`version`, `build`) |
+| `--target-sdk` | `35` (default 34; also `android.targetSdk` in `phpn.json`) |
+
+## `deploy` options
+
+| Option | Commands | Meaning |
+|---|---|---|
+| `--force` | `deploy:*`, `package` | overwrite existing files |
+| `--port` | `deploy:*` | listening port (default 8080) |
+| `--base auto\|static\|debian`, `--ref main` | `deploy:docker` | runtime image kind, phpn git ref fetched in the image |
+| `--dir`, `--user`, `--no-socket`, `-o` | `deploy:systemd` | install directory, service user, no socket unit, output directory |
+| `--app`, `--region` | `deploy:fly` | Fly app name and primary region |
+| `--dir`, `--service`, `--keep`, `--bin`, `--restart cmd`, `--no-restart`, `--no-migrate`, `--no-health`, `--dry-run` | `deploy` | see [phpn deploy](deploy/server.md#phpn-deploy-userhost); `PHPN_SSH`, `PHPN_SCP` replace `ssh`/`scp` |
 
 ## Environment variables
 
@@ -73,3 +100,6 @@
 | `PHPN_GC_STRESS=N`, `PHPN_GC_DEBUG=1` | GC stress mode / statistics |
 | `PHPN_UI_SCALE`, `PHPN_UI_SCRIPT`, `PHPN_UI_FONT` | UI scale, headless script, font |
 | `PHPN_COLOR=1`, `NO_COLOR` | Colored error output |
+| `PORT`, `PHPN_DB`, `PHPN_WORKERS` | Server port, database and worker count at run time → [Server deploy](deploy/server.md#environment) |
+| `PHPN_SSH`, `PHPN_SCP` | Commands used by `phpn deploy` (`ssh -p 2222 -i key`) |
+| `PHPN_UPDATE_KEY` | Secret key for `release:feed` (instead of `--key`) |

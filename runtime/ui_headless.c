@@ -57,3 +57,10 @@ void ui_plat_close(void) {
     if (getenv("PHPN_UI_TRACE")) fprintf(stderr, "[ui] closed (%d frames)\n", frames);
     ui_script_stop();
 }
+
+/* notify() (mod_notify.c): headless runs (tests, screenshots) print the notification instead of showing it */
+bool phpn_platform_notify(const char *title, const char *body, int id) {
+    (void)id;
+    fprintf(stderr, "[notification] %s: %s\n", title, body);
+    return true;
+}

@@ -435,6 +435,102 @@ Value phpn_static_call(PClass *cls, const char *name, uint32_t len, PClass *scop
     phpn_throwf(&cls_Error, "Non-static method %s::%s() cannot be called statically", m->decl->name, m->name);
 }
 
+/* ---- named arguments by the called method's own signature ---- */
+
+/* argv for m: positional arguments, then each named one at its parameter's position; skipped optional parameters
+   are T_UNDEF (the method uses the default), unknown names go to a variadic parameter as string keys */
+static Value *bind_named(const PMethodInfo *m, int argc, Value *argv, int nn, const char *const *names, Value *nvals, int *out_argc) {
+    int np = m->n_params;
+    bool variadic = np > 0 && (m->params[np - 1].flags & PARAM_VARIADIC);
+    int fixed = variadic ? np - 1 : np;
+    int cap = (argc > np ? argc : np) + 1;
+    Value *out = phpn_alloc(sizeof(Value) * (size_t)cap);
+    bool *set = phpn_alloc((size_t)cap);
+    for (int i = 0; i < argc; i++) { out[i] = argv[i]; set[i] = true; }
+    int last = argc - 1;
+    Value bag = PHPN_NULL;
+    for (int k = 0; k < nn; k++) {
+        int idx = -1;
+        for (int i = 0; i < fixed; i++)
+            if (strcmp(m->params[i].name, names[k]) == 0) { idx = i; break; }
+        if (idx < 0) {
+            if (!variadic) phpn_throwf(&cls_Error, "Unknown named parameter $%s", names[k]);
+            if (bag.t == T_NULL) bag = phpn_arr(4);
+            phpn_arr_set(bag.a, phpn_str(names[k], strlen(names[k])), phpn_copy(nvals[k]));
+            continue;
+        }
+        if (set[idx]) phpn_throwf(&cls_Error, "Named parameter $%s overwrites previous argument", names[k]);
+        out[idx] = nvals[k];
+        set[idx] = true;
+        if (idx > last) last = idx;
+    }
+    int n = last + 1;
+    if (bag.t != T_NULL && n < fixed) n = fixed; /* the bag goes to the variadic position */
+    for (int i = argc; i < n; i++) {
+        if (set[i]) continue;
+        if (!(m->params[i].flags & PARAM_OPTIONAL))
+            phpn_throwf(&cls_ArgumentCountError, "%s::%s(): Argument #%d ($%s) not passed", m->decl->name, m->name, i + 1, m->params[i].name);
+        out[i].t = T_UNDEF; out[i].len = 0; out[i].i = 0;
+    }
+    if (bag.t != T_NULL) { bag.len = PHPN_NAMED_BAG; out[n++] = bag; }
+    *out_argc = n;
+    return out;
+}
+
+/* __call / __callStatic: named arguments become string keys of the arguments array (as in PHP) */
+static Value magic_named(const PMethodInfo *magic, Value this_, PClass *cls, const char *name, uint32_t len, int argc, Value *argv,
+                         int nn, const char *const *names, Value *nvals) {
+    Value args = phpn_arr((uint32_t)(argc + nn));
+    for (int i = 0; i < argc; i++) phpn_arr_push(args.a, phpn_copy(argv[i]));
+    for (int k = 0; k < nn; k++) phpn_arr_set(args.a, phpn_str(names[k], strlen(names[k])), phpn_copy(nvals[k]));
+    Value margs[2] = {phpn_str(name, len), args};
+    return magic->fn(this_, cls, 2, margs);
+}
+
+Value phpn_method_call_named(Value obj, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, int argc, Value *argv,
+                             int nn, const char *const *names, Value *nvals) {
+    if (obj.t != T_OBJECT) phpn_throwf(&cls_Error, "Call to a member function %.*s() on %s", (int)len, name, phpn_type_name(obj));
+    PObj *o = obj.o;
+    const PMethodInfo *m;
+    if (cache && cache->cls == o->cls) {
+        m = cache->m;
+    } else {
+        bool denied;
+        m = resolve_method(o->cls, name, len, scope, &denied);
+        if (!m) {
+            const PMethodInfo *magic = phpn_find_method(o->cls, "__call", 6);
+            if (magic) return magic_named(magic, obj, o->cls, name, len, argc, argv, nn, names, nvals);
+            phpn_throwf(&cls_Error, "Call to undefined method %s::%.*s()", o->cls->name, (int)len, name);
+        }
+        if (denied) phpn_throwf(&cls_Error, "Call to %s method %s::%s() from %s%s", vis_name(m->vis), o->cls->name, m->name,
+                                scope ? "scope " : "global scope", scope ? scope->name : "");
+        if (cache) { cache->cls = o->cls; cache->m = m; }
+    }
+    if (m->is_abstract) phpn_throwf(&cls_Error, "Cannot call abstract method %s::%s()", m->decl->name, m->name);
+    int n;
+    Value *args = bind_named(m, argc, argv, nn, names, nvals, &n);
+    return m->fn(m->is_static ? PHPN_NULL : obj, o->cls, n, args);
+}
+
+Value phpn_static_call_named(PClass *cls, const char *name, uint32_t len, PClass *scope, Value this_, int argc, Value *argv,
+                             int nn, const char *const *names, Value *nvals) {
+    bool denied;
+    const PMethodInfo *m = resolve_method(cls, name, len, scope, &denied);
+    if (!m) {
+        const PMethodInfo *magic = phpn_find_method(cls, "__callStatic", 12);
+        if (magic) return magic_named(magic, PHPN_NULL, cls, name, len, argc, argv, nn, names, nvals);
+        phpn_throwf(&cls_Error, "Call to undefined method %s::%.*s()", cls->name, (int)len, name);
+    }
+    if (denied) phpn_throwf(&cls_Error, "Call to %s method %s::%s() from %s%s", vis_name(m->vis), cls->name, m->name,
+                            scope ? "scope " : "global scope", scope ? scope->name : "");
+    if (m->is_abstract) phpn_throwf(&cls_Error, "Cannot call abstract method %s::%s()", m->decl->name, m->name);
+    int n;
+    Value *args = bind_named(m, argc, argv, nn, names, nvals, &n);
+    if (m->is_static) return m->fn(PHPN_NULL, cls, n, args);
+    if (this_.t == T_OBJECT && phpn_instanceof_cls(this_.o->cls, m->decl)) return m->fn(this_, this_.o->cls, n, args);
+    phpn_throwf(&cls_Error, "Non-static method %s::%s() cannot be called statically", m->decl->name, m->name);
+}
+
 Value *phpn_static_prop(PClass *cls, const char *name, PClass *scope) {
     for (int i = 0; i < cls->n_statics; i++) {
         const PStaticInfo *s = &cls->statics[i];

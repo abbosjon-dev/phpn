@@ -75,7 +75,8 @@ QuartzCore frameworks.
   queue that the main thread fills with touches, keyboard input and size changes.
 - UI: the software renderer (`ui_soft.c`, the same one Android, Windows, macOS and the web use) draws into a
   pixel buffer; `present()` turns it into a `CGImage` and hands it to the main thread, which shows it as the
-  layer contents of a `UIView`. Logical pixels are iOS points (`ui_scale` = screen scale).
+  layer contents of a `UIView`. Logical pixels are iOS points (`ui_scale` = screen scale). Every frame is copied
+  whole (the layer takes a complete immutable image), unlike the damage-only present of the other backends.
 - The view covers the safe area (notch, home indicator) and shrinks above the on-screen keyboard; rotation and
   keyboard changes send `resize` events. The margins are filled with the colors of the frame's top and bottom rows.
 - Touch: the first finger becomes `down` / `move` / `up` (as on Android), so lists scroll by dragging, with

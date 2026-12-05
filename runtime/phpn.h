@@ -51,6 +51,7 @@ struct PArr {
     uint32_t cap;
     uint32_t mask;  /* idx table size - 1 */
     bool packed;    /* keys 0..used-1: no idx, e[k] directly */
+    uint32_t pos;   /* internal pointer for current()/next()/reset()/end(): slot in e[] (in padding: size unchanged) */
     uint32_t *idx;  /* 0 = empty, otherwise entry index + 1 */
     PEntry *e;
     int64_t next_index;
@@ -90,7 +91,12 @@ enum { TY_NULL = 1u << T_NULL, TY_BOOL = 1u << T_BOOL, TY_INT = 1u << T_INT, TY_
 typedef struct PType { uint32_t mask; int ncls; PClass *const *cls; const char *name; } PType;
 
 typedef struct { const char *name; uint32_t len; int vis; PClass *decl; bool readonly; const char *type; const PType *ty; bool strict; } PPropInfo;
-typedef struct { const char *name; PMethodFn fn; int vis; PClass *decl; bool is_static; bool is_abstract; } PMethodInfo;
+/* parameter of a method, for named arguments resolved at run time (flags: PARAM_OPTIONAL, PARAM_VARIADIC) */
+typedef struct { const char *name; int flags; } PParamInfo;
+#define PARAM_OPTIONAL 1
+#define PARAM_VARIADIC 2
+typedef struct { const char *name; PMethodFn fn; int vis; PClass *decl; bool is_static; bool is_abstract;
+                 const PParamInfo *params; int n_params; } PMethodInfo;
 typedef struct { const char *name; Value *slot; int vis; PClass *decl; } PStaticInfo;
 typedef struct { const char *name; Value (*get)(void); int vis; PClass *decl; } PConstInfo;
 
@@ -137,6 +143,11 @@ bool phpn_prop_isset(Value obj, const char *name, uint32_t len, PPropCache *cach
 void phpn_prop_unset(Value obj, const char *name, uint32_t len, PClass *scope);
 Value phpn_method_call(Value obj, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, int argc, Value *argv);
 Value phpn_static_call(PClass *cls, const char *name, uint32_t len, PClass *scope, Value this_, int argc, Value *argv);
+/* named arguments mapped to positions by the signature of the method actually called (receiver not known at compile time) */
+Value phpn_method_call_named(Value obj, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, int argc, Value *argv,
+                             int nn, const char *const *names, Value *nvals);
+Value phpn_static_call_named(PClass *cls, const char *name, uint32_t len, PClass *scope, Value this_, int argc, Value *argv,
+                             int nn, const char *const *names, Value *nvals);
 Value *phpn_static_prop(PClass *cls, const char *name, PClass *scope);
 Value phpn_class_const(PClass *cls, const char *name);
 bool phpn_instanceof_cls(PClass *c, PClass *target);

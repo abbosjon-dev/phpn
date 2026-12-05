@@ -14,7 +14,7 @@ A page is bound to a route in `main.php`: `$app->route('/task/{id}', 'pages/Deta
 | Template | Meaning |
 |---|---|
 | `{tag attr=value flag}…{/tag}` | lowercase — widget, `PascalCase` — component |
-| `attr=$x`, `attr="text {$x}"`, `attr=word` | expression / string; the name of a `{script}` function → that function is called |
+| `attr=$x`, `attr="text {$x}"`, `attr=word` | expression / string; in an event attribute, the name of a `{script}` function → that function ([rules](#attribute-values)) |
 | `click={go('/x')}`, `change={$s->set($value)}` | action (lazy); `$value` is the value passed by the widget |
 | `bind=$x` | two-way binding |
 | `{$x}`, `{$x\|upper}`, `{$n\|plural:'item':'items'}` | output and modifiers |
@@ -25,6 +25,16 @@ A page is bound to a route in `main.php`: `$app->route('/task/{id}', 'pages/Deta
 | `{await $s->load() as $r}{loading}…{/loading}{error as $e}…{/error}…{/await}` | async data |
 | `{$x = …}` | variable |
 | `{* comment *}` | comment |
+
+### Attribute values
+
+| Value | Meaning |
+|---|---|
+| `$x`, `$x->y`, `f()`, `Cls::X`, `(…)`, `"…"`, `12`, `true` | PHP expression |
+| `{…}` | action: a closure, run when the widget fires (`$value` — the value it passes) |
+| bare word: `icon=search`, `name=title`, `color=primary` | the string `"search"` — even when the `{script}` has a function `search()` |
+| bare word in an event attribute (`click`, `tap`, `hold`, `swipe`, `change`, `enter`, `blur`, `close`, `refresh`, `on_*`) or in a component prop typed `callable` / `Closure` | the `{script}` function of that name: `enter=add`, `refresh=reload` (a string if there is none) |
+| bare word without `=`: `{text grow}` | a flag (`true`) |
 
 ## Components
 

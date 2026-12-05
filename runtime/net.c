@@ -55,6 +55,8 @@ static void set_nonblock(int fd, bool on) {
 #define HAS(i) (argc > (i) && argv[i].t != T_NULL)
 #define S(v) ((v).t == T_STRING ? (v) : phpn_to_str(v))
 
+extern volatile sig_atomic_t phpn_pending_sig; /* runtime/sys.c */
+
 static int last_errno = 0;
 static char last_err[256] = "";
 static uint32_t next_sock_id = 100000;
@@ -314,7 +316,8 @@ PHPN_BUILTIN(__sock_poll) {
     }
     double t = phpn_to_float(ARG(2));
     int rc;
-    do rc = poll(p, (nfds_t)k, ready_buf ? 0 : (t < 0 ? -1 : (int)(t * 1000))); while (rc < 0 && errno == EINTR);
+    /* a signal __sig_watch() asked for (graceful shutdown, runtime/sys.c) ends the wait so the server sees it at once */
+    do rc = poll(p, (nfds_t)k, ready_buf ? 0 : (t < 0 ? -1 : (int)(t * 1000))); while (rc < 0 && errno == EINTR && !phpn_pending_sig);
     Value out = phpn_arr(2), rr = phpn_arr(4), wr = phpn_arr(4);
     for (size_t i = 0; i < k; i++) {
         if (buffered[i] || (p[i].revents & (POLLIN | POLLHUP | POLLERR)) ) {

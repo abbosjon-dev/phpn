@@ -6,6 +6,7 @@
 //   $token = auth()->createToken($user, 'phone');   Authorization: Bearer <token>                — API tokens
 //   $server->get('/me', [MeController::class, 'show'], middleware: ['auth', 'throttle:60,1']);   — middleware
 //   <form method="post">{csrf}...</form>  +  $server->middleware('csrf')                       — CSRF
+//   password reset, signed URLs, e-mail verification, two-factor: lib/AuthExtra.php; e-mail: lib/Mail.php
 //
 // Storage: the default database (db()). Tables are created on first use when missing:
 //   sessions (id, user_id, payload, last_activity), personal_access_tokens (...), rate_limits (...), phpn_secrets (...).
@@ -433,6 +434,8 @@ final class Session
         self::$tableReady = false;
         PersonalAccessToken::$tableReady = false;
         RateLimiter::$tableReady = false;
+        Password::$tableReady = false;
+        TwoFactor::$tableReady = false;
     }
 }
 
@@ -699,15 +702,61 @@ final class Auth
         return $user;
     }
 
-    /** checks the credentials and logs the user in to the session; false — wrong email or password */
+    /**
+     * checks the credentials and logs the user in to the session; false — wrong email or password, or the user has
+     * two-factor authentication on: then the login waits for the code (twoFactorPending() / twoFactorChallenge())
+     */
     public function attempt(string $email, string $password): bool
     {
         $user = $this->verify($email, $password);
         if ($user === null) {
             return false;
         }
+        return $this->loginOrChallenge($user);
+    }
+
+    /** login(), unless $user has two-factor authentication on: then a pending login is kept in the session (false) */
+    public function loginOrChallenge(Model $user): bool
+    {
+        if (!TwoFactor::enabled($user)) {
+            $this->login($user);
+            return true;
+        }
+        Session::current()->regenerate()->forget('_auth_id')->put('_2fa', ['id' => $user->id, 'at' => time()]);
+        [$this->user, $this->via, $this->resolved, $this->token] = [null, null, true, null];
+        return false;
+    }
+
+    /** the user whose login waits for a two-factor code (password already checked), or null */
+    public function twoFactorPending(): ?Model
+    {
+        if (!Session::started() && Cookie::get(Session::$cookie) === null) {
+            return null;
+        }
+        $p = Session::current()->get('_2fa');
+        if (!is_array($p) || !is_int($p['id'] ?? null) || (int)($p['at'] ?? 0) < time() - TwoFactor::$challengeMinutes * 60) {
+            return null;
+        }
+        return self::findUser($p['id']);
+    }
+
+    /** completes a pending login with a TOTP or recovery code; false — wrong code, nothing pending or expired */
+    public function twoFactorChallenge(string $code): bool
+    {
+        $user = $this->twoFactorPending();
+        if ($user === null || !TwoFactor::verify($user, $code)) {
+            return false;
+        }
+        Session::current()->forget('_2fa');
         $this->login($user);
         return true;
+    }
+
+    /** the login name (e-mail) of $user */
+    public static function loginOf(Model $user): string
+    {
+        $col = self::$username;
+        return (string)$user->$col;
     }
 
     /** logs $user in to the session (new session id against fixation) */
@@ -976,7 +1025,7 @@ final class Middleware
 
     /**
      * 'auth', 'auth:token', 'auth:session', 'guest', 'csrf', 'throttle:60,1', 'throttle:5,1,login', 'ability:tasks.write',
-     * 'cors', 'log' -> the middleware (null — not a built-in name)
+     * 'cors', 'log', 'signed', 'verified', '2fa' -> the middleware (null — not a built-in name)
      */
     public static function resolve(string $spec): ?callable
     {
@@ -995,6 +1044,9 @@ final class Middleware
             'ability', 'abilities' => fn (Request $r, callable $n) => self::ability($r, $n, $args),
             'cors' => fn (Request $r, callable $n) => Web\Cors::handle($r, $n),
             'log' => fn (Request $r, callable $n) => Web\Log::handle($r, $n),
+            'signed' => fn (Request $r, callable $n) => URL::middleware($r, $n),
+            'verified' => fn (Request $r, callable $n) => EmailVerification::middleware($r, $n),
+            '2fa' => fn (Request $r, callable $n) => TwoFactor::middleware($r, $n),
             default => null,
         };
     }

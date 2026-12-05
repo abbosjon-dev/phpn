@@ -31,6 +31,8 @@ final class Scope
     public array $kinds = [];
     public ?TypeInfer $ti = null;
     public string $typeKey = '';
+    /** parameters with a class type that are never rebound in the body: name => class (receiver type for named args) */
+    public array $paramClasses = [];
 
     public function __construct(public readonly string $kind, public readonly string $fnName)
     {
@@ -486,6 +488,7 @@ final class CodeGen
         $cname = $this->fnCName($lc);
         $this->scope = new Scope('func', $fn->name);
         $this->tryStack = [];
+        $this->includeStack = [];
         $this->loops = [];
         $params = [];
         $seen = [];
@@ -503,6 +506,7 @@ final class CodeGen
             $params[] = $p->byRef ? 'Value *' . $this->bindRefParam($p->name) : 'Value ' . $this->bindLocal($p->name);
         }
         $locals = $this->bindFunctionScope($fn->body, $lc, array_keys($seen));
+        $this->scope->paramClasses = $this->stableParamClasses($fn->params, $fn->body);
         $this->inferTypes($fn->params, $fn->body, "fn:$lc");
         $typedParams = $this->typedParamsBegin($fn->params, $params);
 
@@ -1804,10 +1808,15 @@ final class CodeGen
         $ptr = '(Value[]){PHPN_NULL}'; // when the by-reference argument is omitted (e.g. preg_match($p, $s))
         if (isset($e->args[$refPos])) {
             $refArg = $e->args[$refPos]->value;
-            if (!self::isWritable($refArg)) {
-                $this->error("$name(): Argument #" . ($refPos + 1) . ' could not be passed by reference', $e);
+            if (!self::isWritable($refArg) && in_array($name, ['reset', 'end'], true)) {
+                // end(explode(...)): PHP only notices "Only variables should be passed by reference" — use a temporary
+                $ptr = '(Value[]){' . $this->expr($refArg) . '}';
+            } else {
+                if (!self::isWritable($refArg)) {
+                    $this->error("$name(): Argument #" . ($refPos + 1) . ' could not be passed by reference', $e);
+                }
+                $ptr = $this->lvalPtr($refArg);
             }
-            $ptr = $this->lvalPtr($refArg);
         }
         $rest = $e->args;
         array_splice($rest, $refPos, 1);
@@ -1943,12 +1952,13 @@ final class CodeGen
         }
 
         // generate the closure body as a separate C function
-        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack];
+        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack];
         $this->scope = new Scope('closure', "closure$id");
         $this->scope->cls = $outer->cls;
         $this->scope->thisC = $bindThis ? 'self_->this_' : null;
         $this->scope->calledC = $outer->calledC !== null ? 'self_->called' : null;
         $this->tryStack = [];
+        $this->includeStack = [];
         $this->loops = [];
         $this->out = [];
         $this->indent = 1;
@@ -1976,7 +1986,7 @@ final class CodeGen
             $this->protos[] = "$sig;";
             $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
             $cls = $outer->cls;
-            [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack] = $saved;
+            [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack] = $saved;
             $this->genGeneratorBody($gb, $c->params, $closureBody, $cls, $bindThis, $outer->calledC !== null, $captures, '{closure}');
             return $create;
         }
@@ -2009,7 +2019,7 @@ final class CodeGen
         $sig = "static Value $cname(PClosure *self_, int argc, Value *argv)";
         $this->protos[] = "$sig;";
         $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
-        [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack] = $saved;
+        [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack] = $saved;
         return $create;
     }
 

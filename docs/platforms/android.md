@@ -51,6 +51,8 @@ scripts with `PHPN_TARGET=android-x86_64` (output: `~/.cache/phpn/android-x86_64
 | Console | Java Activity + JNI, output shown on screen |
 
 UI backend: software renderer + ANativeWindow, touch, on-screen keyboard, dpi, back button, stdout → logcat.
+A frame locks the window with the bounding box of its damaged rectangles and fills the box the lock returns
+(the whole buffer when the previous frame could not be kept).
 The UI is laid out in the activity's content rect (the screen without the status and navigation bars, and without
 the on-screen keyboard); the bars' areas repeat the UI's edge pixels. Each change is logged
 (`UI: WxH pixels at X,Y, density D`, tag `phpn`). The bars' icons follow those areas: dark icons over a light

@@ -31,6 +31,9 @@ class PageController
         if (auth()->attempt($email, (string)$r->input('password', ''))) {
             return Response::redirect('/');
         }
+        if (auth()->twoFactorPending() !== null) {
+            return Response::redirect('/two-factor'); // the password was right; the account has two-factor authentication on
+        }
         session()->flash('error', 'Wrong email or password');
         session()->flash('email', $email);
         return Response::redirect('/login');

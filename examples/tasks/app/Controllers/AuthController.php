@@ -5,6 +5,7 @@ namespace App\Controllers;
 use App\Models\User;
 use Phpn\Http\Request;
 use Phpn\Http\Response;
+use Phpn\TwoFactor;
 
 /**
  * Accounts for the app: POST /api/register and /api/login answer with an API token ("<id>|<secret>"); the app keeps it
@@ -28,11 +29,22 @@ class AuthController
     }
 
     // POST /api/login  {"email": "...", "password": "...", "device": "phone"}  -> {"user": {...}, "token": "..."}
+    // with two-factor on: {"two_factor": true} until the request also carries "code" (TOTP or a recovery code)
     public function login(Request $r): Response
     {
         $data = $r->validate(email: 'required|email', password: 'required|string');
         $user = auth()->verify(strtolower($data['email']), $data['password']) ?? abort(401, 'Wrong email or password');
-        return Response::json(['user' => $user, 'token' => auth()->createToken($user, (string)$r->input('device', 'app'))]);
+        $abilities = ['*'];
+        if (TwoFactor::enabled($user)) {
+            if ($r->input('code') === null) {
+                return Response::json(['two_factor' => true]);
+            }
+            if (!TwoFactor::verify($user, (string)$r->input('code'))) {
+                abort(422, 'Invalid code');
+            }
+            $abilities[] = TwoFactor::VERIFIED; // the '2fa' middleware accepts this token
+        }
+        return Response::json(['user' => $user, 'token' => auth()->createToken($user, (string)$r->input('device', 'app'), $abilities)]);
     }
 
     // GET /api/me

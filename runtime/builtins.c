@@ -151,8 +151,10 @@ PHPN_BUILTIN(stripos) {
     return phpn_b_strpos(NULL, 3, a);
 }
 
+PHPN_BUILTIN(strrpos_off); /* stdlib.c: with an offset */
 PHPN_BUILTIN(strrpos) {
-    (void)self_; (void)argc;
+    (void)self_;
+    if (argc > 2) return phpn_b_strrpos_off(NULL, argc, argv);
     Value h = S(ARG(0)), n = S(ARG(1));
     int64_t last = -1, p = 0;
     while ((p = find_sub(h.s->data, h.len, n.s->data, n.len, (size_t)p)) >= 0) { last = p; p++; if (p > (int64_t)h.len) break; }
@@ -734,7 +736,7 @@ PHPN_BUILTIN(property_exists) {
     return phpn_bool(false);
 }
 
-PHPN_BUILTIN(class_exists) { (void)self_; (void)argc; Value n = S(ARG(0)); PClass *c = phpn_class_lookup(n.s->data, n.len, false); return phpn_bool(c && !(c->flags & CLS_INTERFACE)); }
+PHPN_BUILTIN(class_exists) { (void)self_; (void)argc; Value n = S(ARG(0)); PClass *c = phpn_class_lookup(n.s->data, n.len, false); return phpn_bool(c && !(c->flags & (CLS_INTERFACE | CLS_TRAIT))); }
 PHPN_BUILTIN(interface_exists) { (void)self_; (void)argc; Value n = S(ARG(0)); PClass *c = phpn_class_lookup(n.s->data, n.len, false); return phpn_bool(c && (c->flags & CLS_INTERFACE)); }
 
 PHPN_BUILTIN(is_a) {
@@ -1137,7 +1139,26 @@ PHPN_BUILTIN(array_column) {
 
 /* ---------- sorting (stable merge sort) ---------- */
 
-typedef struct { int mode; bool by_key; bool reverse; PCallable cb; } SortCtx;
+typedef struct { int mode; bool by_key; bool reverse; PCallable cb; int64_t flags; } SortCtx;
+
+int phpn_natcmp(Value a, Value b, bool ci); /* stdlib.c */
+
+/* SORT_REGULAR 0, SORT_NUMERIC 1, SORT_STRING 2, SORT_LOCALE_STRING 5, SORT_NATURAL 6, | SORT_FLAG_CASE 8 */
+static int sort_flag_cmp(int64_t flags, Value x, Value y) {
+    bool ci = (flags & 8) != 0;
+    switch (flags & ~8) {
+    case 1: { double a = phpn_to_float(x), b = phpn_to_float(y); return (a > b) - (a < b); }
+    case 2: case 5: {
+        Value a = S(x), b = S(y);
+        size_t n = a.len < b.len ? a.len : b.len;
+        int r = ci ? strncasecmp(a.s->data, b.s->data, n) : memcmp(a.s->data, b.s->data, n);
+        if (r == 0) r = (a.len > b.len) - (a.len < b.len);
+        return (r > 0) - (r < 0);
+    }
+    case 6: return phpn_natcmp(S(x), S(y), ci);
+    default: return phpn_cmp(x, y);
+    }
+}
 
 static int sort_cmp(SortCtx *c, PEntry *a, PEntry *b) {
     Value x = c->by_key ? a->key : a->val, y = c->by_key ? b->key : b->val;
@@ -1147,7 +1168,7 @@ static int sort_cmp(SortCtx *c, PEntry *a, PEntry *b) {
         Value res = phpn_invoke(c->cb, 2, args);
         int64_t v = res.t == T_BOOL ? res.i : phpn_to_int(res);
         r = (v > 0) - (v < 0);
-    } else r = phpn_cmp(x, y);
+    } else r = c->flags ? sort_flag_cmp(c->flags, x, y) : phpn_cmp(x, y);
     return c->reverse ? -r : r;
 }
 
@@ -1193,8 +1214,7 @@ static void do_sort(Value *ref, const char *fn, SortCtx c, bool keep_keys) {
 
 #define SORT_FN(name, bykey, rev, keep)                                        \
     PHPN_BUILTIN_REF(name) {                                                   \
-        (void)argc; (void)argv;                                                \
-        SortCtx c = {0, bykey, rev, {0, 0}};                                   \
+        SortCtx c = {0, bykey, rev, {0, 0}, argc > 0 ? phpn_to_int(argv[0]) : 0}; \
         do_sort(ref, #name, c, keep);                                          \
         return phpn_bool(true);                                                \
     }

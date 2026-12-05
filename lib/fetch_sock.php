@@ -60,3 +60,9 @@ function __ws_op(string $op, int $id = 0, string $data = ''): mixed
 {
     return null;
 }
+
+/** HTTP/2 request (APNs needs it): not available on this transport — Phpn\Push takes a transport closure instead */
+function __fetch_send_h2(string $method, string $url, array $headers, ?string $body, float $timeout): array
+{
+    throw new FetchError('HTTP/2 is not available on this target (only native builds with libcurl have it): set Push::$transport', 0);
+}

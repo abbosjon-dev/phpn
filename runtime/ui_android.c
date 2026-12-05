@@ -3,7 +3,8 @@
  * Architecture (our own, without android_native_app_glue):
  *   - main (UI) thread: ANativeActivity callbacks — window/input queue created/destroyed, pause, destroy;
  *   - app thread: the PHP program (phpn_app_main). __ui_poll() waits on the command pipe and the
- *     input queue via this thread's ALooper; __ui_present() copies the software renderer buffer to the ANativeWindow.
+ *     input queue via this thread's ALooper; __ui_present() copies the software renderer buffer to the ANativeWindow
+ *     (only the damaged part, when the window kept the previous frame).
  * Window/queue pointers are under a mutex: once the main thread sets them to NULL, the app thread won't touch them.
  * Coordinates: physical pixel / density (dpi/160) = logical pixel (same sizes as desktop).
  * Content rect: the window's surface spans the whole screen (also under the status and navigation bars); the UI is
@@ -408,6 +409,141 @@ static int on_kb_timer(int fd, int events, void *data) {
     return 1;
 }
 
+/* ---------- local notifications: notify() (mod_notify.c) — queued by the app thread, posted on the main thread ---------- */
+static void main_request(void);
+typedef struct { char *title, *body; int id; } Note;
+#define NOTE_CAP 16
+static pthread_mutex_t note_mu = PTHREAD_MUTEX_INITIALIZER;
+static Note notes[NOTE_CAP]; /* under note_mu */
+static int note_n;           /* under note_mu */
+static bool note_channel, note_asked;
+static int note_seq;
+
+/* UTF-8 -> java.lang.String (NewStringUTF wants modified UTF-8: characters outside the BMP would break) */
+static jstring jstr_utf8(JNIEnv *env, const char *s) {
+    size_t n = strlen(s), k = 0;
+    jchar *u = malloc((n + 1) * sizeof(jchar));
+    if (!u) return NULL;
+    for (size_t i = 0; i < n;) {
+        unsigned c = (unsigned char)s[i];
+        unsigned cp;
+        int len = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+        if (i + len > n) break;
+        if (len == 1) cp = c;
+        else if (len == 2) cp = ((c & 0x1F) << 6) | (s[i + 1] & 0x3F);
+        else if (len == 3) cp = ((c & 0x0F) << 12) | ((s[i + 1] & 0x3F) << 6) | (s[i + 2] & 0x3F);
+        else cp = ((c & 0x07) << 18) | ((s[i + 1] & 0x3F) << 12) | ((s[i + 2] & 0x3F) << 6) | (s[i + 3] & 0x3F);
+        i += len;
+        if (cp >= 0x10000) {
+            cp -= 0x10000;
+            u[k++] = (jchar)(0xD800 + (cp >> 10));
+            u[k++] = (jchar)(0xDC00 + (cp & 0x3FF));
+        } else {
+            u[k++] = (jchar)cp;
+        }
+    }
+    jstring r = (*env)->NewString(env, u, (jsize)k);
+    free(u);
+    return jok(env) ? r : NULL;
+}
+
+/* app thread */
+bool phpn_platform_notify(const char *title, const char *body, int id) {
+    if (!g_act || destroyed) return false;
+    pthread_mutex_lock(&note_mu);
+    bool ok = note_n < NOTE_CAP;
+    if (ok) {
+        notes[note_n].title = strdup(title);
+        notes[note_n].body = strdup(body);
+        notes[note_n].id = id;
+        note_n++;
+    }
+    pthread_mutex_unlock(&note_mu);
+    if (ok) main_request();
+    return ok;
+}
+
+/* main thread: Android 13+ asks for POST_NOTIFICATIONS once (the manifest declares it), Android 8+ needs a channel */
+static void notes_post(JNIEnv *env) {
+    Note batch[NOTE_CAP];
+    pthread_mutex_lock(&note_mu);
+    int n = note_n;
+    memcpy(batch, notes, sizeof(Note) * (size_t)n);
+    note_n = 0;
+    pthread_mutex_unlock(&note_mu);
+    if (!n) return;
+    jobject act = g_act->clazz;
+    int sdk = sdk_int();
+    if (sdk >= 33 && !note_asked) {
+        jstring perm = (*env)->NewStringUTF(env, "android.permission.POST_NOTIFICATIONS");
+        if (call_int(env, act, "checkSelfPermission", "(Ljava/lang/String;)I", perm) != 0) {
+            jclass sc = (*env)->FindClass(env, "java/lang/String");
+            jobjectArray arr = sc ? (*env)->NewObjectArray(env, 1, sc, perm) : NULL;
+            if (arr) call_void(env, act, "requestPermissions", "([Ljava/lang/String;I)V", arr, 7301);
+            LOGI("notify: asked for POST_NOTIFICATIONS");
+        }
+        note_asked = true;
+    }
+    jobject nm = call_obj(env, act, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", (*env)->NewStringUTF(env, "notification"));
+    if (nm && sdk >= 26 && !note_channel) {
+        jclass cc = (*env)->FindClass(env, "android/app/NotificationChannel");
+        jmethodID ctor = cc ? (*env)->GetMethodID(env, cc, "<init>", "(Ljava/lang/String;Ljava/lang/CharSequence;I)V") : NULL;
+        jobject ch = ctor ? (*env)->NewObject(env, cc, ctor, (*env)->NewStringUTF(env, "phpn"), (*env)->NewStringUTF(env, "Notifications"), 3) : NULL;
+        if (jok(env) && ch) note_channel = call_void(env, nm, "createNotificationChannel", "(Landroid/app/NotificationChannel;)V", ch);
+    }
+    /* small icon: the app's launcher icon, else android.R.drawable.ic_dialog_info */
+    int icon = 0;
+    jobject ai = call_obj(env, act, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;");
+    if (ai) {
+        jclass aic = (*env)->GetObjectClass(env, ai);
+        jfieldID f = (*env)->GetFieldID(env, aic, "icon", "I");
+        if (jok(env) && f) icon = (*env)->GetIntField(env, ai, f);
+    }
+    if (!icon) icon = 17301659;
+    /* a tap opens the app: PendingIntent.getActivity(launch intent, FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT) */
+    jobject pi = NULL;
+    jobject pm = call_obj(env, act, "getPackageManager", "()Landroid/content/pm/PackageManager;");
+    jobject pkg = call_obj(env, act, "getPackageName", "()Ljava/lang/String;");
+    jobject intent = pm && pkg ? call_obj(env, pm, "getLaunchIntentForPackage", "(Ljava/lang/String;)Landroid/content/Intent;", pkg) : NULL;
+    if (intent) {
+        jclass pic = (*env)->FindClass(env, "android/app/PendingIntent");
+        jmethodID ga = pic ? (*env)->GetStaticMethodID(env, pic, "getActivity",
+            "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;") : NULL;
+        if (ga) pi = (*env)->CallStaticObjectMethod(env, pic, ga, act, 0, intent, (jint)(0x04000000 | 0x08000000));
+        if (!jok(env)) pi = NULL;
+    }
+    jclass bc = (*env)->FindClass(env, "android/app/Notification$Builder");
+    jmethodID bnew = !bc ? NULL : sdk >= 26 ? (*env)->GetMethodID(env, bc, "<init>", "(Landroid/content/Context;Ljava/lang/String;)V")
+                                            : (*env)->GetMethodID(env, bc, "<init>", "(Landroid/content/Context;)V");
+    jok(env);
+    for (int i = 0; i < n; i++) {
+        if (nm && bnew && (*env)->PushLocalFrame(env, 16) == 0) {
+            jobject b = sdk >= 26 ? (*env)->NewObject(env, bc, bnew, act, (*env)->NewStringUTF(env, "phpn")) : (*env)->NewObject(env, bc, bnew, act);
+            if (jok(env) && b) {
+                const char *B = "Landroid/app/Notification$Builder;";
+                char sig[96];
+                snprintf(sig, sizeof sig, "(I)%s", B);
+                call_obj(env, b, "setSmallIcon", sig, icon);
+                snprintf(sig, sizeof sig, "(Ljava/lang/CharSequence;)%s", B);
+                call_obj(env, b, "setContentTitle", sig, jstr_utf8(env, batch[i].title));
+                if (batch[i].body[0]) call_obj(env, b, "setContentText", sig, jstr_utf8(env, batch[i].body));
+                snprintf(sig, sizeof sig, "(Z)%s", B);
+                call_obj(env, b, "setAutoCancel", sig, JNI_TRUE);
+                if (pi) {
+                    snprintf(sig, sizeof sig, "(Landroid/app/PendingIntent;)%s", B);
+                    call_obj(env, b, "setContentIntent", sig, pi);
+                }
+                jobject note = call_obj(env, b, "build", "()Landroid/app/Notification;");
+                int id = batch[i].id ? batch[i].id : 100000 + ++note_seq;
+                if (note && call_void(env, nm, "notify", "(ILandroid/app/Notification;)V", id, note)) LOGI("notify: posted #%d", id);
+            }
+            (*env)->PopLocalFrame(env, NULL);
+        }
+        free(batch[i].title);
+        free(batch[i].body);
+    }
+}
+
 static int on_main_wake(int fd, int events, void *data) {
     (void)events; (void)data;
     char c;
@@ -420,6 +556,7 @@ static int on_main_wake(int fd, int events, void *data) {
         else if (kb == 2) kb_hide(env);
         int bars = __atomic_exchange_n(&req_bars, -1, __ATOMIC_ACQ_REL);
         if (bars >= 0) apply_bars(env, bars);
+        notes_post(env);
     } else if (env) {
         jok(env);
     }
@@ -634,25 +771,58 @@ static void update_bars(int ww, int wh) {
     main_request();
 }
 
+/* Only the damaged rectangles (ui_soft.c), as one dirty box: ANativeWindow_lock copies the rest back from the frame
+ * shown before, or, when it cannot (a new window or buffer size, the first frame), widens the box to the whole
+ * buffer — so exactly the box it returns is filled. A new window, a moved UI or an unknown state: everything. */
 void ui_plat_present(void) {
+    static ANativeWindow *shown_win = NULL; /* the window the last frame went to, its UI offset */
+    static int shown_ox = -1, shown_oy = -1;
     pthread_mutex_lock(&mu);
     if (g_win) {
+        int ww = ANativeWindow_getWidth(g_win), wh = ANativeWindow_getHeight(g_win);
+        ARect dirty = {0, 0, ww, wh};
+        if (g_win == shown_win && ui_ox == shown_ox && ui_oy == shown_oy && ui_damage_n > 0) {
+            int x0 = ui_pw, y0 = ui_ph, x1 = 0, y1 = 0;
+            for (int i = 0; i < ui_damage_n; i++) {
+                const int *d = ui_damage[i];
+                if (d[0] < x0) x0 = d[0];
+                if (d[1] < y0) y0 = d[1];
+                if (d[2] > x1) x1 = d[2];
+                if (d[3] > y1) y1 = d[3];
+            }
+            /* the system bars repeat the UI's edge pixels: damage on an edge reaches the window's edge */
+            dirty.left = x0 <= 0 ? 0 : x0 + ui_ox;
+            dirty.top = y0 <= 0 ? 0 : y0 + ui_oy;
+            dirty.right = x1 >= ui_pw ? ww : x1 + ui_ox;
+            dirty.bottom = y1 >= ui_ph ? wh : y1 + ui_oy;
+        }
         ANativeWindow_Buffer b;
-        if (ANativeWindow_lock(g_win, &b, NULL) == 0) {
+        if (ANativeWindow_lock(g_win, &b, &dirty) == 0) {
+            if (dirty.left < 0) dirty.left = 0;
+            if (dirty.top < 0) dirty.top = 0;
+            if (dirty.right > b.width) dirty.right = b.width;
+            if (dirty.bottom > b.height) dirty.bottom = b.height;
             /* the UI at (ui_ox, ui_oy); outside it (system bars) the nearest edge pixel of the UI */
-            for (int y = 0; y < b.height && ui_pw > 0 && ui_ph > 0; y++) {
+            for (int y = dirty.top; y < dirty.bottom && ui_pw > 0 && ui_ph > 0; y++) {
                 uint32_t *dst = (uint32_t *)b.bits + (size_t)y * (size_t)b.stride;
                 int sy = y - ui_oy < 0 ? 0 : y - ui_oy >= ui_ph ? ui_ph - 1 : y - ui_oy;
                 const uint32_t *src = ui_px + (size_t)sy * (size_t)ui_pw;
-                for (int x = 0; x < b.width; x++) {
+                for (int x = dirty.left; x < dirty.right; x++) {
                     int sx = x - ui_ox < 0 ? 0 : x - ui_ox >= ui_pw ? ui_pw - 1 : x - ui_ox;
                     uint32_t p = src[sx]; /* 0xAARRGGBB -> R,G,B,A in memory */
                     dst[x] = 0xFF000000u | ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF);
                 }
             }
             ANativeWindow_unlockAndPost(g_win);
+            shown_win = g_win;
+            shown_ox = ui_ox;
+            shown_oy = ui_oy;
             update_bars(b.width, b.height);
+        } else {
+            shown_win = NULL; /* nothing shown: the next frame goes out whole */
         }
+    } else {
+        shown_win = NULL;
     }
     pthread_mutex_unlock(&mu);
 }

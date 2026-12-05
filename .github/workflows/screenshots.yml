@@ -350,6 +350,8 @@ jobs:
           tools/desktop-screens.sh tools/desktop-gallery-demo.txt shots/desktop-macos mac- "$PWD/build/gallery"
           ls -l shots/desktop-macos
           test -f shots/desktop-macos/desktop-inputs-light.png
+      - name: Check the app's frames (window size, the taps reached their pages)
+        run: php tools/check-desktop-shots.php shots/desktop-macos
       - name: Desktop input test (Cocoa backend, NSPasteboard)
         run: |
           php bin/phpn build tests/cases/54_desktop_input/main.php -o build/t54

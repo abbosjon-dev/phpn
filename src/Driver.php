@@ -66,8 +66,12 @@ final class Driver
         'kit' => ['title' => 'phpn kit', 'detect' => '/\\b(filter|remove_where|group_by)\\s*\\(/', 'lib' => ['lib/kit.php'], 'requires' => ['loop']],
         'view' => ['title' => 'declarative UI (.tpl)', 'detect' => '/Phpn\\\\(View|App|Store)\\b|\\bextends\\s+Store\\b/', 'lib' => ['lib/View.php', 'lib/App.php', 'lib/kit_view.php'],
             'requires' => ['ui', 'kit', 'url', 'i18n']],
-        'web' => ['title' => 'db() and server helpers', 'detect' => '/Phpn\\\\(Web|Server|Model|Migration|FormRequest|Schema|Blueprint|Factory|Seeder|Auth)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Model.php', 'lib/Schema.php', 'lib/Factory.php', 'lib/Server.php', 'lib/Auth.php', 'lib/kit_web.php'],
+        'web' => ['title' => 'db() and server helpers', 'detect' => '/Phpn\\\\(Web|Server|Model|Migration|FormRequest|Schema|Blueprint|Factory|Seeder|Auth|Mail)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Model.php', 'lib/Schema.php', 'lib/Factory.php', 'lib/Server.php', 'lib/Auth.php', 'lib/kit_web.php', 'lib/Mail.php', 'lib/AuthExtra.php', 'lib/kit_auth.php'],
             'requires' => ['http', 'kit', 'pdo', 'pdo_sqlite', 'password']],
+        // exec() / system() / passthru() with their by-reference parameters (the runtime part: __exec in runtime/stdlib.c)
+        // bearer(): the Bearer token of the current request (lib/kit_bearer.php); skipped when the program has its own bearer()
+        'bearer' => ['title' => 'bearer() helper', 'detect' => '/(?<![\\w$>:])(?<!function )bearer\\s*\\(/', 'lib' => ['lib/kit_bearer.php'], 'requires' => ['http', 'web']],
+        'shell' => ['title' => 'shell commands', 'detect' => '/(?<![\\w$>:\\\\])(?<!function )(exec|system|passthru)\\s*\\(/', 'lib' => ['lib/shell.php']],
         // password_hash() / password_verify() (bcrypt; crypt() and hash_equals() are in the runtime)
         'password' => ['title' => 'password hashing', 'detect' => '/\\bpassword_(hash|verify|needs_rehash|get_info|algos)\\s*\\(/', 'lib' => ['lib/password.php']],
         // https:// on Android/Windows (and on native with PHPN_TLS=mbedtls): tools/build-mbedtls.sh
@@ -79,6 +83,10 @@ final class Driver
         'fetch_thread' => ['title' => 'async http() worker threads', 'detect' => '/(?!)/', 'c' => ['mod_fetch_thread.c']],
         'fetch' => ['title' => 'HTTP client (http())', 'detect' => '/(?<![\\w$>:])(http|ws)\\s*\\(\\s*[\'"$]|Phpn\\\\Net\\b/', 'lib' => ['lib/Fetch.php', 'lib/Ws.php', 'lib/kit_fetch.php'],
             'requires' => ['net', 'url', 'kit']],
+        // OAuth 2 login (lib/OAuth.php): OAuth::redirect('github'), OAuth::callback('github')
+        'oauth' => ['title' => 'OAuth 2 login', 'detect' => '/Phpn\\\\OAuth\\b/', 'lib' => ['lib/OAuth.php'], 'requires' => ['web', 'fetch']],
+        // self-update from a signed JSON feed (lib/Update.php, runtime/sys.c; feed: phpn release:feed) — docs/deploy/updates.md
+        'update' => ['title' => 'self-update', 'detect' => '/Phpn\\\\Update\\b/', 'lib' => ['lib/Update.php'], 'requires' => ['fetch']],
         // offline-first model sync (lib/Sync.php): Sync::serve() on the server, Sync::client() / Phpn\Sync\Client on devices
         'sync' => ['title' => 'model sync', 'detect' => '/Phpn\\\\Sync\\b/', 'lib' => ['lib/Sync.php'], 'requires' => ['web', 'fetch']],
         'i18n' => ['title' => "internationalization (t(), lang/*.json)", 'detect' => '/(?<![\\w$>:\\\\])t\\(\\s*[\'"]|Phpn\\\\I18n\\b|__tpl_m_(t|date|number)\\s*\\(/',
@@ -86,6 +94,17 @@ final class Driver
         // phpn test: expect(), test() (lib/Test.php); with a server — in-process get()/post() ... (Site::$testing = true)
         'test' => ['title' => 'tests (expect())', 'detect' => '/(?<![\\w$>:\\\\])(expect|beforeEach)\\s*\\(|Phpn\\\\Test\\b/', 'lib' => ['lib/Test.php', 'lib/kit_test.php']],
         'test_web' => ['title' => 'server tests', 'detect' => '/(?!)/', 'lib' => ['lib/kit_test_web.php'], 'requires' => ['test', 'web']],
+        // background jobs (Phpn\Queue, Phpn\Job) and the scheduler (Phpn\Schedule, Phpn\Cron): lib/Queue.php
+        'queue' => ['title' => 'queue and scheduler', 'detect' => '/Phpn\\\\(Queue|Job|Schedule|Cron|Clock)\\b/', 'lib' => ['lib/Queue.php', 'lib/kit_queue.php'],
+            'requires' => ['web']],
+        // RS256/ES256 signatures (Phpn\Jwt): mbedTLS (prebuilt, like tls) or, natively without it, OpenSSL's libcrypto
+        'sign' => ['title' => 'JWT signing (RSA/ECDSA)', 'detect' => '/Phpn\\\\Jwt\\b/', 'lib' => ['lib/Jwt.php'], 'c' => ['mod_sign.c'],
+            'libs' => ['-lcrypto'], 'cflags' => ['-DPHPN_SIGN_OPENSSL'],
+            'android' => ['dir' => 'mbedtls', 'a' => 'libmbedtls_all.a', 'script' => 'tools/build-mbedtls.sh <mbedtls-source>']],
+        // server-side push notifications (FCM HTTP v1, APNs): lib/Push.php
+        'push' => ['title' => 'push notifications (server)', 'detect' => '/Phpn\\\\Push\\b/', 'lib' => ['lib/Push.php'], 'requires' => ['web', 'fetch', 'sign']],
+        // notify(title, body): a local notification (Android, iOS, web, desktop) — runtime/mod_notify.c + the UI backends
+        'notify' => ['title' => 'local notifications', 'detect' => '/(?<![\\w$>:\\\\])(?<!function )notify\\s*\\(/', 'c' => ['mod_notify.c']],
         'tpl' => ['title' => 'template modifiers', 'detect' => '/\\b__tpl_(m_\\w+|e)\\s*\\(/', 'lib' => ['lib/tpl.php'], 'requires' => ['url']],
     ];
 
@@ -114,7 +133,7 @@ final class Driver
             'win32' => [['ui_soft.c', 'ui_image.c', 'ui_script.c', 'ui_win32.c'], ['-lgdi32', '-luser32', '-mwindows', '-mconsole']],
             'cocoa' => [['ui_soft.c', 'ui_image.c', 'ui_script.c', 'ui_cocoa.m'], ['-framework', 'Cocoa']],
             'web' => [['ui_soft.c', 'ui_image.c', 'ui_web.c'], []],
-            'ios' => [['ui_soft.c', 'ui_image.c', 'ui_ios.m'], ['-framework', 'UIKit', '-framework', 'QuartzCore']],
+            'ios' => [['ui_soft.c', 'ui_image.c', 'ui_ios.m'], ['-framework', 'UIKit', '-framework', 'QuartzCore', '-framework', 'UserNotifications']],
             default => throw new CompileError("unknown UI backend: {$this->uiBackend} (x11, headless, android, win32, cocoa, web, ios)"),
         };
     }
@@ -128,6 +147,10 @@ final class Driver
     {
         if ($m === 'ui') {
             return $this->uiParts()[1];
+        }
+        if ($m === 'sign') {
+            $mode = $this->signMode();
+            return $mode === 'mbedtls' ? [$this->androidModuleDir('sign') . '/libmbedtls_all.a'] : ($mode === 'openssl' ? ['-lcrypto'] : []);
         }
         if (($this->target !== 'native' || $m === 'tls') && ($dir = $this->androidModuleDir($m)) !== null) {
             return ["$dir/" . self::MODULES[$m]['android']['a']];
@@ -146,9 +169,29 @@ final class Driver
         return is_file("$d/{$a['a']}") ? $d : null;
     }
 
+    /**
+     * JWT signing backend (module sign): the prebuilt mbedTLS when there is one for the target (native too:
+     * ~/.cache/phpn/native/mbedtls), natively otherwise OpenSSL's libcrypto (PHPN_SIGN=openssl forces it),
+     * elsewhere none (Phpn\Jwt::sign() then throws, explaining how to build mbedTLS)
+     */
+    private function signMode(): string
+    {
+        if ($this->target === 'native' && (getenv('PHPN_SIGN') === 'openssl' || $this->androidModuleDir('sign') === null)) {
+            return 'openssl';
+        }
+        return $this->target !== 'web' && $this->androidModuleDir('sign') !== null ? 'mbedtls' : 'none';
+    }
+
     /** extra flags specific to a module's C file (e.g. -I/usr/include/postgresql) */
     private function srcCflags(string $src): array
     {
+        if (basename($src) === 'mod_sign.c') {
+            return match ($this->signMode()) {
+                'mbedtls' => ['-I', $this->androidModuleDir('sign') . '/include'],
+                'openssl' => ['-DPHPN_SIGN_OPENSSL'],
+                default => ['-DPHPN_SIGN_NONE'],
+            };
+        }
         foreach (self::MODULES as $name => $m) {
             if (in_array(basename($src), $m['c'] ?? [], true)) {
                 if (($this->target !== 'native' || $name === 'tls') && ($dir = $this->androidModuleDir($name)) !== null) {
@@ -345,6 +388,12 @@ final class Driver
             if ($name === 'i18n' && preg_match('/\\bfunction\\s+(t|locale)\\s*\\(/i', $text) && !preg_match('/Phpn\\\\I18n\\b/', $text)) {
                 continue;
             }
+            if ($name === 'bearer' && preg_match('/\\bfunction\\s+bearer\\s*\\(/i', $text)) {
+                continue; // the program has its own bearer()
+            }
+            if ($name === 'notify' && preg_match('/^\\s*function\\s+notify\\s*\\(/mi', $text)) {
+                continue; // the program has its own notify()
+            }
             if (preg_match($m['detect'], $text)) {
                 $this->enableModule($name);
             }
@@ -363,6 +412,16 @@ final class Driver
             $kind = $this->target === 'web' ? 'web' : ($mbed ? ($this->androidModuleDir('tls') !== null ? 'tls' : 'sock') : 'curl');
             $this->enableModule(['tls' => 'tls', 'curl' => 'curl', 'web' => 'fetch_web', 'sock' => 'fetch_thread'][$kind]);
             $prelude = array_merge($prelude, $exp->load($this->root . '/lib/fetch_' . $kind . '.php'));
+        }
+        if (isset($this->modules['web'])) {
+            // Phpn\Mail smtp driver: TLS through mbedTLS when it is built for the target (and the program uses Mail or
+            // already links TLS), otherwise unencrypted SMTP only (lib/mail_sock.php) — docs/server/mail.md
+            $mailTls = $this->target !== 'web' && $this->androidModuleDir('tls') !== null
+                && (isset($this->modules['tls']) || preg_match('/\\bMail::|Phpn\\\\Mail\\b/', $text));
+            if ($mailTls) {
+                $this->enableModule('tls');
+            }
+            $prelude = array_merge($prelude, $exp->load($this->root . '/lib/mail_' . ($mailTls ? 'tls' : 'sock') . '.php'));
         }
         foreach (array_keys($this->modules) as $name) {
             $m = self::MODULES[$name];
@@ -1019,7 +1078,7 @@ final class Driver
         sort($sources);
         $hash = md5(implode('|', array_merge(
             array_map('md5_file', $sources),
-            [md5_file($this->root . '/runtime/phpn.h'), $this->cc, $this->target],
+            [md5_file($this->root . '/runtime/phpn.h'), $this->cc, $this->target, isset($this->modules['sign']) ? $this->signMode() : ''],
             $this->baseFlags(),
         )));
         $dir = $this->cacheDir() . "/runtime-$hash";
@@ -1102,6 +1161,9 @@ final class Driver
             if (array_intersect(array_keys($this->modules), ['net', 'http', 'curl', 'pdo_pgsql', 'pdo_mysql'])) {
                 array_push($perms, 'INTERNET', 'ACCESS_NETWORK_STATE');
             }
+            if (isset($this->modules['notify'])) {
+                $perms[] = 'POST_NOTIFICATIONS'; // notify(): asked for at runtime on Android 13+
+            }
             $permXml = '';
             foreach (array_unique($perms) as $perm) {
                 $perm = str_contains($perm, '.') ? $perm : "android.permission.$perm";
@@ -1118,7 +1180,7 @@ final class Driver
             copy($icon, "$work/res/mipmap-xxxhdpi/ic_launcher.png");
             $this->run(["$bt/aapt2", 'compile', '-o', "$work/flat", "$work/res/mipmap-xxxhdpi/ic_launcher.png"], 'aapt2 compile failed');
             $this->run(array_merge(["$bt/aapt2", 'link', '-o', "$work/base.apk", '-I', $androidJar, '--manifest', "$work/AndroidManifest.xml",
-                '--min-sdk-version', '24', '--target-sdk-version', '34'], $aab ? ['--proto-format'] : [], glob("$work/flat/*.flat")),
+                '--min-sdk-version', '24', '--target-sdk-version', (string)(int)($opt['targetSdk'] ?? 34)], $aab ? ['--proto-format'] : [], glob("$work/flat/*.flat")),
                 'aapt2 link failed');
             if (!$native) {
                 $javaDir = "$work/java/" . str_replace('.', '/', $package);
@@ -1306,7 +1368,7 @@ final class Driver
             $sdkSettings["OTHER_LDFLAGS[sdk=$sdk*]"] = $sLibs;
         }
 
-        $frameworks = $ui ? ['UIKit', 'QuartzCore'] : ['UIKit'];
+        $frameworks = $ui ? ['UIKit', 'QuartzCore', 'UserNotifications'] : ['UIKit']; // UserNotifications: notify() in ui_ios.m
         $deps = array_map(fn ($f) => ['sdk' => "$f.framework"], $frameworks);
         foreach (array_keys($this->modules) as $m) {
             if (isset(self::IOS_SYSTEM_LIBS[$m])) {

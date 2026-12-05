@@ -1,0 +1,3 @@
+wait 30
+tap 180 95
+wait 30

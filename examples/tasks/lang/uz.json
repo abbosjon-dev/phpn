@@ -81,5 +81,8 @@
     "signed_out": "Hisobdan chiqildi",
     "welcome": "Xush kelibsiz, {name}",
     "hint": "Vazifalaringiz {server} bilan shaxsiy sinxronlanadi. Hisobsiz ilova avvalgidek oflayn ishlaydi."
+  },
+  "reminder": {
+    "title": "Bugun bajarilishi kerak"
   }
 }

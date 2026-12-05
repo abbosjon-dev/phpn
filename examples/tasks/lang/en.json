@@ -81,5 +81,8 @@
     "signed_out": "Signed out",
     "welcome": "Welcome, {name}",
     "hint": "Your tasks sync privately with {server}. Without an account the app works offline as before."
+  },
+  "reminder": {
+    "title": "Due today"
   }
 }

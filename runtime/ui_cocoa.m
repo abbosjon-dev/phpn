@@ -5,13 +5,16 @@
  * ctrl; Cmd+Left/Right = Home/End), resize (live: __ui_live while the edge is dragged), close.
  * Desktop: a menu bar (app menu with Quit, Edit with Cut/Copy/Paste/Select All, Window with Minimize/Zoom/Full Screen),
  * fullscreen, minimum window size, NSPasteboard clipboard, cursors (arrow, I-beam, hand), scripted input
- * (PHPN_UI_SCRIPT, ui_script.c). Compiled without ARC (the window and view live until program exit). */
+ * (PHPN_UI_SCRIPT, ui_script.c: the window keeps the asked size even on a small screen, the real mouse is ignored).
+ * A frame marks only its damaged rectangles (ui_damage) for redrawing.
+ * Compiled without ARC (the window and view live until program exit). */
 #import <Cocoa/Cocoa.h>
 
 #include "ui_platform.h"
 #include "ui_image.h"
 #include "ui_script.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +34,10 @@ static bool closed = false;
 static NSWindow *window = nil;
 static NSView *view = nil;
 static bool scripted = false;
+/* PHPN_UI_SCRIPT is set: the window keeps the size the app asked for even on a small screen (AppKit would shrink a
+ * window taller than the screen, and the script's coordinates — the bottom tabs — would miss), and the real mouse
+ * is ignored (a CI runner's pointer resting over the window must not interleave moves with the scripted taps) */
+static bool keep_size = false;
 static bool fixed_scale = false; /* PHPN_UI_SCALE: ignore screen density changes */
 static NSCursor *cursor = nil;
 static const char *const letters[26] = {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
@@ -49,6 +56,7 @@ static void push_simple(const char *type) {
 }
 
 static void push_pointer(const char *type, NSPoint p) {
+    if (scripted) return; /* scripted input: the real mouse is ignored */
     double x = p.x * ui_scale, y = p.y * ui_scale; /* physical pixels */
     if (!strcmp(type, "move") && q_len > 0) {
         MacEv *last = &queue[(q_head + q_len - 1) % QMAX];
@@ -140,6 +148,7 @@ static const char *key_name(unsigned short code) {
 - (void)mouseExited:(NSEvent *)e { (void)e; push_pointer("move", NSMakePoint(-10000, -10000)); }
 
 - (void)scrollWheel:(NSEvent *)e {
+    if (scripted) return;
     NSPoint p = [self pt:e];
     MacEv m = {0};
     strcpy(m.type, "scroll");
@@ -212,6 +221,15 @@ static const char *key_name(unsigned short code) {
             ui_live_event(ev);
         }
     }
+}
+@end
+
+/* scripted runs: no shrinking to fit the screen (see keep_size) */
+@interface PhpnWindow : NSWindow
+@end
+@implementation PhpnWindow
+- (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s {
+    return keep_size ? r : [super constrainFrameRect:r toScreen:s];
 }
 @end
 
@@ -313,7 +331,9 @@ bool ui_plat_open(const char *title, int w, int h) {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSRect r = NSMakeRect(0, 0, w, h);
-        window = [[NSWindow alloc] initWithContentRect:r
+        const char *sp = getenv("PHPN_UI_SCRIPT");
+        keep_size = sp && *sp;
+        window = [[PhpnWindow alloc] initWithContentRect:r
                                              styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                                        NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
                                                backing:NSBackingStoreBuffered
@@ -332,11 +352,23 @@ bool ui_plat_open(const char *title, int w, int h) {
         window.acceptsMouseMovedEvents = YES;
         [window makeFirstResponder:view];
         [window center];
+        NSRect vis = window.screen ? window.screen.visibleFrame : NSScreen.mainScreen.visibleFrame;
+        if (keep_size && window.frame.size.height > vis.size.height) {
+            /* taller than the screen: the title bar just below the menu bar, the bottom off-screen */
+            [window setFrameTopLeftPoint:NSMakePoint(vis.origin.x + (vis.size.width - window.frame.size.width) / 2, NSMaxY(vis))];
+        }
         ui_resize((int)(w * ui_scale + 0.5), (int)(h * ui_scale + 0.5));
         [window makeKeyAndOrderFront:nil];
         [NSApp finishLaunching];
         [NSApp activateIgnoringOtherApps:YES];
         q_len = 0;
+        NSSize cs = view.bounds.size;
+        if (keep_size || cs.width != w || cs.height != h)
+            fprintf(stderr, "[ui] Cocoa: content %gx%g (asked %dx%d), scale %g, buffer %dx%d, screen %gx%g visible\n",
+                    cs.width, cs.height, w, h, ui_scale, ui_pw, ui_ph, vis.size.width, vis.size.height);
+        if (keep_size && window.frame.size.height > vis.size.height)
+            fprintf(stderr, "[ui] Cocoa: the window is taller than the screen: its bottom is off-screen (the app's own "
+                            "frames, \"shot\", are whole)\n");
     }
     ui_clipboard_set_hook = clip_set;
     ui_clipboard_get_hook = clip_get;
@@ -345,9 +377,21 @@ bool ui_plat_open(const char *title, int w, int h) {
     return true;
 }
 
+/* only the damaged rectangles (ui_soft.c) are marked for redrawing (drawRect: draws the whole image, AppKit clips it
+ * to them); a live resize or a buffer of another size than the view (a resize on its way): the whole view */
 void ui_plat_present(void) {
     if (!view) return;
-    [view setNeedsDisplay:YES];
+    NSSize s = view.bounds.size;
+    bool full = view.inLiveResize || ui_damage_n <= 0 || (int)(s.width * ui_scale + 0.5) != ui_pw ||
+                (int)(s.height * ui_scale + 0.5) != ui_ph;
+    if (full) [view setNeedsDisplay:YES];
+    else
+        for (int i = 0; i < ui_damage_n; i++) {
+            /* physical pixels -> points (the view is flipped: y grows downwards, like ui_px), rounded outwards */
+            double x0 = floor(ui_damage[i][0] / ui_scale), y0 = floor(ui_damage[i][1] / ui_scale);
+            double x1 = ceil(ui_damage[i][2] / ui_scale), y1 = ceil(ui_damage[i][3] / ui_scale);
+            [view setNeedsDisplayInRect:NSMakeRect(x0, y0, x1 - x0, y1 - y0)];
+        }
     if (!view.inLiveResize) [view displayIfNeeded]; /* live resize: AppKit draws after the size change */
 }
 

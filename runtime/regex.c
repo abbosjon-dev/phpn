@@ -444,3 +444,24 @@ PHPN_BUILTIN(preg_grep) {
     return r;
 }
 #endif
+
+/* preg_replace_callback_array(array $map, string|array $subject, int $limit = -1): each pattern => callback in order */
+PHPN_BUILTIN(preg_replace_callback_array) {
+    (void)self_;
+    if (argv[0].t != T_ARRAY) phpn_throwf(&cls_TypeError, "preg_replace_callback_array(): Argument #1 ($pattern) must be of type array, %s given", phpn_type_name(argv[0]));
+    int64_t limit = argc > 2 && argv[2].t != T_NULL ? phpn_to_int(argv[2]) : -1;
+    Value cur = phpn_copy(argv[1]);
+    FOREACH(argv[0].a, pe) {
+        Value pat = pe->key;
+        PCallable cb = phpn_resolve_callable(pe->val);
+        if (cur.t == T_ARRAY) {
+            Value r = phpn_arr(cur.a->count);
+            FOREACH(cur.a, e) phpn_arr_set(r.a, e->key, replace_subject(pat, PHPN_NULL, &cb, e->val, limit, "preg_replace_callback_array"));
+            cur = r;
+        } else {
+            cur = replace_subject(pat, PHPN_NULL, &cb, cur, limit, "preg_replace_callback_array");
+        }
+        if (cur.t == T_NULL) return cur;
+    }
+    return cur;
+}

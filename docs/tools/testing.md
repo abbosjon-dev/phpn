@@ -121,8 +121,12 @@ A `// phpn-test: native-only` line at the top of a file skips it on other target
 (`tests/serve.php`): a `*router.php` script runs under `php -S`, any other script as `php script.php <port>`. The test
 gets `PHPN_TEST_SERVER` (`http://127.0.0.1:<port>`) and `PHPN_TEST_PORT`; the server gets `PHPN_TEST_STATE` (a file
 for its state) and `PHPN_TEST_RESTART` — creating that file makes the server stop and start again 1.5 s later, so
-a test can go offline and back. `40_fetch_server` (http(), offline cache and queue) and `41_ws_server` (ws(),
-reconnecting) use it; on the web target they exercise the browser `fetch()` and `WebSocket` (node).
+a test can go offline and back. For a deterministic offline phase the test gets `PHPN_TEST_CONTROL` too (the
+control port of `tests/serve.php`): `GET /down` answers once the server is stopped and its port refuses
+connections, `GET /up` once it accepts them again — no timers, so a slow client (wine, qemu) sees the same
+sequence. `40_fetch_server` (http(), offline cache and queue: the control port) and `41_ws_server` (ws(),
+reconnecting: the restart file) use them; on the web target they exercise the browser `fetch()` and `WebSocket`
+(node).
 
 ## UI script
 

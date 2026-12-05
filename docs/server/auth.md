@@ -13,6 +13,12 @@ API tokens, CSRF protection, middleware and rate limiting. Everything is linked 
 | CSRF | `{csrf}` in a form + the `'csrf'` middleware |
 | Middleware | `'auth'`, `'auth:token'`, `'auth:session'`, `'guest'`, `'csrf'`, `'throttle:60,1'`, `'ability:x'`, `'cors'`, `'log'` |
 | Rate limits | `'throttle:max,minutes'`, `RateLimiter::hit()` / `tooManyAttempts()` |
+| Password reset | `Password::sendResetLink($email)`, `Password::reset($email, $token, $password)` |
+| Signed URLs | `URL::signedRoute($path, $params, $minutes)`, `signed_url($path, $minutes)`, the `'signed'` middleware |
+| E-mail verification | `EmailVerification::routes($server)`, `EmailVerification::send($user)`, the `'verified'` middleware |
+| OAuth 2 login | `OAuth::redirect('github')`, `OAuth::login('github')` / `OAuth::callback('github')` (GitHub, Google, your own) |
+| Two-factor (TOTP) | `TwoFactor::enable($user)` / `confirm()` / `verify()`, `auth()->twoFactorChallenge($code)`, the `'2fa'` middleware |
+| Mail | `Mail::to($email)->subject(...)->text(...)->send()` — see [Mail](mail.md) |
 
 The complete example is `examples/tasks`: `/api/register`, `/api/login` (tokens for the app), `/login` (a session
 login with CSRF for the web page), tasks private to each user, and an app Login page that keeps the token on the device.
@@ -257,6 +263,9 @@ static `handle(Request $r, callable $next)`, or closures. They run in order: glo
 | `throttle:60,1` | at most 60 requests per 1 minute per user (logged in) or IP; **429** + `Retry-After` |
 | `throttle:5,1,login` | a separate named counter (routes sharing a name share the counter) |
 | `ability:notes.write` | the token must have these abilities (comma-separated): 401 / 403 |
+| `signed` | the URL must carry a valid, unexpired signature ([Signed URLs](#signed-urls)): 403 |
+| `verified` | the user's e-mail address is verified ([E-mail verification](#e-mail-verification)): 401 / 403 |
+| `2fa` | users with two-factor on must have passed it ([Two-factor](#two-factor-authentication-totp)): 403 |
 | `cors`, `log` | `Phpn\Web\Cors`, `Phpn\Web\Log` |
 
 Your own names: `Middleware::alias('admin', fn (Request $r, callable $next) => auth()->user()?->is_admin ? $next($r) : abort(403))`;
@@ -285,7 +294,208 @@ separately — use `'database'` (table `rate_limits`) to share the counters.
 ## Tables
 
 Created on first use when missing (the same columns may also come from your migrations):
-`sessions`, `personal_access_tokens`, `rate_limits` (database store only), `phpn_secrets` (only without `APP_KEY`).
+`sessions`, `personal_access_tokens`, `rate_limits` (database store only), `phpn_secrets` (only without `APP_KEY`),
+`password_reset_tokens` (`email`, `token` — SHA-256, `created_at`), `two_factor_auth` (`user_id`, `secret` — encrypted,
+`recovery_codes` — SHA-256 hashes, `confirmed_at`, `last_step`, `created_at`), `oauth_identities` (`user_id`, `provider`,
+`provider_user_id`, `email`, `created_at`). E-mail verification needs your `users` table to have a nullable integer
+`email_verified_at` column.
+
+## Password reset
+
+```php
+use Phpn\Password;
+
+$server->post('/forgot-password', function (Request $r) {
+    $status = Password::sendResetLink((string)$r->input('email'));
+    return Response::json(['status' => $status], $status === Password::THROTTLED ? 429 : 200);
+}, middleware: 'throttle:5,1,forgot');
+
+$server->post('/reset-password', function (Request $r) {
+    $status = Password::reset((string)$r->input('email'), (string)$r->input('token'), (string)$r->input('password'));
+    return Response::json(['status' => $status], $status === Password::PASSWORD_RESET ? 200 : 422);
+}, middleware: 'throttle:10,1,reset');
+```
+
+`sendResetLink()` mails a link `APP_URL/reset-password?token=…&email=…` (`Password::$resetPath`) to a registered
+address. The page at that link posts the token, the e-mail and the new password to `reset()`.
+
+| Status | Constant | When |
+|---|---|---|
+| `passwords.sent` | `RESET_LINK_SENT` | always for `sendResetLink()` — also for unknown addresses (no account enumeration) |
+| `passwords.throttled` | `THROTTLED` | a link for this address was sent less than `Password::$throttle` (60) seconds ago; or `$maxAttempts` (5) wrong tokens in 15 minutes |
+| `passwords.token` | `INVALID_TOKEN` | wrong, used, expired token — or no such user (the same answer) |
+| `passwords.password` | `INVALID_PASSWORD` | shorter than `Password::$minLength` (8) or longer than 72 bytes |
+| `passwords.reset` | `PASSWORD_RESET` | done: the password is changed, the token deleted |
+
+- Tokens are 160-bit random, stored as SHA-256 in `password_reset_tokens` (one per address; a new link replaces the old
+  one), compared with `hash_equals()`, valid `Password::$expires` (60) minutes and only once.
+- After a reset every session of the user ends and their API tokens are deleted (`Password::$logoutEverywhere = false`
+  keeps them).
+- Your own e-mail: `Password::$sendUsing = fn (Model $user, string $token, string $url) => Mail::to($user->email)->…->send();`
+- Lower level: `Password::createToken($user)`, `tokenExists($user, $token)`, `deleteToken($user)`, `deleteExpired()`.
+
+## Signed URLs
+
+Links that cannot be changed: HMAC-SHA256 with the application key over the path and every query parameter.
+
+```php
+use Phpn\URL;
+
+$link = URL::signedRoute('/unsubscribe', ['list' => 'news', 'user' => 7]);    // never expires
+$link = URL::signedRoute('/download/42', [], 30);                            // valid 30 minutes (adds ?expires=)
+$link = signed_url('/invite?team=3', 60 * 24);                               // the helper (minutes)
+
+$server->get('/unsubscribe', [ListController::class, 'unsubscribe'], middleware: 'signed');
+URL::hasValidSignature($request);       // the same check in code; URL::check($r): null | 'invalid' | 'expired'
+```
+
+The result is absolute when `APP_URL` is set (`https://app.example.com/unsubscribe?list=news&user=7&signature=…`); the
+host is not part of the signature. The middleware answers **403** `{"error": "Invalid signature"}` or
+`{"error": "Link expired"}`. Changing `APP_KEY` invalidates every signed link.
+
+## E-mail verification
+
+```php
+use Phpn\EmailVerification;
+
+EmailVerification::routes($server);
+//   GET  /email/verify/{id}/{hash}         the signed link from the e-mail (valid EmailVerification::$expires = 60 minutes)
+//   POST /email/verification-notification  send the link again (logged in; throttle 6 per minute)
+
+// after registration:
+EmailVerification::send($user);
+
+$server->get('/billing', [BillingController::class, 'show'], middleware: ['auth', 'verified']);
+```
+
+The link is a [signed URL](#signed-urls) with the user id and a SHA-1 of the e-mail address (it stops working when the
+address changes). Opening it sets `users.email_verified_at` (an integer, Unix time) and answers
+`{"status": "verified"}` (or `"already-verified"`); browser pages are redirected to `EmailVerification::$redirectTo`
+(`?verified=1`) when set. The link works without being logged in (e.g. opened on a phone), but not while logged in as
+another user. `verified` answers **403** `{"error": "Your email address is not verified"}` (or redirects browser pages
+to `EmailVerification::$notice`).
+
+`EmailVerification::verified($user)`, `markVerified($user)`, `url($user)`, `verify($request)` are the building blocks;
+`EmailVerification::$sendUsing = fn (Model $user, string $url) => …` replaces the e-mail.
+
+## OAuth 2 login
+
+"Sign in with GitHub / Google": the authorization code flow with **PKCE** (S256) and a **state** parameter, both kept in
+the session. The `OAuth` class is linked when the program uses `Phpn\OAuth` (it brings the `http()` client).
+
+```php
+use Phpn\OAuth;
+
+$server->get('/auth/{provider}', fn (Request $r) => OAuth::redirect($r->params['provider']));
+$server->get('/auth/{provider}/callback', [SocialController::class, 'callback']);
+
+class SocialController
+{
+    public function callback(Request $r, string $provider): Response
+    {
+        OAuth::login($provider, $r);    // the local user, logged in (or waiting for the 2FA code)
+        return Response::redirect('/');
+    }
+}
+```
+
+Credentials come from the environment: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URI` (default
+`/auth/github/callback`, made absolute with `APP_URL`; register exactly that URL with the provider), the same with
+`GOOGLE_`. Or in code: `OAuth::register('github', new GitHubProvider($id, $secret, '/auth/github/callback'))`.
+
+| Call | Meaning |
+|---|---|
+| `OAuth::redirect($name)` | 302 to the provider (`OAuth::authorizationUrl($name)` — just the URL) |
+| `OAuth::callback($name, $r = null)` | checks the state (once, `OAuth::$lifetime` = 10 minutes), exchanges the code with the PKCE verifier, returns an `OAuthUser` (`provider`, `id`, `name`, `email`, `emailVerified`, `avatar`, `token`, `raw`) |
+| `OAuth::login($name, $r = null)` | `callback()` + `findOrCreateUser()` + session login (`loginOrChallenge()`: users with 2FA get the code step) |
+| `OAuth::findOrCreateUser($oauthUser)` | the linked user; else the logged-in user (adds a login method); else the user with the same e-mail **if the provider verified it**; else a new user (random password, `email_verified_at` set when verified) |
+| `OAuth::identities($user)`, `OAuth::unlink($user, 'github')` | linked providers |
+
+An e-mail that belongs to an account but is not verified by the provider is never linked automatically:
+**409** "An account with this e-mail already exists" (log in with the password, then start the OAuth login to link).
+Errors (cancelled login, bad state, refused code) throw `HttpError` 400 / 401 — JSON errors unless you catch them.
+
+Other providers: `new OAuthProvider(name: 'gitlab', authorizeUrl: '…/oauth/authorize', tokenUrl: '…/oauth/token',
+userUrl: '…/api/v4/user', scopes: ['read_user'], mapUser: fn (array $d) => ['id' => $d['id'], 'name' => $d['name'],
+'email' => $d['email'], 'email_verified' => true])`, then `OAuth::register('gitlab', $provider)`.
+
+**Tests without the network**: `OAuth::fake($server)` sends every provider request to an in-process `Phpn\Http\Server`
+(a fake provider with `/login/oauth/access_token`, `/user` … routes), or `OAuth::fake(fn ($method, $url, $headers, $body) => [200, [], '{…}'])`;
+`OAuth::fake(null)` turns it off. See `tests/cases/58_auth_extra/test.php`.
+
+## Two-factor authentication (TOTP)
+
+Time-based one-time codes (RFC 6238, the 6-digit codes of Google Authenticator, Aegis, 1Password …).
+
+```php
+use Phpn\TwoFactor;
+
+// 1. setup (logged in): show the QR code of $setup['uri'] and the recovery codes once
+$setup = TwoFactor::enable(auth()->user());     // ['secret' => 'JBSW…', 'uri' => 'otpauth://totp/…', 'recovery_codes' => [...8]]
+// 2. the user types a code from the app: 2FA is on from now
+TwoFactor::confirm(auth()->user(), $code);      // false — wrong code (stays off)
+
+TwoFactor::enabled($user);  TwoFactor::disable($user);  TwoFactor::regenerateRecoveryCodes($user);  TwoFactor::remainingRecoveryCodes($user);
+```
+
+**Session login**: `auth()->attempt()` returns false for a user with 2FA on even when the password is right; instead the
+session holds a pending login (`auth()->twoFactorPending()` returns the user, valid `TwoFactor::$challengeMinutes` = 5).
+The login page then asks for the code:
+
+```php
+public function login(Request $r): Response
+{
+    if (auth()->attempt($r->input('email'), $r->input('password'))) {
+        return Response::redirect('/');
+    }
+    return Response::redirect(auth()->twoFactorPending() ? '/two-factor' : '/login?error=1');
+}
+
+public function challenge(Request $r): Response
+{
+    return auth()->twoFactorChallenge((string)$r->input('code'))   // a TOTP code or a recovery code
+        ? Response::redirect('/') : Response::redirect('/two-factor?error=1');
+}
+```
+
+`auth()->loginOrChallenge($user)` does the same for other login paths (OAuth uses it); `auth()->login($user)` always
+logs in directly.
+
+**API tokens**: `auth()->verify()` only checks the password. For a user with 2FA, ask for the code and give the token
+the ability `TwoFactor::VERIFIED` (`'2fa'`) after `TwoFactor::verify($user, $code)`:
+
+```php
+$abilities = ['*'];
+if (TwoFactor::enabled($user)) {
+    if ($r->input('code') === null) {
+        return ['two_factor' => true];               // the app asks for the code and sends the login again with it
+    }
+    if (!TwoFactor::verify($user, (string)$r->input('code'))) {
+        abort(422, 'Invalid code');
+    }
+    $abilities[] = TwoFactor::VERIFIED;
+}
+return ['token' => auth()->createToken($user, 'phone', $abilities)];
+```
+
+The `2fa` middleware lets through: users without 2FA, session logins (they passed the challenge), and tokens whose
+abilities **literally** list `'2fa'` (`'*'` is not enough — so tokens made before 2FA was turned on stop working on
+those routes: **403** `{"error": "Two-factor authentication required", "two_factor": true}`). Put it next to `auth`
+on routes that need it (or on every route of an app that offers 2FA).
+
+Details:
+
+- Secrets are 160-bit, base32; stored encrypted with the application key (`Phpn\Crypt`: HMAC-SHA256 in counter mode
+  plus an HMAC-SHA256 tag — the runtime has no AES). Changing `APP_KEY` makes stored secrets unreadable (users must set
+  2FA up again).
+- Codes are checked for the current 30-second step ±`TwoFactor::$window` (1) with `hash_equals()`; each step works
+  **once** (`last_step` — a code seen by someone else cannot be replayed, also not for `confirm()`).
+- 8 recovery codes (`a1b2c-d3e4f`), stored as SHA-256, each usable once.
+- Wrong codes: `TwoFactor::$maxAttempts` (5) per user per minute, then every code fails until the minute is over.
+- `Phpn\Totp` is the plain algorithm: `Totp::secret()`, `Totp::uri($secret, $account, $issuer)`, `Totp::code($secret, $time)`,
+  `Totp::verify($secret, $code, $window, $time, $afterStep)`, `Totp::hotp($key, $counter)`, `Totp::base32Encode()` /
+  `base32Decode()` (checked against the RFC 6238 and RFC 4226 test vectors, SHA-1 and SHA-256).
+- The issuer shown in apps is `TwoFactor::$issuer`, else `APP_NAME`.
 
 ## Testing
 
@@ -322,4 +532,13 @@ test('token login', function () {
 - **Output**: templates escape `{$x}` by default; `nofilter` / `|raw` only for trusted HTML.
 - **Responses**: list secret columns in the model's `HIDDEN` (`password`); return 404 for other users' rows
   (see `TaskController::own()` in `examples/tasks`), so ids of foreign records are not revealed.
-- Not included: password reset e-mails, e-mail verification, OAuth / social login, two-factor authentication.
+- **Password reset** answers the same for known and unknown addresses; sending the e-mail takes longer than not sending
+  it, so a very careful app sends it from a background job. Reset links are single-use and short-lived; a reset logs
+  the user out everywhere.
+- **Signed URLs and e-mail verification** depend on `APP_KEY`; keep links short-lived (`$expires`) when they grant access.
+- **OAuth**: the state (CSRF for the callback) and the PKCE verifier are random per login, kept in the session and
+  usable once; accounts are linked by e-mail only when the provider marks the address verified. Keep the client secret
+  in the environment.
+- **Two-factor**: secrets are encrypted at rest, codes are single-use and throttled, recovery codes are hashed. TOTP
+  does not protect against real-time phishing; WebAuthn / passkeys are not included.
+- Not included: "remember me" cookies, WebAuthn / passkeys, SMS codes.

@@ -1,0 +1,4 @@
+{
+    "name": "test/auth-extra",
+    "autoload": {"psr-4": {"App\\": "app/"}}
+}

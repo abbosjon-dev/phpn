@@ -51,25 +51,31 @@ function testName(string $f): string
 /** the test's server on a free port (tests/serve.php: the router can ask for a restart to simulate going offline) */
 function startServer(string $router, string $prefix): array
 {
+    // two free ports: the server's and the control port of tests/serve.php (GET /down, GET /up)
     $sock = stream_socket_server('tcp://127.0.0.1:0');
+    $csock = stream_socket_server('tcp://127.0.0.1:0');
     $port = (int)substr(strrchr(stream_socket_get_name($sock, false), ':'), 1);
+    $cport = (int)substr(strrchr(stream_socket_get_name($csock, false), ':'), 1);
     fclose($sock);
+    fclose($csock);
     $state = "$prefix.server.json";
     $flag = "$prefix.restart";
     @unlink($state);
     @unlink($flag);
     $env = array_merge(getenv(), ['PHPN_TEST_STATE' => $state, 'PHPN_TEST_RESTART' => $flag]);
-    $proc = proc_open([PHP_BINARY, __DIR__ . '/serve.php', (string)$port, $router, $flag],
+    $proc = proc_open([PHP_BINARY, __DIR__ . '/serve.php', (string)$port, $router, $flag, (string)$cport],
         [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, dirname($router), $env);
-    for ($i = 0; $i < 100; $i++) {
-        $c = @stream_socket_client("tcp://127.0.0.1:$port", $en, $es, 0.1);
-        if ($c) {
-            fclose($c);
-            break;
+    foreach ([$port, $cport] as $p) {
+        for ($i = 0; $i < 100; $i++) {
+            $c = @stream_socket_client("tcp://127.0.0.1:$p", $en, $es, 0.1);
+            if ($c) {
+                fclose($c);
+                break;
+            }
+            usleep(50000);
         }
-        usleep(50000);
     }
-    return ['proc' => $proc, 'port' => $port, 'url' => "http://127.0.0.1:$port"];
+    return ['proc' => $proc, 'port' => $port, 'url' => "http://127.0.0.1:$port", 'control' => "http://127.0.0.1:$cport"];
 }
 
 function stopServer(array $s): void
@@ -132,7 +138,8 @@ foreach ($files as $file) {
     if (preg_match('/phpn-test: server (\S+)/', file_get_contents($file, false, null, 0, 200), $sm)) {
         // the test talks to a real server (real PHP, on a free port): php -S for *router.php, else php script.php <port>
         $server = startServer(dirname($file) . '/' . $sm[1], "$tmp/$name");
-        $env .= 'PHPN_TEST_SERVER=' . escapeshellarg($server['url']) . ' PHPN_TEST_PORT=' . $server['port'] . ' ';
+        $env .= 'PHPN_TEST_SERVER=' . escapeshellarg($server['url']) . ' PHPN_TEST_PORT=' . $server['port'] .
+            ' PHPN_TEST_CONTROL=' . escapeshellarg($server['control']) . ' ';
     }
     exec($cd . $env . $runner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
     if ($server !== null) {

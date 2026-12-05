@@ -757,15 +757,37 @@ final class TplCompiler
         return Expr::php($code, $this->ctx());
     }
 
-    /** attribute value -> PHP expression */
-    private function attrPhp(array $v): string
+    /**
+     * Widget attributes that take a function (events). Only here — and in component props typed `callable`/`Closure` —
+     * does a bare word that names a {script} function mean that function: `click=save`. Everywhere else a bare word
+     * is a string: `icon=search`, `name=title`, even when the script has a function with that name.
+     */
+    private const EVENTS = ['tap' => 1, 'hold' => 1, 'swipe' => 1, 'refresh' => 1, 'click' => 1, 'change' => 1, 'enter' => 1,
+        'blur' => 1, 'close' => 1];
+
+    /** does attribute $k (of a widget, or a component prop of type $type) take a function? */
+    private static function isCallbackAttr(string $k, ?string $type = null): bool
+    {
+        if ($type !== null && $type !== '' && strtolower(ltrim($type, '?')) !== 'mixed') {
+            return (bool)preg_match('/\b(callable|Closure)\b/i', $type);
+        }
+        return isset(self::EVENTS[$k]) || str_starts_with($k, 'on_');
+    }
+
+    /**
+     * attribute value -> PHP expression.
+     * Rules: `$var`, `call()`, `(expr)`, literals and `"strings"` are expressions; `{code}` is an action (closure);
+     * a bare word is a string — except in a callback attribute ($callback), where the name of a {script} function
+     * is that function.
+     */
+    private function attrPhp(array $v, bool $callback = false): string
     {
         [$kind, $code] = $v;
         if ($kind === 'flag') {
             return 'true';
         }
         if ($kind === 'word') {
-            if (isset($this->fns[$code])) {
+            if ($callback && isset($this->fns[$code])) {
                 return "\$this->$code(...)";
             }
             return var_export($code, true);
@@ -1016,6 +1038,7 @@ final class TplCompiler
         if (ctype_upper($name[0])) {
             $info = $this->proj->component($name) ?? throw $this->err("component not found: $name (components/$name.tpl or pages/$name.tpl)");
             $propNames = array_column($info['props'], 'name');
+            $propTypes = array_column($info['props'], 'type', 'name');
             $args = [];
             foreach ($pos as $p) {
                 if (preg_match('/^[A-Za-z_]\w*$/', $p) && in_array($p, $propNames, true)) {
@@ -1028,7 +1051,7 @@ final class TplCompiler
                 if (!in_array($k, $propNames, true)) {
                     throw $this->err("$name: unknown prop '$k'" . ($propNames ? ' (available: ' . implode(', ', $propNames) . ')' : ''));
                 }
-                $args[] = "$k: " . $this->attrPhp($v);
+                $args[] = "$k: " . $this->attrPhp($v, self::isCallbackAttr($k, (string)($propTypes[$k] ?? '')));
             }
             $key = $this->key($sfx);
             $code = '';
@@ -1044,7 +1067,7 @@ final class TplCompiler
         $cls = self::WIDGETS[$name] ?? throw $this->err("unknown tag: {{$name}}" . $this->suggest($name));
         $props = [];
         foreach ($pos as $p) {
-            if (preg_match('/^[a-z_]\w*$/', $p) && !isset($this->fns[$p])) {
+            if (preg_match('/^[a-z_]\w*$/', $p)) { // a bare lowercase word is always a flag ({text grow}), never a script function
                 $props[$p] = 'true';
             } elseif (in_array($name, ['icon', 'icon_button', 'fab'], true)) {
                 $props[$name === 'icon' ? 'name' : 'icon'] = $this->e($p);
@@ -1066,7 +1089,7 @@ final class TplCompiler
                 $props['bind'] = 'function ($value)' . $this->uses($v[1]) . " { $target = \$value; }";
                 continue;
             }
-            $props[$k] = $this->attrPhp($v);
+            $props[$k] = $this->attrPhp($v, self::isCallbackAttr($k));
         }
         $code = '';
         $kidsVar = '[]';
@@ -1235,7 +1258,7 @@ final class TplCompiler
         }
         foreach ($named as $kk => $vv) {
             if ($kk !== 'key') {
-                $props[$kk] = $this->attrPhp($vv);
+                $props[$kk] = $this->attrPhp($vv, self::isCallbackAttr($kk));
             }
         }
         $code = "$pad\$__t$id = " . $this->e($expr) . ";\n$pad\$__keys$id = array_keys(\$__t$id);\n$pad\$__t$id = array_values(\$__t$id);\n";

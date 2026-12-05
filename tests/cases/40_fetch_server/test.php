@@ -1,7 +1,7 @@
 <?php
 // phpn-test: server router.php — http() against a real server (php -S, started by tests/run.php); runs on every
 // target: sockets on native, the browser fetch() API on web. JSON, 201/204/404/422, binary bodies, headers,
-// offline queue (the server restarts) and the offline cache.
+// offline queue (the server is stopped and started again) and the offline cache.
 use Phpn\Net\FetchError;
 
 $base = getenv('PHPN_TEST_SERVER');
@@ -31,16 +31,15 @@ $x = $api->request('GET', '/bytes');
 echo 'bytes: ', $x->status, ' len=', strlen($x->body), ' md5=', md5($x->body) === md5(implode('', array_map('chr', range(0, 255)))) ? 'ok' : 'bad',
     ' x-count=', $x->header('X-Count'), ' type=', $x->header('content-type'), "\n";
 
-// offline: the server goes away for ~1.5 s
-$api->get('/__restart');
+// offline: the server is stopped through the control port of tests/serve.php — its reply comes once the server's port
+// refuses connections, and the server stays down until GET /up below (no timers: a slow client sees the same thing)
+$control = http(getenv('PHPN_TEST_CONTROL'));
+$control->get('/down');
 $down = false;
-for ($i = 0; $i < 60 && !$down; $i++) {
-    usleep(50000);
-    try {
-        $api->request('GET', '/hello');
-    } catch (FetchError $e) {
-        $down = $e->offline();
-    }
+try {
+    $api->request('GET', '/hello');
+} catch (FetchError $e) {
+    $down = $e->offline();
 }
 echo 'down: ', json_encode($down), "\n";
 $r = $api->get('/api/tasks', ['q' => 'bread'], cache: true);
@@ -55,12 +54,10 @@ $api->post('/api/tasks', ['text' => 'x'], queue: true);
 $api->post('/api/tasks', ['text' => 'Offline 2'], queue: true);
 echo ' pending=', $api->pending(), ' flush=', $api->flush(), "\n";
 
-// back online: the queue is sent in order, the rejected request goes to $api->failed
-$n = -1;
-for ($i = 0; $i < 100 && $n === -1; $i++) {
-    usleep(50000);
-    $n = $api->flush();
-}
+// back online (the reply comes once the server accepts connections): the queue is sent in order, the rejected
+// request goes to $api->failed
+$control->get('/up');
+$n = $api->flush();
 echo 'flush: ', $n, ' pending=', $api->pending(), ' rejected=', count($api->failed), ' (', $api->failed[0][3] ?? '', ")\n";
 echo 'after: ', json_encode($api->get('/api/tasks')['tasks'], JSON_UNESCAPED_UNICODE), "\n";
 

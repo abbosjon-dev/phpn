@@ -30,6 +30,8 @@ class TaskStore extends Store
     private ?Ws $ws = null;
     private ?SyncClient $sync = null;
     private string $syncServer = '';
+    /** ids of the tasks a "due today" notification was shown for (this run of the app) */
+    private array $reminded = [];
 
     public function __construct()
     {
@@ -42,6 +44,19 @@ class TaskStore extends Store
     public function load(): void
     {
         $this->tasks = Task::latest()->get();
+        $this->remindDue();
+    }
+
+    /** a local notification (notify(): Android, iOS, web, desktop) for each open task due today — once per task */
+    private function remindDue(): void
+    {
+        $today = date('Y-m-d');
+        foreach ($this->tasks as $task) {
+            if (!$task->done && $task->due === $today && !isset($this->reminded[$task->id])) {
+                $this->reminded[$task->id] = true;
+                notify(t('reminder.title'), $task->title, $task->id);
+            }
+        }
     }
 
     /** the sync client for the current server address (Settings can change it) */

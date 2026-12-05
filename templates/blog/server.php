@@ -11,6 +11,7 @@ use Phpn\Web\Cors;
 
 $server = new Server(port: 8080, db: 'blog.db');
 $server->middleware(Cors::class); // the reader app's web build calls /api from another origin
+$server->health(); // GET /up -> {"status": "ok"}: load balancers, Docker HEALTHCHECK, phpn deploy
 
 $server->get('/', [BlogController::class, 'index']);
 $server->get('/posts/{slug}', [BlogController::class, 'show']);

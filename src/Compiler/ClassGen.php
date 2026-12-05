@@ -278,15 +278,16 @@ trait ClassGen
 
     private function withClassScope(ClassInfo $c, callable $fn): mixed
     {
-        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack];
+        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack];
         $this->scope = new Scope('classinit', $c->name());
         $this->scope->cls = $c;
         $this->loops = [];
         $this->tryStack = [];
+        $this->includeStack = [];
         try {
             return $fn();
         } finally {
-            [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack] = $saved;
+            [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack] = $saved;
         }
     }
 
@@ -363,8 +364,9 @@ trait ClassGen
 
         $methodRows = [];
         foreach ($c->methods as $mi) {
+            [$ptab, $pn] = $this->paramTable($mi);
             $methodRows[] = '{' . $this->cStr($mi['name']) . ", {$mi['cfn']}, {$mi['vis']}, &{$mi['decl']->cname}, "
-                . ($mi['static'] ? 'true' : 'false') . ', ' . ($mi['abstract'] ? 'true' : 'false') . '}';
+                . ($mi['static'] ? 'true' : 'false') . ', ' . ($mi['abstract'] ? 'true' : 'false') . ", $ptab, $pn}";
         }
         $staticRows = [];
         foreach ($c->statics as $name => $s) {
@@ -413,17 +415,45 @@ trait ClassGen
             . ($flags ? implode(' | ', $flags) : '0') . ', ' . $fnOf('__destruct') . '};';
     }
 
+    /** @var array<string, string> parameter tables already emitted (key: declaring class + method) */
+    private array $paramTables = [];
+
+    /**
+     * Parameter names of a method (PParamInfo[]): named arguments whose target method is only known at run time
+     * are mapped by the signature of the method actually called (phpn_method_call_named).
+     * @return array{0: string, 1: int} [C table name or NULL, count]
+     */
+    private function paramTable(array $mi): array
+    {
+        $params = $mi['node']->params;
+        if (!$params) {
+            return ['NULL', 0];
+        }
+        $key = $mi['decl']->cname . '_' . self::mangle(strtolower($mi['name']));
+        if (!isset($this->paramTables[$key])) {
+            $rows = [];
+            foreach ($params as $p) {
+                $flags = ($p->default !== null ? 1 : 0) | ($p->variadic ? 2 : 0);
+                $rows[] = '{' . $this->cStr($p->name) . ", $flags}";
+            }
+            $this->paramTables[$key] = "mp_$key";
+            $this->classDefs[] = "static const PParamInfo mp_{$key}[] = {" . implode(', ', $rows) . '};';
+        }
+        return [$this->paramTables[$key], count($params)];
+    }
+
     private function genMethod(ClassInfo $c, A\MethodDecl $m): void
     {
         $info = $c->methods[strtolower($m->name)];
         $fn = $info['cfn'];
-        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack];
+        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack];
         $this->scope = new Scope('method', $m->name);
         $this->scope->cls = $c;
         $this->scope->calledC = 'called_';
         $this->scope->thisC = $m->static ? null : 'this_';
         $this->loops = [];
         $this->tryStack = [];
+        $this->includeStack = [];
         $this->out = [];
         $this->indent = 1;
         $this->emit('(void)this_; (void)called_;');
@@ -455,7 +485,7 @@ trait ClassGen
             $sig = "static Value $fn(Value this_, PClass *called_, int argc, Value *argv)";
             $this->protos[] = "$sig;";
             $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
-            [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack] = $saved;
+            [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack] = $saved;
             $this->genGeneratorBody($gb, $m->params, $m->body, $c, !$m->static, true, [], $display);
             return;
         }
@@ -467,6 +497,7 @@ trait ClassGen
             }
         }
         $locals = $this->bindFunctionScope($m->body, $c->name() . '::' . $m->name, $names);
+        $this->scope->paramClasses = $this->stableParamClasses($m->params, $m->body);
         $this->inferTypes($m->params, $m->body, 'm:' . $c->name() . '::' . $m->name);
         $this->typedParamsAlias($m->params);
         foreach ($locals as $l) {
@@ -478,7 +509,7 @@ trait ClassGen
         $sig = "static Value $fn(Value this_, PClass *called_, int argc, Value *argv)";
         $this->protos[] = "$sig;";
         $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
-        [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack] = $saved;
+        [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack] = $saved;
     }
 
     /** in a function with try/catch, local variables must live in memory (setjmp/longjmp) */
@@ -831,49 +862,272 @@ trait ClassGen
             . $this->scopeC() . ", $v); })";
     }
 
-    /** Parameter list for a method call (for named args) — if it is known at compile time */
-    private function methodSignature(A\MethodCall $e): ?array
+    /* ---------------- named arguments for methods ----------------
+     * PHP maps named arguments by the signature of the method actually called. When every method that the call can
+     * reach has the same parameter names, the arguments are put in order at compile time (no run-time cost). Which
+     * methods a call can reach: with a receiver of known class (`$this` in a method, a parameter with a class type that
+     * is never rebound, `new C`, a typed property of such a receiver) — that class's method and the overrides in its
+     * subclasses; otherwise — the methods of that name in all classes. If their parameter names differ, the call is
+     * dispatched at run time (phpn_method_call_named) using the parameter tables of the class metadata.
+     */
+
+    /** class of a receiver expression when it is known at compile time (the object is that class or a subclass) */
+    private function receiverClass(A\Expr $e): ?ClassInfo
     {
-        if (!is_string($e->name)) {
+        if ($e instanceof A\Variable) {
+            if ($e->name === 'this') {
+                // not in closures: Closure::bind() can change $this
+                return $this->scope->kind === 'method' && $this->scope->thisC !== null ? $this->scope->cls : null;
+            }
+            return $this->scope->paramClasses[$e->name] ?? null;
+        }
+        if ($e instanceof A\New_ && is_string($e->class)) {
+            $lc = strtolower(ltrim($e->class, '\\'));
+            return match ($lc) {
+                'self', 'static' => $this->scope->cls,
+                'parent' => $this->scope->cls?->parent,
+                default => $this->classes[$lc] ?? null,
+            };
+        }
+        if ($e instanceof A\PropFetch && is_string($e->name)) {
+            $r = $this->receiverClass($e->obj);
+            $f = $r?->findProp($e->name, $this->scope->cls);
+            return $f === null ? null : $this->classOfType($f[1]['type'] ?? null, $f[1]['decl']);
+        }
+        return null;
+    }
+
+    /** a declared type that is a single class (`Foo`, `?Foo`, `self`) -> its ClassInfo */
+    private function classOfType(?string $type, ?ClassInfo $self): ?ClassInfo
+    {
+        if ($type === null || str_contains($type, '|') || str_contains($type, '&')) {
             return null;
         }
-        $lc = strtolower($e->name);
-        if ($this->isThis($e->obj) && $this->scope->cls && isset($this->scope->cls->methods[$lc])) {
-            return $this->scope->cls->methods[$lc]['node']->params;
-        }
-        // only methods that accept all the named arguments used are candidates
-        $used = [];
-        $npos = 0;
-        foreach ($e->args as $a) {
-            $a->name !== null ? $used[] = $a->name : $npos++;
-        }
-        $sig = null;
-        foreach ($this->classes as $c) {
-            $m = $c->methods[$lc] ?? null;
-            if ($m === null) {
+        $lc = strtolower(ltrim(ltrim($type, '?'), '\\'));
+        return match ($lc) {
+            'self', 'static' => $self,
+            'parent' => $self?->parent,
+            default => $this->classes[$lc] ?? null,
+        };
+    }
+
+    /**
+     * Parameters typed with a class that the body never rebinds (assignment, foreach, reference, global/static,
+     * catch, unset, by-reference argument): inside the function the variable always holds that class (or null).
+     * @param A\Param[] $params
+     * @return array<string, ClassInfo>
+     */
+    private function stableParamClasses(array $params, array $body): array
+    {
+        $out = [];
+        foreach ($params as $p) {
+            if ($p->byRef || $p->variadic) {
                 continue;
             }
-            $names = array_map(fn ($p) => $p->name, $m['node']->params);
-            $variadic = $m['node']->params && end($m['node']->params)->variadic;
-            if (!$variadic && (array_diff($used, $names) || $npos > count($names))) {
-                continue; // this class's method does not accept such a call
+            $info = $this->classOfType($p->type, $this->scope->cls);
+            if ($info !== null) {
+                $out[$p->name] = $info;
             }
-            if ($sig !== null && array_map(fn ($p) => $p->name, $sig) !== $names) {
-                return null; // different parameter names in different classes
-            }
-            $sig = $m['node']->params;
         }
-        return $sig;
+        if (!$out) {
+            return [];
+        }
+        $bad = [];
+        $mark = function (?A\Expr $t) use (&$mark, &$bad): void {
+            while ($t instanceof A\Index) {
+                $t = $t->base;
+            }
+            if ($t instanceof A\Variable) {
+                $bad[$t->name] = true;
+            } elseif ($t instanceof A\ArrayLit) {
+                foreach ($t->items as $it) {
+                    if ($it !== null) {
+                        $mark($it->value);
+                    }
+                }
+            }
+        };
+        $walk = function (mixed $n) use (&$walk, &$bad, $mark): void {
+            if (is_array($n)) {
+                array_walk($n, $walk);
+                return;
+            }
+            if (!$n instanceof A\Node || $n instanceof A\FunctionDecl || $n instanceof A\ClassDecl) {
+                return;
+            }
+            if ($n instanceof A\Assign || $n instanceof A\IncDec) {
+                $mark($n->target);
+            } elseif ($n instanceof A\AssignRef) {
+                $mark($n->target);
+                $mark($n->source);
+            } elseif ($n instanceof A\Foreach_) {
+                $mark($n->keyVar);
+                $mark($n->valueVar);
+                if ($n->byRef) {
+                    $mark($n->subject);
+                }
+            } elseif ($n instanceof A\Unset_) {
+                foreach ($n->targets as $t) {
+                    $mark($t);
+                }
+            } elseif ($n instanceof A\Global_) {
+                foreach ($n->names as $g) {
+                    $bad[$g] = true;
+                }
+            } elseif ($n instanceof A\StaticVar) {
+                foreach ($n->vars as $v) {
+                    $bad[$v[0]] = true;
+                }
+            } elseif ($n instanceof A\CatchClause && $n->var !== null) {
+                $bad[$n->var] = true;
+            } elseif ($n instanceof A\ClosureUse && $n->byRef) {
+                $bad[$n->name] = true;
+            } elseif ($n instanceof A\Call || $n instanceof A\MethodCall || $n instanceof A\StaticCall || $n instanceof A\New_
+                || $n instanceof A\CallValue) {
+                // a bare variable passed where the callee may take it by reference
+                $mayRef = match (true) {
+                    $n instanceof A\Call => isset(Builtins::REF_FUNCS[Builtins::resolve(strtolower(ltrim($n->name, '\\')))])
+                        || isset($this->functions[strtolower(ltrim($n->name, '\\'))])
+                            && self::paramRefPos($this->functions[strtolower(ltrim($n->name, '\\'))]->params) !== []
+                        || ($n->fallback !== null && isset($this->functions[strtolower($n->fallback)])),
+                    $n instanceof A\MethodCall => !is_string($n->name) || $this->methodRefPos(strtolower($n->name)) !== [],
+                    $n instanceof A\StaticCall => $this->methodRefPos(strtolower($n->name)) !== [],
+                    $n instanceof A\New_ => $this->methodRefPos('__construct') !== [],
+                    default => true,
+                };
+                if ($mayRef) {
+                    foreach ($n->args as $a) {
+                        $mark($a->value);
+                    }
+                }
+            }
+            foreach (get_object_vars($n) as $k => $c) {
+                if ($k !== 'line' && (is_array($c) || $c instanceof A\Node)) {
+                    $walk($c);
+                }
+            }
+        };
+        $walk($body);
+        return array_diff_key($out, $bad);
+    }
+
+    /** what must agree for compile-time binding: parameter names, which are optional, the variadic one */
+    private static function sigKey(array $params): string
+    {
+        return implode(',', array_map(fn ($p) => ($p->variadic ? '...' : '') . $p->name . ($p->default !== null ? '?' : ''), $params));
+    }
+
+    /**
+     * The parameter list that named arguments of a call to method $lc can be bound with at compile time, or null
+     * (the methods the call can reach have different signatures: bind at run time).
+     */
+    private function namedSignature(string $lc, ?ClassInfo $recv): ?array
+    {
+        $cands = [];
+        foreach ($this->classes as $c) {
+            if (isset($c->methods[$lc]) && ($recv === null || $c === $recv || $c->isSubclassOf($recv))) {
+                $cands[] = $c->methods[$lc];
+            }
+        }
+        // the calling class's private method takes precedence (as in resolve_method)
+        $sc = $this->scope->cls;
+        if ($recv !== null && $sc !== null && isset($sc->methods[$lc]) && $sc->methods[$lc]['vis'] === A\Vis::PRIVATE
+            && $sc->methods[$lc]['decl'] === $sc && ($recv->isSubclassOf($sc) || $sc->isSubclassOf($recv))) {
+            $cands[] = $sc->methods[$lc];
+        }
+        if (!$cands) {
+            return null;
+        }
+        $key = self::sigKey($cands[0]['node']->params);
+        foreach ($cands as $m) {
+            if (self::sigKey($m['node']->params) !== $key) {
+                return null;
+            }
+        }
+        return $cands[0]['node']->params;
+    }
+
+    private static function hasNamedArgs(array $args): bool
+    {
+        foreach ($args as $a) {
+            if ($a->name !== null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Arguments for a run-time named call: positional ones first, then the named values (in source order).
+     * @return array{pre: string, lead: string[], av: string, npos: int, nn: int, names: string}
+     */
+    private function namedRuntimeArgs(array $args, array $leading, string $lc, A\Node $node): array
+    {
+        $flat = [];
+        $names = [];
+        $refPos = $this->methodRefPos($lc);
+        $refNames = [];
+        foreach ($this->classes as $c) {
+            foreach (($c->methods[$lc]['node'] ?? null)?->params ?? [] as $p) {
+                if ($p->byRef) {
+                    $refNames[$p->name] = true;
+                }
+            }
+        }
+        $npos = 0;
+        foreach ($args as $a) {
+            if ($a->unpack) {
+                $this->error('Argument unpacking together with named arguments is not supported when the method is resolved at run time', $a);
+            }
+            if ($a->name === null) {
+                if ($names) {
+                    $this->error('Cannot use positional argument after named argument', $a);
+                }
+                $npos++;
+            } else {
+                if (in_array($a->name, $names, true)) {
+                    $this->error("Named parameter \${$a->name} overwrites previous argument", $a);
+                }
+                if (isset($refNames[$a->name])) {
+                    $refPos[count($flat)] = true;
+                }
+                $names[] = $a->name;
+            }
+            $flat[] = new A\Arg($a->value);
+        }
+        foreach (array_keys($refPos) as $i) {
+            if ($i >= $npos && !isset($refNames[$names[$i - $npos] ?? ''])) {
+                unset($refPos[$i]);
+            }
+        }
+        $a = $this->callArgs($flat, $leading, $refPos);
+        $av = $this->tmp();
+        $namesC = '(const char *const[]){' . implode(', ', array_map(fn ($n) => $this->cStr($n), $names)) . '}';
+        return ['pre' => $a['pre'] . "Value *$av = {$a['argv']}; ", 'lead' => $a['lead'], 'av' => $av, 'npos' => $npos,
+            'nn' => count($names), 'names' => $namesC];
     }
 
     private function methodCall(A\MethodCall $e): string
     {
         $args = $e->args;
-        foreach ($args as $arg) {
-            if ($arg->name !== null) {
-                $sig = $this->methodSignature($e) ?? $this->error('Named arguments: method signature could not be determined at compile time', $e);
+        if (self::hasNamedArgs($args)) {
+            $sig = is_string($e->name) ? $this->namedSignature(strtolower($e->name), $this->receiverClass($e->obj)) : null;
+            if ($sig !== null) {
                 $args = $this->bindNamedArgs($args, $sig, (string)$e->name, $e, false);
-                break;
+            } else {
+                // the methods the call can reach map the names differently: the called method's own signature decides
+                if (!is_string($e->name)) {
+                    $this->error('Named arguments are not supported with a dynamic method name', $e);
+                }
+                $r = $this->namedRuntimeArgs($args, [$e->obj], strtolower($e->name), $e);
+                $o = $this->tmp();
+                $cache = $this->newCache('PMethodCache');
+                $call = "phpn_method_call_named($o, " . $this->cStr($e->name) . ', ' . strlen($e->name) . ", $cache, " . $this->scopeC()
+                    . ", {$r['npos']}, {$r['av']}, {$r['nn']}, {$r['names']}, {$r['av']} + {$r['npos']})";
+                if ($e->nullsafe) {
+                    return "({ {$r['pre']}Value $o = {$r['lead'][0]}; $o.t == T_NULL ? PHPN_NULL : $call; })";
+                }
+                return "({ {$r['pre']}Value $o = {$r['lead'][0]}; $call; })";
             }
         }
         $a = $this->callArgs($args, [$e->obj], is_string($e->name) ? $this->methodRefPos(strtolower($e->name)) : []);
@@ -896,12 +1150,32 @@ trait ClassGen
         }
         $args = $e->args;
         $refPos = $this->methodRefPos(strtolower($e->name));
+        $rm = null;
         if (is_string($e->class) && strtolower($e->class) !== 'static') {
             $ri = $this->resolveClassName($e->class, $e);
             $rm = $ri?->methods[strtolower($e->name)] ?? null;
             if ($rm !== null) {
                 $args = $this->bindNamedArgs($args, $rm['node']->params, $ri->name() . '::' . $rm['name'], $e, false);
                 $refPos = self::paramRefPos($rm['node']->params);
+            }
+        }
+        if ($rm === null && self::hasNamedArgs($args)) {
+            // static::m(), $cls::m(), or a method reached through __callStatic: bind by the methods it can reach
+            $isStatic = is_string($e->class) && strtolower($e->class) === 'static';
+            $sig = $isStatic ? $this->namedSignature(strtolower($e->name), $this->scope->cls) : null;
+            if ($sig !== null) {
+                $args = $this->bindNamedArgs($args, $sig, (string)$e->name, $e, false);
+            } else {
+                $r = $this->namedRuntimeArgs($args, [], strtolower($e->name), $e);
+                if (is_string($e->class)) {
+                    $info = $isStatic ? null : $this->resolveClassName($e->class, $e);
+                    $cls = $info !== null ? '&' . $info->cname : $this->calledC($e);
+                } else {
+                    $cls = 'phpn_class_of_value(' . $this->expr($e->class) . ')';
+                }
+                $k = $this->tmp();
+                return "({ PClass *$k = $cls; {$r['pre']}phpn_static_call_named($k, " . $this->cStr($e->name) . ', ' . strlen($e->name) . ', '
+                    . $this->scopeC() . ', ' . $this->thisOrNull() . ", {$r['npos']}, {$r['av']}, {$r['nn']}, {$r['names']}, {$r['av']} + {$r['npos']}); })";
             }
         }
         $a = $this->callArgs($args, [], $refPos);
@@ -1380,7 +1654,7 @@ trait ClassGen
     private function genGeneratorBody(string $gbName, array $params, array $body, ?ClassInfo $cls, bool $hasThis, bool $hasCalled,
                                       array $captures, string $display): void
     {
-        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack];
+        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack];
         $this->scope = new Scope('func', $display);
         $this->scope->cls = $cls;
         $this->scope->thisC = $hasThis ? 'g_->this_' : null;
@@ -1388,6 +1662,7 @@ trait ClassGen
         $this->scope->isGenerator = true;
         $this->loops = [];
         $this->tryStack = [];
+        $this->includeStack = [];
         $this->out = [];
         $this->indent = 1;
         $names = [];
@@ -1416,7 +1691,7 @@ trait ClassGen
         $sig = "static Value $gbName(PGen *g_)";
         $this->protos[] = "$sig;";
         $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
-        [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack] = $saved;
+        [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack] = $saved;
     }
 
     private function yieldExpr(A\Expr $e): string

@@ -701,9 +701,9 @@ function respond(Request $r, mixed $v): mixed
     return $v;
 }
 
-/** helper for Bearer token checks: {group "/api" middleware=Auth} — you write Auth::handle yourself */
-function bearer(Request $r): ?string
+/** the Bearer token of the request (default: the current one), or null — same as the global bearer() */
+function bearer(?Request $r = null): ?string
 {
-    $h = (string)$r->header('authorization', '');
-    return str_starts_with($h, 'Bearer ') ? substr($h, 7) : null;
+    $r ??= \Phpn\RequestContext::$request;
+    return $r === null ? null : $r->bearerToken();
 }

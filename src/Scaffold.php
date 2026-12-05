@@ -102,6 +102,7 @@ final class Scaffold
 
                 $server = new Server(port: 8080, db: 'app.db');
                 $server->middleware(Cors::class);
+                $server->health(); // GET /up -> {"status": "ok"}: load balancers, Docker HEALTHCHECK, phpn deploy
 
                 $server->group('/api', function (Server $s) {
                     $s->get('/hello/{name}', [HelloController::class, 'hello']);

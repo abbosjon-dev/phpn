@@ -81,19 +81,57 @@ static Tls *conn_arg(Value v) {
     return conns[i - 1];
 }
 
-/* __tls_connect(host, port, timeout) -> int (connection) | string (error message) */
-static Value tls_connect(Value *argv);
+/* __tls_connect(host, port, timeout[, starttls]) -> int (connection) | string (error message)
+ * starttls "smtp:<ehlo name>": read the SMTP greeting, EHLO, STARTTLS in plain text first (Phpn\Mail, lib/mail_tls.php) */
+static Value tls_connect(Value *argv, int argc);
 
 PHPN_BUILTIN(__tls_connect) {
-    (void)self_; (void)argc;
+    (void)self_;
     LOCK();
     load_cas();
-    Value r = tls_connect(argv);
+    Value r = tls_connect(argv, argc);
     UNLOCK();
     return r;
 }
 
-static Value tls_connect(Value *argv) {
+/* one SMTP reply in plain text (multi-line: "250-..." lines until "250 ..."); returns its code, or -1 */
+static int smtp_reply(mbedtls_net_context *net, uint32_t tmo) {
+    char line[1024];
+    size_t n = 0;
+    for (;;) {
+        unsigned char ch;
+        int rc = mbedtls_net_recv_timeout(net, &ch, 1, tmo);
+        if (rc <= 0) return -1;
+        if (ch == '\n') {
+            line[n] = 0;
+            if (n >= 4 && line[3] == '-') { n = 0; continue; }
+            return n >= 3 ? atoi(line) : -1;
+        }
+        if (n < sizeof line - 1) line[n++] = (char)ch;
+    }
+}
+
+static int smtp_send(mbedtls_net_context *net, const char *s) {
+    size_t len = strlen(s), off = 0;
+    while (off < len) {
+        int rc = mbedtls_net_send(net, (const unsigned char *)s + off, len - off);
+        if (rc <= 0) return -1;
+        off += (size_t)rc;
+    }
+    return 0;
+}
+
+/* SMTP STARTTLS (RFC 3207) before the handshake; NULL on success, else an error message */
+static const char *smtp_starttls(mbedtls_net_context *net, const char *ehlo, uint32_t tmo) {
+    char cmd[300];
+    if (smtp_reply(net, tmo) != 220) return "SMTP: no greeting";
+    snprintf(cmd, sizeof cmd, "EHLO %.250s\r\n", ehlo);
+    if (smtp_send(net, cmd) || smtp_reply(net, tmo) != 250) return "SMTP: EHLO refused";
+    if (smtp_send(net, "STARTTLS\r\n") || smtp_reply(net, tmo) != 220) return "SMTP: STARTTLS refused";
+    return NULL;
+}
+
+static Value tls_connect(Value *argv, int argc) {
     Value h = S(ARG(0));
     char host[256], port[16];
     snprintf(host, sizeof host, "%.*s", (int)h.len, h.s->data);
@@ -105,6 +143,12 @@ static Value tls_connect(Value *argv) {
     mbedtls_ssl_config_init(&t->conf);
     int rc = mbedtls_net_connect(&t->net, host, port, MBEDTLS_NET_PROTO_TCP);
     if (rc) { free(t); return tls_err("connect", rc); }
+    if (argc > 3 && ARG(3).t == T_STRING && ARG(3).len > 5 && !memcmp(ARG(3).s->data, "smtp:", 5)) {
+        char ehlo[256];
+        snprintf(ehlo, sizeof ehlo, "%.*s", (int)ARG(3).len - 5, ARG(3).s->data + 5);
+        const char *err = smtp_starttls(&t->net, ehlo, tmo ? tmo : 10000);
+        if (err) { mbedtls_net_free(&t->net); free(t); return phpn_str_cstr(err); }
+    }
     mbedtls_ssl_config_defaults(&t->conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
     const char *ins = getenv("PHPN_TLS_INSECURE");
     if (ins && *ins == '1') {

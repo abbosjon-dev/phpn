@@ -15,7 +15,7 @@ final class Builtins
         // strings
         'strlen' => [1, 1], 'strtoupper' => [1, 1], 'strtolower' => [1, 1], 'ucfirst' => [1, 1], 'lcfirst' => [1, 1],
         'ucwords' => [1, 1], 'trim' => [1, 2], 'ltrim' => [1, 2], 'rtrim' => [1, 2], 'str_repeat' => [2, 2],
-        'substr' => [2, 3], 'strpos' => [2, 3], 'stripos' => [2, 3], 'strrpos' => [2, 2], 'str_contains' => [2, 2],
+        'substr' => [2, 3], 'strpos' => [2, 3], 'stripos' => [2, 3], 'strrpos' => [2, 3], 'str_contains' => [2, 2],
         'str_starts_with' => [2, 2], 'str_ends_with' => [2, 2], 'str_replace' => [3, 3], 'strrev' => [1, 1],
         'str_split' => [1, 2], 'explode' => [2, 3], 'implode' => [1, 2], 'ord' => [1, 1], 'chr' => [1, 1],
         'str_pad' => [2, 4], 'strcmp' => [2, 2], 'sprintf' => [1, -1], 'printf' => [1, -1], 'number_format' => [1, 4],
@@ -65,8 +65,11 @@ final class Builtins
         'unlink' => [1, 2], 'rename' => [2, 3], 'copy' => [2, 3], 'touch' => [1, 3], 'scandir' => [1, 3], 'glob' => [1, 2],
         'realpath' => [1, 1], 'getcwd' => [0, 0], 'chdir' => [1, 1], 'sys_get_temp_dir' => [0, 0], 'tempnam' => [2, 2],
         'pathinfo' => [1, 2], 'getenv' => [0, 2], 'putenv' => [1, 1], 'sleep' => [1, 1],
+        // deployment and self-update (runtime/sys.c; Phpn\Update in lib/Update.php)
+        '__phpn_platform' => [0, 0], '__phpn_args' => [0, 0], '__phpn_exe' => [0, 0], '__phpn_exec' => [1, 3], '__phpn_replace' => [2, 2], 'chmod' => [2, 2],
+        '__sig_watch' => [0, 0], '__sig_take' => [0, 0], '__listen_fd' => [0, 0], '__listen_reexec' => [1, 1], '__ed25519_verify' => [3, 3], '__sha512' => [1, 1],
         // regex
-        'preg_replace' => [3, 5], 'preg_replace_callback' => [3, 6], 'preg_split' => [2, 4], 'preg_quote' => [1, 2],
+        'preg_replace' => [3, 5], 'preg_replace_callback' => [3, 6], 'preg_replace_callback_array' => [2, 5], 'preg_split' => [2, 4], 'preg_quote' => [1, 2],
         'preg_grep' => [2, 3],
         // strings (extra)
         'substr_count' => [2, 4], 'strstr' => [2, 3], 'stristr' => [2, 3], 'strrchr' => [2, 3], 'strtr' => [2, 3],
@@ -92,6 +95,33 @@ final class Builtins
         'mb_strlen' => [1, 2], 'mb_substr' => [2, 4], 'mb_str_split' => [1, 3], 'mb_strtoupper' => [1, 2],
         'mb_strtolower' => [1, 2], 'mb_convert_case' => [2, 3], 'mb_strpos' => [2, 4], 'mb_substr_count' => [2, 3],
         'mb_str_pad' => [2, 5], 'mb_internal_encoding' => [0, 1],
+        // strings, arrays, math, UTF-8, classes, dates, files (runtime/stdlib.c, second part)
+        'htmlentities' => [1, 4], 'html_entity_decode' => [1, 3], 'htmlspecialchars_decode' => [1, 2],
+        'strspn' => [2, 4], 'strcspn' => [2, 4], 'strpbrk' => [2, 2], 'strripos' => [2, 3], 'substr_replace' => [3, 4],
+        'substr_compare' => [3, 5], 'stripslashes' => [1, 1], 'addcslashes' => [2, 2], 'stripcslashes' => [1, 1],
+        'quotemeta' => [1, 1], 'chunk_split' => [1, 3], 'strtok' => [1, 2], 'soundex' => [1, 1], 'vprintf' => [2, 2],
+        'fprintf' => [2, -1], 'vfprintf' => [3, 3], 'utf8_encode' => [1, 1], 'utf8_decode' => [1, 1],
+        'version_compare' => [2, 3], 'escapeshellarg' => [1, 1], 'escapeshellcmd' => [1, 1], 'str_getcsv' => [1, 4],
+        'fgetcsv' => [1, 5], 'fputcsv' => [2, 6],
+        'array_replace' => [1, -1], 'array_replace_recursive' => [1, -1], 'array_merge_recursive' => [0, -1],
+        'array_change_key_case' => [1, 2], 'array_diff_assoc' => [1, -1], 'array_intersect_assoc' => [1, -1],
+        'array_udiff' => [3, -1], 'array_uintersect' => [3, -1], 'array_diff_ukey' => [3, -1], 'array_intersect_ukey' => [3, -1],
+        'array_find' => [2, 2], 'array_find_key' => [2, 2], 'array_any' => [2, 2], 'array_all' => [2, 2],
+        'current' => [1, 1], 'key' => [1, 1], 'is_countable' => [1, 1], 'is_iterable' => [1, 1], 'is_scalar' => [1, 1],
+        'sinh' => [1, 1], 'cosh' => [1, 1], 'tanh' => [1, 1], 'asinh' => [1, 1], 'acosh' => [1, 1], 'atanh' => [1, 1],
+        'log1p' => [1, 1], 'expm1' => [1, 1], 'fdiv' => [2, 2], 'lcg_value' => [0, 0],
+        'mb_stripos' => [2, 4], 'mb_strrpos' => [2, 4], 'mb_strripos' => [2, 4], 'mb_strstr' => [2, 4], 'mb_ord' => [1, 2],
+        'mb_chr' => [1, 2], 'mb_strwidth' => [1, 2], 'mb_strimwidth' => [3, 5], 'mb_ucfirst' => [1, 2], 'mb_lcfirst' => [1, 2],
+        'mb_trim' => [1, 3], 'mb_ltrim' => [1, 3], 'mb_rtrim' => [1, 3], 'mb_check_encoding' => [0, 2],
+        'mb_detect_encoding' => [1, 3], 'mb_convert_encoding' => [2, 3],
+        'get_class_methods' => [1, 1], 'class_implements' => [1, 2], 'class_parents' => [1, 2], 'enum_exists' => [1, 2],
+        'trait_exists' => [1, 2], 'spl_object_hash' => [1, 1],
+        'cal_days_in_month' => [3, 3], 'gmmktime' => [0, 6], 'getdate' => [0, 1], 'localtime' => [0, 2], 'idate' => [1, 2],
+        'md5_file' => [1, 2], 'sha1_file' => [1, 2], 'hash_file' => [2, 4], 'hash_algos' => [0, 0], 'readfile' => [1, 3],
+        'tmpfile' => [0, 0], 'stat' => [1, 1], 'fstat' => [1, 1], 'fileperms' => [1, 1], 'is_link' => [1, 1],
+        'clearstatcache' => [0, 2], 'flock' => [2, 3], 'shell_exec' => [1, 1], '__exec' => [2, 2],
+        'php_sapi_name' => [0, 0], 'phpversion' => [0, 1], 'php_uname' => [0, 1], 'gethostname' => [0, 0],
+        'error_log' => [1, 4], 'error_reporting' => [0, 1], 'json_validate' => [1, 3],
         // internal: generator operations (for the Generator class in the prelude)
         '__phpn_gen' => [2, 3],
         // memory
@@ -117,7 +147,9 @@ final class Builtins
         'fetch_web' => ['__fetch_web' => [5, 5], '__ws_web_op' => [3, 3],
             '__fetch_web_start' => [5, 5], '__fetch_web_poll' => [1, 1], '__fetch_web_cancel' => [1, 1]],
         'fetch_thread' => ['__fetch_thread_start' => [5, 5], '__fetch_thread_poll' => [1, 1], '__fetch_thread_cancel' => [1, 1]],
-        'tls' => ['__tls_connect' => [3, 3], '__tls_write' => [2, 2], '__tls_read' => [2, 2], '__tls_close' => [1, 1]],
+        'sign' => ['__phpn_sign' => [3, 3], '__phpn_verify' => [4, 4]],
+        'notify' => ['notify' => [1, 3]],
+        'tls' => ['__tls_connect' => [3, 4], '__tls_write' => [2, 2], '__tls_read' => [2, 2], '__tls_close' => [1, 1]],
         'pdo_sqlite' => [
             '__sqlite_open' => [2, 2], '__sqlite_close' => [1, 1], '__sqlite_exec' => [2, 2], '__sqlite_prepare' => [2, 2],
             '__sqlite_bind' => [3, 3], '__sqlite_step' => [1, 1], '__sqlite_row' => [1, 1], '__sqlite_columns' => [1, 1],
@@ -138,7 +170,8 @@ final class Builtins
         'sort' => [1, 2], 'rsort' => [1, 2], 'asort' => [1, 2], 'arsort' => [1, 2], 'ksort' => [1, 2], 'krsort' => [1, 2],
         'usort' => [2, 2], 'uasort' => [2, 2], 'uksort' => [2, 2], 'shuffle' => [1, 1],
         'array_push' => [1, -1], 'array_pop' => [1, 1], 'array_shift' => [1, 1], 'array_unshift' => [1, -1],
-        'array_splice' => [2, 4], 'array_walk' => [2, 3],
+        'array_splice' => [2, 4], 'array_walk' => [2, 3], 'array_walk_recursive' => [2, 3], 'natsort' => [1, 1], 'natcasesort' => [1, 1],
+        'next' => [1, 1], 'prev' => [1, 1], 'reset' => [1, 1], 'end' => [1, 1], 'settype' => [2, 2],
         // [min, max, position of the by-reference argument]
         'preg_match' => [2, 5, 2], 'preg_match_all' => [2, 5, 2],
     ];
@@ -146,6 +179,8 @@ final class Builtins
     public const ALIASES = [
         'join' => 'implode', 'is_integer' => 'is_int', 'is_long' => 'is_int', 'is_double' => 'is_float',
         'mt_rand' => 'rand', 'srand' => 'mt_srand', 'sizeof' => 'count', 'key_exists' => 'array_key_exists', 'chop' => 'rtrim',
+        'doubleval' => 'floatval', 'is_writeable' => 'is_writable', 'fputs' => 'fwrite', 'pos' => 'current',
+        'getrandmax' => 'mt_getrandmax', 'strchr' => 'strstr',
     ];
 
     /** Constants: name => C expression (or ['str', value]) */
@@ -177,6 +212,21 @@ final class Builtins
         'ARRAY_FILTER_USE_KEY' => 'phpn_int(2)',
         'JSON_PRETTY_PRINT' => 'phpn_int(128)',
         'ENT_QUOTES' => 'phpn_int(3)', 'ENT_COMPAT' => 'phpn_int(2)', 'ENT_HTML5' => 'phpn_int(48)', 'ENT_NOQUOTES' => 'phpn_int(0)',
+        'ENT_HTML401' => 'phpn_int(0)', 'ENT_XML1' => 'phpn_int(16)', 'ENT_XHTML' => 'phpn_int(32)', 'ENT_IGNORE' => 'phpn_int(4)',
+        'ENT_SUBSTITUTE' => 'phpn_int(8)', 'ENT_DISALLOWED' => 'phpn_int(128)',
+        'CASE_LOWER' => 'phpn_int(0)', 'CASE_UPPER' => 'phpn_int(1)', 'CAL_GREGORIAN' => 'phpn_int(0)',
+        'LOCK_SH' => 'phpn_int(1)', 'LOCK_UN' => 'phpn_int(3)', 'LOCK_NB' => 'phpn_int(4)',
+        'M_PI_2' => 'phpn_float(1.57079632679489661923)', 'M_PI_4' => 'phpn_float(0.78539816339744830962)',
+        'M_1_PI' => 'phpn_float(0.31830988618379067154)', 'M_2_PI' => 'phpn_float(0.63661977236758134308)',
+        'M_SQRT1_2' => 'phpn_float(0.70710678118654752440)', 'M_LN2' => 'phpn_float(0.69314718055994530942)',
+        'M_LN10' => 'phpn_float(2.30258509299404568402)', 'M_LOG2E' => 'phpn_float(1.4426950408889634074)',
+        'M_LOG10E' => 'phpn_float(0.43429448190325182765)', 'M_EULER' => 'phpn_float(0.57721566490153286061)',
+        'PHP_MAJOR_VERSION' => 'phpn_int(8)', 'PHP_MINOR_VERSION' => 'phpn_int(3)', 'PHP_RELEASE_VERSION' => 'phpn_int(0)',
+        'PHP_VERSION_ID' => 'phpn_int(80300)', 'PHP_FLOAT_DIG' => 'phpn_int(15)', 'E_STRICT' => 'phpn_int(2048)',
+        'E_PARSE' => 'phpn_int(4)', 'E_CORE_ERROR' => 'phpn_int(16)', 'E_CORE_WARNING' => 'phpn_int(32)',
+        'E_COMPILE_ERROR' => 'phpn_int(64)', 'E_COMPILE_WARNING' => 'phpn_int(128)', 'E_RECOVERABLE_ERROR' => 'phpn_int(4096)',
+        'COUNT_NORMAL' => 'phpn_int(0)', 'SORT_NATURAL' => 'phpn_int(6)',
+        'SORT_FLAG_CASE' => 'phpn_int(8)', 'SORT_LOCALE_STRING' => 'phpn_int(5)',
         'JSON_UNESCAPED_SLASHES' => 'phpn_int(64)',
         'JSON_UNESCAPED_UNICODE' => 'phpn_int(256)',
         'JSON_THROW_ON_ERROR' => 'phpn_int(4194304)',

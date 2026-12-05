@@ -1,0 +1,120 @@
+== mail (array driver)
+sent: 2 to ann: 1 to carol: 1
+  Date: Thu, 01 Jan 2026 00:00:00 +0000
+  From: "Tasks" <no-reply@app.test>
+  To: "Ann" <ann@example.com>
+  Subject: Hello  Bcc: evil@x.test
+  MIME-Version: 1.0
+  Content-Type: multipart/alternative; boundary="…"
+  bodies: 2 parts, text=base64 ok
+  encoded: Subject: =?UTF-8?B?w5xuw69jb2RlIHN1YmplY3Q=?= | To: =?UTF-8?B?Qm9iIMOc?= <bob@example.com> | Cc: yes
+bad address: mail: invalid address 'bad  address@x.test'
+no recipients: mail: no recipients
+== mail (log driver)
+[2026-01-01 00:00:00] mail to ann@example.com
+has subject: yes
+== mail (smtp driver, fake server)
+auth: PLAIN mailer from: <no-reply@app.test> rcpt: <ann@example.com> <carol@example.com> <audit@example.com>
+data: subject=yes bcc hidden=yes body=ok
+refused: SMTP RCPT: 550 5.1.1 No such user
+bad login: SMTP AUTH: 535 5.7.8 Bad credentials
+auth login: LOGIN mailer log: C: EHLO login-only / C: AUTH LOGIN / C: *** / C: ***
+starttls refused: MailError
+no server: MailError
+== signed URLs
+https://app.test/unsubscribe?id=7&signature=<sig>
+valid -> 200 {"unsubscribed":7}
+changed id -> 403 {"error":"Invalid signature"}
+no signature -> 403 {"error":"Invalid signature"}
+temporary: https://app.test/unsubscribe?id=9&expires=1767227400&signature=<sig>
+before expiry -> 200 {"unsubscribed":9}
+after expiry -> 403 {"error":"Link expired"}
+expiry removed -> 403 {"error":"Invalid signature"}
+== password reset
+forgot (ann) -> 200 {"status":"passwords.sent"}
+forgot (unknown) -> 200 {"status":"passwords.sent"}
+forgot (ann again) -> 429 {"status":"passwords.throttled"}
+mails: 1 to ann: 1 subject: Reset your password
+link: /reset-password?token=<40 hex>&email=ann%40example.com
+stored: email=ann@example.com hash=64 plain stored=no
+login (session) -> 201 {"ok":true}
+me -> 200 {"user":{"id":1,"name":"Ann","email":"ann@example.com","email_verified_at":null},"via":"session"}
+wrong token -> 422 {"status":"passwords.token"}
+token of another email -> 422 {"status":"passwords.token"}
+short password -> 422 {"status":"passwords.password"}
+reset -> 200 {"status":"passwords.reset"}
+token used again -> 422 {"status":"passwords.token"}
+me (session ended) -> 401 {"error":"Unauthenticated"}
+old password -> 401 {"error":"Wrong email or password"}
+new password -> 201 {"ok":true}
+expired token -> 422 {"status":"passwords.token"}
+deleted expired: 1
+after 5 failures: passwords.throttled
+after the window: passwords.reset
+== e-mail verification
+verified route (unverified) -> 403 {"error":"Your email address is not verified"}
+send link -> 202 {"status":"verification-link-sent"}
+link: /email/verify/2/<sha1>?expires=1767234720&signature=<sig>
+tampered hash -> 403 {"error":"Invalid verification link"}
+other user id -> 403 {"error":"Invalid verification link"}
+open link -> 200 {"status":"verified"}
+open again -> 200 {"status":"already-verified"}
+column set: yes
+verified route -> 200 {"verified":true}
+send link again -> 202 {"status":"already-verified"}
+page request, redirect -> 302 Location=/home?verified=1
+expired link -> 403 {"error":"Link expired"}
+== TOTP (RFC 6238 test vectors)
+base32: MY MZXQ MZXW6 MZXW6YQ MZXW6YTB MZXW6YTBOI / foobar
+  59: sha1=94287082 sha256=46119246
+  1111111109: sha1=07081804 sha256=68084774
+  1111111111: sha1=14050471 sha256=67062674
+  1234567890: sha1=89005924 sha256=91819424
+  2000000000: sha1=69279037 sha256=90698825
+  20000000000: sha1=65353130 sha256=77737706
+hotp (RFC 4226): 755224 287082 359152 969429 338314 254676 287922 162583 399871 520489
+verify now: 58907520 -30s: 58907519 -60s: null replay: null spaces: ok junk: null
+uri: otpauth://totp/Tasks%20App%3Aann%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=Tasks%20App
+secret: 32 chars, base32=yes
+crypt: JBSWY3DPEHPK3PXP tampered=NULL fresh nonce=yes
+== two-factor login
+setup: secret=32 uri=otpauth://totp/Tasks%3Aann%40example.com?secret=<secret>&issuer=Tasks codes=8 format=ok
+stored: secret encrypted=yes codes hashed=yes
+enabled before confirm: false
+confirm (wrong) -> 422 {"error":"Invalid code"}
+confirm -> 201 {"enabled":true}
+enabled: true
+login (password ok) -> 201 {"two_factor":true}
+me (pending) -> 401 {"error":"Unauthenticated"}
+challenge (wrong) -> 422 {"error":"Invalid code"}
+challenge (replayed confirm code) -> 422 {"error":"Invalid code"}
+challenge -> 201 {"ok":true}
+me -> 200 {"user":{"id":1,"name":"Ann","email":"ann@example.com","email_verified_at":null},"via":"session"}
+secure (session) -> 200 {"secure":true}
+challenge again -> 422 {"error":"Invalid code"}
+challenge (recovery code) -> 201 {"ok":true}
+recovery codes left: 7
+recovery code reused -> 422 {"error":"Invalid code"}
+right code after 5 wrong -> 422 {"error":"Invalid code"}
+right code (throttle cleared) -> 201 {"ok":true}
+api login (no code) -> 201 {"two_factor":true}
+secure (2fa token) -> 200 {"secure":true}
+secure (token without 2fa) -> 403 {"error":"Two-factor authentication required","two_factor":true}
+secure (bob, no 2fa) -> 200 {"secure":true}
+secure (2fa disabled) -> 200 {"secure":true}
+== OAuth
+redirect: 302 http://github.test/login/oauth/authorize
+  params: response_type=code, client_id=gh-client, redirect_uri=https://app.test/auth/github/callback, scope=read:user user:email, state=<40 chars>, code_challenge=<43 chars>, code_challenge_method=S256
+callback with a wrong state -> 400 {"error":"github: invalid or expired state (start the login again)"}
+callback after the state was used -> 400 {"error":"github: invalid or expired state (start the login again)"}
+login (new user) -> 200 {"user":{"id":3,"name":"The Octocat","email":"octo@github.test","email_verified_at":1767225690},"via":"login"}
+me -> 200 {"user":{"id":3,"name":"The Octocat","email":"octo@github.test","email_verified_at":1767225690},"via":"session"}
+identities: {"github":"583231"} verified: yes
+login again (same user) -> 200 {"user":{"id":3,"name":"The Octocat","email":"octo@github.test","email_verified_at":1767225690},"via":"login"}
+users: 3
+login (verified e-mail of bob: linked) -> 200 {"user":{"id":2,"name":"Bob","email":"bob@example.com","email_verified_at":1767231120},"via":"login"}
+bob identities: {"github":"99"}
+google (unverified e-mail of ann) -> 409 {"error":"An account with this e-mail already exists: log in with your password first, then link google"}
+denied by the user -> 401 {"error":"github: login was cancelled"}
+token exchange refused -> 401 {"error":"github: token request failed (bad code)"}
+done

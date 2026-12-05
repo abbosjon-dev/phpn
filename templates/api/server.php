@@ -11,6 +11,7 @@ use Phpn\Web\Cors;
 
 $server = new Server(port: 8080, db: 'api.db');
 $server->middleware(Cors::class);
+$server->health(); // GET /up -> {"status": "ok"}: load balancers, Docker HEALTHCHECK, phpn deploy
 
 $server->get('/api', [InfoController::class, 'index']);
 

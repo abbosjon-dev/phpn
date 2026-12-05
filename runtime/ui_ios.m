@@ -17,6 +17,7 @@
  * Written for ARC (the exported Xcode project enables CLANG_ENABLE_OBJC_ARC). */
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
+#import <UserNotifications/UserNotifications.h>
 
 #include "ui_platform.h"
 #include "ui_image.h"
@@ -671,4 +672,48 @@ void ui_plat_close(void) {
     const char *shot = getenv("PHPN_UI_SHOT");
     if (shot) ui_write_png(shot);
     ui_plat_keyboard(false);
+}
+
+/* ---------- local notifications: notify() (mod_notify.c) — UNUserNotificationCenter (UNTESTED: needs a Mac) ----------
+ * Authorization is asked for on the first notify(); a notification posted while the app is in front is shown as a
+ * banner too (the delegate below). */
+@interface PhpnNoteDelegate : NSObject <UNUserNotificationCenterDelegate>
+@end
+
+@implementation PhpnNoteDelegate
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    (void)center; (void)notification;
+    if (@available(iOS 14.0, *)) completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound);
+    else completionHandler(UNNotificationPresentationOptionAlert | UNNotificationPresentationOptionSound);
+}
+@end
+
+static PhpnNoteDelegate *note_delegate;
+static int note_seq;
+
+bool phpn_platform_notify(const char *title, const char *body, int id) {
+    NSString *t = [NSString stringWithUTF8String:title] ?: @"";
+    NSString *b = [NSString stringWithUTF8String:body] ?: @"";
+    NSString *ident = id ? [NSString stringWithFormat:@"phpn-%d", id] : [NSString stringWithFormat:@"phpn-n%d", ++note_seq];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UNUserNotificationCenter *c = [UNUserNotificationCenter currentNotificationCenter];
+        if (!note_delegate) {
+            note_delegate = [PhpnNoteDelegate new];
+            c.delegate = note_delegate;
+        }
+        [c requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
+                         completionHandler:^(BOOL granted, NSError *error) {
+            (void)error;
+            if (!granted) return;
+            UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+            content.title = t;
+            content.body = b;
+            content.sound = [UNNotificationSound defaultSound];
+            UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:ident content:content trigger:nil];
+            [c addNotificationRequest:req withCompletionHandler:nil];
+        }];
+    });
+    return true;
 }

@@ -52,6 +52,8 @@ jobs:
           cd "$RUNNER_TEMP/tpl/crud"
           php "$phpn" make:crud Customer name:string email:email 'phone:string?' vip:boolean 'since:date?'
           php "$phpn" test Customer
+      - name: Deploy generators and phpn deploy (simulated server)
+        run: php tests/deploy.php
       - name: VS Code extension
         run: node --check editors/vscode/extension.js
 
@@ -80,6 +82,22 @@ jobs:
         run: |
           curl -sSLO https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && unzip -q sqlite-amalgamation-3460100.zip
           bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
+      # mbedTLS: RSA/EC signing for Phpn\Jwt and Phpn\Push (test 59), https:// in http()
+      - uses: actions/cache@v4
+        id: mbedtls-android
+        with:
+          path: |
+            ~/.cache/phpn/android-arm64/mbedtls
+            ~/.cache/phpn/android-x86_64/mbedtls
+          key: mbedtls-3.6.2-android-ndk-r27c-${{ hashFiles('tools/build-mbedtls.sh') }}
+      - name: mbedTLS (Android)
+        if: steps.mbedtls-android.outputs.cache-hit != 'true'
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          curl -sSL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.2/mbedtls-3.6.2.tar.bz2 | tar xj
+          PHPN_TARGET=android-arm64 bash tools/build-mbedtls.sh mbedtls-3.6.2
+          PHPN_TARGET=android-x86_64 bash tools/build-mbedtls.sh mbedtls-3.6.2
       - name: Tests
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
@@ -169,6 +187,18 @@ jobs:
           bash tools/build-pcre2-android.sh pcre2-10.44
           curl -sSLO https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && unzip -q sqlite-amalgamation-3460100.zip
           bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
+      # mbedTLS: RSA/EC signing for Phpn\Jwt and Phpn\Push (test 59), https:// in http()
+      - uses: actions/cache@v4
+        id: mbedtls-windows
+        with:
+          path: ~/.cache/phpn/windows-x64/mbedtls
+          key: mbedtls-3.6.2-mingw-${{ hashFiles('tools/build-mbedtls.sh') }}
+      - name: mbedTLS (mingw)
+        if: steps.mbedtls-windows.outputs.cache-hit != 'true'
+        env: { PHPN_TARGET: windows-x64 }
+        run: |
+          curl -sSL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.2/mbedtls-3.6.2.tar.bz2 | tar xj
+          bash tools/build-mbedtls.sh mbedtls-3.6.2
       - name: Tests
         env: { WINEDEBUG: -all }
         run: |

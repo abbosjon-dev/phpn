@@ -1,0 +1,5 @@
+probe: 'search', 'title', closure, closure, 'primary'
+picked
+search called (1)
+probe: 'search', 'title', closure, closure, 'primary'
+picked

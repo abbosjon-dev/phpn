@@ -24,8 +24,16 @@ jobs:
           php bin/phpn build examples/tasks -o out/tasks
           php bin/phpn build examples/tasks/server.php -o out/tasks-server
           tar -C out -czf tasks-linux-x86_64.tar.gz tasks tasks-server
+          cp out/tasks tasks-linux-x86_64       # bare executable for the update feed (Phpn\Update)
+      - name: Desktop package (.desktop, icon, AppDir)
+        run: php bin/phpn package examples/tasks --target linux --bin out/tasks -o pkg
       - uses: actions/upload-artifact@v4
-        with: { name: linux, path: tasks-linux-x86_64.tar.gz }
+        with:
+          name: linux
+          path: |
+            tasks-linux-x86_64.tar.gz
+            tasks-linux-x86_64
+            pkg/*.tar.gz
 
   windows:
     runs-on: ubuntu-24.04
@@ -46,8 +54,16 @@ jobs:
         run: |
           php bin/phpn build examples/tasks --target windows-x64 -o Tasks.exe
           zip tasks-windows-x64.zip Tasks.exe
+          cp Tasks.exe tasks-windows-x64.exe    # bare executable for the update feed
+      - name: Desktop package (zip + Inno Setup script)
+        run: php bin/phpn package examples/tasks --target windows --bin Tasks.exe -o pkg
       - uses: actions/upload-artifact@v4
-        with: { name: windows, path: tasks-windows-x64.zip }
+        with:
+          name: windows
+          path: |
+            tasks-windows-x64.zip
+            tasks-windows-x64.exe
+            pkg/*.iss
 
   android:
     runs-on: ubuntu-24.04
@@ -117,21 +133,51 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: ios, path: tasks-ios-xcode.zip }
 
+  macos:
+    runs-on: macos-15
+    continue-on-error: true # the macOS port is still new: a failure here does not hold back the release
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          brew install php@8.3 pcre2 pkg-config
+          echo "$(brew --prefix php@8.3)/bin" >> "$GITHUB_PATH"
+      - name: .app and .dmg
+        run: |
+          php bin/phpn build examples/tasks -o tasks-macos-arm64
+          php bin/phpn package examples/tasks --target macos --bin tasks-macos-arm64 -o pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            tasks-macos-arm64
+            pkg/*.dmg
+
   publish:
-    needs: [linux, windows, android, web, ios]
+    needs: [linux, windows, macos, android, web, ios]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+        with: { path: src }
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
+      - name: Update feed (signed when the PHPN_UPDATE_KEY secret is set)
+        env:
+          PHPN_UPDATE_KEY: ${{ secrets.PHPN_UPDATE_KEY }}
+        run: |
+          find dist -mindepth 2 -type f -exec mv -t dist {} +   # flatten pkg/ subdirectories
+          php src/bin/phpn release:feed $(ls dist/tasks-linux-x86_64 dist/tasks-windows-x64.exe dist/tasks-macos-arm64 2>/dev/null) \
+            --name tasks --version "${GITHUB_REF_NAME#v}" \
+            --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" -o dist/feed.json
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # the release may already exist (created in the GitHub UI, which also creates the tag): then just attach the files
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$GITHUB_REF_NAME" $(find dist -maxdepth 1 -type f) --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "phpn $GITHUB_REF_NAME" \
-              --notes "Tasks example built with phpn for Linux, Windows, Android, the web (PWA) and iOS (Xcode project, experimental)."
+            gh release create "$GITHUB_REF_NAME" $(find dist -maxdepth 1 -type f) --repo "$GITHUB_REPOSITORY" --title "phpn $GITHUB_REF_NAME" \
+              --notes "Tasks example built with phpn for Linux, Windows, macOS, Android, the web (PWA) and iOS (Xcode project, experimental)."
           fi

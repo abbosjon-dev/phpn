@@ -1,0 +1,25 @@
+platform: ok
+executable: found
+compare(1.10.0, 1.9.2) = 1
+compare(2.0.0, 2.0.0) = 0
+compare(1.0.0, 1.0.0-beta.2) = 1
+compare(1.0.0-beta.10, 1.0.0-beta.9) = 1
+compare(v1.2, 1.2.0) = 0
+compare(0.9, 1.0) = -1
+old feed: up to date
+same version: up to date
+new: 2.0.0 (Faster start-up), size 102427, url resolved
+downloaded: next to the target, 102427 bytes
+installed: PHPN-UPDATE-PAYLOAD v2.0.0
+backup: old version
+temp file left: no
+via redirect: verified
+tampered.json: rejected — download checksum mismatch (SHA-256): the file was not installed
+badsig.json: rejected — invalid signature for 2.0.0 (PLATFORM): the update was rejected
+wrong key: rejected
+missing feed: HTTP 404
+leftovers removed: 1 (the backup)
+self replaced: yes
+old copy: as expected for this platform
+restarting
+restarted: a b | c"d

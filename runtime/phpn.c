@@ -271,9 +271,12 @@ static void arr_grow(PArr *a, uint32_t newcap) {
         return;
     }
     PEntry *ne = phpn_alloc_entries(sizeof(PEntry) * newcap);
-    uint32_t j = 0;
-    for (uint32_t i = 0; i < a->used; i++)
+    uint32_t j = 0, pos = a->used;
+    for (uint32_t i = 0; i < a->used; i++) {
+        if (i == a->pos) pos = j; /* the internal pointer follows its element */
         if ((a->e[i].key.t != T_UNDEF)) ne[j++] = a->e[i];
+    }
+    a->pos = a->pos >= a->used ? j : pos;
     phpn_free(a->e);
     a->e = ne;
     a->used = j;
@@ -288,11 +291,14 @@ PArr *phpn_arr_dup(PArr *a) {
         for (uint32_t i = 0; i < a->used; i++) phpn_copy(b->e[i].val);
         b->used = b->count = a->used;
         b->next_index = a->next_index;
+        b->pos = a->pos;
         return b;
     }
     b->packed = false;
+    b->pos = a->used;
     for (uint32_t i = 0; i < a->used; i++) {
         PEntry *e = &a->e[i];
+        if (i == a->pos) b->pos = b->used; /* the internal pointer follows its element */
         if ((e->key.t == T_UNDEF)) continue;
         b->e[b->used] = *e;
         phpn_copy(b->e[b->used].val);

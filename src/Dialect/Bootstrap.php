@@ -98,10 +98,12 @@ final class Bootstrap
             $code .= self::handlers($proj, $entry);
         } else {
             // a plain program in a project (e.g. a test file): migrations and translations
-            $more = self::migrations($base) . self::factories($base) . self::langs($base);
+            $more = self::migrations($base) . self::factories($base) . self::langs($base) . self::jobs($proj, $entry);
             return $more === '' ? null : $code . $more;
         }
-        return $code . self::migrations($base) . self::factories($base) . self::langs($base) . ($kind === 'app' ? self::assets($base) : '');
+        // queued jobs: server side only (an app does not run workers; job classes may use server-only modules)
+        return $code . self::migrations($base) . self::factories($base) . self::langs($base)
+            . ($kind === 'app' ? self::assets($base) : self::jobs($proj, $entry));
     }
 
     /** assets/ images are embedded in an app, so {image src="assets/photo.jpg"} works on every platform (web, Android, iOS) */
@@ -164,6 +166,55 @@ final class Bootstrap
                     $code .= "\\Phpn\\$kind::\$$dir" . '[' . var_export($ns . $cls, true) . "] = fn (): \\Phpn\\$kind => new \\$ns$cls();\n";
                 }
             }
+        }
+        return $code;
+    }
+
+    /**
+     * queued jobs: every class under app/ (or in the entry file and the files it requires) extending Phpn\Job is
+     * registered in Queue::$jobs with a factory (stored args -> new X(...), by constructor parameter name) and a
+     * serializer (X -> [param => $job->param]: constructor-promoted public properties). A worker can then rebuild a job
+     * from its class name without a runtime autoloader or reflection.
+     */
+    public static function jobs(Project $proj, string $entry): string
+    {
+        $files = [];
+        self::entryText($entry, $files);
+        $sources = [];
+        foreach (array_keys($files) as $f) {
+            $src = (string)file_get_contents($f);
+            if (!isset($proj->imports[$f])) {
+                $proj->indexPhp($src, $f);
+            }
+        }
+        $code = '';
+        foreach ($proj->classFiles as $cls => $f) {
+            if (strcasecmp($cls, 'Phpn\\Job') === 0 || !$proj->isA($cls, 'Phpn\\Job')) {
+                continue;
+            }
+            $sources[$f] ??= (string)file_get_contents($f);
+            $short = substr($cls, (int)strrpos('\\' . $cls, '\\'));
+            if (preg_match('/\babstract\s+class\s+' . preg_quote($short, '/') . '\b/', $sources[$f])) {
+                continue;
+            }
+            $params = [];
+            for ($c = $cls, $i = 0; $c !== '' && $i < 16; $c = $proj->parents[$c] ?? '', $i++) {
+                if (isset($proj->methods[$c]['__construct'])) {
+                    $params = $proj->methods[$c]['__construct']['params'];
+                    break;
+                }
+            }
+            $make = [];
+            $args = [];
+            foreach ($params as $p) {
+                $n = $p['name'];
+                $v = str_starts_with($p['type'], '?') ? "\$__a['$n']" : self::cast($p['type'], "\$__a['$n']");
+                $def = $p['def'] ?? (str_starts_with($p['type'], '?') ? 'null' : null);
+                $make[] = "$n: " . ($def !== null ? "(array_key_exists('$n', \$__a) ? $v : $def)" : $v);
+                $args[] = var_export($n, true) . " => \$__j->$n";
+            }
+            $code .= '\\Phpn\\Queue::$jobs[' . var_export($cls, true) . '] = [fn (array $__a): \\Phpn\\Job => new \\' . $cls . '(' . implode(', ', $make)
+                . "), fn (\\$cls \$__j): array => [" . implode(', ', $args) . "]];\n";
         }
         return $code;
     }

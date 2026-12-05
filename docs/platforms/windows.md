@@ -34,6 +34,7 @@ re-renders it sharp), live relayout while resizing, minimum size, F11 fullscreen
 (`CF_UNICODETEXT`), I-beam / hand cursors, wheel and horizontal wheel (precision touchpads scroll smoothly), Ctrl
 shortcuts, Tab focus ([Desktop behaviour](../ui/phpn-ui.md#desktop-behaviour)). No menu bar. `PHPN_UI_SCRIPT` drives
 the real window — CI runs the gallery under wine + Xvfb (`.github/workflows/screenshots.yml`, desktop jobs).
+A frame copies only its damaged rectangles to the window (`StretchDIBits`); `WM_PAINT` copies the whole buffer.
 
 ## Not available
 

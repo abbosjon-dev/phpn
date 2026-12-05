@@ -1,0 +1,43 @@
+name: iOS release (unsigned archive)
+
+# Run by hand (Actions tab -> "iOS release (unsigned archive)" -> Run workflow).
+# Exports the Tasks example with `phpn ios --release` and archives it for devices in the Release configuration
+# without code signing: it checks that the App Store build compiles and archives, and needs no secrets.
+# A signed .ipa for TestFlight needs a certificate or an App Store Connect API key: docs/deploy/stores.md.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version name (CFBundleShortVersionString)
+        default: '1.0.0'
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          brew install php@8.3 xcodegen
+          echo "$(brew --prefix php@8.3)/bin" >> "$GITHUB_PATH"
+      - name: Export the Xcode project (--release)
+        run: |
+          curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz
+          php bin/phpn ios examples/tasks -o build/TasksIOS --release --name Tasks --bundle-id com.example.tasks \
+            --version-name "${{ inputs.version }}" --version-code "${{ github.run_number }}" --pcre2-src pcre2-10.44
+      - name: Unsigned archive
+        working-directory: build/TasksIOS
+        run: UNSIGNED=1 sh archive.sh
+      - name: Pack
+        run: |
+          cd build/TasksIOS
+          ditto -c -k --keepParent build/Tasks.xcarchive "$GITHUB_WORKSPACE/Tasks-unsigned.xcarchive.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned-archive
+          path: |
+            Tasks-unsigned.xcarchive.zip
+            build/TasksIOS/exportOptions.plist

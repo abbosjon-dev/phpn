@@ -1,5 +1,6 @@
 /* phpn UI: Windows platform layer — Win32 window + software renderer (ui_soft.c).
- * The frame is drawn into an ARGB32 buffer and copied to the window with SetDIBitsToDevice (GDI, no extra libraries).
+ * The frame is drawn into an ARGB32 buffer and copied to the window with StretchDIBits at 1:1 (GDI, no extra
+ * libraries); a frame copies only its damaged rectangles (ui_damage), WM_PAINT the whole buffer.
  * Events: mouse, wheel (vertical, horizontal, precision touchpads: smooth), keyboard (WM_CHAR -> UTF-8; Ctrl+letter
  * shortcuts as key "c" with ctrl), resize, close.
  * High DPI: per-monitor aware — the monitor's density (96 dpi = 1.0) is ui_scale, and it follows the window to
@@ -184,17 +185,28 @@ static const char *vk_name(WPARAM vk) {
     return NULL;
 }
 
-static void blit(HDC dc) {
+/* copies the rectangle x0 y0 x1 y1 (physical pixels, end exclusive) of ui_px to the same place in the window */
+static void blit_rect(HDC dc, int x0, int y0, int x1, int y1) {
     if (!ui_px) return;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > ui_pw) x1 = ui_pw;
+    if (y1 > ui_ph) y1 = ui_ph;
+    if (x1 <= x0 || y1 <= y0) return;
+    /* the DIB is just the rows y0..y1 (stride ui_pw), so the source rectangle spans its whole height: where a
+     * top-down DIB's source y is measured from (top or bottom: GDI and wine disagree) does not matter */
     BITMAPINFO bi = {0};
     bi.bmiHeader.biSize = sizeof bi.bmiHeader;
     bi.bmiHeader.biWidth = ui_pw;
-    bi.bmiHeader.biHeight = -ui_ph; /* top-down */
+    bi.bmiHeader.biHeight = -(y1 - y0); /* top-down */
     bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;   /* 0xAARRGGBB is B,G,R,A in memory — exactly what DIB expects */
+    bi.bmiHeader.biBitCount = 32; /* 0xAARRGGBB is B,G,R,A in memory — exactly what DIB expects */
     bi.bmiHeader.biCompression = BI_RGB;
-    SetDIBitsToDevice(dc, 0, 0, (DWORD)ui_pw, (DWORD)ui_ph, 0, 0, 0, (UINT)ui_ph, ui_px, &bi, DIB_RGB_COLORS);
+    StretchDIBits(dc, x0, y0, x1 - x0, y1 - y0, x0, 0, x1 - x0, y1 - y0, ui_px + (size_t)y0 * (size_t)ui_pw, &bi,
+                  DIB_RGB_COLORS, SRCCOPY);
 }
+
+static void blit(HDC dc) { blit_rect(dc, 0, 0, ui_pw, ui_ph); }
 
 static uint32_t hi_surrogate = 0;
 
@@ -380,10 +392,18 @@ bool ui_plat_open(const char *title, int w, int h) {
     return true;
 }
 
+/* only the damaged rectangles (ui_soft.c): the rest of the window still shows the same pixels — the window keeps
+ * them, and whatever it loses (uncovered, restored) comes back whole through WM_PAINT. A client area of another size
+ * than the buffer (a resize on its way): everything. */
 void ui_plat_present(void) {
     if (!hwnd) return;
     HDC dc = GetDC(hwnd);
-    blit(dc);
+    RECT c;
+    bool full = ui_damage_n <= 0 || !GetClientRect(hwnd, &c) || c.right != ui_pw || c.bottom != ui_ph;
+    if (full) blit(dc);
+    else
+        for (int i = 0; i < ui_damage_n; i++) blit_rect(dc, ui_damage[i][0], ui_damage[i][1], ui_damage[i][2], ui_damage[i][3]);
+    GdiFlush();
     ReleaseDC(hwnd, dc);
 }
 
