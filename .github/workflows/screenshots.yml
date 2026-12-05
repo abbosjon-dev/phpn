@@ -27,6 +27,7 @@ on:
       - 'runtime/ui_*.m'
       - 'runtime/ui_*.h'
       - 'tools/ci-android-screens.sh'
+      - 'tools/ci-android-common.sh'
       - 'tools/ios-gallery-demo.txt'
       - 'tools/ios-tasks-demo.txt'
       - 'tools/web-screens.js'
@@ -150,6 +151,9 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null
           php bin/phpn apk examples/gallery --target android-x86_64 -o gallery-x86_64.apk --name Gallery --package com.example.gallery
           php bin/phpn apk examples/tasks --target android-x86_64 -o tasks-x86_64.apk --name Tasks --package com.example.tasks
+      # an adb server up before the emulator starts (else "Unable to connect to adb daemon" while it boots)
+      - name: Start the adb server
+        run: '"$ANDROID_HOME/platform-tools/adb" start-server || true'
       - name: Screenshots in the emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -166,7 +170,7 @@ jobs:
         if: always()
         run: |
           mkdir -p logs-android
-          mv shots/android/*.txt logs-android/ 2>/dev/null || true
+          mv shots/android/*.txt shots/android/zz-* logs-android/ 2>/dev/null || true
           rm -f shots/android/tasks-empty.png
       - uses: actions/upload-artifact@v4
         if: always()

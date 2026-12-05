@@ -25,19 +25,26 @@ failures=0
 log() { printf '\033[36m== %s\033[0m\n' "$*"; }
 bad() { printf '\033[31mFAIL %s\033[0m\n' "$*"; failures=$((failures + 1)); }
 
-wait_for() { # wait_for SECONDS command... — polls once a second
-  local n=$1
-  shift
-  for _ in $(seq 1 "$n"); do
-    "$@" && return 0
-    sleep 1
-  done
-  return 1
-}
+# shellcheck source=tools/ci-android-common.sh
+. "$(dirname "$0")/ci-android-common.sh"
 
 phpn_log() { "$ADB" logcat -d -s phpn:I 2>/dev/null || true; }
 # (grep reads all of its input: with pipefail, grep -q could fail the pipe by closing it early)
 ui_ready() { phpn_log | grep 'UI: [0-9]*x[0-9]* pixels' > /dev/null; }
+
+# the app prints its accessibility tree (lib/Ui.php) to logcat whenever it changes (the property
+# debug.phpn.ui_a11y, set below): tree = the newest one. A11Y is set once a launched app is seen printing it.
+A11Y=""
+tree() { "$ADB" logcat -d -v raw -s phpn:I 2>/dev/null | awk '/^window "/ { t = "" } { t = t $0 "\n" } END { printf "%s", t }'; }
+in_tree() { tree | grep -F -- "$1" > /dev/null; }
+unchanged() { # the tree stays the same for a second (no animation running)
+  local a
+  a=$(tree)
+  sleep 1
+  [ "$(tree)" = "$a" ]
+}
+# settle [fallback seconds] — wait until the UI is still (with the tree, at most 10 s), else a fixed wait
+settle() { if [ -n "$A11Y" ]; then sleep 0.3 && wait_for 10 unchanged; else sleep "${1:-1.5}"; fi; }
 
 # the app's area from the newest "UI: WxH pixels at X,Y, density D" line: WIN_W WIN_H LEFT TOP DENSITY, W_DP H_DP
 geometry() {
@@ -62,12 +69,12 @@ geometry() {
 px() { awk -v x="$1" -v y="$2" -v d="$DENSITY" -v l="$LEFT" -v t="$TOP" 'BEGIN { printf "%d %d", l + x * d + 0.5, t + y * d + 0.5 }'; }
 # expression of W and H (the app's area in dp), e.g. "W-48" -> number
 dp() { awk -v W="$W_DP" -v H="$H_DP" "BEGIN { printf \"%.1f\", $1 }"; }
-tap() { # tap X-EXPR Y-EXPR [seconds to wait after]
+tap() { # tap X-EXPR Y-EXPR [seconds to wait after, without the tree] — then waits until the UI is still
   local p
   p=$(px "$(dp "$1")" "$(dp "$2")")
   # shellcheck disable=SC2086 # "X Y"
   "$ADB" shell input tap $p
-  sleep "${3:-1.5}"
+  settle "${3:-1.5}"
 }
 shot() { "$ADB" exec-out screencap -p > "$OUT/$1" && echo "screenshot: $1"; }
 
@@ -90,11 +97,17 @@ launch() { # launch APK PKG: install, start, wait for the UI and read its geomet
   "$ADB" logcat -b crash -c 2>/dev/null || true
   "$ADB" shell am start -W -n "$pkg/android.app.NativeActivity"
   wait_for 60 ui_ready || { bad "$pkg: no UI line in logcat"; return 1; }
-  sleep 3
+  if wait_for 15 in_tree 'window "'; then A11Y=1; else
+    A11Y=""
+    echo "::warning::$pkg: no accessibility tree in logcat (setprop debug.phpn.ui_a11y): fixed waits"
+  fi
+  settle 3
   geometry || { bad "$pkg: UI geometry (logcat)"; return 1; }
 }
 
-"$ADB" wait-for-device
+adb_ready || { echo "no booted device"; exit 1; }
+"$ADB" logcat -G 8M > /dev/null 2>&1 || true # room for the accessibility trees between `logcat -c` calls
+"$ADB" shell setprop debug.phpn.ui_a11y 1 || true
 "$ADB" shell wm size
 "$ADB" shell wm density
 "$ADB" shell settings put system screen_off_timeout 1800000 > /dev/null 2>&1 || true
@@ -135,17 +148,24 @@ fi
 # ------------------------------------------------------------------ tasks
 if launch "$TASKS_APK" "$TASKS_PKG"; then
   shot tasks-empty.png
+  n=0
   for text in 'Buy%smilk' 'Try%sphpn%son%sAndroid' 'Call%sthe%sdentist'; do
+    n=$((n + 1))
     tap "W-48" "H-51" 1.5   # + (FAB): the "New task" sheet
     tap "W/2" "H-188" 1     # the Task field
     "$ADB" shell input text "$text"
-    sleep 0.5
+    sleep 0.5               # (the field's text is not in the tree)
     geometry > /dev/null    # a soft keyboard (if one shows after all) shrinks the UI: the sheet moves up
     tap "W*0.75" "H-261" 1  # the sheet's title: the field loses focus, a keyboard hides
     geometry > /dev/null
     tap "W/2" "H-54" 1.5    # Add
+    if [ -n "$A11Y" ] && ! wait_for 10 in_tree "list value=\"$n items\""; then
+      bad "tasks: task $n not in the list (accessibility tree)"
+      diagnostics "tasks-$n"
+    fi
   done
-  tap 38 360 4              # tick a task; then the "Added: ..." toast (2.4 s) is gone
+  tap 38 360
+  sleep 4                   # tick a task; then the "Added: ..." toast (2.4 s) is gone
   shot tasks.png
   differs tasks-empty.png tasks.png || bad "tasks: no task was added"
   no_crash "$TASKS_PKG" || bad "tasks: crash in logcat"

@@ -56,7 +56,10 @@ Labels:
 
 ## Seeing the tree
 
-- `PHPN_UI_A11Y=1 ./app` prints the tree to stdout every time it changes. This works with any backend.
+- `PHPN_UI_A11Y=1 ./app` prints the tree to stdout every time it changes. This works with any backend. On
+  Android, where an app gets no environment variables, `adb shell setprop debug.phpn.ui_a11y 1` before the launch
+  does the same, and the tree goes to logcat (tag `phpn`); `tools/ci-android-emulator.sh` waits for UI states
+  with it.
 - The script command `dump a11y` prints it once, which is what tests compare. `dump a11y-json` prints it as JSON on
   one line, in the form a platform bridge receives:
   `{"id":0,"role":"window","label":"…","value":null,"states":[],"actions":[],"b":[x,y,w,h],"c":[…]}`.

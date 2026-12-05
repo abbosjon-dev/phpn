@@ -14,7 +14,12 @@
 # Usage: tools/ci-android-emulator.sh <tasks.apk> [out-dir]
 #   env: ADB (default: adb from PATH or the SDK), PHPN_TARGET (dev target, default android-x86_64), PHPN_EMU_SKIP_RELOAD=1,
 #        PHPN_EMU_SKIP_IME=1, PHPN_ADB_KEYBOARD_APK (path or URL of the ADBKeyBoard APK; default: its GitHub repository)
-# Needs php with gd (pixel checks), adb with one device. Screenshots, logcat and the dev log go to out-dir.
+# Needs php with gd (pixel checks), adb with one device. Screenshots, logcat and the dev log go to out-dir; after a
+# failed check also zz-*.png / zz-*.txt (screenshot, logcat, dumpsys at that moment).
+# No fixed waits for the UI where it can be observed: the app prints its accessibility tree to logcat whenever it
+# changes (the property debug.phpn.ui_a11y -> PHPN_UI_A11Y, lib/Ui.php) and the script polls it (the sheet is up,
+# the task is listed), and polls screenshots (the typed text is in the field, the card is drawn). The input of
+# "add a task" is retried once if its result does not show up.
 # Taps are given in the app's logical pixels (dp): the layout of examples/tasks, measured with the headless backend
 # (bin/phpn build examples/tasks --ui headless; PHPN_UI_SCRIPT) — the sheet is anchored to the bottom of the UI.
 set -uo pipefail
@@ -30,25 +35,20 @@ DEV_PKG=com.example.tasksdev
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 failures=0
+# shellcheck source=tools/ci-android-common.sh
+. "$ROOT/tools/ci-android-common.sh"
 
 log() { printf '\033[36m== %s\033[0m\n' "$*"; }
 ok() { printf 'ok   %s\n' "$*"; }
-bad() { printf '\033[31mFAIL %s\033[0m\n' "$*"; failures=$((failures + 1)); }
+bad() {
+  printf '\033[31mFAIL %s\033[0m\n' "$*"
+  failures=$((failures + 1))
+  diagnostics "fail$failures"
+}
 check() { # check "description" command...
   local what=$1
   shift
   if "$@"; then ok "$what"; else bad "$what"; fi
-}
-
-# wait_for SECONDS command... — polls once a second
-wait_for() {
-  local n=$1
-  shift
-  for _ in $(seq 1 "$n"); do
-    "$@" && return 0
-    sleep 1
-  done
-  return 1
 }
 
 shot() { "$ADB" exec-out screencap -p > "$OUT/$1" && echo "screenshot: $OUT/$1"; }
@@ -97,11 +97,11 @@ lum() {
     echo (int)((($c >> 16) & 255) * 0.3 + (($c >> 8) & 255) * 0.59 + ($c & 255) * 0.11);' "$OUT/$1" $p
 }
 
-# true if the two screenshots differ in the rows from Y1 to Y2 (window dp)
+# true if the two screenshots differ in the rows from Y1 to Y2 (window dp) [and the columns from X1 to X2]
 region_differs() {
   local a b
-  a=$(px 0 "$(dp "$3")")
-  b=$(px "$W_DP" "$(dp "$4")")
+  a=$(px "$(dp "${5:-0}")" "$(dp "$3")")
+  b=$(px "$(dp "${6:-W}")" "$(dp "$4")")
   # shellcheck disable=SC2086
   php -r '[, $f1, $f2, $x1, $y1, $x2, $y2] = $argv; $i = imagecreatefrompng($f1); $j = imagecreatefrompng($f2); $n = 0;
     for ($y = (int)$y1; $y < min((int)$y2, imagesy($i), imagesy($j)); $y += 2)
@@ -125,7 +125,48 @@ running() { [ -n "$("$ADB" shell pidof "$1" 2>/dev/null | tr -d '\r')" ]; }
 # (grep reads all of its input: with pipefail, grep -q could fail the pipe by closing it early)
 ui_ready() { phpn_log | grep 'UI: [0-9]*x[0-9]* pixels' > /dev/null; }
 
-"$ADB" wait-for-device
+# the accessibility tree: the app prints it (lib/Ui.php A11y::dump, one node per line) whenever it changes;
+# tree = the newest one. A11Y is set once the app is seen printing it (else: the pixel checks alone)
+A11Y=""
+tree() { "$ADB" logcat -d -v raw -s phpn:I 2>/dev/null | awk '/^window "/ { t = "" } { t = t $0 "\n" } END { printf "%s", t }'; }
+has_tree() { tree | grep '^window "' > /dev/null; }
+in_tree() { tree | grep -F -- "$1" > /dev/null; }
+# the "New task" sheet fully up: its dialog node ("@x,y wxh" in dp) ends at the bottom of the window (H_DP)
+sheet_up() {
+  tree | grep -Eo 'dialog "New task" @-?[0-9]+,-?[0-9]+ [0-9]+x[0-9]+' | tail -1 |
+    awk -F'[ @,x]+' -v H="$H_DP" '{ y = $(NF - 2); h = $NF; ok = h > 0 && y + h <= H + 1.5 } END { exit !ok }'
+}
+# the UI has settled after a launch: no new "UI:" line for a second, and the main page is in the tree
+ui_settled() {
+  local a b
+  a=$(phpn_log | grep -c 'UI: ')
+  sleep 1
+  b=$(phpn_log | grep -c 'UI: ')
+  [ "$a" = "$b" ] && { [ -z "$A11Y" ] || in_tree 'button "plus"'; }
+}
+# settled_on TEXT — the tree shows TEXT and stays the same for a second (no animation running)
+settled_on() {
+  local a
+  a=$(tree)
+  printf '%s\n' "$a" | grep -F -- "$1" > /dev/null || return 1
+  sleep 1
+  [ "$(tree)" = "$a" ]
+}
+# await SECONDS command... — with the tree: polls the command (false if it never got there); without: waits 2 s
+await() { if [ -n "$A11Y" ]; then wait_for "$@"; else sleep 2; fi; }
+launched() { # launched "description" [seconds] — after a start: the UI line, the tree, a settled UI, its geometry
+  check "$1" wait_for "${2:-60}" ui_ready
+  if wait_for 15 has_tree; then A11Y=1; else
+    A11Y=""
+    echo "::warning::no accessibility tree in logcat (setprop debug.phpn.ui_a11y): pixel checks only"
+  fi
+  wait_for 20 ui_settled || echo "the UI did not settle in 20 s"
+  geometry || bad "UI geometry (logcat)"
+}
+
+adb_ready || { echo "no booted device"; exit 1; }
+"$ADB" logcat -G 8M > /dev/null 2>&1 || true # room for the accessibility trees between `logcat -c` calls
+"$ADB" shell setprop debug.phpn.ui_a11y 1 || true
 "$ADB" shell wm size
 "$ADB" shell getprop ro.product.cpu.abilist
 "$ADB" shell settings put system screen_off_timeout 1800000 > /dev/null 2>&1 || true
@@ -149,24 +190,55 @@ check "adb install" "$ADB" install -r "$APK"
 "$ADB" logcat -c
 "$ADB" logcat -b crash -c 2>/dev/null || true
 "$ADB" shell am start -W -n "$PKG/android.app.NativeActivity"
-check "app started (UI line in logcat)" wait_for 60 ui_ready
-sleep 3
-geometry || bad "UI geometry (logcat)"
+launched "app started (UI line in logcat)"
 shot 01-launch.png
 
 log "app: add a task (FAB, type, Add)"
-tap "W-48" "H-51" 2                # + (FAB): the "New task" sheet
-tap "W/2" "H-188" 1                # the Task field (the soft keyboard may resize the window)
-"$ADB" shell input text 'Emulator%stask'
-sleep 1
-shot 02-typing.png
-geometry > /dev/null   # a soft keyboard (if one shows after all) shrinks the UI: the sheet moves up
-tap "W*0.75" "H-261" 2             # the sheet's title: the field loses focus, the keyboard hides
-geometry
-tap "W/2" "H-54" 2                 # Add
-shot 03-task-added.png
-l=$(lum 03-task-added.png "W*0.75" 230)
-check "a task card is shown (pixel brightness $l)" test "$l" -ge 250
+# the typed text reached the field: its rows differ from the screenshot taken before typing (columns 60..W-60 dp:
+# not the blinking caret at the start of the empty field)
+typed() { shot 02-typing.png > /dev/null && region_differs "02-field-$1.png" 02-typing.png "H-210" "H-166" 60 "W-60"; }
+task_listed() { in_tree 'button "Emulator task'; }
+TYPED=""
+add_task() { # add_task TRY — one attempt: true once the task is listed (without the tree: after the taps)
+  local try=$1
+  geometry > /dev/null
+  if [ -z "$A11Y" ] || ! sheet_up; then
+    tap "W-48" "H-51" 0.3          # + (FAB): the "New task" sheet slides up
+    if [ -z "$A11Y" ]; then sleep 2; elif ! wait_for 10 sheet_up; then
+      echo "try $try: the sheet did not open"
+      return 1
+    fi
+  fi
+  if [ -z "$TYPED" ]; then
+    tap "W/2" "H-188" 0.5          # the Task field (the soft keyboard may resize the window)
+    shot "02-field-$try.png" > /dev/null
+    "$ADB" shell input text 'Emulator%stask'
+    if ! wait_for 10 typed "$try"; then
+      echo "try $try: the text did not reach the field"
+      return 1
+    fi
+    TYPED=1
+  fi
+  geometry > /dev/null             # a soft keyboard (if one shows after all) shrinks the UI: the sheet moves up
+  tap "W*0.75" "H-261" 1           # the sheet's title: the field loses focus, the keyboard hides
+  geometry
+  tap "W/2" "H-54" 0.3             # Add
+  [ -n "$A11Y" ] || return 0
+  wait_for 15 task_listed || { echo "try $try: the task is not in the list"; return 1; }
+}
+# a retry needs the tree: it tells whether the sheet is still up (then the FAB position is on the sheet)
+if ! add_task 1 && [ -n "$A11Y" ]; then
+  echo "::warning::add a task: the first try did not get through, retrying the input once"
+  diagnostics add-task-try1
+  add_task 2
+fi
+[ -z "$A11Y" ] || check "accessibility tree: the task is listed" task_listed
+card_shown() { # the card's surface at (W*0.75, 230 dp), brighter than the page background
+  shot 03-task-added.png > /dev/null && CARD_L=$(lum 03-task-added.png "W*0.75" 230) && [ "$CARD_L" -ge 250 ]
+}
+CARD_L=""
+wait_for 10 card_shown
+check "a task card is shown (pixel brightness ${CARD_L:-?})" test "${CARD_L:-0}" -ge 250
 check "app still running" running "$PKG"
 check "no crash in logcat" no_crash "$PKG"
 "$ADB" logcat -d > "$OUT/logcat-app.txt" 2>/dev/null
@@ -231,28 +303,26 @@ else
   "$ADB" shell settings put secure show_ime_with_hard_keyboard 1 > /dev/null 2>&1 || true
   "$ADB" logcat -c
   "$ADB" shell am start -W -n "$PKG/android.app.NativeActivity"
-  check "app started again (UI line in logcat)" wait_for 60 ui_ready
-  sleep 3
-  geometry || bad "UI geometry (logcat)"
+  launched "app started again (UI line in logcat)"
   FULL_H=$WIN_H
-  shot 06-bars-light.png
   bars_logged() { phpn_log | grep 'system bars: dark status bar' > /dev/null; }
-  check "logcat: dark status bar icons requested" bars_logged
-  check "status bar: dark icons over the light app bar" bar_ok 06-bars-light.png status light
-  check "navigation bar: dark icons over the light background" bar_ok 06-bars-light.png nav light
+  check "logcat: dark status bar icons requested" wait_for 10 bars_logged
+  bars() { shot "$1" > /dev/null && bar_ok "$1" "$2" "$3"; } # bars FILE status|nav light|dark — a new screenshot
+  check "status bar: dark icons over the light app bar" wait_for 5 bars 06-bars-light.png status light
+  check "navigation bar: dark icons over the light background" wait_for 5 bars 06-bars-light.png nav light
 
   log "ime: type with the soft keyboard"
-  tap "W-48" "H-51" 2                # + (FAB): the "New task" sheet
+  tap "W-48" "H-51" 0.3              # + (FAB): the "New task" sheet
+  await 10 sheet_up || bad "the sheet did not open (accessibility tree)"
   tap "W/2" "H-188" 1                # the Task field: the keyboard shows, the UI shrinks (adjustResize)
   check "soft keyboard shown (dumpsys input_method)" wait_for 10 ime_shown
   check "the UI shrank above the keyboard" wait_for 10 shrunk
   geometry
   shot 07-keyboard.png
   "$ADB" shell input text 'Typed%swith%sIME'
-  sleep 2
-  shot 08-keyboard-typed.png
   # the sheet (anchored to the bottom of the UI) sits right above the keyboard: its Task field at H-188
-  check "typed text shown in the field" region_differs 07-keyboard.png 08-keyboard-typed.png "H-210" "H-166"
+  typed_ime() { shot "$2" > /dev/null && region_differs "$1" "$2" "H-210" "H-166"; } # typed_ime BEFORE AFTER
+  check "typed text shown in the field" wait_for 10 typed_ime 07-keyboard.png 08-keyboard-typed.png
   "$ADB" shell input keyevent KEYCODE_BACK    # Back: the keyboard goes down (the IME takes it), the sheet stays
   check "Back: the keyboard hidden" wait_for 10 ime_hidden
   check "Back: the UI back to its full height" wait_for 10 full
@@ -273,9 +343,7 @@ else
     shot 10-adbkeyboard.png
     msg=$(printf '%s' " o'zbek привет" | base64 | tr -d '\n')
     "$ADB" shell am broadcast -a ADB_INPUT_B64 --es msg "$msg" > /dev/null
-    sleep 2
-    shot 11-adbkeyboard-typed.png
-    check "IME text (o'zbek привет) shown in the field" region_differs 10-adbkeyboard.png 11-adbkeyboard-typed.png "H-210" "H-166"
+    check "IME text (o'zbek привет) shown in the field" wait_for 10 typed_ime 10-adbkeyboard.png 11-adbkeyboard-typed.png
     tap "W*0.75" "H-261" 2           # the sheet's title: the field loses focus, the keyboard hides
     "$ADB" shell ime set "${first_ime:-com.android.inputmethod.latin/.LatinIME}" > /dev/null 2>&1 || true
     "$ADB" shell ime disable com.android.adbkeyboard/.AdbIME > /dev/null 2>&1 || true
@@ -289,14 +357,16 @@ else
 
   log "ime: dark mode (Settings) -> light icons over the dark bars"
   geometry
-  tap "W-28" 30 2                    # the settings icon in the app bar
-  tap "W-53" 105 2                   # the "Dark mode" switch
-  tap 28 30 2                        # back
-  shot 13-bars-dark.png
+  tap "W-28" 30 0.3                  # the settings icon in the app bar
+  await 10 settled_on 'switch "Dark mode"' || bad "the Settings page did not open (accessibility tree)"
+  tap "W-53" 105 0.3                 # the "Dark mode" switch
+  await 10 in_tree 'switch "Dark mode" checked' || bad "dark mode not switched on (accessibility tree)"
+  tap 28 30 0.3                      # back
+  await 10 settled_on 'button "plus"' || bad "back on the main page (accessibility tree)"
   bars_dark_logged() { phpn_log | grep 'system bars: light status bar' > /dev/null; }
-  check "logcat: light status bar icons requested" bars_dark_logged
-  check "status bar: light icons over the dark app bar" bar_ok 13-bars-dark.png status dark
-  check "navigation bar: light icons over the dark background" bar_ok 13-bars-dark.png nav dark
+  check "logcat: light status bar icons requested" wait_for 10 bars_dark_logged
+  check "status bar: light icons over the dark app bar" wait_for 5 bars 13-bars-dark.png status dark
+  check "navigation bar: light icons over the dark background" wait_for 5 bars 13-bars-dark.png nav dark
   check "app still running (ime)" running "$PKG"
   check "no crash in logcat (ime)" no_crash "$PKG"
   phpn_log > "$OUT/logcat-ime-phpn.txt"
@@ -324,15 +394,19 @@ else
   trap cleanup EXIT
   installed() { grep -q 'installed and started' "$OUT/dev.log"; }
   check "dev APK built, installed and started" wait_for 600 installed
-  check "dev app UI up" wait_for 90 ui_ready
-  sleep 3
-  geometry || bad "UI geometry (dev, logcat)"
+  launched "dev app UI up" 90
   pid_before=$("$ADB" shell pidof "$DEV_PKG" | tr -d '\r')
-  tap "$(seg_x 2)" 94 2            # filter: Done (TaskStore state)
-  shot 04-dev-before.png
-  done_l=$(lum 04-dev-before.png "$(seg_x 2)" 94)
-  all_l=$(lum 04-dev-before.png "$(seg_x 0)" 94)
-  check "filter Done selected before the reload ($done_l > $all_l)" test "$done_l" -gt "$all_l"
+  # done_selected FILE — a new screenshot: the "Done" segment brighter than "All" (DONE_L, ALL_L)
+  done_selected() {
+    shot "$1" > /dev/null || return 1
+    DONE_L=$(lum "$1" "$(seg_x 2)" 94)
+    ALL_L=$(lum "$1" "$(seg_x 0)" 94)
+    [ "$DONE_L" -gt "$ALL_L" ]
+  }
+  tap "$(seg_x 2)" 94 0.3          # filter: Done (TaskStore state)
+  await 10 in_tree 'radiogroup value="Done"' || bad "filter Done (accessibility tree)"
+  wait_for 10 done_selected 04-dev-before.png
+  check "filter Done selected before the reload (${DONE_L:-?} > ${ALL_L:-?})" test "${DONE_L:-0}" -gt "${ALL_L:-0}"
 
   log "reload: change views/pages/Home.tpl"
   sed -i "s/{appbar title=t('app.title')}/{appbar title=\"Reloaded on Android\"}/" "$HOME_TPL"
@@ -341,12 +415,14 @@ else
   check "dev server rebuilt the app" wait_for 300 rebuilt
   swapped() { phpn_log | grep -E 'hot reload: build [a-z0-9]+-[2-9]' > /dev/null; }
   check "logcat: the new build was swapped in" wait_for 60 swapped
-  sleep 4
-  shot 05-dev-after.png
-  check "the app bar changed" region_differs 04-dev-before.png 05-dev-after.png 0 56
-  done_l=$(lum 05-dev-after.png "$(seg_x 2)" 94)
-  all_l=$(lum 05-dev-after.png "$(seg_x 0)" 94)
-  check "state kept: filter Done still selected ($done_l > $all_l)" test "$done_l" -gt "$all_l"
+  if [ -n "$A11Y" ]; then
+    check "accessibility tree: the new app bar title" wait_for 15 in_tree 'toolbar "Reloaded on Android"'
+    check "accessibility tree: state kept (filter Done)" in_tree 'radiogroup value="Done"'
+  fi
+  bar_changed() { shot 05-dev-after.png > /dev/null && region_differs 04-dev-before.png 05-dev-after.png 0 56; }
+  check "the app bar changed" wait_for 15 bar_changed
+  wait_for 5 done_selected 05-dev-after.png
+  check "state kept: filter Done still selected (${DONE_L:-?} > ${ALL_L:-?})" test "${DONE_L:-0}" -gt "${ALL_L:-0}"
   pid_after=$("$ADB" shell pidof "$DEV_PKG" | tr -d '\r')
   check "same process ($pid_before -> $pid_after)" test -n "$pid_before" -a "$pid_before" = "$pid_after"
   check "no crash in logcat (dev)" no_crash "$DEV_PKG"

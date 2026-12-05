@@ -164,6 +164,10 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null
           php bin/phpn apk examples/tasks --target android-x86_64 -o tasks-android-x86_64.apk --name Tasks --package com.example.tasks
+      # an adb server up before the emulator starts (else "Unable to connect to adb daemon" while it boots);
+      # tools/ci-android-emulator.sh restarts it if the device is lost
+      - name: Start the adb server
+        run: '"$ANDROID_HOME/platform-tools/adb" start-server || true'
       - name: Run in the emulator
         uses: reactivecircus/android-emulator-runner@v2
         env:
@@ -306,13 +310,21 @@ jobs:
           shot_at "mark swipe" ../../ios-tasks-swipe.png || true
           shot_at "script finished" ../../ios-tasks-gesture.png || true
           cat app-stderr.txt || true
-          grep -q "script finished" app-stderr.txt
-          xcrun simctl spawn "$udid" log show --last 1m --predicate 'process == "Tasks"' | tail -40 || true
+          cp app-stderr.txt ../../ios-tasks-stderr.txt || true
+          # the system log before the check, so a failed run keeps it (artifact ios-tasks)
+          xcrun simctl spawn "$udid" log show --last 2m --predicate 'process == "Tasks"' > ../../ios-tasks-log.txt || true
+          tail -40 ../../ios-tasks-log.txt || true
+          if ! grep -q "script finished" app-stderr.txt; then
+            xcrun simctl io "$udid" screenshot ../../ios-tasks-zz-failure.png || true
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ios-tasks
-          path: ios-tasks*.png
+          path: |
+            ios-tasks*.png
+            ios-tasks*.txt
       # async http() on iOS: lib/fetch_sock.php + runtime/mod_fetch_thread.c worker threads, against a local server
       # (the simulator shares the Mac's network, so 127.0.0.1 is the runner)
       - name: Export the async http() demo
@@ -356,6 +368,8 @@ jobs:
           shot_at "async: done" ../../ios-async-loaded.png || true
           cat app-stderr.txt || true
           echo "--- server log"; cat server.log || true
+          cp app-stderr.txt ../../ios-async-stderr.txt || true
+          cp server.log ../../ios-async-server.txt || true
           xcrun simctl terminate "$udid" com.example.asyncdemo || true
           # both replies arrived, the faster one first (the requests ran concurrently), and a tap was handled
           # while they were in flight (the UI loop was not blocked)
@@ -366,5 +380,7 @@ jobs:
         if: always()
         with:
           name: ios-async
-          path: ios-async*.png
+          path: |
+            ios-async*.png
+            ios-async*.txt
           if-no-files-found: ignore
