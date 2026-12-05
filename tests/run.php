@@ -16,7 +16,8 @@ declare(strict_types=1);
  *   php tests/run.php --db mysql                    # ... on MySQL / MariaDB
  *   php tests/run.php --db 'pgsql:host=…;dbname=…;user=…;password=…'   # another server (the database is emptied!)
  * With --db, every test marked "phpn-test: db" runs with PHPN_TEST_DB set to the DSN on an emptied database and is
- * compared against <name>.<driver>.expected when that file exists, otherwise against <name>.expected.
+ * compared against <name>.<driver>.expected when that file exists, otherwise against <name>.expected
+ * (on a macOS host, native target: <name>.macos.expected first when it exists).
  */
 
 $root = dirname(__DIR__);
@@ -54,7 +55,7 @@ if ($target === 'web') {
     putenv('PHPN_WEB_NODE=1'); // node with direct access to the host file system (NODERAWFS)
 }
 // UI tests measure text: pin the bundled DejaVu font so widths match on every host (macOS would pick Arial)
-foreach (['PHPN_UI_FONT' => 'DejaVuSans.ttf', 'PHPN_UI_FONT_BOLD' => 'DejaVuSans-Bold.ttf'] as $k => $f) {
+foreach (['PHPN_UI_FONT' => 'DejaVuSans.ttf', 'PHPN_UI_FONT_BOLD' => 'DejaVuSans-Bold.ttf', 'PHPN_UI_FONT_FALLBACK' => 'DejaVuSans.ttf'] as $k => $f) {
     if (getenv($k) === false) {
         putenv("$k=" . dirname(__DIR__) . "/runtime/web/$f");
     }
@@ -158,6 +159,10 @@ foreach ($files as $file) {
     $dbDriver = $testDb !== null ? substr($testDb, 0, strpos($testDb, ':')) : '';
     if ($testDb !== null && is_file(__DIR__ . "/cases/$name.$dbDriver.expected")) {
         $expected = file(__DIR__ . "/cases/$name.$dbDriver.expected", FILE_IGNORE_NEW_LINES);
+        $expCode = 0;
+    } elseif ($target === 'native' && PHP_OS_FAMILY === 'Darwin' && is_file(__DIR__ . "/cases/$name.macos.expected")) {
+        // macOS-specific UI conventions (e.g. ⌘ shortcuts in menus)
+        $expected = file(__DIR__ . "/cases/$name.macos.expected", FILE_IGNORE_NEW_LINES);
         $expCode = 0;
     } elseif (is_file(__DIR__ . "/cases/$name.expected")) {
         // phpn-specific APIs (e.g. Phpn\Http) — the expected output is in a file

@@ -304,7 +304,8 @@ static void ensure_fonts(void) {
 
 /* Fallback fonts for scripts the UI font lacks (Hebrew, Arabic, CJK...): a glyph from U+0590 up that the main font
  * does not have is taken from the first fallback that has it (loaded on first need). PHPN_UI_FONT_FALLBACK: a list of
- * .ttf/.ttc files separated by ';' tried first. Code points below U+0590 always use the main font. */
+ * .ttf/.ttc files separated by ';' used instead of the system list (reproducible rendering). Code points below U+0590
+ * always use the main font. */
 #define NFALLBACK 8
 static Font fallback[NFALLBACK];
 static int nfallback = -1;
@@ -327,6 +328,7 @@ static void ensure_fallback(void) {
         snprintf(buf, sizeof buf, "%s", env);
         for (char *t = strtok(buf, ";"); t && nfallback < NFALLBACK; t = strtok(NULL, ";"))
             if (load_font(&fallback[nfallback], t)) nfallback++;
+        return;
     }
     for (int i = 0; paths[i] && nfallback < NFALLBACK; i++)
         if (load_font(&fallback[nfallback], paths[i])) nfallback++;

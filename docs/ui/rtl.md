@@ -74,7 +74,7 @@ The software renderer takes any glyph from U+0590 up that the main UI font lacks
 - Segoe UI, Tahoma or Microsoft YaHei on Windows;
 - SF Arabic, Arial Unicode or Arial Hebrew on macOS.
 
-`PHPN_UI_FONT_FALLBACK=/path/a.ttf;/path/b.ttc` puts other fonts first. Each fallback font is scaled to the main
+`PHPN_UI_FONT_FALLBACK=/path/a.ttf;/path/b.ttc` replaces the system fallback list (useful for reproducible rendering). Each fallback font is scaled to the main
 font's size, and there is no kerning between glyphs from different fonts.
 
 ## Limits

@@ -1,0 +1,88 @@
+window "A11y and RTL" @0,0 360x640
+  toolbar "Settings" @0,0 360x60
+  heading "Profile" @16,76 328x35
+  textbox "Name" @16,119 328x66
+  checkbox "Agree" @16,193 328x28
+  switch "Wi-Fi" checked @16,229 328x32
+  button "Save" @16,272 70x42
+  button "Delete" @94,273 40x40
+  button "Open details" @142,269 116x48
+  progressbar value="25%" @16,325 328x10
+  image "Company logo" @16,343 24x24
+  image unlabeled @48,343 24x24
+  text "Status: online" @112,345 12x20
+  list "Order" value="3 items" reorderable @16,375 328x132
+    button "Reorder One" @16,385 24x24
+    text "One" @48,387 29x20
+    button "Reorder Two" @16,429 24x24
+    text "Two" @48,431 26x20
+    button "Reorder Three" @16,473 24x24
+    text "Three" @48,475 40x20
+  button "Right to left" @16,515 328x42
+name: "Ada"
+agree: yes
+wifi: off
+saved
+deleted
+card
+order: Two One Three
+order: Two Three One
+window "A11y and RTL" @0,0 360x640
+  toolbar "Settings" @0,0 360x60
+  heading "Profile" @16,76 328x35
+  textbox "Name" value="Ada" @16,119 328x66
+  checkbox "Agree" checked @16,193 328x28
+  switch "Wi-Fi" @16,229 328x32
+  button "Save" @16,272 70x42
+  button "Delete" @94,273 40x40
+  button "Open details" @142,269 116x48
+  progressbar value="25%" @16,325 328x10
+  image "Company logo" @16,343 24x24
+  image unlabeled @48,343 24x24
+  text "Status: online" @112,345 12x20
+  list "Order" value="3 items" reorderable @16,375 328x132
+    button "Reorder Two" @16,385 24x24
+    text "Two" @48,387 26x20
+    button "Reorder Three" @16,429 24x24
+    text "Three" @48,431 40x20
+    button "Reorder One" @16,473 24x24
+    text "One" @48,475 29x20
+  button "Right to left" @16,515 328x42
+window "A11y and RTL" @0,0 360x640
+  menu @100,163 180x168
+    menuitem "Cut" value="⌘X" @100,167 180x40
+    menuitem "Copy" value="⌘C" @100,207 180x40
+    menuitem "Paste" value="⌘V" @100,247 180x40
+    menuitem "Select all" value="⌘A" @100,287 180x40
+window "A11y and RTL" @0,0 360x640
+  toolbar "مرحبا بالعالم" @0,0 360x60
+  heading "שלום עולם" @16,76 328x35
+  text "هذا نص عربي مع English و 123 أرقام." @16,119 328x20
+  text "التالي" @281,158 33x20
+  button "موافق" @16,147 76x42
+  textbox "اكتب رسالة" @16,197 328x44
+  text "Left to right inside" @16,249 128x20
+  text "(LTR)" @309,249 35x20
+msg: "يسلام"
+rtl ok
+window "A11y and RTL" @0,0 360x640
+  toolbar "Settings" @0,0 360x60
+  heading "Profile" @16,76 328x35
+  textbox "Name" value="Ada" @16,119 328x66
+  checkbox "Agree" checked @16,193 328x28
+  switch "Wi-Fi" @16,229 328x32
+  button "Save" @16,272 70x42
+  button "Delete" @94,273 40x40
+  button "Open details" @142,269 116x48
+  progressbar value="25%" @16,325 328x10
+  image "Company logo" @16,343 24x24
+  image unlabeled @48,343 24x24
+  text "Status: online" @112,345 12x20
+  list "Order" value="3 items" reorderable @16,375 328x132
+    button "Reorder Two" @16,385 24x24
+    text "Two" @48,387 26x20
+    button "Reorder Three" @16,429 24x24
+    text "Three" @48,431 40x20
+    button "Reorder One" @16,473 24x24
+    text "One" @48,475 29x20
+  button "Right to left" @16,515 328x42
