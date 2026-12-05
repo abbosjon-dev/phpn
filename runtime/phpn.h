@@ -239,7 +239,9 @@ extern int phpn_silence; /* @ operator: warnings are suppressed when > 0 */
 #define PHPN_SETJMP(b) _setjmp(b)
 #define PHPN_LONGJMP(b, v) _longjmp((b), (v))
 #endif
-typedef struct PTry { jmp_buf jb; struct PTry *prev; int depth; int silence; } PTry;
+typedef struct PTry { jmp_buf jb; struct PTry *prev; int depth; int silence; int guards; } PTry;
+/* active __get/__set recursion guards (object.c); a throw drops the ones pushed after the try */
+extern int phpn_magic_guards_n;
 /* Call stack (for stack traces): every PHP function/method pushes a frame on entry */
 typedef struct PFnInfo_ { const char *fn, *cls, *type; } PFnInfo;
 typedef struct { const PFnInfo *fi; int line; } PFrame;
@@ -257,7 +259,7 @@ static inline int phpn_frame_push(const PFnInfo *fi, int line) {
 }
 static inline void phpn_frame_pop(int *d) { phpn_depth = *d; phpn_line = phpn_frames[*d].line; }
 #define PHPN_FRAME(fi) int phpn_fr_ __attribute__((cleanup(phpn_frame_pop))) = phpn_frame_push(fi, phpn_line)
-#define PHPN_TRY(tr) do { (tr).prev = phpn_try_top; (tr).depth = phpn_depth; (tr).silence = phpn_silence; phpn_try_top = &(tr); } while (0)
+#define PHPN_TRY(tr) do { (tr).prev = phpn_try_top; (tr).depth = phpn_depth; (tr).silence = phpn_silence; (tr).guards = phpn_magic_guards_n; phpn_try_top = &(tr); } while (0)
 Value phpn_build_trace(void);
 extern PTry *phpn_try_top;
 extern Value phpn_exception;

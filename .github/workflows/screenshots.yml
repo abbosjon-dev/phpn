@@ -310,9 +310,13 @@ jobs:
       - name: Screenshots (wine under Xvfb)
         env: { WINEDEBUG: -all }
         run: |
-          wineboot -i || true
-          xvfb-run -a -s "-screen 0 1280x900x24" \
-            tools/desktop-screens.sh tools/desktop-gallery-demo.txt shots/desktop-windows win- wine "$PWD/build/gallery.exe"
+          # finish the prefix set-up (wineboot keeps working in the background) before the app opens its window
+          xvfb-run -a sh -c 'wineboot -i; wineserver -w' || true
+          for try in 1 2; do
+            xvfb-run -a -s "-screen 0 1280x900x24" \
+              tools/desktop-screens.sh tools/desktop-gallery-demo.txt shots/desktop-windows win- wine "$PWD/build/gallery.exe" && break
+            echo "attempt $try failed"; wineserver -k || true; sleep 3
+          done
           ls -l shots/desktop-windows
           test -f shots/desktop-windows/win-inputs-light.png
       - name: Desktop input test (Win32 backend, the Windows clipboard)

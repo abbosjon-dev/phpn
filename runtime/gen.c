@@ -163,6 +163,7 @@ static void gen_entry(void) {
     tr.prev = NULL;
     tr.depth = phpn_depth;
     tr.silence = phpn_silence;
+    tr.guards = phpn_magic_guards_n;
     phpn_try_top = &tr;
     if (PHPN_SETJMP(tr.jb) == 0) {
         g->retval = g->body(g);

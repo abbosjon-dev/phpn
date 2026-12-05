@@ -154,7 +154,8 @@ Value phpn_clone(Value v) {
 /* prevent __get/__set recursion: (object, name, kind) tuple */
 typedef struct { PObj *o; const char *name; uint32_t len; int kind; } MagicGuard;
 static MagicGuard magic_guards[64];
-static int n_magic_guards = 0;
+int phpn_magic_guards_n = 0;
+#define n_magic_guards phpn_magic_guards_n
 
 static bool guard_active(PObj *o, const char *name, uint32_t len, int kind) {
     for (int i = 0; i < n_magic_guards; i++) {
@@ -558,6 +559,7 @@ void phpn_throw(Value ex) {
     phpn_exception = ex;
     phpn_depth = phpn_try_top->depth;
     phpn_silence = phpn_try_top->silence;
+    n_magic_guards = phpn_try_top->guards; /* an exception out of __get/__set ends its guard */
     PHPN_LONGJMP(phpn_try_top->jb, 1);
 }
 
