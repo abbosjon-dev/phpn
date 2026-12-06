@@ -32,7 +32,7 @@ foreach ($cases as $name => [$sheet, $class]) {
     file_put_contents("$dir/views/pages/Home.tpl", "{scaffold}\n    {body}\n        {card$attr}{text}x{/text}{/card}\n    {/body}\n{/scaffold}\n");
     $out = [];
     exec('php ' . escapeshellarg($phpn) . ' check ' . escapeshellarg("$dir/main.php") . ' 2>&1', $out, $code);
-    $msg = str_replace($dir . '/', '', implode("\n", $out));
+    $msg = str_replace([(realpath($dir) ?: $dir) . '/', $dir . '/'], '', implode("\n", $out)); // macOS: /var is /private/var
     echo "$name: " . ($code === 0 ? 'ok' : $msg) . "\n";
 }
 foreach (['styles.php', 'main.php', 'phpn.json', 'views/pages/Home.tpl'] as $f) {

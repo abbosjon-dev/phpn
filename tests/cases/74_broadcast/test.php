@@ -129,6 +129,7 @@ foreach ($conns as $c) {
 echo 'news -> ', post('/news', ['title' => 'Hello']), "\n";
 waitFor(function () use (&$got) { return $got >= 9; });
 echo "received: $got/9\n";
-// Windows has one process (no fork): there the workers check is trivially true
+// Windows has one process (no fork): there the workers check is trivially true. macOS does not balance
+// accept() on a shared socket, so one idle worker may take every connection: only Linux checks the spread.
 $forked = json_decode((new Client($base))->request('GET', '/forked')->body, true)['forked'] ?? true;
-echo 'spread over several workers: ', json_encode(count($pids) > 1 || !$forked), "\n";
+echo 'spread over several workers: ', json_encode(count($pids) > 1 || !$forked || PHP_OS_FAMILY !== 'Linux'), "\n";
