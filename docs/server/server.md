@@ -78,7 +78,7 @@ phpn route:list              # every route: method, URI, name, controller, middl
 | `middleware(Cors::class, 'csrf')` | global middleware (a class, a [built-in name](auth.md#middleware), a group or a closure) |
 | `middlewareGroup('web', ['csrf'])` | a named list of middleware; `web` / `api` apply to `routes/web.php` / `routes/api.php` |
 | `alias('admin', EnsureAdmin::class)` | a short middleware name (`'admin'`, `'admin:arg'`) |
-| `ws('/path', $onMessage, $onOpen, $onClose)` | WebSocket; handlers are optional (e.g. only for `broadcast`) |
+| `ws('/path', $onMessage, $onOpen, $onClose)` | WebSocket; handlers are optional (e.g. only for `broadcast`). Events to channels, presence, Pusher/Echo clients: [Broadcasting](broadcasting.md) |
 | `every(60, fn () => …)` | timer (seconds) |
 | `run()` | adds the `routes/` routes, then starts listening (skipped when `Site::$testing = true` in tests) |
 

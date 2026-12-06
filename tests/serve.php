@@ -1,5 +1,6 @@
 <?php
-// tests/run.php helper: php -S 127.0.0.1:$port $router (a script named *router.php), otherwise php $script $port.
+// tests/run.php helper: php -S 127.0.0.1:$port $router (a script named *router.php), otherwise php $script $port —
+// or, with PHPN_TEST_SERVER_BIN, that compiled program (a phpn server, PORT=$port, in the folder of $router).
 // Going offline for a moment, two ways:
 //   - timed: the server creates the "$restart" file; it is stopped, then started again 1.5 s later;
 //   - controlled (deterministic): the test sends GET /down to the control port ($PHPN_TEST_CONTROL) — the reply comes
@@ -10,6 +11,11 @@
 [, $port, $router, $flag] = $argv;
 $controlPort = (int)($argv[4] ?? 0);
 $cmd = str_ends_with($router, 'router.php') ? [PHP_BINARY, '-S', "127.0.0.1:$port", $router] : [PHP_BINARY, $router, $port];
+if (($bin = getenv('PHPN_TEST_SERVER_BIN')) !== false && $bin !== '') {
+    // "phpn-test: phpn-server": the server is the compiled program (PORT in its environment), run in the router's folder
+    putenv("PORT=$port");
+    $cmd = array_merge(json_decode((string)getenv('PHPN_TEST_SERVER_RUNNER'), true) ?: [], [$bin]);
+}
 $start = fn () => proc_open($cmd,
     [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, dirname($router));
 $stop = function ($p): void {

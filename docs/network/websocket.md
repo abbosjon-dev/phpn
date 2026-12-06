@@ -44,6 +44,7 @@ public function store(Request $r): array
 ```
 
 `broadcast($path, $data)` sends to every client connected to that path (array → JSON) and returns the number of clients reached.
+For events on channels (private, presence) across all workers, with Echo-style clients, see [Broadcasting](../server/broadcasting.md).
 
 ## Example: live sync
 

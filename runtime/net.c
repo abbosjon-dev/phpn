@@ -331,6 +331,76 @@ PHPN_BUILTIN(__sock_poll) {
     return out;
 }
 
+/* ===================== unix datagram sockets =====================
+ * The broadcast hub of a multi-process server (lib/Broadcast.php): every worker binds a datagram socket in a shared
+ * directory; a message for all workers is one sendto() per socket file — no central process, no connection state.
+ *   __udg_bind(path)        -> socket resource (select-able, non-blocking) | false
+ *   __udg_recv(socket)      -> the next datagram | false (none waiting)
+ *   __udg_send(path, data)  -> 0, or the errno (ECONNREFUSED / ENOENT: nobody listens there any more)
+ * Windows and WebAssembly: not available (bind returns false; a single process needs no hub). */
+#if defined(_WIN32) || defined(__EMSCRIPTEN__)
+PHPN_BUILTIN(__udg_bind) { (void)self_; (void)argc; (void)argv; set_err(EPROTONOSUPPORT, "unix sockets are not available"); return phpn_bool(false); }
+PHPN_BUILTIN(__udg_recv) { (void)self_; (void)argc; (void)argv; return phpn_bool(false); }
+PHPN_BUILTIN(__udg_send) { (void)self_; (void)argc; (void)argv; return phpn_int(EPROTONOSUPPORT); }
+#else
+#include <sys/un.h>
+static bool udg_addr(Value path, struct sockaddr_un *a) {
+    path = S(path);
+    memset(a, 0, sizeof *a);
+    a->sun_family = AF_UNIX;
+    if (path.len == 0 || path.len >= sizeof a->sun_path) { set_err(ENAMETOOLONG, NULL); return false; }
+    memcpy(a->sun_path, path.s->data, path.len);
+    return true;
+}
+
+PHPN_BUILTIN(__udg_bind) {
+    (void)self_; (void)argc;
+    init_net();
+    struct sockaddr_un a;
+    if (!udg_addr(ARG(0), &a)) return phpn_bool(false);
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) { set_err(errno, NULL); return phpn_bool(false); }
+    unlink(a.sun_path); /* a stale file of an earlier process */
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) != 0) { set_err(errno, NULL); close(fd); return phpn_bool(false); }
+    int sz = 4 << 20;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sz, sizeof sz);
+    set_nonblock(fd, true);
+    return sock_res(fd, RES_SOCKET);
+}
+
+PHPN_BUILTIN(__udg_recv) {
+    (void)self_; (void)argc;
+    PRes *r = sock_arg(ARG(0), "__udg_recv");
+    static char *buf = NULL;
+    const size_t cap = 1 << 20;
+    if (!buf) buf = malloc(cap);
+    ssize_t n;
+    do n = recv(r->fd, buf, cap, MSG_DONTWAIT); while (n < 0 && errno == EINTR);
+    if (n < 0) return phpn_bool(false);
+    return phpn_str(buf, (size_t)n);
+}
+
+PHPN_BUILTIN(__udg_send) {
+    (void)self_; (void)argc;
+    init_net();
+    static int fd = -1;
+    if (fd < 0) {
+        fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) return phpn_int(errno);
+        int sz = 4 << 20;
+        setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sz, sizeof sz);
+        struct timeval tv = { 0, 500000 }; /* a receiver whose queue is full: wait at most 0.5 s */
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    }
+    struct sockaddr_un a;
+    if (!udg_addr(ARG(0), &a)) return phpn_int(ENAMETOOLONG);
+    Value d = S(ARG(1));
+    ssize_t n;
+    do n = sendto(fd, d.s->data, d.len, 0, (struct sockaddr *)&a, sizeof a); while (n < 0 && errno == EINTR);
+    return phpn_int(n < 0 ? errno : 0);
+}
+#endif
+
 /* fread() on a socket: waits for at least 1 byte, then takes only what is available (PHP behavior) */
 size_t phpn_sock_read(PRes *r, char *buf, size_t n) {
     int c = fgetc(r->fp);

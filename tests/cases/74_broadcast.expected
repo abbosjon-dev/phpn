@@ -1,0 +1,27 @@
+connected: [true,true,true]
+socket id format: true
+== private channels
+subscribed: ann=true bob(12)=true
+refused: bob: authorization failed: HTTP 403 | guest: authorization failed: HTTP 403
+== toOthers
+ship 3 from ann's socket -> 201
+ship 12 from ann's socket -> 201
+got: ["bob: order 12 shipped"]
+ship 3 from the server -> 201
+got: ["ann: order 3 shipped"]
+== presence
+ann here: Ann
+ann sees Bob join
+bob here: Ann,Bob
+members: {"1":{"id":1,"name":"Ann"},"2":{"id":2,"name":"Bob"}}
+message -> 201
+ann <- Bob is typing
+ann <- Bob: hello
+after bob left in one tab: 2 members
+ann sees Bob leave
+== guests in a presence channel
+lobby: Ann,guest
+== fan-out between workers
+news -> 201
+received: 9/9
+spread over several workers: true

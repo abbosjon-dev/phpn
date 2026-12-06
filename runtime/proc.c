@@ -37,7 +37,7 @@ PHPN_BUILTIN(posix_getppid) { (void)self_; (void)argc; (void)argv; return phpn_i
 PHPN_BUILTIN(__prefork) {
     (void)self_; (void)argc; (void)argv;
     fprintf(stderr, "phpn: multi-process mode is not available on Windows — running in a single process\n");
-    return phpn_int(1);
+    return phpn_int(-1); /* not forked: the caller keeps its socket */
 }
 #else
 PHPN_BUILTIN(pcntl_fork) {

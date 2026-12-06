@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Events\TaskChanged;
 use App\Http\Requests\StoreTaskRequest;
 use App\Jobs\SendTaskReminder;
 use App\Models\Task;
@@ -25,7 +26,7 @@ class TaskController
     public function store(StoreTaskRequest $req): Task
     {
         $task = Task::createWith(['user_id' => auth()->id()], $req->validated());
-        broadcast('/live', ['type' => 'created', 'title' => $task->title]);
+        $this->changed($task, 'created');
         $this->remind($task);
         return $task;
     }
@@ -41,7 +42,7 @@ class TaskController
     {
         $due = $task->due;
         $this->own($task)->update($r->all());
-        broadcast('/live', ['type' => 'updated', 'id' => $task->id]);
+        $this->changed($task, 'updated');
         if ($task->due !== $due) {
             $this->remind($task);
         }
@@ -51,7 +52,7 @@ class TaskController
     public function toggle(Task $task): Task
     {
         $this->own($task)->update(done: !$task->done);
-        broadcast('/live', ['type' => 'updated', 'id' => $task->id]);
+        $this->changed($task, 'updated');
         return $task;
     }
 
@@ -59,8 +60,18 @@ class TaskController
     public function destroy(Task $task): bool
     {
         $this->own($task)->delete();
-        broadcast('/live', ['type' => 'deleted', 'id' => $task->id]);
+        $this->changed($task, 'deleted');
         return true;
+    }
+
+    /**
+     * live updates: a frame for the app's sync connection (/live), and the TaskChanged event for the owner's other
+     * pages and devices (broadcasting; toOthers() leaves out the client that made this request)
+     */
+    private function changed(Task $task, string $action): void
+    {
+        broadcast('/live', $action === 'created' ? ['type' => 'created', 'title' => $task->title] : ['type' => $action, 'id' => $task->id]);
+        broadcast(new TaskChanged($task, $action))->toOthers();
     }
 
     /** due today: a push reminder now (tasks due later get theirs from the daily RemindDueTasks run, server.php) */

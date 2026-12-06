@@ -61,7 +61,7 @@ final class Builtins
         'pcntl_wifsignaled' => [1, 1], 'pcntl_wtermsig' => [1, 1], 'posix_kill' => [2, 2], 'posix_getpid' => [0, 0],
         'posix_getppid' => [0, 0], '__prefork' => [1, 2], '__ws_unmask' => [2, 2], '__named_bag' => [1, 1],
         '__sock_server' => [2, 3], '__sock_accept' => [2, 2], '__sock_client' => [2, 2], '__sock_error' => [0, 0],
-        '__sock_poll' => [3, 3], 'stream_socket_get_name' => [2, 2], 'stream_set_timeout' => [2, 3],
+        '__sock_poll' => [3, 3], '__udg_bind' => [1, 1], '__udg_recv' => [1, 1], '__udg_send' => [2, 2], 'stream_socket_get_name' => [2, 2], 'stream_set_timeout' => [2, 3],
         'stream_set_blocking' => [2, 2], 'stream_socket_shutdown' => [2, 2], 'readline' => [0, 1], 'file_get_contents' => [1, 5], 'file_put_contents' => [2, 4],
         'file' => [1, 3], 'file_exists' => [1, 1], 'is_file' => [1, 1], 'is_dir' => [1, 1], 'is_readable' => [1, 1],
         'is_writable' => [1, 1], 'filesize' => [1, 1], 'filemtime' => [1, 1], 'mkdir' => [1, 4], 'rmdir' => [1, 2],

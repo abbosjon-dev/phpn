@@ -15,6 +15,9 @@ declare(strict_types=1);
  *   php tests/run.php --db pgsql                    # the ORM tests ("phpn-test: db") on PostgreSQL
  *   php tests/run.php --db mysql                    # ... on MySQL / MariaDB
  *   php tests/run.php --db 'pgsql:host=…;dbname=…;user=…;password=…'   # another server (the database is emptied!)
+ * Servers: "phpn-test: server X" starts X (in the test's folder) with real PHP — php -S for *router.php, else php X <port>;
+ * "phpn-test: phpn-server X" builds X with phpn for the same target and runs it (PORT=<port>). The test gets
+ * PHPN_TEST_SERVER (its URL), PHPN_TEST_PORT and PHPN_TEST_CONTROL (tests/serve.php).
  * With --db, every test marked "phpn-test: db" runs with PHPN_TEST_DB set to the DSN on an emptied database and is
  * compared against <name>.<driver>.expected when that file exists, otherwise against <name>.expected
  * (on a macOS host, native target: <name>.macos.expected first when it exists).
@@ -93,7 +96,7 @@ function testName(string $f): string
     return in_array($b, ['test.php', 'main.php'], true) ? basename(dirname($f)) : preg_replace('/\.php$/', '', $b);
 }
 /** the test's server on a free port (tests/serve.php: the router can ask for a restart to simulate going offline) */
-function startServer(string $router, string $prefix): array
+function startServer(string $router, string $prefix, ?string $bin = null, array $runner = []): array
 {
     // two free ports: the server's and the control port of tests/serve.php (GET /down, GET /up)
     $sock = stream_socket_server('tcp://127.0.0.1:0');
@@ -107,10 +110,15 @@ function startServer(string $router, string $prefix): array
     @unlink($state);
     @unlink($flag);
     $env = array_merge(getenv(), ['PHPN_TEST_STATE' => $state, 'PHPN_TEST_RESTART' => $flag]);
+    if ($bin !== null) {
+        $env['PHPN_TEST_SERVER_BIN'] = $bin;
+        $env['PHPN_TEST_SERVER_RUNNER'] = json_encode($runner);
+        $env['WINEDEBUG'] = '-all';
+    }
     $proc = proc_open([PHP_BINARY, __DIR__ . '/serve.php', (string)$port, $router, $flag, (string)$cport],
         [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, dirname($router), $env);
     foreach ([$port, $cport] as $p) {
-        for ($i = 0; $i < 100; $i++) {
+        for ($i = 0; $i < ($bin !== null ? 600 : 100); $i++) { // a compiled server under wine / qemu starts slowly
             $c = @stream_socket_client("tcp://127.0.0.1:$p", $en, $es, 0.1);
             if ($c) {
                 fclose($c);
@@ -194,7 +202,22 @@ foreach ($files as $file) {
         $env .= 'PHPN_TEST_DB=' . escapeshellarg($testDb) . ' ';
     }
     $server = null;
-    if (preg_match('/phpn-test: server (\S+)/', file_get_contents($file, false, null, 0, 200), $sm)) {
+    if (preg_match('/phpn-test: phpn-server (\S+)/', file_get_contents($file, false, null, 0, 200), $sm)) {
+        // the test talks to a server compiled with phpn (same target; PORT in its environment, run in the test's folder)
+        $srvBin = "$tmp/$name.server$exe";
+        exec(PHP_BINARY . ' ' . escapeshellarg("$root/bin/phpn") . ' build ' . escapeshellarg(dirname($file) . '/' . $sm[1]) . $targetFlag
+            . ' -o ' . escapeshellarg($srvBin) . ' 2>&1', $srvOut, $srvCode);
+        if ($srvCode !== 0) {
+            echo "FAIL $name (server build)\n  " . implode("\n  ", $srvOut) . "\n";
+            $fail++;
+            $expected = $buildOut = $srvOut = [];
+            continue;
+        }
+        $srvRunner = match ($target) { 'windows-x64' => ['wine'], 'android-arm64' => ['qemu-aarch64-static'], 'web' => ['node'], default => [] };
+        $server = startServer(dirname($file) . '/' . $sm[1], "$tmp/$name", $srvBin, $srvRunner);
+        $env .= 'PHPN_TEST_SERVER=' . escapeshellarg($server['url']) . ' PHPN_TEST_PORT=' . $server['port'] .
+            ' PHPN_TEST_CONTROL=' . escapeshellarg($server['control']) . ' ';
+    } elseif (preg_match('/phpn-test: server (\S+)/', file_get_contents($file, false, null, 0, 200), $sm)) {
         // the test talks to a real server (real PHP, on a free port): php -S for *router.php, else php script.php <port>
         $server = startServer(dirname($file) . '/' . $sm[1], "$tmp/$name");
         $env .= 'PHPN_TEST_SERVER=' . escapeshellarg($server['url']) . ' PHPN_TEST_PORT=' . $server['port'] .

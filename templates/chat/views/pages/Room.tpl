@@ -4,6 +4,10 @@
 
 {scaffold}
     {appbar title=("#" . $chat->roomName()) back}
+    {* who is in the room right now: the presence channel chat.ID *}
+    {row pad=8}
+        {text size=12 color=($chat->connected() ? 'success' : 'muted')}● {count($chat->online)} online: {implode(', ', $chat->online)}{/text}
+    {/row}
     {* the newest message is right under the input *}
     {row gap=8 pad=12}
         {input bind=$text hint="Message" grow enter=send}

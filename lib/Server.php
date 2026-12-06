@@ -225,12 +225,23 @@ class Server extends Http\Server
         return parent::ws($path, $onMessage, $onOpen, $onClose);
     }
 
+    /** @var list<callable(Server): void> run by boot() (e.g. Phpn\Broadcast adds its routes); each must be idempotent */
+    public static array $booting = [];
+
     /** adds the routes declared with Phpn\Route (routes/web.php, routes/api.php ...) — done by run() and handle() */
     public function boot(): static
     {
         $this->booted = true;
+        foreach (self::$booting as $fn) {
+            $fn($this);
+        }
         Route::flush($this);
         return $this;
+    }
+
+    public function isBooted(): bool
+    {
+        return $this->booted;
     }
 
     protected function handler(callable|array $h): callable

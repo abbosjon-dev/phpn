@@ -234,6 +234,39 @@ class Server
         return $this;
     }
 
+    /**
+     * Callbacks run after user code: every HTTP request, WebSocket callback and timer (Laravel's "terminating");
+     * e.g. Phpn\Broadcast sends the events broadcast() queued during the request.
+     * @var list<callable>
+     */
+    public static array $terminating = [];
+
+    /** runs the terminating callbacks (also called by queue workers after each job) */
+    public static function terminate(): void
+    {
+        foreach (self::$terminating as $fn) {
+            try {
+                $fn();
+            } catch (\Throwable $e) {
+                fwrite(STDERR, get_class($e) . ': ' . $e->getMessage() . "\n");
+            }
+        }
+    }
+
+    /** @var list<callable(Server): void> run in each worker process when it starts listening (after the fork) */
+    public array $starting = [];
+    /** @var list<callable(Server): void> run in each worker process when it stops listening */
+    public array $stopping = [];
+    /** @var array<int, array{0: mixed, 1: callable}> extra streams in the event loop: [stream, fn(stream)] */
+    private array $watched = [];
+
+    /** call $onReadable($stream) from the event loop whenever $stream has data (e.g. a socket between worker processes) */
+    public function watch(mixed $stream, callable $onReadable): static
+    {
+        $this->watched[] = [$stream, $onReadable];
+        return $this;
+    }
+
     /** Handle a request (can be called without the network — handy for tests) */
     public function handle(Request $req): Response
     {
@@ -269,6 +302,10 @@ class Server
         } catch (\Throwable $e) {
             fwrite(STDERR, get_class($e) . ': ' . $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
             return Response::json(['error' => 'Internal server error'], 500);
+        } finally {
+            if (self::$terminating) {
+                self::terminate();
+            }
         }
     }
 
@@ -295,6 +332,8 @@ class Server
     private array $conns = [];
     /** @var list<array{0: float, 1: float, 2: callable}> periodic tasks: [next run, interval, fn] */
     private array $timers = [];
+    /** the port listen() is listening on (0 — not listening) */
+    public int $boundPort = 0;
     /** this worker's number (1..n) in multi-process mode, otherwise 0 */
     public int $worker = 0;
     /** max requests per keep-alive connection and idle timeout (seconds) */
@@ -360,6 +399,7 @@ class Server
             throw new \RuntimeException("Cannot listen on $host:$port" . ($multi ? '' : " — $errstr"));
         }
         $addr = stream_socket_get_name($server, false);
+        $this->boundPort = (int)substr((string)$addr, (int)strrpos((string)$addr, ':') + 1);
         if ($onReady !== null) {
             $onReady($addr);
         } elseif ($this->log) {
@@ -374,7 +414,10 @@ class Server
             if ($this->worker === 0) {
                 return; // supervisor: workers have finished
             }
-            if ($inherited === false) {
+            if ($this->worker < 0) { // no fork (Windows): this one process keeps the socket it opened
+                $this->worker = 0;
+                $multi = false;
+            } elseif ($inherited === false) {
                 if (is_resource($server)) {
                     fclose($server); // already closed in a respawned worker
                 }
@@ -386,6 +429,9 @@ class Server
             } // inherited socket: the workers share its queue
         }
         stream_set_blocking($server, false);
+        foreach ($this->starting as $fn) {
+            $fn($this);
+        }
         // graceful shutdown: SIGTERM/SIGINT stop accepting, finish the requests in progress, then return;
         // SIGHUP (single process) also hands the socket to a fresh copy of the program (zero-downtime reload)
         __sig_watch();
@@ -418,6 +464,9 @@ class Server
             foreach ($this->conns as $id => $c) {
                 $read[$id] = $c->sock;
             }
+            foreach ($this->watched as $i => [$stream]) {
+                $read["w$i"] = $stream;
+            }
             $w = $e = null;
             $wait = 1.0;
             foreach ($this->timers as [$at]) {
@@ -435,6 +484,11 @@ class Server
                 }
             }
             foreach ($read as $id => $sock) {
+                if (is_string($id) && $id !== 'srv') {
+                    [$stream, $fn] = $this->watched[(int)substr($id, 1)];
+                    $this->guard(fn () => $fn($stream));
+                    continue;
+                }
                 if ($id === 'srv') {
                     $c = @stream_socket_accept($server, 0, $peer);
                     if ($c !== false) {
@@ -466,7 +520,7 @@ class Server
             foreach ($this->timers as $i => [$at, $every, $fn]) {
                 if ($at <= $now) {
                     $this->timers[$i][0] = $now + $every;
-                    $fn();
+                    $this->guard($fn);
                 }
             }
             $t = time();
@@ -478,6 +532,9 @@ class Server
         }
         foreach ($this->conns as $c) {
             $this->drop($c, 1001);
+        }
+        foreach ($this->stopping as $fn) {
+            $this->guard(fn () => $fn($this));
         }
         if ($reload && !__listen_reexec($server)) {
             fwrite(STDERR, "phpn http: reload failed (exec), stopping\n");
@@ -514,6 +571,9 @@ class Server
             $fn();
         } catch (\Throwable $e) {
             fwrite(STDERR, get_class($e) . ': ' . $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
+        }
+        if (self::$terminating) {
+            self::terminate();
         }
     }
 
