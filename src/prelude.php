@@ -9,6 +9,7 @@ interface IteratorAggregate extends Traversable {}
 interface ArrayAccess {}
 interface Countable {}
 interface JsonSerializable {}
+interface Serializable {}
 interface UnitEnum {}
 interface BackedEnum extends UnitEnum {}
 interface Throwable extends Stringable {}

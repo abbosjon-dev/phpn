@@ -12,10 +12,11 @@ and the outputs are compared byte for byte.
 | Functions | default values, `&$ref`, `...$variadic`, named arguments, `static`, `global`, recursion |
 | Closures | `function() use ($x)`, `fn($x) => ...`, first-class callable `f(...)`, `[$obj, 'method']` |
 | Arrays | literals, `[...$a]`, destructuring, `list()`, references `$a = &$b` |
-| Strings | interpolation `"{$a['k']}"`, heredoc/nowdoc, `\n \x41 \u{1F600}` |
+| Strings | interpolation `"{$a['k']}"`, heredoc/nowdoc, `\n \x41 \u{1F600}`, offset writes `$s[3] = 'x'` |
 | Classes | `abstract`, `final`, `interface`, `readonly`, typed properties, constructor promotion, `self/parent/static::`, anonymous classes, `clone`/`__clone`, `?->`, `Foo::class` |
 | Magic methods | `__toString`, `__get/__set/__isset/__unset`, `__call/__callStatic`, `__invoke`, `__destruct` |
-| Interfaces | `Iterator`, `IteratorAggregate`, `ArrayAccess`, `Countable`, `JsonSerializable` |
+| Interfaces | `Iterator`, `IteratorAggregate`, `ArrayAccess` (also `$this[] = ...` inside the class), `Countable`, `JsonSerializable` |
+| SPL classes | `ArrayIterator`, `ArrayObject`, `IteratorIterator`, `EmptyIterator`, `SplObjectStorage` |
 | Namespaces | `namespace A\B;` and the `{ }` form, `use`, `use function/const`, grouped `use A\{B, C}` |
 | Exceptions | `try/catch/finally`, `catch (A \| B $e)`, `throw` as an expression, `getPrevious()`, SPL hierarchy |
 | Traits | `use A, B { A::f insteadof B; B::f as g; }`, abstract/static methods |

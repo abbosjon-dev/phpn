@@ -176,7 +176,9 @@ trait ClassGen
                 if (!$ex['static'] && $m->static) {
                     $this->error("Cannot make non static method {$ex['decl']->name()}::{$ex['name']}() static in class {$d->name}", $m);
                 }
-                if ($m->vis > $ex['vis']) {
+                // constructors may narrow visibility unless the parent one is abstract or from an interface
+                $ctorFree = $lc === '__construct' && empty($ex['abstract']) && !$ex['decl']->isInterface();
+                if ($m->vis > $ex['vis'] && !$ctorFree) {
                     $this->error("Access level to {$d->name}::{$m->name}() must be " . A\Vis::name($ex['vis'])
                         . " (as in class {$ex['decl']->name()})" . ($ex['vis'] === A\Vis::PROTECTED ? ' or weaker' : ''), $m);
                 }
@@ -442,7 +444,42 @@ trait ClassGen
         return [$this->paramTables[$key], count($params)];
     }
 
+    /**
+     * Package code (CodeGen::$lenientFiles): a method phpn cannot compile — it names a class, function or constant
+     * that does not exist (code for another PHP version or an extension) or uses something the compiler does not
+     * support — becomes a stub that throws Error when called, as PHP would only fail when the code runs.
+     */
     private function genMethod(ClassInfo $c, A\MethodDecl $m): void
+    {
+        if (!isset($this->lenientFiles[$m->fileIdx])) {
+            $this->genMethodBody($c, $m);
+            return;
+        }
+        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack];
+        $np = count($this->protos);
+        $nd = count($this->defs);
+        try {
+            $this->genMethodBody($c, $m);
+        } catch (\Phpn\CompileError $e) {
+            [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack] = $saved;
+            $fn = $c->methods[strtolower($m->name)]['cfn'];
+            $sig = "static Value $fn(Value this_, PClass *called_, int argc, Value *argv)";
+            foreach (['protos' => $np, 'defs' => $nd] as $list => $from) {
+                for ($i = count($this->$list) - 1; $i >= $from; $i--) {
+                    if (str_starts_with($this->$list[$i], $sig)) {
+                        array_splice($this->$list, $i, 1);
+                    }
+                }
+            }
+            $where = $c->name() . '::' . $m->name . '()';
+            $this->stubbed[] = "$where: " . $e->getMessage();
+            $this->protos[] = "$sig;";
+            $this->defs[] = "$sig {\n    (void)this_; (void)called_; (void)argc; (void)argv;\n"
+                . '    phpn_throwf(&cls_Error, "%s", ' . $this->cStr("$where cannot be used in a phpn build: " . $e->getMessage()) . ");\n}\n";
+        }
+    }
+
+    private function genMethodBody(ClassInfo $c, A\MethodDecl $m): void
     {
         $info = $c->methods[strtolower($m->name)];
         $fn = $info['cfn'];
@@ -466,6 +503,9 @@ trait ClassGen
         foreach ($m->params as $i => $p) {
             if ($p->name === 'this') {
                 $this->error('Cannot use $this as parameter', $p);
+            }
+            if ($p->variadic && $p->byRef) {
+                $this->error('Variadic by-reference parameters are not supported yet', $p);
             }
             $names[] = $p->name;
             if ($p->byRef) {

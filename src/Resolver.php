@@ -243,6 +243,9 @@ final class IncludeExpander
     /** @var array<string, int> */
     private array $onceIds = [];
 
+    /** files where an include whose path is not known at compile time throws Error at run time instead (package code) */
+    public ?\Closure $lenient = null;
+
     public function __construct(private readonly \Closure $parse)
     {
     }
@@ -310,7 +313,24 @@ final class IncludeExpander
         if (!$node instanceof A\Include_) {
             return $node;
         }
-        $rel = $this->evalPath($node->path, $file);
+        try {
+            $rel = $this->evalPath($node->path, $file);
+        } catch (CompileError $e) {
+            if ($this->lenient === null || !($this->lenient)(realpath($file) ?: $file)) {
+                throw $e;
+            }
+            $t = new A\Throw_(new A\New_('Error', [new A\Arg(new A\StrLit("{$node->kind}: the path is computed at run time, which a phpn build does not support"))]));
+            self::setFileIdx($t, $node->fileIdx);
+            $t->line = $node->line;
+            return $t;
+        }
+        if (preg_match('#(^|/)vendor/autoload\.php$#', $rel)) {
+            // Composer's runtime autoloader: phpn resolves package classes at compile time instead (Packages)
+            $b = new A\IncludeBlock([], null, $rel, true);
+            $b->line = $node->line;
+            $b->fileIdx = $node->fileIdx;
+            return $b;
+        }
         $candidates = $rel !== '' && $rel[0] === '/' ? [$rel] : [$dir . '/' . $rel, getcwd() . '/' . $rel];
         $found = null;
         foreach ($candidates as $c) {

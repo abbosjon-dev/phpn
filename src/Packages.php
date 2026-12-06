@@ -7,7 +7,7 @@ namespace Phpn;
 use Phpn\Ast as A;
 
 /**
- * Packages and compile-time autoload.
+ * Compile-time autoload for a project and its packages (the package manager itself: src/Pkg/Manager.php).
  *
  * Project root — the first directory, walking up from the program file, that contains phpn.json (or composer.json).
  *
@@ -16,23 +16,30 @@ use Phpn\Ast as A;
  *     "name": "acme/shop",
  *     "autoload": { "psr-4": { "App\\": "src/" }, "files": ["src/helpers.php"] },
  *     "require": {
+ *       "brick/math":  "^0.12",
  *       "acme/utils":  { "path": "../utils" },
  *       "vendor/lib":  { "git": "https://github.com/vendor/lib.git", "ref": "v1.2.0" }
  *     }
  *   }
  *
- * `phpn install` fetches dependencies into vendor/<name>/ (recursively) and writes phpn.lock.
- * At compile time: class names used in the code but not declared are mapped to files via PSR-4
- * and those files are added to the program (a static variant of PHP's autoload — no lookup at runtime).
- * A Composer-installed vendor/ (vendor/composer/autoload_psr4.php) is read as well.
+ * `phpn install` / `phpn add` put dependencies into vendor/<name>/ and write phpn.lock (docs/tools/packages.md).
+ * At compile time every package's autoload rules (psr-4, psr-0, classmap, files) are read from its composer.json /
+ * phpn.json; class names used in the code but not declared are mapped to files and those files are added to the
+ * program — a static variant of PHP's autoload, no lookup at run time. A Composer-installed vendor/ works the same way.
  */
 final class Packages
 {
     /** @var array<string, string[]> namespace prefix => directories */
     public array $psr4 = [];
-    /** @var string[] files that are always included (autoload.files) */
+    /** @var array<string, string[]> PSR-0 prefix => directories ('' = fallback) */
+    public array $psr0 = [];
+    /** @var array<string, string> lowercase class name => file (autoload.classmap) */
+    public array $classmap = [];
+    /** @var string[] files that are always included (autoload.files), dependencies first */
     public array $files = [];
     public ?string $root = null;
+    /** @var string[] real paths of installed package directories */
+    public array $packageDirs = [];
 
     public static function forFile(string $file): self
     {
@@ -49,28 +56,57 @@ final class Packages
             }
             $dir = $up;
         }
-        $p->loadPackage($p->root);
-        // installed with phpn install
+        // installed packages (phpn install / composer install), dependencies before their dependents so that
+        // autoload.files run in the same order as with Composer
+        $pkgs = [];
         foreach (glob($p->root . '/vendor/*/*', GLOB_ONLYDIR) ?: [] as $pkg) {
             if (is_file("$pkg/phpn.json") || is_file("$pkg/composer.json")) {
-                $p->loadPackage($pkg);
+                try {
+                    $m = self::readManifest($pkg);
+                } catch (CompileError) {
+                    continue;
+                }
+                $name = strtolower((string)($m['name'] ?? basename(dirname($pkg)) . '/' . basename($pkg)));
+                $pkgs[$name] = [$pkg, $m];
             }
         }
-        // installed with composer install
-        $cmp = $p->root . '/vendor/composer/autoload_psr4.php';
-        if (is_file($cmp)) {
-            foreach ((static fn () => require $cmp)() as $prefix => $dirs) {
-                foreach ((array)$dirs as $d) {
-                    $p->addPsr4($prefix, $d);
-                }
+        ksort($pkgs);
+        $done = [];
+        $visit = function (string $name) use (&$visit, &$done, $pkgs, $p): void {
+            if (isset($done[$name]) || !isset($pkgs[$name])) {
+                return;
             }
-            $cf = $p->root . '/vendor/composer/autoload_files.php';
-            if (is_file($cf)) {
-                foreach ((static fn () => require $cf)() as $f) {
-                    $p->files[] = $f;
-                }
+            $done[$name] = true;
+            foreach (array_keys($pkgs[$name][1]['require'] ?? []) as $dep) {
+                $visit(strtolower((string)$dep));
+            }
+            [$dir, $m] = $pkgs[$name];
+            $p->packageDirs[] = realpath($dir) ?: $dir;
+            $p->loadAutoload($dir, $m);
+        };
+        foreach (array_keys($pkgs) as $name) {
+            $visit($name);
+        }
+        // composer install also writes the merged maps (covers packages without a composer.json)
+        $vendor = $p->root . '/vendor/composer';
+        $load = static fn (string $f): array => is_file($f) ? (array)(static fn () => require $f)() : [];
+        foreach ($load("$vendor/autoload_psr4.php") as $prefix => $dirs) {
+            foreach ((array)$dirs as $d) {
+                $p->addDir($p->psr4, (string)$prefix, $d);
             }
         }
+        foreach ($load("$vendor/autoload_namespaces.php") as $prefix => $dirs) {
+            foreach ((array)$dirs as $d) {
+                $p->addDir($p->psr0, (string)$prefix, $d);
+            }
+        }
+        foreach ($load("$vendor/autoload_classmap.php") as $class => $f) {
+            $p->classmap[strtolower(ltrim((string)$class, '\\'))] ??= realpath($f) ?: $f;
+        }
+        foreach ($load("$vendor/autoload_files.php") as $f) {
+            $p->files[] = realpath($f) ?: $f;
+        }
+        $p->loadAutoload($p->root, self::readManifest($p->root));
         $p->files = array_values(array_unique($p->files));
         return $p;
     }
@@ -85,36 +121,115 @@ final class Packages
         return $data;
     }
 
-    private function loadPackage(string $dir): void
+    private function loadAutoload(string $dir, array $m): void
     {
-        $m = self::readManifest($dir);
-        foreach ($m['autoload']['psr-4'] ?? [] as $prefix => $dirs) {
+        $a = $m['autoload'] ?? [];
+        foreach ($a['psr-4'] ?? [] as $prefix => $dirs) {
             foreach ((array)$dirs as $d) {
-                $this->addPsr4($prefix, $dir . '/' . $d);
+                $this->addDir($this->psr4, (string)$prefix, $dir . '/' . $d);
             }
         }
-        foreach ($m['autoload']['files'] ?? [] as $f) {
+        foreach ($a['psr-0'] ?? [] as $prefix => $dirs) {
+            foreach ((array)$dirs as $d) {
+                $this->addDir($this->psr0, (string)$prefix, $dir . '/' . $d);
+            }
+        }
+        foreach ($a['classmap'] ?? [] as $path) {
+            foreach (self::scanClasses("$dir/$path") as $class => $f) {
+                $this->classmap[$class] ??= $f;
+            }
+        }
+        foreach ($a['files'] ?? [] as $f) {
             $this->files[] = realpath("$dir/$f") ?: "$dir/$f";
         }
     }
 
-    private function addPsr4(string $prefix, string $dir): void
+    private function addDir(array &$map, string $prefix, string $dir): void
     {
         $prefix = trim($prefix, '\\');
-        $real = realpath($dir) ?: $dir;
-        if (!in_array($real, $this->psr4[$prefix] ?? [], true)) {
-            $this->psr4[$prefix][] = $real;
+        $real = realpath($dir) ?: rtrim($dir, '/');
+        if (!in_array($real, $map[$prefix] ?? [], true)) {
+            $map[$prefix][] = $real;
         }
     }
 
-    /** PSR-4: App\Models\User -> <src>/Models/User.php */
+    /**
+     * Classes, interfaces, traits and enums declared in a file or (recursively) in the .php/.inc files of a directory.
+     * @return array<string, string> lowercase fully-qualified name => real path
+     */
+    public static function scanClasses(string $path): array
+    {
+        $files = [];
+        if (is_file($path)) {
+            $files[] = $path;
+        } elseif (is_dir($path)) {
+            $it = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($path, \FilesystemIterator::SKIP_DOTS));
+            foreach ($it as $f) {
+                if (preg_match('/\.(php|inc)$/', $f->getFilename())) {
+                    $files[] = $f->getPathname();
+                }
+            }
+            sort($files);
+        }
+        $out = [];
+        foreach ($files as $f) {
+            $real = realpath($f) ?: $f;
+            $tokens = array_values(array_filter(
+                token_get_all((string)file_get_contents($f)),
+                fn ($t) => !is_array($t) || !in_array($t[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true),
+            ));
+            $ns = '';
+            $n = count($tokens);
+            for ($i = 0; $i < $n; $i++) {
+                $t = $tokens[$i];
+                if (!is_array($t)) {
+                    continue;
+                }
+                if ($t[0] === T_NAMESPACE) {
+                    $next = $tokens[$i + 1] ?? null;
+                    $ns = is_array($next) && in_array($next[0], [T_STRING, T_NAME_QUALIFIED], true) ? $next[1] : '';
+                } elseif (in_array($t[0], [T_CLASS, T_INTERFACE, T_TRAIT, T_ENUM], true)) {
+                    $prev = $tokens[$i - 1] ?? null;
+                    $next = $tokens[$i + 1] ?? null;
+                    // not ::class or new class
+                    if (is_array($prev) && in_array($prev[0], [T_DOUBLE_COLON, T_NEW], true)) {
+                        continue;
+                    }
+                    if (is_array($next) && $next[0] === T_STRING) {
+                        $out[strtolower(($ns !== '' ? $ns . '\\' : '') . $next[1])] ??= $real;
+                    }
+                }
+            }
+        }
+        return $out;
+    }
+
+    /** Whether a source file belongs to an installed package (vendor/ or a path dependency), not to the project */
+    public function isPackageFile(string $file): bool
+    {
+        if ($this->root !== null && str_starts_with($file, $this->root . '/vendor/')) {
+            return true;
+        }
+        foreach ($this->packageDirs as $d) {
+            if (str_starts_with($file, $d . '/')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** classmap, then PSR-4 (longest prefix wins), then PSR-0 */
     public function resolveClass(string $class): ?string
     {
         $class = ltrim($class, '\\');
+        $lc = strtolower($class);
+        if (isset($this->classmap[$lc]) && is_file($this->classmap[$lc])) {
+            return $this->classmap[$lc];
+        }
         $best = null;
         foreach ($this->psr4 as $prefix => $dirs) {
-            $isMatch = $prefix === '' || str_starts_with(strtolower($class), strtolower($prefix) . '\\');
-            if (!$isMatch) {
+            $prefix = (string)$prefix;
+            if ($prefix !== '' && !str_starts_with($lc, strtolower($prefix) . '\\')) {
                 continue;
             }
             $rel = str_replace('\\', '/', $prefix === '' ? $class : substr($class, strlen($prefix) + 1)) . '.php';
@@ -124,7 +239,25 @@ final class Packages
                 }
             }
         }
-        return $best[1] ?? null;
+        if ($best !== null) {
+            return $best[1];
+        }
+        // PSR-0: Vendor\Pkg\Class_Name -> Vendor/Pkg/Class/Name.php, Vendor_Pkg_Class -> Vendor/Pkg/Class.php
+        $pos = strrpos($class, '\\');
+        $rel = ($pos === false
+            ? str_replace('_', '/', $class)
+            : str_replace('\\', '/', substr($class, 0, $pos)) . '/' . str_replace('_', '/', substr($class, $pos + 1))) . '.php';
+        foreach ($this->psr0 as $prefix => $dirs) {
+            if ((string)$prefix !== '' && !str_starts_with($class, (string)$prefix)) {
+                continue;
+            }
+            foreach ($dirs as $d) {
+                if (is_file("$d/$rel")) {
+                    return realpath("$d/$rel");
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -186,77 +319,158 @@ final class Packages
         return $out;
     }
 
-    /* ======================= phpn install ======================= */
 
-    /** @return string[] log of actions performed */
-    public static function install(string $root, bool $verbose = false): array
+    /**
+     * Compile-time folding of the feature checks libraries wrap around optional code, so the code for a PHP version
+     * or extension that is not there is neither compiled nor followed by the autoload:
+     *   if (!function_exists('mb_strlen')) { function mb_strlen(...) {...} }     (removed: phpn has mb_strlen)
+     *   if (\PHP_VERSION_ID >= 80000) { return require __DIR__.'/bootstrap80.php'; }
+     *   if (extension_loaded('gmp')) {...} else {...}
+     * function_exists() folds only for functions phpn implements (true); everything else stays a run-time check.
+     * The results equal what the checks return at run time in the built program.
+     * @param A\Stmt[] $stmts
+     * @return A\Stmt[]
+     */
+    public static function prune(array $stmts): array
     {
-        $log = [];
-        $lock = [];
-        $queue = [[$root, self::readManifest($root)]];
-        $seen = [];
-        while ($queue) {
-            [$dir, $manifest] = array_shift($queue);
-            foreach ($manifest['require'] ?? [] as $name => $spec) {
-                if (isset($seen[$name]) || $name === 'php' || str_starts_with($name, 'ext-')) {
+        $out = [];
+        $returned = false;
+        foreach ($stmts as $s) {
+            if ($returned) {
+                // unreachable after a return; top-level declarations are still hoisted, as in PHP
+                if ($s instanceof A\FunctionDecl || $s instanceof A\ClassDecl) {
+                    self::pruneInside($s);
+                    $out[] = $s;
+                }
+                continue;
+            }
+            if ($s instanceof A\If_) {
+                $v = self::fold($s->cond);
+                if ($v === true) {
+                    array_push($out, ...self::prune($s->then));
+                    $returned = $out !== [] && end($out) instanceof A\Return_;
                     continue;
                 }
-                $seen[$name] = true;
-                if (!preg_match('#^[a-z0-9_.-]+/[a-z0-9_.-]+$#i', $name)) {
-                    throw new CompileError("invalid package name: $name (expected: vendor/name)");
+                if ($v === false) {
+                    if ($s->elseifs) {
+                        [$cond, $body] = array_shift($s->elseifs);
+                        $n = new A\If_($cond, $body, $s->elseifs, $s->else);
+                        $n->line = $s->line;
+                        $n->fileIdx = $s->fileIdx;
+                        array_push($out, ...self::prune([$n]));
+                    } elseif ($s->else !== null) {
+                        array_push($out, ...self::prune($s->else));
+                    }
+                    $returned = $out !== [] && end($out) instanceof A\Return_;
+                    continue;
                 }
-                if (!is_array($spec)) {
-                    throw new CompileError("$name: only {\"path\": ...} or {\"git\": ..., \"ref\": ...} is supported (no Packagist yet)");
-                }
-                $target = "$root/vendor/$name";
-                @mkdir(dirname($target), 0777, true);
-                if (isset($spec['path'])) {
-                    $src = realpath(str_starts_with($spec['path'], '/') ? $spec['path'] : "$dir/{$spec['path']}");
-                    if ($src === false) {
-                        throw new CompileError("$name: directory not found: {$spec['path']}");
-                    }
-                    if (is_link($target) || is_file($target)) {
-                        unlink($target);
-                    } elseif (is_dir($target)) {
-                        exec('rm -rf ' . escapeshellarg($target));
-                    }
-                    symlink($src, $target);
-                    $lock[$name] = ['path' => $src];
-                    $log[] = "  + $name  (path: $src)";
-                } elseif (isset($spec['git'])) {
-                    $ref = $spec['ref'] ?? null;
-                    if (!is_dir("$target/.git")) {
-                        if (is_link($target)) {
-                            unlink($target);
-                        }
-                        self::sh(array_merge(['git', 'clone', '--quiet'], $ref ? [] : ['--depth', '1'], [$spec['git'], $target]), "$name: git clone");
-                    } else {
-                        self::sh(['git', '-C', $target, 'fetch', '--quiet', '--tags', 'origin'], "$name: git fetch");
-                    }
-                    if ($ref) {
-                        self::sh(['git', '-C', $target, '-c', 'advice.detachedHead=false', 'checkout', '--quiet', $ref], "$name: git checkout $ref");
-                    }
-                    $commit = trim((string)shell_exec('git -C ' . escapeshellarg($target) . ' rev-parse HEAD'));
-                    $lock[$name] = ['git' => $spec['git'], 'ref' => $ref, 'commit' => $commit];
-                    $log[] = "  + $name  ($spec[git]" . ($ref ? "@$ref" : '') . ', ' . substr($commit, 0, 8) . ')';
+            }
+            self::pruneInside($s);
+            $out[] = $s;
+            $returned = $s instanceof A\Return_;
+        }
+        return $out;
+    }
+
+    private static function pruneInside(A\Node $node): void
+    {
+        foreach (get_object_vars($node) as $k => $v) {
+            if ($v instanceof A\Node) {
+                self::pruneInside($v);
+            } elseif (is_array($v) && $v !== []) {
+                if (array_is_list($v) && $v[0] instanceof A\Stmt) {
+                    $node->$k = self::prune($v);
                 } else {
-                    throw new CompileError("$name: neither \"path\" nor \"git\" specified");
-                }
-                if (is_file("$target/phpn.json") || is_file("$target/composer.json")) {
-                    $queue[] = [$target, self::readManifest($target)];
+                    foreach ($v as $i => $x) {
+                        if ($x instanceof A\Node) {
+                            self::pruneInside($x);
+                        } elseif (is_array($x)) {
+                            // elseifs: [cond, stmts]
+                            foreach ($x as $j => $y) {
+                                if (is_array($y) && $y !== [] && array_is_list($y) && $y[0] instanceof A\Stmt) {
+                                    $v[$i][$j] = self::prune($y);
+                                } elseif ($y instanceof A\Node) {
+                                    self::pruneInside($y);
+                                }
+                            }
+                            $node->$k = $v;
+                        }
+                    }
                 }
             }
         }
-        ksort($lock);
-        file_put_contents("$root/phpn.lock", json_encode(['packages' => $lock], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
-        return $log;
     }
 
-    private static function sh(array $cmd, string $what): void
+    /** true / false when $e is known at compile time, null otherwise */
+    private static function fold(A\Expr $e): ?bool
     {
-        exec(implode(' ', array_map('escapeshellarg', $cmd)) . ' 2>&1', $out, $code);
-        if ($code !== 0) {
-            throw new CompileError("$what failed:\n" . implode("\n", $out));
+        if ($e instanceof A\BoolLit) {
+            return $e->value;
         }
+        if ($e instanceof A\Unary && $e->op === '!') {
+            $v = self::fold($e->expr);
+            return $v === null ? null : !$v;
+        }
+        if ($e instanceof A\Binary && in_array(strtolower($e->op), ['&&', '||', 'and', 'or'], true)) {
+            $l = self::fold($e->left);
+            $r = self::fold($e->right);
+            $and = in_array(strtolower($e->op), ['&&', 'and'], true);
+            if ($and) {
+                return $l === false || $r === false ? false : ($l === true && $r === true ? true : null);
+            }
+            return $l === true || $r === true ? true : ($l === false && $r === false ? false : null);
+        }
+        if ($e instanceof A\Binary && in_array($e->op, ['>=', '>', '<', '<=', '==', '===', '!=', '!=='], true)) {
+            $l = self::intConst($e->left);
+            $r = self::intConst($e->right);
+            if ($l === null || $r === null) {
+                return null;
+            }
+            return match ($e->op) {
+                '>=' => $l >= $r, '>' => $l > $r, '<' => $l < $r, '<=' => $l <= $r, '==', '===' => $l === $r, default => $l !== $r,
+            };
+        }
+        if ($e instanceof A\Call && count($e->args) === 1 && $e->args[0]->value instanceof A\StrLit) {
+            $fn = strtolower(ltrim($e->fallback ?? $e->name, '\\'));
+            $arg = strtolower(ltrim($e->args[0]->value->value, '\\'));
+            if ($fn === 'defined') {
+                return isset(Compiler\Builtins::CONSTANTS[ltrim($e->args[0]->value->value, '\\')]) ? true : null;
+            }
+            if ($fn === 'extension_loaded') {
+                return Compiler\Builtins::hasExtension($arg);
+            }
+            if ($fn === 'function_exists') {
+                $b = Compiler\Builtins::resolve($arg);
+                return isset(Compiler\Builtins::FUNCS[$b]) || isset(Compiler\Builtins::REF_FUNCS[$b]) || in_array($b, ['assert', 'extension_loaded'], true)
+                    ? true : null;
+            }
+        }
+        return null;
+    }
+
+    private static function intConst(A\Expr $e): ?int
+    {
+        if ($e instanceof A\IntLit) {
+            return $e->value;
+        }
+        if ($e instanceof A\ConstFetch) {
+            $n = ltrim($e->fallback ?? $e->name, '\\');
+            if ($n === 'PHP_VERSION_ID' || ltrim($e->name, '\\') === 'PHP_VERSION_ID') {
+                return 80300;
+            }
+            if ($n === 'PHP_MAJOR_VERSION') {
+                return 8;
+            }
+            if ($n === 'PHP_MINOR_VERSION') {
+                return 3;
+            }
+        }
+        return null;
+    }
+
+    /** `phpn install` (kept for callers of the old API): see Pkg\Manager */
+    public static function install(string $root): array
+    {
+        return (new Pkg\Manager($root))->install();
     }
 }

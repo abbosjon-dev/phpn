@@ -402,11 +402,11 @@ static inline Value *phpn_dim_append_w(Value *base) {
 }
 /* $x[k] = v / $x[] = v (array or ArrayAccess object) */
 static inline Value phpn_dim_assign(Value *base, Value key, Value v) {
-    if (base->t != T_OBJECT) return phpn_assign(phpn_dim_w(base, key), v);
+    if (base->t != T_OBJECT && base->t != T_STRING) return phpn_assign(phpn_dim_w(base, key), v);
     return phpn_dim_assign_slow(base, key, v, false);
 }
 static inline Value phpn_dim_append_assign(Value *base, Value v) {
-    if (base->t != T_OBJECT) return phpn_assign(phpn_dim_append_w(base), v);
+    if (base->t != T_OBJECT && base->t != T_STRING) return phpn_assign(phpn_dim_append_w(base), v);
     return phpn_dim_assign_slow(base, PHPN_NULL, v, true);
 }
 bool phpn_isset_dim(Value base, Value key);
