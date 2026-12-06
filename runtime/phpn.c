@@ -166,11 +166,37 @@ Value phpn_str_cstr(const char *s) { return phpn_str(s, strlen(s)); }
 
 /* ================= arrays ================= */
 
+/* string key hash: 8 bytes per step (the former FNV-1a took one multiply per byte), then a final avalanche so the
+ * low bits used for the index slot depend on every byte. Only used inside this process: iteration order is the
+ * insertion order and never depends on it. */
 static inline uint64_t hash_bytes(const char *s, size_t n) {
-    uint64_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
+    const uint64_t K = 0x9E3779B97F4A7C15ULL;
+    uint64_t h = 0x243F6A8885A308D3ULL ^ ((uint64_t)n * K);
+    size_t len = n;
+    while (len >= 8) {
+        uint64_t w;
+        memcpy(&w, s, 8);
+        h = (h ^ w) * K;
+        h ^= h >> 29;
+        s += 8;
+        len -= 8;
+    }
+    if (len >= 4) {
+        uint32_t a, b;
+        memcpy(&a, s, 4);
+        memcpy(&b, s + len - 4, 4);
+        h = (h ^ ((uint64_t)a << 32 | b)) * K;
+    } else if (len) {
+        uint64_t w = (uint64_t)(unsigned char)s[0] << 16 | (uint64_t)(unsigned char)s[len >> 1] << 8 | (unsigned char)s[len - 1];
+        h = (h ^ w) * K;
+    }
+    h ^= h >> 31;
+    h *= 0xBF58476D1CE4E5B9ULL;
+    h ^= h >> 27;
     return h | 1; /* no need to distinguish from int hashes, but must not be 0 */
 }
+
+uint64_t phpn_hash_str(const char *s, size_t n) { return hash_bytes(s, n); }
 
 static inline uint64_t hash_int(int64_t i) {
     uint64_t x = (uint64_t)i;
@@ -405,6 +431,13 @@ bool phpn_arr_del(PArr *a, Value key) {
 
 void phpn_lit_set(Value *arr, Value key, Value val) { phpn_arr_set(arr->a, key, val); }
 void phpn_lit_push(Value *arr, Value val) { phpn_arr_push(arr->a, val); }
+/* ['name' => v]: a constant string key with its precomputed hash (see phpn_dim_get_k) */
+void phpn_lit_set_k(Value *arr, Value key, uint64_t h, Value val) {
+    PArr *a = arr->a;
+    PEntry *e = a->packed ? NULL : arr_find(a, key, h);
+    if (e) e->val = val;
+    else arr_insert(a, key, h, val);
+}
 void phpn_lit_spread(Value *arr, Value src) {
     if (src.t != T_ARRAY) phpn_throwf(&cls_Error, "Only arrays can be unpacked");
     PArr *s = src.a;
@@ -743,6 +776,133 @@ double phpn_to_float(Value v) {
     }
 }
 
+/* ---- exact decimal rounding of doubles (no snprintf/strtod) ----
+ * printf's "%.*f" / "%.*e" round the exact binary value of a double to the requested decimal digits (ties to even);
+ * strtod rounds a decimal correctly. Both are slow in glibc (multi-precision arithmetic for every call). For the
+ * common magnitudes the same results come from 128-bit integer arithmetic: a double is m * 2^q with m < 2^53, so
+ * x * 10^s = m * 5^s * 2^(q+s) is an exact integer product followed by an exact shift. The functions return false
+ * when the value is out of their range, and the callers then use snprintf/strtod as before. */
+#ifdef __SIZEOF_INT128__
+static const uint64_t pow5_u64[28] = {1ULL, 5ULL, 25ULL, 125ULL, 625ULL, 3125ULL, 15625ULL, 78125ULL, 390625ULL, 1953125ULL,
+    9765625ULL, 48828125ULL, 244140625ULL, 1220703125ULL, 6103515625ULL, 30517578125ULL, 152587890625ULL, 762939453125ULL,
+    3814697265625ULL, 19073486328125ULL, 95367431640625ULL, 476837158203125ULL, 2384185791015625ULL,
+    11920928955078125ULL, 59604644775390625ULL, 298023223876953125ULL, 1490116119384765625ULL, 7450580596923828125ULL};
+#endif
+static const double pow10_exact[23] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+
+/* *out = x * 10^s rounded to an integer, ties to even, and *flr = the same value rounded down (x > 0 finite);
+ * false if |s| > 27 or the result is >= 2^64 */
+static bool dec_scale(double x, int s, uint64_t *out, uint64_t *flr) {
+#ifdef __SIZEOF_INT128__
+    typedef unsigned __int128 u128;
+    if (s > 27 || s < -27 || !(x > 0) || isinf(x)) return false;
+    int e;
+    double fr = frexp(x, &e);
+    uint64_t m = (uint64_t)ldexp(fr, 53); /* exact: x = m * 2^(e-53) */
+    int q = e - 53;
+    if (s >= 0) {
+        u128 p = (u128)m * pow5_u64[s];
+        int sh = q + s;
+        if (sh >= 0) {
+            if (sh >= 64 || (p >> (64 - sh)) != 0) return false;
+            p <<= sh;
+            if (p >> 64) return false;
+            *out = *flr = (uint64_t)p;
+            return true;
+        }
+        int r = -sh;
+        if (r >= 120) { *out = *flr = 0; return true; } /* p < 2^117: the value is below 0.5 */
+        u128 n = p >> r, rem = p - (n << r), half = (u128)1 << (r - 1);
+        if (n >> 64) return false;
+        *flr = (uint64_t)n;
+        if (rem > half || (rem == half && (n & 1))) n++;
+        if (n >> 64) return false;
+        *out = (uint64_t)n;
+        return true;
+    }
+    int t = -s;
+    if (q > 70) return false;
+    u128 a = q >= 0 ? (u128)m << q : (u128)m;
+    int dsh = t + (q < 0 ? -q : 0);
+    if (dsh > 62) {
+        /* the value is m / 2^dsh / 5^t with dsh > 62: below 2^53 / 2^63 < 0.5 unless q >= 0 (then dsh = t <= 27) */
+        *out = *flr = 0;
+        return true;
+    }
+    u128 d = (u128)pow5_u64[t] << dsh;
+    u128 n = a / d, rem = a - n * d;
+    if (n >> 64) return false;
+    *flr = (uint64_t)n;
+    if (2 * rem > d || (2 * rem == d && (n & 1))) n++;
+    if (n >> 64) return false;
+    *out = (uint64_t)n;
+    return true;
+#else
+    (void)x; (void)s; (void)out; (void)flr;
+    return false;
+#endif
+}
+
+bool phpn_dec_scale_round(double x, int s, uint64_t *out) {
+    uint64_t f;
+    return dec_scale(x, s, out, &f);
+}
+
+/* the double nearest to n * 10^k (what strtod gives for that decimal); false if not computable exactly here */
+bool phpn_dec_to_double(uint64_t n, int k, double *out) {
+    if (n > (1ULL << 53) || k > 22 || k < -22) return false;
+    double v = (double)n; /* exact */
+    *out = k >= 0 ? v * pow10_exact[k] : v / pow10_exact[-k]; /* one correctly rounded IEEE operation */
+    return true;
+}
+
+/* the digits of "%.*e" with `prec` decimals (x > 0 finite): x ~ *n * 10^(*e10 - prec), 10^prec <= *n < 10^(prec+1) */
+bool phpn_dec_digits(double x, int prec, uint64_t *n, int *e10) {
+    if (prec < 0 || prec > 18 || !(x > 0) || isinf(x)) return false;
+    int e = (int)floor(log10(x));
+    uint64_t lo = 1;
+    for (int i = 0; i < prec; i++) lo *= 10;
+    uint64_t hi = lo * 10;
+    /* log10() can be off by one next to a power of ten: the exponent is the one where the exact value (rounded
+     * down) has prec+1 digits; rounding may then carry into a new digit, as in printf ("9.996" -> "1.00e+01") */
+    for (int tries = 0; tries < 4; tries++) {
+        uint64_t v, f;
+        if (!dec_scale(x, prec - e, &v, &f)) return false;
+        if (f < lo) { e--; continue; }
+        if (f >= hi) { e++; continue; }
+        if (v == hi) { v = lo; e++; }
+        *n = v;
+        *e10 = e;
+        return true;
+    }
+    return false;
+}
+
+/* snprintf(buf, cap, "%.*f", prec, v) without printf for the common range (cap >= 48); returns the length written */
+size_t phpn_fmt_fixed(char *buf, size_t cap, double v, int prec) {
+    uint64_t n;
+    double a = fabs(v);
+    if (prec >= 0 && prec <= 19 && isfinite(v) && (a == 0 || phpn_dec_scale_round(a, prec, &n))) {
+        if (a == 0) n = 0;
+        char tmp[24];
+        int nd = 0;
+        do { tmp[nd++] = (char)('0' + n % 10); n /= 10; } while (n);
+        while (nd <= prec) tmp[nd++] = '0'; /* at least one digit before the point */
+        char *o = buf;
+        if (signbit(v)) *o++ = '-';
+        for (int i = nd - 1; i >= prec; i--) *o++ = tmp[i];
+        if (prec > 0) {
+            *o++ = '.';
+            for (int i = prec - 1; i >= 0; i--) *o++ = tmp[i];
+        }
+        *o = 0;
+        return (size_t)(o - buf);
+    }
+    int r = snprintf(buf, cap, "%.*f", prec, v);
+    return r < 0 ? 0 : (size_t)r >= cap ? cap - 1 : (size_t)r;
+}
+
 /* PHP float formatting: precision=14 (echo) or 17 (var_dump, shortest exact representation) */
 size_t phpn_fmt_double(char *out, double d, int precision) {
     if (isnan(d)) { strcpy(out, "NAN"); return 3; }
@@ -775,6 +935,34 @@ size_t phpn_fmt_double(char *out, double d, int precision) {
             for (int i = n - 1; i >= skip; i--) digits[nd++] = tmpd[i];
             goto format;
         }
+    }
+    /* the same digits as the snprintf/strtod path below, with exact integer arithmetic (see phpn_dec_digits) */
+    if (d >= 2.2250738585072014e-308 && precision >= 1 && precision <= 17) {
+        uint64_t n = 0;
+        int e10 = 0, p = precision == 17 ? 15 : precision;
+        bool ok = true;
+        for (;; p++) {
+            if (!phpn_dec_digits(d, p - 1, &n, &e10)) { ok = false; break; }
+            if (precision != 17 || p == 17) break;
+            double back;
+            if (!phpn_dec_to_double(n, e10 - (p - 1), &back)) {
+                char t2[40];
+                snprintf(t2, sizeof t2, "%llue%d", (unsigned long long)n, e10 - (p - 1));
+                back = strtod(t2, NULL);
+            }
+            if (back == d) break;
+        }
+        if (ok) {
+            char tmpd[24];
+            int n2 = 0;
+            while (n) { tmpd[n2++] = (char)('0' + n % 10); n /= 10; }
+            int skip = 0;
+            while (skip < n2 - 1 && tmpd[skip] == '0') skip++;
+            for (int i = n2 - 1; i >= skip; i--) digits[nd++] = tmpd[i];
+            decpt = e10 + 1;
+            goto format;
+        }
+        nd = 0;
     }
     char tmp[64];
     if (precision == 17) {
@@ -1309,7 +1497,7 @@ bool phpn_loose_eq_slow(Value a, Value b) {
     return phpn_cmp_slow(a, b) == 0;
 }
 
-bool phpn_strict_eq(Value a, Value b) {
+bool phpn_strict_eq_slow(Value a, Value b) {
     if (a.t != b.t) return false;
     switch (a.t) {
     case T_NULL: return true;
@@ -1451,7 +1639,7 @@ Value phpn_call_value(Value callee, int argc, Value *argv) {
     return phpn_invoke(c, argc, argv);
 }
 
-void phpn_argc_check(const char *fname, int argc, int min, int max) {
+void phpn_argc_fail(const char *fname, int argc, int min, int max) {
     if (argc < min)
         phpn_throwf(&cls_ArgumentCountError, "Too few arguments to function %s(), %d passed and %s %d expected",
                    fname, argc, min == max ? "exactly" : "at least", min);

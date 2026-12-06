@@ -94,7 +94,23 @@ static bool coerce(Value v, const PType *t, bool strict, Value *out) {
     return false;
 }
 
+/* Whether an object of a class matches a type depends only on the class (instanceof, __invoke), so the positive
+ * answers are kept in a small direct-mapped cache: interface and parent-class parameter types (`Shape $s`, the
+ * return type `static`) then cost one probe instead of walking the class and interface lists on every call. */
+static struct { const PType *t; const PClass *c; } obj_type_ok[512];
+
 static bool check(Value v, const PType *t, bool strict, Value *out) {
+    if (v.t == T_OBJECT) {
+        size_t i = (((uintptr_t)t >> 3) ^ ((uintptr_t)v.o->cls >> 4) * 31) & 511;
+        if (obj_type_ok[i].t == t && obj_type_ok[i].c == v.o->cls) { *out = v; return true; }
+        if (matches(v, t)) {
+            obj_type_ok[i].t = t;
+            obj_type_ok[i].c = v.o->cls;
+            *out = v;
+            return true;
+        }
+        return coerce(v, t, strict, out);
+    }
     if (matches(v, t)) { *out = v; return true; }
     return coerce(v, t, strict, out);
 }

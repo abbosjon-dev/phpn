@@ -1920,7 +1920,20 @@ static Value html_escape(Value sv, int64_t flags, bool double_encode, bool all, 
     Value out = phpn_str("", 0);
     size_t i = 0;
     (void)fn;
+    /* htmlspecialchars: runs of ASCII bytes other than & < > " ' are copied unchanged, at once (a string without
+     * any of them is returned as it is) */
+    bool runs = !all && !(flags & ENT_FLAG_DISALLOWED);
     while (i < n) {
+        if (runs) {
+            size_t j = i;
+            while (j < n && u[j] < 0x80 && u[j] != '&' && u[j] != '<' && u[j] != '>' && u[j] != '"' && u[j] != '\'') j++;
+            if (j == n && i == 0) return sv;
+            if (j > i) {
+                phpn_str_append_own(&out, s + i, j - i);
+                i = j;
+                continue;
+            }
+        }
         uint32_t cp;
         size_t adv;
         bool ok = html_next_char(u, n, i, &cp, &adv);

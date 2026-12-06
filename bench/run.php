@@ -244,7 +244,7 @@ $data = [
 file_put_contents($jsonOut, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
 
 echo "\n" . markdownTable($data) . "\n";
-echo "results: " . substr($jsonOut, strlen($root) + 1) . "\n";
+echo "results: " . (str_starts_with($jsonOut, "$root/") ? substr($jsonOut, strlen($root) + 1) : $jsonOut) . "\n";
 if ($chart) {
     renderChart($data, $pngOut);
 }
