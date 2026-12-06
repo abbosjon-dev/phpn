@@ -14,7 +14,7 @@ full `phpn check` runs in the background. It handles `.php` files and `.tpl` tem
 | Symbols | document outline (classes, members, functions, routes), workspace search | workspace search finds templates |
 | References, rename | functions, classes, methods, properties, variables | references from templates are listed |
 
-The unsupported-feature warnings cover `eval`, variable variables (`$$x`), `goto`, `include` with a computed path,
+The unsupported-feature warnings cover `eval`, `include` with a computed path,
 `compact`/`extract` (a performance hint), and PHP functions phpn does not provide.
 
 Settings: `PHPN_LSP_DEBOUNCE=0.5` sets the pause, in seconds, before the full check runs (default 1). The

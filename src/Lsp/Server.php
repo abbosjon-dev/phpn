@@ -420,10 +420,6 @@ final class Server
             }
             if ($tok->id === T_EVAL) {
                 $out[] = $this->diag($line, $col, 4, 'eval() is not supported: phpn compiles the program ahead of time', 2, $path, 'unsupported');
-            } elseif ($tok->text === '$' && $next !== null && ($next->id === T_VARIABLE || $next->text === '{')) {
-                $out[] = $this->diag($line, $col, 1 + strlen($next->text), 'variable variables ($$name) are not supported by phpn', 2, $path, 'unsupported');
-            } elseif ($tok->id === T_GOTO) {
-                $out[] = $this->diag($line, $col, 4, 'goto is not supported by phpn', 2, $path, 'unsupported');
             } elseif (in_array($tok->id, [T_INCLUDE, T_INCLUDE_ONCE, T_REQUIRE, T_REQUIRE_ONCE], true)) {
                 for ($j = $i + 1; isset($t[$j]) && $t[$j]->text !== ';'; $j++) {
                     if ($t[$j]->id === T_VARIABLE) {
