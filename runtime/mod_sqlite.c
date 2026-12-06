@@ -47,6 +47,9 @@ PHPN_BUILTIN(__sqlite_open) {
     sqlite3 *db = NULL;
     int flags = (int)phpn_to_int(ARG(1));
     if (!flags) flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_URI;
+    /* a connection is only used by the thread that opened it: no per-connection mutex (each step locked and
+     * unlocked one before) */
+    flags |= SQLITE_OPEN_NOMUTEX;
     int rc = sqlite3_open_v2(cstr(ARG(0)), &db, flags, NULL);
     if (rc != SQLITE_OK) {
         Value e = phpn_str_cstr(db ? sqlite3_errmsg(db) : sqlite3_errstr(rc));

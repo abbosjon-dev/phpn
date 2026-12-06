@@ -35,6 +35,8 @@ typedef struct {
     char **names;
     bool jit;               /* JIT-compiled: pcre2_jit_match can be called directly */
     pcre2_match_data *md;   /* reused by the functions that run no PHP code while they use it (not preg_replace_callback) */
+    pcre2_match_data *cb_md; /* a spare one for preg_replace_callback: taken while in use, so a nested call allocates its own */
+    Value *name_keys;       /* the named groups' names as PHP strings (created once) */
 } Regex;
 
 #define CACHE_SIZE 512
@@ -160,6 +162,17 @@ static pcre2_match_context *match_ctx(void) {
     return ctx;
 }
 
+/* the name of group g as a PHP string (only called when re->names[g] is set) */
+static Value name_key(Regex *re, uint32_t g) {
+    if (!re->name_keys) {
+        re->name_keys = calloc(re->ncap + 1, sizeof(Value));
+        phpn_gc_add_root(re->name_keys, (re->ncap + 1) * sizeof(Value)); /* Regex entries live for the whole program */
+        for (uint32_t k = 0; k <= re->ncap; k++)
+            if (re->names[k]) re->name_keys[k] = phpn_str_cstr(re->names[k]);
+    }
+    return re->name_keys[g];
+}
+
 /* the Regex's own match data (see Regex.md) */
 static pcre2_match_data *shared_md(Regex *re) {
     if (!re->md) re->md = pcre2_match_data_create_from_pattern(re->code, NULL);
@@ -210,7 +223,7 @@ static Value match_array(Regex *re, Value subj, Match *m, int64_t flags) {
     }
     for (uint32_t g = 0; g <= last; g++) {
         Value v = group_val(subj, m, g, flags);
-        if (re->names[g]) phpn_arr_set(arr.a, phpn_str_cstr(re->names[g]), v);
+        if (re->names[g]) phpn_arr_set(arr.a, name_key(re, g), v);
         if (arr.a->packed) phpn_arr_push(arr.a, phpn_copy(v)); /* no named groups so far: keys 0, 1, 2... */
         else phpn_arr_set(arr.a, phpn_int(g), phpn_copy(v));
     }
@@ -248,11 +261,17 @@ PHPN_BUILTIN_REF(preg_match_all) {
     int64_t off = argc > 3 ? phpn_to_int(argv[3]) : 0;
     Match m = {shared_md(re), NULL, 0};
     Value result = phpn_arr(8);
-    /* PATTERN_ORDER: an array per group */
+    /* PATTERN_ORDER: an array per group (gnamed/gnum: those arrays, filled directly; nothing else holds them meanwhile) */
+    PArr *gsmall[2 * 16], **gnamed = NULL, **gnum = NULL;
     if (!set_order) {
+        gnamed = re->ncap < 16 ? gsmall : malloc(sizeof(PArr *) * 2 * (re->ncap + 1));
+        gnum = gnamed + re->ncap + 1;
         for (uint32_t g = 0; g <= re->ncap; g++) {
-            if (re->names[g]) phpn_arr_set(result.a, phpn_str_cstr(re->names[g]), phpn_arr(8));
-            phpn_arr_set(result.a, phpn_int(g), phpn_arr(8));
+            gnamed[g] = NULL;
+            if (re->names[g]) { Value a = phpn_arr(8); gnamed[g] = a.a; phpn_arr_set(result.a, name_key(re, g), a); }
+            Value a = phpn_arr(8);
+            gnum[g] = a.a;
+            phpn_arr_set(result.a, phpn_int(g), a);
         }
     }
     size_t pos = (size_t)(off < 0 ? 0 : off);
@@ -268,8 +287,8 @@ PHPN_BUILTIN_REF(preg_match_all) {
         } else {
             for (uint32_t g = 0; g <= re->ncap; g++) {
                 Value v = group_val(subj, &m, g, flags);
-                if (re->names[g]) phpn_arr_push(phpn_arr_lookup(result.a, phpn_str_cstr(re->names[g]))->a, v);
-                phpn_arr_push(phpn_arr_lookup(result.a, phpn_int(g))->a, phpn_copy(v));
+                if (gnamed[g]) phpn_arr_push(gnamed[g], v);
+                phpn_arr_push(gnum[g], phpn_copy(v));
             }
         }
         size_t s = m.ov[0], e = m.ov[1];
@@ -277,6 +296,7 @@ PHPN_BUILTIN_REF(preg_match_all) {
         else { pos = e; extra = 0; }
         if (pos >= subj.len && e == s && extra) break;
     }
+    if (gnamed && gnamed != gsmall) free(gnamed);
     phpn_assign(ref, result);
     return phpn_int(count);
 }
@@ -312,7 +332,12 @@ static int64_t preg_cb_flags; /* preg_replace_callback*()'s $flags (PREG_OFFSET_
 
 /* replace in one string with one pattern; a callback if cb != NULL */
 static Value replace_one(Regex *re, Value subj, Value rep, PCallable *cb, int64_t limit, int64_t *count) {
+    /* without a callback no PHP code runs: the shared match data; with one, the spare (or a new one when a callback
+     * re-enters with the same pattern) */
     Match m = {0};
+    bool own_cb_md = false;
+    if (!cb) m.md = shared_md(re);
+    else if (re->cb_md) { m.md = re->cb_md; re->cb_md = NULL; own_cb_md = true; }
     Value out = phpn_str("", 0);
     size_t pos = 0, last = 0;
     uint32_t extra = 0;
@@ -338,7 +363,10 @@ static Value replace_one(Regex *re, Value subj, Value rep, PCallable *cb, int64_
         if (e == s) { pos = e; extra = PCRE2_NOTEMPTY_ATSTART | PCRE2_ANCHORED; }
         else { pos = e; extra = 0; }
     }
-    pcre2_match_data_free(m.md);
+    if (cb) {
+        if (own_cb_md || !re->cb_md) { if (re->cb_md) pcre2_match_data_free(re->cb_md); re->cb_md = m.md; }
+        else pcre2_match_data_free(m.md);
+    }
     if (count) *count += done;
     if (done == 0) return subj;
     phpn_str_append_own(&out, subj.s->data + last, subj.len - last);

@@ -1135,8 +1135,9 @@ static void md5(const unsigned char *p, size_t n, unsigned char out[16]) {
     uint32_t s[4] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
     size_t i = 0;
     for (; i + 64 <= n; i += 64) md5_block(s, p + i);
-    unsigned char tail[128] = {0};
+    unsigned char tail[128];
     size_t r = n - i;
+    memset(tail, 0, r + 9 <= 64 ? 64 : 128);
     memcpy(tail, p + i, r);
     tail[r] = 0x80;
     size_t tl = r + 1 + 8 <= 64 ? 64 : 128;
@@ -1554,23 +1555,7 @@ PHPN_BUILTIN(base_convert) {
     return base_to_str(v.t == T_INT ? (uint64_t)v.i : (uint64_t)v.f, (int)phpn_to_int(ARG(2)));
 }
 
-/* ===================== JSON decoding ===================== */
-
-static int json_err = 0;
-/* keys: short object keys repeat (every record of a list has the same ones), so they share one string per decode */
-#define JKEYS 64
-typedef struct {
-    const char *p, *end;
-    int depth, max_depth;
-    bool assoc;
-    bool err;
-    Value keys[JKEYS];
-    Value *st;           /* members of the open arrays/objects: key, value pairs */
-    uint32_t sn, scap;
-} JP;
-
-static void jws(JP *j) { while (j->p < j->end && (*j->p == ' ' || *j->p == '\t' || *j->p == '\n' || *j->p == '\r')) j->p++; }
-static Value jval(JP *j);
+/* JSON: runtime/json.c */
 
 static void utf8_put(Value *out, uint32_t cp) {
     char b[4];
@@ -1580,201 +1565,6 @@ static void utf8_put(Value *out, uint32_t cp) {
     else if (cp < 0x10000) { b[0] = (char)(0xE0 | cp >> 12); b[1] = (char)(0x80 | (cp >> 6 & 63)); b[2] = (char)(0x80 | (cp & 63)); n = 3; }
     else { b[0] = (char)(0xF0 | cp >> 18); b[1] = (char)(0x80 | (cp >> 12 & 63)); b[2] = (char)(0x80 | (cp >> 6 & 63)); b[3] = (char)(0x80 | (cp & 63)); n = 4; }
     phpn_str_append_own(out, b, (size_t)n);
-}
-
-static Value jstr(JP *j) {
-    j->p++; /* " */
-    Value out = phpn_str("", 0);
-    const char *run = j->p;
-    while (j->p < j->end && *j->p != '"') {
-        unsigned char c = (unsigned char)*j->p;
-        if (c < 0x20) { j->err = true; return PHPN_NULL; }
-        if (c != '\\') { j->p++; continue; }
-        phpn_str_append_own(&out, run, (size_t)(j->p - run));
-        j->p++;
-        if (j->p >= j->end) { j->err = true; return PHPN_NULL; }
-        char e = *j->p++;
-        switch (e) {
-        case '"': phpn_str_append_own(&out, "\"", 1); break;
-        case '\\': phpn_str_append_own(&out, "\\", 1); break;
-        case '/': phpn_str_append_own(&out, "/", 1); break;
-        case 'b': phpn_str_append_own(&out, "\b", 1); break;
-        case 'f': phpn_str_append_own(&out, "\f", 1); break;
-        case 'n': phpn_str_append_own(&out, "\n", 1); break;
-        case 'r': phpn_str_append_own(&out, "\r", 1); break;
-        case 't': phpn_str_append_own(&out, "\t", 1); break;
-        case 'u': {
-            unsigned cp;
-            if (j->end - j->p < 4 || sscanf(j->p, "%4x", &cp) != 1) { j->err = true; return PHPN_NULL; }
-            j->p += 4;
-            if (cp >= 0xD800 && cp < 0xDC00 && j->end - j->p >= 6 && j->p[0] == '\\' && j->p[1] == 'u') {
-                unsigned lo;
-                if (sscanf(j->p + 2, "%4x", &lo) == 1 && lo >= 0xDC00 && lo < 0xE000) { cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00); j->p += 6; }
-            }
-            utf8_put(&out, cp);
-            break;
-        }
-        default: j->err = true; return PHPN_NULL;
-        }
-        run = j->p;
-    }
-    if (j->p >= j->end) { j->err = true; return PHPN_NULL; }
-    if (out.len == 0) out = phpn_str(run, (size_t)(j->p - run)); /* no escapes: one exact-size copy */
-    else { phpn_str_append_own(&out, run, (size_t)(j->p - run)); out = phpn_str_own_finish(out); }
-    j->p++;
-    return out;
-}
-
-static Value jnum(JP *j) {
-    const char *s = j->p;
-    if (*j->p == '-') j->p++;
-    if (j->p >= j->end || !isdigit((unsigned char)*j->p)) { j->err = true; return PHPN_NULL; }
-    if (*j->p == '0' && j->p + 1 < j->end && isdigit((unsigned char)j->p[1])) { j->err = true; return PHPN_NULL; }
-    while (j->p < j->end && isdigit((unsigned char)*j->p)) j->p++;
-    bool flt = false;
-    if (j->p < j->end && *j->p == '.') {
-        flt = true; j->p++;
-        if (j->p >= j->end || !isdigit((unsigned char)*j->p)) { j->err = true; return PHPN_NULL; }
-        while (j->p < j->end && isdigit((unsigned char)*j->p)) j->p++;
-    }
-    if (j->p < j->end && (*j->p == 'e' || *j->p == 'E')) {
-        flt = true; j->p++;
-        if (j->p < j->end && (*j->p == '+' || *j->p == '-')) j->p++;
-        if (j->p >= j->end || !isdigit((unsigned char)*j->p)) { j->err = true; return PHPN_NULL; }
-        while (j->p < j->end && isdigit((unsigned char)*j->p)) j->p++;
-    }
-    size_t n = (size_t)(j->p - s);
-    if (!flt && n <= 18) { /* fits in int64 without overflow checks */
-        const char *q = s;
-        bool neg = *q == '-';
-        if (neg) q++;
-        int64_t v = 0;
-        while (q < j->p) v = v * 10 + (*q++ - '0');
-        return phpn_int(neg ? -v : v);
-    }
-    char buf[128];
-    if (n >= sizeof buf) n = sizeof buf - 1;
-    memcpy(buf, s, n);
-    buf[n] = 0;
-    if (!flt) {
-        errno = 0;
-        long long v = strtoll(buf, NULL, 10);
-        if (errno != ERANGE) return phpn_int(v);
-    }
-    return phpn_float(strtod(buf, NULL));
-}
-
-/* an object key: like jstr, but a short key without escapes seen before in this decode reuses that string */
-static Value jkey(JP *j) {
-    const char *b = j->p + 1, *e = b;
-    while (e < j->end && *e != '"' && *e != '\\' && (unsigned char)*e >= 0x20) e++;
-    size_t n = (size_t)(e - b);
-    if (e >= j->end || *e != '"' || n < 2 || n > 24) return jstr(j);
-    uint32_t h = (uint32_t)n * 0x9E3779B1u;
-    for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)b[i]) * 0x01000193u;
-    Value *slot = &j->keys[(h >> 7) & (JKEYS - 1)];
-    j->p = e + 1;
-    if (slot->t == T_STRING && slot->len == n && memcmp(slot->s->data, b, n) == 0) return *slot;
-    *slot = phpn_str(b, n);
-    return *slot;
-}
-
-static Value jval(JP *j) {
-    jws(j);
-    if (j->p >= j->end) { j->err = true; return PHPN_NULL; }
-    char c = *j->p;
-    if (c == '"') return jstr(j);
-    if (c == '-' || isdigit((unsigned char)c)) return jnum(j);
-    if (j->end - j->p >= 4 && memcmp(j->p, "true", 4) == 0) { j->p += 4; return phpn_bool(true); }
-    if (j->end - j->p >= 5 && memcmp(j->p, "false", 5) == 0) { j->p += 5; return phpn_bool(false); }
-    if (j->end - j->p >= 4 && memcmp(j->p, "null", 4) == 0) { j->p += 4; return PHPN_NULL; }
-    if (c == '[' || c == '{') {
-        if (++j->depth > j->max_depth) { json_err = 1; j->err = true; return PHPN_NULL; }
-        bool obj = c == '{';
-        j->p++;
-        /* members are collected on j->st first, so the array is created with its final size (and inner objects
-         * get their ids before the outer one, like in PHP) */
-        uint32_t base = j->sn;
-        Value r = PHPN_NULL;
-        bool made = false; /* stdClass: PHP creates it once the first member's value is parsed (object ids) */
-        jws(j);
-        char close = obj ? '}' : ']';
-        if (j->p < j->end && *j->p == close) j->p++;
-        else for (;;) {
-            jws(j);
-            Value key = PHPN_NULL;
-            if (obj) {
-                if (j->p >= j->end || *j->p != '"') { j->err = true; return PHPN_NULL; }
-                key = jkey(j);
-                if (j->err) return PHPN_NULL;
-                jws(j);
-                if (j->p >= j->end || *j->p != ':') { j->err = true; return PHPN_NULL; }
-                j->p++;
-            }
-            Value v = jval(j);
-            if (j->err) return PHPN_NULL;
-            if (j->sn == j->scap) {
-                j->scap = j->scap ? j->scap * 2 : 64;
-                j->st = phpn_realloc(j->st, (size_t)j->scap * 2 * sizeof(Value));
-            }
-            j->st[2 * j->sn] = key;
-            j->st[2 * j->sn + 1] = v;
-            j->sn++;
-            if (obj && !j->assoc && !made) { r = phpn_new(&cls_stdClass); made = true; }
-            jws(j);
-            if (j->p < j->end && *j->p == ',') { j->p++; continue; }
-            if (j->p < j->end && *j->p == close) { j->p++; break; }
-            j->err = true;
-            return PHPN_NULL;
-        }
-        j->depth--;
-        uint32_t n = j->sn - base;
-        Value *kv = j->st + 2 * (size_t)base;
-        if (!obj) {
-            r = phpn_arr(n);
-            for (uint32_t i = 0; i < n; i++) phpn_arr_push(r.a, kv[2 * i + 1]);
-        } else if (j->assoc) {
-            r = phpn_arr(n);
-            for (uint32_t i = 0; i < n; i++) phpn_arr_set(r.a, kv[2 * i], kv[2 * i + 1]);
-        } else {
-            if (!made) r = phpn_new(&cls_stdClass);
-            for (uint32_t i = 0; i < n; i++) {
-                Value key = kv[2 * i];
-                if (r.o->cls->n_props == 0) { /* stdClass: straight into the dynamic properties, no key copy */
-                    if (!r.o->dyn) r.o->dyn = phpn_arr_new(n);
-                    *phpn_arr_slot(r.o->dyn, phpn_key_norm(key)) = kv[2 * i + 1];
-                } else *phpn_prop_w(r, key.s->data, key.len, NULL, NULL) = kv[2 * i + 1];
-            }
-        }
-        j->sn = base;
-        return r;
-    }
-    j->err = true;
-    return PHPN_NULL;
-}
-
-PHPN_BUILTIN(json_decode) {
-    (void)self_;
-    Value s = S(ARG(0));
-    int64_t flags = argc > 3 ? phpn_to_int(ARG(3)) : 0;
-    bool assoc = (HAS(1) && phpn_truthy(ARG(1))) || (flags & 1);
-    JP j = {s.s->data, s.s->data + s.len, 0, HAS(2) ? (int)phpn_to_int(ARG(2)) : 512, assoc, false, {{0}}, NULL, 0, 0};
-    json_err = 0;
-    Value v = jval(&j);
-    if (j.st) phpn_free(j.st);
-    if (!j.err) { jws(&j); if (j.p != j.end) j.err = true; }
-    if (s.len == 0) j.err = true;
-    if (j.err) {
-        if (!json_err) json_err = 4;
-        if (flags & 4194304) phpn_throwf(&cls_JsonException, json_err == 1 ? "Maximum stack depth exceeded" : "Syntax error");
-        return PHPN_NULL;
-    }
-    return v;
-}
-PHPN_BUILTIN(json_last_error) { (void)self_; (void)argc; (void)argv; return phpn_int(json_err); }
-PHPN_BUILTIN(json_last_error_msg) {
-    (void)self_; (void)argc; (void)argv;
-    return phpn_str_cstr(json_err == 0 ? "No error" : json_err == 1 ? "Maximum stack depth exceeded" : "Syntax error");
 }
 
 /* ===================== date and time: runtime/datetime.c ===================== */
@@ -3746,9 +3536,4 @@ PHPN_BUILTIN(error_log) {
 
 /* error_reporting(): runtime/ob.c */
 
-PHPN_BUILTIN(json_validate) {
-    (void)self_; (void)argc;
-    Value a[1] = {ARG(0)};
-    phpn_b_json_decode(NULL, 1, a);
-    return phpn_bool(phpn_to_int(phpn_b_json_last_error(NULL, 0, NULL)) == 0);
-}
+/* json_validate(): runtime/json.c */

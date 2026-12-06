@@ -78,37 +78,42 @@ produced identical output on all engines.
 
 ## Results
 
-`php bench/run.php --runs 7 --chart` (December 2026). Wall time, median of 7 runs (ratio vs PHP without JIT;
->1 is faster than PHP):
+`php bench/run.php --runs 7 --chart` (December 2026, after the second performance round). Wall time, median of 7
+runs (ratio vs PHP without JIT; >1 is faster than PHP):
 
 | Program | PHP 8.3.6 | PHP + JIT | phpn -O2 | phpn -O3 | phpn wasm (node) |
 |---|---:|---:|---:|---:|---:|
-| fib | 460 ms | 160 ms (2.9×) | 92 ms (**5.0×**) | 98 ms (4.7×) | 297 ms (1.55×) |
-| mandelbrot | 301 ms | 156 ms (1.9×) | 67 ms (**4.5×**) | 68 ms (4.5×) | 137 ms (2.2×) |
-| binary_trees | 631 ms | 525 ms (1.2×) | 164 ms (**3.8×**) | 152 ms (4.1×) | 554 ms (1.14×) |
-| oop | 334 ms | 189 ms (1.8×) | 106 ms (**3.2×**) | 102 ms (3.3×) | 343 ms (0.97×) |
-| arrays | 383 ms | 355 ms (1.1×) | 210 ms (**1.8×**) | 210 ms (1.8×) | 509 ms (0.75×) |
-| format | 234 ms | 216 ms (1.1×) | 168 ms (**1.4×**) | 160 ms (1.5×) | 304 ms (0.77×) |
-| json | 345 ms | 343 ms (1.0×) | 261 ms (**1.3×**) | 252 ms (1.4×) | 529 ms (0.65×) |
-| strings | 197 ms | 179 ms (1.1×) | 170 ms (**1.2×**) | 166 ms (1.2×) | 276 ms (0.71×) |
-| regex | 229 ms | 230 ms (1.0×) | 227 ms (**1.0×**) | 220 ms (1.0×) | 882 ms (0.26×) |
-| sqlite | 269 ms | 268 ms (1.0×) | 273 ms (**0.98×**) | 262 ms (1.0×) | 748 ms (0.36×) |
-| **geometric mean** | 1.0× | **1.31×** | **2.00×** | **2.05×** | **0.79×** |
+| fib | 664 ms | 180 ms (3.7×) | 98 ms (**6.8×**) | 88 ms (7.6×) | 365 ms (1.8×) |
+| mandelbrot | 312 ms | 159 ms (2.0×) | 67 ms (**4.6×**) | 69 ms (4.5×) | 148 ms (2.1×) |
+| oop | 459 ms | 200 ms (2.3×) | 118 ms (**3.9×**) | 109 ms (4.2×) | 501 ms (0.92×) |
+| binary_trees | 649 ms | 556 ms (1.2×) | 209 ms (**3.1×**) | 208 ms (3.1×) | 661 ms (0.98×) |
+| arrays | 457 ms | 402 ms (1.1×) | 248 ms (**1.8×**) | 236 ms (1.9×) | 607 ms (0.75×) |
+| json | 393 ms | 379 ms (1.0×) | 261 ms (**1.5×**) | 249 ms (1.6×) | 444 ms (0.89×) |
+| format | 268 ms | 243 ms (1.1×) | 191 ms (**1.4×**) | 181 ms (1.5×) | 337 ms (0.80×) |
+| sqlite | 379 ms | 337 ms (1.1×) | 301 ms (**1.3×**) | 290 ms (1.3×) | 1093 ms (0.35×) |
+| regex | 291 ms | 253 ms (1.1×) | 247 ms (**1.2×**) | 248 ms (1.2×) | 1135 ms (0.26×) |
+| strings | 214 ms | 210 ms (1.0×) | 181 ms (**1.2×**) | 170 ms (1.3×) | 341 ms (0.63×) |
+| **geometric mean** | 1.0× | **1.42×** | **2.19×** | **2.29×** | **0.79×** |
 
 Peak RSS:
 
 | Program | PHP 8.3.6 | PHP + JIT | phpn -O2 | phpn -O3 | phpn wasm (node) |
 |---|---:|---:|---:|---:|---:|
-| fib | 31.6 MB | 35.1 MB | 3.0 MB | 3.1 MB | 45.9 MB |
-| mandelbrot | 31.4 MB | 34.9 MB | 3.0 MB | 3.1 MB | 46.9 MB |
-| binary_trees | 43.6 MB | 47.0 MB | 42.5 MB | 42.5 MB | 99.3 MB |
-| oop | 32.0 MB | 35.5 MB | 3.6 MB | 3.6 MB | 49.2 MB |
-| arrays | 67.9 MB | 71.3 MB | 83.6 MB | 84.1 MB | 175.5 MB |
-| format | 72.0 MB | 75.2 MB | 67.7 MB | 67.8 MB | 141.8 MB |
-| json | 147.6 MB | 151.2 MB | 195.3 MB | 196.9 MB | 214.4 MB |
-| strings | 148.7 MB | 152.2 MB | 130.2 MB | 130.2 MB | 182.9 MB |
-| regex | 168.0 MB | 171.4 MB | 210.9 MB | 210.9 MB | 349.4 MB |
-| sqlite | 35.7 MB | 39.0 MB | 50.1 MB | 50.2 MB | 191.1 MB |
+| fib | 31.8 MB | 35.2 MB | 3.1 MB | 3.2 MB | 46.2 MB |
+| mandelbrot | 31.7 MB | 35.1 MB | 3.0 MB | 3.1 MB | 47.1 MB |
+| binary_trees | 43.7 MB | 47.2 MB | 42.5 MB | 42.7 MB | 99.9 MB |
+| oop | 32.1 MB | 35.6 MB | 3.6 MB | 3.7 MB | 50.7 MB |
+| arrays | 67.8 MB | 71.4 MB | 83.6 MB | 84.1 MB | 176.3 MB |
+| format | 72.1 MB | 75.6 MB | 78.6 MB | 78.7 MB | 140.3 MB |
+| json | 147.7 MB | 151.3 MB | 196.2 MB | 196.2 MB | 215.5 MB |
+| strings | 148.8 MB | 152.3 MB | 102.1 MB | 102.1 MB | 149.7 MB |
+| regex | 168.1 MB | 171.4 MB | 216.4 MB | 216.4 MB | 357.8 MB |
+| sqlite | 35.9 MB | 39.1 MB | 50.2 MB | 50.3 MB | 194.4 MB |
+
+The previous run (first profiling round) had phpn -O2 at 2.00× and wasm at 0.79× in geometric mean. Several
+programs that were not touched in this round (`fib`, `oop`, `regex`) moved by 10–35% between the two runs: the VM
+was shared with other heavy jobs, so the before → after numbers of [the second round](#second-performance-round-december-2026)
+come from interleaved A/B runs and instruction counts, not from comparing these tables.
 
 Single numbers move by ±5–10% between runs on this shared VM (PHP's own `strings` time went 173 → 197 ms between
 two runs an hour apart); compare ratios measured in the same run rather than milliseconds across runs.
@@ -177,6 +182,66 @@ noisy than wall time on this VM):
 | strings | 258 → 215 ms | 0.87× → 1.1× | 0.87× → 1.09× | 181 → 130 MB |
 | regex | 412 → 282 ms | 0.69× → 0.97× | 0.69× → 0.96× | 301 → 210 MB |
 | json | 555 → 358 ms | 0.68× → 1.3× | 0.69× → 1.41× | 330 → 195 MB |
+
+### Second performance round (December 2026)
+
+Targets: the programs that barely beat PHP (`json` 1.32×, `strings` 1.16×, `regex` 1.01×, `sqlite` 0.98×) and the
+wasm build. Because single runs on this shared VM moved by ±20% (see above), each change was checked with
+**instruction counts** (callgrind, deterministic) and **interleaved A/B runs** of the old and new binaries
+(11 runs each, median CPU time, PHP in the same loop):
+
+| Program | Ir before | Ir after | phpn CPU before → after | PHP CPU (same run) | ratio vs PHP before → after |
+|---|---:|---:|---:|---:|---:|
+| json | 2.69 G | 1.83 G (−32%) | 295 → 258 ms | 434 ms | 1.47× → **1.68×** |
+| strings | 1.44 G | 1.25 G (−13%) | 187 → 160 ms | 209 ms | 1.12× → **1.31×** |
+| sqlite | 3.84 G | 3.72 G (−3%) | 299 → 304 ms | 291 ms | 0.97× → 0.96× (noise) |
+| regex | 2.34 G | 2.33 G (0%) | 253 → 278 ms | 283 ms | 1.12× → 1.02× (noise) |
+
+`bench/regress.php` (CPU-time speed-up over PHP, median of 5): json 1.29× → 1.58×, strings 1.13× → 1.16–1.26×,
+regex 1.01×, the other programs unchanged within noise.
+
+What changed:
+
+| Area | Change | Where |
+|---|---|---|
+| `json_encode` | Rewritten around one growable output buffer (no intermediate strings, no per-token append calls). Strings are scanned 8 bytes at a time (SWAR test for `"`, `\`, `/`, control bytes and bytes ≥ 0x80) and plain runs are copied at once; object keys of the same layout hit a 64-entry cache of their escaped form (with the `":"`). Floats are written by the shortest round-trip formatter straight into the buffer; short results are trimmed to an exact-size copy. | `runtime/json.c` |
+| `json_decode` | One-pass recursive-descent parser over the input (no token copies): strings without escapes are validated with a SWAR pass and copied once; object keys are predicted (the next key of the previous object with the same shape) or interned in a 128-slot table with their hash precomputed, and members are inserted straight into a hash table created with the final size; arrays are created packed with their final size; integers up to 18 digits and simple decimals are parsed without `strtod`. | `runtime/json.c` |
+| JSON semantics | The rewrite follows PHP's ext/json exactly (it replaced code that handled a subset): every `JSON_*` flag of PHP 8.3 (`HEX_*`, `NUMERIC_CHECK`, `PARTIAL_OUTPUT_ON_ERROR`, `PRESERVE_ZERO_FRACTION`, `UNESCAPED_LINE_TERMINATORS`, `INVALID_UTF8_IGNORE/SUBSTITUTE`, `BIGINT_AS_STRING`, `OBJECT_AS_ARRAY`, `THROW_ON_ERROR`), all error codes 1–11 in PHP's precedence (scanner errors before syntax errors, depth errors, recursion, INF/NAN, unsupported types, invalid property names, lone surrogates), `JsonSerializable`, enums, `json_validate`. | `runtime/json.c`, `src/Compiler/Builtins.php` |
+| `.=` chains | `$s .= a . b . c` reserves the room for all parts once (integers formatted on the stack) instead of one append per part. | `runtime/phpn.c` |
+| `str_replace` | Match positions are collected first, then the result is allocated with its exact size and filled in one pass (no doubling buffer). One-byte needles go straight to `memchr`. | `runtime/builtins.c` |
+| `explode` | One-byte separators: the pieces are counted with `memchr` and the array is created with its final size. | `runtime/builtins.c` |
+| `implode` | Arrays of strings and ints: exact length first, then one allocation and one copy (ints formatted in place). | `runtime/builtins.c` |
+| `strtoupper` / `strtolower` | 8 bytes per step (SWAR range test); a string with nothing to change is returned as is (strings are immutable; PHP 8 does the same). | `runtime/builtins.c` |
+| PCRE2 | Already in place: JIT (`pcre2_jit_match` for non-UTF patterns), a 512-entry compiled-pattern cache plus a last-pattern shortcut, a shared JIT stack. New: `preg_replace` reuses the pattern's match data instead of creating and freeing one per call; `preg_replace_callback` keeps a spare one per pattern (a callback that re-enters with the same pattern gets its own); named-group keys are created once per pattern; `preg_match_all` (PATTERN_ORDER) appends to the group arrays directly instead of looking each one up per match. Subjects were already matched in place (no copy). | `runtime/regex.c` |
+| SQLite | Connections are opened with `SQLITE_OPEN_NOMUTEX` (a connection is only used by the thread that opened it), which removes a mutex lock/unlock pair around every API call (~3% of `sqlite`'s instructions). | `runtime/mod_sqlite.c` |
+
+Micro-benchmark of the changed builtins (instruction counts, same program built by the previous commit and by this
+one): `explode` −29%, `preg_match_all` with named groups −25%, `str_replace` −21%, `implode` −18%,
+`preg_replace` in a loop −11%; the whole program −20%.
+
+Where the rest of the time goes, and why `regex` and `sqlite` did not move: `regex` spends 35% in PCRE2's JIT code,
+18% in the `sprintf` calls that build its input, 14% in array inserts (1.3M `preg_split` pieces) and 6% in the GC;
+`sqlite` spends 37% in `sqlite3VdbeExec` (the `WHERE cat = ?` queries scan the table) and most of the rest in
+SQLite's b-tree code. The GC was left as it is: its 32 MB minimum threshold already keeps collections to 1–4 per
+program, and raising it trades directly against peak RSS, which is already above PHP's for `json` and `regex`.
+
+WebAssembly: the build already uses `-O3` (clang and wasm-opt) and emscripten's default dlmalloc (the GC takes
+2 MB chunks from it and does its own small-object allocation, so the libc allocator is off the hot path).
+`-sMALLOC=mimalloc` made the `.wasm` 8% bigger with no consistent speed-up on `json`/`strings` (A/B under node,
+5 runs: json 518 → 664 ms CPU, strings 418 → 342 ms), so it was not adopted. `regex` stays at about 0.26× PHP in
+wasm because PCRE2 has no JIT there (its interpreter is ~4× slower than the JIT code) and `sqlite` at about 0.35×
+because SQLite itself runs about 3× slower as wasm; the JSON and string changes carry over (wasm `json` CPU 583 →
+489 ms).
+
+Tests: `74_json_flags` (every flag on strings with all bytes and the Unicode edge cases, numbers, errors and their
+precedence, partial output, depth limits, big ints, `JsonSerializable`/enums/recursion, invalid UTF-8 with
+IGNORE/SUBSTITUTE, round trips of large documents and long strings) and `75_string_regex_fastpaths` (case mapping
+of every byte and around the 8-byte steps, `str_replace`/`explode`/`implode` edge cases and big inputs, named
+groups in both match orders, re-entrant `preg_replace_callback`, empty matches, UTF-8 patterns). Two differences
+from PHP found on the way were fixed: `var_export` of `PHP_INT_MIN`, of strings with NUL bytes and of integer-like
+property names; `int ** int` overflow now follows PHP's algorithm (the float result could differ in the last bit).
+On Windows (mingw), `10 ** -n` goes through mingw's `pow()`, whose result can differ from glibc's in the last bit;
+that is a property of the C library, not of phpn's formatting.
 
 ### WebAssembly without ASYNCIFY (December 2026)
 

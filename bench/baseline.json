@@ -4,14 +4,14 @@
     "machine": "Intel(R) Xeon(R) Processor @ 2.30GHz",
     "php": "8.3.6",
     "programs": {
-        "arrays": 1.767,
-        "binary_trees": 3.507,
-        "fib": 4.892,
-        "format": 1.28,
-        "json": 1.288,
-        "mandelbrot": 4.717,
-        "oop": 3.146,
-        "regex": 1.011,
+        "arrays": 1.898,
+        "binary_trees": 3.583,
+        "fib": 4.915,
+        "format": 1.377,
+        "json": 1.581,
+        "mandelbrot": 4.723,
+        "oop": 3.591,
+        "regex": 1.013,
         "strings": 1.133
     }
 }

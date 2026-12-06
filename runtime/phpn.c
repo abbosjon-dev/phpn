@@ -287,6 +287,16 @@ PArr *phpn_arr_new(uint32_t cap) {
 
 Value phpn_arr(uint32_t cap) { return phpn_arr_value(phpn_arr_new(cap)); }
 
+static void build_index(PArr *a, uint32_t cap);
+/* an array that will get string keys (json_decode objects, ...): in hash mode from the start, so the first string key
+ * does not convert a packed array and build the index a second time */
+PArr *phpn_arr_new_hash(uint32_t cap) {
+    PArr *a = phpn_arr_new(cap);
+    a->packed = false;
+    build_index(a, a->cap);
+    return a;
+}
+
 static void build_index(PArr *a, uint32_t cap) {
     uint32_t isz = 8;
     while (isz < cap * 2) isz <<= 1;
@@ -1337,15 +1347,23 @@ Value phpn_mod_slow(Value a, Value b) {
 Value phpn_pow(Value a, Value b) {
     NUM_OPERANDS("**");
     if (x.t == T_INT && y.t == T_INT && y.i >= 0) {
-        int64_t base = x.i, e = y.i, r = 1;
-        bool overflow = false;
-        while (e > 0) {
-            if (e & 1) { if (__builtin_mul_overflow(r, base, &r)) { overflow = true; break; } }
-            e >>= 1;
-            if (e > 0 && __builtin_mul_overflow(base, base, &base)) { overflow = true; break; }
+        /* PHP's pow_function_base step by step: on overflow the rest is done in double from that point, so
+         * 10 ** 21 is 1.0000000000000000E+21 computed as PHP does (not pow(10, 21)) */
+        int64_t l1 = 1, l2 = x.i, i = y.i, r;
+        if (i == 0) return phpn_int(1);
+        if (l2 == 0) return phpn_int(0);
+        while (i >= 1) {
+            if (i % 2) {
+                --i;
+                if (__builtin_mul_overflow(l1, l2, &r)) return phpn_float((double)l1 * (double)l2 * pow((double)l2, (double)i));
+                l1 = r;
+            } else {
+                i /= 2;
+                if (__builtin_mul_overflow(l2, l2, &r)) return phpn_float((double)l1 * pow((double)l2 * (double)l2, (double)i));
+                l2 = r;
+            }
         }
-        if (!overflow) return phpn_int(r);
-        return phpn_float(pow((double)x.i, (double)y.i));
+        return phpn_int(l1);
     }
     return phpn_float(pow(phpn_to_float(x), phpn_to_float(y)));
 }
@@ -1531,16 +1549,46 @@ Value phpn_str_own_finish(Value v) {
     return r;
 }
 
+/* makes room for add more bytes at the end of the string in *dst (a string) and returns where they go; the length is
+ * updated, the caller fills the bytes. Same growth rule as phpn_str_append: in place when the buffer is ours and has
+ * room, otherwise a new buffer of twice the size (the old one may be shared, so it is left to the GC) */
+static char *str_reserve(Value *dst, size_t add) {
+    size_t len = dst->len, need = len + add;
+    if (need > UINT32_MAX) phpn_fatal("String size overflow");
+    PBuf *buf = dst->s;
+    if (!(buf != &phpn_empty_buf && buf->used == len && buf->cap >= need)) {
+        size_t cap = need * 2 < 32 ? 32 : need * 2;
+        if (cap > UINT32_MAX) cap = UINT32_MAX;
+        PBuf *nb = phpn_alloc_string(sizeof(PBuf) + cap + 1);
+        nb->cap = (uint32_t)cap;
+        memcpy(nb->data, buf->data, len);
+        dst->s = buf = nb;
+    }
+    buf->used = (uint32_t)need;
+    dst->len = (uint32_t)need;
+    return buf->data + len;
+}
+
 Value phpn_concat_assign_n(Value *dst, int n, Value *parts) {
-    /* convert first (__toString may run PHP code), then append: the same order as building the right side first */
-    for (int i = 0; i < n; i++)
-        if (parts[i].t != T_STRING && parts[i].t != T_INT) parts[i] = phpn_to_str(parts[i]);
-    if (dst->t != T_STRING) *dst = phpn_to_str(*dst);
+    /* convert first (__toString may run PHP code), then append: the same order as building the right side first.
+     * Integers are formatted on the stack; the room for all parts is reserved once */
+    char ib[8][24];
+    uint8_t il[8];
+    size_t add = 0;
     for (int i = 0; i < n; i++) {
-        if (parts[i].t == T_INT) {
-            char ib[24];
-            phpn_str_append(dst, ib, phpn_fmt_int(ib, parts[i].i));
-        } else phpn_str_append(dst, parts[i].s->data, parts[i].len);
+        if (parts[i].t == T_INT && i < 8) { il[i] = (uint8_t)phpn_fmt_int(ib[i], parts[i].i); add += il[i]; continue; }
+        if (parts[i].t != T_STRING) parts[i] = phpn_to_str(parts[i]);
+        add += parts[i].len;
+    }
+    if (dst->t != T_STRING) *dst = phpn_to_str(*dst);
+    if (add == 0) return *dst;
+    /* parts that point into dst's buffer stay valid: in place only bytes past the old length are written, and a
+     * grown buffer is a new block (the old one is not freed) */
+    char *d = str_reserve(dst, add);
+    for (int i = 0; i < n; i++) {
+        if (parts[i].t == T_INT && i < 8) { memcpy(d, ib[i], il[i]); d += il[i]; continue; }
+        memcpy(d, parts[i].s->data, parts[i].len);
+        d += parts[i].len;
     }
     return *dst;
 }
