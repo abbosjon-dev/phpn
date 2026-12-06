@@ -275,6 +275,13 @@ final class Packages
         if (!$node instanceof A\Node) {
             return $out;
         }
+        if ($node instanceof A\StrLit && preg_match('/^\\\\?[A-Za-z_]\w*(\\\\[A-Za-z_]\w*)+$/', $node->value)) {
+            // a namespaced class name in a string ('Vendor\\Pkg\\Impl' in an options array, new $class):
+            // loaded too when the package autoloader maps it to a file
+            $n = ltrim($node->value, '\\');
+            $out[strtolower($n)] = $n;
+            return $out;
+        }
         foreach (get_object_vars($node) as $k => $v) {
             if (is_string($v) && in_array($k, ['class', 'parent', 'type', 'returnType', 'enumType'], true)) {
                 foreach (preg_split('/[|&()?]/', $v) as $n) {
@@ -401,6 +408,12 @@ final class Packages
         }
     }
 
+    /** A condition known at compile time (true / false), or null — see prune() */
+    public static function foldCondition(A\Expr $e): ?bool
+    {
+        return self::fold($e);
+    }
+
     /** true / false when $e is known at compile time, null otherwise */
     private static function fold(A\Expr $e): ?bool
     {
@@ -419,6 +432,16 @@ final class Packages
                 return $l === false || $r === false ? false : ($l === true && $r === true ? true : null);
             }
             return $l === true || $r === true ? true : ($l === false && $r === false ? false : null);
+        }
+        if ($e instanceof A\Binary && in_array($e->op, ['>=', '>', '<', '<=', '==', '!='], true)
+            && $e->left instanceof A\ConstFetch && ltrim($e->left->fallback ?? $e->left->name, '\\') === 'PHP_VERSION'
+            && ($e->right instanceof A\FloatLit || $e->right instanceof A\StrLit || $e->right instanceof A\IntLit)) {
+            // PHP_VERSION < 8.2: compared as PHP compares the version string with the literal
+            $l = Compiler\Builtins::CONSTANTS['PHP_VERSION'][1];
+            $r = $e->right->value;
+            return match ($e->op) {
+                '>=' => $l >= $r, '>' => $l > $r, '<' => $l < $r, '<=' => $l <= $r, '==' => $l == $r, default => $l != $r,
+            };
         }
         if ($e instanceof A\Binary && in_array($e->op, ['>=', '>', '<', '<=', '==', '===', '!=', '!=='], true)) {
             $l = self::intConst($e->left);

@@ -395,7 +395,9 @@ Value phpn_method_call_slow(Value obj, const char *name, uint32_t len, PMethodCa
     if (obj.t != T_OBJECT) {
         if (obj.t == T_CLOSURE && len == 8 && strncasecmp(name, "__invoke", 8) == 0) return phpn_call_value(obj, argc, argv);
         if (obj.t == T_CLOSURE && len == 4 && strncasecmp(name, "call", 4) == 0 && argc >= 1)
-            return phpn_call_value(obj, argc - 1, argv + 1);
+            return phpn_call_value(phpn_closure_rebind(obj, argv[0], argv[0], true), argc - 1, argv + 1);
+        if (obj.t == T_CLOSURE && len == 6 && strncasecmp(name, "bindto", 6) == 0 && argc >= 1)
+            return phpn_closure_rebind(obj, argv[0], argc > 1 ? argv[1] : PHPN_NULL, argc > 1);
         phpn_throwf(&cls_Error, "Call to a member function %.*s() on %s", (int)len, name, phpn_type_name(obj));
     }
     PObj *o = obj.o;

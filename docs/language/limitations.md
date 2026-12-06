@@ -6,18 +6,20 @@
 |---|---|
 | `__destruct` | not immediate: called during GC or at program exit |
 | object `#id` | the numbers in `var_dump` may differ from PHP |
-| `eval`, `$$x` | not supported |
+| `eval` | not supported; `$$x` / `${expr}` works only in scopes without typed (inferred `int`/`float`) locals it could reach |
 | dynamic `include` | the path must be known at compile time (`__DIR__ . '/x.php'`) |
 | `assert()` | compiled as in production PHP (`zend.assertions = -1`): the expression is not evaluated, the result is `true` |
-| Reflection | a subset written in PHP: `ReflectionClass` / `ReflectionObject` (names, `implementsInterface`, `isSubclassOf`, `getParentClass`, `hasMethod`, `hasProperty`, `newInstance(Args)`), `ReflectionProperty` (`isPublic`/`isPrivate`, `getValue`, `setValue`); `isProtected()` is always `false` |
-| `func_get_args()`, variadic `&...$args` | not supported (in package code: the method throws `Error` when called → [Packages](../tools/packages.md#how-packages-are-compiled)) |
+| Reflection | a subset written in PHP: `ReflectionClass` / `ReflectionObject` (names, class relations, `getMethod`, `newInstance(Args)`, `newInstanceWithoutConstructor`), `ReflectionProperty`, `ReflectionMethod`, `ReflectionFunction`, `ReflectionParameter`, `ReflectionNamedType` (names, flags, types as declared), `ReflectionReference`; no attributes, enums or doc comments |
+| return by reference | `function &f()` compiles only in package code, where it returns a copy |
+| `goto` | no jump out of a `finally` block or into a loop/`try` |
+| `Fiber` | `new Fiber` works, `start()` throws `FiberError`; `WeakMap` / `WeakReference` hold strong references |
 | stack trace | no `[internal function]` frame for calls made from builtin callbacks |
 | type inference | local `int`/`float` only; everything else is a generic `Value` |
 | `unserialize` | an object of a class that is unknown or not in `allowed_classes` becomes `__PHP_Incomplete_Class`, but its private/protected properties lose the `:"Class":private` decoration in `var_dump`; the old `Serializable` interface (`C:` format) is read only through `__unserialize` |
 | `strtotime` | the rarely used `back of` / `front of` forms are not parsed (`false`) |
 | error handler | warnings, `trigger_error` and runtime warnings (`phpn_warn`) reach `set_error_handler`; deprecation notices that the compiler or runtime prints directly do not |
 | `DateTimeZone::getLocation` | returns `false` (no zone.tab coordinates) |
-| named arguments | supported for functions, methods (mapped by the signature of the method actually called, also on untyped receivers) and static calls; not for `new $cls(...)` with a dynamic class name or for closures called through a variable |
+| named arguments | supported for functions, methods (mapped by the signature of the method actually called, also on untyped receivers) and static calls; built-in functions; `new $cls(...)` with a dynamic class name is mapped at run time; not for closures called through a variable |
 
 ## Platform and library
 

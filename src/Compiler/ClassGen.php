@@ -246,6 +246,9 @@ trait ClassGen
 
     private function scopeC(): string
     {
+        if ($this->scope->dynScope) {
+            return 'self_->scope'; // a closure created outside a class: its scope once bound (Closure::bind)
+        }
         return $this->scope->cls ? '&' . $this->scope->cls->cname : 'NULL';
     }
 
@@ -368,7 +371,8 @@ trait ClassGen
         foreach ($c->methods as $mi) {
             [$ptab, $pn] = $this->paramTable($mi);
             $methodRows[] = '{' . $this->cStr($mi['name']) . ", {$mi['cfn']}, {$mi['vis']}, &{$mi['decl']->cname}, "
-                . ($mi['static'] ? 'true' : 'false') . ', ' . ($mi['abstract'] ? 'true' : 'false') . ", $ptab, $pn}";
+                . ($mi['static'] ? 'true' : 'false') . ', ' . ($mi['abstract'] ? 'true' : 'false') . ", $ptab, $pn, "
+                . ($mi['node']->returnType !== null ? $this->cStr($mi['node']->returnType) : 'NULL') . '}';
         }
         $staticRows = [];
         foreach ($c->statics as $name => $s) {
@@ -435,8 +439,8 @@ trait ClassGen
         if (!isset($this->paramTables[$key])) {
             $rows = [];
             foreach ($params as $p) {
-                $flags = ($p->default !== null ? 1 : 0) | ($p->variadic ? 2 : 0);
-                $rows[] = '{' . $this->cStr($p->name) . ", $flags}";
+                $flags = ($p->default !== null ? 1 : 0) | ($p->variadic ? 2 : 0) | ($p->byRef ? 4 : 0);
+                $rows[] = '{' . $this->cStr($p->name) . ", $flags, " . ($p->type !== null ? $this->cStr($p->type) : 'NULL') . '}';
             }
             $this->paramTables[$key] = "mp_$key";
             $this->classDefs[] = "static const PParamInfo mp_{$key}[] = {" . implode(', ', $rows) . '};';
@@ -481,6 +485,10 @@ trait ClassGen
 
     private function genMethodBody(ClassInfo $c, A\MethodDecl $m): void
     {
+        if ($m->byRefReturn && !isset($this->lenientFiles[$m->fileIdx])) {
+            // package code: compiled as a by-value return (reads through it work, writes do not reach the source)
+            $this->error('Return by reference is not supported yet', $m);
+        }
         $info = $c->methods[strtolower($m->name)];
         $fn = $info['cfn'];
         $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack];
@@ -504,17 +512,16 @@ trait ClassGen
             if ($p->name === 'this') {
                 $this->error('Cannot use $this as parameter', $p);
             }
-            if ($p->variadic && $p->byRef) {
-                $this->error('Variadic by-reference parameters are not supported yet', $p);
-            }
             $names[] = $p->name;
-            if ($p->byRef) {
+            if ($p->byRef && !$p->variadic) {
                 $this->emit('Value *' . $this->bindRefParam($p->name) . " = {$args[$i]};");
             } else {
                 $this->emit('Value ' . $this->bindLocal($p->name) . " = {$args[$i]};");
             }
         }
         $display = $c->name() . '::' . $m->name;
+        $this->emitVariadicRefWriteback($m->params);
+        $this->scope->argvParams = $m->params;
         $this->emitParamChecks($m->params, $display, $m);
         $this->setReturnType($m->returnType, $display, $m);
         if (self::containsYield($m->body)) {
@@ -605,8 +612,9 @@ trait ClassGen
             }
         }
         // argument for a by-reference (&) parameter: pass the caller's storage via T_REF
+        // ($refPos[-1]: position of a variadic by-reference parameter, it and all the following arguments)
         $argC = function (int $i, A\Expr $x) use ($refPos): string {
-            if (isset($refPos[$i]) && self::isWritable($x)) {
+            if ((isset($refPos[$i]) || (isset($refPos[-1]) && $i >= $refPos[-1])) && self::isWritable($x)) {
                 return 'phpn_mkref(' . $this->lvalPtr($x) . ')';
             }
             return $this->expr($x);
@@ -648,7 +656,7 @@ trait ClassGen
             }
             foreach ($m['node']->params as $i => $p) {
                 if ($p->byRef) {
-                    $pos[$i] = true;
+                    $pos[$p->variadic ? -1 : $i] = $p->variadic ? min($i, $pos[-1] ?? $i) : true;
                 }
             }
         }
@@ -660,7 +668,7 @@ trait ClassGen
         $pos = [];
         foreach ($params as $i => $p) {
             if ($p->byRef) {
-                $pos[$i] = true;
+                $pos[$p->variadic ? -1 : $i] = $p->variadic ? $i : true;
             }
         }
         return $pos;
@@ -816,7 +824,22 @@ trait ClassGen
             $clsExpr = 'phpn_class_of_value(' . $this->expr($e->class) . ')';
         }
         $k = $this->tmp();
-        $a = $this->callArgs($e->args, [], $this->methodRefPos('__construct'));
+        $args = $e->args;
+        if (self::hasNamedArgs($args)) {
+            // new static(name: ...) / new $cls(name: ...): bind by the constructors it can reach, else at run time
+            $isStatic = is_string($e->class) && strtolower($e->class) === 'static';
+            $sig = $isStatic ? $this->namedSignature('__construct', $this->scope->cls) : null;
+            if ($sig !== null) {
+                $args = $this->bindNamedArgs($args, $sig, '__construct', $e, false);
+            } else {
+                $r = $this->namedRuntimeArgs($args, [], '__construct', $e);
+                $cache = $this->newCache('PMethodCache');
+                return "({ $line PClass *$k = $clsExpr; Value $o = phpn_new($k); {$r['pre']}"
+                    . "if ({$k}->ctor) phpn_method_call_named($o, \"__construct\", 11, $cache, " . $this->scopeC()
+                    . ", {$r['npos']}, {$r['av']}, {$r['nn']}, {$r['names']}, {$r['av']} + {$r['npos']}); $o; })";
+            }
+        }
+        $a = $this->callArgs($args, [], $this->methodRefPos('__construct'));
         return "({ $line PClass *$k = $clsExpr; Value $o = phpn_new($k); {$a['pre']}"
             . "if ({$k}->ctor) {$k}->ctor($o, $k, {$a['argc']}, {$a['argv']}); $o; })";
     }
@@ -1188,6 +1211,14 @@ trait ClassGen
         if (is_string($e->class) && strtolower(ltrim($e->class, '\\')) === 'closure' && strtolower($e->name) === 'fromcallable') {
             return 'phpn_closure_from_callable(' . $this->expr($e->args[0]->value) . ')';
         }
+        // Closure::bind($closure, $newThis, $newScope = 'static')
+        if (is_string($e->class) && strtolower(ltrim($e->class, '\\')) === 'closure' && strtolower($e->name) === 'bind'
+            && count($e->args) >= 2 && count($e->args) <= 3 && !self::hasNamedArgs($e->args)) {
+            $a = $this->callArgs($e->args);
+            $t = $this->tmp();
+            return "({ {$a['pre']}Value *$t = {$a['argv']}; phpn_closure_rebind({$t}[0], {$t}[1], "
+                . (count($e->args) === 3 ? "{$t}[2], true" : 'PHPN_NULL, false') . '); })';
+        }
         $args = $e->args;
         $refPos = $this->methodRefPos(strtolower($e->name));
         $rm = null;
@@ -1289,6 +1320,10 @@ trait ClassGen
     {
         $isClass = strtolower($e->name) === 'class';
         if (is_string($e->class)) {
+            $lcName = strtolower(ltrim($e->class, '\\'));
+            if ($isClass && !in_array($lcName, ['self', 'parent', 'static'], true) && !isset($this->classes[$lcName])) {
+                return $this->strConst(ltrim($e->class, '\\')); // Foo::class is the resolved name, the class need not exist
+            }
             $info = $this->resolveClassName($e->class, $e);
             if ($info === null) {
                 $called = $this->calledC($e);

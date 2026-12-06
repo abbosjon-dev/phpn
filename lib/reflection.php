@@ -1,7 +1,8 @@
 <?php
 // A small part of PHP's Reflection API, written in PHP on top of the class functions of the runtime: what libraries
 // use most (class relations, instantiation, property visibility). Added when the program or a package mentions
-// ReflectionClass / ReflectionProperty / ReflectionObject (module 'reflection' in src/Driver.php).
+// ReflectionClass / ReflectionProperty / ReflectionObject / ReflectionFunction / ReflectionMethod (module 'reflection'
+// in src/Driver.php).
 
 class ReflectionException extends Exception {}
 
@@ -83,6 +84,16 @@ class ReflectionClass implements Stringable
     public function hasMethod(string $name): bool
     {
         return method_exists($this->name, $name);
+    }
+
+    public function newInstanceWithoutConstructor(): object
+    {
+        return __new_without_ctor($this->name);
+    }
+
+    public function getMethod(string $name): ReflectionMethod
+    {
+        return new ReflectionMethod($this->name, $name);
     }
 
     public function hasProperty(string $name): bool
@@ -181,5 +192,394 @@ class ReflectionProperty implements Stringable
     public function __toString(): string
     {
         return "Property [ public \${$this->name} ]\n";
+    }
+}
+
+/**
+ * ReflectionReference: phpn arrays hold values, never PHP references (`$a[0] = &$x`), so fromArrayElement() always
+ * returns null, which is what PHP returns for an element that is not a reference.
+ */
+final class ReflectionReference
+{
+    private function __construct(private string $id)
+    {
+    }
+
+    public static function fromArrayElement(array $array, int|string $key): ?ReflectionReference
+    {
+        if (!array_key_exists($key, $array)) {
+            throw new ReflectionException('Array key not found');
+        }
+        return null;
+    }
+
+    public function getId(): string
+    {
+        return $this->id;
+    }
+}
+
+/**
+ * ReflectionFunction for user functions and closures: name and parameters (names, optional, variadic, by-reference;
+ * types and default values are not recorded). Built-in functions throw ReflectionException.
+ */
+class ReflectionFunction implements Stringable
+{
+    public string $name;
+    private Closure|string $fn;
+    /** @var array<array{0: string, 1: bool, 2: bool, 3: bool}> */
+    private array $params;
+
+    public function __construct(Closure|string $function)
+    {
+        $info = __fn_params($function);
+        if ($info === null) {
+            if (is_string($function)) {
+                $n = ltrim($function, '\\');
+                if (!function_exists($n)) {
+                    throw new ReflectionException("Function $n() does not exist");
+                }
+                throw new ReflectionException("Function $n() is a built-in function (not supported by phpn's ReflectionFunction)");
+            }
+            $info = ['name' => '{closure}', 'params' => []];
+        }
+        $this->name = $info['name'];
+        $this->params = $info['params'];
+        $this->fn = $function;
+    }
+
+    public function getName(): string
+    {
+        return $this->name;
+    }
+
+    public function getShortName(): string
+    {
+        $p = strrpos($this->name, '\\');
+        return $p === false ? $this->name : substr($this->name, $p + 1);
+    }
+
+    public function isClosure(): bool
+    {
+        return $this->name === '{closure}';
+    }
+
+    public function isUserDefined(): bool
+    {
+        return true;
+    }
+
+    public function isInternal(): bool
+    {
+        return false;
+    }
+
+    public function isVariadic(): bool
+    {
+        $n = count($this->params);
+        return $n > 0 && $this->params[$n - 1][2];
+    }
+
+    public function getNumberOfParameters(): int
+    {
+        return count($this->params);
+    }
+
+    public function getNumberOfRequiredParameters(): int
+    {
+        $required = 0;
+        foreach ($this->params as $i => $p) {
+            if (!$p[1] && !$p[2]) {
+                $required = $i + 1;
+            }
+        }
+        return $required;
+    }
+
+    /** @return ReflectionParameter[] */
+    public function getParameters(): array
+    {
+        $out = [];
+        $required = $this->getNumberOfRequiredParameters();
+        foreach ($this->params as $i => $p) {
+            $out[] = new ReflectionParameter($p[0], $i, $i >= $required, $p[2], $p[3], $p[4]);
+        }
+        return $out;
+    }
+
+    public function invoke(mixed ...$args): mixed
+    {
+        return ($this->fn)(...$args);
+    }
+
+    public function invokeArgs(array $args = []): mixed
+    {
+        return ($this->fn)(...$args);
+    }
+
+    public function getClosure(): Closure
+    {
+        return $this->fn instanceof Closure ? $this->fn : Closure::fromCallable($this->fn);
+    }
+
+    public function __toString(): string
+    {
+        return "Function [ <user> function {$this->name} ] {}\n";
+    }
+}
+
+class ReflectionParameter implements Stringable
+{
+    public function __construct(public string $name, private int $position, private bool $optional,
+        private bool $variadic, private bool $byRef, private ?string $type = null)
+    {
+    }
+
+    public function hasType(): bool
+    {
+        return $this->type !== null;
+    }
+
+    public function getType(): ?ReflectionNamedType
+    {
+        return $this->type === null ? null : new ReflectionNamedType($this->type);
+    }
+
+    public function allowsNull(): bool
+    {
+        return $this->type === null || (new ReflectionNamedType($this->type))->allowsNull();
+    }
+
+    public function getName(): string
+    {
+        return $this->name;
+    }
+
+    public function getPosition(): int
+    {
+        return $this->position;
+    }
+
+    public function isOptional(): bool
+    {
+        return $this->optional;
+    }
+
+    public function isDefaultValueAvailable(): bool
+    {
+        return $this->optional && !$this->variadic;
+    }
+
+    public function isVariadic(): bool
+    {
+        return $this->variadic;
+    }
+
+    public function isPassedByReference(): bool
+    {
+        return $this->byRef;
+    }
+
+    public function canBePassedByValue(): bool
+    {
+        return !$this->byRef;
+    }
+
+    public function __toString(): string
+    {
+        return 'Parameter #' . $this->position . ' [ <' . ($this->optional ? 'optional' : 'required') . '> $' . $this->name . ' ]';
+    }
+}
+
+/** ReflectionMethod: name, modifiers, parameters (names and kinds) and the declared return type */
+class ReflectionMethod implements Stringable
+{
+    public const IS_STATIC = 16;
+    public const IS_PUBLIC = 1;
+    public const IS_PROTECTED = 2;
+    public const IS_PRIVATE = 4;
+    public const IS_ABSTRACT = 64;
+    public const IS_FINAL = 32;
+
+    public string $name;
+    public string $class;
+    private array $info;
+
+    public function __construct(object|string $objectOrMethod, ?string $method = null)
+    {
+        if ($method === null) {
+            if (!is_string($objectOrMethod) || !str_contains($objectOrMethod, '::')) {
+                throw new ReflectionException('ReflectionMethod::__construct(): Argument #1 ($objectOrMethod) must be a valid method name');
+            }
+            [$objectOrMethod, $method] = explode('::', $objectOrMethod, 2);
+        }
+        $cls = is_object($objectOrMethod) ? get_class($objectOrMethod) : ltrim($objectOrMethod, '\\');
+        if (is_string($objectOrMethod) && !class_exists($cls) && !interface_exists($cls) && !trait_exists($cls)) {
+            throw new ReflectionException("Class \"$cls\" does not exist", -1);
+        }
+        $info = __method_info($objectOrMethod, $method);
+        if ($info === null) {
+            throw new ReflectionException('Method ' . $cls . '::' . $method . '() does not exist');
+        }
+        $this->info = $info;
+        $this->name = $info['name'];
+        $this->class = $info['class'];
+    }
+
+    public function getName(): string
+    {
+        return $this->name;
+    }
+
+    public function getShortName(): string
+    {
+        return $this->name;
+    }
+
+    public function getDeclaringClass(): ReflectionClass
+    {
+        return new ReflectionClass($this->class);
+    }
+
+    public function isStatic(): bool
+    {
+        return $this->info['static'];
+    }
+
+    public function isAbstract(): bool
+    {
+        return $this->info['abstract'];
+    }
+
+    public function isPublic(): bool
+    {
+        return $this->info['vis'] === 1;
+    }
+
+    public function isProtected(): bool
+    {
+        return $this->info['vis'] === 2;
+    }
+
+    public function isPrivate(): bool
+    {
+        return $this->info['vis'] === 4;
+    }
+
+    public function isConstructor(): bool
+    {
+        return strtolower($this->name) === '__construct';
+    }
+
+    public function isUserDefined(): bool
+    {
+        return true;
+    }
+
+    public function isInternal(): bool
+    {
+        return false;
+    }
+
+    public function getModifiers(): int
+    {
+        return $this->info['vis'] | ($this->info['static'] ? self::IS_STATIC : 0) | ($this->info['abstract'] ? self::IS_ABSTRACT : 0);
+    }
+
+    public function hasReturnType(): bool
+    {
+        return $this->info['returnType'] !== null;
+    }
+
+    public function getReturnType(): ?ReflectionNamedType
+    {
+        return $this->info['returnType'] === null ? null : new ReflectionNamedType($this->info['returnType']);
+    }
+
+    public function isVariadic(): bool
+    {
+        $n = count($this->info['params']);
+        return $n > 0 && $this->info['params'][$n - 1][2];
+    }
+
+    public function getNumberOfParameters(): int
+    {
+        return count($this->info['params']);
+    }
+
+    public function getNumberOfRequiredParameters(): int
+    {
+        $required = 0;
+        foreach ($this->info['params'] as $i => $p) {
+            if (!$p[1] && !$p[2]) {
+                $required = $i + 1;
+            }
+        }
+        return $required;
+    }
+
+    /** @return ReflectionParameter[] */
+    public function getParameters(): array
+    {
+        $out = [];
+        $required = $this->getNumberOfRequiredParameters();
+        foreach ($this->info['params'] as $i => $p) {
+            $out[] = new ReflectionParameter($p[0], $i, $i >= $required, $p[2], $p[3], $p[4]);
+        }
+        return $out;
+    }
+
+    public function setAccessible(bool $accessible): void
+    {
+    }
+
+    public function invoke(?object $object = null, mixed ...$args): mixed
+    {
+        return $this->invokeArgs($object, $args);
+    }
+
+    public function invokeArgs(?object $object = null, array $args = []): mixed
+    {
+        $target = $this->info['static'] ? $this->class : $object;
+        return [$target, $this->name](...$args);
+    }
+
+    public function getClosure(?object $object = null): Closure
+    {
+        return Closure::fromCallable([$this->info['static'] ? $this->class : $object, $this->name]);
+    }
+
+    public function __toString(): string
+    {
+        return "Method [ <user> public method {$this->name} ] {}\n";
+    }
+}
+
+class ReflectionNamedType implements Stringable
+{
+    public function __construct(private string $type)
+    {
+    }
+
+    public function getName(): string
+    {
+        return ltrim($this->type, '?\\');
+    }
+
+    public function allowsNull(): bool
+    {
+        $t = strtolower($this->type);
+        return $t[0] === '?' || $t === 'mixed' || $t === 'null' || str_contains($t, '|null') || str_contains($t, 'null|');
+    }
+
+    public function isBuiltin(): bool
+    {
+        return in_array(strtolower($this->getName()), ['int', 'float', 'string', 'bool', 'array', 'mixed', 'void', 'null',
+            'callable', 'iterable', 'object', 'never', 'false', 'true', 'static'], true);
+    }
+
+    public function __toString(): string
+    {
+        return ltrim($this->type, '\\');
     }
 }

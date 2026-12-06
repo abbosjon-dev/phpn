@@ -33,7 +33,7 @@ final class Parser
         '**=' => '**', '??=' => '??', '&=' => '&', '|=' => '|', '^=' => '^', '<<=' => '<<', '>>=' => '>>'];
     private const CASTS = ['int' => 'int', 'integer' => 'int', 'float' => 'float', 'double' => 'float', 'real' => 'float',
         'string' => 'string', 'binary' => 'string', 'bool' => 'bool', 'boolean' => 'bool', 'array' => 'array', 'object' => 'object'];
-    private const RESERVED_NOT_SUPPORTED = ['goto', 'insteadof'];
+    private const RESERVED_NOT_SUPPORTED = ['insteadof'];
     private const MODIFIERS = ['public', 'protected', 'private', 'static', 'abstract', 'final', 'readonly', 'var'];
 
     /** @var Token[] */
@@ -207,7 +207,20 @@ final class Parser
 
         if ($tok->type === 'ident') {
             $kw = strtolower($tok->value);
+            if ($this->isOp(':', 1) && !in_array($kw, ['default', 'else', 'case'], true)) {
+                // label for goto
+                $this->p += 2;
+                return $this->at(new A\Label($tok->value), $line);
+            }
             switch ($kw) {
+                case 'goto':
+                    $this->p++;
+                    $label = $this->next();
+                    if ($label->type !== 'ident') {
+                        $this->error("syntax error, unexpected {$label->describe()}, expecting identifier");
+                    }
+                    $this->endStatement();
+                    return $this->at(new A\Goto_($label->value), $line);
                 case 'echo':
                     $this->p++;
                     $exprs = [$this->parseExpr()];
@@ -778,7 +791,7 @@ final class Parser
     private static function isLvalue(A\Expr $e): bool
     {
         return $e instanceof A\Variable || $e instanceof A\Index || ($e instanceof A\PropFetch && !$e->nullsafe)
-            || $e instanceof A\StaticPropFetch;
+            || $e instanceof A\StaticPropFetch || $e instanceof A\VarVar;
     }
 
     private function checkLvalue(A\Expr $e, Token $tok): void
@@ -805,6 +818,7 @@ final class Parser
                 continue;
             }
             if ($this->isOp('(') && ($e instanceof A\Variable || $e instanceof A\Index || $e instanceof A\Closure
+                    || $e instanceof A\ArrayLit || $e instanceof A\StrLit
                     || $e instanceof A\Call || $e instanceof A\CallValue || $e instanceof A\PropFetch || $e instanceof A\StaticPropFetch
                     || $e instanceof A\MethodCall || $e instanceof A\StaticCall)) {
                 $args = $this->parseArgs();
@@ -923,13 +937,24 @@ final class Parser
                 if ($tok->value === '(') {
                     $e = $this->parseExpr();
                     $this->expectOp(')');
+                    if ($this->isOp('(')) {
+                        // ($a ?: $b)(...$args): call the value of a parenthesized expression
+                        return $this->fcc($this->at(new A\CallValue($e, $this->parseArgs()), $line));
+                    }
                     return $e;
                 }
                 if ($tok->value === '[') {
                     return $this->at(new A\ArrayLit($this->parseArrayItems(']')), $line);
                 }
                 if ($tok->value === '$') {
-                    $this->error('Variable variables ($$name) are not supported');
+                    // $$name, ${expr}, $$$name
+                    if ($this->acceptOp('{')) {
+                        $name = $this->parseExpr();
+                        $this->expectOp('}');
+                    } else {
+                        $name = $this->parsePrimary();
+                    }
+                    return $this->at(new A\VarVar($name), $line);
                 }
                 break;
             case 'ident':
@@ -1076,9 +1101,7 @@ final class Parser
 
     private function parseClosure(bool $isArrow, bool $isStatic, int $line): A\Expr
     {
-        if ($this->acceptOp('&')) {
-            $this->error('Return by reference is not supported yet');
-        }
+        $byRefReturn = $this->acceptOp('&');
         $params = $this->parseParams();
         $uses = [];
         if (!$isArrow && $this->acceptKw('use')) {
@@ -1104,6 +1127,7 @@ final class Parser
             $c = $this->at(new A\Closure($params, $uses, $body, null, false, $isStatic), $line);
         }
         $c->returnType = $ret;
+        $c->byRefReturn = $byRefReturn;
         return $c;
     }
 
@@ -1175,6 +1199,18 @@ final class Parser
                 return $this->fcc($this->at(new A\StaticCall($class, $tok->value, $sargs), $line));
             }
             return $this->at(new A\ClassConstFetch($class, $tok->value), $line);
+        }
+        if ($this->isOp('{')) {
+            // Foo::{'name' . $x}(...): called as the callable [Foo::class, name]
+            $this->p++;
+            $name = $this->parseExpr();
+            $this->expectOp('}');
+            if (!$this->isOp('(')) {
+                $this->error('syntax error, unexpected token, expecting "("');
+            }
+            $cls = is_string($class) ? $this->at(new A\ClassConstFetch($class, 'class'), $line) : $class;
+            $callable = $this->at(new A\ArrayLit([new A\ArrayItem(null, $cls), new A\ArrayItem(null, $name)]), $line);
+            return $this->fcc($this->at(new A\CallValue($callable, $this->parseArgs()), $line));
         }
         $this->error("syntax error, unexpected {$tok->describe()} after \"::\"");
     }
@@ -1369,9 +1405,7 @@ final class Parser
                 continue;
             }
             if ($this->acceptKw('function')) {
-                if ($this->acceptOp('&')) {
-                    $this->error('Return by reference is not supported yet');
-                }
+                $byRefReturn = $this->acceptOp('&');
                 $tok = $this->next();
                 if ($tok->type !== 'ident') {
                     $this->error("syntax error, unexpected {$tok->describe()}, expecting method name");
@@ -1399,6 +1433,7 @@ final class Parser
                 $md = $this->at(new A\MethodDecl($tok->value, $params, $body, $vis, $isStatic, $abstract,
                     in_array('final', $mods, true)), $mline);
                 $md->returnType = $retType;
+                $md->byRefReturn = $byRefReturn;
                 $methods[] = $md;
                 continue;
             }

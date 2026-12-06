@@ -445,8 +445,27 @@ void phpn_lit_set_k(Value *arr, Value key, uint64_t h, Value val) {
     if (e) e->val = val;
     else arr_insert(a, key, h, val);
 }
+/* [...$traversable] and f(...$traversable): the elements of an Iterator / IteratorAggregate */
+static void spread_traversable(Value *arr, Value src, bool args) {
+    PIter pi;
+    phpn_iter_begin(&pi, src, NULL);
+    Value k, v;
+    while (phpn_iter_next(&pi, &k, &v)) {
+        if (k.t == T_STRING) {
+            if (args) phpn_throwf(&cls_Error, "Named arguments are not supported yet");
+            phpn_arr_set(arr->a, k, phpn_copy(v));
+        } else if (k.t == T_INT || args) {
+            phpn_arr_push(arr->a, phpn_copy(v));
+        } else {
+            phpn_throwf(&cls_Error, "Keys must be of type int|string during array unpacking");
+        }
+    }
+    phpn_iter_end(&pi);
+}
+
 void phpn_lit_spread(Value *arr, Value src) {
-    if (src.t != T_ARRAY) phpn_throwf(&cls_Error, "Only arrays can be unpacked");
+    if (src.t == T_OBJECT) { spread_traversable(arr, src, false); return; }
+    if (src.t != T_ARRAY) phpn_throwf(&cls_Error, "Only arrays and Traversables can be unpacked");
     PArr *s = src.a;
     for (uint32_t i = 0; i < s->used; i++) {
         PEntry *e = &s->e[i];
@@ -475,6 +494,41 @@ Value *phpn_ref_arg(int argc, Value *argv, int i) {
 /* first-class callable: strlen(...), $obj->m(...) — a Closure from any callable */
 static Value fcc_trampoline(PClosure *self, int argc, Value *argv) { return phpn_call_value(self->cap[0], argc, argv); }
 
+/* __fn_params($callable): ['name' => ..., 'params' => [['name', optional, variadic, byref], ...]] or null */
+PHPN_BUILTIN(__fn_params) {
+    (void)self_; (void)argc;
+    Value v = argv[0];
+    PCallFn fn = NULL;
+    while (v.t == T_CLOSURE && v.c->fn == fcc_trampoline) v = v.c->cap[0];
+    if (v.t == T_CLOSURE) fn = v.c->fn;
+    else if (v.t == T_STRING) {
+        const char *s = v.s->data;
+        size_t n = v.len;
+        if (n && s[0] == '\\') { s++; n--; }
+        for (int i = 0; i < phpn_func_table_len; i++)
+            if (strlen(phpn_func_table[i].name) == n && strncasecmp(phpn_func_table[i].name, s, n) == 0) { fn = phpn_func_table[i].fn; break; }
+    }
+    for (int i = 0; fn && i < phpn_fn_infos_len; i++) {
+        const PUserFnInfo *f = &phpn_fn_infos[i];
+        if (f->fn != fn) continue;
+        Value ps = phpn_arr(f->n_params);
+        for (int k = 0; k < f->n_params; k++) {
+            Value p = phpn_arr(4);
+            phpn_arr_push(p.a, phpn_str_cstr(f->params[k].name));
+            phpn_arr_push(p.a, phpn_bool(f->params[k].flags & PARAM_OPTIONAL));
+            phpn_arr_push(p.a, phpn_bool(f->params[k].flags & PARAM_VARIADIC));
+            phpn_arr_push(p.a, phpn_bool(f->params[k].flags & PARAM_BYREF));
+            phpn_arr_push(p.a, f->params[k].type ? phpn_str_cstr(f->params[k].type) : PHPN_NULL);
+            phpn_arr_push(ps.a, p);
+        }
+        Value r = phpn_arr(2);
+        phpn_arr_set(r.a, phpn_str_cstr("name"), phpn_str_cstr(f->name));
+        phpn_arr_set(r.a, phpn_str_cstr("params"), ps);
+        return r;
+    }
+    return PHPN_NULL;
+}
+
 Value phpn_closure_from_callable(Value callable) {
     if (callable.t == T_CLOSURE) return callable;
     phpn_resolve_callable(callable); /* check now and report an error immediately */
@@ -483,7 +537,8 @@ Value phpn_closure_from_callable(Value callable) {
 
 /* ...$args: spread arguments from an array */
 void phpn_args_spread(Value *arr, Value src) {
-    if (src.t != T_ARRAY) phpn_throwf(&cls_TypeError, "Only arrays can be unpacked");
+    if (src.t == T_OBJECT) { spread_traversable(arr, src, true); return; }
+    if (src.t != T_ARRAY) phpn_throwf(&cls_TypeError, "Only arrays and Traversables can be unpacked");
     PArr *s = src.a;
     for (uint32_t i = 0; i < s->used; i++) {
         PEntry *e = &s->e[i];
@@ -511,6 +566,131 @@ PHPN_BUILTIN(__named_bag) {
     Value a = phpn_copy(argv[0]);
     a.len = PHPN_NAMED_BAG;
     return a;
+}
+
+/* $$name: the variable of the scope with that name (the compiler passes them all) */
+Value *phpn_varvar(Value name, int n, const char *const *names, Value **ptrs, bool write) {
+    name = phpn_to_str(name);
+    for (int i = 0; i < n; i++) {
+        if (strlen(names[i]) == name.len && memcmp(names[i], name.s->data, name.len) == 0) return ptrs[i];
+    }
+    if (!write) phpn_warn("Undefined variable $%.*s", (int)name.len, name.s->data);
+    return phpn_box();
+}
+
+void phpn_varrefs_writeback(PhpnVarRefs *r) {
+    if (r->arr->t != T_ARRAY) return;
+    PArr *a = r->arr->a;
+    int i = r->from;
+    for (uint32_t j = 0; j < a->used && i < r->argc; j++) {
+        if (a->e[j].key.t == T_UNDEF) continue;
+        if (r->argv[i].t == T_REF) *r->argv[i].p = phpn_copy(a->e[j].val);
+        i++;
+    }
+}
+
+Value phpn_func_get_arg(Value args, Value n) {
+    int64_t i = phpn_to_int(n);
+    if (i < 0) phpn_throwf(&cls_ValueError, "func_get_arg(): Argument #1 ($position) must be greater than or equal to 0");
+    if (i >= (int64_t)args.a->count)
+        phpn_throwf(&cls_ValueError, "func_get_arg(): Argument #1 ($position) must be less than the number of the arguments passed to the currently executed function");
+    Value *v = phpn_arr_lookup(args.a, phpn_int(i));
+    return v ? phpn_copy(*v) : PHPN_NULL;
+}
+
+/* ---------- constants by run-time name ---------- */
+
+Value (*phpn_builtin_const_fn)(const char *name, size_t len);
+static Value dyn_consts; /* define() with a computed name that is not a constant of the program */
+
+/* the constant's storage, a built-in constant's value (in *bv), or NULL */
+static Value *const_find(const char *s, size_t n, Value *bv) {
+    if (n && s[0] == '\\') { s++; n--; }
+    for (int i = 0; i < phpn_const_slots_len; i++) {
+        const char *cn = phpn_const_slots[i].name;
+        if (strlen(cn) == n && memcmp(cn, s, n) == 0) return phpn_const_slots[i].slot->t != T_UNDEF ? phpn_const_slots[i].slot : NULL;
+    }
+    if (dyn_consts.t == T_ARRAY) {
+        Value *v = phpn_arr_lookup(dyn_consts.a, phpn_str(s, n));
+        if (v) return v;
+    }
+    if (phpn_builtin_const_fn && bv) {
+        Value b = phpn_builtin_const_fn(s, n);
+        if (b.t != T_UNDEF) { *bv = b; return bv; }
+    }
+    if (n == 4 && strncasecmp(s, "true", 4) == 0 && bv) { *bv = phpn_bool(true); return bv; }
+    if (n == 5 && strncasecmp(s, "false", 5) == 0 && bv) { *bv = phpn_bool(false); return bv; }
+    if (n == 4 && strncasecmp(s, "null", 4) == 0 && bv) { *bv = PHPN_NULL; return bv; }
+    return NULL;
+}
+
+/* "Class::NAME": the class constant (and whether it exists) */
+static bool class_const_split(Value name, PClass **cls, char **cname) {
+    const char *s = name.s->data;
+    const char *sep = memmem(s, name.len, "::", 2);
+    if (!sep) return false;
+    *cls = phpn_class_lookup(s[0] == '\\' ? s + 1 : s, (size_t)(sep - s) - (s[0] == '\\'), false);
+    size_t cl = name.len - (size_t)(sep + 2 - s);
+    *cname = phpn_alloc_atomic(cl + 1);
+    memcpy(*cname, sep + 2, cl);
+    (*cname)[cl] = 0;
+    return true;
+}
+
+Value phpn_const_dyn_get(Value name) {
+    name = phpn_to_str(name);
+    PClass *cls;
+    char *cname;
+    if (class_const_split(name, &cls, &cname)) {
+        if (!cls) phpn_throwf(&cls_Error, "Class \"%.*s\" not found", (int)((const char *)memmem(name.s->data, name.len, "::", 2) - name.s->data), name.s->data);
+        return phpn_class_const(cls, cname);
+    }
+    Value b;
+    Value *v = const_find(name.s->data, name.len, &b);
+    if (!v) phpn_throwf(&cls_Error, "Undefined constant \"%.*s\"", (int)name.len, name.s->data);
+    return phpn_copy(*v);
+}
+
+Value phpn_const_dyn_get2(Value name, Value fallback) {
+    Value b;
+    return const_find(name.s->data, name.len, &b) ? phpn_const_dyn_get(name) : phpn_const_dyn_get(fallback);
+}
+
+bool phpn_const_dyn_defined(Value name) {
+    name = phpn_to_str(name);
+    PClass *cls;
+    char *cname;
+    if (class_const_split(name, &cls, &cname)) {
+        if (!cls) return false;
+        for (PClass *c = cls; c; c = c->parent)
+            for (int i = 0; i < c->n_consts; i++)
+                if (strcmp(c->consts[i].name, cname) == 0) return true;
+        return false;
+    }
+    Value b;
+    return const_find(name.s->data, name.len, &b) != NULL;
+}
+
+Value phpn_const_dyn_define(Value name, Value v, bool warn) {
+    name = phpn_to_str(name);
+    const char *s = name.s->data;
+    size_t n = name.len;
+    if (n && s[0] == '\\') { s++; n--; }
+    Value b;
+    if (const_find(s, n, &b) || memmem(s, n, "::", 2)) {
+        if (warn) phpn_warn("Constant %.*s already defined", (int)n, s);
+        return phpn_bool(false);
+    }
+    for (int i = 0; i < phpn_const_slots_len; i++) {
+        const char *cn = phpn_const_slots[i].name;
+        if (strlen(cn) == n && memcmp(cn, s, n) == 0) { *phpn_const_slots[i].slot = phpn_copy(v); return phpn_bool(true); }
+    }
+    if (dyn_consts.t != T_ARRAY) {
+        phpn_gc_add_root(&dyn_consts, sizeof(Value));
+        dyn_consts = phpn_arr(8);
+    }
+    phpn_arr_set(dyn_consts.a, phpn_str(s, n), phpn_copy(v));
+    return phpn_bool(true);
 }
 
 Value *phpn_args_buf(Value arr) {
@@ -1580,6 +1760,36 @@ Value phpn_closure_bound(PCallFn fn, Value this_, PClass *scope, PClass *called,
     v.c->scope = scope;
     v.c->called = called;
     return v;
+}
+
+/* Closure::bind() / bindTo() / call(): a copy with another $this and class scope (newScope: an object, a class
+   name, or "static" / absent to keep the current scope) */
+Value phpn_closure_rebind(Value cl, Value newThis, Value newScope, bool hasScope) {
+    if (cl.t != T_CLOSURE) phpn_throwf(&cls_TypeError, "Closure::bind(): Argument #1 ($closure) must be of type Closure, %s given", phpn_type_name(cl));
+    PClosure *src = cl.c;
+    PClosure *c = phpn_alloc(sizeof(PClosure) + sizeof(Value) * (size_t)src->n);
+    memcpy(c, src, sizeof(PClosure) + sizeof(Value) * (size_t)src->n);
+    phpn_next_obj_id++;
+    if (newThis.t != T_NULL && newThis.t != T_OBJECT)
+        phpn_throwf(&cls_TypeError, "Closure::bindTo(): Argument #1 ($newThis) must be of type ?object, %s given", phpn_type_name(newThis));
+    c->this_ = newThis;
+    if (hasScope) {
+        if (newScope.t == T_OBJECT) c->scope = newScope.o->cls;
+        else if (newScope.t == T_STRING && !(newScope.len == 6 && strncasecmp(newScope.s->data, "static", 6) == 0))
+            c->scope = phpn_class_lookup(newScope.s->data, newScope.len, true);
+    }
+    c->called = newThis.t == T_OBJECT ? newThis.o->cls : c->scope;
+    Value v;
+    v.t = T_CLOSURE;
+    v.len = 0;
+    v.c = c;
+    return v;
+}
+
+/* $this in a closure created outside a class (it has one once bound with bindTo() / Closure::bind()) */
+Value phpn_closure_this(PClosure *self) {
+    if (self->this_.t != T_OBJECT) phpn_throwf(&cls_Error, "Using $this when not in object context");
+    return self->this_;
 }
 
 Value phpn_closure_new(PCallFn fn, const char *name, int n, Value *caps) {

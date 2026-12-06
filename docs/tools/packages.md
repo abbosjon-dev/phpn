@@ -141,10 +141,17 @@ Package code is compiled with a few allowances, because libraries carry code for
 
 These build and print the same as PHP (8.3) for a test program: `brick/math`, `ramsey/uuid` (with `brick/math` and
 `ramsey/collection`), `ramsey/collection`, `vlucas/phpdotenv` (with `phpoption/phpoption`,
-`graham-campbell/result-type` and `symfony/polyfill-ctype`, `-mbstring`, `-php80`).
+`graham-campbell/result-type` and `symfony/polyfill-ctype`, `-mbstring`, `-php80`), `league/csv` (reader, writer,
+statements, stream filters), `monolog/monolog` (loggers, handlers, formatters, processors), `nikic/fast-route`,
+`symfony/string` and `symfony/yaml`.
 
-Known gaps: `league/csv` needs stream filters (`STREAM_FILTER_READ`, `stream_filter_append`) and `SplFileObject` /
-`SplTempFileObject`; Reflection is a subset (`ReflectionClass`, `ReflectionObject`, `ReflectionProperty`: names, class
-relations, `newInstance`, public/private), `func_get_args()` and variadic by-reference parameters are not supported.
+Known gaps:
+
+- `nesbot/carbon` works for creating, formatting and arithmetic, but anything that needs a translation (week starts,
+  `diffForHumans`, day names, `locale()`) fails: its translator loads `Lang/*.php` with an `include` whose path is
+  computed at run time. Its `eval`-based macros and the `intl` classes (`Locale`, `MessageFormatter`) are not available.
+- `twig/twig` builds, but rendering does not work: Twig compiles templates to PHP and runs them with `eval`.
+- Not available: attributes through Reflection (`ReflectionAttribute`, `ReflectionEnum`), `Transliterator`,
+  `Normalizer`, `Random\Randomizer`; methods using them become stubs that throw `Error`.
 
 Examples: `examples/project`, `examples/text-lib`.

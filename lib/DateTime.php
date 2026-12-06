@@ -111,14 +111,14 @@ trait __DateTimeCommon
 
     public static function __set_state(array $array): static
     {
-        $d = new static('@0');
+        $d = __new_without_ctor(static::class); // as in PHP, a subclass constructor is not called
         $d->__unserialize($array);
         return $d;
     }
 
     public static function createFromFormat(string $format, string $datetime, ?DateTimeZone $timezone = null): static|false
     {
-        $d = new static('@0');
+        $d = __new_without_ctor(static::class);
         if (!__dt_from_format($d, $format, $datetime, $timezone)) {
             return false;
         }
@@ -127,7 +127,7 @@ trait __DateTimeCommon
 
     public static function createFromInterface(DateTimeInterface $object): static
     {
-        $d = new static('@0');
+        $d = __new_without_ctor(static::class);
         $d->date = $object->date;
         $d->timezone_type = $object->timezone_type;
         $d->timezone = $object->timezone;

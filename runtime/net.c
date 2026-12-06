@@ -455,7 +455,12 @@ PHPN_BUILTIN(is_resource) { (void)self_; (void)argc; return phpn_bool(ARG(0).t =
 PHPN_BUILTIN(get_resource_type) {
     (void)self_; (void)argc;
     if (ARG(0).t != T_RESOURCE) phpn_throwf(&cls_TypeError, "get_resource_type(): Argument #1 ($resource) must be of type resource, %s given", phpn_type_name(ARG(0)));
-    return phpn_str_cstr(ARG(0).r->closed ? "Unknown" : "stream");
+    return phpn_str_cstr(ARG(0).r->closed ? "Unknown" : ARG(0).r->kind == RES_FILTER ? "stream filter" : "stream");
+}
+PHPN_BUILTIN(get_resource_id) {
+    (void)self_; (void)argc;
+    if (ARG(0).t != T_RESOURCE) phpn_throwf(&cls_TypeError, "get_resource_id(): Argument #1 ($resource) must be of type resource, %s given", phpn_type_name(ARG(0)));
+    return phpn_int(ARG(0).r->id);
 }
 PHPN_BUILTIN(getmypid) { (void)self_; (void)argc; (void)argv; return phpn_int((int64_t)getpid()); }
 

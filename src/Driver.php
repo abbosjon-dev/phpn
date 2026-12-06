@@ -122,7 +122,15 @@ final class Driver
         // unserialize(): objects of unknown (or not allowed) classes become __PHP_Incomplete_Class (lib/serialize.php)
         // SPL classes written in PHP (ArrayIterator, ArrayObject, SplObjectStorage, ...)
         'spl' => ['title' => 'SPL classes', 'detect' => '/\\b(ArrayIterator|EmptyIterator|IteratorIterator|ArrayObject|SplObjectStorage|OuterIterator|SeekableIterator)\\b/', 'lib' => ['lib/spl.php']],
-        'reflection' => ['title' => 'Reflection (subset)', 'detect' => '/\\bReflection(Class|Object|Property|Exception)\\b/', 'lib' => ['lib/reflection.php']],
+        'spl_ds' => ['title' => 'SPL data structures and iterators', 'detect' => '/\\b(Spl(DoublyLinkedList|Queue|Stack|Heap|MinHeap|MaxHeap|PriorityQueue|FixedArray)|(Recursive)?(Callback)?FilterIterator|LimitIterator|InfiniteIterator|NoRewindIterator|AppendIterator|CachingIterator|MultipleIterator|ParentIterator|Recursive(Array)?Iterator(Iterator)?)\\b/',
+            'lib' => ['lib/spl_ds.php'], 'requires' => ['spl']],
+        'spl_file' => ['title' => 'SPL file classes', 'detect' => '/\\b(Spl(FileInfo|FileObject|TempFileObject)|DirectoryIterator|FilesystemIterator|RecursiveDirectoryIterator)\\b/',
+            'lib' => ['lib/spl_file.php'], 'requires' => ['spl_ds']],
+        'stream_filter' => ['title' => 'stream filters', 'detect' => '/\\b(stream_filter_\\w+|stream_bucket_\\w+|php_user_filter|stream_get_filters)\\b/',
+            'lib' => ['lib/stream_filter.php']],
+        'weak' => ['title' => 'WeakMap / WeakReference', 'detect' => '/\\bWeak(Map|Reference)\\b/', 'lib' => ['lib/weak.php']],
+        'fiber' => ['title' => 'Fiber (getCurrent() only)', 'detect' => '/\\bFiber(Error)?\\b/', 'lib' => ['lib/fiber.php']],
+        'reflection' => ['title' => 'Reflection (subset)', 'detect' => '/\\bReflection(Class|Object|Property|Exception|Reference|Function|Parameter|Method|NamedType)\\b/', 'lib' => ['lib/reflection.php']],
         'serialize' => ['title' => 'unserialize()', 'detect' => '/\\bunserialize\\s*\\(/', 'lib' => ['lib/serialize.php']],
         'tpl' => ['title' => 'template modifiers', 'detect' => '/\\b__tpl_(m_\\w+|e)\\s*\\(/', 'lib' => ['lib/tpl.php'], 'requires' => ['url']],
     ];

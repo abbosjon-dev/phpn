@@ -313,6 +313,25 @@ final class IncludeExpander
         if (!$node instanceof A\Include_) {
             return $node;
         }
+        if ($node->path instanceof A\Ternary && $node->path->then !== null) {
+            // require $cond ? __DIR__.'/a.php' : __DIR__.'/b.php': the condition decides at compile time when it can
+            // (PHP_VERSION_ID, function_exists, ...), otherwise both files are compiled and it picks one at run time
+            $branch = function (A\Expr $path) use ($node): A\Include_ {
+                $inc = new A\Include_($path, $node->kind);
+                $inc->line = $node->line;
+                $inc->fileIdx = $node->fileIdx;
+                return $inc;
+            };
+            $known = \Phpn\Packages::foldCondition($node->path->cond);
+            if ($known !== null) {
+                return $this->expand($branch($known ? $node->path->then : $node->path->else), $dir, $file, $stack);
+            }
+            $t = new A\Ternary($node->path->cond, $this->expand($branch($node->path->then), $dir, $file, $stack),
+                $this->expand($branch($node->path->else), $dir, $file, $stack));
+            $t->line = $node->line;
+            $t->fileIdx = $node->fileIdx;
+            return $t;
+        }
         try {
             $rel = $this->evalPath($node->path, $file);
         } catch (CompileError $e) {

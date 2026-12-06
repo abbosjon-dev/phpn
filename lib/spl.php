@@ -166,6 +166,11 @@ class EmptyIterator implements Iterator
 class IteratorIterator implements OuterIterator
 {
     private Iterator $inner;
+    // as in PHP, the inner iterator's current element is fetched once after rewind()/next() (a stream-backed
+    // iterator that reaches EOF while reading its last element still yields it)
+    private bool $fetched = false;
+    private mixed $curValue = null;
+    private mixed $curKey = null;
 
     public function __construct(Traversable $iterator, ?string $class = null)
     {
@@ -180,29 +185,44 @@ class IteratorIterator implements OuterIterator
         return $this->inner;
     }
 
+    /** reads the inner iterator's current element (after it moved) */
+    protected function fetchInner(): void
+    {
+        $this->fetched = $this->inner->valid();
+        if ($this->fetched) {
+            $this->curValue = $this->inner->current();
+            $this->curKey = $this->inner->key();
+        } else {
+            $this->curValue = null;
+            $this->curKey = null;
+        }
+    }
+
     public function current(): mixed
     {
-        return $this->inner->current();
+        return $this->curValue;
     }
 
     public function key(): mixed
     {
-        return $this->inner->key();
+        return $this->curKey;
     }
 
     public function next(): void
     {
         $this->inner->next();
+        $this->fetchInner();
     }
 
     public function rewind(): void
     {
         $this->inner->rewind();
+        $this->fetchInner();
     }
 
     public function valid(): bool
     {
-        return $this->inner->valid();
+        return $this->fetched;
     }
 }
 

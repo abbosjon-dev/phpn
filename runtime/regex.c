@@ -308,6 +308,8 @@ static void append_replacement(Value *out, Value rep, Value subj, Match *m) {
     phpn_str_append_own(out, r + run, n - run);
 }
 
+static int64_t preg_cb_flags; /* preg_replace_callback*()'s $flags (PREG_OFFSET_CAPTURE, PREG_UNMATCHED_AS_NULL) */
+
 /* replace in one string with one pattern; a callback if cb != NULL */
 static Value replace_one(Regex *re, Value subj, Value rep, PCallable *cb, int64_t limit, int64_t *count) {
     Match m = {0};
@@ -326,7 +328,7 @@ static Value replace_one(Regex *re, Value subj, Value rep, PCallable *cb, int64_
         size_t s = m.ov[0], e = m.ov[1];
         phpn_str_append_own(&out, subj.s->data + last, s - last);
         if (cb) {
-            Value arr = match_array(re, subj, &m, 0);
+            Value arr = match_array(re, subj, &m, preg_cb_flags);
             Value rv = phpn_invoke(*cb, 1, &arr);
             if (rv.t != T_STRING) rv = phpn_to_str(rv);
             phpn_str_append_own(&out, rv.s->data, rv.len);
@@ -343,6 +345,8 @@ static Value replace_one(Regex *re, Value subj, Value rep, PCallable *cb, int64_
     return phpn_str_own_finish(out);
 }
 
+static int64_t preg_count; /* replacements made by the last preg_replace*() call (its $count) */
+
 static Value replace_subject(Value pats, Value reps, PCallable *cb, Value subj, int64_t limit, const char *fn) {
     subj = S(subj);
     if (pats.t == T_ARRAY) {
@@ -358,17 +362,20 @@ static Value replace_subject(Value pats, Value reps, PCallable *cb, Value subj, 
                 } else rep = S(reps);
             }
             ri++;
-            subj = replace_one(re, subj, rep, cb, limit, NULL);
+            subj = replace_one(re, subj, rep, cb, limit, &preg_count);
         }
         return subj;
     }
     Regex *re = compile(pats, fn);
     if (!re) return PHPN_NULL;
-    return replace_one(re, subj, cb ? PHPN_NULL : S(reps), cb, limit, NULL);
+    return replace_one(re, subj, cb ? PHPN_NULL : S(reps), cb, limit, &preg_count);
 }
+
+PHPN_BUILTIN(__preg_count) { (void)self_; (void)argc; (void)argv; return phpn_int(preg_count); }
 
 PHPN_BUILTIN(preg_replace) {
     (void)self_;
+    preg_count = 0;
     int64_t limit = argc > 3 && argv[3].t != T_NULL ? phpn_to_int(argv[3]) : -1;
     if (argv[2].t == T_ARRAY) {
         Value r = phpn_arr(argv[2].a->count);
@@ -380,6 +387,8 @@ PHPN_BUILTIN(preg_replace) {
 
 PHPN_BUILTIN(preg_replace_callback) {
     (void)self_;
+    preg_count = 0;
+    preg_cb_flags = argc > 5 ? phpn_to_int(argv[5]) : 0;
     PCallable cb = phpn_resolve_callable(argv[1]);
     int64_t limit = argc > 3 && argv[3].t != T_NULL ? phpn_to_int(argv[3]) : -1;
     if (argv[2].t == T_ARRAY) {
@@ -470,6 +479,8 @@ PHPN_BUILTIN(preg_replace_callback_array) {
     (void)self_;
     if (argv[0].t != T_ARRAY) phpn_throwf(&cls_TypeError, "preg_replace_callback_array(): Argument #1 ($pattern) must be of type array, %s given", phpn_type_name(argv[0]));
     int64_t limit = argc > 2 && argv[2].t != T_NULL ? phpn_to_int(argv[2]) : -1;
+    preg_count = 0;
+    preg_cb_flags = argc > 4 ? phpn_to_int(argv[4]) : 0;
     Value cur = phpn_copy(argv[1]);
     FOREACH(argv[0].a, pe) {
         Value pat = pe->key;
