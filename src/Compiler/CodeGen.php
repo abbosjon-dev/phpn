@@ -1976,7 +1976,7 @@ final class CodeGen
             $names[] = $this->cStr((string)$name);
             $ptrs[] = $this->scope->vars[$name]['ptr'];
         }
-        if ($this->scope->thisC !== null) {
+        if ($this->scope->thisC !== null && !$this->scope->dynScope) {
             $names[] = $this->cStr('this');
             $ptrs[] = "(&(Value[1]){{$this->scope->thisC}}[0])";
         }

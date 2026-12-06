@@ -328,6 +328,7 @@ final class Builtins
         'JSON_ERROR_STATE_MISMATCH' => 'phpn_int(2)', 'JSON_ERROR_CTRL_CHAR' => 'phpn_int(3)', 'JSON_ERROR_UTF8' => 'phpn_int(5)',
         'JSON_ERROR_RECURSION' => 'phpn_int(6)', 'JSON_ERROR_INF_OR_NAN' => 'phpn_int(7)', 'JSON_ERROR_UNSUPPORTED_TYPE' => 'phpn_int(8)',
         'JSON_ERROR_INVALID_PROPERTY_NAME' => 'phpn_int(9)', 'JSON_ERROR_UTF16' => 'phpn_int(10)',
+        'JSON_ERROR_NON_BACKED_ENUM' => 'phpn_int(11)',
         'MB_CASE_UPPER' => 'phpn_int(0)',
         'MB_CASE_LOWER' => 'phpn_int(1)',
         'MB_CASE_TITLE' => 'phpn_int(2)',
@@ -349,15 +350,6 @@ final class Builtins
         'SUNFUNCS_RET_DOUBLE' => 'phpn_int(2)',
         // pcre
         'PCRE_VERSION' => ['str', '10.42 2022-12-11'], 'PCRE_VERSION_MAJOR' => 'phpn_int(10)', 'PCRE_VERSION_MINOR' => 'phpn_int(42)',
-        // json
-        'JSON_HEX_TAG' => 'phpn_int(1)', 'JSON_HEX_AMP' => 'phpn_int(2)', 'JSON_HEX_APOS' => 'phpn_int(4)', 'JSON_HEX_QUOT' => 'phpn_int(8)',
-        'JSON_FORCE_OBJECT' => 'phpn_int(16)', 'JSON_NUMERIC_CHECK' => 'phpn_int(32)', 'JSON_PARTIAL_OUTPUT_ON_ERROR' => 'phpn_int(512)',
-        'JSON_PRESERVE_ZERO_FRACTION' => 'phpn_int(1024)', 'JSON_UNESCAPED_LINE_TERMINATORS' => 'phpn_int(2048)',
-        'JSON_BIGINT_AS_STRING' => 'phpn_int(2)', 'JSON_INVALID_UTF8_IGNORE' => 'phpn_int(1048576)',
-        'JSON_INVALID_UTF8_SUBSTITUTE' => 'phpn_int(2097152)', 'JSON_ERROR_STATE_MISMATCH' => 'phpn_int(2)', 'JSON_ERROR_CTRL_CHAR' => 'phpn_int(3)',
-        'JSON_ERROR_UTF8' => 'phpn_int(5)', 'JSON_ERROR_RECURSION' => 'phpn_int(6)', 'JSON_ERROR_INF_OR_NAN' => 'phpn_int(7)',
-        'JSON_ERROR_UNSUPPORTED_TYPE' => 'phpn_int(8)', 'JSON_ERROR_INVALID_PROPERTY_NAME' => 'phpn_int(9)', 'JSON_ERROR_UTF16' => 'phpn_int(10)',
-        'JSON_ERROR_NON_BACKED_ENUM' => 'phpn_int(11)',
         // standard
         'EXTR_OVERWRITE' => 'phpn_int(0)', 'EXTR_SKIP' => 'phpn_int(1)', 'EXTR_PREFIX_SAME' => 'phpn_int(2)', 'EXTR_PREFIX_ALL' => 'phpn_int(3)',
         'EXTR_PREFIX_INVALID' => 'phpn_int(4)', 'EXTR_PREFIX_IF_EXISTS' => 'phpn_int(5)', 'EXTR_IF_EXISTS' => 'phpn_int(6)',

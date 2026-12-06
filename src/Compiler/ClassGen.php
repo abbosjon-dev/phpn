@@ -259,6 +259,9 @@ trait ClassGen
 
     private function thisOrNull(): string
     {
+        if ($this->scope->dynScope) {
+            return 'self_->this_'; // a closure outside a class: $this only once bound (NULL otherwise, no error)
+        }
         return $this->scope->thisC ?? 'PHPN_NULL';
     }
 
