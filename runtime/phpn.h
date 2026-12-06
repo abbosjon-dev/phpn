@@ -375,6 +375,7 @@ static inline const char *phpn_sdata(Value v) { return v.s->data; }
 
 /* ---------- arrays ---------- */
 PArr *phpn_arr_new(uint32_t cap);
+PArr *phpn_arr_new_hash(uint32_t cap); /* starts in hash mode (for string keys) */
 Value phpn_arr(uint32_t cap);
 static inline Value phpn_arr_value(PArr *a) { Value v; v.t = T_ARRAY; v.len = 0; v.a = a; return v; }
 PArr *phpn_arr_dup(PArr *a);

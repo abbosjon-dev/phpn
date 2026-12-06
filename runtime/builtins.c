@@ -28,19 +28,36 @@ static Value require_array(Value v, const char *fn, int n) {
 
 PHPN_BUILTIN(strlen) { (void)self_; (void)argc; return phpn_int(S(ARG(0)).len); }
 
-PHPN_BUILTIN(strtoupper) {
-    (void)self_; (void)argc;
-    Value s = S(ARG(0)); char *d; Value r = phpn_str_alloc(s.len, &d);
-    for (uint32_t i = 0; i < s.len; i++) { char c = s.s->data[i]; d[i] = (c >= 'a' && c <= 'z') ? c - 32 : c; }
+/* ASCII case mapping, 8 bytes per step: bytes in [lo, lo+25] get bit 0x20 flipped. Like PHP 8 (zend_string_toupper)
+ * a string without such bytes is returned as is */
+static Value ascii_case(Value s, unsigned char lo) {
+    const unsigned char *p = (const unsigned char *)s.s->data;
+    size_t n = s.len, i = 0;
+    const uint64_t ones = 0x0101010101010101ULL, high = 0x8080808080808080ULL;
+    /* x in [lo, lo+25] (for x < 0x80): ((x + (0x80 - lo)) & ~(x + (0x80 - lo - 26))) has bit 7 set */
+    const uint64_t add1 = ones * (uint64_t)(0x80 - lo), add2 = ones * (uint64_t)(0x80 - lo - 26);
+#define CASE_MASK(w) ((((w) & ~high) + add1) & ~(((w) & ~high) + add2) & ~(w) & high)
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w; memcpy(&w, p + i, 8);
+        if (CASE_MASK(w)) break;
+    }
+    for (; i < n; i++) if (p[i] >= lo && p[i] <= lo + 25) break;
+    if (i >= n) return s;
+    char *d; Value r = phpn_str_alloc(n, &d);
+    memcpy(d, p, i);
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w; memcpy(&w, p + i, 8);
+        w ^= CASE_MASK(w) >> 2;
+        memcpy(d + i, &w, 8);
+    }
+#undef CASE_MASK
+    for (; i < n; i++) { unsigned char c = p[i]; d[i] = (char)(c >= lo && c <= lo + 25 ? c ^ 0x20 : c); }
     return r;
 }
 
-PHPN_BUILTIN(strtolower) {
-    (void)self_; (void)argc;
-    Value s = S(ARG(0)); char *d; Value r = phpn_str_alloc(s.len, &d);
-    for (uint32_t i = 0; i < s.len; i++) { char c = s.s->data[i]; d[i] = (c >= 'A' && c <= 'Z') ? c + 32 : c; }
-    return r;
-}
+PHPN_BUILTIN(strtoupper) { (void)self_; (void)argc; return ascii_case(S(ARG(0)), 'a'); }
+
+PHPN_BUILTIN(strtolower) { (void)self_; (void)argc; return ascii_case(S(ARG(0)), 'A'); }
 
 PHPN_BUILTIN(ucfirst) {
     (void)self_; (void)argc;
@@ -125,6 +142,7 @@ PHPN_BUILTIN(substr) {
 static int64_t find_sub(const char *h, size_t hn, const char *n, size_t nn, size_t from) {
     if (nn == 0) return from <= hn ? (int64_t)from : -1;
     if (nn > hn) return -1;
+    if (nn == 1) { const char *q = from < hn ? memchr(h + from, n[0], hn - from) : NULL; return q ? (int64_t)(q - h) : -1; }
     /* memchr finds candidate first bytes with SIMD in libc (memmem is missing on mingw) */
     for (size_t i = from; i + nn <= hn; i++) {
         const char *q = memchr(h + i, n[0], hn - nn + 1 - i);
@@ -180,21 +198,40 @@ PHPN_BUILTIN(str_ends_with) {
     return phpn_bool(n.len <= h.len && memcmp(h.s->data + h.len - n.len, n.s->data, n.len) == 0);
 }
 
+/* the match positions are collected first (on the stack, then in a malloc'd array), so the result is allocated once
+ * with its exact size */
 static Value replace_one(Value subj, Value search, Value rep) {
-    if (search.len == 0) return subj;
-    Value out = phpn_str("", 0);
-    size_t pos = 0;
+    if (search.len == 0 || search.len > subj.len) return subj;
+    uint32_t local[256], *pos = local, n = 0, cap = 256;
     int64_t p;
-    bool any = false;
-    while ((p = find_sub(subj.s->data, subj.len, search.s->data, search.len, pos)) >= 0) {
-        any = true;
-        phpn_str_append_own(&out, subj.s->data + pos, (size_t)p - pos);
-        phpn_str_append_own(&out, rep.s->data, rep.len);
-        pos = (size_t)p + search.len;
+    size_t from = 0;
+    while ((p = find_sub(subj.s->data, subj.len, search.s->data, search.len, from)) >= 0) {
+        if (n == cap) {
+            uint32_t *np = malloc(sizeof(uint32_t) * cap * 2);
+            if (!np) phpn_fatal("Out of memory");
+            memcpy(np, pos, sizeof(uint32_t) * n);
+            if (pos != local) free(pos);
+            pos = np;
+            cap *= 2;
+        }
+        pos[n++] = (uint32_t)p;
+        from = (size_t)p + search.len;
     }
-    if (!any) return subj;
-    phpn_str_append_own(&out, subj.s->data + pos, subj.len - pos);
-    return phpn_str_own_finish(out);
+    if (n == 0) return subj;
+    size_t total = (size_t)subj.len + (size_t)n * rep.len - (size_t)n * search.len;
+    if (total > UINT32_MAX) { if (pos != local) free(pos); phpn_fatal("String size overflow"); }
+    char *d;
+    Value out = phpn_str_alloc(total, &d);
+    const char *src = subj.s->data;
+    size_t last = 0;
+    for (uint32_t k = 0; k < n; k++) {
+        memcpy(d, src + last, pos[k] - last); d += pos[k] - last;
+        memcpy(d, rep.s->data, rep.len); d += rep.len;
+        last = (size_t)pos[k] + search.len;
+    }
+    memcpy(d, src + last, subj.len - last);
+    if (pos != local) free(pos);
+    return out;
 }
 
 static Value replace_in(Value subj, Value search, Value rep) {
@@ -250,6 +287,19 @@ PHPN_BUILTIN(explode) {
     if (d.len == 0) phpn_throwf(&cls_ValueError, "explode(): Argument #1 ($separator) cannot be empty");
     int64_t limit = HAS(2) ? phpn_to_int(ARG(2)) : INT64_MAX;
     if (limit == 0) limit = 1;
+    if (d.len == 1 && limit == INT64_MAX) {
+        const char *b = s.s->data, *e = b + s.len, *q;
+        char c = d.s->data[0];
+        uint32_t cnt = 1;
+        for (const char *t = b; (q = memchr(t, c, (size_t)(e - t))) != NULL; t = q + 1) cnt++;
+        Value r = phpn_arr(cnt);
+        for (const char *t = b;; t = q + 1) {
+            q = memchr(t, c, (size_t)(e - t));
+            if (!q) { phpn_arr_push(r.a, phpn_str(t, (size_t)(e - t))); break; }
+            phpn_arr_push(r.a, phpn_str(t, (size_t)(q - t)));
+        }
+        return r;
+    }
     Value r = phpn_arr(8);
     size_t pos = 0;
     int64_t p;
@@ -276,6 +326,33 @@ PHPN_BUILTIN(implode) {
     else if (ARG(0).t == T_ARRAY) { arr = ARG(0); glue = S(ARG(1)); }
     else { glue = S(ARG(0)); arr = ARG(1); }
     if (arr.t != T_ARRAY) phpn_throwf(&cls_TypeError, "implode(): Argument #2 ($array) must be of type ?array, %s given", phpn_type_name(arr));
+    {
+        size_t total = 0;
+        uint32_t cnt = 0;
+        bool simple = true;
+        FOREACH(arr.a, e) {
+            if (e->val.t == T_STRING) total += e->val.len;
+            else if (e->val.t == T_INT) { char ib[24]; total += phpn_fmt_int(ib, e->val.i); }
+            else { simple = false; break; }
+            cnt++;
+        }
+        if (simple) {
+            if (cnt == 0) return phpn_str("", 0);
+            if (cnt == 1) FOREACH(arr.a, e) return e->val.t == T_STRING ? e->val : phpn_to_str(e->val);
+            total += (size_t)glue.len * (cnt - 1);
+            if (total > UINT32_MAX) phpn_fatal("String size overflow");
+            char *d;
+            Value out = phpn_str_alloc(total, &d);
+            bool first = true;
+            FOREACH(arr.a, e) {
+                if (!first) { memcpy(d, glue.s->data, glue.len); d += glue.len; }
+                first = false;
+                if (e->val.t == T_STRING) { memcpy(d, e->val.s->data, e->val.len); d += e->val.len; }
+                else d += phpn_fmt_int(d, e->val.i);
+            }
+            return out;
+        }
+    }
     Value out = phpn_str("", 0);
     bool first = true;
     FOREACH(arr.a, e) {
@@ -1401,133 +1478,7 @@ PHPN_BUILTIN(function_exists) {
     return phpn_bool(false);
 }
 
-/* ===================== JSON ===================== */
-
-static void json_str(Value *out, Value s, int64_t flags) {
-    const unsigned char *p = (const unsigned char *)s.s->data;
-    uint32_t n = s.len;
-    phpn_str_append_own(out, "\"", 1);
-    for (uint32_t i = 0; i < n; i++) {
-        unsigned char c = p[i];
-        char buf[16];
-        if (c >= 0x20 && c != '"' && c != '\\' && c != '/' && (c < 0x80 || (flags & 256))) {
-            uint32_t k = i + 1;
-            while (k < n && p[k] >= 0x20 && p[k] != '"' && p[k] != '\\' && p[k] != '/' && (p[k] < 0x80 || (flags & 256))) k++;
-            phpn_str_append_own(out, (const char *)p + i, k - i);
-            i = k - 1;
-            continue;
-        }
-        switch (c) {
-        case '"': phpn_str_append_own(out, "\\\"", 2); continue;
-        case '\\': phpn_str_append_own(out, "\\\\", 2); continue;
-        case '/': if (flags & 64) phpn_str_append_own(out, "/", 1); else phpn_str_append_own(out, "\\/", 2); continue;
-        case '\n': phpn_str_append_own(out, "\\n", 2); continue;
-        case '\r': phpn_str_append_own(out, "\\r", 2); continue;
-        case '\t': phpn_str_append_own(out, "\\t", 2); continue;
-        case '\b': phpn_str_append_own(out, "\\b", 2); continue;
-        case '\f': phpn_str_append_own(out, "\\f", 2); continue;
-        }
-        if (c < 0x20) { phpn_str_append_own(out, buf, (size_t)snprintf(buf, sizeof buf, "\\u%04x", c)); continue; }
-        if (c < 0x80 || (flags & 256)) { phpn_str_append_own(out, (const char *)&p[i], 1); continue; }
-        /* UTF-8 -> \uXXXX */
-        uint32_t cp; int len;
-        if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; len = 2; }
-        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; len = 3; }
-        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; len = 4; }
-        else { cp = 0xFFFD; len = 1; }
-        for (int k = 1; k < len && i + k < n; k++) cp = (cp << 6) | (p[i + k] & 0x3F);
-        i += (uint32_t)len - 1;
-        if (cp >= 0x10000) {
-            cp -= 0x10000;
-            phpn_str_append_own(out, buf, (size_t)snprintf(buf, sizeof buf, "\\u%04x\\u%04x", 0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF)));
-        } else phpn_str_append_own(out, buf, (size_t)snprintf(buf, sizeof buf, "\\u%04x", cp));
-    }
-    phpn_str_append_own(out, "\"", 1);
-}
-
-static void json_nl(Value *out, int64_t flags, int depth) {
-    if (!(flags & 128)) return;
-    phpn_str_append_own(out, "\n", 1);
-    for (int i = 0; i < depth; i++) phpn_str_append_own(out, "    ", 4);
-}
-
-static void json_enc(Value *out, Value v, int64_t flags, int depth) {
-    char buf[64];
-    switch (v.t) {
-    case T_NULL: phpn_str_append_own(out, "null", 4); return;
-    case T_BOOL: phpn_str_append_own(out, v.i ? "true" : "false", v.i ? 4 : 5); return;
-    case T_INT: phpn_str_append_own(out, buf, phpn_fmt_int(buf, v.i)); return;
-    case T_FLOAT: {
-        size_t n = phpn_fmt_double(buf, v.f, 17);
-        for (size_t k = 0; k < n; k++) if (buf[k] == 'E') buf[k] = 'e'; /* json_encode(1e22) is 1.0e+22 */
-        phpn_str_append_own(out, buf, n);
-        return;
-    }
-    case T_STRING: json_str(out, v, flags); return;
-    case T_ARRAY: {
-        PArr *a = v.a;
-        bool list = true;
-        int64_t i = 0;
-        FOREACH(a, e) { if (e->key.t != T_INT || e->key.i != i) { list = false; break; } i++; }
-        if (a->count == 0) { phpn_str_append_own(out, list ? "[]" : "{}", 2); return; }
-        phpn_str_append_own(out, list ? "[" : "{", 1);
-        bool first = true;
-        FOREACH(a, e) {
-            if (!first) phpn_str_append_own(out, ",", 1);
-            first = false;
-            json_nl(out, flags, depth + 1);
-            if (!list) {
-                json_str(out, S(e->key), flags);
-                phpn_str_append_own(out, ": ", (flags & 128) ? 2 : 1);
-            }
-            json_enc(out, e->val, flags, depth + 1);
-        }
-        json_nl(out, flags, depth);
-        phpn_str_append_own(out, list ? "]" : "}", 1);
-        return;
-    }
-    case T_OBJECT: {
-        if (v.o->cls->flags & CLS_ENUM) {
-            if (v.o->cls->n_props < 2) phpn_throwf(&cls_JsonException, "Non-backed enums have no default serialization");
-            json_enc(out, v.o->props[1], flags, depth);
-            return;
-        }
-        const PMethodInfo *js = phpn_find_method(v.o->cls, "jsonSerialize", 13);
-        if (js) { json_enc(out, js->fn(v, v.o->cls, 0, NULL), flags, depth); return; }
-        Value arr = phpn_arr(8);
-        PObj *o = v.o;
-        for (int i = 0; i < o->cls->n_props; i++) {
-            const PPropInfo *p = &o->cls->props[i];
-            if (p->vis != VIS_PUBLIC || o->props[i].t == T_UNDEF) continue;
-            phpn_arr_set(arr.a, phpn_str(p->name, p->len), o->props[i]);
-        }
-        if (o->dyn) for (uint32_t i = 0; i < o->dyn->used; i++) if ((o->dyn->e[i].key.t != T_UNDEF)) phpn_arr_set(arr.a, o->dyn->e[i].key, o->dyn->e[i].val);
-        if (arr.a->count == 0) { phpn_str_append_own(out, "{}", 2); return; }
-        /* output as an object even if the array is a list */
-        phpn_str_append_own(out, "{", 1);
-        bool first = true;
-        FOREACH(arr.a, e) {
-            if (!first) phpn_str_append_own(out, ",", 1);
-            first = false;
-            json_nl(out, flags, depth + 1);
-            json_str(out, S(e->key), flags);
-            phpn_str_append_own(out, ": ", (flags & 128) ? 2 : 1);
-            json_enc(out, e->val, flags, depth + 1);
-        }
-        json_nl(out, flags, depth);
-        phpn_str_append_own(out, "}", 1);
-        return;
-    }
-    default: phpn_str_append_own(out, "{}", 2);
-    }
-}
-
-PHPN_BUILTIN(json_encode) {
-    (void)self_;
-    Value out = phpn_str("", 0);
-    json_enc(&out, ARG(0), HAS(1) ? phpn_to_int(ARG(1)) : 0, 0);
-    return phpn_str_own_finish(out);
-}
+/* JSON: runtime/json.c */
 
 /* ===================== var_export ===================== */
 
@@ -1537,6 +1488,7 @@ static void vx_str(Value *out, Value s) {
     phpn_concat_assign(out, phpn_str("'", 1));
     for (uint32_t i = 0; i < s.len; i++) {
         char c = s.s->data[i];
+        if (c == 0) { phpn_concat_assign(out, phpn_str("' . \"\\0\" . '", 12)); continue; } /* like PHP */
         if (c == '\'' || c == '\\') phpn_concat_assign(out, phpn_str("\\", 1));
         phpn_concat_assign(out, phpn_str(&c, 1));
     }
@@ -1548,7 +1500,10 @@ static void vx(Value *out, Value v, int level) {
     switch (v.t) {
     case T_NULL: phpn_concat_assign(out, phpn_str("NULL", 4)); return;
     case T_BOOL: phpn_concat_assign(out, v.i ? phpn_str("true", 4) : phpn_str("false", 5)); return;
-    case T_INT: phpn_concat_assign(out, phpn_str(buf, (size_t)snprintf(buf, sizeof buf, "%lld", (long long)v.i))); return;
+    case T_INT:
+        if (v.i == INT64_MIN) { phpn_concat_assign(out, phpn_str("-9223372036854775807-1", 22)); return; } /* like PHP */
+        phpn_concat_assign(out, phpn_str(buf, (size_t)snprintf(buf, sizeof buf, "%lld", (long long)v.i)));
+        return;
     case T_FLOAT: {
         size_t n = phpn_fmt_double(buf, v.f, 17);
         if (isfinite(v.f) && !memchr(buf, '.', n) && !memchr(buf, 'E', n)) { buf[n++] = '.'; buf[n++] = '0'; }
@@ -1598,7 +1553,8 @@ static void vx(Value *out, Value v, int level) {
         }
         if (o->dyn) FOREACH(o->dyn, e) {
             vx_spaces(out, level + 2);
-            if (e->key.t == T_INT) phpn_concat_assign(out, phpn_str(buf, (size_t)snprintf(buf, sizeof buf, "%lld", (long long)e->key.i)));
+            /* property names are strings in PHP ('0' => ...), even when they look like integers */
+            if (e->key.t == T_INT) vx_str(out, phpn_str(buf, (size_t)snprintf(buf, sizeof buf, "%lld", (long long)e->key.i)));
             else vx_str(out, e->key);
             phpn_concat_assign(out, phpn_str(" => ", 4));
             vx(out, e->val, level + 2);
