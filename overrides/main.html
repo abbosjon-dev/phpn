@@ -1,0 +1,18 @@
+{#- Theme overrides for the docs (mkdocs.yml: theme.custom_dir). The version label next to the site name in the
+    header comes from extra.version_label in mkdocs.yml. -#}
+{% extends "base.html" %}
+
+{% block styles %}
+  {{ super() }}
+  {% if config.extra.version_label %}
+  <style>
+    .md-header__topic:first-child .md-ellipsis::after {
+      content: "{{ config.extra.version_label }}";
+      margin-left: .5rem; padding: .1rem .4rem; border-radius: .3rem; vertical-align: .1rem;
+      font-size: .6rem; font-weight: 600; letter-spacing: .02em;
+      background: var(--md-primary-bg-color--light); color: var(--md-primary-fg-color);
+      background: color-mix(in srgb, var(--md-primary-bg-color) 85%, transparent);
+    }
+  </style>
+  {% endif %}
+{% endblock %}

@@ -1,0 +1,31 @@
+/* Docs site styles on top of Material for MkDocs (mkdocs.yml: extra_css) */
+
+/* landing page (index.md) */
+.phpn-hero { padding: 1.2rem 0 .6rem; }
+.phpn-hero h1 { margin: 0 0 .4rem; font-weight: 800; letter-spacing: -.02em; font-size: 2.4rem; color: var(--md-default-fg-color); }
+.phpn-hero h1 .phpn-hero__accent { color: var(--md-primary-fg-color); }
+[data-md-color-scheme="slate"] .phpn-hero h1 .phpn-hero__accent { color: var(--md-accent-fg-color, #b39ddb); }
+.phpn-hero__lead { font-size: 1.05rem; max-width: 46rem; color: var(--md-default-fg-color--light); margin: 0 0 1rem; }
+.phpn-hero__buttons { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 1rem; }
+.phpn-hero__buttons .md-button { margin: 0; }
+.phpn-pipeline { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin: .6rem 0 1.2rem; font-size: .72rem; }
+.phpn-pipeline span { padding: .2rem .55rem; border-radius: 1rem; background: var(--md-code-bg-color); border: 1px solid var(--md-default-fg-color--lightest); white-space: nowrap; }
+.phpn-pipeline i { font-style: normal; color: var(--md-default-fg-color--light); }
+
+.md-typeset .grid.cards > ul > li { transition: border-color .15s, box-shadow .15s; }
+.md-typeset .grid.cards > ul > li p:first-child strong { font-size: .85rem; }
+
+.phpn-shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .8rem; align-items: start; margin: 1rem 0; }
+.phpn-shots figure { margin: 0; }
+.phpn-shots img { border-radius: .4rem; box-shadow: 0 2px 12px rgba(0, 0, 0, .12); }
+.phpn-shots figcaption { font-size: .65rem; color: var(--md-default-fg-color--light); margin-top: .3rem; }
+
+.phpn-bench { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 1.2rem; align-items: start; }
+@media (max-width: 960px) { .phpn-bench { grid-template-columns: minmax(0, 1fr); } }
+.phpn-bench img { border-radius: .4rem; background: #fff; padding: .4rem; box-shadow: 0 1px 8px rgba(0, 0, 0, .1); }
+
+/* examples gallery (gallery.md) */
+.phpn-native { max-width: 320px; border-radius: .4rem; box-shadow: 0 2px 12px rgba(0, 0, 0, .12); }
+.md-typeset .phpn-kind { display: inline-block; font-size: .6rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+  padding: .05rem .45rem; border-radius: .25rem; vertical-align: .15rem; margin-right: .3rem;
+  background: var(--md-code-bg-color); color: var(--md-default-fg-color--light); border: 1px solid var(--md-default-fg-color--lightest); }

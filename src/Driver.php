@@ -594,7 +594,7 @@ final class Driver
             @mkdir(dirname($output), 0777, true);
         }
         $c = $this->compileToC($file);
-        $buildDir = $this->cacheDir() . '/build';
+        $buildDir = getenv('PHPN_BUILD_DIR') ?: $this->cacheDir() . '/build';   // phpn playground: a per-job directory
         @mkdir($buildDir, 0777, true);
         $cFile = $buildDir . '/' . md5($file . microtime()) . '.c';
         if ($this->debug) {

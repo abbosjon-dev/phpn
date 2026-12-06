@@ -1,22 +1,59 @@
+# The documentation site (mkdocs, GitHub Pages) with the examples gallery and the playground: every example is
+# compiled to WebAssembly here (tools/build-gallery.php -> docs/demos/) and published with the pages. No secrets.
+# The optional repository variable PLAYGROUND_URL (a `phpn playground` compile service) becomes the playground's
+# default compile service (docs/tools/playground.md).
 name: docs
 on:
   push:
     branches: [main]
-    paths: ['docs/**', 'mkdocs.yml', '.github/workflows/docs.yml']
+    paths:
+      - 'docs/**'
+      - 'mkdocs.yml'
+      - 'overrides/**'
+      - 'examples/**'
+      - 'runtime/web/**'
+      - 'tools/build-gallery.php'
+      - 'tools/check-docs-links.php'
+      - '.github/workflows/docs.yml'
   workflow_dispatch:
 permissions:
   contents: write
 concurrency:
   group: gh-pages # shared with the publish job of screenshots.yml: one writer of gh-pages at a time
   cancel-in-progress: false
+env:
+  PCRE2_URL: https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz
+  SQLITE_URL: https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - run: pip install mkdocs-material
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-gd fonts-dejavu-core
+      - name: Links
+        run: php tools/check-docs-links.php
+      - uses: mymindstorm/setup-emsdk@v14
+      - name: PCRE2 and SQLite (wasm)
+        env: { PHPN_TARGET: web }
+        run: |
+          curl -sSL "$PCRE2_URL" | tar xz
+          bash tools/build-pcre2-android.sh pcre2-10.44
+          curl -sSLO "$SQLITE_URL" && unzip -q sqlite-amalgamation-3460100.zip
+          bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
+          rm -rf pcre2-10.44 sqlite-amalgamation-3460100*
+      - name: Examples gallery (WebAssembly builds -> docs/demos/)
+        env:
+          PHPN_PLAYGROUND_URL: ${{ vars.PLAYGROUND_URL }}
+        run: |
+          php tools/build-gallery.php -j 4
+          du -sh docs/demos
       # `mkdocs gh-deploy` replaces the whole gh-pages branch: put the latest screenshots (the `screenshots` branch,
       # written by screenshots.yml) into the site, so <site>/screens/ survives every docs deploy
       - name: Screenshots (screens/)
@@ -28,4 +65,5 @@ jobs:
           else
             echo "no screenshots branch yet"
           fi
-      - run: mkdocs gh-deploy --force --strict
+      # --no-history: gh-pages is one commit, so the ~40 MB of demo .wasm does not pile up in the repository
+      - run: mkdocs gh-deploy --force --strict --no-history

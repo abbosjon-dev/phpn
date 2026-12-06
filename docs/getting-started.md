@@ -1,5 +1,10 @@
 # Installation and first program
 
+!!! tip "Try it without installing"
+
+    The [playground](playground.md) and the [examples gallery](gallery.md) run phpn-compiled programs in the
+    browser, next to their source.
+
 ## Requirements
 
 | What | Version | When needed |
@@ -12,8 +17,30 @@
 
 Debian/Ubuntu:
 
+=== "Debian / Ubuntu"
+
+    ```bash
+    sudo apt install php-cli php-mbstring gcc libpcre2-dev libsqlite3-dev libcurl4-openssl-dev libcairo2-dev libx11-dev
+    ```
+
+=== "macOS"
+
+    ```bash
+    brew install php pcre2 pkg-config    # and the Xcode command line tools (clang): xcode-select --install
+    ```
+
+    See [macOS](platforms/macos.md).
+
+=== "Windows"
+
+    Build Windows programs from Linux with mingw-w64: see [Windows](platforms/windows.md).
+
+Then get phpn and check the toolchains — [`phpn doctor`](tools/profiling.md#phpn-doctor) prints the exact command
+for anything that is missing:
+
 ```bash
-apt install php-cli gcc libpcre2-dev libsqlite3-dev libcurl4-openssl-dev libcairo2-dev libx11-dev
+git clone https://github.com/abbosjon-dev/phpn && cd phpn
+bin/phpn doctor            # add --target web, --target android-arm64 ... for other platforms
 ```
 
 ## Console program
@@ -28,6 +55,12 @@ echo "Hello, $name!\n";
 bin/phpn run hello.php Alice        # compile + run
 bin/phpn build hello.php -o hello   # binary
 ./hello Alice
+```
+
+Every compile error points at the line, before anything runs:
+
+```bash
+bin/phpn check hello.php
 ```
 
 ## UI app
@@ -72,6 +105,15 @@ function increment(): void
 ../bin/phpn run          # desktop window (main.php)
 ../bin/phpn dev          # with hot reload
 ../bin/phpn apk main.php # Android APK
+```
+
+## In the browser
+
+The same program, compiled to WebAssembly (needs [emscripten](platforms/web.md#requirements)):
+
+```bash
+bin/phpn build hello.php --target web -o dist/hello.html    # dist/hello.html + .js + .wasm
+cd counter && ../bin/phpn serve-web                          # a UI app with hot reload: http://localhost:8000
 ```
 
 ## Next

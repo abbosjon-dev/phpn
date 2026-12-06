@@ -65,6 +65,10 @@ jobs:
           php tests/profile.php
           php tests/doctor.php
           php bin/phpn doctor --target native
+      - name: Docs (links, playground scripts)
+        run: |
+          php tools/check-docs-links.php
+          for f in docs/assets/playground/*.js; do node --check "$f"; done
       - name: VS Code extension
         run: |
           node --check editors/vscode/extension.js
@@ -274,6 +278,8 @@ jobs:
           bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
       - name: Tests
         run: php tests/run.php --target web
+      - name: Playground compile service (sandbox, limits, hostile programs)
+        run: php tests/playground.php
       - name: Build the Tasks app
         run: php bin/phpn build examples/tasks --target web -o dist/index.html
       - uses: actions/upload-artifact@v4

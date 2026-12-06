@@ -3,7 +3,8 @@
 // Module['…'] for the properties emscripten reads: Closure Compiler (release builds) renames dotted ones.
 Module['preRun'] = Module['preRun'] || [];
 Module['preRun'].push(function () {
-  if (typeof indexedDB === 'undefined' || typeof IDBFS === 'undefined') return; // node: plain MEMFS
+  // node, a Web Worker, or a page that asks for it (the docs playground: sandboxed, no storage): plain MEMFS
+  if (Module['phpnMemfs'] || typeof document === 'undefined' || typeof indexedDB === 'undefined' || typeof IDBFS === 'undefined') return;
   FS.mkdir('/data');
   FS.mount(IDBFS, { autoPersist: false }, '/data');
   FS.chdir('/data');

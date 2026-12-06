@@ -53,6 +53,7 @@ Run and build (defaults to main.php if no file is given):
      options: --package com.example.app  --name "App"  --permission CAMERA  -O1   (android-x86_64: emulator images)
   phpn test [filter] [-O0]                      Compile and run the project's tests/*Test.php (or tests/*.php)
   phpn serve-web [dir] [--port 8000] [-o dist]  Build for the browser, serve it, rebuild and reload the page on change
+  phpn playground [--host H] [--port 8090] [--rate N] [--origin URL]   Compile service for the browser playground (docs/tools/playground.md)
   phpn build <file.php> [-o output] [-O0|-O1|-O2|-O3] [--target native|android-arm64|android-x86_64|windows-x64|web] [--icon icon.png] [--jspi] [--ui x11|headless|win32|cocoa] [--cc compiler] [-v]
   phpn run --target android-arm64|android-x86_64|windows-x64 <file.php>   (via qemu-aarch64 / directly / wine)
   phpn apk <file.php> [-o app.apk] [--name "App name"]       Android app (ARM64, signed; --target android-x86_64: emulator)
@@ -1089,6 +1090,10 @@ try {
 
         case 'test':
             runTests($driver, $args);
+
+        case 'playground':
+            require_once __DIR__ . '/../src/Tools/Playground.php';
+            \Phpn\Tools\Playground::cli(dirname(__DIR__), $args);
 
         case 'migrate':
         case 'migrate:rollback':

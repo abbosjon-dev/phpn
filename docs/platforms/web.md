@@ -208,6 +208,13 @@ generated with fonttools by `tools/subset-fonts.sh` (only needed to change the c
   suspending imports (`runtime/gen.c`); a switch costs about the same as a fiber switch (~1 µs).
 - Tests: `php tests/run.php --target web` builds every case for node (`-sNODERAWFS`) and compares the output with PHP.
 
+## Playground
+
+The docs' [playground](../playground.md) and [examples gallery](../gallery.md) run web builds of the examples in the
+page: `phpn build x.php --target web -o x.js` (a `.js` output has no page of its own) loaded by
+`docs/assets/playground/phpn-run.js` into a sandboxed frame, with `Module.phpnMemfs` set (files in memory instead of
+IndexedDB). `phpn playground` compiles edited code on demand: [Playground service](../tools/playground.md).
+
 ## Development server
 
 `phpn serve-web` builds the app, serves it on `http://localhost:8000`, rebuilds on file changes

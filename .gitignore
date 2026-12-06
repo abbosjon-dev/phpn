@@ -8,3 +8,4 @@ examples/**/*.db
 site/
 /docs/screens/
 __pycache__/
+/docs/demos/

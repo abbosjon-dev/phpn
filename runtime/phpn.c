@@ -57,6 +57,11 @@ void phpn_shutdown(void) {
     phpn_gc_shutdown();
     phpn_ob_end_all();
     fflush(stdout);
+#ifdef __EMSCRIPTEN__
+    /* tells a page that main() has finished (the docs playground, docs/assets/playground/phpn-run.js): with ASYNCIFY
+     * a generator fiber that was never resumed keeps the runtime alive, so Module.onExit may never be called */
+    EM_ASM({ if (Module['phpnDone']) Module['phpnDone']($0); }, 0);
+#endif
 }
 
 void phpn_write(const char *s, size_t n) {
@@ -81,6 +86,7 @@ void phpn_terminate(int code) {
     /* after a fiber swap (generators) ASYNCIFY later overwrites exit()'s status with main's 0 in node;
      * output is written synchronously there, so leave right away */
     EM_ASM({ if (typeof process !== 'undefined' && process.exit) process.exit($0); }, code);
+    EM_ASM({ if (Module['phpnDone']) Module['phpnDone']($0); }, code);
 #endif
     exit(code);
 }
