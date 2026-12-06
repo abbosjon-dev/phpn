@@ -326,6 +326,50 @@ final class Builtins
         'PASSWORD_ARGON2I' => ['str', 'argon2i'], 'PASSWORD_ARGON2ID' => ['str', 'argon2id'],
     ];
 
+    /**
+     * PHP extensions phpn implements, each with a function whose presence (runtime builtin or a function in lib/)
+     * proves it; null: always there. Used by extension_loaded() at compile time and by the package manager
+     * to warn about ext-* requirements.
+     */
+    public const EXTENSIONS = [
+        'core' => null, 'standard' => null, 'spl' => null, 'date' => null, 'pcre' => 'preg_match', 'json' => 'json_decode',
+        'ctype' => 'ctype_alpha', 'mbstring' => 'mb_strlen', 'iconv' => 'iconv', 'hash' => 'hash_hmac', 'random' => 'random_bytes',
+        'curl' => 'curl_init', 'pdo' => null, 'pdo_sqlite' => null, 'pdo_pgsql' => null, 'pdo_mysql' => null,
+        'posix' => 'posix_getpid', 'pcntl' => 'pcntl_fork', 'sockets' => null, 'filter' => 'filter_var',
+        'tokenizer' => 'token_get_all', 'bcmath' => 'bcadd', 'gmp' => 'gmp_add', 'intl' => 'intl_get_error_code',
+        'openssl' => 'openssl_encrypt', 'sodium' => 'sodium_crypto_box', 'zlib' => 'gzcompress', 'xml' => 'xml_parser_create',
+        'simplexml' => 'simplexml_load_string', 'dom' => 'dom_import_simplexml', 'libxml' => 'libxml_use_internal_errors',
+        'fileinfo' => 'finfo_open', 'gd' => 'imagecreate', 'exif' => 'exif_read_data', 'session' => 'session_start',
+        'reflection' => '__phpn_reflection', 'mysqli' => 'mysqli_connect', 'zip' => 'zip_open', 'xmlwriter' => 'xmlwriter_open_memory',
+    ];
+
+    /** @var array<string, true>|null functions declared in lib/*.php and src/prelude.php */
+    private static ?array $libFuncs = null;
+
+    /** Whether phpn implements PHP extension $ext (lowercase, without "ext-") */
+    public static function hasExtension(string $ext): bool
+    {
+        $ext = strtolower($ext);
+        if (!array_key_exists($ext, self::EXTENSIONS)) {
+            return false;
+        }
+        $probe = self::EXTENSIONS[$ext];
+        if ($probe === null || isset(self::FUNCS[$probe]) || isset(self::REF_FUNCS[$probe])) {
+            return true;
+        }
+        if (self::$libFuncs === null) {
+            self::$libFuncs = [];
+            $root = dirname(__DIR__, 2);
+            foreach (array_merge(glob("$root/lib/*.php") ?: [], ["$root/src/prelude.php"]) as $f) {
+                preg_match_all('/^\s*function\s+&?\s*([A-Za-z_]\w*)\s*\(/m', (string)file_get_contents($f), $m);
+                foreach ($m[1] as $fn) {
+                    self::$libFuncs[strtolower($fn)] = true;
+                }
+            }
+        }
+        return isset(self::$libFuncs[$probe]);
+    }
+
     public static function resolve(string $lcname): string
     {
         if (array_key_exists($lcname, self::ALIASES)) {

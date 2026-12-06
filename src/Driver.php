@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phpn;
 
+use Phpn\Ast as A;
 use Phpn\Compiler\CodeGen;
 
 /**
@@ -114,6 +115,9 @@ final class Driver
         // DateTime, DateTimeImmutable, DateTimeZone, DateInterval, DatePeriod, date_create() ... (lib/DateTime.php; C part: runtime/datetime.c)
         'datetime' => ['title' => 'DateTime classes', 'detect' => '/\\b(DateTime(Immutable|Zone|Interface)?|DateInterval|DatePeriod|Date\\w*Exception|date_(create\\w*|diff|add|sub|format|modify|interval_\\w+|timestamp_\\w+|timezone_\\w+|offset_get|date_set|time_set|isodate_set|get_last_errors)|timezone_\\w+)\\b/', 'lib' => ['lib/DateTime.php']],
         // unserialize(): objects of unknown (or not allowed) classes become __PHP_Incomplete_Class (lib/serialize.php)
+        // SPL classes written in PHP (ArrayIterator, ArrayObject, SplObjectStorage, ...)
+        'spl' => ['title' => 'SPL classes', 'detect' => '/\\b(ArrayIterator|EmptyIterator|IteratorIterator|ArrayObject|SplObjectStorage|OuterIterator|SeekableIterator)\\b/', 'lib' => ['lib/spl.php']],
+        'reflection' => ['title' => 'Reflection (subset)', 'detect' => '/\\bReflection(Class|Object|Property|Exception)\\b/', 'lib' => ['lib/reflection.php']],
         'serialize' => ['title' => 'unserialize()', 'detect' => '/\\bunserialize\\s*\\(/', 'lib' => ['lib/serialize.php']],
         'tpl' => ['title' => 'template modifiers', 'detect' => '/\\b__tpl_(m_\\w+|e)\\s*\\(/', 'lib' => ['lib/tpl.php'], 'requires' => ['url']],
     ];
@@ -274,6 +278,8 @@ final class Driver
     public bool $shared = false;
     /** @var array<string, true> files with declare(strict_types=1) */
     private array $strictFiles = [];
+    /** @var array<string, true> package files added by the compile-time autoload (CodeGen::$lenientFiles) */
+    private array $packageFiles = [];
 
     public function __construct(private readonly string $root)
     {
@@ -500,8 +506,22 @@ final class Driver
             if (isset($this->strictFiles[$f])) {
                 $gen->strictFiles[$i] = true;
             }
+            if (isset($this->packageFiles[$f])) {
+                $gen->lenientFiles[$i] = true;
+            }
         }
-        return $gen->generate($ast, $prelude);
+        $c = $gen->generate($ast, $prelude);
+        if ($gen->stubbed) {
+            if ($this->verbose) {
+                foreach ($gen->stubbed as $s) {
+                    fwrite(STDERR, "package method not compiled (throws Error when called): $s\n");
+                }
+            } else {
+                fwrite(STDERR, 'note: ' . count($gen->stubbed) . ' package method(s) could not be compiled and throw Error when called'
+                    . " (-v lists them)\n");
+            }
+        }
+        return $c;
     }
 
     /**
@@ -511,13 +531,16 @@ final class Driver
     private function autoload(IncludeExpander $exp, string $file, array $ast, array $prelude): array
     {
         $pk = Packages::forFile($file);
-        if (!$pk->psr4 && !$pk->files) {
+        if (!$pk->psr4 && !$pk->psr0 && !$pk->classmap && !$pk->files) {
             return $ast;
         }
+        $exp->lenient = $pk->isPackageFile(...);
         $extra = [];
         foreach ($pk->files as $f) {
             if (!in_array(realpath($f) ?: $f, $exp->files, true)) {
-                $extra = array_merge($extra, $exp->load($f));
+                // like require_once: a `return` in the file ends only the file
+                $b = new A\IncludeBlock(Packages::prune($exp->load($f)), null, realpath($f) ?: $f);
+                $extra[] = new A\ExprStmt($b);
             }
         }
         $declared = Packages::classDecls(array_merge($prelude, $ast, $extra));
@@ -537,12 +560,17 @@ final class Driver
                 if ($this->verbose) {
                     fwrite(STDERR, "autoload: $name -> $f\n");
                 }
-                $stmts = $exp->load($f);
+                $stmts = Packages::prune($exp->load($f));
                 $extra = array_merge($extra, $stmts);
                 Packages::classDecls($stmts, $declared);
                 Packages::classRefs($stmts, $next);
             }
             $pending = $next;
+        }
+        foreach ($exp->files as $f) {
+            if ($pk->isPackageFile($f)) {
+                $this->packageFiles[$f] = true;
+            }
         }
         return array_merge($extra, $ast);
     }

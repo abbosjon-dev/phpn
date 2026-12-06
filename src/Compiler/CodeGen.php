@@ -115,6 +115,15 @@ final class CodeGen
     /** @var string[] file index => path (for file/line in exceptions) */
     public array $files = [];
 
+    /**
+     * @var array<int, true> file indexes of package code (autoloaded from vendor/ or a dependency): a call to an
+     * undefined function there throws Error at run time, as in PHP, instead of failing the build — libraries often
+     * keep code paths for extensions phpn does not have behind extension_loaded()/function_exists() checks
+     */
+    public array $lenientFiles = [];
+    /** @var string[] package methods compiled as stubs that throw Error ("Class::method(): reason") */
+    public array $stubbed = [];
+
     public function __construct(private readonly string $file)
     {
     }
@@ -162,7 +171,18 @@ final class CodeGen
         });
 
         foreach ($this->functions as $lc => $fn) {
-            $this->withTypeRetry("fn:$lc", fn () => $this->genFunction($lc, $fn));
+            if (!isset($this->lenientFiles[$fn->fileIdx])) {
+                $this->withTypeRetry("fn:$lc", fn () => $this->genFunction($lc, $fn));
+                continue;
+            }
+            // package code: a function phpn cannot compile throws Error when called (see ClassGen::genMethod)
+            $np = count($this->protos);
+            $nd = count($this->defs);
+            try {
+                $this->withTypeRetry("fn:$lc", fn () => $this->genFunction($lc, $fn));
+            } catch (CompileError $e) {
+                $this->genFunctionStub($lc, $fn, $e->getMessage(), $np, $nd);
+            }
         }
         $this->genAllClasses();
 
@@ -195,8 +215,11 @@ final class CodeGen
         return $best !== null && $bestD <= max(2, intdiv(strlen($name), 3)) ? "did you mean `$best$suffix`?" : '';
     }
 
-    private function undefinedFunction(string $name, A\Node $n): never
+    private function undefinedFunction(string $name, A\Node $n): string
     {
+        if (isset($this->lenientFiles[$n->fileIdx])) {
+            return '(phpn_throwf(&cls_Error, "Call to undefined function %s()", ' . $this->cStr($name) . '), phpn_null())';
+        }
         $names = array_merge(array_map(fn ($f) => $f->name, array_values($this->functions)), array_keys($this->allBuiltins()));
         $short = ltrim(strrchr('\\' . $name, '\\'), '\\');
         $this->error("Call to undefined function $name()", $n, $this->suggest($short, $names));
@@ -545,6 +568,33 @@ final class CodeGen
         $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
 
         $this->genFunctionWrapper($lc, $fn, $cname);
+    }
+
+    private function genFunctionStub(string $lc, A\FunctionDecl $fn, string $why, int $np, int $nd): void
+    {
+        $cname = $this->fnCName($lc);
+        $w = 'fw_' . self::mangle($lc);
+        foreach (['protos' => $np, 'defs' => $nd] as $list => $from) {
+            for ($i = count($this->$list) - 1; $i >= $from; $i--) {
+                if (str_starts_with($this->$list[$i], "static Value $cname(") || str_starts_with($this->$list[$i], "static Value $w(")) {
+                    array_splice($this->$list, $i, 1);
+                }
+            }
+        }
+        $params = [];
+        $voids = '';
+        foreach ($fn->params as $i => $p) {
+            $params[] = ($p->byRef && !$p->variadic ? 'Value *' : 'Value ') . "a$i";
+            $voids .= "(void)a$i; ";
+        }
+        $this->stubbed[] = "{$fn->name}(): $why";
+        $throw = 'phpn_throwf(&cls_Error, "%s", ' . $this->cStr("{$fn->name}() cannot be used in a phpn build: $why") . ');';
+        $sig = "static Value $cname(" . ($params ? implode(', ', $params) : 'void') . ')';
+        $wsig = "static Value $w(PClosure *self_, int argc, Value *argv)";
+        $this->protos[] = "$sig;";
+        $this->protos[] = "$wsig;";
+        $this->defs[] = "$sig {\n    $voids$throw\n    return phpn_null();\n}\n";
+        $this->defs[] = "$wsig {\n    (void)self_; (void)argc; (void)argv;\n    $throw\n    return phpn_null();\n}\n";
     }
 
     private function genFunctionWrapper(string $lc, A\FunctionDecl $fn, string $cname): void
@@ -1113,7 +1163,7 @@ final class CodeGen
             if ($this->builtinMeta($bn) !== null) {
                 return "phpn_closure_new(phpn_b_$bn, " . $this->cStr($bn) . ', 0, NULL)';
             }
-            $this->undefinedFunction($name, $c);
+            return $this->undefinedFunction($name, $c);
         }
         if ($c instanceof A\MethodCall) {
             $t = $this->tmp();
@@ -1574,6 +1624,10 @@ final class CodeGen
     private function lvalPtr(A\Expr $e): string
     {
         if ($e instanceof A\Variable) {
+            if ($e->name === 'this') {
+                // base of $this[] = $x (ArrayAccess): writes go through the object handle, a pointer to a copy is enough
+                return '(&(Value[1]){' . $this->var('this') . '}[0])';
+            }
             return $this->var($e->name, 'ptr');
         }
         if ($e instanceof A\Index) {
@@ -1756,6 +1810,16 @@ final class CodeGen
         if ($lc === 'get_object_vars' && count($e->args) === 1) {
             return 'phpn_get_object_vars(' . $this->expr($e->args[0]->value) . ', ' . $this->scopeC() . ')';
         }
+        if ($lc === 'assert' && !isset($this->functions[$lc])) {
+            // compiled like production PHP (zend.assertions = -1): the assertion is not evaluated
+            return 'phpn_bool(true)';
+        }
+        if ($lc === 'extension_loaded' && !isset($this->functions[$lc])) {
+            if (count($e->args) !== 1 || !($e->args[0]->value instanceof A\StrLit)) {
+                $this->error('extension_loaded() requires a string literal', $e);
+            }
+            return 'phpn_bool(' . (Builtins::hasExtension($e->args[0]->value->value) ? 'true' : 'false') . ')';
+        }
         if (in_array($lc, ['compact', 'extract', 'func_get_args', 'func_num_args', 'get_defined_vars', 'eval'], true)) {
             $this->error("$name() is not supported by the compiler", $e);
         }
@@ -1773,7 +1837,7 @@ final class CodeGen
         if ($this->builtinMeta($bn) !== null) {
             return $this->builtinCall($bn, $e);
         }
-        $this->undefinedFunction($name, $e);
+        return $this->undefinedFunction($name, $e);
     }
 
     private function checkArity(string $name, array $meta, int $n, A\Node $node): void

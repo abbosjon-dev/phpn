@@ -83,7 +83,13 @@ Tools:
   phpn profile --from out.folded [-o prefix]            Flame graph + table from a PHPN_PROFILE run
   phpn doctor [--target T] [--json] [--network]   Check toolchains, SDKs and prebuilt libraries, with fix commands
   phpn init [name]                        Create phpn.json in the current directory
-  phpn install                            Install phpn.json dependencies into vendor/
+
+Packages (Packagist, Composer repositories, path and git sources — docs/tools/packages.md):
+  phpn add <vendor/pkg[:constraint]>... [--dev]   Add dependencies (phpn.json + phpn.lock), install into vendor/
+  phpn remove <vendor/pkg>...             Remove dependencies (and packages nothing needs any more)
+  phpn update [vendor/pkg...] [--no-dev]  Newest versions the constraints allow (all, or only the named ones)
+  phpn install [--no-dev]                 Install exactly what phpn.lock says (resolves first without a lock)
+  phpn outdated [--direct]                Locked packages with newer versions
 
 Environment variables:
   CC           C compiler (default: cc)
@@ -94,6 +100,66 @@ Environment variables:
   PHPN_GC_STATS=1           Any built program: GC statistics at exit (collections, heap, pause times)
 
 TXT;
+
+/** phpn add | remove | update | install | outdated (src/Pkg/Manager.php) */
+function packagesCli(string $cmd, array $args): int
+{
+    $flags = array_values(array_filter($args, fn ($a) => str_starts_with($a, '--')));
+    $names = array_values(array_filter($args, fn ($a) => !str_starts_with($a, '--')));
+    $unknown = array_diff($flags, ['--dev', '--no-dev', '--direct']);
+    $unknown && fail('unknown option: ' . implode(' ', $unknown));
+    $dir = getcwd();
+    while (!is_file("$dir/phpn.json") && !is_file("$dir/composer.json") && dirname($dir) !== $dir) {
+        $dir = dirname($dir);
+    }
+    if (!is_file("$dir/phpn.json") && !is_file("$dir/composer.json")) {
+        in_array($cmd, ['add', 'require'], true) || fail('phpn.json not found (create one with phpn init)');
+        $dir = getcwd();
+        file_put_contents("$dir/phpn.json", "{\n    \"require\": {}\n}\n");
+        echo "phpn.json created\n";
+    }
+    $pm = new Phpn\Pkg\Manager($dir);
+    $dev = !in_array('--no-dev', $flags, true);
+    switch ($cmd) {
+        case 'install':
+            $names && fail('phpn install takes no package names (phpn add vendor/pkg adds one)');
+            $pm->install($dev);
+            break;
+        case 'update':
+            $pm->update($names, $dev);
+            break;
+        case 'add':
+        case 'require':
+            $names || fail('phpn add <vendor/pkg[:constraint]>...');
+            $pm->add($names, in_array('--dev', $flags, true));
+            break;
+        case 'remove':
+            $names || fail('phpn remove <vendor/pkg>...');
+            $pm->remove($names);
+            break;
+        case 'outdated':
+            $rows = $pm->outdated(in_array('--direct', $flags, true));
+            if (!$rows) {
+                echo "All packages are up to date\n";
+                break;
+            }
+            $w = max(array_map(fn ($r) => strlen($r['name']), $rows));
+            $wc = max(array_map(fn ($r) => strlen($r['current']), $rows));
+            foreach ($rows as $r) {
+                $note = match (true) {
+                    $r['compatible'] === $r['latest'] => '',
+                    $r['compatible'] !== null && $r['compatible'] !== $r['current'] => "  (your constraint allows {$r['compatible']})",
+                    default => '  (outside your constraint)',
+                };
+                if (!$r['direct']) {
+                    $note = '  (dependency)';
+                }
+                printf("%-{$w}s  %-{$wc}s  ->  %s%s\n", $r['name'], $r['current'], $r['latest'], $note);
+            }
+            break;
+    }
+    return 0;
+}
 
 function fail(string $msg, int $code = 1): never
 {
@@ -1087,15 +1153,12 @@ try {
             break;
 
         case 'install':
-            $dir = getcwd();
-            while (!is_file("$dir/phpn.json") && dirname($dir) !== $dir) {
-                $dir = dirname($dir);
-            }
-            is_file("$dir/phpn.json") || fail('phpn.json not found (create one with phpn init)');
-            $log = Phpn\Packages::install($dir);
-            echo $log ? "Installed:\n" . implode("\n", $log) . "\n" : "No dependencies\n";
-            echo "phpn.lock updated\n";
-            break;
+        case 'update':
+        case 'add':
+        case 'require':
+        case 'remove':
+        case 'outdated':
+            exit(packagesCli($cmd, $args));
 
         default:
             fail("unknown command: $cmd\n\n" . USAGE);

@@ -57,7 +57,11 @@
 | `phpn emit-c <file>` | Print the generated C code |
 | `phpn emit-php <template.tpl>` | Show the PHP a template compiles to |
 | `phpn init [name]` | Create `phpn.json` |
-| `phpn install` | Install dependencies into `vendor/` |
+| `phpn add <vendor/pkg[:constraint]>... [--dev]` | Add dependencies from Packagist or your `repositories`, update `phpn.json` and `phpn.lock`, install into `vendor/` → [Packages](tools/packages.md) |
+| `phpn remove <vendor/pkg>...` | Remove dependencies (and packages nothing needs any more) |
+| `phpn update [vendor/pkg...] [--no-dev]` | Newest versions the constraints allow — all, or only the named packages (wildcards: `acme/*`) |
+| `phpn install [--no-dev]` | Install exactly what `phpn.lock` says (resolves first when there is no lock or `phpn.json` changed) |
+| `phpn outdated [--direct]` | Locked packages that have newer versions |
 
 ## `build` / `run` options
 
@@ -103,6 +107,9 @@
 | `CC`, `CFLAGS` | C compiler and flags |
 | `PHPN_CACHE` | Runtime cache (default `~/.cache/phpn`) |
 | `PHPN_KEEP_C=1` | Keep the generated `.c` file |
+| `PHPN_PACKAGES_CACHE` | Package downloads and metadata (default `~/.cache/phpn/packages`) → [Packages](tools/packages.md#cache-and-offline-use) |
+| `PHPN_OFFLINE=1` | Package commands use only the cache |
+| `GITHUB_TOKEN` | Sent to `api.github.com` for package downloads (higher rate limits) |
 | `PHPN_TLS=mbedtls` | Use mbedTLS instead of curl on native → [TLS](network/tls.md) |
 | `PHPN_CA_FILE` | CA certificates file |
 | `PHPN_GC_STRESS=N`, `PHPN_GC_DEBUG=1` | GC stress mode / statistics |

@@ -8,6 +8,9 @@
 | object `#id` | the numbers in `var_dump` may differ from PHP |
 | `eval`, `$$x` | not supported |
 | dynamic `include` | the path must be known at compile time (`__DIR__ . '/x.php'`) |
+| `assert()` | compiled as in production PHP (`zend.assertions = -1`): the expression is not evaluated, the result is `true` |
+| Reflection | a subset written in PHP: `ReflectionClass` / `ReflectionObject` (names, `implementsInterface`, `isSubclassOf`, `getParentClass`, `hasMethod`, `hasProperty`, `newInstance(Args)`), `ReflectionProperty` (`isPublic`/`isPrivate`, `getValue`, `setValue`); `isProtected()` is always `false` |
+| `func_get_args()`, variadic `&...$args` | not supported (in package code: the method throws `Error` when called → [Packages](../tools/packages.md#how-packages-are-compiled)) |
 | stack trace | no `[internal function]` frame for calls made from builtin callbacks |
 | type inference | local `int`/`float` only; everything else is a generic `Value` |
 | `unserialize` | an object of a class that is unknown or not in `allowed_classes` becomes `__PHP_Incomplete_Class`, but its private/protected properties lose the `:"Class":private` decoration in `var_dump`; the old `Serializable` interface (`C:` format) is read only through `__unserialize` |
@@ -53,7 +56,7 @@ Found by sweeping the repository and a list of about 500 common functions; every
 | `nl_langinfo`, `money_format`, `setlocale`-dependent formatting | use `date()` / `number_format()`; `strftime`/`gmstrftime` always use the C locale |
 | `proc_open`, `proc_close`, `proc_get_status`, `proc_terminate` | use `exec`, `shell_exec`, `popen` or `pcntl_fork` |
 | `metaphone` | not implemented |
-| `assert`, `opcache_*` | no php.ini; `ini_get`/`ini_set` know a small table (`display_errors`, `error_reporting`, `date.timezone`, `precision`, `memory_limit`, ...) and return `false` for other names |
+| `opcache_*` | no php.ini; `ini_get`/`ini_set` know a small table (`display_errors`, `error_reporting`, `date.timezone`, `precision`, `memory_limit`, ...) and return `false` for other names |
 | `spl_autoload_register`, `each` | not implemented (`spl_autoload_register` is unnecessary: classes are resolved at compile time) |
 | `image*` (GD), `bc*`, `gmp_*`, `sodium_*`, `mail`, `pcntl_signal`, `disk_free_space`, `link` | extensions not available |
 | `get_class_methods` | returns public methods only (the calling scope is not taken into account) |

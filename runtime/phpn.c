@@ -549,6 +549,34 @@ Value phpn_dim_assign_slow(Value *base, Value key, Value v, bool append) {
         aa_call(*base, "offsetSet", 2, args);
         return v;
     }
+    if (base->t == T_STRING) {
+        /* $s[i] = 'x': a copy with byte i replaced (padded with spaces past the end), as in PHP */
+        if (append) phpn_throwf(&cls_Error, "[] operator not supported for strings");
+        int64_t i;
+        if (key.t == T_INT) i = key.i;
+        else {
+            int64_t iv; double dv; bool tr;
+            if (key.t == T_STRING && phpn_numeric(key.s->data, key.len, &iv, &dv, &tr) == T_INT && !tr) i = iv;
+            else if (key.t == T_FLOAT || key.t == T_BOOL || key.t == T_NULL) i = phpn_to_int(key);
+            else phpn_throwf(&cls_TypeError, "Cannot access offset of type %s on string", phpn_type_name(key));
+        }
+        size_t len = base->len;
+        if (i < 0) {
+            if (i + (int64_t)len < 0) { phpn_warn("Illegal string offset %lld", (long long)i); return PHPN_NULL; }
+            i += (int64_t)len;
+        }
+        Value sv = v.t == T_STRING ? v : phpn_to_str(v);
+        if (sv.len == 0) phpn_throwf(&cls_Error, "Cannot assign an empty string to a string offset");
+        if (sv.len > 1) phpn_warn("Only the first byte will be assigned to the string offset");
+        size_t nl = (size_t)i >= len ? (size_t)i + 1 : len;
+        char *p;
+        Value ns = phpn_str_alloc(nl, &p);
+        if (len) memcpy(p, base->s->data, len);
+        if ((size_t)i > len) memset(p + len, ' ', (size_t)i - len);
+        p[i] = sv.s->data[0];
+        *base = ns;
+        return phpn_str(p + i, 1);
+    }
     return phpn_assign(append ? phpn_dim_append_w(base) : phpn_dim_w(base, key), v);
 }
 
