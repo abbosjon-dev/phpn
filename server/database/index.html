@@ -1,0 +1,4830 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A compiler that turns PHP code into native programs">
+      
+      
+      
+      
+        <link rel="prev" href="../http-server/">
+      
+      
+        <link rel="next" href="../query-builder/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Database - phpn</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="deep-purple" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#database" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="phpn" class="md-header__button md-logo" aria-label="phpn" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            phpn
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Database
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="deep-purple" data-md-color-accent="indigo"  aria-label="Dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="deep-purple" data-md-color-accent="indigo"  aria-label="Light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/abbosjon-dev/phpn" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    abbosjon-dev/phpn
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="phpn" class="md-nav__button md-logo" aria-label="phpn" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    phpn
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/abbosjon-dev/phpn" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    abbosjon-dev/phpn
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation and first program
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Commands (CLI)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../project/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project structure
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorials
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Tutorials
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/blog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Blog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/chat/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Chat
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/crud/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Admin panel (make:crud)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Language
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Language
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/php/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    PHP support
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/stdlib/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standard library
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/limitations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UI
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    UI
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Templates (.tpl)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/widgets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Widgets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/state/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State and stores
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/forms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/navigation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Navigation and animation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/gestures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Gestures
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/i18n/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Internationalization (i18n)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/notifications/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Notifications
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/text-input/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Text input and IME
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/accessibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Accessibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/rtl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Right to left
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/phpn-ui/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Low level (Phpn\Ui)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Network
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Network
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/http/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTTP client
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/queue/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Offline queue
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/sync/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Offline-first sync
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/websocket/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    WebSocket
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/tls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTTPS (TLS)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Server
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    server.php
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../routing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Routing and middleware
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../config/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration (config, .env)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../http-server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTTP server (PHP API)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Database
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Database
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#db" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        db()
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#connections" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Connections
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#models" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Models
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Models">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#relations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Relations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#eager-loading" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Eager loading
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#many-to-many" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Many-to-many
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#has-many-through" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Has-many-through
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#polymorphic-relations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Polymorphic relations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pagination" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pagination
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#validation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Validation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mass-assignment" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mass assignment
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#timestamps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Timestamps
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#soft-deletes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Soft deletes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#casts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Casts
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#accessors-and-mutators" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Accessors and mutators
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#model-events" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Model events
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#scopes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scopes
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#transactions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Transactions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#migrations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Migrations
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Migrations">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#schema-builder" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Schema builder
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Schema builder">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#changing-columns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Changing columns
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#commands" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Commands
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#factories-and-seeders" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Factories and seeders
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Factories and seeders">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#factories" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Factories
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fake-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fake data
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#seeders" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Seeders
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pdo" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PDO
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../query-builder/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Query builder
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../auth/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Authentication and security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../queue-jobs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Background jobs (queue)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../scheduler/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task scheduler
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../push/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Push notifications
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mail/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mail
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Platforms
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/linux/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Linux
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/android/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Android
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/windows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Windows
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/macos/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    macOS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/ios/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    iOS (experimental)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/web/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Web (WebAssembly)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platform-screenshots/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Screenshots (every platform)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deploy
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Deploy
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Servers (Docker, systemd, SSH)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/stores/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    App stores and desktop packages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/updates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Automatic updates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tools
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Tools
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/hot-reload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Hot reload
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/testing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/errors/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Errors and stack traces
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/packages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Packages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/editor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Editor and CI
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/lsp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Language server
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/debugging/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Debugging
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/profiling/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Profiling and doctor
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Internals
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Internals
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../internals/architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../internals/runtime/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Runtime
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../internals/modules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Modules
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../internals/performance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#db" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        db()
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#connections" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Connections
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#models" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Models
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Models">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#relations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Relations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#eager-loading" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Eager loading
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#many-to-many" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Many-to-many
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#has-many-through" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Has-many-through
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#polymorphic-relations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Polymorphic relations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pagination" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pagination
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#validation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Validation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mass-assignment" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mass assignment
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#timestamps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Timestamps
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#soft-deletes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Soft deletes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#casts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Casts
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#accessors-and-mutators" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Accessors and mutators
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#model-events" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Model events
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#scopes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scopes
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#transactions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Transactions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#migrations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Migrations
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Migrations">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#schema-builder" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Schema builder
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Schema builder">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#changing-columns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Changing columns
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#commands" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Commands
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#factories-and-seeders" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Factories and seeders
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Factories and seeders">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#factories" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Factories
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fake-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fake data
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#seeders" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Seeders
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pdo" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PDO
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="database">Database<a class="headerlink" href="#database" title="Permanent link">&para;</a></h1>
+<h2 id="db">db()<a class="headerlink" href="#db" title="Permanent link">&para;</a></h2>
+<p>A compact API over SQLite (in apps and on the server), PostgreSQL and MySQL / MariaDB (on the server — see
+<a href="#connections">Connections</a>). The schema is declared with <code>table()</code> and created
+automatically — columns added later are applied with an automatic <code>ALTER TABLE</code> — or, for real projects, with the
+Laravel-style <a href="#schema-builder">schema builder</a> (<code>Schema::create('tasks', function (Blueprint $t) { ... })</code>) in
+<a href="#migrations">migrations</a>.</p>
+<div class="highlight"><pre><span></span><code><span class="x">db()-&gt;table('tasks', id: 'pk', title: 'text', done: 'bool = false', created: 'now', priority: "text = 'normal'", due: "text = ''");</span>
+
+<span class="x">$t = db()-&gt;tasks-&gt;create(title: 'Buy bread');</span>
+<span class="x">db()-&gt;tasks-&gt;update($t['id'], done: true);</span>
+<span class="x">db()-&gt;tasks-&gt;where('done', false)-&gt;latest()-&gt;page(2)-&gt;all();</span>
+<span class="x">db()-&gt;tasks-&gt;delete($id);</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Column type</th>
+<th>SQLite</th>
+<th>PostgreSQL</th>
+<th>MySQL</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pk</code></td>
+<td><code>INTEGER PRIMARY KEY AUTOINCREMENT</code></td>
+<td><code>BIGSERIAL PRIMARY KEY</code></td>
+<td><code>BIGINT AUTO_INCREMENT PRIMARY KEY</code></td>
+</tr>
+<tr>
+<td><code>int</code></td>
+<td><code>INTEGER</code></td>
+<td><code>BIGINT</code></td>
+<td><code>BIGINT</code></td>
+</tr>
+<tr>
+<td><code>bool</code></td>
+<td><code>BOOLEAN</code> (comes back as <code>true/false</code> in PHP)</td>
+<td><code>BOOLEAN</code></td>
+<td><code>TINYINT(1)</code></td>
+</tr>
+<tr>
+<td><code>float</code></td>
+<td><code>REAL</code></td>
+<td><code>DOUBLE PRECISION</code></td>
+<td><code>DOUBLE</code></td>
+</tr>
+<tr>
+<td><code>json</code></td>
+<td><code>JSON TEXT</code> (arrays are encoded automatically)</td>
+<td><code>JSONB</code></td>
+<td><code>JSON</code></td>
+</tr>
+<tr>
+<td><code>?text</code></td>
+<td>nullable</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td><code>text</code></td>
+<td><code>TEXT</code></td>
+<td><code>TEXT</code></td>
+<td><code>TEXT</code></td>
+</tr>
+<tr>
+<td><code>now</code></td>
+<td><code>TIMESTAMP</code>: creation time (unix seconds)</td>
+<td><code>BIGINT</code></td>
+<td><code>BIGINT</code></td>
+</tr>
+<tr>
+<td><code>?now</code></td>
+<td>nullable <code>TIMESTAMP</code> the code fills (model <code>created_at</code> / <code>updated_at</code> / <code>deleted_at</code>)</td>
+<td><code>BIGINT NULL</code></td>
+<td><code>BIGINT NULL</code></td>
+</tr>
+<tr>
+<td><code>type = value</code></td>
+<td>default value</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Query method</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>where('column', value)</code>, <code>where('price', '&gt;', 10)</code>, <code>where([...])</code></td>
+<td>condition</td>
+</tr>
+<tr>
+<td><code>whereIn('id', [1, 2, 3])</code></td>
+<td><code>IN (...)</code> (an empty list matches nothing)</td>
+</tr>
+<tr>
+<td><code>search('column', 'text')</code></td>
+<td><code>LIKE</code> (empty text — no condition)</td>
+</tr>
+<tr>
+<td><code>orderBy('column', 'desc')</code>, <code>latest()</code>, <code>oldest()</code></td>
+<td>ordering</td>
+</tr>
+<tr>
+<td><code>limit(n, offset)</code>, <code>page(n, per: 20)</code></td>
+<td>pagination</td>
+</tr>
+<tr>
+<td><code>paginate(page, perPage: 20)</code></td>
+<td>one page plus the total: <a href="#pagination"><code>Paginator</code></a></td>
+</tr>
+<tr>
+<td><code>all()</code>, <code>first()</code>, <code>find($id)</code>, <code>findOrFail($id)</code></td>
+<td>reading (<code>findOrFail</code> → 404)</td>
+</tr>
+<tr>
+<td><code>count()</code>, <code>exists()</code>, <code>pluck('column')</code></td>
+<td>aggregates</td>
+</tr>
+<tr>
+<td><code>create(...)</code>, <code>update($id, ...)</code>, <code>delete($id)</code></td>
+<td>writing</td>
+</tr>
+<tr>
+<td><code>insert([...])</code>, <code>insert([[...], [...]])</code></td>
+<td>insert rows as they are (no read back — e.g. a table without <code>id</code>)</td>
+</tr>
+<tr>
+<td><code>join('users', 'users.id', '=', 'posts.user_id')</code>, <code>leftJoin(...)</code>, <code>select('posts.*', 'users.name as author')</code></td>
+<td>joins; after a join, plain column names in <code>where</code> / <code>orderBy</code> mean the main table's (<code>'users.name'</code> for others)</td>
+</tr>
+</tbody>
+</table>
+<p>The full list — nested conditions, joins with closures, subqueries, <code>groupBy</code> / <code>having</code>, unions, <code>Db::raw()</code>,
+aggregates, <code>chunk()</code> / <code>lazy()</code>, cursor pagination, <code>upsert()</code>, <code>increment()</code>, JSON paths (<code>meta-&gt;lang</code>) and
+locks — is in <a href="../query-builder/">Query builder</a>.</p>
+<p>Raw SQL: <code>db()-&gt;sql('SELECT … WHERE id = ?', [$id])</code>. Transactions: <code>Db::transaction(fn () =&gt; …)</code> — see
+<a href="#transactions">Transactions</a>.
+<code>db()-&gt;queryCount</code> counts the statements run through <code>sql()</code> and the query builder (handy in tests).
+Database: <code>new Server(db: 'x.db')</code> on the server, otherwise <code>PHPN_DB</code>, <code>DATABASE_URL</code> / <code>DB_*</code> or <code>app.db</code> in the
+current directory (see <a href="#connections">Connections</a>).
+Column types are kept in the declared SQL type, so values are cast correctly even when the table was created by an
+earlier run or a migration.</p>
+<h2 id="connections">Connections<a class="headerlink" href="#connections" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="x">Db::connect('app.db');                                              // SQLite file (also 'sqlite::memory:')</span>
+<span class="x">Db::connect('pgsql:host=127.0.0.1;dbname=shop', 'app', 'secret');   // a PDO DSN</span>
+<span class="x">Db::connect('postgres://app:secret@db.internal:5432/shop?sslmode=require');</span>
+<span class="x">Db::connect('mysql://app:secret@127.0.0.1:3306/shop');              // also mariadb://</span>
+<span class="x">Db::connect($dsn, read: 'pgsql:host=replica;dbname=shop');          // a read replica</span>
+<span class="x">new Server(db: 'pgsql://app:secret@127.0.0.1/shop');</span>
+</code></pre></div>
+<p><code>Db::connect()</code> opens the default connection (<code>db()</code>, models, <code>Schema</code>) and runs the pending
+<a href="#migrations">migrations</a>. Without an explicit database, <code>new Server()</code> and <code>db()</code> use, in order: <code>PHPN_DB</code>,
+<code>DATABASE_URL</code> (or <code>DB_URL</code>), <code>DB_CONNECTION</code> (<code>sqlite</code>, <code>pgsql</code>, <code>mysql</code>) with <code>DB_HOST</code>, <code>DB_PORT</code>, <code>DB_DATABASE</code>,
+<code>DB_USERNAME</code>, <code>DB_PASSWORD</code>, then the <code>db:</code> argument / <code>app.db</code>. <code>Db::parseDsn($url)</code> and <code>Db::envDsn()</code> show the
+resulting PDO DSN.</p>
+<table>
+<thead>
+<tr>
+<th>Behaviour</th>
+<th>Details</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>One connection per worker</td>
+<td>each process opens one connection and keeps it for every request; a worker forked by <code>new Server(workers: 4)</code> opens its own (the parent's socket is never shared or closed)</td>
+</tr>
+<tr>
+<td>Reconnect</td>
+<td>a lost connection (server restart, idle timeout, <code>server has gone away</code>) is reopened and the statement run again — once, and only outside a transaction (inside one the error is thrown). <code>Db::beginTransaction()</code> also reconnects. <code>$db-&gt;reconnects</code> counts them; <code>$db-&gt;ping()</code> checks</td>
+</tr>
+<tr>
+<td>End of request</td>
+<td>the server rolls back a transaction a request left open (<code>$db-&gt;afterRequest()</code>)</td>
+</tr>
+<tr>
+<td>Read replica</td>
+<td><code>DB_READ_HOST=10.0.0.2</code> (the same DSN with another host) or <code>read:</code>: query-builder <code>SELECT</code>s and <code>Db::select()</code> go to the replica, except inside a transaction; writes and <code>db()-&gt;sql()</code> always use the primary</td>
+</tr>
+<tr>
+<td>Statement cache</td>
+<td>PostgreSQL / MySQL: prepared statements are kept per connection (64 by default, <code>$db-&gt;statementCache</code>; <code>0</code> turns it off) and reused for the same SQL; schema changes clear it</td>
+</tr>
+<tr>
+<td>Session settings</td>
+<td>SQLite: <code>PRAGMA foreign_keys = ON</code>; MySQL: <code>ANSI_QUOTES</code> (so <code>"identifiers"</code> work everywhere)</td>
+</tr>
+</tbody>
+</table>
+<p><code>Db::select($sql, $bindings)</code>, <code>Db::statement($sql, $bindings)</code> and <code>Db::scalar($sql, $bindings)</code> run raw SQL on the
+default connection.</p>
+<p>The PostgreSQL and MySQL client libraries are linked when the source contains a DSN literal (<code>'pgsql:...'</code>,
+<code>'mysql://...'</code>). When the DSN only comes from the environment, list the drivers in <code>phpn.json</code>
+(<code>"pdo": ["pgsql"]</code>) or set <code>PHPN_PDO=pgsql,mysql</code> for the build.</p>
+<h2 id="models">Models<a class="headerlink" href="#models" title="Permanent link">&para;</a></h2>
+<p><code>Phpn\Model</code> — Active Record over <code>db()</code>. Public properties with defaults are the columns; the table is the class
+name in snake_case plural (<code>Task</code> → <code>tasks</code>, <code>OrderItem</code> → <code>order_items</code>) or <code>const TABLE = '...'</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="x">namespace App\Models;</span>
+
+<span class="x">use Phpn\Model;</span>
+
+<span class="x">class Task extends Model</span>
+<span class="x">{</span>
+<span class="x">    public string $title = '';</span>
+<span class="x">    public bool $done = false;</span>
+<span class="x">    public string $priority = 'normal';</span>
+<span class="x">    // public int $id = 0;  — inherited</span>
+<span class="x">}</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="x">$all  = Task::all();                                    // list&lt;Task&gt;</span>
+<span class="x">$task = Task::find(3);                                  // ?Task   (findOrFail → 404)</span>
+<span class="x">$open = Task::where('done', false)-&gt;latest()-&gt;page(2)-&gt;get();</span>
+<span class="x">Task::where('done', true)-&gt;count();</span>
+
+<span class="x">$task = Task::create(title: 'Buy milk');                // INSERT, returns the saved model</span>
+<span class="x">$task-&gt;done = true;</span>
+<span class="x">$task-&gt;save();                                          // UPDATE (INSERT when id = 0)</span>
+<span class="x">$task-&gt;update(priority: 'high');</span>
+<span class="x">$task-&gt;delete();</span>
+
+<span class="x">$draft = new Task(title: 'Not saved yet');              // named arguments fill properties</span>
+</code></pre></div>
+<p>Values read from the database are cast to the property types (<code>bool</code>, <code>int</code>, <code>float</code>, <code>string</code>, <code>array</code> ← JSON).
+A model is <code>JsonSerializable</code>: a controller can return <code>Task</code>, <code>?Task</code> or <code>list&lt;Task&gt;</code> and the response is JSON
+(<code>POST</code> → 201).</p>
+<p><code>make:model Name</code> creates <code>app/Models/Name.php</code>.</p>
+<h3 id="relations">Relations<a class="headerlink" href="#relations" title="Permanent link">&para;</a></h3>
+<p>A relation is a model method that returns <code>hasMany()</code>, <code>hasOne()</code> or <code>belongsTo()</code>. Foreign keys follow the
+<code>&lt;snake_case model&gt;_id</code> convention (<code>Project</code> → <code>project_id</code>); pass another column name as the second argument.</p>
+<div class="highlight"><pre><span></span><code><span class="x">class Project extends Model</span>
+<span class="x">{</span>
+<span class="x">    public string $name = '';</span>
+
+<span class="x">    public function tasks(): ModelQuery                  // tasks.project_id = $this-&gt;id</span>
+<span class="x">    {</span>
+<span class="x">        return $this-&gt;hasMany(Task::class);</span>
+<span class="x">    }</span>
+
+<span class="x">    public function brief(): ?Brief                      // first briefs row with owner = $this-&gt;id</span>
+<span class="x">    {</span>
+<span class="x">        return $this-&gt;hasOne(Brief::class, 'owner');</span>
+<span class="x">    }</span>
+<span class="x">}</span>
+
+<span class="x">class Task extends Model</span>
+<span class="x">{</span>
+<span class="x">    public int $project_id = 0;</span>
+<span class="x">    public string $title = '';</span>
+
+<span class="x">    public function project(): ?Project                  // projects.id = $this-&gt;project_id</span>
+<span class="x">    {</span>
+<span class="x">        return $this-&gt;belongsTo(Project::class);</span>
+<span class="x">    }</span>
+<span class="x">}</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="x">$project-&gt;tasks()-&gt;get();                               // list&lt;Task&gt;</span>
+<span class="x">$project-&gt;tasks()-&gt;where('done', false)-&gt;latest()-&gt;count();</span>
+<span class="x">$project-&gt;tasks()-&gt;create(title: 'Deploy');             // project_id is filled in</span>
+<span class="x">$task-&gt;project()?-&gt;name;                                // null when project_id is 0 or the row is gone</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Returns</th>
+<th>Keys (defaults)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hasMany(Class, foreignKey, localKey)</code></td>
+<td><code>ModelQuery</code> (chain <code>where</code>, <code>latest</code>, <code>count</code>, <code>create</code> …)</td>
+<td><code>foreignKey</code> = <code>&lt;this model&gt;_id</code>, <code>localKey</code> = <code>id</code></td>
+</tr>
+<tr>
+<td><code>hasOne(Class, foreignKey, localKey)</code></td>
+<td><code>?Class</code> (first match)</td>
+<td>as <code>hasMany</code></td>
+</tr>
+<tr>
+<td><code>belongsTo(Class, foreignKey, ownerKey)</code></td>
+<td><code>?Class</code></td>
+<td><code>foreignKey</code> = <code>&lt;related model&gt;_id</code>, <code>ownerKey</code> = <code>id</code></td>
+</tr>
+<tr>
+<td><code>belongsToMany(...)</code></td>
+<td><code>ModelQuery</code></td>
+<td>see <a href="#many-to-many">many-to-many</a></td>
+</tr>
+<tr>
+<td><code>hasManyThrough(...)</code>, <code>hasOneThrough(...)</code></td>
+<td><code>ModelQuery</code>, <code>?Class</code></td>
+<td>see <a href="#has-many-through">has-many-through</a></td>
+</tr>
+<tr>
+<td><code>morphMany</code>, <code>morphOne</code>, <code>morphTo</code>, <code>morphToMany</code>, <code>morphedByMany</code></td>
+<td></td>
+<td>see <a href="#polymorphic-relations">polymorphic relations</a></td>
+</tr>
+</tbody>
+</table>
+<p>Calling a relation method (<code>$project-&gt;tasks()</code>) always runs a fresh query; it is not part of <code>toArray()</code> / JSON
+output. The return type <code>ModelQuery</code> is <code>Phpn\ModelQuery</code> (<code>use Phpn\ModelQuery;</code>). Reading the relation as a
+property (<code>$project-&gt;tasks</code>) returns the loaded, cached result — see <a href="#eager-loading">eager loading</a>.</p>
+<h3 id="eager-loading">Eager loading<a class="headerlink" href="#eager-loading" title="Permanent link">&para;</a></h3>
+<p>In a loop over many rows, <code>$task-&gt;project()</code> is one query per row (the N+1 problem). <code>with()</code> loads a relation for
+all rows at once — one extra query per relation (<code>WHERE project_id IN (...)</code>) — and keeps the results in the
+models:</p>
+<div class="highlight"><pre><span></span><code><span class="x">$projects = Project::with('tasks', 'brief')-&gt;get();       // 3 queries for any number of projects</span>
+<span class="x">foreach ($projects as $p) {</span>
+<span class="x">    echo $p-&gt;name, ': ', count($p-&gt;tasks), ' ', $p-&gt;brief?-&gt;text;   // no queries</span>
+<span class="x">}</span>
+
+<span class="x">$tasks = Task::where('done', false)-&gt;with('project')-&gt;latest()-&gt;get();</span>
+<span class="x">$tasks[0]-&gt;project?-&gt;name;                                // belongsTo: ?Project</span>
+
+<span class="x">Task::with('project.brief')-&gt;get();                       // nested: the tasks' projects and their briefs</span>
+<span class="x">$project = Project::with('tasks')-&gt;findOrFail(3);         // also first(), find(), paginate()</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>API</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Model::with('a', 'b.c')</code>, <code>-&gt;with(...)</code> on a query</td>
+<td>load relations in <code>get()</code>, <code>first()</code>, <code>find()</code>, <code>paginate()</code></td>
+</tr>
+<tr>
+<td><code>$model-&gt;tasks</code></td>
+<td>the relation: <code>list&lt;Task&gt;</code> (hasMany) or <code>?Model</code> (hasOne / belongsTo); loaded on first access if <code>with()</code> did not, then cached</td>
+</tr>
+<tr>
+<td><code>$model-&gt;relation('tasks')</code></td>
+<td>the same as a method call</td>
+</tr>
+<tr>
+<td><code>$model-&gt;load('tasks', 'brief')</code></td>
+<td>(re)load relations for one model, returns the model</td>
+</tr>
+<tr>
+<td><code>Model::loadRelations($models, 'tasks')</code></td>
+<td>load relations for a list you already have</td>
+</tr>
+<tr>
+<td><code>$model-&gt;relationLoaded('tasks')</code>, <code>$model-&gt;relations()</code></td>
+<td>what is loaded</td>
+</tr>
+<tr>
+<td><code>isset($model-&gt;brief)</code>, <code>$model-&gt;brief ?? …</code></td>
+<td>loads the relation if needed; <code>false</code> for a <code>null</code> relation</td>
+</tr>
+</tbody>
+</table>
+<p>Conditions written inside a <code>hasMany</code> relation method apply to eager loading too:</p>
+<div class="highlight"><pre><span></span><code><span class="x">public function openTasks(): ModelQuery</span>
+<span class="x">{</span>
+<span class="x">    return $this-&gt;hasMany(Task::class)-&gt;where('done', false)-&gt;latest();</span>
+<span class="x">}</span>
+<span class="x">// Project::with('openTasks')-&gt;get()  -&gt;  WHERE done = 0 AND project_id IN (...) ORDER BY id DESC</span>
+</code></pre></div>
+<p>To read a relation's keys, eager loading calls the relation method in a mode where <code>hasMany</code> / <code>hasOne</code> /
+<code>belongsTo</code> only record their arguments (no query is run), so a relation method should just return the relation.
+<code>$model-&gt;name</code> for a method that is not a relation throws a <code>RuntimeException</code>.</p>
+<p>Loaded relations are included in <code>toArray()</code> and JSON (like Laravel); relations that were not loaded are not:</p>
+<div class="highlight"><pre><span></span><code><span class="x">return Project::with('tasks')-&gt;get();</span>
+<span class="x">// [{"id":1,"name":"Website","tasks":[{"id":1,"project_id":1,"title":"Design","done":false}]}, ...]</span>
+</code></pre></div>
+<p><code>save()</code> writes only the columns (<code>$model-&gt;attributes()</code>), never the loaded relations.</p>
+<h3 id="many-to-many">Many-to-many<a class="headerlink" href="#many-to-many" title="Permanent link">&para;</a></h3>
+<p><code>belongsToMany()</code> links two models through a pivot table. By default the pivot table is both model names in
+snake_case singular, in alphabetical order (<code>Post</code> + <code>Tag</code> → <code>post_tag</code>, <code>AudioTrack</code> + <code>Tag</code> → <code>audio_track_tag</code>)
+with the columns <code>post_id</code> and <code>tag_id</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="x">class Post extends Model</span>
+<span class="x">{</span>
+<span class="x">    public function tags(): ModelQuery</span>
+<span class="x">    {</span>
+<span class="x">        return $this-&gt;belongsToMany(Tag::class)-&gt;withPivot('note')-&gt;withTimestamps()-&gt;orderBy('name');</span>
+<span class="x">    }</span>
+<span class="x">}</span>
+
+<span class="x">class Tag extends Model</span>
+<span class="x">{</span>
+<span class="x">    public function posts(): ModelQuery</span>
+<span class="x">    {</span>
+<span class="x">        return $this-&gt;belongsToMany(Post::class);          // the same post_tag table</span>
+<span class="x">    }</span>
+<span class="x">}</span>
+
+<span class="x">// custom table and keys: belongsToMany(Class, table, foreignPivotKey, relatedPivotKey, parentKey, relatedKey)</span>
+<span class="x">public function roles(): ModelQuery</span>
+<span class="x">{</span>
+<span class="x">    return $this-&gt;belongsToMany(Role::class, 'memberships', 'member_id', 'group_id')-&gt;withPivot('level');</span>
+<span class="x">}</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="x">Schema::create('post_tag', function (Blueprint $t) {</span>
+<span class="x">    $t-&gt;foreignId('post_id')-&gt;constrained()-&gt;cascadeOnDelete();</span>
+<span class="x">    $t-&gt;foreignId('tag_id')-&gt;constrained()-&gt;cascadeOnDelete();</span>
+<span class="x">    $t-&gt;string('note')-&gt;nullable();</span>
+<span class="x">    $t-&gt;timestamps();                                     // for withTimestamps()</span>
+<span class="x">    $t-&gt;primary(['post_id', 'tag_id']);</span>
+<span class="x">});</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="x">$post-&gt;tags;                                             // list&lt;Tag&gt; (loaded once, cached)</span>
+<span class="x">$post-&gt;tags()-&gt;where('name', 'like', 'p%')-&gt;count();     // a ModelQuery: where, orderBy, find, paginate ...</span>
+<span class="x">$post-&gt;tags[0]-&gt;pivot-&gt;note;                             // the pivot row: post_id, tag_id + withPivot / timestamps</span>
+<span class="x">Post::with('tags')-&gt;get();                               // eager loading: one joined query for all posts</span>
+<span class="x">Tag::with('posts.tags')-&gt;get();                          // nested</span>
+
+<span class="x">$post-&gt;tags()-&gt;attach($tagId);                           // also: [1, 2], $tag, [1 =&gt; ['note' =&gt; 'x'], 2]</span>
+<span class="x">$post-&gt;tags()-&gt;attach([1, 2], ['note' =&gt; 'bulk']);       // attributes for every new row</span>
+<span class="x">$post-&gt;tags()-&gt;detach(3);                                // [3, 4], $tag; detach() — all; returns rows removed</span>
+<span class="x">$post-&gt;tags()-&gt;sync([1, 2, 3]);                          // exactly these: ['attached' =&gt; [...], 'detached' =&gt; [...], 'updated' =&gt; [...]]</span>
+<span class="x">$post-&gt;tags()-&gt;sync([1 =&gt; ['note' =&gt; 'x'], 2]);          // with pivot attributes (an existing link is updated)</span>
+<span class="x">$post-&gt;tags()-&gt;syncWithoutDetaching([4]);</span>
+<span class="x">$post-&gt;tags()-&gt;toggle([1, 5]);                           // ['attached' =&gt; [5], 'detached' =&gt; [1]]</span>
+<span class="x">$post-&gt;tags()-&gt;updateExistingPivot(1, ['note' =&gt; 'y']);</span>
+<span class="x">$post-&gt;tags()-&gt;create(name: 'new');                      // inserts the tag and links it</span>
+<span class="x">$post-&gt;tags()-&gt;wherePivot('note', 'x')-&gt;get();           // a condition on the pivot table</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>API</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>-&gt;withPivot('a', 'b')</code></td>
+<td>extra pivot columns in <code>-&gt;pivot</code> (the two keys are always there)</td>
+</tr>
+<tr>
+<td><code>-&gt;withTimestamps()</code></td>
+<td><code>attach()</code> / <code>sync()</code> fill the pivot's <code>created_at</code> / <code>updated_at</code> (unix seconds), <code>updateExistingPivot()</code> updates <code>updated_at</code>; both appear in <code>-&gt;pivot</code></td>
+</tr>
+<tr>
+<td><code>-&gt;wherePivot('col', ...)</code></td>
+<td>condition on a pivot column (same arguments as <code>where</code>)</td>
+</tr>
+<tr>
+<td><code>-&gt;pivotRelation()</code></td>
+<td>the pivot table definition (<code>table</code>, <code>foreignPivotKey</code>, <code>relatedPivotKey</code> ...)</td>
+</tr>
+</tbody>
+</table>
+<p>The related rows are read with one <code>INNER JOIN</code> of the pivot table; the pivot columns come back as
+<code>pivot_&lt;column&gt;</code> and are moved into <code>$model-&gt;pivot</code> (a <code>Phpn\Pivot</code>; <code>$tag-&gt;pivot</code> is <code>null</code> for a model not loaded
+through a many-to-many relation). <code>-&gt;pivot</code> is part of <code>toArray()</code> / JSON, like Laravel. Soft-deleted related models
+are skipped (<code>-&gt;withTrashed()</code> includes them) — their pivot rows stay. <code>attach</code> / <code>detach</code> / <code>sync</code> / <code>toggle</code> only
+change the pivot table.</p>
+<h3 id="has-many-through">Has-many-through<a class="headerlink" href="#has-many-through" title="Permanent link">&para;</a></h3>
+<p><code>hasManyThrough()</code> reaches rows through an intermediate model; <code>hasOneThrough()</code> returns the first one:</p>
+<div class="highlight"><pre><span></span><code><span class="x">class Country extends Model</span>
+<span class="x">{</span>
+<span class="x">    // countries -&gt; users.country_id -&gt; posts.user_id</span>
+<span class="x">    public function posts(): ModelQuery</span>
+<span class="x">    {</span>
+<span class="x">        return $this-&gt;hasManyThrough(Post::class, User::class);</span>
+<span class="x">    }</span>
+<span class="x">}</span>
+
+<span class="x">class Mechanic extends Model</span>
+<span class="x">{</span>
+<span class="x">    // mechanics -&gt; cars.mechanic_id -&gt; owners.car_id</span>
+<span class="x">    public function carOwner(): ?Owner</span>
+<span class="x">    {</span>
+<span class="x">        return $this-&gt;hasOneThrough(Owner::class, Car::class);</span>
+<span class="x">    }</span>
+<span class="x">}</span>
+
+<span class="x">// all keys: hasManyThrough(Related, Through, firstKey, secondKey, localKey, secondLocalKey)</span>
+<span class="x">//   firstKey: the column of the intermediate table that points here (country_id)</span>
+<span class="x">//   secondKey: the column of the related table that points at the intermediate one (user_id)</span>
+<span class="x">return $this-&gt;hasManyThrough(Post::class, User::class, 'country_id', 'user_id', 'id', 'id')-&gt;latest();</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="x">$country-&gt;posts;                                    // list&lt;Post&gt;</span>
+<span class="x">$country-&gt;posts()-&gt;where('title', 'like', '%a%')-&gt;count();</span>
+<span class="x">Country::with('posts', 'carOwner')-&gt;get();          // eager loading: one joined query per relation</span>
+</code></pre></div>
+<p>The related rows are read with one <code>INNER JOIN</code> of the intermediate table. When the intermediate model uses soft
+deletes, rows reached through a trashed one are skipped (<code>-&gt;withTrashed()</code> applies to the related model's own
+<code>deleted_at</code>).</p>
+<h3 id="polymorphic-relations">Polymorphic relations<a class="headerlink" href="#polymorphic-relations" title="Permanent link">&para;</a></h3>
+<p>A model can belong to more than one kind of owner: a comment of a post or of a video. The <code>*_type</code> column holds
+which model, the <code>*_id</code> column its key. <code>$t-&gt;morphs('commentable')</code> creates both (plus an index);
+<code>$t-&gt;nullableMorphs('imageable')</code> makes them nullable, <code>$t-&gt;dropMorphs('commentable')</code> removes them:</p>
+<div class="highlight"><pre><span></span><code><span class="x">Schema::create('comments', function (Blueprint $t) {</span>
+<span class="x">    $t-&gt;id();</span>
+<span class="x">    $t-&gt;string('body');</span>
+<span class="x">    $t-&gt;morphs('commentable');            // commentable_type VARCHAR, commentable_id BIGINT, index</span>
+<span class="x">});</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="x">class Post extends Model</span>
+<span class="x">{</span>
+<span class="x">    public function comments(): ModelQuery</span>
+<span class="x">    {</span>
+<span class="x">        return $this-&gt;morphMany(Comment::class, 'commentable');      // commentable_type = Post, commentable_id = id</span>
+<span class="x">    }</span>
+
+<span class="x">    public function image(): ?Image</span>
+<span class="x">    {</span>
+<span class="x">        return $this-&gt;morphOne(Image::class, 'imageable');</span>
+<span class="x">    }</span>
+
+<span class="x">    public function tags(): ModelQuery</span>
+<span class="x">    {</span>
+<span class="x">        return $this-&gt;morphToMany(Tag::class, 'taggable');            // pivot: taggables (tag_id, taggable_id, taggable_type)</span>
+<span class="x">    }</span>
+<span class="x">}</span>
+
+<span class="x">class Comment extends Model</span>
+<span class="x">{</span>
+<span class="x">    public string $commentable_type = '';</span>
+<span class="x">    public int $commentable_id = 0;</span>
+
+<span class="x">    public function commentable(): ?Model</span>
+<span class="x">    {</span>
+<span class="x">        return $this-&gt;morphTo();            // the columns come from the method name; or morphTo('commentable', 'type_col', 'id_col')</span>
+<span class="x">    }</span>
+<span class="x">}</span>
+
+<span class="x">class Tag extends Model</span>
+<span class="x">{</span>
+<span class="x">    public function posts(): ModelQuery</span>
+<span class="x">    {</span>
+<span class="x">        return $this-&gt;morphedByMany(Post::class, 'taggable');</span>
+<span class="x">    }</span>
+
+<span class="x">    public function videos(): ModelQuery</span>
+<span class="x">    {</span>
+<span class="x">        return $this-&gt;morphedByMany(Video::class, 'taggable');</span>
+<span class="x">    }</span>
+<span class="x">}</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="x">$post-&gt;comments()-&gt;create(body: 'Nice');            // sets commentable_type and commentable_id</span>
+<span class="x">$comment-&gt;commentable;                              // Post or Video (null when the type / id is empty)</span>
+<span class="x">Comment::with('commentable')-&gt;get();                // one query for the comments + one per owner type</span>
+<span class="x">Comment::with('commentable.comments')-&gt;get();       // nested: loaded per owner class</span>
+<span class="x">$post-&gt;tags()-&gt;attach([1, 2]);                      // attach / detach / sync / toggle / withPivot as belongsToMany</span>
+<span class="x">Tag::with('posts', 'videos')-&gt;get();</span>
+</code></pre></div>
+<p>By default <code>*_type</code> stores the class name (<code>App\Models\Post</code>). A morph map stores short names instead — keep the
+map stable once rows are written:</p>
+<div class="highlight"><pre><span></span><code><span class="x">Model::morphMap(['post' =&gt; Post::class, 'video' =&gt; Video::class]);   // e.g. in the bootstrap code of server.php</span>
+<span class="x">Post::morphClass();                       // 'post'  ($post-&gt;getMorphClass() too)</span>
+<span class="x">Model::getMorphedModel('video');          // 'App\Models\Video' (class names are accepted as well)</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Relation</th>
+<th>Returns</th>
+<th>Default columns</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>morphMany(Related, 'name', type, id, localKey)</code></td>
+<td><code>ModelQuery</code></td>
+<td><code>name_type</code>, <code>name_id</code> on the related table</td>
+</tr>
+<tr>
+<td><code>morphOne(Related, 'name', ...)</code></td>
+<td><code>?Model</code></td>
+<td>the same</td>
+</tr>
+<tr>
+<td><code>morphTo(name = method, type, id, ownerKey)</code></td>
+<td><code>?Model</code></td>
+<td><code>name_type</code>, <code>name_id</code> on this table</td>
+</tr>
+<tr>
+<td><code>morphToMany(Related, 'name', table, foreignPivotKey, relatedPivotKey, parentKey, relatedKey)</code></td>
+<td><code>ModelQuery</code></td>
+<td>pivot <code>names</code> (plural): <code>name_id</code>, <code>name_type</code>, <code>related_id</code></td>
+</tr>
+<tr>
+<td><code>morphedByMany(Related, 'name', ...)</code></td>
+<td><code>ModelQuery</code></td>
+<td>the same pivot, from the other side</td>
+</tr>
+</tbody>
+</table>
+<h3 id="pagination">Pagination<a class="headerlink" href="#pagination" title="Permanent link">&para;</a></h3>
+<p><code>paginate(page, perPage)</code> on a model query (or <code>Model::paginate(...)</code>, or <code>db()-&gt;table-&gt;paginate(...)</code> for rows)
+runs a <code>COUNT(*)</code> and the page query and returns a <code>Phpn\Paginator</code>. It is <code>JsonSerializable</code>, so a controller
+can return it directly:</p>
+<div class="highlight"><pre><span></span><code><span class="x">// GET /api/tasks?page=2</span>
+<span class="x">public function index(int $page = 1, string $q = ''): Paginator      // use Phpn\Paginator;</span>
+<span class="x">{</span>
+<span class="x">    return Task::query()-&gt;search('title', $q)-&gt;latest()-&gt;paginate(page: $page, perPage: 20);</span>
+<span class="x">}</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"data"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="mi">25</span><span class="p">,</span><span class="w"> </span><span class="nt">"title"</span><span class="p">:</span><span class="w"> </span><span class="s2">"…"</span><span class="p">},</span><span class="w"> </span><span class="err">…</span><span class="p">],</span><span class="w"> </span><span class="nt">"page"</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span><span class="w"> </span><span class="nt">"perPage"</span><span class="p">:</span><span class="w"> </span><span class="mi">20</span><span class="p">,</span><span class="w"> </span><span class="nt">"total"</span><span class="p">:</span><span class="w"> </span><span class="mi">45</span><span class="p">,</span><span class="w"> </span><span class="nt">"lastPage"</span><span class="p">:</span><span class="w"> </span><span class="mi">3</span><span class="p">}</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Property / method</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>data</code></td>
+<td>the models (or rows) of this page; <code>with()</code> relations are loaded</td>
+</tr>
+<tr>
+<td><code>page</code>, <code>perPage</code></td>
+<td>the requested page (values below 1 become 1) and size</td>
+</tr>
+<tr>
+<td><code>total</code>, <code>lastPage</code></td>
+<td>rows matching the query; last page number (at least 1)</td>
+</tr>
+<tr>
+<td><code>hasMore()</code>, <code>count()</code></td>
+<td>there is a page after this one; items on this page</td>
+</tr>
+<tr>
+<td><code>toArray()</code></td>
+<td>the JSON shape as an array</td>
+</tr>
+</tbody>
+</table>
+<p>A page after the last one has empty <code>data</code> (and skips the page query); an empty result is
+<code>{"data": [], "page": 1, "perPage": 20, "total": 0, "lastPage": 1}</code>.</p>
+<p><code>-&gt;withLinks()</code> (the current request's path and query string) or <code>-&gt;withPath('/api/tasks', $query)</code> adds <code>from</code>, <code>to</code>
+and <code>links</code> (<code>first</code>, <code>last</code>, <code>prev</code>, <code>next</code> URLs); <code>$p-&gt;url(3)</code> is the URL of page 3. For long or fast-changing
+lists, <code>cursorPaginate(perPage, $cursor)</code> pages by key instead of offset — see
+<a href="../query-builder/#pagination">Query builder → Pagination</a>.</p>
+<h3 id="validation">Validation<a class="headerlink" href="#validation" title="Permanent link">&para;</a></h3>
+<p><code>const RULES</code> lists the rules a model must satisfy, in the same syntax as <code>$r-&gt;validate()</code>, form requests and
+<code>form()</code> (one engine: <code>validate_rules()</code>). <code>save()</code>, <code>create()</code> and <code>update()</code> check them before writing and throw
+<code>Phpn\Http\HttpError</code> with status 422 — the server turns it into the usual response:</p>
+<div class="highlight"><pre><span></span><code><span class="x">class Task extends Model</span>
+<span class="x">{</span>
+<span class="x">    const RULES = ['title' =&gt; 'required|string|max:200', 'priority' =&gt; 'in:low,normal,high', 'due' =&gt; 'nullable|date'];</span>
+
+<span class="x">    public string $title = '';</span>
+<span class="x">    public string $priority = 'normal';</span>
+<span class="x">    public string $due = '';</span>
+<span class="x">}</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="mi">422</span><span class="w"> </span><span class="p">{</span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Validation failed"</span><span class="p">,</span><span class="w"> </span><span class="nt">"errors"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"title"</span><span class="p">:</span><span class="w"> </span><span class="s2">"title is required"</span><span class="p">}}</span>
+</code></pre></div>
+<p>The rules see the model's current values (properties not given keep their defaults). An empty value (<code>null</code>, <code>''</code>)
+is checked only by <code>required</code>; <code>nullable</code> just documents that. Nothing is written when validation fails.</p>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>$task-&gt;validate()</code></td>
+<td>check <code>RULES</code> without throwing: <code>true</code> / <code>false</code></td>
+</tr>
+<tr>
+<td><code>$task-&gt;errors()</code></td>
+<td><code>field =&gt; message</code> from the last <code>validate()</code> / <code>save()</code> (<code>[]</code> when valid)</td>
+</tr>
+<tr>
+<td><code>$e-&gt;errors()</code></td>
+<td>the same map on the thrown <code>HttpError</code> (<code>$e-&gt;data['errors']</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>Outside a server (a desktop app, a script) catch <code>HttpError</code> or call <code>validate()</code> first.</p>
+<h3 id="mass-assignment">Mass assignment<a class="headerlink" href="#mass-assignment" title="Permanent link">&para;</a></h3>
+<p><code>create($array)</code>, <code>fill($array)</code> and <code>update($array)</code> take only the columns a model allows, so request data can be
+passed straight in:</p>
+<div class="highlight"><pre><span></span><code><span class="x">const FILLABLE = ['title', 'priority', 'due', 'done'];   // only these columns</span>
+<span class="x">const GUARDED = ['id', 'owner_id'];                       // or: every column except these (used when FILLABLE is empty)</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="x">$task-&gt;update($r-&gt;all());          // {"title": "x", "id": 1, "created": 0} — id and created are ignored</span>
+<span class="x">Task::create($req-&gt;validated());   // a form request's cleaned fields</span>
+</code></pre></div>
+<ul>
+<li>The default is <code>GUARDED = ['id']</code>: without <code>FILLABLE</code>, every column except <code>id</code> is fillable.</li>
+<li>Unknown keys (no such property) are always ignored.</li>
+<li>Trusted code bypasses the filter: named constructor arguments (<code>new Task(done: true)</code>), property assignment,
+  <code>forceFill([...])</code> and the foreign key a relation sets (<code>$project-&gt;tasks()-&gt;create([...])</code>).</li>
+<li><code>Task::fillable($data)</code> returns the part of <code>$data</code> that mass assignment would keep.</li>
+</ul>
+<h3 id="timestamps">Timestamps<a class="headerlink" href="#timestamps" title="Permanent link">&para;</a></h3>
+<p>A model that declares <code>created_at</code> / <code>updated_at</code> properties gets them filled automatically (unix seconds, like the
+<code>now</code> column type):</p>
+<div class="highlight"><pre><span></span><code><span class="x">class Post extends Model</span>
+<span class="x">{</span>
+<span class="x">    public string $title = '';</span>
+<span class="x">    public ?int $created_at = null;     // set on insert (unless already given)</span>
+<span class="x">    public ?int $updated_at = null;     // set on insert and on every update</span>
+<span class="x">}</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Write</th>
+<th>Sets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Post::create(...)</code>, <code>save()</code> of a new model</td>
+<td><code>created_at</code> (if still <code>null</code>) and <code>updated_at</code></td>
+</tr>
+<tr>
+<td><code>save()</code>, <code>$post-&gt;update(...)</code></td>
+<td><code>updated_at</code></td>
+</tr>
+<tr>
+<td><code>Post::where(...)-&gt;update(...)</code></td>
+<td><code>updated_at</code> (unless the update sets it itself)</td>
+</tr>
+</tbody>
+</table>
+<p><code>const TIMESTAMPS = true</code> is the default, but only the columns the model <strong>declares as properties</strong> are written —
+so models whose tables have no such columns keep working unchanged. <code>const TIMESTAMPS = false</code> turns it off even
+when the properties exist. The column names are <code>const CREATED_AT</code> / <code>const UPDATED_AT</code>. In tests, set
+<code>Model::$now = 1700000000;</code> to freeze the clock (<code>0</code> — the real <code>time()</code>).</p>
+<p>The columns: <code>$t-&gt;timestamps()</code> in a <a href="#schema-builder">schema builder</a> migration, or <code>$db-&gt;timestamps('posts')</code>
+(after <code>$db-&gt;table('posts', ...)</code>), which adds nullable <code>created_at</code> / <code>updated_at</code> if missing; or declare them
+yourself with the <code>?now</code> type.</p>
+<h3 id="soft-deletes">Soft deletes<a class="headerlink" href="#soft-deletes" title="Permanent link">&para;</a></h3>
+<p>With <code>const SOFT_DELETES = true</code>, <code>delete()</code> only sets <code>deleted_at</code> (and <code>updated_at</code>); the row stays in the table
+but every model query skips it:</p>
+<div class="highlight"><pre><span></span><code><span class="x">class Post extends Model</span>
+<span class="x">{</span>
+<span class="x">    const SOFT_DELETES = true;</span>
+
+<span class="x">    public string $title = '';</span>
+<span class="x">    public ?int $deleted_at = null;</span>
+<span class="x">}</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="x">$post-&gt;delete();                        // UPDATE posts SET deleted_at = &lt;now&gt;</span>
+<span class="x">$post-&gt;trashed();                       // true</span>
+<span class="x">Post::all();  Post::find($id);          // trashed rows are not returned (find → null)</span>
+<span class="x">Post::withTrashed()-&gt;find($id);         // include trashed rows</span>
+<span class="x">Post::onlyTrashed()-&gt;get();             // only trashed rows</span>
+<span class="x">$post-&gt;restore();                       // deleted_at = null</span>
+<span class="x">$post-&gt;forceDelete();                   // DELETE — really removes the row</span>
+<span class="x">Post::where('views', 0)-&gt;delete();      // soft-deletes the matching rows</span>
+<span class="x">Post::onlyTrashed()-&gt;where(...)-&gt;restore();</span>
+<span class="x">Post::onlyTrashed()-&gt;forceDelete();     // purge the trash</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>API</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Model::withTrashed()</code>, <code>-&gt;withTrashed()</code></td>
+<td>trashed rows are included</td>
+</tr>
+<tr>
+<td><code>Model::onlyTrashed()</code>, <code>-&gt;onlyTrashed()</code></td>
+<td>only trashed rows</td>
+</tr>
+<tr>
+<td><code>$model-&gt;delete()</code> / <code>-&gt;delete()</code> on a query</td>
+<td>set <code>deleted_at</code> (a real <code>DELETE</code> without <code>SOFT_DELETES</code>)</td>
+</tr>
+<tr>
+<td><code>$model-&gt;forceDelete()</code> / <code>-&gt;forceDelete()</code></td>
+<td>real <code>DELETE</code> (a query deletes trashed rows only after <code>withTrashed()</code> / <code>onlyTrashed()</code>)</td>
+</tr>
+<tr>
+<td><code>$model-&gt;restore()</code> / <code>-&gt;restore()</code></td>
+<td>clear <code>deleted_at</code> (a query restores its matching trashed rows)</td>
+</tr>
+<tr>
+<td><code>$model-&gt;trashed()</code></td>
+<td><code>deleted_at</code> is set</td>
+</tr>
+</tbody>
+</table>
+<p>The condition is added when the query runs (<code>deleted_at IS NULL</code>), so <code>withTrashed()</code> can come anywhere in the
+chain. It applies to <code>get</code>, <code>first</code>, <code>find</code>, <code>count</code>, <code>exists</code>, <code>pluck</code>, <code>paginate</code> and query <code>update</code> — and to
+relations and eager loading: <code>$author-&gt;posts()</code>, <code>Author::with('posts')</code>, <code>$comment-&gt;post()</code> (belongsTo returns
+<code>null</code> for a trashed parent). A relation method can opt in: <code>return $this-&gt;hasMany(Post::class)-&gt;withTrashed();</code>.
+<code>refresh()</code> and the raw <code>db()-&gt;posts</code> builder see all rows. The column is <code>const DELETED_AT</code>; the model should
+declare the property (<code>public ?int $deleted_at = null;</code>) so <code>trashed()</code> and the JSON output show it.
+<code>$t-&gt;softDeletes()</code> (<a href="#schema-builder">schema builder</a>) or <code>$db-&gt;softDeletes('posts')</code> adds the nullable column in a
+migration.</p>
+<h3 id="casts">Casts<a class="headerlink" href="#casts" title="Permanent link">&para;</a></h3>
+<p><code>const CASTS</code> converts columns when they are read and when they are assigned through <code>create()</code> / <code>fill()</code> /
+<code>update()</code>. Declare such properties as <code>mixed</code> (or a matching type):</p>
+<div class="highlight"><pre><span></span><code><span class="x">class Order extends Model</span>
+<span class="x">{</span>
+<span class="x">    const CASTS = [</span>
+<span class="x">        'total' =&gt; 'decimal:2',      // "12.50" (a string, exact)</span>
+<span class="x">        'paid' =&gt; 'bool',</span>
+<span class="x">        'meta' =&gt; 'array',           // JSON in a text column &lt;-&gt; PHP array</span>
+<span class="x">        'qty' =&gt; 'int',</span>
+<span class="x">        'placed_at' =&gt; 'datetime',   // "2026-01-01 00:00:00" (UTC) from unix seconds or a date string; datetime:Y/m/d for a format</span>
+<span class="x">        'shipped_on' =&gt; 'date',      // "2026-01-03"</span>
+<span class="x">        'seen' =&gt; 'timestamp',       // unix seconds from a date string</span>
+<span class="x">    ];</span>
+<span class="x">    public mixed $total = '0.00';</span>
+<span class="x">    public mixed $meta = null;</span>
+<span class="x">    // ...</span>
+<span class="x">}</span>
+</code></pre></div>
+<p>Casts: <code>array</code> / <code>json</code>, <code>bool</code>, <code>int</code>, <code>float</code>, <code>string</code>, <code>decimal:&lt;places&gt;</code>, <code>date</code>, <code>datetime[:format]</code>,
+<code>timestamp</code>. <code>null</code> stays <code>null</code>. <code>datetime</code> / <code>date</code> values are strings for now (store them in a string or date
+column; the timestamp columns of <code>timestamps()</code> hold unix seconds); <code>Model::castDateTime()</code> is the hook that will
+return <code>DateTimeImmutable</code> objects, and a model can override it. <code>Model::castValue('decimal:1', '2.25')</code> applies a
+cast by hand.</p>
+<h3 id="accessors-and-mutators">Accessors and mutators<a class="headerlink" href="#accessors-and-mutators" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><span class="x">class Member extends Model</span>
+<span class="x">{</span>
+<span class="x">    const HIDDEN = ['password'];</span>
+<span class="x">    const APPENDS = ['full_name'];            // accessors included in toArray() / JSON</span>
+
+<span class="x">    public function getFullNameAttribute(): string      // $member-&gt;full_name</span>
+<span class="x">    {</span>
+<span class="x">        return "$this-&gt;first_name $this-&gt;last_name";</span>
+<span class="x">    }</span>
+
+<span class="x">    public function setEmailAttribute(string $v): string // create() / fill() / update(): the value to store</span>
+<span class="x">    {</span>
+<span class="x">        return strtolower(trim($v));</span>
+<span class="x">    }</span>
+<span class="x">}</span>
+</code></pre></div>
+<p>An accessor <code>get&lt;Name&gt;Attribute()</code> is read as <code>$model-&gt;name</code> (snake_case); <code>isset($model-&gt;name)</code> works. A mutator
+<code>set&lt;Name&gt;Attribute($value)</code> returns the value to store; it runs for mass assignment (<code>create</code>, <code>fill</code>, <code>forceFill</code>,
+<code>update</code>), not for rows read from the database or for direct property writes.</p>
+<h3 id="model-events">Model events<a class="headerlink" href="#model-events" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><span class="x">class Article extends Model</span>
+<span class="x">{</span>
+<span class="x">    const OBSERVERS = [ArticleObserver::class];</span>
+
+<span class="x">    protected static function booted(): void          // once, before the model's first query or save</span>
+<span class="x">    {</span>
+<span class="x">        static::creating(fn (Article $a) =&gt; $a-&gt;slug = strtolower(str_replace(" ", "-", $a-&gt;title)));</span>
+<span class="x">        static::saving(fn (Article $a) =&gt; $a-&gt;title !== '');   // false cancels the save</span>
+<span class="x">        static::deleting(function (Article $a) {</span>
+<span class="x">            return $a-&gt;status !== 'locked';                     // false cancels the delete</span>
+<span class="x">        });</span>
+<span class="x">    }</span>
+<span class="x">}</span>
+
+<span class="x">class ArticleObserver                       // methods named after the events</span>
+<span class="x">{</span>
+<span class="x">    public function created(Article $a): void { Log::info("article $a-&gt;id"); }</span>
+<span class="x">    public function deleted(Article $a): void { ... }</span>
+<span class="x">}</span>
+
+<span class="x">Article::observe(new AuditObserver());      // or register at runtime</span>
+<span class="x">Article::listen('saved', fn (Article $a) =&gt; cache_forget('articles'));</span>
+<span class="x">Model::withoutEvents(fn () =&gt; Article::create(title: 'Imported'));   // e.g. in seeders</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Event</th>
+<th>When</th>
+<th><code>false</code> cancels</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>saving</code> → <code>creating</code> → (INSERT) → <code>created</code> → <code>saved</code></td>
+<td><code>save()</code> / <code>create()</code> of a new model</td>
+<td><code>saving</code>, <code>creating</code></td>
+</tr>
+<tr>
+<td><code>saving</code> → <code>updating</code> → (UPDATE) → <code>updated</code> → <code>saved</code></td>
+<td><code>save()</code> / <code>update()</code> of an existing model</td>
+<td><code>saving</code>, <code>updating</code></td>
+</tr>
+<tr>
+<td><code>deleting</code> → <code>deleted</code></td>
+<td><code>delete()</code> (soft or real), <code>forceDelete()</code></td>
+<td><code>deleting</code></td>
+</tr>
+<tr>
+<td><code>restoring</code> → <code>restored</code></td>
+<td><code>restore()</code></td>
+<td><code>restoring</code></td>
+</tr>
+</tbody>
+</table>
+<p>A cancelled <code>save()</code> leaves the model unsaved (<code>id</code> stays 0 for a new one); a cancelled <code>delete()</code> returns <code>false</code>.
+Changes a <code>creating</code> / <code>saving</code> listener makes to the model are written. Query-level <code>update()</code> / <code>delete()</code>
+(<code>Article::where(...)-&gt;delete()</code>) run one statement and fire no events. <code>Article::flushEventListeners()</code> removes the
+listeners (tests).</p>
+<h3 id="scopes">Scopes<a class="headerlink" href="#scopes" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><span class="x">class Article extends Model</span>
+<span class="x">{</span>
+<span class="x">    protected static function booted(): void</span>
+<span class="x">    {</span>
+<span class="x">        static::addGlobalScope('visible', fn (ModelQuery $q) =&gt; $q-&gt;where('hidden', false));   // every query</span>
+<span class="x">    }</span>
+
+<span class="x">    public function scopeStatus(ModelQuery $q, string $status): void   // local scope: Article::status('published')</span>
+<span class="x">    {</span>
+<span class="x">        $q-&gt;where('status', $status);                                  // change $q in place, or return a query</span>
+<span class="x">    }</span>
+
+<span class="x">    public function scopePopular(ModelQuery $q): ModelQuery</span>
+<span class="x">    {</span>
+<span class="x">        return $q-&gt;where('views', '&gt;=', 10);</span>
+<span class="x">    }</span>
+<span class="x">}</span>
+
+<span class="x">Article::status('published')-&gt;popular()-&gt;latest()-&gt;get();</span>
+<span class="x">Article::query()-&gt;when($onlyPopular, fn (ModelQuery $q) =&gt; $q-&gt;popular());</span>
+<span class="x">Article::query()-&gt;withoutGlobalScope('visible')-&gt;count();</span>
+<span class="x">Article::query()-&gt;withoutGlobalScopes()-&gt;get();</span>
+</code></pre></div>
+<p>Global scopes and soft deletes are applied when the query runs, around the whole <code>WHERE</code> (an <code>orWhere()</code> cannot
+bypass them), and also to aggregates, <code>paginate()</code>, <code>find()</code>, <code>update()</code> and <code>delete()</code> on queries.</p>
+<h2 id="transactions">Transactions<a class="headerlink" href="#transactions" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="x">use Phpn\Web\Db;</span>
+
+<span class="x">$order = Db::transaction(function () use ($cart) {</span>
+<span class="x">    $order = Order::create(total: $cart-&gt;total());</span>
+<span class="x">    foreach ($cart-&gt;items as $item) {</span>
+<span class="x">        $order-&gt;items()-&gt;create(product_id: $item-&gt;id, qty: $item-&gt;qty);</span>
+<span class="x">    }</span>
+<span class="x">    return $order;                      // the transaction's return value</span>
+<span class="x">});</span>
+</code></pre></div>
+<p><code>Db::transaction($fn)</code> commits when <code>$fn</code> returns and rolls back and rethrows when it throws. The callback gets the
+connection as an optional argument (<code>function (Db $db) { ... }</code>). It runs on the default connection (<code>db()</code>); pass
+another one as the second argument: <code>Db::transaction($fn, $otherDb)</code>. <code>db()-&gt;transaction(...)</code> works too.</p>
+<p>Nested transactions use <code>SAVEPOINT</code>s: an inner <code>Db::transaction()</code> that fails rolls back only its own changes, and
+the outer one can catch the exception and carry on; when the outer one fails, everything — including inner parts
+that "committed" — is rolled back.</p>
+<table>
+<thead>
+<tr>
+<th>API</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Db::transaction(fn, ?db)</code></td>
+<td>run in a transaction (nested → savepoint)</td>
+</tr>
+<tr>
+<td><code>Db::beginTransaction()</code>, <code>Db::commit()</code>, <code>Db::rollBack()</code></td>
+<td>manual control; nest the same way; <code>commit</code> / <code>rollBack</code> without an open transaction throw <code>RuntimeException</code></td>
+</tr>
+<tr>
+<td><code>Db::transactionLevel()</code></td>
+<td>open levels (0 — none)</td>
+</tr>
+</tbody>
+</table>
+<p>Migrations run each <code>up()</code> / <code>down()</code> in a transaction, so <code>Db::transaction()</code> inside a migration is a savepoint.</p>
+<h2 id="migrations">Migrations<a class="headerlink" href="#migrations" title="Permanent link">&para;</a></h2>
+<p>Schema changes live in <code>database/migrations/</code>, one class per file. Files run in name order (the name starts with a
+date), each exactly once; applied names are stored in the <code>migrations</code> table. <strong>Pending migrations run automatically
+when the database is opened</strong> — on the server, in a desktop or Android app, in the browser and in <code>phpn test</code> —
+so an installed app upgrades its own database.</p>
+<div class="highlight"><pre><span></span><code>phpn<span class="w"> </span>make:migration<span class="w"> </span>create_tasks_table<span class="w">      </span><span class="c1"># database/migrations/2026_12_04_081500_create_tasks_table.php</span>
+phpn<span class="w"> </span>make:migration<span class="w"> </span>add_due_to_tasks_table
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="cp">&lt;?php</span>
+
+<span class="k">use</span> <span class="nx">Phpn\Blueprint</span><span class="p">;</span>
+<span class="k">use</span> <span class="nx">Phpn\Migration</span><span class="p">;</span>
+<span class="k">use</span> <span class="nx">Phpn\Schema</span><span class="p">;</span>
+<span class="k">use</span> <span class="nx">Phpn\Web\Db</span><span class="p">;</span>
+
+<span class="k">class</span> <span class="nc">CreateTasksTable</span> <span class="k">extends</span> <span class="nx">Migration</span>
+<span class="p">{</span>
+    <span class="k">public</span> <span class="k">function</span> <span class="nf">up</span><span class="p">(</span><span class="nx">Db</span> <span class="nv">$db</span><span class="p">)</span><span class="o">:</span> <span class="nx">void</span>
+    <span class="p">{</span>
+        <span class="nx">Schema</span><span class="o">::</span><span class="na">create</span><span class="p">(</span><span class="s1">'tasks'</span><span class="p">,</span> <span class="k">function</span> <span class="p">(</span><span class="nx">Blueprint</span> <span class="nv">$t</span><span class="p">)</span> <span class="p">{</span>
+            <span class="nv">$t</span><span class="o">-&gt;</span><span class="na">id</span><span class="p">();</span>
+            <span class="nv">$t</span><span class="o">-&gt;</span><span class="na">string</span><span class="p">(</span><span class="s1">'title'</span><span class="p">,</span> <span class="mi">200</span><span class="p">);</span>
+            <span class="nv">$t</span><span class="o">-&gt;</span><span class="na">boolean</span><span class="p">(</span><span class="s1">'done'</span><span class="p">)</span><span class="o">-&gt;</span><span class="na">default</span><span class="p">(</span><span class="k">false</span><span class="p">);</span>
+            <span class="nv">$t</span><span class="o">-&gt;</span><span class="na">string</span><span class="p">(</span><span class="s1">'priority'</span><span class="p">,</span> <span class="mi">10</span><span class="p">)</span><span class="o">-&gt;</span><span class="na">default</span><span class="p">(</span><span class="s1">'normal'</span><span class="p">);</span>
+            <span class="nv">$t</span><span class="o">-&gt;</span><span class="na">date</span><span class="p">(</span><span class="s1">'due'</span><span class="p">)</span><span class="o">-&gt;</span><span class="na">nullable</span><span class="p">();</span>
+            <span class="nv">$t</span><span class="o">-&gt;</span><span class="na">timestamps</span><span class="p">();</span>
+        <span class="p">});</span>
+    <span class="p">}</span>
+
+    <span class="k">public</span> <span class="k">function</span> <span class="nf">down</span><span class="p">(</span><span class="nx">Db</span> <span class="nv">$db</span><span class="p">)</span><span class="o">:</span> <span class="nx">void</span>
+    <span class="p">{</span>
+        <span class="nx">Schema</span><span class="o">::</span><span class="na">dropIfExists</span><span class="p">(</span><span class="s1">'tasks'</span><span class="p">);</span>
+    <span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<p><code>up()</code> and <code>down()</code> run in a transaction (on PostgreSQL and SQLite the schema change is undone with it when they
+fail; MySQL commits DDL statements immediately), and <code>Schema</code> runs on the migrated connection. <code>down()</code> undoes
+<code>up()</code>: <code>migrate:rollback</code>, <code>migrate:reset</code> and <code>migrate:refresh</code> call it. The <a href="#schema-builder">schema builder</a>
+is described below. The older compact API still works: <code>$db-&gt;table()</code> (column types above), <code>$db-&gt;drop()</code> and
+<code>$db-&gt;sql()</code>, plus <code>$db-&gt;timestamps('tasks')</code> (nullable <code>created_at</code>, <code>updated_at</code>) and <code>$db-&gt;softDeletes('tasks')</code>
+(nullable <code>deleted_at</code>) for <a href="#timestamps">timestamps</a> and <a href="#soft-deletes">soft deletes</a> — call them after
+<code>$db-&gt;table()</code>; they add the columns when missing, so they also work on an existing table:</p>
+<p><div class="highlight"><pre><span></span><code><span class="x">$db-&gt;table('posts', id: 'pk', title: 'text');</span>
+<span class="x">$db-&gt;timestamps('posts');</span>
+<span class="x">$db-&gt;softDeletes('posts');</span>
+<span class="x">// or inline: $db-&gt;table('posts', id: 'pk', title: 'text', created_at: '?now', updated_at: '?now', deleted_at: '?now');</span>
+</code></pre></div>
+<code>make:migration</code> writes <code>up()</code> and <code>down()</code> from the name:</p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th><code>up()</code></th>
+<th><code>down()</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>create_&lt;table&gt;_table</code></td>
+<td><code>Schema::create()</code> (<code>id</code>, <code>name</code>, <code>timestamps</code>)</td>
+<td><code>Schema::dropIfExists()</code></td>
+</tr>
+<tr>
+<td><code>add_&lt;column&gt;_to_&lt;table&gt;_table</code></td>
+<td>adds a nullable string column</td>
+<td>drops it</td>
+</tr>
+<tr>
+<td><code>drop_&lt;column&gt;_from_&lt;table&gt;_table</code></td>
+<td><code>dropColumn()</code></td>
+<td>adds it back (nullable)</td>
+</tr>
+<tr>
+<td>any other name with <code>_&lt;table&gt;_table</code> / <code>_to_&lt;table&gt;</code> / <code>_in_&lt;table&gt;</code> (<code>change_title_in_posts_table</code>)</td>
+<td>an empty <code>Schema::table()</code> with <code>change()</code> / <code>renameColumn()</code> hints</td>
+<td>the same, to fill in</td>
+</tr>
+</tbody>
+</table>
+<h3 id="schema-builder">Schema builder<a class="headerlink" href="#schema-builder" title="Permanent link">&para;</a></h3>
+<p><code>Phpn\Schema</code> and <code>Phpn\Blueprint</code> (<code>lib/Schema.php</code>) — the Laravel schema builder:</p>
+<div class="highlight"><pre><span></span><code><span class="x">Schema::create('posts', function (Blueprint $t) {</span>
+<span class="x">    $t-&gt;id();</span>
+<span class="x">    $t-&gt;foreignId('user_id')-&gt;constrained()-&gt;cascadeOnDelete();   // users.id; deleting a user deletes the posts</span>
+<span class="x">    $t-&gt;string('title', 200);</span>
+<span class="x">    $t-&gt;string('slug')-&gt;unique();</span>
+<span class="x">    $t-&gt;text('body')-&gt;nullable();</span>
+<span class="x">    $t-&gt;integer('views')-&gt;default(0);</span>
+<span class="x">    $t-&gt;boolean('published')-&gt;default(false);</span>
+<span class="x">    $t-&gt;json('meta')-&gt;nullable();</span>
+<span class="x">    $t-&gt;timestamps();</span>
+<span class="x">    $t-&gt;softDeletes();</span>
+<span class="x">    $t-&gt;index(['user_id', 'created_at']);</span>
+<span class="x">});</span>
+
+<span class="x">Schema::table('posts', function (Blueprint $t) {</span>
+<span class="x">    $t-&gt;float('rating')-&gt;default(0);</span>
+<span class="x">    $t-&gt;string('category', 50)-&gt;nullable()-&gt;index();</span>
+<span class="x">    $t-&gt;renameColumn('body', 'content');</span>
+<span class="x">    $t-&gt;dropColumn('views');</span>
+<span class="x">    $t-&gt;dropUnique(['slug']);                 // by columns (default name) or by name</span>
+<span class="x">});</span>
+
+<span class="x">Schema::hasTable('posts');  Schema::hasColumn('posts', 'slug');  Schema::hasColumns('posts', ['a', 'b']);</span>
+<span class="x">Schema::getColumnListing('posts');  Schema::rename('posts', 'articles');  Schema::drop('x');  Schema::dropIfExists('x');</span>
+<span class="x">Schema::getTableListing();  Schema::dropAllTables();</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Column</th>
+<th>SQLite</th>
+<th>PostgreSQL</th>
+<th>MySQL</th>
+<th>Read back as</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id()</code>, <code>bigIncrements(c)</code>, <code>increments(c)</code></td>
+<td><code>INTEGER PRIMARY KEY AUTOINCREMENT</code></td>
+<td><code>BIGSERIAL</code> / <code>SERIAL PRIMARY KEY</code></td>
+<td><code>BIGINT</code> / <code>INT UNSIGNED AUTO_INCREMENT</code></td>
+<td>int</td>
+</tr>
+<tr>
+<td><code>string(c, 255)</code>, <code>char(c, 255)</code></td>
+<td><code>VARCHAR(n)</code>, <code>CHAR(n)</code></td>
+<td>same</td>
+<td>same</td>
+<td>string</td>
+</tr>
+<tr>
+<td><code>text</code>, <code>mediumText</code>, <code>longText</code></td>
+<td><code>TEXT</code></td>
+<td><code>TEXT</code></td>
+<td><code>TEXT</code>, <code>MEDIUMTEXT</code>, <code>LONGTEXT</code></td>
+<td>string</td>
+</tr>
+<tr>
+<td><code>integer</code>, <code>bigInteger</code>, <code>smallInteger</code>, <code>tinyInteger</code></td>
+<td><code>INTEGER</code></td>
+<td><code>INTEGER</code>, <code>BIGINT</code>, <code>SMALLINT</code></td>
+<td><code>INT</code>, <code>BIGINT</code>, <code>SMALLINT</code>, <code>TINYINT</code></td>
+<td>int</td>
+</tr>
+<tr>
+<td><code>unsignedInteger</code>, <code>unsignedBigInteger</code>, <code>foreignId(c)</code>, <code>foreignIdFor(User::class)</code></td>
+<td><code>INTEGER</code></td>
+<td><code>INTEGER</code> / <code>BIGINT</code></td>
+<td><code>… UNSIGNED</code></td>
+<td>int</td>
+</tr>
+<tr>
+<td><code>float</code>, <code>double</code>, <code>decimal(c, 8, 2)</code></td>
+<td><code>REAL</code>, <code>DECIMAL(8, 2)</code></td>
+<td><code>REAL</code>, <code>DOUBLE PRECISION</code>, <code>DECIMAL</code></td>
+<td><code>FLOAT</code>, <code>DOUBLE</code>, <code>DECIMAL</code></td>
+<td>float</td>
+</tr>
+<tr>
+<td><code>boolean</code></td>
+<td><code>BOOLEAN</code></td>
+<td><code>BOOLEAN</code></td>
+<td><code>TINYINT(1)</code></td>
+<td>bool</td>
+</tr>
+<tr>
+<td><code>timestamp</code>, <code>dateTime</code>, <code>timestamps()</code>, <code>softDeletes()</code></td>
+<td><code>TIMESTAMP</code></td>
+<td><code>BIGINT</code></td>
+<td><code>BIGINT</code></td>
+<td>int (unix seconds)</td>
+</tr>
+<tr>
+<td><code>date</code>, <code>time</code></td>
+<td><code>DATE</code>, <code>TIME</code></td>
+<td>same</td>
+<td>same</td>
+<td>string</td>
+</tr>
+<tr>
+<td><code>json</code></td>
+<td><code>JSON TEXT</code></td>
+<td><code>JSONB</code></td>
+<td><code>JSON</code></td>
+<td>array</td>
+</tr>
+<tr>
+<td><code>uuid</code>, <code>enum(c, ['a', 'b'])</code></td>
+<td><code>CHAR(36)</code>, <code>VARCHAR(255) CHECK (...)</code></td>
+<td><code>UUID</code>, <code>VARCHAR(255) CHECK (...)</code></td>
+<td><code>CHAR(36)</code>, <code>ENUM(...)</code></td>
+<td>string</td>
+</tr>
+</tbody>
+</table>
+<p>Timestamps are unix seconds, as <a href="#timestamps"><code>Phpn\Model</code></a> writes them — not SQL dates. Columns are <code>NOT NULL</code>
+unless <code>-&gt;nullable()</code> (as in Laravel: give a <code>-&gt;default()</code> or always set the value).</p>
+<table>
+<thead>
+<tr>
+<th>Modifier</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>-&gt;nullable()</code>, <code>-&gt;default($value)</code></td>
+<td><code>NULL</code> allowed; default (<code>true</code>/<code>false</code>, numbers, strings, arrays → JSON, <code>null</code>)</td>
+</tr>
+<tr>
+<td><code>-&gt;useCurrent()</code></td>
+<td><code>timestamp()</code> defaults to the insert time (not in <code>Schema::table()</code> on SQLite)</td>
+</tr>
+<tr>
+<td><code>-&gt;unique()</code>, <code>-&gt;index()</code>, <code>-&gt;primary()</code></td>
+<td>an index on this column</td>
+</tr>
+<tr>
+<td><code>-&gt;unsigned()</code></td>
+<td>MySQL <code>UNSIGNED</code></td>
+</tr>
+<tr>
+<td><code>-&gt;constrained(table = '', column = 'id')</code></td>
+<td>foreign key; the table comes from the column name (<code>user_id</code> → <code>users</code>, <code>category_id</code> → <code>categories</code>)</td>
+</tr>
+<tr>
+<td><code>-&gt;references('id')-&gt;on('users')</code></td>
+<td>the same, spelled out</td>
+</tr>
+<tr>
+<td><code>-&gt;cascadeOnDelete()</code>, <code>-&gt;nullOnDelete()</code>, <code>-&gt;restrictOnDelete()</code>, <code>-&gt;cascadeOnUpdate()</code>, <code>-&gt;onDelete('set null')</code></td>
+<td>foreign key actions</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Blueprint</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>unique(cols, name)</code>, <code>index(cols, name)</code>, <code>primary(cols)</code></td>
+<td>indexes (default names: <code>posts_slug_unique</code>, <code>posts_user_id_created_at_index</code>)</td>
+</tr>
+<tr>
+<td><code>foreign(cols, name)-&gt;references(...)-&gt;on(...)</code></td>
+<td>a foreign key on existing columns</td>
+</tr>
+<tr>
+<td><code>dropColumn('a', 'b')</code>, <code>dropTimestamps()</code>, <code>dropSoftDeletes()</code>, <code>renameColumn(from, to)</code></td>
+<td>change a table (<code>Schema::table</code>)</td>
+</tr>
+<tr>
+<td><code>dropIndex(name or cols)</code>, <code>dropUnique(...)</code>, <code>dropForeign(...)</code></td>
+<td>drop an index / a foreign key</td>
+</tr>
+<tr>
+<td><code>morphs('name')</code>, <code>nullableMorphs('name')</code>, <code>dropMorphs('name')</code></td>
+<td><code>name_type</code> + <code>name_id</code> and their index, for <a href="#polymorphic-relations">polymorphic relations</a></td>
+</tr>
+</tbody>
+</table>
+<h4 id="changing-columns">Changing columns<a class="headerlink" href="#changing-columns" title="Permanent link">&para;</a></h4>
+<div class="highlight"><pre><span></span><code><span class="x">Schema::table('books', function (Blueprint $t) {</span>
+<span class="x">    $t-&gt;renameColumn('pages', 'page_count');</span>
+<span class="x">    $t-&gt;dropColumn('isbn');                              // its indexes (and, on MySQL, its foreign keys) go too</span>
+<span class="x">    $t-&gt;string('title', 200)-&gt;change();                  // new type / length</span>
+<span class="x">    $t-&gt;decimal('rating', 4, 1)-&gt;default(0)-&gt;change();   // the full new definition: type, nullable, default</span>
+<span class="x">    $t-&gt;dropForeign(['author_id']);</span>
+<span class="x">    $t-&gt;foreign('editor_id')-&gt;references('id')-&gt;on('users');</span>
+<span class="x">});</span>
+</code></pre></div>
+<p><code>-&gt;change()</code> redefines an existing column: PostgreSQL gets <code>ALTER COLUMN ... TYPE ... USING</code>, <code>SET/DROP NOT NULL</code>
+and <code>SET/DROP DEFAULT</code>, MySQL <code>MODIFY</code>. Give the complete definition (a column that was nullable stays nullable only
+with <code>-&gt;nullable()</code>).</p>
+<p>SQLite cannot alter columns in place, so <code>change()</code>, <code>dropForeign()</code>, a new foreign key on an existing column, a new
+primary key and <code>dropColumn()</code> of a column with an index or foreign key <strong>rebuild the table</strong>: phpn creates the new
+table, copies the rows, drops the old one, renames the new one and recreates the indexes, with foreign key checks off
+meanwhile and <code>PRAGMA foreign_key_check</code> afterwards (a migration whose data breaks a new foreign key fails and is
+rolled back). Renames, new columns and plain drops use <code>ALTER TABLE</code>. Foreign keys are enforced (<code>Db</code> turns on
+<code>PRAGMA foreign_keys</code>); a <code>NOT NULL</code> column added to a table needs a default; <code>VARCHAR</code> lengths are not checked.</p>
+<p>The statements are generated for the connection's driver: <code>sqlite</code>, <code>pgsql</code> or <code>mysql</code>
+(<code>Db::connect('pgsql:host=…;dbname=…', 'user', 'secret')</code>; on MySQL the connection uses <code>ANSI_QUOTES</code>, so the query
+builder's <code>"identifiers"</code> work there too). <code>Schema::toSql('posts', fn (Blueprint $t) =&gt; …, 'pgsql')</code> returns them
+without running anything (<code>false</code> as the fourth argument: the <code>Schema::table()</code> statements). <code>Schema::$db</code> selects
+another connection (the default is <code>db()</code>; migrations set it to the migrated one).</p>
+<h3 id="commands">Commands<a class="headerlink" href="#commands" title="Permanent link">&para;</a></h3>
+<p>Migrations can also be applied by hand, without starting the app or the server:</p>
+<div class="highlight"><pre><span></span><code>phpn<span class="w"> </span>migrate<span class="w">                    </span><span class="c1"># run pending migrations (one batch)</span>
+phpn<span class="w"> </span>migrate<span class="w"> </span>--step<span class="w">             </span><span class="c1"># ... each in its own batch (so rollback --step=1 undoes exactly one)</span>
+phpn<span class="w"> </span>migrate:status<span class="w">             </span><span class="c1"># every migration: batch number and Ran / Pending</span>
+phpn<span class="w"> </span>migrate:rollback<span class="w">           </span><span class="c1"># undo the last batch (calls down() in reverse order)</span>
+phpn<span class="w"> </span>migrate:rollback<span class="w"> </span>--step<span class="o">=</span><span class="m">2</span><span class="w">  </span><span class="c1"># undo the last 2 migrations, whatever their batches</span>
+phpn<span class="w"> </span>migrate:reset<span class="w">              </span><span class="c1"># undo every migration (down(), newest first)</span>
+phpn<span class="w"> </span>migrate:refresh<span class="w">            </span><span class="c1"># reset, then migrate again (--seed: then the seeders)</span>
+phpn<span class="w"> </span>migrate:fresh<span class="w">              </span><span class="c1"># drop every table and run all migrations again (--seed: then the seeders)</span>
+phpn<span class="w"> </span>migrate<span class="w"> </span>path/to/project<span class="w"> </span>--db<span class="w"> </span>/var/lib/tasks.db
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>Database: tasks.db
+Migration                                  Batch  Status
+2026_12_04_000001_create_tasks_table       1      Ran
+2026_12_04_080718_add_tags_to_tasks_table         Pending
+
+1 ran, 1 pending.
+</code></pre></div>
+<p>The project is the given directory or the nearest one with <code>phpn.json</code>. The database is <code>--db</code> (relative to the
+current directory; a DSN such as <code>pgsql:...</code> works too), otherwise <code>PHPN_DB</code>, otherwise the <code>db: '...'</code> argument of
+<code>new Server(...)</code> in <code>server.php</code>, otherwise <code>app.db</code> — the last three relative to the project directory (the server
+and <code>db()</code> open their file relative to the directory they are started in, normally the project root). The command
+compiles a small program with the project's migrations, so <code>up()</code>/<code>down()</code> run exactly as in the app. A failed
+migration prints its name and the error and exits with code 1; the migrations before it stay applied.</p>
+<p>Each <code>phpn migrate</code> run is one batch (the <code>batch</code> column of the <code>migrations</code> table); a rollback undoes the newest
+batch. <code>fresh</code> drops the tables without calling <code>down()</code>; <code>refresh</code> calls every <code>down()</code> first.</p>
+<p>From code (each returns the migration names it ran or undid): <code>Migrator::migrate(db())</code>, <code>Migrator::migrate(db(), step: true)</code>,
+<code>Migrator::rollback(db())</code>, <code>Migrator::rollback(db(), 2)</code>, <code>Migrator::reset(db())</code>, <code>Migrator::refresh(db())</code>,
+<code>Migrator::fresh(db())</code>, <code>Migrator::lastBatch(db())</code>, and <code>Migrator::status(db())</code> (a list of
+<code>['name' =&gt; ..., 'batch' =&gt; ?int, 'file' =&gt; bool]</code>).</p>
+<h2 id="factories-and-seeders">Factories and seeders<a class="headerlink" href="#factories-and-seeders" title="Permanent link">&para;</a></h2>
+<h3 id="factories">Factories<a class="headerlink" href="#factories" title="Permanent link">&para;</a></h3>
+<p>A factory builds models with fake attributes — for tests and demo data. One class per model in
+<code>database/factories/</code> (<code>phpn make:factory Post</code>), named after the model (<code>PostFactory</code> → <code>App\Models\Post</code>;
+otherwise set <code>protected string $model = Post::class;</code>):</p>
+<div class="highlight"><pre><span></span><code><span class="cp">&lt;?php</span>
+
+<span class="k">namespace</span> <span class="nx">Database\Factories</span><span class="p">;</span>
+
+<span class="k">use</span> <span class="nx">App\Models\User</span><span class="p">;</span>
+<span class="k">use</span> <span class="nx">Phpn\Factory</span><span class="p">;</span>
+
+<span class="k">class</span> <span class="nc">PostFactory</span> <span class="k">extends</span> <span class="nx">Factory</span>
+<span class="p">{</span>
+    <span class="k">public</span> <span class="k">function</span> <span class="nf">definition</span><span class="p">()</span><span class="o">:</span> <span class="k">array</span>
+    <span class="p">{</span>
+        <span class="k">return</span> <span class="p">[</span>
+            <span class="s1">'user_id'</span> <span class="o">=&gt;</span> <span class="nx">User</span><span class="o">::</span><span class="na">factory</span><span class="p">(),</span>                 <span class="c1">// a factory: creates a user for every post (unless for() is used)</span>
+            <span class="s1">'title'</span> <span class="o">=&gt;</span> <span class="nx">fake</span><span class="p">()</span><span class="o">-&gt;</span><span class="na">sentence</span><span class="p">(</span><span class="mi">3</span><span class="p">),</span>               <span class="c1">// $this-&gt;faker-&gt;sentence(3) works too</span>
+            <span class="s1">'body'</span> <span class="o">=&gt;</span> <span class="nx">fake</span><span class="p">()</span><span class="o">-&gt;</span><span class="na">paragraph</span><span class="p">(),</span>
+            <span class="s1">'published'</span> <span class="o">=&gt;</span> <span class="nx">fake</span><span class="p">()</span><span class="o">-&gt;</span><span class="na">boolean</span><span class="p">(</span><span class="mi">70</span><span class="p">),</span>
+            <span class="s1">'status'</span> <span class="o">=&gt;</span> <span class="nx">fn</span> <span class="p">(</span><span class="k">array</span> <span class="nv">$a</span><span class="p">)</span> <span class="o">=&gt;</span> <span class="nv">$a</span><span class="p">[</span><span class="s1">'published'</span><span class="p">]</span> <span class="o">?</span> <span class="s1">'live'</span> <span class="o">:</span> <span class="s1">'draft'</span><span class="p">,</span>   <span class="c1">// computed from the other attributes</span>
+        <span class="p">];</span>
+    <span class="p">}</span>
+
+    <span class="k">public</span> <span class="k">function</span> <span class="nf">published</span><span class="p">()</span><span class="o">:</span> <span class="k">static</span>                 <span class="c1">// a named state</span>
+    <span class="p">{</span>
+        <span class="k">return</span> <span class="nv">$this</span><span class="o">-&gt;</span><span class="na">state</span><span class="p">([</span><span class="s1">'published'</span> <span class="o">=&gt;</span> <span class="k">true</span><span class="p">]);</span>
+    <span class="p">}</span>
+
+    <span class="k">public</span> <span class="k">function</span> <span class="nf">configure</span><span class="p">()</span><span class="o">:</span> <span class="k">static</span>                  <span class="c1">// callbacks for every use</span>
+    <span class="p">{</span>
+        <span class="k">return</span> <span class="nv">$this</span><span class="o">-&gt;</span><span class="na">afterCreating</span><span class="p">(</span><span class="nx">fn</span> <span class="p">(</span><span class="nx">Post</span> <span class="nv">$p</span><span class="p">)</span> <span class="o">=&gt;</span> <span class="nv">$p</span><span class="o">-&gt;</span><span class="na">tags</span><span class="p">()</span><span class="o">-&gt;</span><span class="na">attach</span><span class="p">(</span><span class="mi">1</span><span class="p">));</span>
+    <span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="x">$post = Post::factory()-&gt;create();                                   // saved</span>
+<span class="x">$posts = Post::factory()-&gt;count(3)-&gt;make();                          // list of unsaved models</span>
+<span class="x">Post::factory(3)-&gt;create(['user_id' =&gt; $user-&gt;id]);                  // attributes override everything</span>
+<span class="x">Post::factory()-&gt;published()-&gt;create();</span>
+<span class="x">Post::factory()-&gt;state(fn (array $a) =&gt; ['title' =&gt; strtoupper($a['title'])])-&gt;make();</span>
+<span class="x">User::factory()-&gt;count(4)-&gt;sequence(['admin' =&gt; true], ['admin' =&gt; false])-&gt;create();   // alternates</span>
+<span class="x">User::factory()-&gt;count(3)-&gt;sequence(fn (Sequence $s) =&gt; ['name' =&gt; "User {$s-&gt;index}"])-&gt;create();</span>
+
+<span class="x">User::factory()-&gt;has(Post::factory()-&gt;count(3))-&gt;create();          // children (hasMany, hasOne, morphMany, belongsToMany)</span>
+<span class="x">User::factory()-&gt;hasPosts(3)-&gt;hasProfile(['city' =&gt; 'Tashkent'])-&gt;create();   // the same, by relation name</span>
+<span class="x">Post::factory()-&gt;count(5)-&gt;for($user)-&gt;create();                     // belongsTo parent (a model, or a factory created once)</span>
+<span class="x">Post::factory()-&gt;forUser(['name' =&gt; 'Ann'])-&gt;create();</span>
+<span class="x">Comment::factory()-&gt;for($post, 'commentable')-&gt;create();             // morphTo: sets commentable_type / _id</span>
+<span class="x">Post::factory()-&gt;hasAttached(Tag::factory()-&gt;count(2), ['note' =&gt; 'x'])-&gt;create();   // many-to-many with pivot data</span>
+
+<span class="x">Post::factory()-&gt;raw();             // the attributes only</span>
+<span class="x">Post::factory()-&gt;createMany([['title' =&gt; 'a'], ['title' =&gt; 'b']]);</span>
+<span class="x">PostFactory::new()-&gt;makeOne();      // PostFactory::times(3)-&gt;create()</span>
+</code></pre></div>
+<p><code>make()</code> / <code>create()</code> return one model, or a list when <code>count()</code> was given (even <code>count(1)</code>). Every method returns a
+new factory, so a configured one can be reused. <code>create()</code> inserts the attributes the factory set (columns it did not
+set keep their database defaults), checks the model's <code>RULES</code>, then creates the <code>has()</code> children, attaches the
+<code>hasAttached()</code> models and runs <code>afterCreating()</code> callbacks (<code>afterMaking()</code> runs for <code>make()</code> and <code>create()</code>).
+A model whose factory does not follow the naming convention overrides
+<code>protected static function newFactory(): ?Factory { return LabelFactory::new(); }</code>.</p>
+<h3 id="fake-data">Fake data<a class="headerlink" href="#fake-data" title="Permanent link">&para;</a></h3>
+<p><code>fake()</code> returns a shared <code>Phpn\Faker</code> — a small built-in generator (English data, no external library).
+<code>fake()-&gt;seed(42)</code> makes every following value repeatable, also between the native, Android, Windows and web builds
+and real PHP:</p>
+<table>
+<thead>
+<tr>
+<th>Group</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>people</td>
+<td><code>name()</code>, <code>firstName()</code>, <code>lastName()</code>, <code>userName()</code>, <code>email()</code> / <code>safeEmail()</code> (example.com/.org/.net), <code>phoneNumber()</code>, <code>jobTitle()</code>, <code>company()</code></td>
+</tr>
+<tr>
+<td>places</td>
+<td><code>city()</code>, <code>country()</code>, <code>streetAddress()</code>, <code>postcode()</code>, <code>address()</code></td>
+</tr>
+<tr>
+<td>text</td>
+<td><code>word()</code>, <code>words(3, asText: false)</code>, <code>sentence(6)</code>, <code>sentences(3)</code>, <code>paragraph(3)</code>, <code>paragraphs(3)</code>, <code>text(200)</code>, <code>slug(6)</code></td>
+</tr>
+<tr>
+<td>numbers</td>
+<td><code>numberBetween(min, max)</code>, <code>randomDigit()</code>, <code>randomDigitNotNull()</code>, <code>randomNumber(digits, strict)</code>, <code>randomFloat(decimals, min, max)</code>, <code>boolean(chanceOfTrue = 50)</code></td>
+</tr>
+<tr>
+<td>choices</td>
+<td><code>randomElement($items)</code>, <code>randomElements($items, n)</code>, <code>randomKey($items)</code>, <code>shuffleArray($items)</code>, <code>shuffleString($s)</code></td>
+</tr>
+<tr>
+<td>patterns</td>
+<td><code>numerify('###')</code>, <code>lexify('????')</code>, <code>bothify('##-??')</code></td>
+</tr>
+<tr>
+<td>dates (UTC strings)</td>
+<td><code>dateTime(max = 'now')</code> (<code>Y-m-d H:i:s</code>), <code>dateTimeBetween(start, end)</code>, <code>date('Y-m-d', max)</code>, <code>time('H:i:s', max)</code>, <code>iso8601()</code>, <code>year()</code>, <code>unixTime(max)</code> — <code>max</code> / <code>start</code> / <code>end</code>: unix seconds or a <code>strtotime()</code> string</td>
+</tr>
+<tr>
+<td>other</td>
+<td><code>uuid()</code> (v4), <code>hexColor()</code>, <code>colorName()</code>, <code>password(8, 16)</code>, <code>url()</code>, <code>domainName()</code></td>
+</tr>
+<tr>
+<td>modifiers</td>
+<td><code>unique()-&gt;email()</code> (never the same value twice; <code>unique(true)</code> resets), <code>optional(0.7)-&gt;word()</code> (null 30% of the time)</td>
+</tr>
+</tbody>
+</table>
+<p>Unlike Laravel's Faker, <code>dateTime()</code> and friends return strings (the models store dates as strings or unix seconds).
+<code>new Phpn\Faker(7)</code> is a separate generator with its own seed.</p>
+<h3 id="seeders">Seeders<a class="headerlink" href="#seeders" title="Permanent link">&para;</a></h3>
+<p>Seeders fill the database: classes in <code>database/seeders/</code> (<code>phpn make:seeder UserSeeder</code>) with a <code>run()</code> method.
+<code>DatabaseSeeder</code> is the one that runs by default and usually calls the others:</p>
+<div class="highlight"><pre><span></span><code><span class="cp">&lt;?php</span>
+
+<span class="k">namespace</span> <span class="nx">Database\Seeders</span><span class="p">;</span>
+
+<span class="k">use</span> <span class="nx">App\Models\User</span><span class="p">;</span>
+<span class="k">use</span> <span class="nx">Phpn\Seeder</span><span class="p">;</span>
+
+<span class="k">class</span> <span class="nc">DatabaseSeeder</span> <span class="k">extends</span> <span class="nx">Seeder</span>
+<span class="p">{</span>
+    <span class="k">public</span> <span class="k">function</span> <span class="nf">run</span><span class="p">()</span><span class="o">:</span> <span class="nx">void</span>
+    <span class="p">{</span>
+        <span class="nv">$this</span><span class="o">-&gt;</span><span class="na">call</span><span class="p">([</span><span class="nx">UserSeeder</span><span class="o">::</span><span class="na">class</span><span class="p">,</span> <span class="nx">TagSeeder</span><span class="o">::</span><span class="na">class</span><span class="p">]);</span>   <span class="c1">// or $this-&gt;call('UserSeeder'), callSilent(...)</span>
+        <span class="nx">User</span><span class="o">::</span><span class="na">factory</span><span class="p">()</span><span class="o">-&gt;</span><span class="na">count</span><span class="p">(</span><span class="mi">10</span><span class="p">)</span><span class="o">-&gt;</span><span class="na">hasPosts</span><span class="p">(</span><span class="mi">3</span><span class="p">)</span><span class="o">-&gt;</span><span class="na">create</span><span class="p">();</span>
+    <span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>phpn<span class="w"> </span>db:seed<span class="w">                       </span><span class="c1"># DatabaseSeeder</span>
+phpn<span class="w"> </span>db:seed<span class="w"> </span>--class<span class="o">=</span>UserSeeder<span class="w">    </span><span class="c1"># one seeder (short or full class name)</span>
+phpn<span class="w"> </span>migrate<span class="w"> </span>--seed<span class="w">                </span><span class="c1"># pending migrations, then DatabaseSeeder (--seeder=X for another one)</span>
+phpn<span class="w"> </span>migrate:fresh<span class="w"> </span>--seed<span class="w">          </span><span class="c1"># drop every table, run all migrations, seed</span>
+</code></pre></div>
+<p>The commands take the same <code>[dir]</code> and <code>--db</code> arguments as <code>phpn migrate</code> and run the seeding in one transaction.
+From code (e.g. a test): <code>Phpn\Seeder::seed()</code> or <code>Phpn\Seeder::seed(UserSeeder::class)</code>;
+<code>Phpn\Migrator::fresh(db())</code> drops all tables (<code>Schema::dropAllTables()</code>) and migrates again.</p>
+<p>Factories and seeders are compiled in like migrations: the bootstrap includes <code>database/factories/*.php</code> and
+<code>database/seeders/*.php</code> (one subdirectory level too) and registers the classes by name, so no runtime autoloader is
+needed.</p>
+<h2 id="pdo">PDO<a class="headerlink" href="#pdo" title="Permanent link">&para;</a></h2>
+<p>Full <code>PDO</code> / <code>PDOStatement</code>: prepare, bind (including <code>bindParam</code>), fetch modes, transactions, <code>ERRMODE</code>, SQLSTATE.</p>
+<table>
+<thead>
+<tr>
+<th>DSN</th>
+<th>Library</th>
+<th>Platform</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sqlite:file.db</code></td>
+<td>libsqlite3</td>
+<td>all</td>
+</tr>
+<tr>
+<td><code>pgsql:host=…;dbname=…</code></td>
+<td>libpq (real prepared statements, <code>$1</code>)</td>
+<td>native</td>
+</tr>
+<tr>
+<td><code>mysql:host=…;dbname=…</code></td>
+<td>libmariadb (utf8mb4)</td>
+<td>native</td>
+</tr>
+</tbody>
+</table>
+<p>The driver is chosen from the DSN prefix, and only the required library is linked (a DSN that only comes from the
+environment: <code>"pdo": ["pgsql", "mysql"]</code> in <code>phpn.json</code> or <code>PHPN_PDO=pgsql</code> at build time). Results are compared against real PHP
+(on PostgreSQL 16 and MariaDB servers).</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../http-server/" class="md-footer__link md-footer__link--prev" aria-label="Previous: HTTP server (PHP API)">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                HTTP server (PHP API)
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../query-builder/" class="md-footer__link md-footer__link--next" aria-label="Next: Query builder">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Query builder
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "content.code.copy", "search.highlight"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
