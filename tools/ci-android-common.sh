@@ -25,6 +25,10 @@ adb_ready() {
     "$ADB" start-server > /dev/null 2>&1 || true
     if timeout 120 "$ADB" wait-for-device && wait_for 300 booted; then
       echo "device ready: $("$ADB" get-serialno 2>/dev/null)"
+      # a cold-booted emulator often has a system app (Pixel Launcher) not responding: its "isn't responding"
+      # dialog would take the taps meant for the app under test
+      "$ADB" shell settings put global hide_error_dialogs 1 > /dev/null 2>&1 || true
+      dismiss_system_dialogs
       return 0
     fi
     echo "::warning::adb: no booted device (try $try), restarting the adb server"
@@ -33,6 +37,20 @@ adb_ready() {
     sleep 5
   done
   return 1
+}
+
+# dismiss_system_dialogs: closes an "App isn't responding" / "App keeps stopping" dialog of another app ("Wait"
+# through Back); true when one was closed
+dismiss_system_dialogs() {
+  local closed=1
+  for _ in 1 2 3; do
+    "$ADB" shell dumpsys window 2>/dev/null | grep -E 'mCurrentFocus=.*(Application Not Responding|Application Error)' > /dev/null || break
+    echo "::warning::closing a system dialog: $("$ADB" shell dumpsys window 2>/dev/null | grep -Eo 'mCurrentFocus=[^}]*' | head -1)"
+    "$ADB" shell input keyevent KEYCODE_BACK > /dev/null 2>&1 || true
+    sleep 1
+    closed=0
+  done
+  return $closed
 }
 
 # diagnostics NAME: a screenshot and the logs, for the CI artifact (after a failure)

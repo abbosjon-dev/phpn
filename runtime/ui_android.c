@@ -749,7 +749,10 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     /* `adb shell setprop debug.phpn.ui_a11y 1` before a launch: PHPN_UI_A11Y (lib/Ui.php), the accessibility tree
      * in logcat whenever it changes — tools/ci-android-emulator.sh waits for UI states with it */
     char a11y[PROP_VALUE_MAX] = "";
-    if (!getenv("PHPN_UI_A11Y") && __system_property_get("debug.phpn.ui_a11y", a11y) > 0) setenv("PHPN_UI_A11Y", a11y, 1);
+    if (!getenv("PHPN_UI_A11Y") && __system_property_get("debug.phpn.ui_a11y", a11y) > 0) {
+        setenv("PHPN_UI_A11Y", a11y, 1);
+        LOGI("accessibility tree in logcat (debug.phpn.ui_a11y=%s)", a11y);
+    }
     if (act->internalDataPath) {
         mkdir(act->internalDataPath, 0700); /* not created until first use on some versions */
         setenv("TMPDIR", act->internalDataPath, 1);

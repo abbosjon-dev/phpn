@@ -72,6 +72,7 @@ dp() { awk -v W="$W_DP" -v H="$H_DP" "BEGIN { printf \"%.1f\", $1 }"; }
 tap() { # tap X-EXPR Y-EXPR [seconds to wait after, without the tree] — then waits until the UI is still
   local p
   p=$(px "$(dp "$1")" "$(dp "$2")")
+  dismiss_system_dialogs || true
   # shellcheck disable=SC2086 # "X Y"
   "$ADB" shell input tap $p
   settle "${3:-1.5}"

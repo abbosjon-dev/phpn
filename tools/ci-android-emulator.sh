@@ -83,6 +83,7 @@ dp() { awk -v W="$W_DP" -v H="$H_DP" "BEGIN { printf \"%.1f\", $1 }"; }
 tap() {
   local p
   p=$(px "$(dp "$1")" "$(dp "$2")")
+  dismiss_system_dialogs || true
   # shellcheck disable=SC2086 # "X Y"
   "$ADB" shell input tap $p
   sleep "${3:-1}"
@@ -167,6 +168,7 @@ launched() { # launched "description" [seconds] — after a start: the UI line, 
 adb_ready || { echo "no booted device"; exit 1; }
 "$ADB" logcat -G 8M > /dev/null 2>&1 || true # room for the accessibility trees between `logcat -c` calls
 "$ADB" shell setprop debug.phpn.ui_a11y 1 || true
+echo "debug.phpn.ui_a11y=$("$ADB" shell getprop debug.phpn.ui_a11y | tr -d '\r')"
 "$ADB" shell wm size
 "$ADB" shell getprop ro.product.cpu.abilist
 "$ADB" shell settings put system screen_off_timeout 1800000 > /dev/null 2>&1 || true
