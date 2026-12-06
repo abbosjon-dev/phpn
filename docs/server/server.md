@@ -1,38 +1,59 @@
 # Server (server.php)
 
-The server is plain PHP: `server.php` maps routes to controllers, and controllers live in `app/Controllers`.
+The server is PHP: `server.php` creates the server and sets what applies to every request, the routes live in
+`routes/web.php` and `routes/api.php` ([Routing](routing.md)), and controllers live in `app/Controllers`.
 
 ```php
 <?php
+// server.php
 
-use App\Controllers\PageController;
-use App\Controllers\TaskController;
-use App\Http\Auth;
 use Phpn\Server;
 use Phpn\Web\Cors;
 use Phpn\Web\Log;
 
-$server = new Server(port: 8080, db: 'tasks.db', workers: 4);
-$server->middleware(Cors::class, Log::class);
+$server = new Server(port: 8080, db: (string)config('app.database', 'tasks.db'), workers: 4);
+$server->middleware(Cors::class, Log::class);         // global middleware
+$server->middlewareGroup('web', ['csrf']);            // every route of routes/web.php
+$server->middlewareGroup('api', ['auth']);            // every route of routes/api.php
 
-$server->group('/api', function (Server $s) {
-    $s->get('/tasks', [TaskController::class, 'index']);
-    $s->post('/tasks', [TaskController::class, 'store']);
-    $s->get('/tasks/{id}', [TaskController::class, 'show']);
-    $s->patch('/tasks/{id}', [TaskController::class, 'toggle']);
-    $s->delete('/tasks/{id}', [TaskController::class, 'destroy']);
-}, middleware: [Auth::class]);
-
-$server->ws('/live');                                         // for broadcast()
+$server->ws('/live');                                 // for broadcast()
 $server->every(60, fn () => db()->tasks->where('done', true)->delete());
-$server->get('/', [PageController::class, 'home']);           // HTML
 
 $server->run();
 ```
 
+```php
+<?php
+// routes/api.php — under /api
+
+use App\Controllers\TaskController;
+use Phpn\Route;
+
+Route::get('/tasks', [TaskController::class, 'index'])->name('tasks.index');
+Route::post('/tasks', [TaskController::class, 'store'])->name('tasks.store');
+Route::get('/tasks/{id}', [TaskController::class, 'show'])->name('tasks.show');
+Route::patch('/tasks/{id}', [TaskController::class, 'toggle'])->name('tasks.toggle');
+Route::delete('/tasks/{id}', [TaskController::class, 'destroy'])->name('tasks.destroy');
+```
+
+```php
+<?php
+// routes/web.php
+
+use App\Controllers\PageController;
+use Phpn\Route;
+
+Route::get('/', [PageController::class, 'home'])->name('home');   // HTML
+```
+
+Routes can also be declared in `server.php` itself — `$server->get(...)`, `$server->group('/api', fn (Server $s) => ...)`
+— which is handy for a small server. `phpn route:list` shows them all.
+
 ```bash
 phpn run server.php          # the PORT environment variable overrides the port
 phpn build server.php        # -> project-server (no UI code, no X11)
+phpn route:list              # every route: method, URI, name, controller, middleware
+./project-server --routes    # the same, as JSON, from a built server
 ```
 
 ## `new Server(...)`
@@ -41,7 +62,7 @@ phpn build server.php        # -> project-server (no UI code, no X11)
 |---|---|---|
 | `port` | 8080 | the `PORT` environment variable takes precedence |
 | `host` | `0.0.0.0` | |
-| `db` | — | SQLite file or DSN (`pgsql:…`, `mysql:…`) for `db()` |
+| `db` | — | SQLite file or DSN (`pgsql:…`, `mysql:…`) for `db()`; `PHPN_DB` / `DATABASE_URL` take precedence |
 | `workers` | 1 | number of processes (`SO_REUSEPORT`; a crashed worker is restarted) |
 | `max` | — | stop after this many requests |
 | `log` | true | request log |
@@ -51,12 +72,15 @@ phpn build server.php        # -> project-server (no UI code, no X11)
 | Method | Meaning |
 |---|---|
 | `get\|post\|put\|patch\|delete('/path/{id}', $handler)` | route; `$handler` is `[Class::class, 'method']` or a closure |
-| `get('/me', $handler, middleware: ['auth', 'throttle:60,1'])` | route middleware ([built-in names](auth.md#middleware)) |
-| `group('/prefix', fn (Server $s) => …, middleware: [...])` | route group |
-| `middleware(Cors::class, 'csrf')` | global middleware (a class, a [built-in name](auth.md#middleware) or a closure) |
+| `get('/me', $handler, middleware: ['auth', 'throttle:60,1'], name: 'me')` | route middleware ([built-in names](auth.md#middleware)) and name |
+| `->name('tasks.show')` | names the route added last (for `route('tasks.show', [...])`) |
+| `group('/prefix', fn (Server $s) => …, middleware: [...], name: 'admin.')` | route group |
+| `middleware(Cors::class, 'csrf')` | global middleware (a class, a [built-in name](auth.md#middleware), a group or a closure) |
+| `middlewareGroup('web', ['csrf'])` | a named list of middleware; `web` / `api` apply to `routes/web.php` / `routes/api.php` |
+| `alias('admin', EnsureAdmin::class)` | a short middleware name (`'admin'`, `'admin:arg'`) |
 | `ws('/path', $onMessage, $onOpen, $onClose)` | WebSocket; handlers are optional (e.g. only for `broadcast`) |
 | `every(60, fn () => …)` | timer (seconds) |
-| `run()` | start listening (skipped when `Site::$testing = true` in tests) |
+| `run()` | adds the `routes/` routes, then starts listening (skipped when `Site::$testing = true` in tests) |
 
 ## Controllers
 
@@ -170,7 +194,7 @@ public function store(StoreTaskRequest $req): Task
 ## Route model binding
 
 A controller parameter typed with a `Phpn\Model` subclass is loaded by id from the route parameter of the same name
-— or from `{id}` when there is none. A missing row is 404 before the method runs; a nullable type (`?Task $task`)
+(or its snake_case form: `{order_item}` for `OrderItem $orderItem`, as `Route::resource()` names it) — or from `{id}` when there is none. A missing row is 404 before the method runs; a nullable type (`?Task $task`)
 receives `null` instead.
 
 ```php
@@ -195,24 +219,30 @@ when the request is handled.
 
 ## Middleware
 
+`phpn make:middleware EnsureApiKey` creates `app/Http/Middleware/EnsureApiKey.php`:
+
 ```php
 <?php
 
-namespace App\Http;
+namespace App\Http\Middleware;
 
 use Phpn\Http\Request;
 
-class Auth
+class EnsureApiKey
 {
     public static function handle(Request $r, callable $next): mixed
     {
-        if (bearer($r) !== getenv('API_TOKEN')) {
+        if (bearer($r) !== env('API_TOKEN')) {
             abort(401);
         }
         return $next($r);
     }
 }
 ```
+
+Use it globally (`$server->middleware(EnsureApiKey::class)`), for a group
+(`Route::middleware(EnsureApiKey::class)->group(...)`) or for one route (`->middleware(EnsureApiKey::class)`); the
+pipeline, groups, aliases and arguments are described in [Routing](routing.md#middleware).
 
 Built in: `Phpn\Web\Cors`, `Phpn\Web\Log`. `bearer()` returns the `Authorization: Bearer` token of the current request
 (`bearer($r)` or `$r->bearerToken()` for a given one), or `null` — in controllers, middleware, form requests and `.tpl` views. A program that declares its own `bearer()` keeps it (the helper is then not linked; `Phpn\Web\bearer()` stays available).

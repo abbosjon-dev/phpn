@@ -69,7 +69,7 @@ final class Driver
         'kit' => ['title' => 'phpn kit', 'detect' => '/\\b(filter|remove_where|group_by)\\s*\\(/', 'lib' => ['lib/kit.php'], 'requires' => ['loop']],
         'view' => ['title' => 'declarative UI (.tpl)', 'detect' => '/Phpn\\\\(View|App|Store)\\b|\\bextends\\s+Store\\b/', 'lib' => ['lib/View.php', 'lib/App.php', 'lib/kit_view.php'],
             'requires' => ['ui', 'kit', 'url', 'i18n']],
-        'web' => ['title' => 'db() and server helpers', 'detect' => '/Phpn\\\\(Web|Server|Model|Migration|FormRequest|Schema|Blueprint|Factory|Seeder|Auth|Mail)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Model.php', 'lib/Schema.php', 'lib/Factory.php', 'lib/Server.php', 'lib/Auth.php', 'lib/kit_web.php', 'lib/Mail.php', 'lib/AuthExtra.php', 'lib/kit_auth.php'],
+        'web' => ['title' => 'db() and server helpers', 'detect' => '/Phpn\\\\(Web|Server|Model|Migration|FormRequest|Schema|Blueprint|Factory|Seeder|Auth|Mail|Route)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Model.php', 'lib/Schema.php', 'lib/Factory.php', 'lib/Server.php', 'lib/Auth.php', 'lib/kit_web.php', 'lib/Mail.php', 'lib/AuthExtra.php', 'lib/kit_auth.php'],
             'requires' => ['http', 'kit', 'pdo', 'pdo_sqlite', 'password']],
         // exec() / system() / passthru() with their by-reference parameters (the runtime part: __exec in runtime/stdlib.c)
         // bearer(): the Bearer token of the current request (lib/kit_bearer.php); skipped when the program has its own bearer()
@@ -92,6 +92,9 @@ final class Driver
         'update' => ['title' => 'self-update', 'detect' => '/Phpn\\\\Update\\b/', 'lib' => ['lib/Update.php'], 'requires' => ['fetch']],
         // offline-first model sync (lib/Sync.php): Sync::serve() on the server, Sync::client() / Phpn\Sync\Client on devices
         'sync' => ['title' => 'model sync', 'detect' => '/Phpn\\\\Sync\\b/', 'lib' => ['lib/Sync.php'], 'requires' => ['web', 'fetch']],
+        // env() and config(): .env loading and config/*.php (lib/Config.php); skipped when the program has its own functions
+        'config' => ['title' => 'configuration (env(), config())', 'detect' => '/Phpn\\\\(Config|Env)\\b|(?<![\\w$>:\\\\])(?<!function )(config|env)\\s*\\(/',
+            'lib' => ['lib/Config.php', 'lib/kit_config.php']],
         'i18n' => ['title' => "internationalization (t(), lang/*.json)", 'detect' => '/(?<![\\w$>:\\\\])t\\(\\s*[\'"]|Phpn\\\\I18n\\b|__tpl_m_(t|date|number)\\s*\\(/',
             'lib' => ['lib/i18n.php']],
         // phpn test: expect(), test() (lib/Test.php); with a server — in-process get()/post() ... (Site::$testing = true)
@@ -442,6 +445,9 @@ final class Driver
             }
             if ($name === 'i18n' && preg_match('/\\bfunction\\s+(t|locale)\\s*\\(/i', $text) && !preg_match('/Phpn\\\\I18n\\b/', $text)) {
                 continue;
+            }
+            if ($name === 'config' && preg_match('/^\\s*function\\s+(config|env)\\s*\\(/mi', $text) && !preg_match('/Phpn\\\\(Config|Env)\\b/', $text)) {
+                continue; // the program has its own config() / env()
             }
             if ($name === 'bearer' && preg_match('/\\bfunction\\s+bearer\\s*\\(/i', $text)) {
                 continue; // the program has its own bearer()

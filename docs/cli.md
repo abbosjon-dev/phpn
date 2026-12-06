@@ -2,7 +2,7 @@
 
 | Command | Purpose |
 |---|---|
-| `phpn new <name>` | New project: `main.php`, `server.php`, `app/`, `views/`, `lang/` → [Project](project.md) |
+| `phpn new <name>` | New project: `main.php`, `server.php`, `routes/`, `config/`, `app/`, `views/`, `lang/`, `.env.example` → [Project](project.md) |
 | `phpn new <name> --template <t>` | Start from a template: `blank`, `blog`, `chat`, `crud`, `api` → [Tutorials](tutorials/blog.md) |
 | `phpn new --list` | List the templates |
 | `phpn make:crud <Model> field:type ...` | Migration, model, factory, controller, API routes, list and form pages, test (types: `string`, `email`, `text`, `integer`, `decimal`, `boolean`, `date`; `?` = nullable) → [Admin panel](tutorials/crud.md) |
@@ -13,6 +13,8 @@
 | `phpn make:controller <Name>` | `app/Controllers/Name.php` (`Admin/User` — nested namespace) |
 | `phpn make:model <Name>` | `app/Models/Name.php` (`Phpn\Model`) → [Database](server/database.md#models) |
 | `phpn make:request <Name>` | `app/Http/Requests/Name.php` (`Phpn\FormRequest`) → [Form requests](server/server.md#form-requests) |
+| `phpn make:middleware <Name>` | `app/Http/Middleware/Name.php` (a static `handle()` around the request) → [Middleware](server/routing.md#middleware) |
+| `phpn route:list [dir\|server.php] [--json] [--method=GET] [--name=x] [--path=x]` | Every route of the server: method, URI, name, controller, middleware → [Routing](server/routing.md#phpn-routelist) |
 | `phpn make:migration <name>` | `database/migrations/<date>_<name>.php` → [Migrations](server/database.md#migrations) |
 | `phpn migrate [dir] [--db path] [--step]` | Run pending migrations of the project as one batch (`--step`: one batch each) → [Migration commands](server/database.md#commands) |
 | `phpn migrate:rollback [dir] [--db path] [--step=N]` | Undo the last batch of migrations (`--step=N`: the last N migrations) |

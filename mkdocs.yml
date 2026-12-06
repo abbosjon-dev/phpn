@@ -64,6 +64,8 @@ nav:
       - HTTPS (TLS): network/tls.md
   - Server:
       - server.php: server/server.md
+      - Routing and middleware: server/routing.md
+      - Configuration (config, .env): server/config.md
       - HTTP server (PHP API): server/http-server.md
       - Database: server/database.md
       - Query builder: server/query-builder.md

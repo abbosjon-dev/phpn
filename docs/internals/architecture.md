@@ -9,7 +9,7 @@
 | Layer | File | Purpose |
 |---|---|---|
 | Templates | `src/Dialect/Tpl.php` | `.tpl` → PHP class (component or HTML render) |
-| Bootstrap | `src/Dialect/Bootstrap.php` | project mode: wires `views/`, page/template/controller registries, `lang/*.json` |
+| Bootstrap | `src/Dialect/Bootstrap.php` | project mode: wires `views/`, page/template/controller/middleware registries, `routes/web.php` + `routes/api.php`, `config/*.php` + `.env` loading, `lang/*.json` |
 | Generators | `src/Scaffold.php` | `phpn new`, `make:*` |
 | Lexer | `src/Lexer.php` | tokens: `<?php`/`?>`, interpolation, heredoc |
 | Parser | `src/Parser.php` | Pratt parser, PHP 8 precedence |

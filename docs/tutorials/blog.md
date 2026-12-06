@@ -19,12 +19,15 @@ phpn run server.php        # http://localhost:8080
 
 ```
 myblog/
-├── server.php                  routes: pages, admin, RSS, /api
+├── server.php                  the server: database, CORS, health check
+├── routes/web.php              pages, admin, RSS
+├── routes/api.php              JSON for the app (under /api)
+├── config/app.php, .env.example  settings (copy .env.example to .env)
 ├── main.php                    the reader app
 ├── app/Models/                 Post, Tag, Comment
 ├── app/Controllers/            BlogController, AdminController, FeedController, ApiController
 ├── app/Support/Markdown.php    Markdown → HTML (server) and → blocks (app)
-├── app/Http/AdminAuth.php      the admin password
+├── app/Http/Middleware/        AdminAuth: the admin password
 ├── views/web/                  HTML templates (Layout, Index, Post, admin/Posts, admin/Form)
 ├── views/pages/, components/   the app's screens
 ├── database/                   migration, factories, seeder
@@ -94,14 +97,14 @@ The server uses `toHtml()`; the app draws `blocks()` with widgets. `tests/Markdo
 
 ## 4. Pages and pagination
 
-`server.php` maps URLs to controllers:
+`routes/web.php` maps URLs to controllers:
 
 ```php
-$server->get('/', [BlogController::class, 'index']);
-$server->get('/posts/{slug}', [BlogController::class, 'show']);
-$server->post('/posts/{slug}/comments', [BlogController::class, 'comment']);
-$server->get('/tags/{slug}', [BlogController::class, 'tag']);
-$server->get('/feed.xml', [FeedController::class, 'rss']);
+Route::get('/', [BlogController::class, 'index'])->name('home');
+Route::get('/posts/{slug}', [BlogController::class, 'show'])->name('posts.show');
+Route::post('/posts/{slug}/comments', [BlogController::class, 'comment'])->name('posts.comment');
+Route::get('/tags/{slug}', [BlogController::class, 'tag'])->name('tags.show');
+Route::get('/feed.xml', [FeedController::class, 'rss'])->name('feed');
 ```
 
 `index()` hands a [`Paginator`](../server/database.md#pagination) to the template — five posts per page,
@@ -170,21 +173,21 @@ public function comment(string $slug, Request $r): ?Response
 post is a 404 before the controller runs.
 
 ```php
-$server->group('/admin', function (Server $s) {
-    $s->get('', [AdminController::class, 'index']);
-    $s->get('/posts/new', [AdminController::class, 'create']);
-    $s->post('/posts', [AdminController::class, 'store']);
-    $s->get('/posts/{post}/edit', [AdminController::class, 'edit']);
-    $s->post('/posts/{post}', [AdminController::class, 'update']);
-    $s->post('/posts/{post}/delete', [AdminController::class, 'destroy']);
-}, middleware: [AdminAuth::class]);
+Route::prefix('/admin')->middleware(AdminAuth::class)->name('admin.')->group(function () {
+    Route::get('', [AdminController::class, 'index'])->name('index');
+    Route::get('/posts/new', [AdminController::class, 'create'])->name('posts.create');
+    Route::post('/posts', [AdminController::class, 'store'])->name('posts.store');
+    Route::get('/posts/{post}/edit', [AdminController::class, 'edit'])->name('posts.edit');
+    Route::post('/posts/{post}', [AdminController::class, 'update'])->name('posts.update');
+    Route::post('/posts/{post}/delete', [AdminController::class, 'destroy'])->name('posts.destroy');
+});
 ```
 
-`AdminAuth` is a [middleware](../server/server.md#middleware) that asks for HTTP Basic credentials — the user
+`AdminAuth` (`app/Http/Middleware/AdminAuth.php`) is a [middleware](../server/routing.md#middleware) that asks for HTTP Basic credentials — the user
 `ADMIN_USER` and password `ADMIN_PASSWORD` (default `admin` / `secret`; set your own before going online):
 
 ```bash
-ADMIN_PASSWORD='long and secret' phpn run server.php
+ADMIN_PASSWORD='long and secret' phpn run server.php   # or ADMIN_PASSWORD=... in .env
 ```
 
 ![Editing a post](../screenshots/tutorial-blog-admin.png)

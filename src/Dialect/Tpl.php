@@ -701,7 +701,7 @@ final class TplCompiler
     private function popFlatten(array &$stack): void
     {
         $nd = array_pop($stack);
-        if (in_array($nd['name'], ['if', 'foreach', 'list', 'await', 'block', 'app', 'server', 'group', 'loading', 'error'], true)) {
+        if (in_array($nd['name'], ['if', 'foreach', 'list', 'await', 'block', 'loading', 'error'], true)) {
             throw $this->err("{{$nd['name']}} is not closed — {/{$nd['name']}} expected", $nd['line']);
         }
         $kids = $nd['kids'];
@@ -845,9 +845,6 @@ final class TplCompiler
             if ($nd['type'] === 'text' && trim($nd['s']) !== '' || $nd['type'] === 'out') {
                 break;
             }
-        }
-        if ($first !== null && in_array($first['name'], ['app', 'server'], true)) {
-            throw $this->err("{{$first['name']}} is no longer used: the entry file is plain PHP — main.php (new Phpn\\App) or server.php (new Phpn\\Server)", $first['line']);
         }
         if (str_starts_with($this->rel, 'web/') || preg_match('/<[a-zA-Z!\/]/', $this->src) || $first !== null && $first['name'] === 'extends') {
             return $this->compileHtml($nodes);

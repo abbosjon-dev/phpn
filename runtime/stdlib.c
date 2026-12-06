@@ -851,18 +851,35 @@ PHPN_BUILTIN(urldecode) {
     (void)r;
     return phpn_str(d, o);
 }
+/* nested arrays become a[b][c]=v (brackets encoded, as in PHP); null values are skipped; true/false -> 1/0 */
+static void hbq_add(Value *out, PArr *a, Value prefix, bool nested, int depth) {
+    FOREACH(a, e) {
+        Value v = phpn_deref(e->val);
+        if (v.t == T_NULL) continue;
+        Value name = urlenc(e->key, false);
+        if (nested) {
+            Value n = phpn_str("", 0);
+            phpn_concat_assign(&n, prefix);
+            phpn_concat_assign(&n, phpn_str("%5B", 3));
+            phpn_concat_assign(&n, name);
+            phpn_concat_assign(&n, phpn_str("%5D", 3));
+            name = n;
+        }
+        if (v.t == T_ARRAY) {
+            if (depth < 64) hbq_add(out, v.a, name, true, depth + 1);
+            continue;
+        }
+        if (out->len) phpn_concat_assign(out, phpn_str("&", 1));
+        phpn_concat_assign(out, name);
+        phpn_concat_assign(out, phpn_str("=", 1));
+        phpn_concat_assign(out, v.t == T_BOOL ? phpn_str(v.i ? "1" : "0", 1) : urlenc(v, false));
+    }
+}
 PHPN_BUILTIN(http_build_query) {
     (void)self_; (void)argc;
     PArr *a = arr_arg(ARG(0), "http_build_query", 1).a;
     Value out = phpn_str("", 0);
-    bool first = true;
-    FOREACH(a, e) {
-        if (!first) phpn_concat_assign(&out, phpn_str("&", 1));
-        first = false;
-        phpn_concat_assign(&out, urlenc(e->key, false));
-        phpn_concat_assign(&out, phpn_str("=", 1));
-        phpn_concat_assign(&out, urlenc(e->val, false));
-    }
+    hbq_add(&out, a, phpn_str("", 0), false, 0);
     return out;
 }
 

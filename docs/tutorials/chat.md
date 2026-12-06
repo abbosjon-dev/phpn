@@ -54,15 +54,9 @@ class Room extends Model
 ## 3. The server: HTTP for history, WebSocket for live messages
 
 ```php
+// server.php
 $server = new Server(port: 8080, db: 'chat.db');
 $server->middleware(Cors::class);
-
-$server->group('/api', function (Server $s) {
-    $s->get('/rooms', [ChatController::class, 'rooms']);
-    $s->post('/rooms', [ChatController::class, 'createRoom']);
-    $s->get('/rooms/{room}/messages', [ChatController::class, 'messages']);
-    $s->post('/rooms/{room}/messages', [ChatController::class, 'post']);
-});
 
 $server->ws('/chat', function (WebSocket $ws, string $frame) {
     $result = ChatController::receive($frame);
@@ -70,6 +64,14 @@ $server->ws('/chat', function (WebSocket $ws, string $frame) {
         $ws->send(json_encode($result));        // only to the sender
     }
 });
+```
+
+```php
+// routes/api.php — every route here is under /api (Routing: ../server/routing.md)
+Route::get('/rooms', [ChatController::class, 'rooms'])->name('rooms.index');
+Route::post('/rooms', [ChatController::class, 'createRoom'])->name('rooms.store');
+Route::get('/rooms/{room}/messages', [ChatController::class, 'messages'])->name('rooms.messages.index');
+Route::post('/rooms/{room}/messages', [ChatController::class, 'post'])->name('rooms.messages.store');
 ```
 
 Every path to a new message ends in `say()`: store it, then [`broadcast()`](../network/websocket.md#server-side)

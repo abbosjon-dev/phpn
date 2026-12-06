@@ -19,7 +19,9 @@ phpn test
 
 | Path | What |
 |---|---|
-| `server.php` | routes and the WebSocket handler |
+| `server.php` | the server and the WebSocket handler |
+| `routes/api.php`, `routes/web.php` | HTTP routes (`phpn route:list`); `api.php` is under `/api` |
+| `config/app.php`, `.env.example` | settings (copy `.env.example` to `.env`) |
 | `app/Controllers/ChatController.php` | rooms, messages, `receive()` for WebSocket frames, `broadcast()` |
 | `app/Models/` | `Room` (has many messages), `Message` |
 | `app/Stores/ChatStore.php` | the app: `ws()` connection, rooms and messages |

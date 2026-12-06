@@ -30,9 +30,12 @@ Backend and logic are plain PHP. Screens are `.tpl` templates in `views/`.
 ```
 my-app/
 ├── phpn.json          autoload: {"psr-4": {"App\\": "app/"}}
-├── main.php           app: App, stores, routes
-├── server.php         server: routes -> controllers
-├── app/               Models/, Stores/, Controllers/ (PHP classes)
+├── .env.example       copy to .env: per-machine values and secrets (env())
+├── main.php           app: App, stores, page routes
+├── server.php         server: database, global middleware
+├── routes/            web.php (HTML), api.php (JSON, under /api)
+├── config/            app.php ... -> config('app.name')
+├── app/               Models/, Stores/, Controllers/, Http/Middleware/ (PHP classes)
 ├── views/             pages/, components/ (UI), web/ (HTML)
 ├── database/          migrations/ (run automatically once)
 ├── lang/              en.json, uz.json
@@ -132,15 +135,24 @@ function add(): void
 
 ```php
 <?php
-// server.php — controller method parameters are bound by name ({id}, query, JSON)
+// server.php
 
-use App\Controllers\TaskController;
 use Phpn\Server;
 
-$server = new Server(port: 8080, db: 'tasks.db');
-$server->get('/api/tasks', [TaskController::class, 'index']);
-$server->post('/api/tasks', [TaskController::class, 'store']);
+$server = new Server(port: 8080, db: (string)config('app.database', 'tasks.db'));
+$server->middlewareGroup('api', ['throttle:60,1']);
 $server->run();
+```
+
+```php
+<?php
+// routes/api.php — under /api; controller method parameters are bound by name ({id}, query, JSON)
+
+use App\Controllers\TaskController;
+use Phpn\Route;
+
+Route::get('/tasks', [TaskController::class, 'index'])->name('tasks.index');
+Route::post('/tasks', [TaskController::class, 'store'])->middleware('auth');
 ```
 
 ```php
@@ -155,7 +167,7 @@ test('creates a task', function () {
 ```
 
 Generators: `phpn make:page`, `make:component`, `make:view`, `make:store`, `make:controller`, `make:model`,
-`make:request`, `make:migration`. Migrations: `phpn migrate`, `migrate:status`, `migrate:rollback`. Tests: `phpn test`. Hot reload: `phpn dev`.
+`make:request`, `make:middleware`, `make:migration`, `make:crud`; `phpn route:list`. Migrations: `phpn migrate`, `migrate:status`, `migrate:rollback`. Tests: `phpn test`. Hot reload: `phpn dev`.
 Full project: [`examples/tasks`](examples/tasks); layout: [Project](docs/project.md).
 
 Examples: [`examples/tasks`](examples/tasks) (app + REST server + tests), [`examples/gallery`](examples/gallery)
@@ -204,7 +216,7 @@ Details, memory use and caveats: [Performance](docs/internals/performance.md).
 | Language | [PHP support](docs/language/php.md) · [Standard library](docs/language/stdlib.md) · [Limitations](docs/language/limitations.md) |
 | UI | [Templates](docs/ui/templates.md) · [Widgets](docs/ui/widgets.md) · [State](docs/ui/state.md) · [Forms](docs/ui/forms.md) · [Navigation](docs/ui/navigation.md) · [Gestures](docs/ui/gestures.md) · [i18n](docs/ui/i18n.md) · [Phpn\Ui](docs/ui/phpn-ui.md) |
 | Network | [HTTP client](docs/network/http.md) · [Offline queue](docs/network/queue.md) · [WebSocket](docs/network/websocket.md) · [HTTPS](docs/network/tls.md) |
-| Server | [server.php](docs/server/server.md) · [HTTP server](docs/server/http-server.md) · [Database](docs/server/database.md) |
+| Server | [server.php](docs/server/server.md) · [Routing and middleware](docs/server/routing.md) · [Configuration](docs/server/config.md) · [HTTP server](docs/server/http-server.md) · [Database](docs/server/database.md) |
 | Platforms | [Linux](docs/platforms/linux.md) · [Android](docs/platforms/android.md) · [Windows](docs/platforms/windows.md) · [macOS](docs/platforms/macos.md) · [iOS (experimental)](docs/platforms/ios.md) · [Web](docs/platforms/web.md) |
 | Deploy | [Servers (Docker, systemd, SSH)](docs/deploy/server.md) · [App stores and desktop packages](docs/deploy/stores.md) · [Automatic updates](docs/deploy/updates.md) |
 | Tools | [Hot reload](docs/tools/hot-reload.md) · [Testing](docs/tools/testing.md) · [Errors](docs/tools/errors.md) · [Packages](docs/tools/packages.md) · [VS Code and CI](docs/tools/editor.md) |

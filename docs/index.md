@@ -14,8 +14,10 @@ main.php / server.php + app/ + views/*.tpl
 
 | Part | Files | Language |
 |---|---|---|
-| Entry point | `main.php` (app), `server.php` (server) | plain PHP |
-| Logic | `app/Models`, `app/Stores`, `app/Controllers` | plain PHP, `App\` namespace (PSR-4) |
+| Entry point | `main.php` (app), `server.php` (server) | PHP |
+| Server routes | `routes/web.php`, `routes/api.php` | PHP (`Route::get(...)`, groups, names, middleware) |
+| Settings | `config/*.php`, `.env` | PHP arrays, `config()` / `env()` |
+| Logic | `app/Models`, `app/Stores`, `app/Controllers`, `app/Http/Middleware` | PHP, `App\` namespace (PSR-4) |
 | UI | `views/pages/*.tpl`, `views/components/*.tpl` | template: widget tree + PHP inside `{script}` |
 | Web pages | `views/web/*.tpl` | HTML template |
 | Translations | `lang/*.json` | JSON |
@@ -29,7 +31,7 @@ The backend and all logic are PHP. A `.tpl` file only describes the screen struc
 | Language | PHP 8: classes, traits, enums, generators, closures, namespaces, exceptions, type checks → [PHP](language/php.md) |
 | UI | Declarative widgets, stores, forms, overlays, animation, gestures, i18n → [Widgets](ui/widgets.md) |
 | Network | `http()` client, offline cache and queue, WebSocket, HTTPS (curl / mbedTLS / browser fetch) → [HTTP](network/http.md) |
-| Server | Routes → controllers, middleware, WebSocket, multi-process, SQLite/PostgreSQL/MySQL → [Server](server/server.md) |
+| Server | Routes (`routes/web.php`, `routes/api.php`, named, grouped) → controllers, middleware pipeline, `config()` / `.env`, WebSocket, multi-process, SQLite/PostgreSQL/MySQL → [Server](server/server.md) |
 | Data | SQLite, PostgreSQL, MySQL; models (Active Record), relations, eager loading, casts, events, scopes, pagination, migrations → [Database](server/database.md), [Query builder](server/query-builder.md) |
 | Platforms | Linux x86_64, Android ARM64 (APK/AAB), Windows x64, macOS, iOS (Xcode project), Web (WebAssembly, PWA) → [Platforms](platforms/linux.md) |
 | Tools | `phpn new`, `make:*`, `phpn dev` / `serve-web` (hot reload), `phpn test`, `phpn migrate`, precise errors, PSR-4, VS Code → [Commands](cli.md) |

@@ -1,0 +1,79 @@
+== env
+string(12) "Routing Demo"
+bool(true)
+string(25) "Hello from Routing Demo
+!"
+string(25) "single ${APP_NAME} quotes"
+string(9) "just text"
+NULL
+string(0) ""
+string(8) "fallback"
+getenv: https://demo.example.com/
+file: .env (9 variables)
+after extra.env: APP_NAME=Routing Demo EXTRA_ONE='1'
+== config
+string(12) "Routing Demo"
+bool(true)
+string(19) "noreply@example.com"
+string(7) "default"
+array(2) {
+  ["tasks"]=>
+  int(3)
+  ["projects"]=>
+  int(1)
+}
+int(3)
+int(42)
+bool(true)
+bool(false)
+after set: 10 yes {"signup":true,"limits":{"tasks":10,"projects":1}}
+files: app, features
+== route()
+/
+/about
+/legacy
+/admin/users/7
+/admin/users/7
+/admin/reports/2026/12?format=csv
+/admin/reports/2027/1?tags%5B0%5D=a&tags%5B1%5D=b
+/api/notes/a%20b%2Fc
+https://demo.example.com/api/ping
+bool(true)
+bool(false)
+route not defined: nope
+route admin.users.show: missing parameter {user} (/admin/users/{user})
+== requests
+GET / -> 200 X-App=Routing Demo <h1>Routing Demo</h1> <a href="/about">about</a>
+GET /about -> 200 X-App=Routing Demo <p>About us — Routing Demo</p>
+GET /old-about -> 301 X-App=Routing Demo Location=/about
+GET /contact -> 200 X-App=Routing Demo contact via GET
+POST /contact -> 200 X-App=Routing Demo contact via POST
+GET /legacy -> 200 X-App=Routing Demo legacy page
+GET /admin/users/3 -> 403 X-App=Routing Demo {"error":"Forbidden","need":["admin","owner"]}
+GET /admin/users/3 -> 200 X-App=Routing Demo {"user":3,"url":"/admin/users/3"}
+GET /admin/reports/2026/5 -> 200 X-App=Routing Demo {"year":2026,"month":5}
+GET /api/ping -> 200 X-App=Routing Demo X-Stamp=yes X-RateLimit-Remaining=4 {"pong":true}
+GET /api/config -> 200 X-App=Routing Demo X-RateLimit-Remaining=3 {"name":"Routing Demo","limit":10}
+GET /api/notes -> 200 X-App=Routing Demo X-RateLimit-Remaining=2 {"1":"first"}
+GET /api/notes/1 -> 200 X-App=Routing Demo X-RateLimit-Remaining=1 {"id":1,"text":"first"}
+POST /api/notes -> 201 X-App=Routing Demo X-RateLimit-Remaining=0 {"id":2,"url":"/api/notes/2"}
+GET /api/notes/2 -> 429 X-App=Routing Demo X-RateLimit-Remaining=0 {"error":"Too many requests"}
+GET /up -> 200 X-App=Routing Demo {"status":"ok"}
+== route table
+GET     /up                                                   Closure
+GET     /legacy                        legacy                 Closure
+GET     /                              home                   App\Controllers\PageController@home
+GET     /about                         about                  view web/About
+GET     /old-about                                            redirect /about
+GET     /contact                       contact                App\Controllers\PageController@contact
+POST    /contact                       contact                App\Controllers\PageController@contact
+GET     /admin/users/{user}            admin.users.show       App\Controllers\PageController@user      role:admin,owner
+GET     /admin/reports/{year}/{month}  admin.reports.monthly  App\Controllers\PageController@report    role:admin,owner
+GET     /api/notes                     notes.index            App\Controllers\NoteController@index     throttle:5,1,api
+POST    /api/notes                     notes.store            App\Controllers\NoteController@store     throttle:5,1,api
+GET     /api/notes/{note}              notes.show             App\Controllers\NoteController@show      throttle:5,1,api
+PUT     /api/notes/{note}              notes.update           App\Controllers\NoteController@update    throttle:5,1,api
+PATCH   /api/notes/{note}              notes.update           App\Controllers\NoteController@update    throttle:5,1,api
+DELETE  /api/notes/{note}              notes.destroy          App\Controllers\NoteController@destroy   throttle:5,1,api
+GET     /api/ping                      ping                   Closure                                  throttle:5,1,api,App\Http\Middleware\Stamp
+GET     /api/config                    config                 Closure                                  throttle:5,1,api

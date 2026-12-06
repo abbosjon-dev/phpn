@@ -6,7 +6,7 @@ namespace Phpn;
 
 /**
  * Project generators:
- *   phpn new <name>               new project (main.php, server.php, app/, views/, lang/)
+ *   phpn new <name>               new project (main.php, server.php, routes/, config/, app/, views/, lang/)
  *   phpn new <name> --template X  new project from templates/X/ (blog, chat, crud, api); phpn new --list
  *   phpn make:crud Product name:string price:decimal ...   resource: migration, model, factory, API, app pages, test
  *   phpn make:page <Name>         views/pages/Name.tpl
@@ -16,6 +16,7 @@ namespace Phpn;
  *   phpn make:controller <Name>   app/Controllers/Name.php
  *   phpn make:model <Name>        app/Models/Name.php
  *   phpn make:request <Name>      app/Http/Requests/Name.php
+ *   phpn make:middleware <Name>   app/Http/Middleware/Name.php
  *   phpn make:migration <name>    database/migrations/<date>_<name>.php
  *   phpn make:factory <Name>      database/factories/NameFactory.php
  *   phpn make:seeder <Name>       database/seeders/NameSeeder.php
@@ -69,7 +70,28 @@ final class Scaffold
                 'autoload' => ['psr-4' => ['App\\' => 'app/']],
                 'require' => new \stdClass(),
             ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n",
-            '.gitignore' => "/build/\n/vendor/\n*.db\n*.apk\n*.aab\n",
+            '.gitignore' => "/build/\n/vendor/\n*.db\n*.apk\n*.aab\n.env\n",
+            '.env.example' => <<<ENV
+                # copy to .env (not committed): read when the program starts; real environment variables win
+                APP_NAME="$title"
+                APP_ENV=local
+                APP_DEBUG=true
+                APP_URL=http://localhost:8080
+                # PHPN_DB=app.db   (a path or a DSN: pgsql:host=...;dbname=...; overrides new Server(db: ...))
+
+                ENV,
+            'config/app.php' => <<<PHP
+                <?php
+                // config('app.name') — every config/*.php file returns an array; env() reads .env and the environment
+
+                return [
+                    'name' => env('APP_NAME', '$title'),
+                    'env' => env('APP_ENV', 'production'),
+                    'debug' => (bool)env('APP_DEBUG', false),
+                    'url' => env('APP_URL', 'http://localhost:8080'),
+                ];
+
+                PHP,
             'main.php' => <<<PHP
                 <?php
                 // App: phpn run main.php  |  phpn dev  |  phpn apk main.php
@@ -95,22 +117,38 @@ final class Scaffold
             'server.php' => <<<'PHP'
                 <?php
                 // Server: phpn run server.php  ->  http://localhost:8080
+                // Routes are in routes/web.php (pages) and routes/api.php (JSON, under /api): phpn route:list
 
-                use App\Controllers\HelloController;
                 use Phpn\Server;
                 use Phpn\Web\Cors;
 
                 $server = new Server(port: 8080, db: 'app.db');
-                $server->middleware(Cors::class);
+                $server->middleware(Cors::class);   // global middleware (phpn make:middleware X for your own)
+                $server->middlewareGroup('web', []); // e.g. ['csrf'] once the pages have forms
+                $server->middlewareGroup('api', ['throttle:60,1']);
                 $server->health(); // GET /up -> {"status": "ok"}: load balancers, Docker HEALTHCHECK, phpn deploy
 
-                $server->group('/api', function (Server $s) {
-                    $s->get('/hello/{name}', [HelloController::class, 'hello']);
-                });
-
-                $server->get('/', [HelloController::class, 'page']);
-
                 $server->run();
+
+                PHP,
+            'routes/web.php' => <<<'PHP'
+                <?php
+                // Pages (HTML). Included at compile time; the 'web' middleware group applies to every route here.
+
+                use App\Controllers\HelloController;
+                use Phpn\Route;
+
+                Route::get('/', [HelloController::class, 'page'])->name('home');
+
+                PHP,
+            'routes/api.php' => <<<'PHP'
+                <?php
+                // JSON API. Every route here gets the /api prefix and the 'api' middleware group.
+
+                use App\Controllers\HelloController;
+                use Phpn\Route;
+
+                Route::get('/hello/{name}', [HelloController::class, 'hello'])->name('hello');
 
                 PHP,
             'app/Stores/CounterStore.php' => <<<'PHP'
@@ -157,7 +195,7 @@ final class Scaffold
                     // GET / -> views/web/Home.tpl
                     public function page(): Response
                     {
-                        return view('web/Home', ['title' => 'phpn server', 'time' => date('H:i')]);
+                        return view('web/Home', ['title' => config('app.name'), 'time' => date('H:i'), 'api' => route('hello', ['name' => 'Ali'])]);
                     }
                 }
 
@@ -218,7 +256,7 @@ final class Scaffold
                 <head><meta charset="utf-8"><title>{$title}</title></head>
                 <body>
                   <h1>{$title}</h1>
-                  <p>Server time: {$time}. API: <a href="/api/hello/Ali">/api/hello/Ali</a></p>
+                  <p>Server time: {$time}. API: <a href="{$api}">{$api}</a></p>
                 </body>
                 </html>
 
@@ -264,13 +302,16 @@ final class Scaffold
                 phpn apk main.php      # Android
                 phpn run server.php    # server: http://localhost:8080
                 phpn test              # tests/*Test.php
+                phpn route:list        # the server's routes
                 ```
 
                 | Path | What |
                 |---|---|
-                | `main.php` | app: App, stores, routes |
-                | `server.php` | server: routes -> controllers |
-                | `app/` | PHP classes (`App\\` namespace): Models, Stores, Controllers |
+                | `main.php` | app: App, stores, page routes |
+                | `server.php` | server: global middleware, middleware groups, database |
+                | `routes/web.php`, `routes/api.php` | server routes -> controllers (`api.php` under `/api`) |
+                | `config/` | `config('app.name')`; values from `.env` via `env()` (copy `.env.example` to `.env`) |
+                | `app/` | PHP classes (`App\\` namespace): Models, Stores, Controllers, Http/Middleware |
                 | `views/pages`, `views/components` | UI templates (.tpl) |
                 | `views/web` | HTML templates (server) |
                 | `lang/` | translations |
@@ -429,7 +470,7 @@ final class Scaffold
 
                 use Phpn\\Http\\Request;
 
-                /** server.php: \$server->get('/path', [$short::class, 'index']); */
+                /** routes/web.php or routes/api.php: Route::get('/path', [$short::class, 'index'])->name('path.index'); */
                 class $short
                 {
                     public function index(int \$page = 1): array
@@ -551,7 +592,35 @@ final class Scaffold
                 }
 
                 PHP],
-            default => throw new CompileError("make:$kind — unknown (page, component, view, store, controller, model, request, migration, factory, seeder)"),
+            'middleware' => ["app/Http/Middleware/$name.php", <<<PHP
+                <?php
+
+                namespace App\\Http\\Middleware$sub;
+
+                use Phpn\\Http\\Request;
+                use Phpn\\Http\\Response;
+
+                /**
+                 * Middleware: runs around a request — before the handler (return a Response to stop it there) and after it.
+                 *   one route:   Route::get('/admin', [AdminController::class, 'index'])->middleware($short::class);
+                 *   a group:     Route::middleware($short::class)->group(function () { ... });
+                 *   every route: \$server->middleware($short::class);           (server.php)
+                 *   by name:     \$server->alias('name', $short::class);  then ->middleware('name') or 'name:a,b'
+                 *                (the arguments arrive after \$next: handle(Request \$r, callable \$next, string ...\$args))
+                 */
+                class $short
+                {
+                    public static function handle(Request \$r, callable \$next): mixed
+                    {
+                        // before: e.g. if (\$r->header('x-api-key') !== env('API_KEY')) { return Response::json(['error' => 'Unauthorized'], 401); }
+                        \$response = \$next(\$r);
+                        // after: e.g. \$response->header('X-Frame-Options', 'DENY');
+                        return \$response;
+                    }
+                }
+
+                PHP],
+            default => throw new CompileError("make:$kind — unknown (page, component, view, store, controller, model, request, middleware, migration, factory, seeder)"),
         };
         $path = "$root/$rel";
         if (file_exists($path)) {
@@ -751,7 +820,13 @@ final class Scaffold
             . "\$s->get('/$path/{" . lcfirst($model) . "}', [{$model}Controller::class, 'show']);\n"
             . "\$s->put('/$path/{" . lcfirst($model) . "}', [{$model}Controller::class, 'update']);\n"
             . "\$s->delete('/$path/{" . lcfirst($model) . "}', [{$model}Controller::class, 'destroy']);\n";
-        if (self::insertCode("$root/server.php", '// phpn make:crud: api routes', $routes, '$server->run();',
+        if (is_file("$root/routes/api.php")) {
+            // routes/api.php (the /api prefix is added there): GET/POST /path, GET/PUT|PATCH/DELETE /path/{model}
+            $resource = "Route::apiResource('$path', {$model}Controller::class);\n";
+            if (self::insertCode("$root/routes/api.php", '// phpn make:crud: api routes', $resource, '', $resource, $controller)) {
+                $written[] = 'routes/api.php (routes)';
+            }
+        } elseif (self::insertCode("$root/server.php", '// phpn make:crud: api routes', $routes, '$server->run();',
             "\$server->group('/api', function (Phpn\\Server \$s) {\n" . preg_replace('/^/m', '    ', $routes) . "});\n\n", $controller)) {
             $written[] = 'server.php (routes)';
         }
@@ -785,6 +860,8 @@ final class Scaffold
             $lineStart = $lineStart === false ? 0 : $lineStart + 1;
             $indent = substr($src, $lineStart, $at - $lineStart);
             $src = substr($src, 0, $lineStart) . preg_replace('/^(?=.)/m', $indent, $code) . substr($src, $lineStart);
+        } elseif ($before === '' && $fallback !== null) {
+            $src = rtrim($src, "\n") . "\n" . $fallback; // no marker: append
         } elseif ($before !== null && $fallback !== null && ($at = strpos($src, $before)) !== false) {
             $lineStart = strrpos(substr($src, 0, $at), "\n");
             $lineStart = $lineStart === false ? 0 : $lineStart + 1;

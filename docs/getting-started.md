@@ -81,5 +81,5 @@ Start from a template instead of an empty project: `phpn new --list` shows them,
 - Tutorials: [Blog](tutorials/blog.md) · [Chat](tutorials/chat.md) · [Admin panel (make:crud)](tutorials/crud.md)
 - [Project structure](project.md) — how a full app is organized
 - [Templates](ui/templates.md) — `.tpl` syntax
-- [Server](server/server.md) — `server.php`, controllers
+- [Server](server/server.md) — `server.php`, controllers; [Routing](server/routing.md), [Configuration](server/config.md)
 - [Commands](cli.md)

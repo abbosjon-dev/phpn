@@ -21,11 +21,13 @@ phpn test
 
 | Path | What |
 |---|---|
-| `server.php` | routes |
+| `server.php` | the server: database, global middleware |
+| `routes/web.php`, `routes/api.php` | routes (`phpn route:list`); `api.php` is under `/api` |
+| `config/app.php`, `.env.example` | settings: `config('app.name')`, `env('ADMIN_PASSWORD')` (copy `.env.example` to `.env`) |
 | `app/Controllers/` | `BlogController` (pages, comments), `AdminController`, `FeedController` (RSS), `ApiController` |
 | `app/Models/` | `Post` (tags: many-to-many through `post_tag`, comments: has many), `Tag`, `Comment` |
 | `app/Support/Markdown.php` | the Markdown renderer, used by the server (HTML) and the app (widgets) |
-| `app/Http/AdminAuth.php` | the admin password check |
+| `app/Http/Middleware/AdminAuth.php` | the admin password check (middleware) |
 | `views/web/` | HTML templates; `views/pages/`, `views/components/` — the app |
 | `app/Stores/BlogStore.php` | the app's state, loaded with `http()->async()` |
 | `database/` | migration, factories, the demo seeder |

@@ -268,8 +268,10 @@ static `handle(Request $r, callable $next)`, or closures. They run in order: glo
 | `2fa` | users with two-factor on must have passed it ([Two-factor](#two-factor-authentication-totp)): 403 |
 | `cors`, `log` | `Phpn\Web\Cors`, `Phpn\Web\Log` |
 
-Your own names: `Middleware::alias('admin', fn (Request $r, callable $next) => auth()->user()?->is_admin ? $next($r) : abort(403))`;
-arguments after a colon are passed after `$next` (`'role:editor'` → `fn ($r, $next, $role)`).
+Your own names: `Middleware::alias('admin', fn (Request $r, callable $next) => auth()->user()?->is_admin ? $next($r) : abort(403))`
+or `$server->alias('admin', EnsureAdmin::class)` for a middleware class (`phpn make:middleware`);
+arguments after a colon are passed after `$next` (`'role:editor'` → `fn ($r, $next, $role)`). Middleware groups,
+`routes/web.php` / `routes/api.php` and the order things run in: [Routing and middleware](routing.md#middleware).
 
 ## Rate limiting
 

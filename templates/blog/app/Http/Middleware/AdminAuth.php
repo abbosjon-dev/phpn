@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Http;
+namespace App\Http\Middleware;
 
 use Phpn\Http\Request;
 use Phpn\Http\Response;
@@ -13,8 +13,8 @@ class AdminAuth
 {
     public static function handle(Request $r, callable $next): mixed
     {
-        $user = getenv('ADMIN_USER') ?: 'admin';
-        $pass = getenv('ADMIN_PASSWORD') ?: 'secret';
+        $user = (string)env('ADMIN_USER', 'admin');
+        $pass = (string)env('ADMIN_PASSWORD', 'secret');
         $given = (string)$r->header('authorization', '');
         if (!str_starts_with($given, 'Basic ') || substr($given, 6) !== base64_encode("$user:$pass")) {
             return new Response("Authentication required\n", 401, [
