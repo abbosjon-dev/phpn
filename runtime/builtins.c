@@ -763,6 +763,43 @@ PHPN_BUILTIN(method_exists) {
     return phpn_bool(phpn_find_method(c, n.s->data, n.len) != NULL);
 }
 
+/* __new_without_ctor($class): an instance whose constructor is not called (DateTime::createFromFormat(),
+   ReflectionClass::newInstanceWithoutConstructor()) */
+PHPN_BUILTIN(__new_without_ctor) {
+    (void)self_; (void)argc;
+    Value n = S(ARG(0));
+    return phpn_new(phpn_class_lookup(n.s->data, n.len, true));
+}
+
+/* __method_info($classOrObject, $name): what ReflectionMethod reports (lib/reflection.php), or null */
+PHPN_BUILTIN(__method_info) {
+    (void)self_; (void)argc;
+    PClass *c = ARG(0).t == T_OBJECT ? ARG(0).o->cls : (ARG(0).t == T_STRING ? phpn_class_lookup(ARG(0).s->data, ARG(0).len, false) : NULL);
+    if (!c) return PHPN_NULL;
+    Value n = S(ARG(1));
+    const PMethodInfo *m = phpn_find_method(c, n.s->data, n.len);
+    if (!m) return PHPN_NULL;
+    Value ps = phpn_arr((uint32_t)m->n_params);
+    for (int k = 0; k < m->n_params; k++) {
+        Value p = phpn_arr(4);
+        phpn_arr_push(p.a, phpn_str_cstr(m->params[k].name));
+        phpn_arr_push(p.a, phpn_bool(m->params[k].flags & PARAM_OPTIONAL));
+        phpn_arr_push(p.a, phpn_bool(m->params[k].flags & PARAM_VARIADIC));
+        phpn_arr_push(p.a, phpn_bool(m->params[k].flags & PARAM_BYREF));
+        phpn_arr_push(p.a, m->params[k].type ? phpn_str_cstr(m->params[k].type) : PHPN_NULL);
+        phpn_arr_push(ps.a, p);
+    }
+    Value r = phpn_arr(8);
+    phpn_arr_set(r.a, phpn_str_cstr("name"), phpn_str_cstr(m->name));
+    phpn_arr_set(r.a, phpn_str_cstr("class"), phpn_str_cstr(m->decl->name));
+    phpn_arr_set(r.a, phpn_str_cstr("static"), phpn_bool(m->is_static));
+    phpn_arr_set(r.a, phpn_str_cstr("abstract"), phpn_bool(m->is_abstract));
+    phpn_arr_set(r.a, phpn_str_cstr("vis"), phpn_int(m->vis));
+    phpn_arr_set(r.a, phpn_str_cstr("params"), ps);
+    phpn_arr_set(r.a, phpn_str_cstr("returnType"), m->ret_type ? phpn_str_cstr(m->ret_type) : PHPN_NULL);
+    return r;
+}
+
 PHPN_BUILTIN(property_exists) {
     (void)self_; (void)argc;
     PClass *c = ARG(0).t == T_OBJECT ? ARG(0).o->cls : (ARG(0).t == T_STRING ? phpn_class_lookup(ARG(0).s->data, ARG(0).len, false) : NULL);
@@ -862,9 +899,14 @@ PHPN_BUILTIN(count) {
 }
 
 PHPN_BUILTIN(array_keys) {
-    (void)self_; (void)argc;
+    (void)self_;
     PArr *a = ARR(0, "array_keys");
     Value r = phpn_arr(a->count);
+    if (argc > 1) { /* array_keys($array, $filter_value, $strict) */
+        bool strict = argc > 2 && phpn_truthy(ARG(2));
+        FOREACH(a, e) if (strict ? phpn_strict_eq(e->val, ARG(1)) : phpn_loose_eq(e->val, ARG(1))) phpn_arr_push(r.a, e->key);
+        return r;
+    }
     FOREACH(a, e) phpn_arr_push(r.a, e->key);
     return r;
 }

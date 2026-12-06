@@ -103,7 +103,8 @@ final class TypeInfer
                 }
                 return; // its body is a separate scope (arrow fn captures by value)
             }
-            if ($node instanceof A\Try_ || $node instanceof A\Yield_ || $node instanceof A\YieldFrom || $node instanceof A\IncludeBlock) {
+            if ($node instanceof A\Try_ || $node instanceof A\Yield_ || $node instanceof A\YieldFrom || $node instanceof A\IncludeBlock
+                || $node instanceof A\Goto_ || $node instanceof A\Label || $node instanceof A\VarVar) {
                 $abort = true;
                 return;
             }

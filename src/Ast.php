@@ -31,6 +31,8 @@ final class NullLit extends Expr {}
 final class Interp extends Expr { /** @param Expr[] $parts */ public function __construct(public array $parts) {} }
 
 final class Variable extends Expr { public function __construct(public string $name) {} }
+/** $$name / ${expr}: a variable of the current scope chosen by name at run time */
+final class VarVar extends Expr { public function __construct(public Expr $name) {} }
 
 /** $a[key] or $a[] (key === null) */
 final class Index extends Expr { public function __construct(public Expr $base, public ?Expr $key) {} }
@@ -97,6 +99,8 @@ final class ClosureUse extends Node { public function __construct(public string 
 final class Closure extends Expr
 {
     public ?string $returnType = null;
+    /** function &() — compiled as a by-value return in package code, an error elsewhere */
+    public bool $byRefReturn = false;
     /** for stack traces: the declaring namespace */
     public string $ns = '';
 
@@ -153,6 +157,8 @@ final class Foreach_ extends Stmt
 final class SwitchCase extends Node { /** @param Stmt[] $body */ public function __construct(public ?Expr $cond, public array $body) {} }
 final class Switch_ extends Stmt { /** @param SwitchCase[] $cases */ public function __construct(public Expr $subject, public array $cases) {} }
 
+final class Goto_ extends Stmt { public function __construct(public string $label) {} }
+final class Label extends Stmt { public function __construct(public string $name) {} }
 final class Break_ extends Stmt { public function __construct(public int $levels = 1) {} }
 final class Continue_ extends Stmt { public function __construct(public int $levels = 1) {} }
 final class Return_ extends Stmt { public function __construct(public ?Expr $expr) {} }
@@ -201,6 +207,8 @@ final class PropDecl extends Node
 final class MethodDecl extends Node
 {
     public ?string $returnType = null;
+    /** function &name() — compiled as a by-value return in package code, an error elsewhere */
+    public bool $byRefReturn = false;
 
     /** @param Param[] $params @param Stmt[]|null $body */
     public function __construct(
