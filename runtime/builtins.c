@@ -1641,14 +1641,19 @@ PHPN_BUILTIN(basename) {
 }
 
 PHPN_BUILTIN(dirname) {
-    (void)self_; (void)argc;
+    (void)self_;
     Value p = S(ARG(0));
+    int64_t levels = argc > 1 ? phpn_to_int(ARG(1)) : 1;
+    if (levels < 1) phpn_throwf(&cls_ValueError, "dirname(): Argument #2 ($levels) must be greater than or equal to 1");
     const char *d = p.s->data;
     int64_t end = p.len;
-    while (end > 1 && d[end - 1] == '/') end--;
-    while (end > 0 && d[end - 1] != '/') end--;
-    if (end == 0) return phpn_str(".", 1);
-    while (end > 1 && d[end - 1] == '/') end--;
+    for (int64_t i = 0; i < levels; i++) {
+        if (end == 0 || (end == 1 && d[0] == '/')) break;
+        while (end > 1 && d[end - 1] == '/') end--;
+        while (end > 0 && d[end - 1] != '/') end--;
+        if (end == 0) return phpn_str(".", 1);
+        while (end > 1 && d[end - 1] == '/') end--;
+    }
     return phpn_str(d, (size_t)end);
 }
 
