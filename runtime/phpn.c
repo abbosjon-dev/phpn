@@ -33,7 +33,8 @@ void phpn_init(int argc, char **argv) {
     phpn_gc_init();
     extern void phpn_stdlib_init(void);
     phpn_stdlib_init();
-    setvbuf(stdout, phpn_outbuf, _IOFBF, sizeof phpn_outbuf);
+    /* Android apps: stdout is a pipe to logcat (ui_android.c redirect_stdio) — line by line, so output shows up live */
+    setvbuf(stdout, phpn_outbuf, getenv("PHPN_STDIO_LOGCAT") ? _IOLBF : _IOFBF, sizeof phpn_outbuf);
 }
 
 Value phpn_argv_value(void) {
