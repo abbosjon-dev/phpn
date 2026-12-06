@@ -113,10 +113,15 @@ void phpn_enum_from_fail(Value v, const char *enum_name) {
 }
 
 Value phpn_new(PClass *c) {
-    if (c->flags & CLS_ENUM) phpn_throwf(&cls_Error, "Cannot instantiate enum %s", c->name);
-    if (c->flags & CLS_TRAIT) phpn_throwf(&cls_Error, "Cannot instantiate trait %s", c->name);
-    if (c->flags & CLS_INTERFACE) phpn_throwf(&cls_Error, "Cannot instantiate interface %s", c->name);
-    if (c->flags & CLS_ABSTRACT) phpn_throwf(&cls_Error, "Cannot instantiate abstract class %s", c->name);
+    int flags = c->flags;
+    if (__builtin_expect(!(flags & CLS_NEW_CHECKED), 0)) { /* first instance: checks whose answer never changes */
+        if (flags & CLS_ENUM) phpn_throwf(&cls_Error, "Cannot instantiate enum %s", c->name);
+        if (flags & CLS_TRAIT) phpn_throwf(&cls_Error, "Cannot instantiate trait %s", c->name);
+        if (flags & CLS_INTERFACE) phpn_throwf(&cls_Error, "Cannot instantiate interface %s", c->name);
+        if (flags & CLS_ABSTRACT) phpn_throwf(&cls_Error, "Cannot instantiate abstract class %s", c->name);
+        flags |= CLS_NEW_CHECKED | (phpn_instanceof_cls(c, &cls_Throwable) ? CLS_THROWABLE : 0);
+        c->flags = flags;
+    }
     PObj *o = phpn_alloc(sizeof(PObj) + sizeof(Value) * (size_t)c->n_props);
     o->cls = c;
     o->id = phpn_next_obj_id++;
@@ -124,7 +129,7 @@ Value phpn_new(PClass *c) {
     if (c->init_props) c->init_props(o->props);
     if (c->dtor) phpn_gc_register_finalizer(o);
     Value v = phpn_obj_value(o);
-    if (phpn_instanceof_cls(c, &cls_Throwable)) {
+    if (flags & CLS_THROWABLE) {
         PClass *base = phpn_instanceof_cls(c, &cls_Exception) ? &cls_Exception : &cls_Error;
         *phpn_prop_w(v, "file", 4, NULL, base) = phpn_str_cstr(phpn_files[(unsigned)phpn_line >> 24]);
         *phpn_prop_w(v, "line", 4, NULL, base) = phpn_int(phpn_line & 0xFFFFFF);
@@ -203,11 +208,12 @@ static void deny_prop(PClass *c, int slot) {
 }
 
 static int lookup_slot(PObj *o, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
-    if (cache && cache->cls == o->cls) return cache->slot;
+    int cslot;
+    if (phpn_pc_get(cache, o->cls, &cslot)) return cslot;
     int denied;
     int slot = find_prop(o->cls, name, len, scope, &denied);
     if (slot == -2) deny_prop(o->cls, denied);
-    if (cache && slot >= 0) { cache->cls = o->cls; cache->slot = slot; }
+    if (slot >= 0) phpn_pc_set(cache, o->cls, slot);
     return slot;
 }
 
@@ -220,8 +226,7 @@ static Value prop_get(Value obj, const char *name, uint32_t len, PPropCache *cac
     if (obj.t != T_OBJECT) return non_object_read(obj, name, len, quiet);
     PObj *o = obj.o;
     int slot;
-    if (cache && cache->cls == o->cls) slot = cache->slot;
-    else {
+    if (!phpn_pc_get(cache, o->cls, &slot)) {
         int denied;
         slot = find_prop(o->cls, name, len, scope, &denied);
         if (slot == -2) {
@@ -229,7 +234,7 @@ static Value prop_get(Value obj, const char *name, uint32_t len, PPropCache *cac
             if (call_magic(o, "__get", 0, name, len, 1, NULL, &r)) return r;
             deny_prop(o->cls, denied);
         }
-        if (cache && slot >= 0) { cache->cls = o->cls; cache->slot = slot; }
+        if (slot >= 0) phpn_pc_set(cache, o->cls, slot);
     }
     if (slot >= 0) {
         Value v = o->props[slot];
@@ -250,11 +255,11 @@ static Value prop_get(Value obj, const char *name, uint32_t len, PPropCache *cac
     return PHPN_NULL;
 }
 
-Value phpn_prop_get(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
+Value phpn_prop_get_slow(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
     return prop_get(obj, name, len, cache, scope, false);
 }
 
-Value phpn_prop_get_quiet(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
+Value phpn_prop_get_quiet_slow(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
     return prop_get(obj, name, len, cache, scope, true);
 }
 
@@ -284,14 +289,15 @@ Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache,
 
 Value phpn_prop_assign(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, Value v) {
     if (obj.t == T_OBJECT) {
-        int denied;
-        int slot = cache && cache->cls == obj.o->cls ? cache->slot : find_prop(obj.o->cls, name, len, scope, &denied);
+        int denied, slot;
+        if (!phpn_pc_get(cache, obj.o->cls, &slot)) slot = find_prop(obj.o->cls, name, len, scope, &denied);
         if (slot >= 0 && obj.o->cls->props[slot].ty) {
             const PPropInfo *p = &obj.o->cls->props[slot];
             v = phpn_prop_check(v, p->ty, p->strict, p->decl->name, p->name);
         }
     }
-    if (obj.t == T_OBJECT && !(cache && cache->cls == obj.o->cls)) {
+    int cached_slot;
+    if (obj.t == T_OBJECT && !phpn_pc_get(cache, obj.o->cls, &cached_slot)) {
         PObj *o = obj.o;
         int denied;
         int slot = find_prop(o->cls, name, len, scope, &denied);
@@ -363,8 +369,11 @@ void phpn_obj_props_each(Value obj, PClass *scope, bool all, void (*cb)(void *ct
 /* ===================== methods ===================== */
 
 const PMethodInfo *phpn_find_method(PClass *c, const char *name, size_t len) {
+    if (len == 0) return NULL;
+    unsigned char f = (unsigned char)name[0] | 0x20; /* the same transform on both sides: equal names pass, most others not */
     for (int i = 0; i < c->n_methods; i++) {
         const PMethodInfo *m = &c->methods[i];
+        if (((unsigned char)m->name[0] | 0x20) != f) continue;
         if (strlen(m->name) == len && strncasecmp(m->name, name, len) == 0) return m;
     }
     return NULL;
@@ -382,7 +391,7 @@ static const PMethodInfo *resolve_method(PClass *c, const char *name, size_t len
     return m;
 }
 
-Value phpn_method_call(Value obj, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, int argc, Value *argv) {
+Value phpn_method_call_slow(Value obj, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, int argc, Value *argv) {
     if (obj.t != T_OBJECT) {
         if (obj.t == T_CLOSURE && len == 8 && strncasecmp(name, "__invoke", 8) == 0) return phpn_call_value(obj, argc, argv);
         if (obj.t == T_CLOSURE && len == 4 && strncasecmp(name, "call", 4) == 0 && argc >= 1)
@@ -391,9 +400,7 @@ Value phpn_method_call(Value obj, const char *name, uint32_t len, PMethodCache *
     }
     PObj *o = obj.o;
     const PMethodInfo *m;
-    if (cache && cache->cls == o->cls) {
-        m = cache->m;
-    } else {
+    if (!phpn_mc_get(cache, o->cls, &m)) {
         bool denied;
         m = resolve_method(o->cls, name, len, scope, &denied);
         if (!m) {
@@ -408,7 +415,7 @@ Value phpn_method_call(Value obj, const char *name, uint32_t len, PMethodCache *
         }
         if (denied) phpn_throwf(&cls_Error, "Call to %s method %s::%s() from %s%s", vis_name(m->vis), o->cls->name, m->name,
                                 scope ? "scope " : "global scope", scope ? scope->name : "");
-        if (cache) { cache->cls = o->cls; cache->m = m; }
+        phpn_mc_set(cache, o->cls, m);
     }
     if (m->is_abstract) phpn_throwf(&cls_Error, "Cannot call abstract method %s::%s()", m->decl->name, m->name);
     return m->fn(m->is_static ? PHPN_NULL : obj, o->cls, argc, argv);
@@ -492,9 +499,7 @@ Value phpn_method_call_named(Value obj, const char *name, uint32_t len, PMethodC
     if (obj.t != T_OBJECT) phpn_throwf(&cls_Error, "Call to a member function %.*s() on %s", (int)len, name, phpn_type_name(obj));
     PObj *o = obj.o;
     const PMethodInfo *m;
-    if (cache && cache->cls == o->cls) {
-        m = cache->m;
-    } else {
+    if (!phpn_mc_get(cache, o->cls, &m)) {
         bool denied;
         m = resolve_method(o->cls, name, len, scope, &denied);
         if (!m) {
@@ -504,7 +509,7 @@ Value phpn_method_call_named(Value obj, const char *name, uint32_t len, PMethodC
         }
         if (denied) phpn_throwf(&cls_Error, "Call to %s method %s::%s() from %s%s", vis_name(m->vis), o->cls->name, m->name,
                                 scope ? "scope " : "global scope", scope ? scope->name : "");
-        if (cache) { cache->cls = o->cls; cache->m = m; }
+        phpn_mc_set(cache, o->cls, m);
     }
     if (m->is_abstract) phpn_throwf(&cls_Error, "Cannot call abstract method %s::%s()", m->decl->name, m->name);
     int n;

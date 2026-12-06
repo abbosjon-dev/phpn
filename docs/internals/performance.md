@@ -1,10 +1,12 @@
 # Performance
 
 How fast is a phpn binary compared with running the same file with `php`? The suite in
-[`bench/`](https://github.com/abbosjon-dev/phpn/tree/main/bench) answers this with eight small programs.
-Short version: phpn is **4–5× faster on function calls and numeric loops**, about **1.8–2.5× faster on
-arrays and objects**, and **about as fast as PHP (1.0–1.3×) on code that is mostly string, regex and
-JSON work done by builtins**. The WebAssembly build is slower than native PHP.
+[`bench/`](https://github.com/abbosjon-dev/phpn/tree/main/bench) answers this with ten small programs.
+Short version: phpn is **4–5× faster on function calls and numeric loops**, **3–4× faster on objects and method
+calls**, about **1.4–1.8× faster on arrays and formatting**, and **about as fast as PHP (1.0–1.3×) on code that is
+mostly string, regex, JSON and SQLite work done by builtins and libraries**. Overall (geometric mean) phpn -O2 is
+**2.0× faster than PHP 8.3** and 1.5× faster than PHP with the tracing JIT. The WebAssembly build is slower than
+native PHP.
 
 ![Benchmark chart](../screenshots/bench.png)
 
@@ -16,6 +18,7 @@ php bench/run.php --runs 9 --chart   # + docs/screenshots/bench.png (needs php-g
 php bench/run.php --only fib,json --engines php,phpn-O2
 php bench/run.php --no-wasm          # skip WebAssembly (each wasm build takes 10–20 s)
 php bench/run.php --chart-only       # redraw the chart from bench/results.json
+php bench/regress.php                # the CI regression check (see below)
 ```
 
 The runner writes a markdown table to stdout and the raw numbers (every run, build time, binary size)
@@ -34,6 +37,8 @@ produced identical output on all engines.
 | `strings` | `.=` in a loop, `explode`, `strtoupper`, `str_replace`, `sprintf`, `md5`, `implode`, `crc32` |
 | `arrays` | 300k ints: `sort`, assoc counting, `ksort`/`arsort`, `array_map`/`filter`/`unique`, `usort` with a closure |
 | `binary_trees` | object allocation and method calls (classic binary-trees, depth 15) |
+| `oop` | interface dispatch over two classes, getters, property updates, typed parameters, static properties |
+| `format` | `number_format`, `sprintf('%10.3f…')`, `str_pad`, `htmlspecialchars`, interpolation, `$row['key']` reads, `implode` of floats |
 | `regex` | `preg_match`, `preg_match_all`, `preg_replace`, `preg_split`, `preg_replace_callback` over a 120k-line log |
 | `json` | `json_encode` / `json_decode` (arrays and objects) of 20k records, five rounds |
 | `sqlite` | PDO + SQLite in memory: 100k prepared inserts in a transaction, aggregates, 50k lookups |
@@ -50,7 +55,7 @@ produced identical output on all engines.
 
 ## Method
 
-- Wall time is the **median** of N runs (N = 9 below). Runs are interleaved round-robin across engines
+- Wall time is the **median** of N runs (N = 7 below). Runs are interleaved round-robin across engines
   (php, jit, O2, O3, wasm, php, jit, …), so background load hits every engine alike.
 - Wall time, user+sys CPU time and **peak RSS** are measured per process by
   [`bench/tools/measure.c`](https://github.com/abbosjon-dev/phpn/tree/main/bench/tools/measure.c)
@@ -64,7 +69,7 @@ produced identical output on all engines.
 
 | | |
 |---|---|
-| CPU | Intel Xeon @ 2.30 GHz, 4 vCPUs (KVM virtual machine) |
+| CPU | Intel Xeon @ 2.30 GHz, 4 vCPUs (KVM virtual machine, shared with other builds) |
 | Memory | 15 GB |
 | OS | Linux 6.18 x86_64 (Ubuntu 24.04 userland) |
 | PHP | 8.3.6 NTS CLI, Zend OPcache 8.3.6 |
@@ -73,41 +78,94 @@ produced identical output on all engines.
 
 ## Results
 
-Wall time, median of 9 runs (ratio vs PHP without JIT; >1 is faster than PHP):
+`php bench/run.php --runs 7 --chart` (December 2026). Wall time, median of 7 runs (ratio vs PHP without JIT;
+>1 is faster than PHP):
 
 | Program | PHP 8.3.6 | PHP + JIT | phpn -O2 | phpn -O3 | phpn wasm (node) |
 |---|---:|---:|---:|---:|---:|
-| fib | 530 ms | 201 ms (2.6×) | 113 ms (**4.7×**) | 136 ms (3.9×) | 358 ms (1.4×) |
-| mandelbrot | 366 ms | 166 ms (2.2×) | 79 ms (**4.6×**) | 78 ms (4.7×) | 198 ms (1.7×) |
-| binary_trees | 865 ms | 587 ms (1.5×) | 344 ms (**2.5×**) | 387 ms (2.2×) | 1246 ms (0.62×) |
-| arrays | 606 ms | 537 ms (1.1×) | 339 ms (**1.8×**) | 377 ms (1.6×) | 665 ms (0.68×) |
-| sqlite | 367 ms | 324 ms (1.1×) | 296 ms (**1.2×**) | 336 ms (1.1×) | 1416 ms (0.22×) |
-| strings | 237 ms | 197 ms (1.2×) | 215 ms (**1.1×**) | 213 ms (1.1×) | 318 ms (0.64×) |
-| regex | 274 ms | 284 ms (0.96×) | 282 ms (**0.97×**) | 253 ms (1.1×) | 1366 ms (0.20×) |
-| json | 481 ms | 471 ms (1.0×) | 358 ms (**1.3×**) | 314 ms (1.5×) | 667 ms (0.54×) |
-| **geometric mean** | 1.0× | **1.38×** | **1.90×** | **1.84×** | **0.59×** |
-
-The wasm column comes from a separate run (`php bench/run.php --engines php,wasm --runs 9`, after the web
-default changed from `-Oz` to `-O3`); its ratios are against PHP in that run (PHP `fib` 502 ms, `json` 362 ms…).
-The same column was 0.44× with `-Oz` in the full run above.
+| fib | 460 ms | 160 ms (2.9×) | 92 ms (**5.0×**) | 98 ms (4.7×) | 297 ms (1.55×) |
+| mandelbrot | 301 ms | 156 ms (1.9×) | 67 ms (**4.5×**) | 68 ms (4.5×) | 137 ms (2.2×) |
+| binary_trees | 631 ms | 525 ms (1.2×) | 164 ms (**3.8×**) | 152 ms (4.1×) | 554 ms (1.14×) |
+| oop | 334 ms | 189 ms (1.8×) | 106 ms (**3.2×**) | 102 ms (3.3×) | 343 ms (0.97×) |
+| arrays | 383 ms | 355 ms (1.1×) | 210 ms (**1.8×**) | 210 ms (1.8×) | 509 ms (0.75×) |
+| format | 234 ms | 216 ms (1.1×) | 168 ms (**1.4×**) | 160 ms (1.5×) | 304 ms (0.77×) |
+| json | 345 ms | 343 ms (1.0×) | 261 ms (**1.3×**) | 252 ms (1.4×) | 529 ms (0.65×) |
+| strings | 197 ms | 179 ms (1.1×) | 170 ms (**1.2×**) | 166 ms (1.2×) | 276 ms (0.71×) |
+| regex | 229 ms | 230 ms (1.0×) | 227 ms (**1.0×**) | 220 ms (1.0×) | 882 ms (0.26×) |
+| sqlite | 269 ms | 268 ms (1.0×) | 273 ms (**0.98×**) | 262 ms (1.0×) | 748 ms (0.36×) |
+| **geometric mean** | 1.0× | **1.31×** | **2.00×** | **2.05×** | **0.79×** |
 
 Peak RSS:
 
 | Program | PHP 8.3.6 | PHP + JIT | phpn -O2 | phpn -O3 | phpn wasm (node) |
 |---|---:|---:|---:|---:|---:|
-| fib | 31.9 MB | 35.2 MB | 2.7 MB | 2.6 MB | 46.0 MB |
-| mandelbrot | 31.8 MB | 35.1 MB | 2.6 MB | 2.7 MB | 47.6 MB |
-| binary_trees | 43.7 MB | 47.1 MB | 40.2 MB | 40.2 MB | 100.6 MB |
-| arrays | 67.8 MB | 71.4 MB | 83.6 MB | 83.7 MB | 163.9 MB |
-| sqlite | 35.6 MB | 39.1 MB | 50.0 MB | 49.9 MB | 267.9 MB |
-| strings | 148.8 MB | 152.3 MB | 129.8 MB | 129.9 MB | 179.5 MB |
-| regex | 168.0 MB | 171.4 MB | 210.4 MB | 210.5 MB | 316.4 MB |
-| json | 147.5 MB | 151.2 MB | 194.9 MB | 194.9 MB | 214.5 MB |
+| fib | 31.6 MB | 35.1 MB | 3.0 MB | 3.1 MB | 45.9 MB |
+| mandelbrot | 31.4 MB | 34.9 MB | 3.0 MB | 3.1 MB | 46.9 MB |
+| binary_trees | 43.6 MB | 47.0 MB | 42.5 MB | 42.5 MB | 99.3 MB |
+| oop | 32.0 MB | 35.5 MB | 3.6 MB | 3.6 MB | 49.2 MB |
+| arrays | 67.9 MB | 71.3 MB | 83.6 MB | 84.1 MB | 175.5 MB |
+| format | 72.0 MB | 75.2 MB | 67.7 MB | 67.8 MB | 141.8 MB |
+| json | 147.6 MB | 151.2 MB | 195.3 MB | 196.9 MB | 214.4 MB |
+| strings | 148.7 MB | 152.2 MB | 130.2 MB | 130.2 MB | 182.9 MB |
+| regex | 168.0 MB | 171.4 MB | 210.9 MB | 210.9 MB | 349.4 MB |
+| sqlite | 35.7 MB | 39.0 MB | 50.1 MB | 50.2 MB | 191.1 MB |
 
-PHP itself ran 5–20% slower in this run than in the previous one (e.g. `fib` 483 → 530 ms with the
-same PHP), which lifts every ratio a little; compare the milliseconds of the same column across runs
-with care. In repeated 5-run measurements of the three builtin-heavy programs, phpn -O2 came out at
-1.2–1.4× (`json`), 0.97–1.3× (`regex`) and 1.0–1.1× (`strings`) of PHP.
+Single numbers move by ±5–10% between runs on this shared VM (PHP's own `strings` time went 173 → 197 ms between
+two runs an hour apart); compare ratios measured in the same run rather than milliseconds across runs.
+
+### Profiling round (December 2026)
+
+The slowest programs relative to PHP were profiled (`phpn profile` for the PHP-level picture, callgrind on the
+`-O2` binaries for the runtime). Two programs were added to the suite because the eight existing ones did not cover
+what real code spends its time on: `oop` (method calls through an interface, property access, typed parameters) and
+`format` (number formatting and keyed row arrays, as in any report or HTML page). `format` was 1.7× **slower**
+than PHP.
+
+Before → after for phpn -O2, both measured in back-to-back runs of the same suite (`--runs 7`; the "before" run
+used the previous commit with the two new programs copied in):
+
+| Program | phpn -O2 before | after | vs PHP before | vs PHP after |
+|---|---:|---:|---:|---:|
+| format | 382 ms | 168 ms | 0.61× | **1.39×** |
+| oop | 205 ms | 106 ms | 1.64× | **3.16×** |
+| binary_trees | 267 ms | 164 ms | 2.39× | **3.85×** |
+| arrays | 261 ms | 210 ms | 1.50× | **1.82×** |
+| fib | 100 ms | 92 ms | 4.56× | 4.99× |
+| json | 245 ms | 261 ms | 1.39× | 1.32× |
+| strings | 157 ms | 170 ms | 1.10× | 1.16× |
+| mandelbrot | 65 ms | 67 ms | 4.54× | 4.49× |
+| regex | 226 ms | 227 ms | 1.00× | 1.01× |
+| sqlite | 277 ms | 273 ms | 0.99× | 0.98× |
+| **geometric mean** | | | **1.60×** | **2.00×** |
+
+`json`, `strings`, `mandelbrot`, `regex` and `sqlite` did not change: an interleaved A/B of the old and new binaries
+(7 runs each, CPU time) gave `json` 242 → 239 ms, `strings` 154 → 155 ms, `mandelbrot` 64 → 65 ms; the differences
+in the table are machine noise.
+
+What the profiles showed and what changed:
+
+| Hot spot (callgrind share) | Change | Where |
+|---|---|---|
+| `format`: 51% in glibc `printf_fp`/`strtod` multi-precision code, called by `number_format`, `round()`, `sprintf('%.3f')` and float-to-string | **Exact decimal formatting with 128-bit integers.** A double is m·2^q, so x·10^s = m·5^s·2^(q+s) is an exact integer product and shift; rounding it (ties to even) gives exactly the digits of `printf("%.*f")` / `"%.*e"`, and n/10^k for n ≤ 2^53, k ≤ 22 is exactly what `strtod` returns. Used by `sprintf` `%f`/`%F`, `number_format`, `round()` and the shortest round-trip float conversion; out-of-range values fall back to `snprintf`/`strtod`. Checked identical to glibc on 5M random doubles × 25 precisions (random bits, prices, ties such as `x.125`/`x.005`, values next to powers of ten). | `runtime/phpn.c` |
+| `round()` / `number_format()` pre-rounded with two `snprintf("%.15e")` + `strtod`, and disagreed with PHP on values like `round(9.995, 2)` (PHP: 10, phpn: 9.99) | **PHP's own `_php_math_round` algorithm** (pre-rounding to 15 significant digits only when the value has more digits than a double guarantees), with no string conversion. Compared with PHP's `round()` on 400k random values and places −4…6: identical. `number_format` builds its result in one buffer instead of one string per digit. | `runtime/builtins.c` |
+| `format`, `oop`: `$row['price']` normalized the key (is it `"123"`?) and hashed it on every access | **Constant string keys**: the compiler hashes each literal key once at startup (`KH[]` next to the string constants `K[]`) and emits `phpn_dim_get_k` / `phpn_dim_w_k` / `phpn_isset_dim_k` / `phpn_lit_set_k`, which probe the hash table directly and compare the key by pointer first. Integer-like literals (`'12'`) keep the generic path. | `src/Compiler/CodeGen.php`, `runtime/phpn.h` |
+| all hash arrays: FNV-1a (one multiply per byte) | String keys hashed 8 bytes per step with a final avalanche. Iteration order is the insertion order and never depended on the hash. | `runtime/phpn.c` |
+| `oop`: 33% in `strncasecmp`, `resolve_method`, `phpn_method_call` — the call site `$s->area()` alternates between `Circle` and `Rect`, and the one-entry inline cache missed every time | **Polymorphic inline caches** (4 classes per call site, for methods and properties) and an inline fast path in the generated code: a cached instance method is called directly, a cached property slot is read directly. Method lookup compares the first letter before `strlen` + `strncasecmp`. | `runtime/phpn.h`, `runtime/object.c` |
+| `oop`, `binary_trees`: every object parameter/return type (`Shape $s`, `?Node`, `static`) went through the generic type check (class and interface walk) | An object of exactly the declared class passes inline; other positive object checks are remembered in a small cache keyed by (type, class) — the answer depends only on the class. `phpn_argc_check` and `===` got inline fast paths; `$x === null` is one compare. | `runtime/phpn.h`, `runtime/types.c` |
+| `binary_trees`: `new` checked enum/trait/interface/abstract and walked the parents for `Throwable` on every allocation | Checked once per class (flags `CLS_NEW_CHECKED`, `CLS_THROWABLE`). | `runtime/object.c` |
+| `arrays`: `sort()` of 300k ints called the generic comparator through a pointer for each of the ~5M comparisons | The merge sort has an int-only variant with the comparison inlined (same algorithm and tie rule, so the same order; also skips the merge when two halves are already in order). `usort` reads an int callback result without `phpn_to_int`; `array_unique` uses an int value as its key without the string round trip. | `runtime/builtins.c` |
+| `format`: `htmlspecialchars` appended byte by byte; `sprintf('%x')` called `snprintf` | Runs of plain ASCII are copied at once (a string with nothing to escape is returned as is); `%x`/`%X`/`%o`/`%u` are formatted directly. | `runtime/stdlib.c`, `runtime/builtins.c` |
+
+Two differences from PHP found on the way were fixed: `round()`/`number_format()` on values such as 9.995 or 8.325
+(pre-rounding, above) and `sprintf('%f', -0.0)`, which PHP prints without the sign. New tests
+`72_float_formatting` (formatting and rounding across ties, carries, signs and the fallback limits) and
+`73_fast_paths` (constant keys incl. `'12'`, copy-on-write, `ArrayAccess`; polymorphic call sites with more classes
+than cache entries, `__call`, private method precedence; object type errors; `===` on every type pair; int and
+mixed sorts; `array_unique`) cover the new paths.
+
+What did not change: `regex`, `json`, `strings` and `sqlite` spend their time in PCRE2, SQLite, the allocator and
+the GC (callgrind: `sqlite3VdbeExec` 37% of `sqlite`, `pcre2_jit_match` and JIT code ~35% of `regex`, GC marking
+9–17% of the others), so compiling the PHP around them better gains little there.
 
 ### String, regex and JSON work (December 2026)
 
@@ -147,12 +205,48 @@ ASYNCIFY because `PDOStatement` iteration was a generator). Apps that block can 
 Binary size: about 400 KB (-O2) / 445 KB (-O3) per program, 590 KB with SQLite; wasm about 780 KB
 with `-O3` (715 KB with `-Oz`; + JS glue), 2.9 MB with SQLite.
 
+## Performance regression check in CI
+
+The `perf` job in `.github/workflows/ci.yml` runs
+
+```bash
+php bench/regress.php --runs 5
+```
+
+It builds and runs nine programs (all but `sqlite`, which needs PDO) with `php` and `phpn -O2`, interleaved, and
+computes each program's **speed-up over PHP measured on the same runner** (PHP CPU time / phpn CPU time). Absolute
+times on shared CI runners vary too much to compare across runs, but both engines slow down together, so the ratio
+is stable. The job fails when a program's output differs from PHP's, or when its speed-up falls below the committed
+baseline in [`bench/baseline.json`](https://github.com/abbosjon-dev/phpn/tree/main/bench/baseline.json) by more than
+35% (`--tolerance 0.35`; a different CPU model can move the ratios by 10–20%). After an intended change — a new
+optimization, or a slower but correct fix — regenerate the baseline with `php bench/regress.php --update` and
+commit it.
+
+```text
+Speed-up over PHP (CPU time), tolerance 35%:
+
+  program         baseline       now   minimum
+  arrays             1.77x     1.74x     1.15x  ok
+  binary_trees       3.51x     3.34x     2.28x  ok
+  fib                4.89x     4.87x     3.18x  ok
+  format             1.28x     1.37x     0.83x  ok
+  json               1.29x     1.34x     0.84x  ok
+  mandelbrot         4.72x     4.63x     3.07x  ok
+  oop                3.15x     3.19x     2.04x  ok
+  regex              1.01x     1.01x     0.66x  ok
+  strings            1.13x     1.10x     0.74x  ok
+
+no regression
+```
+
 ## Reading the numbers
 
 - **Where phpn wins.** Code that stays in user functions and local `int`/`float` variables compiles to
   plain C (see [type inference](runtime.md#type-inference)): `fib` and `mandelbrot` are 4–5× faster than
-  PHP and about 2× faster than PHP's tracing JIT. Object and array code (`binary_trees`, `arrays`) still
-  goes through the generic `Value` type but avoids the interpreter: 1.5–2×.
+  PHP and about 2× faster than PHP's tracing JIT. Object code (`binary_trees`, `oop`) is 3–4× faster: method
+  calls and property reads go through per-call-site inline caches, and object type checks are mostly one
+  compare. Array code (`arrays`, `format`) still goes through the generic `Value` type but avoids the
+  interpreter: 1.4–1.8×.
 - **Builtin-heavy code.** `strings`, `regex` and `json` spend most of their time inside builtins,
   which in PHP are mature C too, so compiling the PHP around them gains little; they are now roughly
   at parity with PHP (`json` ahead). What decides them is the memory manager: these programs allocate
@@ -161,11 +255,11 @@ with `-O3` (715 KB with `-Oz`; + JS glue), 2.9 MB with SQLite.
   share (finer size classes, precise scanning of array tables, string builders that free their old
   buffers, bump allocation) and the per-call overhead of the builtins. Peak RSS is still about
   1.25–1.3× PHP's for `json` and `regex` (the GC lets the heap grow to about twice the live data
-  before collecting) and below PHP's for `strings`. Small programs use 2.6 MB instead of PHP's 31 MB
+  before collecting) and below PHP's for `strings`. Small programs use about 3 MB instead of PHP's 31 MB
   baseline.
 - **`-O3` vs `-O2`**: no consistent difference; the default `-O2` is the right choice.
 - **The JIT** helps PHP only on `fib` and `mandelbrot`; on builtin-heavy programs it is neutral.
-- **WebAssembly** is 1.6–3.5× slower than native phpn (without ASYNCIFY; 2–6× with it). Reasons: V8's wasm code is slower than GCC's native code,
+- **WebAssembly** is 2–4× slower than native phpn (without ASYNCIFY; 2–6× with it). Reasons: V8's wasm code is slower than GCC's native code,
   and programs that can block (UI loop, `http()`, generators) are linked with `ASYNCIFY`, which instruments most
   functions. Programs that cannot block are linked without it since December 2026 (the GC then finds pointers in
   wasm locals through Binaryen's `--spill-pointers` instead of `emscripten_scan_registers`), and `--jspi` replaces

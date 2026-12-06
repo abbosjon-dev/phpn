@@ -81,7 +81,9 @@ Value phpn_res_stderr(void);
 
 /* ---------- classes and objects ---------- */
 enum { VIS_PUBLIC = 1, VIS_PROTECTED = 2, VIS_PRIVATE = 4 };
-enum { CLS_ABSTRACT = 1, CLS_INTERFACE = 2, CLS_FINAL = 4, CLS_ENUM = 8, CLS_TRAIT = 16, CLS_HIDDEN_PROPS = 32 };
+enum { CLS_ABSTRACT = 1, CLS_INTERFACE = 2, CLS_FINAL = 4, CLS_ENUM = 8, CLS_TRAIT = 16, CLS_HIDDEN_PROPS = 32,
+       /* set by phpn_new() on the first instance: the class can be instantiated; it implements Throwable */
+       CLS_NEW_CHECKED = 1 << 10, CLS_THROWABLE = 1 << 11 };
 
 typedef Value (*PMethodFn)(Value self, PClass *called, int argc, Value *argv);
 /* type descriptor (runtime/types.c) */
@@ -118,8 +120,36 @@ struct PClass {
 
 struct PObj { PClass *cls; uint32_t id; PArr *dyn; Value props[]; };
 
-typedef struct { PClass *cls; int slot; } PPropCache;
-typedef struct { PClass *cls; const PMethodInfo *m; } PMethodCache;
+/* inline caches of property slots and methods, one per access site in the generated code. They are polymorphic:
+ * a site that sees objects of a few classes (an interface method called on several implementations) keeps one
+ * entry per class instead of looking the name up again on every class change. */
+#define PHPN_IC_WAYS 4
+typedef struct { PClass *cls[PHPN_IC_WAYS]; int slot[PHPN_IC_WAYS]; unsigned next; } PPropCache;
+typedef struct { PClass *cls[PHPN_IC_WAYS]; const PMethodInfo *m[PHPN_IC_WAYS]; unsigned next; } PMethodCache;
+static inline bool phpn_pc_get(const PPropCache *c, const PClass *k, int *slot) {
+    if (!c) return false;
+    for (int i = 0; i < PHPN_IC_WAYS; i++)
+        if (c->cls[i] == k) { *slot = c->slot[i]; return true; }
+    return false;
+}
+static inline void phpn_pc_set(PPropCache *c, PClass *k, int slot) {
+    if (!c) return;
+    unsigned i = c->next++ % PHPN_IC_WAYS;
+    c->cls[i] = k;
+    c->slot[i] = slot;
+}
+static inline bool phpn_mc_get(const PMethodCache *c, const PClass *k, const PMethodInfo **m) {
+    if (!c) return false;
+    for (int i = 0; i < PHPN_IC_WAYS; i++)
+        if (c->cls[i] == k) { *m = c->m[i]; return true; }
+    return false;
+}
+static inline void phpn_mc_set(PMethodCache *c, PClass *k, const PMethodInfo *m) {
+    if (!c) return;
+    unsigned i = c->next++ % PHPN_IC_WAYS;
+    c->cls[i] = k;
+    c->m[i] = m;
+}
 
 typedef struct { const char *name; PClass *cls; } PClassEntry;
 extern const PClassEntry phpn_class_table[];
@@ -135,13 +165,31 @@ Value phpn_enum_case_new(PClass *c);
 Value phpn_enum_arg(Value v, bool int_backed, const char *fn);
 __attribute__((noreturn)) void phpn_enum_from_fail(Value v, const char *enum_name);
 const PMethodInfo *phpn_find_method(PClass *c, const char *name, size_t len);
-Value phpn_prop_get(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope);
-Value phpn_prop_get_quiet(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope);
+Value phpn_prop_get_slow(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope);
+Value phpn_prop_get_quiet_slow(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope);
+/* $obj->name read: a declared property whose slot is in the site's inline cache is read directly */
+static inline Value phpn_prop_get(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
+    int slot;
+    if (cache && obj.t == T_OBJECT && phpn_pc_get(cache, obj.o->cls, &slot) && obj.o->props[slot].t != T_UNDEF) return obj.o->props[slot];
+    return phpn_prop_get_slow(obj, name, len, cache, scope);
+}
+static inline Value phpn_prop_get_quiet(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
+    int slot;
+    if (cache && obj.t == T_OBJECT && phpn_pc_get(cache, obj.o->cls, &slot) && obj.o->props[slot].t != T_UNDEF) return obj.o->props[slot];
+    return phpn_prop_get_quiet_slow(obj, name, len, cache, scope);
+}
 Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope);
 Value phpn_prop_assign(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, Value v);
 bool phpn_prop_isset(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope);
 void phpn_prop_unset(Value obj, const char *name, uint32_t len, PClass *scope);
-Value phpn_method_call(Value obj, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, int argc, Value *argv);
+Value phpn_method_call_slow(Value obj, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, int argc, Value *argv);
+/* $obj->name(...): an instance method found in the site's inline cache is called directly */
+static inline Value phpn_method_call(Value obj, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, int argc, Value *argv) {
+    const PMethodInfo *m;
+    if (cache && obj.t == T_OBJECT && phpn_mc_get(cache, obj.o->cls, &m) && !m->is_static && !m->is_abstract)
+        return m->fn(obj, obj.o->cls, argc, argv);
+    return phpn_method_call_slow(obj, name, len, cache, scope, argc, argv);
+}
 Value phpn_static_call(PClass *cls, const char *name, uint32_t len, PClass *scope, Value this_, int argc, Value *argv);
 /* named arguments mapped to positions by the signature of the method actually called (receiver not known at compile time) */
 Value phpn_method_call_named(Value obj, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, int argc, Value *argv,
@@ -231,10 +279,12 @@ Value phpn_prop_check(Value v, const PType *t, bool strict, const char *cls, con
 bool phpn_is_callable_value(Value v);
 static inline Value phpn_param(Value v, const PType *t, bool strict, const char *fn, int argn, const char *pname) {
     if (v.t != T_OBJECT && v.t != T_BOOL && (t->mask & (1u << v.t))) return v;
+    if (v.t == T_OBJECT && t->ncls == 1 && t->cls[0] == v.o->cls) return v; /* an object of exactly the declared class */
     return phpn_param_slow(v, t, strict, fn, argn, pname);
 }
 static inline Value phpn_ret(Value v, const PType *t, bool strict, const char *fn) {
     if (v.t != T_OBJECT && v.t != T_BOOL && (t->mask & (1u << v.t))) return v;
+    if (v.t == T_OBJECT && t->ncls == 1 && t->cls[0] == v.o->cls) return v;
     return phpn_ret_slow(v, t, strict, fn);
 }
 
@@ -338,6 +388,7 @@ Value phpn_key_norm(Value k);
 /* literal builders */
 void phpn_lit_set(Value *arr, Value key, Value val);
 void phpn_lit_push(Value *arr, Value val);
+void phpn_lit_set_k(Value *arr, Value key, uint64_t h, Value val);
 void phpn_lit_spread(Value *arr, Value src);
 void phpn_args_spread(Value *arr, Value src);
 /* named arguments to a variadic parameter: passed with this marker in the array's len field */
@@ -410,6 +461,55 @@ static inline Value phpn_dim_append_assign(Value *base, Value v) {
     return phpn_dim_assign_slow(base, PHPN_NULL, v, true);
 }
 bool phpn_isset_dim(Value base, Value key);
+
+/* $a['name'] with a constant string key that is not an integer string ("12" would become the key 12): the compiler
+ * passes the key's hash (phpn_hash_str, computed once at startup), so a hash array is probed without normalizing
+ * and hashing the key again. Everything else (packed arrays, objects, strings, misses) takes the generic path. */
+uint64_t phpn_hash_str(const char *s, size_t n);
+static inline Value *phpn_arr_lookup_k(PArr *a, Value k, uint64_t h) {
+    if (a->packed) return NULL;
+    uint32_t p = (uint32_t)h & a->mask;
+    for (;;) {
+        uint32_t s = a->idx[p];
+        if (!s) return NULL;
+        PEntry *e = &a->e[s - 1];
+        if (e->h == h && e->key.t == T_STRING && e->key.len == k.len && (e->key.s == k.s || memcmp(e->key.s->data, k.s->data, k.len) == 0))
+            return &e->val;
+        p = (p + 1) & a->mask;
+    }
+}
+static inline Value phpn_dim_get_k(Value base, Value key, uint64_t h) {
+    if (base.t == T_ARRAY) {
+        Value *v = phpn_arr_lookup_k(base.a, key, h);
+        if (v) return *v;
+    }
+    return phpn_dim_get_slow(base, key);
+}
+static inline Value phpn_dim_get_quiet_k(Value base, Value key, uint64_t h) {
+    if (base.t == T_ARRAY) {
+        Value *v = phpn_arr_lookup_k(base.a, key, h);
+        if (v) return *v;
+    }
+    return phpn_dim_get_quiet(base, key);
+}
+static inline bool phpn_isset_dim_k(Value base, Value key, uint64_t h) {
+    if (base.t == T_ARRAY) {
+        Value *v = phpn_arr_lookup_k(base.a, key, h);
+        if (v) return v->t != T_NULL;
+    }
+    return phpn_isset_dim(base, key);
+}
+static inline Value *phpn_dim_w_k(Value *base, Value key, uint64_t h) {
+    if (base->t == T_ARRAY && base->a->rc == 1) {
+        Value *v = phpn_arr_lookup_k(base->a, key, h);
+        if (v) return v;
+    }
+    return phpn_dim_w_slow(base, key);
+}
+static inline Value phpn_dim_assign_k(Value *base, Value key, uint64_t h, Value v) {
+    if (base->t != T_OBJECT) return phpn_assign(phpn_dim_w_k(base, key, h), v);
+    return phpn_dim_assign_slow(base, key, v, false);
+}
 void phpn_unset_dim(Value *base, Value key);
 
 /* ---------- conversions ---------- */
@@ -429,6 +529,11 @@ Value phpn_to_number(Value v, const char *op, Value other, bool left);
 int phpn_numeric(const char *s, size_t n, int64_t *iv, double *dv, bool *trailing);
 const char *phpn_type_name(Value v);
 size_t phpn_fmt_double(char *buf, double d, int precision);
+/* exact decimal rounding without snprintf/strtod (runtime/phpn.c); the bool functions return false out of range */
+bool phpn_dec_scale_round(double x, int s, uint64_t *out);       /* x * 10^s rounded to an integer, ties to even */
+bool phpn_dec_to_double(uint64_t n, int k, double *out);        /* strtod("<n>e<k>") */
+bool phpn_dec_digits(double x, int prec, uint64_t *n, int *e10); /* the digits of "%.*e" */
+size_t phpn_fmt_fixed(char *buf, size_t cap, double v, int prec); /* snprintf(buf, cap, "%.*f", prec, v) */
 size_t phpn_fmt_int(char *buf, int64_t v);
 
 /* ---------- operations ---------- */
@@ -584,7 +689,16 @@ static inline bool phpn_loose_eq(Value a, Value b) {
     if (a.t == T_INT && b.t == T_INT) return a.i == b.i;
     return phpn_loose_eq_slow(a, b);
 }
-bool phpn_strict_eq(Value a, Value b);
+bool phpn_strict_eq_slow(Value a, Value b);
+static inline bool phpn_strict_eq(Value a, Value b) {
+    if (a.t != b.t) return false;
+    switch (a.t) {
+    case T_NULL: return true;
+    case T_BOOL: case T_INT: return a.i == b.i;
+    case T_FLOAT: return a.f == b.f;
+    default: return phpn_strict_eq_slow(a, b);
+    }
+}
 
 Value phpn_cast(Value v, int type);
 /* DateTimeInterface objects compare by instant (runtime/datetime.c); false if a or b is not one */
@@ -597,7 +711,10 @@ typedef struct { PCallFn fn; PClosure *self; const PMethodInfo *m; Value this_; 
 PCallable phpn_resolve_callable(Value v);
 static inline Value phpn_invoke(PCallable c, int argc, Value *argv) { return c.m ? c.m->fn(c.this_, c.called, argc, argv) : c.fn(c.self, argc, argv); }
 Value phpn_call_value(Value callee, int argc, Value *argv);
-void phpn_argc_check(const char *fname, int argc, int min, int max);
+void phpn_argc_fail(const char *fname, int argc, int min, int max);
+static inline void phpn_argc_check(const char *fname, int argc, int min, int max) {
+    if (__builtin_expect(argc < min || (max >= 0 && argc > max), 0)) phpn_argc_fail(fname, argc, min, max);
+}
 
 /* ---------- I/O and errors ---------- */
 void phpn_echo(Value v);

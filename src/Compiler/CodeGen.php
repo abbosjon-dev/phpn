@@ -61,6 +61,8 @@ final class CodeGen
     private array $userConsts = [];
     /** @var array<string, int> */
     private array $strConsts = [];
+    /** @var array<int, true> indexes of K[] used as constant array keys: their hash is kept in KH[] */
+    private array $keyHashes = [];
     /** @var array<string, true> */
     private array $globals = [];
     /** @var string[] */
@@ -688,6 +690,21 @@ final class CodeGen
         return 'K[' . $this->strConsts[$s] . ']';
     }
 
+    /**
+     * A constant string array key that stays a string key ("12" would become the integer key 12): returns
+     * "K[i], KH[i]" for the phpn_*_k fast paths, which probe a hash array with the precomputed hash.
+     */
+    private function keyConst(?A\Expr $k): ?string
+    {
+        if (!$k instanceof A\StrLit || preg_match('/^\s*[+-]?[0-9]/', $k->value)) {
+            return null;
+        }
+        $c = $this->strConst($k->value);
+        $i = (int)substr($c, 2, -1);
+        $this->keyHashes[$i] = true;
+        return "$c, KH[$i]";
+    }
+
     private function var(string $name, string $form = 'lv'): string
     {
         if ($name === 'this') {
@@ -1278,6 +1295,9 @@ final class CodeGen
                 if ($e->key === null) {
                     $this->error('Cannot use [] for reading', $e);
                 }
+                if (($kc = $this->keyConst($e->key)) !== null) {
+                    return "phpn_dim_get_k({$this->expr($e->base)}, $kc)";
+                }
                 [$pre, $c] = $this->ordered([$e->base, $e->key], [$this->expr($e->base), $this->expr($e->key)]);
                 return self::wrap($pre, "phpn_dim_get({$c[0]}, {$c[1]})");
             case $e instanceof A\ArrayLit:
@@ -1517,6 +1537,9 @@ final class CodeGen
     private function quiet(A\Expr $e): string
     {
         if ($e instanceof A\Index && $e->key !== null) {
+            if (($kc = $this->keyConst($e->key)) !== null) {
+                return 'phpn_dim_get_quiet_k(' . $this->quiet($e->base) . ", $kc)";
+            }
             return 'phpn_dim_get_quiet(' . $this->quiet($e->base) . ', ' . $this->expr($e->key) . ')';
         }
         if ($e instanceof A\PropFetch) {
@@ -1532,7 +1555,9 @@ final class CodeGen
             if ($v instanceof A\Variable) {
                 $parts[] = '(' . $this->var($v->name) . '.t != T_NULL)';
             } elseif ($v instanceof A\Index && $v->key !== null) {
-                $parts[] = 'phpn_isset_dim(' . $this->quiet($v->base) . ', ' . $this->expr($v->key) . ')';
+                $kc = $this->keyConst($v->key);
+                $parts[] = $kc !== null ? 'phpn_isset_dim_k(' . $this->quiet($v->base) . ", $kc)"
+                    : 'phpn_isset_dim(' . $this->quiet($v->base) . ', ' . $this->expr($v->key) . ')';
             } elseif ($v instanceof A\PropFetch) {
                 [$pre, $n, $len] = $this->propName($v->name);
                 $o = $this->tmp();
@@ -1562,6 +1587,8 @@ final class CodeGen
                 $code .= "phpn_lit_spread(&$t, " . $this->expr($item->value) . '); ';
             } elseif ($item->key === null) {
                 $code .= "phpn_lit_push(&$t, " . $this->copyExpr($item->value) . '); ';
+            } elseif (($kc = $this->keyConst($item->key)) !== null) {
+                $code .= "phpn_lit_set_k(&$t, $kc, " . $this->copyExpr($item->value) . '); ';
             } else {
                 $k = $this->tmp();
                 $code .= "{ Value $k = " . $this->expr($item->key) . "; phpn_lit_set(&$t, $k, " . $this->copyExpr($item->value) . '); } ';
@@ -1580,6 +1607,9 @@ final class CodeGen
             $base = $this->lvalPtr($e->base);
             if ($e->key === null) {
                 return "phpn_dim_append_w($base)";
+            }
+            if (($kc = $this->keyConst($e->key)) !== null) {
+                return "phpn_dim_w_k($base, $kc)";
             }
             return "phpn_dim_w($base, " . $this->expr($e->key) . ')';
         }
@@ -1614,6 +1644,9 @@ final class CodeGen
             $base = $this->lvalPtr($target->base);
             if ($target->key === null) {
                 return "({ Value $t = $cval; phpn_dim_append_assign($base, $t); })";
+            }
+            if (($kc = $this->keyConst($target->key)) !== null) {
+                return "({ Value $t = $cval; phpn_dim_assign_k($base, $kc, $t); })";
             }
             return "({ Value $t = $cval; phpn_dim_assign($base, " . $this->expr($target->key) . ", $t); })";
         }
@@ -2088,6 +2121,7 @@ final class CodeGen
         }
         $src[] = '';
         $src[] = 'static Value K[' . max(1, count($this->strConsts)) . '];';
+        $src[] = 'static uint64_t KH[' . max(1, count($this->strConsts)) . '];';
         foreach (array_keys($this->globals) as $g) {
             $src[] = 'static Value ' . (isset($this->boxedGlobals[$g]) ? '*' : '') . 'g_' . self::mangle((string)$g) . ';';
         }
@@ -2136,6 +2170,9 @@ final class CodeGen
         foreach ($this->strConsts as $s => $i) {
             $s = (string)$s;
             $src[] = "    K[$i] = phpn_str(" . $this->cStr($s) . ', ' . strlen($s) . ');';
+        }
+        foreach ($this->keyHashes as $i => $_) {
+            $src[] = "    KH[$i] = phpn_hash_str(K[$i].s->data, K[$i].len);";
         }
         $src[] = '}';
         $src[] = '';

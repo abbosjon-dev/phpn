@@ -71,6 +71,21 @@ jobs:
           node --check editors/vscode/lsp-client.js
           node -e "for (const f of ['package.json', 'language-configuration.json', 'syntaxes/tpl.tmLanguage.json']) JSON.parse(require('fs').readFileSync('editors/vscode/' + f))"
 
+  perf:
+    name: Performance regression check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli libpcre2-dev gcc
+          sudo phpdismod xdebug || true
+      # speed-up of phpn -O2 over PHP measured on the same runner (CPU time, interleaved runs), compared with
+      # bench/baseline.json; fails only when a program loses more than 35% of its speed-up or its output differs
+      - name: Benchmarks vs baseline
+        run: php bench/regress.php --runs 5
+
   android:
     name: Tests (Android ARM64, qemu)
     runs-on: ubuntu-24.04

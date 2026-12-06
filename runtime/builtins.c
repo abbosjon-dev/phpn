@@ -1,5 +1,6 @@
 /* phpn standard library: PHP's most commonly used functions */
 #include "phpn.h"
+#include <limits.h>
 
 #include <ctype.h>
 #include <math.h>
@@ -403,10 +404,16 @@ Value phpn_sprintf(int argc, Value *argv) {
             pad_into(&out, buf, bl, width, left, padc, true);
             break;
         }
-        case 'u': bl = (size_t)snprintf(buf, sizeof buf, "%llu", (unsigned long long)phpn_to_int(a)); pad_into(&out, buf, bl, width, left, padc, true); break;
-        case 'x': bl = (size_t)snprintf(buf, sizeof buf, "%llx", (unsigned long long)phpn_to_int(a)); pad_into(&out, buf, bl, width, left, padc, true); break;
-        case 'X': bl = (size_t)snprintf(buf, sizeof buf, "%llX", (unsigned long long)phpn_to_int(a)); pad_into(&out, buf, bl, width, left, padc, true); break;
-        case 'o': bl = (size_t)snprintf(buf, sizeof buf, "%llo", (unsigned long long)phpn_to_int(a)); pad_into(&out, buf, bl, width, left, padc, true); break;
+        case 'u': case 'x': case 'X': case 'o': { /* unsigned in base 10, 16, 8 (no snprintf) */
+            uint64_t v = (uint64_t)phpn_to_int(a);
+            unsigned base = spec == 'u' ? 10 : spec == 'o' ? 8 : 16;
+            const char *dig = spec == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+            char t[24];
+            int k = 24;
+            do { t[--k] = dig[v % base]; v /= base; } while (v);
+            pad_into(&out, t + k, (size_t)(24 - k), width, left, padc, true);
+            break;
+        }
         case 'b': {
             uint64_t v = (uint64_t)phpn_to_int(a);
             char t[65]; int k = 64; t[k] = 0;
@@ -417,12 +424,15 @@ Value phpn_sprintf(int argc, Value *argv) {
         case 'c': { char ch = (char)phpn_to_int(a); phpn_str_append_own(&out, &ch, 1); break; }
         case 'f': case 'F': {
             double v = phpn_to_float(a);
-            bl = (size_t)snprintf(buf, sizeof buf, plus && v >= 0 ? "+%.*f" : "%.*f", prec < 0 ? 6 : prec, v);
+            if (v == 0) v = 0.0; /* PHP prints -0.0 without its sign (but -0.0004 as "-0.00") */
+            if (plus && v >= 0) { buf[0] = '+'; bl = 1 + phpn_fmt_fixed(buf + 1, sizeof buf - 1, v, prec < 0 ? 6 : prec); }
+            else bl = phpn_fmt_fixed(buf, sizeof buf, v, prec < 0 ? 6 : prec);
             pad_into(&out, buf, bl, width, left, padc, true);
             break;
         }
         case 'e': case 'E': {
             double v = phpn_to_float(a);
+            if (v == 0) v = 0.0;
             bl = (size_t)snprintf(buf, sizeof buf, spec == 'e' ? (plus && v >= 0 ? "+%.*e" : "%.*e") : (plus && v >= 0 ? "+%.*E" : "%.*E"), prec < 0 ? 6 : prec, v);
             bl = fix_exp(buf, bl);
             pad_into(&out, buf, bl, width, left, padc, true);
@@ -454,19 +464,44 @@ PHPN_BUILTIN(printf) { (void)self_; Value s = phpn_sprintf(argc, argv); phpn_ech
 
 /* ===================== math ===================== */
 
-static double php_round(double value, int64_t places) {
+static double php_intpow10(int power) {
+    static const double powers[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+                                    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+    if (power < 0 || power > 22) return pow(10.0, (double)power);
+    return powers[power];
+}
+
+static double round_half_up(double v) { return v >= 0.0 ? floor(v + 0.5) : ceil(v - 0.5); }
+
+/* PHP's _php_math_round (PHP_ROUND_HALF_UP): when the value has more significant digits than a double guarantees
+ * (15), it is first rounded to 15 significant digits, so round(9.995, 2) == 10 and round(1.005, 2) == 1.01 */
+static double php_round(double value, int64_t places64) {
     if (!isfinite(value) || value == 0.0) return value;
-    double f = pow(10.0, (double)(places < 0 ? -places : places));
-    double tmp = places >= 0 ? value * f : value / f;
-    if (fabs(tmp) >= 1e15) return value;
-    /* pre-round to 15 digits (like PHP: round(1.005, 2) == 1.01) */
-    char buf[64];
-    snprintf(buf, sizeof buf, "%.15e", tmp);
-    tmp = strtod(buf, NULL);
-    tmp = round(tmp);
-    tmp = places >= 0 ? tmp / f : tmp * f;
-    snprintf(buf, sizeof buf, "%.15e", tmp);
-    return strtod(buf, NULL);
+    int places = places64 < INT_MIN + 1 ? INT_MIN + 1 : places64 > INT_MAX ? INT_MAX : (int)places64;
+    int precision_places = 14 - (int)floor(log10(fabs(value)));
+    double f1 = php_intpow10(abs(places));
+    double tmp;
+    if (precision_places > places && precision_places - 15 < places) {
+        int use = precision_places < -(4 * 15) ? -(4 * 15) : precision_places;
+        tmp = round_half_up(use >= 0 ? value * php_intpow10(use) : value / php_intpow10(-use));
+        use = places - use;
+        if (use < -(4 * 15)) use = -(4 * 15);
+        tmp = tmp / php_intpow10(abs(use)); /* places < precision_places, so use < 0 */
+    } else {
+        tmp = places >= 0 ? value * f1 : value / f1;
+        if (fabs(tmp) >= 1e15) return value; /* beyond the precision: rounding is pointless */
+    }
+    tmp = round_half_up(tmp);
+    if (abs(places) < 23) {
+        tmp = places > 0 ? tmp / f1 : tmp * f1;
+    } else {
+        char buf[40];
+        snprintf(buf, 39, "%15fe%d", tmp, -places);
+        buf[39] = 0;
+        tmp = strtod(buf, NULL);
+        if (!isfinite(tmp)) return value;
+    }
+    return tmp;
 }
 
 PHPN_BUILTIN(round) {
@@ -542,17 +577,20 @@ PHPN_BUILTIN(number_format) {
     v = php_round(v, dec);
     bool neg = v < 0;
     char buf[512];
-    snprintf(buf, sizeof buf, "%.*f", (int)dec, fabs(v));
+    size_t bl = phpn_fmt_fixed(buf, sizeof buf, fabs(v), (int)dec);
     if (neg) { bool allzero = true; for (char *p = buf; *p; p++) if (*p >= '1' && *p <= '9') allzero = false; if (allzero) neg = false; }
-    char *dot = strchr(buf, '.');
-    size_t intlen = dot ? (size_t)(dot - buf) : strlen(buf);
-    Value out = phpn_str(neg ? "-" : "", neg ? 1 : 0);
-    for (size_t i = 0; i < intlen; i++) {
-        if (i && (intlen - i) % 3 == 0) phpn_concat_assign(&out, ts);
-        phpn_concat_assign(&out, phpn_str(buf + i, 1));
+    char *dot = memchr(buf, '.', bl);
+    size_t intlen = dot ? (size_t)(dot - buf) : bl;
+    Value out = phpn_str("", 0);
+    if (neg) phpn_str_append_own(&out, "-", 1);
+    for (size_t i = 0; i < intlen;) {
+        if (i && (intlen - i) % 3 == 0) phpn_str_append_own(&out, ts.s->data, ts.len);
+        size_t run = (intlen - i) % 3 ? (intlen - i) % 3 : 3; /* digits up to the next separator */
+        phpn_str_append_own(&out, buf + i, run);
+        i += run;
     }
-    if (dec > 0) { phpn_concat_assign(&out, dp); phpn_concat_assign(&out, phpn_str(dot + 1, strlen(dot + 1))); }
-    return out;
+    if (dec > 0) { phpn_str_append_own(&out, dp.s->data, dp.len); phpn_str_append_own(&out, dot + 1, bl - (size_t)(dot + 1 - buf)); }
+    return phpn_str_own_finish(out);
 }
 
 /* rand()/mt_rand()/shuffle(): the same Mersenne Twister (MT19937) and range reduction as PHP,
@@ -1061,7 +1099,8 @@ PHPN_BUILTIN(array_unique) {
     Value r = phpn_arr(a->count);
     PArr *seen = phpn_arr_new(a->count);
     FOREACH(a, e) {
-        Value k = S(e->val);
+        /* an int's decimal string is a canonical integer key again: use the int, without the string round trip */
+        Value k = e->val.t == T_INT ? e->val : S(e->val);
         if (phpn_arr_lookup(seen, phpn_key_norm(k))) continue;
         phpn_arr_set(seen, k, phpn_bool(true));
         phpn_arr_set(r.a, e->key, phpn_copy(e->val));
@@ -1162,7 +1201,7 @@ static int sort_cmp(SortCtx *c, PEntry *a, PEntry *b) {
     if (c->mode == 1) {
         Value args[2] = {phpn_copy(x), phpn_copy(y)};
         Value res = phpn_invoke(c->cb, 2, args);
-        int64_t v = res.t == T_BOOL ? res.i : phpn_to_int(res);
+        int64_t v = res.t == T_INT || res.t == T_BOOL ? res.i : phpn_to_int(res);
         r = (v > 0) - (v < 0);
     } else r = c->flags ? sort_flag_cmp(c->flags, x, y) : phpn_cmp(x, y);
     return c->reverse ? -r : r;
@@ -1189,6 +1228,34 @@ static void msort(SortCtx *c, PEntry *v, PEntry *tmp, uint32_t n) {
     memcpy(v, tmp, sizeof(PEntry) * n);
 }
 
+/* msort() for arrays whose sort operands (values, or keys for ksort) are all ints, compared with SORT_REGULAR: the
+ * same algorithm and tie rules with the comparison inlined, so the result is identical */
+#define SORT_OP(e) (by_key ? (e).key.i : (e).val.i)
+#define SORT_GT(a, b) (rev ? SORT_OP(a) < SORT_OP(b) : SORT_OP(a) > SORT_OP(b))
+static void msort_int(PEntry *v, PEntry *tmp, uint32_t n, bool by_key, bool rev) {
+    if (n < 2) return;
+    if (n <= 12) {
+        for (uint32_t i = 1; i < n; i++) {
+            PEntry x = v[i];
+            int64_t j = (int64_t)i - 1;
+            while (j >= 0 && SORT_GT(v[j], x)) { v[j + 1] = v[j]; j--; }
+            v[j + 1] = x;
+        }
+        return;
+    }
+    uint32_t m = n / 2;
+    msort_int(v, tmp, m, by_key, rev);
+    msort_int(v + m, tmp, n - m, by_key, rev);
+    if (!SORT_GT(v[m - 1], v[m])) return; /* already in order: the merge below would copy both halves unchanged */
+    uint32_t i = 0, j = m, k = 0;
+    while (i < m && j < n) tmp[k++] = SORT_GT(v[i], v[j]) ? v[j++] : v[i++];
+    while (i < m) tmp[k++] = v[i++];
+    while (j < n) tmp[k++] = v[j++];
+    memcpy(v, tmp, sizeof(PEntry) * n);
+}
+#undef SORT_OP
+#undef SORT_GT
+
 static void do_sort(Value *ref, const char *fn, SortCtx c, bool keep_keys) {
     if (ref->t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($array) must be of type array, %s given", fn, phpn_type_name(*ref));
     PArr *a = ref->a;
@@ -1196,8 +1263,13 @@ static void do_sort(Value *ref, const char *fn, SortCtx c, bool keep_keys) {
     PEntry *v = phpn_alloc(sizeof(PEntry) * (n ? n : 1));
     PEntry *tmp = phpn_alloc(sizeof(PEntry) * (n ? n : 1));
     uint32_t k = 0;
-    FOREACH(a, e) v[k++] = *e;
-    msort(&c, v, tmp, n);
+    bool all_int = c.mode == 0 && c.flags == 0;
+    FOREACH(a, e) {
+        v[k++] = *e;
+        if ((c.by_key ? e->key.t : e->val.t) != T_INT) all_int = false;
+    }
+    if (all_int) msort_int(v, tmp, n, c.by_key, c.reverse);
+    else msort(&c, v, tmp, n);
     PArr *r = phpn_arr_new(n);
     for (uint32_t i = 0; i < n; i++) {
         if (keep_keys) phpn_arr_set(r, v[i].key, v[i].val);
