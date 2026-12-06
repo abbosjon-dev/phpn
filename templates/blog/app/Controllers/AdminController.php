@@ -13,7 +13,7 @@ class AdminController
     // GET /admin
     public function index(): Response
     {
-        return view('web/admin/Posts', ['title' => 'Admin · __APP_TITLE__', 'posts' => Post::latest()->with('tags')->get()]);
+        return view('web/admin/Posts', ['title' => 'Admin · __APP_TITLE__', 'posts' => Post::latest()->with('tags')->withCount('comments')->get()]);
     }
 
     // GET /admin/posts/new

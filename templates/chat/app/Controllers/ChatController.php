@@ -4,6 +4,7 @@ namespace App\Controllers;
 
 use App\Models\Message;
 use App\Models\Room;
+use Phpn\Collection;
 use Phpn\Http\HttpError;
 use Phpn\Http\Request;
 
@@ -14,7 +15,7 @@ use Phpn\Http\Request;
 class ChatController
 {
     // GET /api/rooms
-    public function rooms(): array
+    public function rooms(): Collection
     {
         return Room::query()->orderBy('name')->get();
     }
@@ -32,7 +33,7 @@ class ChatController
     }
 
     // GET /api/rooms/{room}/messages?after=42 -> the newest 50 (only newer than "after")
-    public function messages(Room $room, int $after = 0): array
+    public function messages(Room $room, int $after = 0): Collection
     {
         return $room->recent(50, $after);
     }

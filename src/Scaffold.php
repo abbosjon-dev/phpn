@@ -365,6 +365,62 @@ final class Scaffold
         return array_values(array_unique($out));
     }
 
+    /**
+     * make:model Name with flags — the model plus, on request, what goes with it:
+     *   -m (--migration)  database/migrations/<date>_create_<table>_table.php
+     *   -f (--factory)    database/factories/NameFactory.php
+     *   -s (--seed)       database/seeders/NameSeeder.php
+     *   -c (--controller) app/Controllers/NameController.php (an empty controller)
+     *   -r (--resource)   app/Controllers/NameController.php (a JSON API controller: index / show / store / update / destroy,
+     *                     paginated) and app/Http/Resources/NameResource.php (Phpn\JsonResource)
+     *   -a (--all)        -m -f -s -r
+     * Flags combine: -mf, -mfsr.
+     * @return list<string> the created files (relative to $root)
+     */
+    public static function model(string $name, array $flags, string $root): array
+    {
+        $known = ['-m' => 'm', '--migration' => 'm', '-f' => 'f', '--factory' => 'f', '-s' => 's', '--seed' => 's', '--seeder' => 's',
+            '-c' => 'c', '--controller' => 'c', '-r' => 'r', '--resource' => 'r', '--api' => 'r', '-a' => 'a', '--all' => 'a'];
+        $on = [];
+        foreach ($flags as $flag) {
+            if (isset($known[$flag])) {
+                $on[$known[$flag]] = true;
+            } elseif (preg_match('/^-([mfscra]{2,})$/', $flag, $mm)) {
+                foreach (str_split($mm[1]) as $ch) {
+                    $on[$ch] = true;
+                }
+            } else {
+                throw new CompileError("make:model: unknown option $flag (-m migration, -f factory, -s seeder, -c controller, -r API resource controller, -a all)");
+            }
+        }
+        if (isset($on['a'])) {
+            $on += ['m' => true, 'f' => true, 's' => true, 'r' => true];
+        }
+        $out = [self::make('model', $name, $root)];
+        $short = basename($name);
+        if (isset($on['m'])) {
+            $out[] = self::make('migration', 'create_' . self::table($short) . '_table', $root);
+        }
+        if (isset($on['f'])) {
+            $out[] = self::make('factory', $name, $root);
+        }
+        if (isset($on['s'])) {
+            $out[] = $seeder = self::make('seeder', $name, $root);
+            if (isset($on['f'])) {
+                $cls = '\\App\\Models\\' . str_replace('/', '\\', $name);
+                $code = (string)file_get_contents("$root/$seeder");
+                file_put_contents("$root/$seeder", str_replace('// Model::factory()->count(10)->create();', "$cls::factory()->count(10)->create();", $code));
+            }
+        }
+        if (isset($on['r'])) {
+            $out[] = self::make('resource', "{$short}Resource", $root);
+            $out[] = self::make('api-controller', $name, $root);
+        } elseif (isset($on['c'])) {
+            $out[] = self::make('controller', "{$short}Controller", $root);
+        }
+        return $out;
+    }
+
     /** make:* — create a file in the project root (phpn.json) */
     public static function make(string $kind, string $name, string $root): string
     {
@@ -405,6 +461,7 @@ final class Scaffold
         $model = $kind === 'factory' ? substr($short, 0, -7) : '';
         $modelNs = 'App\\Models' . (str_contains($name, '/') ? '\\' . str_replace('/', '\\', dirname($name)) : '');
         $sub = str_contains($name, '/') ? '\\' . str_replace('/', '\\', dirname($name)) : '';
+        $var = lcfirst($short); // api-controller: the route-bound model parameter
         [$rel, $content] = match ($kind) {
             'page' => ["views/pages/$name.tpl", <<<TPL
                 {state \$n = 0}
@@ -495,9 +552,109 @@ final class Scaffold
                 /** table: {$table}  —  $short::all(), $short::find(\$id), $short::create(name: '...'), \$m->save() */
                 class $short extends Model
                 {
+                    /** checked by create() / update() / save(): 422 with an error per field */
+                    const RULES = ['name' => 'required|string|max:255'];
+                    /** mass assignment: create(\$r->all()) / update(...) take only these columns */
+                    const FILLABLE = ['name'];
+
                     public string \$name = '';
                     public ?int \$created_at = null;
                     public ?int \$updated_at = null;
+                }
+
+                PHP],
+            'resource' => ["app/Http/Resources/$name.php", str_ends_with($short, 'Collection') ? <<<PHP
+                <?php
+
+                namespace App\\Http\\Resources$sub;
+
+                use Phpn\\Http\\Request;
+                use Phpn\\ResourceCollection;
+
+                /** new $short(\$models) or a page (paginate()): {"data": [...]} (+ "links" and "meta" for a page) */
+                class $short extends ResourceCollection
+                {
+                    /** the resource class each item is wrapped in ('' — the model's toArray()) */
+                    public string \$collects = '';
+
+                    public function toArray(Request \$request): array
+                    {
+                        return parent::toArray(\$request);
+                    }
+                }
+
+                PHP : <<<PHP
+                <?php
+
+                namespace App\\Http\\Resources$sub;
+
+                use Phpn\\Http\\Request;
+                use Phpn\\JsonResource;
+
+                /**
+                 * the JSON of one model: $short::make(\$model), $short::collection(\$models or a page) — a controller returns
+                 * either and the client gets {"data": ...}. Conditional fields: \$this->when(...), whenLoaded('relation'),
+                 * whenCounted('relation'), mergeWhen(...)
+                 */
+                class $short extends JsonResource
+                {
+                    public function toArray(Request \$request): array
+                    {
+                        return [
+                            'id' => \$this->id,
+                            'name' => \$this->name,
+                            'createdAt' => \$this->created_at,
+                        ];
+                    }
+                }
+
+                PHP],
+            'api-controller' => ["app/Controllers/{$name}Controller.php", <<<PHP
+                <?php
+
+                namespace App\\Controllers$sub;
+
+                use App\\Http\\Resources\\{$short}Resource;
+                use $modelNs\\$short;
+                use Phpn\\Http\\Request;
+                use Phpn\\JsonResource;
+
+                /**
+                 * JSON API of $table — routes/api.php: Route::apiResource('$table', {$short}Controller::class);
+                 * validation: $short::RULES (422), mass assignment: $short::FILLABLE, a missing row: 404
+                 */
+                class {$short}Controller
+                {
+                    // GET /$table?page=2 -> {"data": [...], "links": {...}, "meta": {...}}
+                    public function index(): JsonResource
+                    {
+                        return {$short}Resource::collection($short::query()->latest()->paginate());
+                    }
+
+                    // GET /$table/1
+                    public function show($short \${$var}): JsonResource
+                    {
+                        return {$short}Resource::make(\${$var});
+                    }
+
+                    // POST /$table -> 201
+                    public function store(Request \$r): JsonResource
+                    {
+                        return {$short}Resource::make($short::create(\$r->all()));
+                    }
+
+                    // PUT | PATCH /$table/1 — only the fields sent change
+                    public function update($short \${$var}, Request \$r): JsonResource
+                    {
+                        return {$short}Resource::make(\${$var}->update(\$r->all()));
+                    }
+
+                    // DELETE /$table/1 -> 204
+                    public function destroy($short \${$var}): bool
+                    {
+                        \${$var}->delete();
+                        return true;
+                    }
                 }
 
                 PHP],
@@ -620,7 +777,7 @@ final class Scaffold
                 }
 
                 PHP],
-            default => throw new CompileError("make:$kind — unknown (page, component, view, store, controller, model, request, middleware, migration, factory, seeder)"),
+            default => throw new CompileError("make:$kind — unknown (page, component, view, store, controller, model, request, resource, middleware, migration, factory, seeder)"),
         };
         $path = "$root/$rel";
         if (file_exists($path)) {

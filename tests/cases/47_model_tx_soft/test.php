@@ -11,9 +11,9 @@ use Phpn\Web\Db;
 
 $db = Db::connect(getenv('PHPN_TEST_DB') ?: 'sqlite::memory:');
 
-function titles(array $posts): string
+function titles(iterable $posts): string
 {
-    return implode(', ', array_map(fn (Post $p) => $p->title, $posts)) ?: '-';
+    return implode(', ', array_map(fn (Post $p) => $p->title, is_array($posts) ? $posts : $posts->all())) ?: '-';
 }
 
 // ---- timestamps ----
@@ -102,7 +102,7 @@ function transfer(string $from, string $to, int $amount): void
 
 function balances(): string
 {
-    return implode(' ', array_map(fn (Account $a) => "$a->name=$a->balance", Account::query()->oldest()->get()));
+    return implode(' ', array_map(fn (Account $a) => "$a->name=$a->balance", Account::query()->oldest()->get()->all()));
 }
 
 // nested: the inner failure rolls back only the inner part

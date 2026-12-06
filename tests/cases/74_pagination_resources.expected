@@ -1,0 +1,37 @@
+-- paginate
+{"data":[{"id":4,"author_id":2,"title":"Article 4","published":true,"secret":"s4"},{"id":5,"author_id":1,"title":"Article 5","published":true,"secret":"s5"},{"id":6,"author_id":2,"title":"Article 6","published":true,"secret":"s6"}],"page":2,"perPage":3,"total":7,"lastPage":3}
+foreach: Article 4; Article 5; Article 6; count: 3 items: 3 collection: 4,5,6 pages: true false false
+links: <nav class="pagination" aria-label="Pagination"><a href="/articles?sort=id&amp;page=1" rel="prev">‹ Previous</a> <a href="/articles?sort=id&amp;page=1">1</a> <span aria-current="page">2</span> <a href="/articles?sort=id&amp;page=3">3</a> <a href="/articles?sort=id&amp;page=3" rel="next">Next ›</a></nav>
+no links: '' prev / next: '/articles?sort=id&page=1' '/articles?sort=id&page=3'
+window: <nav class="pagination" aria-label="Pagination"><a href="/a?page=3" rel="prev">«</a> <a href="/a?page=1">1</a> <span class="gap">…</span> <a href="/a?page=3">3</a> <span aria-current="page">4</span> <a href="/a?page=5">5</a> <span class="gap">…</span> <a href="/a?page=7">7</a> <a href="/a?page=5" rel="next">»</a></nav>
+through: ["article-1","article-2"]
+request page: {"data":[{"id":5,"author_id":1,"title":"Article 5","published":true,"secret":"s5"},{"id":6,"author_id":2,"title":"Article 6","published":true,"secret":"s6"}],"page":3,"perPage":2,"total":7,"lastPage":4,"from":5,"to":6,"links":{"first":"\/api\/articles?q=x&page=1","last":"\/api\/articles?q=x&page=4","prev":"\/api\/articles?q=x&page=2","next":"\/api\/articles?q=x&page=4"}}
+simplePaginate: {"data":[{"id":7,"author_id":1,"title":"Article 7","published":true,"secret":"s7"}],"page":3,"perPage":3,"hasMore":false,"from":7,"to":7,"links":{"prev":"\/api\/articles?q=x&page=2","next":null}}
+bad page: 1 1
+outside a request: 1
+
+-- simplePaginate
+queries: 1 {"data":[{"id":4,"author_id":2,"title":"Article 4","published":true,"secret":"s4"},{"id":5,"author_id":1,"title":"Article 5","published":true,"secret":"s5"},{"id":6,"author_id":2,"title":"Article 6","published":true,"secret":"s6"}],"page":2,"perPage":3,"hasMore":true} 4, 5, 6
+last: {"data":[{"id":7,"author_id":1,"title":"Article 7","published":true,"secret":"s7"}],"page":3,"perPage":3,"hasMore":false,"from":7,"to":7,"links":{"prev":"\/x?page=2","next":null}}
+html: <nav class="pagination" aria-label="Pagination"><a href="/articles?page=1" rel="prev">‹ Previous</a> <a href="/articles?page=3" rel="next">Next ›</a></nav>
+rows: {"data":[{"id":5},{"id":6}],"page":3,"perPage":2,"hasMore":true}
+
+-- cursorPaginate
+1, 2, 3 | 4, 5, 6 | foreach count: 3 next url: true
+
+-- resources
+resolve: {"id":1,"title":"Article 1","slug":"article-1","author":{"name":"Ann","email":"ann@example.com"},"notesCount":2,"labels":[{"name":"hot","role":"main"},{"name":"old","role":"extra"}],"state":"live","badge":"new","kind":"article"}
+json_encode: {"id":3,"title":"Article 3","slug":"article-3","state":"draft","kind":"article"}
+response: {"data":{"id":2,"title":"Article 2","slug":"article-2","notes":["note 2 a","note 2 b"],"state":"live","badge":"new","kind":"article"},"version":2}
+request-dependent: {"id":4,"title":"Article 4","slug":"article-4","secret":"s4","state":"live","badge":"new","kind":"article"}
+additional: {"data":{"name":"Ann","email":"ann@example.com"},"meta":{"v":1}}
+null / missing: null {"id":0,"title":"Unsaved","slug":"unsaved","state":"draft","kind":"article"}
+collection: 2 queries {"data":[{"id":1,"title":"Article 1","slug":"article-1","author":{"name":"Ann","email":"ann@example.com"},"notesCount":2,"state":"live","badge":"new","kind":"article"},{"id":2,"title":"Article 2","slug":"article-2","author":{"name":"Bob","email":"bob@example.com"},"notesCount":2,"state":"live","badge":"new","kind":"article"},{"id":3,"title":"Article 3","slug":"article-3","author":{"name":"Ann","email":"ann@example.com"},"notesCount":0,"state":"draft","kind":"article"}]}
+paginated: {"data":[{"id":3,"title":"Article 3","slug":"article-3","state":"draft","kind":"article"},{"id":4,"title":"Article 4","slug":"article-4","state":"live","badge":"new","kind":"article"}],"links":{"first":"\/api\/articles?page=1","last":"\/api\/articles?page=4","prev":"\/api\/articles?page=1","next":"\/api\/articles?page=3"},"meta":{"page":2,"perPage":2,"total":7,"lastPage":4,"from":3,"to":4}}
+simple: {"data":[{"name":"Ann","email":"ann@example.com"}],"links":{"prev":null,"next":"?page=2"},"meta":{"page":1,"perPage":1,"hasMore":true}}
+custom collection: {"data":{"items":[{"id":7,"title":"Article 7","slug":"article-7","state":"live","badge":"new","kind":"article"}],"count":1}}
+default resource: {"id":2,"name":"Bob","email":"bob@example.com"} [{"x":1},{"x":2}]
+POST: 201 {"data":{"name":"Bob","email":"bob@example.com"}}
+GET list: 200 {"data":[{"name":"Ann","email":"ann@example.com"},{"name":"Bob","email":"bob@example.com"}]}
+status: 202
+without wrapping: {"name":"Ann","email":"ann@example.com"}

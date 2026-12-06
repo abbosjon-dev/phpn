@@ -13,9 +13,9 @@ use Phpn\Web\Query;
 $db = Db::connect(getenv('PHPN_TEST_DB') ?: 'sqlite::memory:');
 Model::$now = 1000;
 
-function names(array $rows, string $col = 'name'): string
+function names(iterable $rows, string $col = 'name'): string
 {
-    return implode(', ', array_map(fn ($r) => is_array($r) ? (string)$r[$col] : (string)$r->$col, $rows)) ?: '-';
+    return implode(', ', array_map(fn ($r) => is_array($r) ? (string)$r[$col] : (string)$r->$col, is_array($rows) ? $rows : $rows->all())) ?: '-';
 }
 
 // ---- inserts ----
@@ -211,7 +211,7 @@ echo 'static builder methods: ', names(Post::whereNotNull('tags')->orderByDesc('
 echo 'whereHas: ', names(User::whereHas('posts', fn (ModelQuery $q) => $q->where('views', '>', 100))->orderBy('id')->get()), "\n";
 echo 'has / doesntHave: ', names(User::has('posts', '>=', 2)->orderBy('id')->get()), ' | ', names(User::doesntHave('posts')->orderBy('id')->get()), "\n";
 echo 'whereHas on relation conditions: ', names(User::whereHas('publishedPosts')->orderBy('id')->get()), "\n";
-echo 'withCount: ', implode(', ', array_map(fn (User $u) => "$u->name:$u->posts_count", User::withCount('posts')->where('id', '<=', 4)->orderBy('id')->get())), "\n";
+echo 'withCount: ', implode(', ', array_map(fn (User $u) => "$u->name:$u->posts_count", User::withCount('posts')->where('id', '<=', 4)->orderBy('id')->get()->all())), "\n";
 echo 'orWhere grouped with relation: ', names(User::find(2)->posts()->where('views', '>', 100)->orWhere('title', 'Intro')->orWhere('title', 'Hello')->orderBy('id')->get(), 'title'), "\n";
 echo 'aggregates: ', Post::published()->sum('views'), ' ', Post::query()->max('price'), ' ', User::where('vip', true)->avg('score'), "\n";
 echo 'firstWhere / value: ', Post::query()->firstWhere('title', 'Joins')?->views, ' ', Post::where('id', 2)->value('title'), "\n";

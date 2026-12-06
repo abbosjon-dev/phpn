@@ -24,7 +24,7 @@ $projects = Project::with('tasks', 'brief')->oldest()->get();
 echo 'queries: ', $db->queryCount - $n, "\n";
 $n = $db->queryCount;
 foreach ($projects as $p) {
-    echo $p->name, ': ', implode(', ', array_map(fn (Task $t) => $t->title, $p->tasks)), ' | brief: ', $p->brief?->text ?? '-', "\n";
+    echo $p->name, ': ', $p->tasks->map(fn (Task $t) => $t->title)->implode(', '), ' | brief: ', $p->brief?->text ?? '-', "\n";
 }
 echo 'queries after reading: ', $db->queryCount - $n, "\n";
 echo 'loaded: ', var_export($projects[0]->relationLoaded('tasks'), true), ' ', count($projects[2]->relation('tasks')), "\n";

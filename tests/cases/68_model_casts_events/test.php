@@ -83,7 +83,7 @@ echo "\n-- scopes\n";
 foreach ([['Alpha', 'published', 15, false], ['Beta', 'published', 5, false], ['Gamma', 'published', 50, true], ['Delta', 'draft', 30, false]] as [$t, $s, $v, $h]) {
     Article::withoutEvents(fn () => Article::create(title: $t, status: $s, views: $v, hidden: $h));
 }
-$titles = fn (array $rows) => implode(', ', array_map(fn (Article $x) => $x->title, $rows)) ?: '-';
+$titles = fn (iterable $rows) => implode(', ', array_map(fn (Article $x) => $x->title, is_array($rows) ? $rows : $rows->all())) ?: '-';
 echo 'global scope: ', Article::count(), ' visible, ', Article::query()->withoutGlobalScope('visible')->count(), ' in all, ',
     Article::query()->withoutGlobalScopes()->withTrashed()->count(), ' with trashed', "\n";
 echo 'local scope with arg: ', $titles(Article::status('published')->orderBy('id')->get()), "\n";

@@ -68,6 +68,11 @@ nav:
       - Configuration (config, .env): server/config.md
       - HTTP server (PHP API): server/http-server.md
       - Database: server/database.md
+      - Relations and eager loading: server/relations.md
+      - Scopes, soft deletes and serialization: server/model-features.md
+      - Collections: server/collections.md
+      - Pagination: server/pagination.md
+      - API resources: server/resources.md
       - Query builder: server/query-builder.md
       - Authentication and security: server/auth.md
       - Background jobs (queue): server/queue-jobs.md

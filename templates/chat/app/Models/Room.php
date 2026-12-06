@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Phpn\Collection;
 use Phpn\Model;
 use Phpn\ModelQuery;
 
@@ -20,9 +21,9 @@ class Room extends Model
     }
 
     /** the newest $n messages, oldest first (the order a chat shows them) */
-    public function recent(int $n = 50, int $after = 0): array
+    public function recent(int $n = 50, int $after = 0): Collection
     {
         $query = $this->messages()->latest()->limit($n);
-        return array_reverse($after > 0 ? $query->where('id', '>', $after)->get() : $query->get());
+        return ($after > 0 ? $query->where('id', '>', $after) : $query)->get()->reverse()->values();
     }
 }

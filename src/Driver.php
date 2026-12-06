@@ -69,7 +69,7 @@ final class Driver
         'kit' => ['title' => 'phpn kit', 'detect' => '/\\b(filter|remove_where|group_by)\\s*\\(/', 'lib' => ['lib/kit.php'], 'requires' => ['loop']],
         'view' => ['title' => 'declarative UI (.tpl)', 'detect' => '/Phpn\\\\(View|App|Store)\\b|\\bextends\\s+Store\\b/', 'lib' => ['lib/View.php', 'lib/App.php', 'lib/kit_view.php'],
             'requires' => ['ui', 'kit', 'url', 'i18n']],
-        'web' => ['title' => 'db() and server helpers', 'detect' => '/Phpn\\\\(Web|Server|Model|Migration|FormRequest|Schema|Blueprint|Factory|Seeder|Auth|Mail|Route)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Model.php', 'lib/Schema.php', 'lib/Factory.php', 'lib/Server.php', 'lib/Auth.php', 'lib/kit_web.php', 'lib/Mail.php', 'lib/AuthExtra.php', 'lib/kit_auth.php'],
+        'web' => ['title' => 'db() and server helpers', 'detect' => '/Phpn\\\\(Web|Server|Model|Migration|FormRequest|Schema|Blueprint|Factory|Seeder|Auth|Mail|Route|Collection|JsonResource|ResourceCollection)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Model.php', 'lib/Collection.php', 'lib/Resource.php', 'lib/Schema.php', 'lib/Factory.php', 'lib/Server.php', 'lib/Auth.php', 'lib/kit_web.php', 'lib/Mail.php', 'lib/AuthExtra.php', 'lib/kit_auth.php'],
             'requires' => ['http', 'kit', 'pdo', 'pdo_sqlite', 'password']],
         // exec() / system() / passthru() with their by-reference parameters (the runtime part: __exec in runtime/stdlib.c)
         // bearer(): the Bearer token of the current request (lib/kit_bearer.php); skipped when the program has its own bearer()

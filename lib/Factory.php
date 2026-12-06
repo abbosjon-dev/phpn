@@ -165,7 +165,7 @@ abstract class Factory
     public function hasAttached(mixed $factory, array|\Closure $pivot = [], string $relationship = ''): static
     {
         if ($relationship === '') {
-            $first = is_array($factory) ? ($factory[0] ?? null) : $factory;
+            $first = is_array($factory) || $factory instanceof Collection ? ($factory[0] ?? null) : $factory;
             $cls = $first instanceof Model ? get_class($first) : ($first instanceof Factory ? $first->modelName() : '');
             $relationship = self::camel(Model::plural(self::snake($cls)));
         }

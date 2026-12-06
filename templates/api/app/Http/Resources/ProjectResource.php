@@ -2,30 +2,29 @@
 
 namespace App\Http\Resources;
 
-use App\Models\Project;
+use Phpn\Http\Request;
+use Phpn\JsonResource;
 
-class ProjectResource extends Resource
+/**
+ * a project — the task counts come from withCount() (Project::withTaskCounts(): the counts of a whole page are one
+ * query, not two per project) and the tasks themselves only when they were eager loaded (whenLoaded)
+ */
+class ProjectResource extends JsonResource
 {
-    public static function make(Project $p, bool $withTasks = false): array
+    public function toArray(Request $request): array
     {
-        $out = [
-            'id' => $p->id,
-            'name' => $p->name,
-            'description' => $p->description,
-            'archived' => $p->archived,
-            'tasks' => ['total' => $p->tasks()->count(), 'open' => $p->tasks()->where('done', false)->count()],
-            'createdAt' => self::time($p->created_at),
-            'url' => "/api/projects/{$p->id}",
+        return [
+            'id' => $this->id,
+            'name' => $this->name,
+            'description' => $this->description,
+            'archived' => $this->archived,
+            'tasks' => [
+                'total' => $this->whenCounted('tasks', default: 0),
+                'open' => $this->whenAggregated('open_tasks_count', default: 0),
+                'items' => TaskResource::collection($this->whenLoaded('tasks')),
+            ],
+            'createdAt' => TaskResource::time($this->created_at),
+            'url' => "/api/projects/{$this->id}",
         ];
-        if ($withTasks) {
-            $out['tasks']['items'] = TaskResource::collection($p->tasks()->get());
-        }
-        return $out;
-    }
-
-    /** @param list<Project> $projects */
-    public static function collection(array $projects): array
-    {
-        return array_map(fn (Project $p) => ProjectResource::make($p), $projects);
     }
 }

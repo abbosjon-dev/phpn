@@ -31,10 +31,10 @@ class Post extends Model
         return $this->hasMany(Comment::class)->oldest();
     }
 
-    /** published posts, newest first */
-    public static function live(): ModelQuery
+    /** local scope — published posts, newest first: Post::live(), $tag->posts()->live() */
+    public function scopeLive(ModelQuery $q): void
     {
-        return Post::where('published', true)->latest('published_at');
+        $q->where('published', true)->latest('published_at');
     }
 
     /** a published post by its slug, or null */
@@ -87,7 +87,7 @@ class Post extends Model
     /** the tag names as the admin form shows them: "native, php" */
     public function tagList(): string
     {
-        return implode(', ', array_map(fn (Tag $t) => $t->name, $this->tags()->get()));
+        return $this->tags()->get()->pluck('name')->implode(', ');
     }
 
     /** JSON for lists (/api/posts): no body */
@@ -99,7 +99,9 @@ class Post extends Model
             'slug' => $this->slug,
             'excerpt' => $this->excerpt(),
             'date' => $this->date(),
-            'tags' => array_map(fn (Tag $t) => $t->name, $this->tags),
+            'tags' => $this->tags->pluck('name')->all(),
+            // withCount('comments') loaded it for a whole page at once; otherwise one COUNT query
+            'commentCount' => $this->relationLoaded('comments_count') ? $this->comments_count : $this->comments()->count(),
         ];
     }
 }

@@ -3,11 +3,12 @@
 namespace App\Controllers;
 
 use App\Models\Note;
+use Phpn\Collection;
 use Phpn\Http\Request;
 
 class NoteController
 {
-    public function index(): array
+    public function index(): Collection
     {
         return Note::where('user_id', auth()->id())->get();
     }

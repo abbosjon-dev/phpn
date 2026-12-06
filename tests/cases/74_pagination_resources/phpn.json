@@ -1,0 +1,4 @@
+{
+    "name": "phpn/test-pagination-resources",
+    "autoload": {"psr-4": {"App\\": "app/"}}
+}

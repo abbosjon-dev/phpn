@@ -1,0 +1,60 @@
+-- Collection
+basics: 8 4 3 6 31 3.875 1 9 3.5
+chain: 30,40,50,90,60 | 1 2 3 4 5 6 9 | 9 6 5
+json: [[3,1,4],{"3":1,"4":5,"5":9},{"6":2,"7":6}] {"4":5,"5":9,"7":6} [6,2,9,5,1,4,1,3]
+reduce / contains: 131 true true false true
+pluck: ["Ann","Bob","Cid"] {"Ann":31,"Bob":25,"Cid":40}
+keyBy / groupBy: ["Ann","Bob","Cid"] {"red":["Ann","Cid"],"blue":["Bob"]}
+sortBy: Bob,Ann,Cid Cid,Ann,Bob
+where: Ann,Cid 1 Ann 1
+countBy / partition: {"red":2,"blue":1} [["Ann","Bob"],["Cid"]]
+mapWithKeys / flatMap: {"Ann":31,"Bob":25,"Cid":40} [1,2,3] ["Ann",31,"Bob",25]
+each: Ann,Bob | empty: true true null 0
+push / put / forget: {"1":2,"2":3,"5":"x"} {"a":1,"c":3} {"b":2}
+join / times: a, b and c 1 4 9 [1,2,3]
+
+-- models
+get(): Phpn\Collection 4 Ann Dee Ann,Bob,Cid,Dee
+keyBy / find / modelKeys: {"1":"Ann","2":"Bob","3":"Cid","4":"Dee"} Bob [1,2,3,4]
+contains model: true true is: true true
+all(): Phpn\Collection 167 {"1":3,"0":2} Deep dive
+json: [{"id":1,"country_id":1,"name":"Ann","initial":"A"},{"id":2,"country_id":1,"name":"Bob","initial":"B"}]
+
+-- eager loading constraints (no N+1)
+with closure: Ann=Hello/Deep dive Bob=Bob says Cid=- Dee=- 2 queries
+nested with closure: Ann:1+0+1 Bob:1 Cid:1 Dee: 3 queries
+global scope in eager load: Deep dive #1, Deep dive #3 | without: 3
+load(): 1 queries 2,1,0,0
+loadMissing(): 2 queries then 0 queries Hello/Deep dive Uzbekistan
+model loadMissing: 3 queries Uzbekistan php,news main
+without(): 1 withWhereHas: Ann:Deep dive Bob:Bob says
+through + nested: Uzbekistan=4/4 Kazakhstan=1/1
+
+-- counts and aggregates
+withCount: Ann:3/2 Bob:1/1 Cid:1/0 Dee:0/0 1 queries
+pivot / through / scoped counts: 1:2/1 2:0/0 3:1/2 4:0/1 5:0/1 | php:2 news:1 | Uzbekistan:4 Kazakhstan:1
+withSum / Max / Avg / Exists: Ann:[132,120,"44",true] Bob:[30,30,"30",true] Cid:[5,5,"5",true] Dee:[null,null,null,false]
+aggregates in JSON: {"id":2,"country_id":1,"name":"Bob","initial":"B","posts_count":1}
+loadCount: 1 queries 3,1,1,0 2
+
+-- whereHas
+nested has: Ann,Bob,Cid | >= 2: Ann | doesntHave nested: Dee
+pivot: php | Hello
+through: Uzbekistan,Kazakhstan | belongsTo: 1
+orWhereHas: Ann,Dee | orWhereDoesntHave: Ann,Dee
+local scope + has: Cid
+
+-- soft deletes (trait)
+uses: true delete: true trashed: true 1000
+counts: 4 5 1 4 relation: 2 eager: 2
+restore: true 5 forceDelete: true 4
+
+-- serialization
+hidden + appends: {"id":1,"country_id":1,"name":"Ann","initial":"A"}
+makeVisible / makeHidden / append: {"id":1,"name":"Ann","password":"secret"}
+collection: [{"id":1,"name":"Ann"},{"id":2,"name":"Bob"}]
+hidden relation: {"id":1,"user_id":1,"title":"Hello","published":true}
+
+-- touch / fresh
+touch: true 2000 2000
+fresh: Hello -> Hello again Ann true NULL

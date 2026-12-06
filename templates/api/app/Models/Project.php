@@ -20,4 +20,16 @@ class Project extends Model
     {
         return $this->hasMany(Task::class)->oldest();
     }
+
+    /** the task counts ProjectResource shows (tasks_count, open_tasks_count): Project::withTaskCounts()->paginate() */
+    public function scopeWithTaskCounts(ModelQuery $q): void
+    {
+        $q->withCount('tasks', ['tasks as open_tasks_count' => fn (ModelQuery $t) => $t->where('done', false)]);
+    }
+
+    /** the same counts for a project already in hand (after create / update) */
+    public function loadTaskCounts(): static
+    {
+        return $this->loadCount('tasks', ['tasks as open_tasks_count' => fn (ModelQuery $t) => $t->where('done', false)]);
+    }
 }

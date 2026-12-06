@@ -21,7 +21,11 @@
     article h2 a { color: var(--text); text-decoration: none }
     .meta { font: 14px system-ui, sans-serif; color: var(--muted) }
     .tag { display: inline-block; font: 13px system-ui, sans-serif; background: var(--soft); color: var(--primary); padding: 1px 9px; border-radius: 99px; margin-right: 4px; text-decoration: none }
-    .pager { display: flex; justify-content: space-between; align-items: center; padding: 24px 0; font: 15px system-ui, sans-serif }
+    .pager { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 24px 0; font: 15px system-ui, sans-serif }
+    .pagination { display: flex; flex-wrap: wrap; gap: 6px }
+    .pagination a, .pagination span { padding: 2px 10px; border-radius: 6px; text-decoration: none }
+    .pagination [aria-current] { background: var(--primary); color: #fff }
+    .pagination .disabled { color: var(--muted) }
     pre { background: #111827; color: #F9FAFB; padding: 14px 16px; border-radius: 8px; overflow-x: auto; font-size: 14px }
     code { font-family: ui-monospace, Menlo, monospace; font-size: 0.9em }
     p code, li code { background: #F3F4F6; padding: 1px 5px; border-radius: 4px }

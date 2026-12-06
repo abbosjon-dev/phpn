@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Phpn\Model;
+use Phpn\ModelQuery;
 
 /**
  * Task model: table "tasks" (database/migrations), Task::all(), Task::find($id), $task->save().
@@ -26,6 +27,12 @@ class Task extends Model
     public ?int $deleted_at = null;
     /** the owner (users.id; null — a guest's task); set by the server, never mass-assigned */
     public ?int $user_id = null;
+
+    /** local scope — a user's tasks (null: the shared guest list): Task::ownedBy(auth()->id())->latest()->get() */
+    public function scopeOwnedBy(ModelQuery $q, ?int $userId): void
+    {
+        $q->where('user_id', $userId);
+    }
 
     /** translation key of the status: t($task->status()) */
     public function status(): string
