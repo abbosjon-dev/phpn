@@ -34,7 +34,7 @@ Created: app/Stores/CustomerStore.php
 Created: views/pages/Customers.tpl
 Created: views/pages/CustomerForm.tpl
 Created: tests/CustomerTest.php
-Updated: server.php (routes)
+Updated: routes/api.php (routes)
 Updated: main.php (store, pages)
 Updated: views/pages/Home.tpl (menu)
 ```
@@ -54,8 +54,9 @@ Restart the server (the new migration runs when it opens the database) and the a
 A field is `required` unless it ends in `?` (or `:nullable`): then the column is nullable and the field optional.
 Booleans are never required. The first `string`/`email` field names a row in lists and dialogs.
 
-`make:crud` works in any project: without the template's marker comments it adds an `/api` group before
-`$server->run()` and the routes before `$app->run()`, and writes `app/Stores/ResourceStore.php` if it is missing.
+`make:crud` works in any project: the resource goes at the marker comment in `routes/api.php` (or at its end); a
+project without `routes/api.php` gets an `/api` group before `$server->run()` in `server.php`. The pages go before
+`$app->run()`, and `app/Stores/ResourceStore.php` is written if it is missing.
 
 ## 3. What was generated
 
@@ -91,15 +92,14 @@ two in step if you edit one).
 ### The API
 
 ```php
-$server->group('/api', function (Server $s) {
-    $s->get('/customers', [CustomerController::class, 'index']);
-    $s->post('/customers', [CustomerController::class, 'store']);
-    $s->get('/customers/{customer}', [CustomerController::class, 'show']);
-    $s->put('/customers/{customer}', [CustomerController::class, 'update']);
-    $s->delete('/customers/{customer}', [CustomerController::class, 'destroy']);
-    // phpn make:crud: api routes
-});
+// routes/api.php — under /api
+Route::apiResource('products', ProductController::class);
+Route::apiResource('customers', CustomerController::class);
+// phpn make:crud: api routes
 ```
+
+[`Route::apiResource()`](../server/routing.md#resources) adds `GET /api/customers` (`customers.index`),
+`POST /api/customers`, `GET`, `PUT|PATCH` and `DELETE /api/customers/{customer}` — `phpn route:list` shows them.
 
 `index()` searches every `SEARCH` column, sorts by a `SORTABLE` column (anything else falls back to `id`) and returns
 a [`Paginator`](../server/database.md#pagination):

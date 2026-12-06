@@ -7,20 +7,24 @@ namespace Phpn\Dialect;
 use Phpn\CompileError;
 
 /**
- * Project mode: the entry file (main.php / server.php) is plain PHP; the remaining wiring is generated at compile time.
+ * Project mode: the entry file (main.php / server.php) is PHP; the remaining wiring is generated at compile time.
  *
  *   project/
  *     phpn.json        name, autoload {"psr-4": {"App\\": "app/"}}
  *     main.php         app:    $app = new Phpn\App(...); $app->route('/', 'pages/Home'); $app->run();
- *     server.php       server: $s = new Phpn\Server(...); $s->get('/api/x', [XController::class, 'x']); $s->run();
- *     app/             classes (Models, Stores, Controllers ...) — PSR-4
+ *     server.php       server: $s = new Phpn\Server(...); $s->middleware(...); $s->run();
+ *     routes/          web.php, api.php: Route::get('/x', [XController::class, 'x'])->name('x');
+ *     config/          *.php files returning arrays: config('app.name'); .env is read at startup (env())
+ *     app/             classes (Models, Stores, Controllers, Http/Middleware ...) — PSR-4
  *     views/           templates: pages/, components/ (UI), web/ (HTML)
  *     lang/            translations (en.json, uz.json ...)
  *     assets/          images (embedded in an app)
  *
  * The bootstrap runs before the entry file:
+ *  - all:    .env loading (Phpn\Env) and config/*.php registration (Phpn\Config), when the project has them
  *  - app:    views/ (except web/) are included, the page registry (View::$pages) is filled
- *  - server: views/web is included, the HTML template registry (Site::$views) and controller handlers (Site::$handlers)
+ *  - server: views/web is included, the HTML template registry (Site::$views), controller handlers (Site::$handlers),
+ *            middleware classes (Site::$middleware), then routes/web.php and routes/api.php (Phpn\Route)
  *  - both:   lang/*.json translations
  *  - app:    assets/ images (View\Assets)
  */
@@ -64,7 +68,7 @@ final class Bootstrap
         $kind = self::kind($entry);
         $views = "$base/views";
         $proj = new Project(is_dir($views) ? $views : $base, $base);
-        $code = "<?php\n// phpn bootstrap ($kind) — auto-generated\n";
+        $code = "<?php\n// phpn bootstrap ($kind) — auto-generated\n" . self::config($base);
         if ($kind === 'app') {
             foreach ($proj->tpl as $key => $info) {
                 if (!str_starts_with($key, 'web/')) {
@@ -95,15 +99,64 @@ final class Bootstrap
                     $code .= '\\Phpn\\Web\\Site::$views[' . var_export($key, true) . "] = fn (array \$__v): string => (new \\{$info['class']}())->render(\$__v);\n";
                 }
             }
-            $code .= self::handlers($proj, $entry);
+            $routes = self::routeFiles($base, $entry);
+            $code .= self::handlers($proj, $entry, array_values($routes));
+            foreach ($routes as $file => $path) {
+                // routes/api.php: the /api prefix and the 'api' middleware group; routes/web.php: the 'web' group
+                $code .= '\\Phpn\\Route::open(' . var_export($file === 'api' ? '/api' : '', true) . ', [' . var_export($file, true) . "], '');\n"
+                    . 'require_once ' . var_export($path, true) . ";\n\\Phpn\\Route::close();\n";
+            }
         } else {
             // a plain program in a project (e.g. a test file): migrations and translations
             $more = self::migrations($base) . self::factories($base) . self::langs($base) . self::jobs($proj, $entry);
-            return $more === '' ? null : $code . $more;
+            $cfg = self::config($base);
+            return $more === '' && $cfg === '' ? null : $code . $more;
         }
         // queued jobs: server side only (an app does not run workers; job classes may use server-only modules)
         return $code . self::migrations($base) . self::factories($base) . self::langs($base)
             . ($kind === 'app' ? self::assets($base) : self::jobs($proj, $entry));
+    }
+
+    /**
+     * Configuration: with config/*.php or a .env / .env.example file in the project, the program loads .env when it
+     * starts (Phpn\Env — the working directory, else this project directory) and registers every config file
+     * (each returns an array) for config('file.key'); a file is evaluated the first time it is read.
+     */
+    public static function config(string $base): string
+    {
+        $files = glob("$base/config/*.php") ?: [];
+        sort($files);
+        if (!$files && !is_file("$base/.env") && !is_file("$base/.env.example")) {
+            return '';
+        }
+        $code = '\\Phpn\\Env::boot(' . var_export($base, true) . ");\n";
+        foreach ($files as $f) {
+            $name = basename($f, '.php');
+            if (!preg_match('/^[A-Za-z_][A-Za-z0-9_-]*$/', $name)) {
+                throw new CompileError('config file name must be a plain word (config/app.php -> config(\'app.key\'))', $f);
+            }
+            $code .= '\\Phpn\\Config::$files[' . var_export($name, true) . '] = fn (): array => require ' . var_export($f, true) . ";\n";
+        }
+        return $code;
+    }
+
+    /**
+     * routes/web.php and routes/api.php of a server project ('web' / 'api' => path), unless the entry file already
+     * requires them itself
+     * @return array<string, string>
+     */
+    public static function routeFiles(string $base, string $entry): array
+    {
+        $seen = [];
+        self::entryText($entry, $seen);
+        $out = [];
+        foreach (['web', 'api'] as $f) {
+            $p = realpath("$base/routes/$f.php");
+            if ($p !== false && !isset($seen[$p])) {
+                $out[$f] = $p;
+            }
+        }
+        return $out;
     }
 
     /** assets/ images are embedded in an app, so {image src="assets/photo.jpg"} works on every platform (web, Android, iOS) */
@@ -252,40 +305,74 @@ final class Bootstrap
      * Parameters by name: Request -> the request, a path parameter ({id}) or a query/JSON field, array -> the whole body.
      * By type: a Phpn\FormRequest subclass -> built and validated (403 / 422) before the call;
      * a Phpn\Model subclass -> route model binding: {task} (or {id}) -> Task::findOrFail() (404; ?Task -> null).
-     * Middleware: if X::class has a static handle() method — Site::$middleware.
+     * Route::resource('tasks', X::class) / apiResource(): the resource methods X has (index, create, store, show,
+     * edit, update, destroy). Middleware: if X::class has a static handle() method — Site::$middleware (and every
+     * such class in app/Http/Middleware, so it can also be named by its class name in a string).
+     * @param list<string> $extra more files to scan (routes/web.php, routes/api.php)
      */
-    private static function handlers(Project $proj, string $entry): string
+    private static function handlers(Project $proj, string $entry, array $extra = []): string
     {
         $code = '';
         $seen = [];
         $files = [];
         self::entryText($entry, $files);
+        foreach ($extra as $f) {
+            self::entryText($f, $files);
+        }
+        $mwCode = function (string $full) use ($proj, &$seen): string {
+            if (isset($seen[$full]) || !($proj->methods[$full]['handle']['static'] ?? false)) {
+                return '';
+            }
+            $seen[$full] = true;
+            // handle(Request $r, callable $next, string ...$args): 'X:a,b' passes the arguments
+            $more = count($proj->methods[$full]['handle']['params']) > 2;
+            return '\\Phpn\\Web\\Site::$middleware[' . var_export($full, true) . '] = fn (\\Phpn\\Http\\Request $r, callable $n'
+                . ($more ? ', string ...$a' : '') . "): mixed => \\$full::handle(\$r, \$n" . ($more ? ', ...$a' : '') . ");\n";
+        };
+        $handler = function (string $full, string $method, string $f, bool $optional = false) use ($proj, &$seen, &$code): void {
+            if (isset($seen["$full::$method"])) {
+                return;
+            }
+            $info = $proj->methods[$full][$method] ?? null;
+            if ($info === null || ($optional && !$info['public'])) {
+                if ($optional) {
+                    return;
+                }
+                throw new CompileError("handler not found: $full::$method (does app/ contain this class with a public method?)", $f);
+            }
+            $seen["$full::$method"] = true;
+            $call = ($info['static'] ? "\\$full::$method" : "(new \\$full())->$method") . '('
+                . self::inject($info['params'], $proj, $proj->imports[$proj->classFiles[$full] ?? ''] ?? []) . ')';
+            $code .= '\\Phpn\\Web\\Site::$handlers[' . var_export("$full::$method", true) . "] = fn (\\Phpn\\Http\\Request \$r): mixed => $call;\n";
+        };
         foreach (array_keys($files) as $f) {
             $src = (string)file_get_contents($f);
             $proj->indexPhp($src, $f);
             $imports = $proj->imports[$f] ?? [];
             preg_match_all('/\[\s*\\\\?([\w\\\\]+)::class\s*,\s*[\'"](\w+)[\'"]\s*\]/', $src, $m, PREG_SET_ORDER);
             foreach ($m as [, $cls, $method]) {
+                $handler($proj->fqcn($cls, $imports), $method, $f);
+            }
+            // Route::resource('tasks', TaskController::class) / Route::apiResource(...): the resource methods it has
+            preg_match_all('/\b(?:api)?[Rr]esource\s*\(\s*[\'"][^\'"]+[\'"]\s*,\s*\\\\?([\w\\\\]+)::class/', $src, $rm, PREG_SET_ORDER);
+            foreach ($rm as [, $cls]) {
                 $full = $proj->fqcn($cls, $imports);
-                if (isset($seen["$full::$method"])) {
-                    continue;
+                if (!isset($proj->methods[$full])) {
+                    throw new CompileError("resource controller not found: $full (does app/ contain this class?)", $f);
                 }
-                $seen["$full::$method"] = true;
-                $info = $proj->methods[$full][$method]
-                    ?? throw new CompileError("handler not found: $full::$method (does app/ contain this class with a public method?)", $f);
-                $call = ($info['static'] ? "\\$full::$method" : "(new \\$full())->$method") . '('
-                    . self::inject($info['params'], $proj, $proj->imports[$proj->classFiles[$full] ?? ''] ?? []) . ')';
-                $code .= '\\Phpn\\Web\\Site::$handlers[' . var_export("$full::$method", true) . "] = fn (\\Phpn\\Http\\Request \$r): mixed => $call;\n";
+                foreach (['index', 'create', 'store', 'show', 'edit', 'update', 'destroy'] as $method) {
+                    $handler($full, $method, $f, true);
+                }
             }
             // middleware: X::class, classes with a static handle(Request $r, callable $next) method
             preg_match_all('/\\\\?([\\w\\\\]+)::class/', $src, $cm);
             foreach ($cm[1] as $cls) {
-                $full = $proj->fqcn($cls, $imports);
-                if (isset($seen[$full]) || !($proj->methods[$full]['handle']['static'] ?? false)) {
-                    continue;
-                }
-                $seen[$full] = true;
-                $code .= '\\Phpn\\Web\\Site::$middleware[' . var_export($full, true) . "] = fn (\\Phpn\\Http\\Request \$r, callable \$n): mixed => \\$full::handle(\$r, \$n);\n";
+                $code .= $mwCode($proj->fqcn($cls, $imports));
+            }
+        }
+        foreach ($proj->classFiles as $full => $file) {
+            if (str_contains(str_replace('\\', '/', $file), '/app/Http/Middleware/')) {
+                $code .= $mwCode($full);
             }
         }
         return $code;
@@ -308,7 +395,9 @@ final class Bootstrap
                     continue;
                 }
                 if ($proj->isA($cls, 'Phpn\\Model')) {
-                    $key = "(\$r->params['$name'] ?? \$r->params['id'] ?? '')";
+                    // {orderItem}, {order_item} (Route::resource('order-items', ...)) or {id}
+                    $snake = strtolower((string)preg_replace('/(?<=[a-z0-9])([A-Z])/', '_$1', $name));
+                    $key = "(\$r->params['$name'] ?? " . ($snake !== $name ? "\$r->params['$snake'] ?? " : '') . "\$r->params['id'] ?? '')";
                     $args[] = str_starts_with($p['type'], '?') ? "\\$cls::find($key)" : "\\$cls::findOrFail($key)";
                     continue;
                 }

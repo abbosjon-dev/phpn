@@ -12,7 +12,7 @@ const USAGE = <<<TXT
 phpn — a tool that compiles PHP code into native programs (Linux, Windows, macOS, Android)
 
 Project:
-  phpn new <name>               New project: main.php, server.php, app/, views/, lang/
+  phpn new <name>               New project: main.php, server.php, routes/, config/, app/, views/, lang/, .env.example
   phpn new <name> --template X  New project from a template: blank, blog, chat, crud, api (phpn new --list)
   phpn make:page <Name>         views/pages/Name.tpl       (UI page)
   phpn make:component <Name>    views/components/Name.tpl  (UI component)
@@ -21,6 +21,9 @@ Project:
   phpn make:controller <Name>   app/Controllers/Name.php   (server handlers)
   phpn make:model <Name>        app/Models/Name.php        (Phpn\Model: Name::all(), find(), create(), save())
   phpn make:request <Name>      app/Http/Requests/Name.php (Phpn\FormRequest: rules(), authorize(), validated())
+  phpn make:middleware <Name>   app/Http/Middleware/Name.php (a static handle() around the request)
+  phpn route:list [dir|server.php] [--json] [--method=GET] [--name=x] [--path=x]
+                                List the server's routes (server.php, routes/web.php, routes/api.php)
   phpn make:migration <name>    database/migrations/<date>_<name>.php  (runs once when the database opens)
   phpn migrate [dir] [--db path]           Run pending migrations (db: PHPN_DB, server.php db: '...', or app.db)
   phpn migrate:rollback [dir] [--db path] [--step=N]  Undo the last batch (or the last N migrations): down()
@@ -698,6 +701,104 @@ function queueCmd(Driver $driver, string $cmd, array $args): never
     exit(proc_close($proc));
 }
 
+/**
+ * phpn route:list [dir|server.php] [--json] [--method=GET] [--name=x] [--path=x]: builds the server (cached until a
+ * project file changes) and runs it with --routes, which prints every route — server.php, routes/web.php,
+ * routes/api.php — as JSON without connecting to the database or listening.
+ */
+function routeListCmd(Driver $driver, array $args): never
+{
+    $target = null;
+    $json = false;
+    $filter = [];
+    while ($args) {
+        $a = array_shift($args);
+        if ($a === '--json') {
+            $json = true;
+        } elseif (preg_match('/^--(method|name|path)=(.*)$/', $a, $m)) {
+            $filter[$m[1]] = $m[2];
+        } elseif (in_array($a, ['--method', '--name', '--path'], true)) {
+            $filter[substr($a, 2)] = array_shift($args) ?? fail("$a requires a value");
+        } elseif (str_starts_with($a, '--')) {
+            fail("phpn route:list: unknown option $a");
+        } elseif ($target === null) {
+            $target = $a;
+        } else {
+            fail("unknown argument: $a");
+        }
+    }
+    if ($target !== null && is_file($target)) {
+        $entry = realpath($target);
+        $root = Driver::projectRootFor($entry);
+    } else {
+        if ($target !== null) {
+            $root = realpath($target) ?: fail("directory not found: $target");
+        } else {
+            $root = projectDir();
+        }
+        $entry = "$root/server.php";
+        is_file($entry) || fail("phpn route:list: no server.php in $root (or give the entry file: phpn route:list api.php)");
+    }
+    $key = md5($entry . "\0" . latestMtime($root) . "\0" . latestMtime(dirname(__DIR__) . '/lib') . "\0" . latestMtime(dirname(__DIR__) . '/src'));
+    $bin = sys_get_temp_dir() . '/phpn-routes-' . $key . (PHP_OS_FAMILY === 'Windows' ? '.exe' : '');
+    if (!is_file($bin)) {
+        foreach (glob(sys_get_temp_dir() . '/phpn-routes-*') ?: [] as $old) {
+            if (filemtime($old) < time() - 86400) {
+                @unlink($old);
+            }
+        }
+        $driver->appOptLevel ??= '-O0';
+        $out = $driver->build($entry, "$bin.tmp" . getmypid());
+        rename($out, $bin);
+    }
+    $proc = proc_open([$bin, '--routes'], [0 => STDIN, 1 => ['pipe', 'w'], 2 => STDERR], $pipes, $root);
+    $stdout = (string)stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    $code = proc_close($proc);
+    $lines = array_values(array_filter(explode("\n", trim($stdout)), fn ($l) => str_starts_with($l, '[')));
+    $routes = $lines ? json_decode(end($lines), true) : null;
+    if (!is_array($routes)) {
+        fail("phpn route:list: the server did not print its routes (exit code $code)" . ($stdout !== '' ? ":\n$stdout" : ''));
+    }
+    // PUT and PATCH of one route on one row (PUT|PATCH)
+    $rows = [];
+    foreach ($routes as $r) {
+        $k = $r['uri'] . "\0" . $r['action'] . "\0" . ($r['name'] ?? '') . "\0" . implode(',', $r['middleware']);
+        if (isset($rows[$k])) {
+            $rows[$k]['method'] .= '|' . $r['method'];
+        } else {
+            $rows[$k] = $r;
+        }
+    }
+    $rows = array_values(array_filter($rows, fn ($r) => (!isset($filter['method']) || in_array(strtoupper($filter['method']), explode('|', $r['method']), true))
+        && (!isset($filter['name']) || str_contains((string)($r['name'] ?? ''), $filter['name']))
+        && (!isset($filter['path']) || str_contains($r['uri'], $filter['path']))));
+    if ($json) {
+        echo json_encode($rows, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), "\n";
+        exit(0);
+    }
+    $head = ['METHOD', 'URI', 'NAME', 'ACTION', 'MIDDLEWARE'];
+    $table = [];
+    foreach ($rows as $r) {
+        $table[] = [$r['method'], $r['uri'], (string)($r['name'] ?? ''), $r['action'], implode(', ', $r['middleware'])];
+    }
+    $w = array_map('strlen', $head);
+    foreach ($table as $row) {
+        foreach ($row as $i => $cell) {
+            $w[$i] = max($w[$i], strlen($cell));
+        }
+    }
+    foreach (array_merge([$head], $table) as $row) {
+        $line = '';
+        foreach ($row as $i => $cell) {
+            $line .= $i === 4 ? $cell : str_pad($cell, $w[$i] + 2);
+        }
+        echo rtrim($line), "\n";
+    }
+    echo "\n", count($rows), ' route', count($rows) === 1 ? '' : 's', "\n";
+    exit(0);
+}
+
 $args = array_slice($argv, 1);
 $cmd = array_shift($args);
 if ($cmd === null || in_array($cmd, ['-h', '--help', 'help'], true)) {
@@ -931,6 +1032,8 @@ try {
         case 'migrate:refresh':
         case 'db:seed':
             migrateCmd($driver, $cmd, $args);
+        case 'route:list':
+            routeListCmd($driver, $args);
         case 'queue:work':
         case 'queue:failed':
         case 'queue:retry':
@@ -1014,6 +1117,7 @@ try {
         case 'make:controller':
         case 'make:model':
         case 'make:request':
+        case 'make:middleware':
         case 'make:migration':
         case 'make:factory':
         case 'make:seeder':

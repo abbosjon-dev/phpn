@@ -1,5 +1,5 @@
 <?php
-// phpn kit (server): db(), abort(), view(), broadcast(), session(), auth(), csrf_token(), csrf_field()
+// phpn kit (server): db(), abort(), view(), broadcast(), session(), auth(), csrf_token(), csrf_field(), route()
 
 /** default database: new Server(db: '...') or PHPN_DB / DATABASE_URL / DB_CONNECTION + DB_HOST ..., otherwise app.db (SQLite) */
 function db(): \Phpn\Web\Db
@@ -59,4 +59,10 @@ function csrf_token(): string
 function csrf_field(): string
 {
     return '<input type="hidden" name="_token" value="' . csrf_token() . '">';
+}
+
+/** URL of a named route: route('tasks.show', ['task' => 5]) -> "/api/tasks/5"; extra parameters -> the query string */
+function route(string $name, mixed $params = [], bool $absolute = false): string
+{
+    return \Phpn\Route::url($name, $params, $absolute);
 }

@@ -7,7 +7,7 @@ use Phpn\Http\HttpError;
 use Phpn\Http\Request;
 use Phpn\Http\Response;
 
-/** /admin (behind App\Http\AdminAuth): HTML forms post here; PUT/DELETE are spelled POST …/{post} and POST …/delete */
+/** /admin (behind App\Http\Middleware\AdminAuth): HTML forms post here; PUT/DELETE are spelled POST …/{post} and POST …/delete */
 class AdminController
 {
     // GET /admin

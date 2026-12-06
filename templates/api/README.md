@@ -29,6 +29,8 @@ curl -X PATCH -H 'Authorization: Bearer dev-token' -d '{"done": true}' localhost
 |---|---|
 | `app/Http/Resources/` | `ProjectResource`, `TaskResource`: model → JSON |
 | `app/Http/Requests/` | `ProjectRequest`, `TaskRequest`: rules (POST requires the name / title, PATCH takes any subset) |
-| `app/Http/RequireToken.php` | `Authorization: Bearer <API_TOKEN>` (default `dev-token` — set your own) |
+| `routes/api.php` | the endpoints (`phpn route:list`), all under `/api` |
+| `config/app.php`, `.env.example` | settings (copy `.env.example` to `.env`) |
+| `app/Http/Middleware/RequireToken.php` | `Authorization: Bearer <API_TOKEN>` (default `dev-token` — set your own) |
 | `app/Controllers/` | `ProjectController`, `TaskController` |
 | `tests/ApiTest.php` | the API, in-process |

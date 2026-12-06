@@ -116,6 +116,8 @@ What the units do:
   `shared/` writable, `PrivateTmp`, `PrivateDevices`, `ProtectKernel*`, `RestrictAddressFamilies`,
   `SystemCallFilter=@system-service`, no capabilities. `systemd-analyze security myapp` rates it about 1.5 ("OK").
 - **`myapp.env`** — template for `shared/.env` (no values: put secrets there on the server, `chmod 600`).
+  The server also reads `.env` from its working directory by itself ([Configuration](../server/config.md)), so the
+  same file applies when it is started by hand; variables systemd already set win.
 
 `systemctl reload myapp` = new code with no downtime, `systemctl restart myapp` = full restart.
 
