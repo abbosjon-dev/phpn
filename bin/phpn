@@ -20,6 +20,8 @@ Project:
   phpn make:store <Name>        app/Stores/Name.php        (state store)
   phpn make:controller <Name>   app/Controllers/Name.php   (server handlers)
   phpn make:model <Name>        app/Models/Name.php        (Phpn\Model: Name::all(), find(), create(), save())
+      -m -f -s -c -r -a           + migration, factory, seeder, controller; -r JSON API controller + resource; -a all
+  phpn make:resource <Name>     app/Http/Resources/Name.php (Phpn\JsonResource; NameCollection: a ResourceCollection)
   phpn make:request <Name>      app/Http/Requests/Name.php (Phpn\FormRequest: rules(), authorize(), validated())
   phpn make:middleware <Name>   app/Http/Middleware/Name.php (a static handle() around the request)
   phpn route:list [dir|server.php] [--json] [--method=GET] [--name=x] [--path=x]
@@ -1174,6 +1176,21 @@ try {
             }
             break;
 
+        case 'make:model':
+            // phpn make:model Post -mfr  (flags before or after the name)
+            $flags = array_values(array_filter($args, fn ($a) => str_starts_with($a, '-')));
+            $names = array_values(array_filter($args, fn ($a) => !str_starts_with($a, '-')));
+            $name = $names[0] ?? fail("phpn make:model <Name> [-m] [-f] [-s] [-c] [-r] [-a]");
+            $api = false;
+            foreach (Phpn\Scaffold::model($name, $flags, projectDir()) as $rel) {
+                echo 'Created: ', $rel, "\n";
+                $api = $api || str_starts_with($rel, 'app/Http/Resources/');
+            }
+            if ($api) {
+                echo "Add the routes (routes/api.php): Route::apiResource('<path>', " . basename($name) . "Controller::class);\n";
+            }
+            break;
+
         case 'make:crud':
             $name = array_shift($args) ?? fail("phpn make:crud <Name> field:type ...  (e.g. phpn make:crud Product name:string price:decimal)");
             foreach (Phpn\Scaffold::crud($name, $args, projectDir()) as $rel) {
@@ -1186,8 +1203,8 @@ try {
         case 'make:view':
         case 'make:store':
         case 'make:controller':
-        case 'make:model':
         case 'make:request':
+        case 'make:resource':
         case 'make:middleware':
         case 'make:migration':
         case 'make:factory':

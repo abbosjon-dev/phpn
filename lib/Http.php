@@ -283,6 +283,9 @@ class Server
         if ($r === true) {
             return new Response('', 204, []);
         }
+        if (is_object($r) && method_exists($r, 'toResponse')) {
+            return $r->toResponse(); // e.g. an API resource
+        }
         if (is_array($r) || is_object($r)) {
             return Response::json($r);
         }

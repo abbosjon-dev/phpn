@@ -12,19 +12,18 @@ use Phpn\Http\Response;
 /** public HTML pages: views/web/*.tpl */
 class BlogController
 {
-    // GET /?page=2
-    public function index(int $page = 1): Response
+    // GET /?page=2 — paginate() without a page reads ?page= and builds the pager links ({$posts->links()})
+    public function index(): Response
     {
         return view('web/Index', [
             'title' => '__APP_TITLE__',
             'heading' => '',
-            'posts' => Post::live()->with('tags')->paginate($page, Post::PER_PAGE),
-            'base' => '/',
+            'posts' => Post::live()->with('tags')->withCount('comments')->paginate(perPage: Post::PER_PAGE),
         ]);
     }
 
     // GET /tags/php?page=2
-    public function tag(string $slug, int $page = 1): ?Response
+    public function tag(string $slug): ?Response
     {
         $tag = Tag::where('slug', $slug)->first();
         if ($tag === null) {
@@ -33,8 +32,7 @@ class BlogController
         return view('web/Index', [
             'title' => "#{$tag->name} · __APP_TITLE__",
             'heading' => "Posts tagged #{$tag->name}",
-            'posts' => $tag->posts()->where('published', true)->latest('published_at')->with('tags')->paginate($page, Post::PER_PAGE),
-            'base' => "/tags/{$tag->slug}",
+            'posts' => $tag->posts()->live()->with('tags')->withCount('comments')->paginate(perPage: Post::PER_PAGE),
         ]);
     }
 

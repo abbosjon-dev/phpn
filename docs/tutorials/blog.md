@@ -71,9 +71,9 @@ class Post extends Model
         return $this->hasMany(Comment::class)->oldest();
     }
 
-    public static function live(): ModelQuery            // published posts, newest first
+    public function scopeLive(ModelQuery $q): void       // local scope: Post::live(), $tag->posts()->live()
     {
-        return Post::where('published', true)->latest('published_at');
+        $q->where('published', true)->latest('published_at');
     }
 }
 ```
@@ -107,34 +107,34 @@ Route::get('/tags/{slug}', [BlogController::class, 'tag'])->name('tags.show');
 Route::get('/feed.xml', [FeedController::class, 'rss'])->name('feed');
 ```
 
-`index()` hands a [`Paginator`](../server/database.md#pagination) to the template — five posts per page,
-their tags loaded with one extra query (`with('tags')`):
+`index()` hands a [`Paginator`](../server/pagination.md) to the template — five posts per page, their tags
+loaded with one extra query (`with('tags')`) and their comment counts in the same query (`withCount('comments')`).
+Without a page argument, `paginate()` reads `?page=` from the request and builds the pager links:
 
 ```php
-public function index(int $page = 1): Response
+public function index(): Response
 {
     return view('web/Index', [
-        'title' => 'My blog', 'heading' => '', 'base' => '/',
-        'posts' => Post::live()->with('tags')->paginate($page, Post::PER_PAGE),
+        'title' => 'My blog', 'heading' => '',
+        'posts' => Post::live()->with('tags')->withCount('comments')->paginate(perPage: Post::PER_PAGE),
     ]);
 }
 ```
 
 ```smarty
-{foreach $posts->data as $post}
+{foreach $posts as $post}
   <article>
     <h2><a href="/posts/{$post->slug}">{$post->title}</a></h2>
-    <div class="meta">{$post->date()|date_format:'M j, Y'}
+    <div class="meta">{$post->date()|date_format:'M j, Y'} · {$post->comments_count|plural:'comment':'comments'}
       {foreach $post->tags as $tag} <a class="tag" href="/tags/{$tag->slug}">#{$tag->name}</a>{/foreach}
     </div>
     <p>{$post->excerpt()}</p>
   </article>
 {/foreach}
-<nav class="pager">
-  {if $posts->page > 1}<a href="{$base}?page={$posts->page - 1}">← Newer</a>{/if}
-  <span>Page {$posts->page} of {$posts->lastPage}</span>
-  {if $posts->hasMore()}<a href="{$base}?page={$posts->page + 1}">Older →</a>{/if}
-</nav>
+<div class="pager">
+  {$posts->links('← Newer', 'Older →') nofilter}
+  <span class="meta">Page {$posts->page} of {$posts->lastPage}</span>
+</div>
 ```
 
 The post page prints the rendered Markdown unescaped — `{$post->html() nofilter}` — because the renderer already

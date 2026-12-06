@@ -5,6 +5,7 @@ namespace App\Controllers;
 use App\Http\Requests\StoreTaskRequest;
 use App\Jobs\SendTaskReminder;
 use App\Models\Task;
+use Phpn\Collection;
 use Phpn\Http\Request;
 
 /**
@@ -16,9 +17,9 @@ use Phpn\Http\Request;
 class TaskController
 {
     // GET /api/tasks?page=2&q=milk
-    public function index(int $page = 1, string $q = ''): array
+    public function index(int $page = 1, string $q = ''): Collection
     {
-        return Task::where('user_id', auth()->id())->search('title', $q)->latest()->page($page)->get();
+        return Task::ownedBy(auth()->id())->search('title', $q)->latest()->page($page)->get();
     }
 
     // POST /api/tasks  {"title": "..."}  -> 201

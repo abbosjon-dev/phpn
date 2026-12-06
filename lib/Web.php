@@ -1625,13 +1625,28 @@ final class Query
     }
 
     /** one page of rows plus the total: db()->tasks->latest()->paginate(2, perPage: 20) — see \Phpn\Paginator */
-    public function paginate(int $page = 1, int $perPage = 20): \Phpn\Paginator
+    public function paginate(int $page = 0, int $perPage = 20): \Phpn\Paginator
     {
-        $page = max(1, $page);
+        [$page, $auto] = \Phpn\Paginator::resolvePage($page); // 0: the request's ?page= (with links)
         $perPage = max(1, $perPage);
         $total = $this->count();
         $data = $total > ($page - 1) * $perPage ? $this->page($page, $perPage)->all() : [];
-        return new \Phpn\Paginator($data, $page, $perPage, $total);
+        $p = new \Phpn\Paginator($data, $page, $perPage, $total);
+        return $auto ? $p->withLinks() : $p;
+    }
+
+    /** a page without the total (no COUNT; perPage + 1 rows): simplePaginate(2, perPage: 20) — see \Phpn\SimplePaginator */
+    public function simplePaginate(int $page = 0, int $perPage = 20): \Phpn\SimplePaginator
+    {
+        [$page, $auto] = \Phpn\Paginator::resolvePage($page);
+        $perPage = max(1, $perPage);
+        $rows = $this->limit($perPage + 1, ($page - 1) * $perPage)->all();
+        $more = count($rows) > $perPage;
+        if ($more) {
+            array_pop($rows);
+        }
+        $p = new \Phpn\SimplePaginator($rows, $page, $perPage, $more);
+        return $auto ? $p->withLinks() : $p;
     }
 
     /**
@@ -2224,6 +2239,13 @@ final class Log
 /** handler result to response: POST + array/model -> 201, null -> 404, true -> 204 */
 function respond(Request $r, mixed $v): mixed
 {
+    if (is_object($v) && !($v instanceof Response) && method_exists($v, 'toResponse')) {
+        $res = $v->toResponse(); // API resources (JsonResource): {"data": ...}; 201 for a model created by POST
+        if ($r->method === 'POST' && $res->status === 200 && $v instanceof \Phpn\JsonResource && !($v instanceof \Phpn\ResourceCollection)) {
+            $res->status = 201;
+        }
+        return $res;
+    }
     if ((is_array($v) || $v instanceof \JsonSerializable) && $r->method === 'POST') {
         return Response::json($v, 201);
     }

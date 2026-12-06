@@ -19,7 +19,7 @@ curl -X PATCH -H 'Authorization: Bearer dev-token' -d '{"done": true}' localhost
 | Endpoint | Auth | What |
 |---|---|---|
 | `GET /api` | | the endpoint list |
-| `GET /api/projects?q=&archived=&page=&per=` | | `{"data", "meta", "links"}` |
+| `GET /api/projects?q=&archived=&page=&per=` | | `{"data", "links", "meta"}` — two queries a page (task counts via `withCount`) |
 | `GET /api/projects/{id}` | | a project with its tasks |
 | `POST /api/projects`, `PATCH /api/projects/{id}`, `DELETE /api/projects/{id}` | token | 201 + `Location`, 200, 204 |
 | `GET /api/projects/{id}/tasks?done=`, `GET /api/tasks/{id}` | | tasks |
@@ -27,10 +27,10 @@ curl -X PATCH -H 'Authorization: Bearer dev-token' -d '{"done": true}' localhost
 
 | Path | What |
 |---|---|
-| `app/Http/Resources/` | `ProjectResource`, `TaskResource`: model → JSON |
+| `app/Http/Resources/` | `ProjectResource`, `TaskResource` (`Phpn\JsonResource`): model → JSON; `whenLoaded()` / `whenCounted()` only show what was eager loaded, `::collection($page)` adds `links` and `meta` |
 | `app/Http/Requests/` | `ProjectRequest`, `TaskRequest`: rules (POST requires the name / title, PATCH takes any subset) |
 | `routes/api.php` | the endpoints (`phpn route:list`), all under `/api` |
 | `config/app.php`, `.env.example` | settings (copy `.env.example` to `.env`) |
 | `app/Http/Middleware/RequireToken.php` | `Authorization: Bearer <API_TOKEN>` (default `dev-token` — set your own) |
-| `app/Controllers/` | `ProjectController`, `TaskController` |
-| `tests/ApiTest.php` | the API, in-process |
+| `app/Controllers/` | `ProjectController`, `TaskController`: return resources (POST: `->response(201)`) |
+| `tests/ApiTest.php` | the API, in-process (query counts included) |

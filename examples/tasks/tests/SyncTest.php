@@ -52,7 +52,7 @@ final class Device
 
     public function titles(): array
     {
-        return $this->on(fn () => array_map(fn (Task $t) => $t->title . ($t->done ? ' (done)' : ''), Task::query()->orderBy('title')->get()));
+        return $this->on(fn () => Task::query()->orderBy('title')->get()->map(fn (Task $t) => $t->title . ($t->done ? ' (done)' : ''))->all());
     }
 
     public function task(string $title): ?Task

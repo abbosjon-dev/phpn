@@ -109,7 +109,7 @@ class Task extends Model
 ```
 
 ```php
-$all  = Task::all();                                    // list<Task>
+$all  = Task::all();                                    // Collection of Task (collections.md)
 $task = Task::find(3);                                  // ?Task   (findOrFail → 404)
 $open = Task::where('done', false)->latest()->page(2)->get();
 Task::where('done', true)->count();
@@ -124,10 +124,18 @@ $draft = new Task(title: 'Not saved yet');              // named arguments fill 
 ```
 
 Values read from the database are cast to the property types (`bool`, `int`, `float`, `string`, `array` ← JSON).
-A model is `JsonSerializable`: a controller can return `Task`, `?Task` or `list<Task>` and the response is JSON
-(`POST` → 201).
+A model is `JsonSerializable`: a controller can return `Task`, `?Task` or a `Collection` of them (or an
+[API resource](resources.md)) and the response is JSON (`POST` → 201).
 
-`make:model Name` creates `app/Models/Name.php`.
+`get()`, `all()` and relations read as properties return a [`Phpn\Collection`](collections.md): iterable, countable,
+indexable (`$tasks[0]`) and JSON-serializable, with `map`, `filter`, `pluck`, `groupBy`, `sum` ... (`->all()` gives
+the plain array).
+
+`make:model Name` creates `app/Models/Name.php`; `-m`, `-f`, `-s`, `-c`, `-r` add a migration, factory, seeder,
+controller or a JSON API controller with an [API resource](resources.md) (`-a`: all of them).
+
+More: [relations and eager loading](relations.md) (constraints, `withCount`, `whereHas`),
+[scopes, soft deletes and serialization](model-features.md), [pagination](pagination.md).
 
 ### Relations
 
@@ -163,7 +171,7 @@ class Task extends Model
 ```
 
 ```php
-$project->tasks()->get();                               // list<Task>
+$project->tasks()->get();                               // Collection of Task
 $project->tasks()->where('done', false)->latest()->count();
 $project->tasks()->create(title: 'Deploy');             // project_id is filled in
 $task->project()?->name;                                // null when project_id is 0 or the row is gone
@@ -203,10 +211,10 @@ $project = Project::with('tasks')->findOrFail(3);         // also first(), find(
 
 | API | Meaning |
 |---|---|
-| `Model::with('a', 'b.c')`, `->with(...)` on a query | load relations in `get()`, `first()`, `find()`, `paginate()` |
-| `$model->tasks` | the relation: `list<Task>` (hasMany) or `?Model` (hasOne / belongsTo); loaded on first access if `with()` did not, then cached |
+| `Model::with('a', 'b.c')`, `->with(...)` on a query | load relations in `get()`, `first()`, `find()`, `paginate()`; `with(['a' => fn ($q) => ...])` constrains them ([more](relations.md#constraints)) |
+| `$model->tasks` | the relation: a `Collection` (hasMany) or `?Model` (hasOne / belongsTo); loaded on first access if `with()` did not, then cached |
 | `$model->relation('tasks')` | the same as a method call |
-| `$model->load('tasks', 'brief')` | (re)load relations for one model, returns the model |
+| `$model->load('tasks', 'brief')` | (re)load relations for one model, returns the model; `loadMissing()`, `loadCount()`; also on a `Collection` |
 | `Model::loadRelations($models, 'tasks')` | load relations for a list you already have |
 | `$model->relationLoaded('tasks')`, `$model->relations()` | what is loaded |
 | `isset($model->brief)`, `$model->brief ?? …` | loads the relation if needed; `false` for a `null` relation |
@@ -275,7 +283,7 @@ Schema::create('post_tag', function (Blueprint $t) {
 ```
 
 ```php
-$post->tags;                                             // list<Tag> (loaded once, cached)
+$post->tags;                                             // Collection of Tag (loaded once, cached)
 $post->tags()->where('name', 'like', 'p%')->count();     // a ModelQuery: where, orderBy, find, paginate ...
 $post->tags[0]->pivot->note;                             // the pivot row: post_id, tag_id + withPivot / timestamps
 Post::with('tags')->get();                               // eager loading: one joined query for all posts
@@ -336,7 +344,7 @@ return $this->hasManyThrough(Post::class, User::class, 'country_id', 'user_id', 
 ```
 
 ```php
-$country->posts;                                    // list<Post>
+$country->posts;                                    // Collection of Post
 $country->posts()->where('title', 'like', '%a%')->count();
 Country::with('posts', 'carOwner')->get();          // eager loading: one joined query per relation
 ```
@@ -459,9 +467,10 @@ A page after the last one has empty `data` (and skips the page query); an empty 
 `{"data": [], "page": 1, "perPage": 20, "total": 0, "lastPage": 1}`.
 
 `->withLinks()` (the current request's path and query string) or `->withPath('/api/tasks', $query)` adds `from`, `to`
-and `links` (`first`, `last`, `prev`, `next` URLs); `$p->url(3)` is the URL of page 3. For long or fast-changing
-lists, `cursorPaginate(perPage, $cursor)` pages by key instead of offset — see
-[Query builder → Pagination](query-builder.md#pagination).
+and `links` (`first`, `last`, `prev`, `next` URLs); `$p->url(3)` is the URL of page 3. Without a page
+(`paginate(perPage: 20)`) the page comes from the request's `?page=` and the links are added. `simplePaginate()`
+skips the count; for long or fast-changing lists, `cursorPaginate(perPage, $cursor)` pages by key instead of offset.
+`{$posts->links() nofilter}` renders a pager in a template — see [Pagination](pagination.md).
 
 ### Validation
 
@@ -710,6 +719,9 @@ Article::query()->when($onlyPopular, fn (ModelQuery $q) => $q->popular());
 Article::query()->withoutGlobalScope('visible')->count();
 Article::query()->withoutGlobalScopes()->get();
 ```
+
+A global scope can also be a class implementing `Phpn\Scope`, listed in `const GLOBAL_SCOPES` — see
+[Scopes, soft deletes and serialization](model-features.md#global-scopes).
 
 Global scopes and soft deletes are applied when the query runs, around the whole `WHERE` (an `orWhere()` cannot
 bypass them), and also to aggregates, `paginate()`, `find()`, `update()` and `delete()` on queries.

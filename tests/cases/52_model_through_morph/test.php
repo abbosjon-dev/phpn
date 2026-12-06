@@ -20,13 +20,13 @@ use Phpn\Web\Db;
 
 $db = Db::connect(getenv('PHPN_TEST_DB') ?: 'sqlite::memory:');
 
-function names(array $models): string
+function names(iterable $models): string
 {
     return implode(', ', array_map(fn (Model $m) => match (true) {
         $m instanceof Post, $m instanceof Video => $m->title,
         $m instanceof Comment => $m->body,
         default => $m->name,
-    }, $models)) ?: '-';
+    }, is_array($models) ? $models : $models->all())) ?: '-';
 }
 
 function label(?Model $m): string
@@ -86,7 +86,7 @@ foreach ($countries as $c) {
 }
 $before = $db->queryCount;
 $countries = Country::with('posts.comments', 'users')->oldest()->get();
-echo 'nested queries: ', $db->queryCount - $before, ' ', json_encode(array_map(fn (Post $p) => $p->relationLoaded('comments'), $countries[0]->posts)), "\n";
+echo 'nested queries: ', $db->queryCount - $before, ' ', json_encode(array_map(fn (Post $p) => $p->relationLoaded('comments'), $countries[0]->posts->all())), "\n";
 
 echo "\n-- has one through\n";
 $m1 = Mechanic::create(name: 'Bob');
@@ -96,7 +96,7 @@ Owner::create(car_id: $car->id, name: 'Dilshod');
 echo 'owner: ', label($m1->carOwner()), ' ', label($m2->carOwner()), "\n";
 $before = $db->queryCount;
 $ms = Mechanic::with('carOwner')->get();
-echo 'eager: ', $db->queryCount - $before, ' ', implode(', ', array_map(fn (Mechanic $m) => $m->name . '=' . label($m->carOwner), $ms)), "\n";
+echo 'eager: ', $db->queryCount - $before, ' ', implode(', ', array_map(fn (Mechanic $m) => $m->name . '=' . label($m->carOwner), $ms->all())), "\n";
 echo 'json: ', json_encode($ms[0]), "\n";
 
 echo "\n-- morph many / morph one\n";
@@ -131,7 +131,7 @@ $before = $db->queryCount;
 $comments = Comment::with('commentable.comments')->oldest()->get();
 echo 'nested queries: ', $db->queryCount - $before, ' ', names($comments[0]->commentable->comments), ' | ', names($comments[1]->commentable->comments), "\n";
 $images = Image::with('imageable')->get();
-echo 'images: ', implode(', ', array_map(fn (Image $i) => $i->url . '=' . label($i->imageable), $images)), "\n";
+echo 'images: ', implode(', ', array_map(fn (Image $i) => $i->url . '=' . label($i->imageable), $images->all())), "\n";
 echo 'json: ', json_encode(Comment::with('commentable')->find($c2->id)), "\n";
 try {
     Comment::create(body: 'Bad', commentable_type: 'NoSuchModel', commentable_id: 1)->commentable;
@@ -150,7 +150,7 @@ echo 'by alias: ', label($c5->commentable), ' | p2 comments: ', names($p2->comme
 db()->sql("UPDATE comments SET commentable_type = 'post' WHERE commentable_type = ?", [Post::class]);
 db()->sql("UPDATE comments SET commentable_type = 'video' WHERE commentable_type = ?", [Video::class]);
 $comments = Comment::with('commentable')->oldest()->get();
-echo 'eager by alias: ', implode(', ', array_map(fn (Comment $c) => $c->body . '=' . label($c->commentable), $comments)), "\n";
+echo 'eager by alias: ', implode(', ', array_map(fn (Comment $c) => $c->body . '=' . label($c->commentable), $comments->all())), "\n";
 echo 'class name still works: ', label(Model::getMorphedModel(Video::class)::find($v2->id)), "\n";
 
 echo "\n-- morph to many\n";
@@ -181,7 +181,7 @@ foreach ($tags as $t) {
     echo "  {$t->name}: posts ", names($t->posts), ' videos ', names($t->videos), "\n";
 }
 $v = Video::with('tags', 'comments')->find($v1->id);
-$tags = $v->tags;
+$tags = $v->tags->all();
 usort($tags, fn (Tag $a, Tag $b) => $b->id <=> $a->id); // no ORDER BY in the relation: PostgreSQL / MySQL may return another order
 $v->setRelation('tags', $tags);
 echo 'json: ', json_encode($v), "\n";

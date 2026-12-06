@@ -7,34 +7,35 @@ use App\Http\Resources\TaskResource;
 use App\Models\Project;
 use App\Models\Task;
 use Phpn\Http\Response;
+use Phpn\JsonResource;
 
 class TaskController
 {
     // GET /api/projects/1/tasks?done=0
-    public function index(Project $project, string $done = ''): array
+    public function index(Project $project, string $done = ''): JsonResource
     {
         $query = $project->tasks();
         if ($done !== '') {
             $query = $query->where('done', in_array($done, ['1', 'true'], true));
         }
-        return ['data' => TaskResource::collection($query->get())];
+        return TaskResource::collection($query->get());
     }
 
-    public function show(Task $task): array
+    public function show(Task $task): JsonResource
     {
-        return ['data' => TaskResource::make($task)];
+        return TaskResource::make($task);
     }
 
     // POST /api/projects/1/tasks -> 201
     public function store(Project $project, TaskRequest $req): Response
     {
         $task = $project->tasks()->create($req->validated());
-        return Response::json(['data' => TaskResource::make($task)], 201)->header('Location', "/api/tasks/{$task->id}");
+        return TaskResource::make($task)->response(201)->header('Location', "/api/tasks/{$task->id}");
     }
 
-    public function update(Task $task, TaskRequest $req): array
+    public function update(Task $task, TaskRequest $req): JsonResource
     {
-        return ['data' => TaskResource::make($task->update($req->validated()))];
+        return TaskResource::make($task->update($req->validated()));
     }
 
     public function destroy(Task $task): bool

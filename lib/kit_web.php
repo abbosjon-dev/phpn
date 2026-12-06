@@ -66,3 +66,9 @@ function route(string $name, mixed $params = [], bool $absolute = false): string
 {
     return \Phpn\Route::url($name, $params, $absolute);
 }
+
+/** a Phpn\Collection of $items: collect([1, 2, 3])->map(fn ($x) => $x * 2)->sum() — see lib/Collection.php */
+function collect(mixed $items = []): \Phpn\Collection
+{
+    return \Phpn\Collection::make($items);
+}

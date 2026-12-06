@@ -45,9 +45,16 @@ test('lists projects: search, filter, pagination meta and links', function () {
     fake()->seed(4);
     Project::factory()->count(24)->create(['archived' => false]);
     $r = json_decode(get('/api/projects?per=10&page=2')->body, true);
-    expect($r['meta'])->toBe(['page' => 2, 'perPage' => 10, 'total' => 25, 'lastPage' => 3]);
-    expect($r['links'])->toBe(['next' => '/api/projects?page=3', 'prev' => '/api/projects?page=1']);
+    expect($r['meta'])->toBe(['page' => 2, 'perPage' => 10, 'total' => 25, 'lastPage' => 3, 'from' => 11, 'to' => 20]);
+    expect($r['links'])->toBe([
+        'first' => '/api/projects?per=10&page=1', 'last' => '/api/projects?per=10&page=3',
+        'prev' => '/api/projects?per=10&page=1', 'next' => '/api/projects?per=10&page=3',
+    ]);
     expect($r['data'])->toHaveCount(10);
+    // no N+1: the page and its total are two queries, the task counts ride along as subqueries (withCount)
+    $n = db()->queryCount;
+    get('/api/projects?per=25');
+    expect(db()->queryCount - $n)->toBe(2);
     expect(json_decode(get('/api/projects?q=launch')->body, true)['meta']['total'])->toBe(1);
     expect(json_decode(get('/api/projects?archived=1')->body, true)['data'][0]['name'])->toBe('Launch');
 });

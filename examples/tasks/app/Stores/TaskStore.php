@@ -43,7 +43,7 @@ class TaskStore extends Store
 
     public function load(): void
     {
-        $this->tasks = Task::latest()->get();
+        $this->tasks = Task::latest()->get()->all();
         $this->remindDue();
     }
 

@@ -13,14 +13,14 @@ use Phpn\Web\Db;
 $db = Db::connect(getenv('PHPN_TEST_DB') ?: 'sqlite::memory:');
 Model::$now = 1000;
 
-function names(array $models): string
+function names(iterable $models): string
 {
-    return implode(', ', array_map(fn (Model $m) => $m instanceof Post ? $m->title : $m->name, $models)) ?: '-';
+    return implode(', ', array_map(fn (Model $m) => $m instanceof Post ? $m->title : $m->name, is_array($models) ? $models : $models->all())) ?: '-';
 }
 
-function pivots(array $tags): string
+function pivots(iterable $tags): string
 {
-    return implode(', ', array_map(fn (Tag $t) => $t->name . '(' . var_export($t->pivot->note, true) . ' ' . $t->pivot->created_at . '/' . $t->pivot->updated_at . ')', $tags)) ?: '-';
+    return implode(', ', array_map(fn (Tag $t) => $t->name . '(' . var_export($t->pivot->note, true) . ' ' . $t->pivot->created_at . '/' . $t->pivot->updated_at . ')', is_array($tags) ? $tags : $tags->all())) ?: '-';
 }
 
 function pivotRows(): string
@@ -68,7 +68,7 @@ $before = $db->queryCount;
 $tags = Tag::with('posts.tags')->orderBy('name')->get();
 echo 'nested queries: ', $db->queryCount - $before, "\n";
 foreach ($tags as $t) {
-    echo "  {$t->name}: ", implode('; ', array_map(fn (Post $p) => $p->title . ' [' . names($p->tags) . ']', $t->posts)), "\n";
+    echo "  {$t->name}: ", implode('; ', array_map(fn (Post $p) => $p->title . ' [' . names($p->tags) . ']', $t->posts->all())), "\n";
 }
 echo 'load: ', names($c->load('plainTags')->plainTags), "\n";
 echo 'json: ', json_encode(Post::with('tags')->find($b->id)), "\n";
@@ -119,7 +119,7 @@ $editor = Role::create(name: 'editor');
 $ann->roles()->attach([$admin->id => ['level' => 3], $editor->id]);
 $bob->roles()->attach($editor, ['level' => 2]);
 foreach (User::with('roles')->get() as $u) {
-    echo "  {$u->name}: ", implode(', ', array_map(fn (Role $r) => "{$r->name} level={$r->pivot->level} row={$r->pivot->id} member={$r->pivot->member_id}", $u->roles)), "\n";
+    echo "  {$u->name}: ", implode(', ', array_map(fn (Role $r) => "{$r->name} level={$r->pivot->level} row={$r->pivot->id} member={$r->pivot->member_id}", $u->roles->all())), "\n";
 }
 echo 'editor users (latest first): ', names($editor->users), "\n";
 echo 'sync: ', json_encode($ann->roles()->sync([$editor->id => ['level' => 5]])), ' -> ', json_encode(db()->sql('SELECT member_id, group_id, level FROM memberships ORDER BY id')), "\n";

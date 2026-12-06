@@ -18,9 +18,14 @@
 //   public function tags(): ModelQuery { return $this->belongsToMany(Tag::class); }    // pivot post_tag
 //   $post->tags()->attach([1, 2]);  ->detach(3);  ->sync([1, 3]);  ->toggle([2]);  $post->tags[0]->pivot->post_id
 //
+// Queries return a Phpn\Collection (lib/Collection.php): Task::all()->pluck('title'), ->groupBy('done'), ->sum('hours') ...
+//
 // Eager loading (one query per relation instead of one per row) and pagination:
 //   Project::with('tasks')->get();   $project->tasks;   $project->load('tasks');   Task::with('project.brief')->get();
+//   Project::with(['tasks' => fn (ModelQuery $q) => $q->where('done', false)])->withCount('tasks')->get();
+//   $projects->loadMissing('tasks.project');   Project::withSum('tasks', 'hours')->get();   // ->tasks_sum_hours
 //   Task::latest()->paginate(page: 2, perPage: 20);   // Paginator: {data, page, perPage, total, lastPage}
+//   Task::latest()->paginate(perPage: 20);            // page: the request's ?page=, with links; simplePaginate(): no COUNT
 //
 // Validation and mass assignment (rules: the same syntax as $r->validate() / form()):
 //   const RULES = ['title' => 'required|string|max:200', 'priority' => 'in:low,normal,high', 'due' => 'nullable|date'];
@@ -42,6 +47,7 @@
 // Timestamps, soft deletes, transactions:
 //   public ?int $created_at = null;  public ?int $updated_at = null;     // filled by save() / create() (const TIMESTAMPS = false: off)
 //   const SOFT_DELETES = true;  public ?int $deleted_at = null;          // delete() sets deleted_at; queries skip trashed rows
+//   use SoftDeletes;                                                     // the same as a trait (adds $deleted_at)
 //   Task::withTrashed()->get();  Task::onlyTrashed()->get();  $task->restore();  $task->forceDelete();
 //   Db::transaction(fn () => ...);   // commit / rollback + rethrow; nested calls use SAVEPOINTs
 //
@@ -63,6 +69,30 @@ use Phpn\Web\Db;
 use Phpn\Web\Expression;
 use Phpn\Web\Query;
 
+/**
+ * soft deletes as a trait (the same as const SOFT_DELETES = true plus the deleted_at property):
+ *   class Post extends Model { use SoftDeletes; ... }
+ * delete() sets deleted_at; queries skip trashed rows; withTrashed(), onlyTrashed(), restore(), forceDelete(), trashed()
+ */
+trait SoftDeletes
+{
+    public ?int $deleted_at = null;
+
+    public static function usesSoftDeletes(): bool
+    {
+        return true;
+    }
+}
+
+/**
+ * a global scope as a class: Post::addGlobalScope(new PublishedScope()) or const GLOBAL_SCOPES = [PublishedScope::class];
+ * left out with ->withoutGlobalScope(PublishedScope::class)
+ */
+interface Scope
+{
+    public function apply(ModelQuery $query, Model $model): void;
+}
+
 abstract class Model implements \JsonSerializable
 {
     /** table name; '' — the class name in snake_case plural (Task -> tasks, OrderItem -> order_items) */
@@ -80,8 +110,12 @@ abstract class Model implements \JsonSerializable
     const CREATED_AT = 'created_at';
     const UPDATED_AT = 'updated_at';
     const DELETED_AT = 'deleted_at';
-    /** columns left out of toArray() / JSON responses: const HIDDEN = ['password'] */
+    /** columns (and relations) left out of toArray() / JSON responses: const HIDDEN = ['password'] */
     const HIDDEN = [];
+    /** when not empty: only these columns / relations / appended accessors are in toArray() / JSON */
+    const VISIBLE = [];
+    /** global scope classes (implementing Phpn\Scope) added when the model is first used: const GLOBAL_SCOPES = [ActiveScope::class] */
+    const GLOBAL_SCOPES = [];
     /**
      * attribute casts applied when values are read from the database or filled in:
      *   const CASTS = ['meta' => 'array', 'paid' => 'bool', 'price' => 'decimal:2', 'at' => 'datetime', 'seen' => 'timestamp'];
@@ -104,6 +138,9 @@ abstract class Model implements \JsonSerializable
 
     /** @var array<string, string> field -> message, from the last validate() / save() */
     protected array $validationErrors = [];
+
+    /** @var array{hidden?: list<string>, visible?: list<string>, appends?: list<string>} makeHidden() / makeVisible() / append() of this instance */
+    protected array $serialization = [];
 
     /** @var array<string, array<string, list<callable>>> model class -> event -> listeners (creating, created, ...) */
     private static array $listeners = [];
@@ -189,6 +226,9 @@ abstract class Model implements \JsonSerializable
         self::$bootedClasses[$cls] = true;
         foreach (static::OBSERVERS as $o) {
             static::observe($o);
+        }
+        foreach (static::GLOBAL_SCOPES as $scope) {
+            static::addGlobalScope(new $scope());
         }
         static::booted();
     }
@@ -297,10 +337,31 @@ abstract class Model implements \JsonSerializable
         return true;
     }
 
-    /** a condition added to every query of this model: addGlobalScope('active', fn (ModelQuery $q) => $q->where('active', true)) */
-    public static function addGlobalScope(string $name, \Closure $fn): void
+    /**
+     * a condition added to every query of this model:
+     *   addGlobalScope('active', fn (ModelQuery $q) => $q->where('active', true));
+     *   addGlobalScope(new ActiveScope());    // a class implementing Phpn\Scope; its name is the class name
+     */
+    public static function addGlobalScope(string|Scope $name, ?\Closure $fn = null): void
     {
+        if ($name instanceof Scope) {
+            $scope = $name;
+            $cls = static::class;
+            self::$scopes[$cls][get_class($scope)] = function (ModelQuery $q) use ($scope, $cls) {
+                $scope->apply($q, new $cls());
+            };
+            return;
+        }
+        if ($fn === null) {
+            throw new \InvalidArgumentException("addGlobalScope('$name'): give the closure (or pass a Phpn\\Scope object)");
+        }
         self::$scopes[static::class][$name] = $fn;
+    }
+
+    /** a global scope of this model is registered (by name or Scope class) */
+    public static function hasGlobalScope(string $name): bool
+    {
+        return isset(static::globalScopes()[$name]);
     }
 
     /** @return array<string, \Closure> the global scopes of this model */
@@ -386,6 +447,13 @@ abstract class Model implements \JsonSerializable
         return static::query()->onlyTrashed();
     }
 
+    /** soft deletes: a query without trashed rows (the default; undoes withTrashed()) */
+    public static function withoutTrashed(): ModelQuery
+    {
+        return static::query()->withoutTrashed();
+    }
+
+    /** const SOFT_DELETES = true, or `use SoftDeletes;` */
     public static function usesSoftDeletes(): bool
     {
         return static::SOFT_DELETES;
@@ -403,8 +471,8 @@ abstract class Model implements \JsonSerializable
         return self::$now !== 0 ? self::$now : time();
     }
 
-    /** @return list<static> */
-    public static function all(): array
+    /** every row: a Collection of models */
+    public static function all(): Collection
     {
         return static::query()->get();
     }
@@ -435,8 +503,11 @@ abstract class Model implements \JsonSerializable
         return static::query()->count();
     }
 
-    /** eager loading: Project::with('tasks', 'brief')->get() — one query per relation; 'tasks.project' nests */
-    public static function with(string ...$relations): ModelQuery
+    /**
+     * eager loading: Project::with('tasks', 'brief')->get() — one query per relation; 'tasks.project' nests;
+     * constraints: Project::with(['tasks' => fn (ModelQuery $q) => $q->where('done', false)])
+     */
+    public static function with(string|array ...$relations): ModelQuery
     {
         return static::query()->with(...$relations);
     }
@@ -464,9 +535,21 @@ abstract class Model implements \JsonSerializable
     }
 
     /** Task::paginate(page: 2, perPage: 20) — see ModelQuery::paginate() */
-    public static function paginate(int $page = 1, int $perPage = 20): Paginator
+    public static function paginate(int $page = 0, int $perPage = 20): Paginator
     {
         return static::query()->paginate($page, $perPage);
+    }
+
+    /** Task::simplePaginate(page: 2, perPage: 20) — see ModelQuery::simplePaginate() */
+    public static function simplePaginate(int $page = 0, int $perPage = 20): SimplePaginator
+    {
+        return static::query()->simplePaginate($page, $perPage);
+    }
+
+    /** Task::cursorPaginate(20, $cursor) — see ModelQuery::cursorPaginate() */
+    public static function cursorPaginate(int $perPage = 20, ?string $cursor = null): CursorPaginator
+    {
+        return static::query()->cursorPaginate($perPage, $cursor);
     }
 
     /**
@@ -566,7 +649,7 @@ abstract class Model implements \JsonSerializable
     {
         $mutators = $mutate ? static::mutatorMap() : [];
         foreach ($data as $k => $v) {
-            if (!is_string($k) || $k === 'relations' || $k === 'validationErrors' || !property_exists($this, $k)) {
+            if (!is_string($k) || $k === 'relations' || $k === 'validationErrors' || $k === 'serialization' || !property_exists($this, $k)) {
                 continue;
             }
             if (isset($mutators[$k])) {
@@ -730,6 +813,64 @@ abstract class Model implements \JsonSerializable
     {
         $row = db()->from(static::table())->find($this->id);
         return $row !== null ? $this->setAttributes($row, false) : $this;
+    }
+
+    /** a new instance read from the database (null if the row is gone); $with: relations to load */
+    public function fresh(string|array ...$with): ?static
+    {
+        if ($this->id === 0) {
+            return null;
+        }
+        $m = static::query()->withTrashed()->withoutGlobalScopes()->where(static::table() . '.id', $this->id)->first();
+        if ($m !== null && $with) {
+            self::loadRelations([$m], ...$with);
+        }
+        return $m;
+    }
+
+    /** sets updated_at to now and saves only that column (false without timestamps or for an unsaved model) */
+    public function touch(): bool
+    {
+        $col = static::UPDATED_AT;
+        if ($this->id === 0 || !static::usesTimestamp($col)) {
+            return false;
+        }
+        $this->$col = static::freshTimestamp();
+        return db()->from(static::table())->update($this->id, [$col => $this->$col]) > 0;
+    }
+
+    /** the same row: same class and id */
+    public function is(?Model $other): bool
+    {
+        return $other !== null && get_class($other) === static::class && $other->id === $this->id && $this->id !== 0;
+    }
+
+    public function isNot(?Model $other): bool
+    {
+        return !$this->is($other);
+    }
+
+    /** leaves columns / relations out of this model's toArray() / JSON (on top of HIDDEN) */
+    public function makeHidden(string ...$cols): static
+    {
+        $this->serialization['hidden'] = array_values(array_unique(array_merge($this->serialization['hidden'] ?? [], $cols)));
+        $this->serialization['visible'] = array_values(array_diff($this->serialization['visible'] ?? [], $cols));
+        return $this;
+    }
+
+    /** shows HIDDEN columns in this model's toArray() / JSON */
+    public function makeVisible(string ...$cols): static
+    {
+        $this->serialization['visible'] = array_values(array_unique(array_merge($this->serialization['visible'] ?? [], $cols)));
+        $this->serialization['hidden'] = array_values(array_diff($this->serialization['hidden'] ?? [], $cols));
+        return $this;
+    }
+
+    /** adds accessors to this model's toArray() / JSON (on top of APPENDS): $user->append('full_name') */
+    public function append(string ...$attrs): static
+    {
+        $this->serialization['appends'] = array_values(array_unique(array_merge($this->serialization['appends'] ?? [], $attrs)));
+        return $this;
     }
 
     // ---- relations (called from the model's own methods) ----
@@ -1023,7 +1164,7 @@ abstract class Model implements \JsonSerializable
         return isset($this->relations[$name]);
     }
 
-    /** the relation $name: list<Model> for hasMany, ?Model for hasOne / belongsTo (loaded once, then cached) */
+    /** the relation $name: a Collection for hasMany, ?Model for hasOne / belongsTo (loaded once, then cached) */
     public function relation(string $name): mixed
     {
         if (!array_key_exists($name, $this->relations)) {
@@ -1049,35 +1190,164 @@ abstract class Model implements \JsonSerializable
         return $this->relations;
     }
 
-    /** lazy eager loading: $project->load('tasks', 'brief') — (re)loads the relations; 'tasks.project' nests */
-    public function load(string ...$relations): static
+    /**
+     * lazy eager loading: $project->load('tasks', 'brief') — (re)loads the relations; 'tasks.project' nests;
+     * constraints: $project->load(['tasks' => fn (ModelQuery $q) => $q->where('done', false)])
+     */
+    public function load(string|array ...$relations): static
     {
         self::loadRelations([$this], ...$relations);
         return $this;
     }
 
-    /**
-     * loads relations for a list of models with one query per relation (WHERE key IN (...)):
-     *   Model::loadRelations($projects, 'tasks', 'brief');   // 'tasks.project' — nested, relative to the tasks
-     * @param list<Model> $models  all of the same class
-     */
-    public static function loadRelations(array $models, string ...$relations): array
+    /** load() only the relations that are not loaded yet ('tasks.project': also the tasks' projects that are missing) */
+    public function loadMissing(string|array ...$relations): static
     {
-        if (!$models) {
-            return $models;
+        self::loadMissingRelations([$this], ...$relations);
+        return $this;
+    }
+
+    /** adds <relation>_count (withCount() for a model you already have): $post->loadCount('comments')->comments_count */
+    public function loadCount(string|array ...$relations): static
+    {
+        self::loadCounts([$this], ...$relations);
+        return $this;
+    }
+
+    /**
+     * with() / load() arguments -> path => ?constraint: 'a', 'a.b', ['a' => fn ($q) => ..., 'b'], or a list of such arrays
+     * @return array<string, ?\Closure>
+     */
+    public static function normalizeRelations(array $relations): array
+    {
+        $out = [];
+        foreach ($relations as $r) {
+            if (is_string($r)) {
+                $out[$r] = $out[$r] ?? null;
+                continue;
+            }
+            foreach ((array)$r as $k => $v) {
+                if (is_int($k)) {
+                    $out[(string)$v] = $out[(string)$v] ?? null;
+                } else {
+                    $out[$k] = $v instanceof \Closure ? $v : null;
+                }
+            }
         }
-        // models of different classes (e.g. the owners of a morphTo relation): loaded per class
+        return $out;
+    }
+
+    /** path => constraint -> first segment => [constraint, [nested path => constraint]] */
+    private static function relationTree(array $relations): array
+    {
+        $tree = [];
+        foreach (self::normalizeRelations($relations) as $path => $fn) {
+            $parts = explode('.', (string)$path, 2);
+            if (!isset($tree[$parts[0]])) {
+                $tree[$parts[0]] = [null, []];
+            }
+            if (count($parts) === 1) {
+                $tree[$parts[0]][0] = $fn;
+            } else {
+                $tree[$parts[0]][1][$parts[1]] = $fn;
+            }
+        }
+        return $tree;
+    }
+
+    /** models grouped by class (the owners of a morphTo relation can be of several classes) */
+    private static function byClass(array $models): array
+    {
         $groups = [];
         foreach ($models as $m) {
             $groups[get_class($m)][] = $m;
         }
-        foreach ($groups as $group) {
-            foreach ($relations as $path) {
-                $parts = explode('.', $path, 2);
-                $name = $parts[0];
-                $loaded = self::eagerLoad($group, $name);
-                if (count($parts) === 2 && $loaded) {
-                    self::loadRelations($loaded, $parts[1]);
+        return $groups;
+    }
+
+    /**
+     * loads relations for a list of models with one query per relation (WHERE key IN (...)):
+     *   Model::loadRelations($projects, 'tasks', 'brief');   // 'tasks.project' — nested, relative to the tasks
+     *   Model::loadRelations($projects, ['tasks' => fn (ModelQuery $q) => $q->latest()]);
+     * @param list<Model>|Collection $models
+     */
+    public static function loadRelations(array|Collection $models, string|array ...$relations): array|Collection
+    {
+        $list = $models instanceof Collection ? array_values($models->all()) : $models;
+        if (!$list) {
+            return $models;
+        }
+        $tree = self::relationTree($relations);
+        foreach (self::byClass($list) as $group) {
+            foreach ($tree as $name => $node) {
+                $loaded = self::eagerLoad($group, (string)$name, $node[0]);
+                if ($node[1] && $loaded) {
+                    self::loadRelations($loaded, $node[1]);
+                }
+            }
+        }
+        return $models;
+    }
+
+    /** loadRelations() for the relations (at every level of a nested path) the models do not have loaded yet */
+    public static function loadMissingRelations(array|Collection $models, string|array ...$relations): array|Collection
+    {
+        $list = $models instanceof Collection ? array_values($models->all()) : $models;
+        if (!$list) {
+            return $models;
+        }
+        $tree = self::relationTree($relations);
+        foreach (self::byClass($list) as $group) {
+            foreach ($tree as $name => $node) {
+                $name = (string)$name;
+                $missing = [];
+                foreach ($group as $m) {
+                    if (!array_key_exists($name, $m->relations)) {
+                        $missing[] = $m;
+                    }
+                }
+                if ($missing) {
+                    self::eagerLoad($missing, $name, $node[0]);
+                }
+                if (!$node[1]) {
+                    continue;
+                }
+                $related = [];
+                foreach ($group as $m) {
+                    $v = $m->relations[$name];
+                    if ($v instanceof Collection) {
+                        foreach ($v->all() as $x) {
+                            $related[] = $x;
+                        }
+                    } elseif ($v instanceof Model) {
+                        $related[] = $v;
+                    }
+                }
+                if ($related) {
+                    self::loadMissingRelations($related, $node[1]);
+                }
+            }
+        }
+        return $models;
+    }
+
+    /** withCount() for models already loaded: one query per class adds <relation>_count to all of them */
+    public static function loadCounts(array|Collection $models, string|array ...$relations): array|Collection
+    {
+        $list = $models instanceof Collection ? array_values($models->all()) : $models;
+        foreach (self::byClass($list) as $cls => $group) {
+            $ids = self::keysOf($group, 'id');
+            if (!$ids) {
+                continue;
+            }
+            $q = $cls::query()->withTrashed()->withoutGlobalScopes()->withCount(...$relations);
+            $by = [];
+            foreach ($q->whereIn($cls::table() . '.id', $ids)->get()->all() as $row) {
+                $by[$row->id] = $row;
+            }
+            foreach ($group as $m) {
+                foreach ($q->aggregateAliases() as $alias) {
+                    $m->relations[$alias] = isset($by[$m->id]) ? ($by[$m->id]->relations[$alias] ?? 0) : 0;
                 }
             }
         }
@@ -1146,8 +1416,8 @@ abstract class Model implements \JsonSerializable
         return ['kind' => $d[0], 'related' => $d[1], 'foreignKey' => $d[2], 'key' => $d[3], 'type' => $d[4]['type'] ?? '', 'query' => $d[5] ?? null];
     }
 
-    /** loads one relation into every model; returns the related models that were found */
-    private static function eagerLoad(array $models, string $name): array
+    /** loads one relation into every model ($fn: a with() constraint on the relation's query); returns the related models found */
+    private static function eagerLoad(array $models, string $name, ?\Closure $fn = null): array
     {
         $first = $models[0];
         $d = self::describe($first, $name);
@@ -1157,11 +1427,15 @@ abstract class Model implements \JsonSerializable
                 : 'undefined relation ' . get_class($first) . '::' . $name . '()');
         }
         [$kind, $related, $fk, $key, $extra, $q] = $d;
+        if ($kind === 'morphTo') {
+            return self::eagerLoadMorphTo($models, $name, $extra['type'], $fk, $key, $fn);
+        }
+        $q = $q ?? new ModelQuery($related, db()->from($related::table()));
+        if ($fn !== null) {
+            $q = $q->apply($fn);
+        }
         if ($kind === 'pivot') {
             return self::eagerLoadPivot($models, $name, $fk, $key, $q);
-        }
-        if ($kind === 'morphTo') {
-            return self::eagerLoadMorphTo($models, $name, $extra['type'], $fk, $key);
         }
         $own = $kind === 'belongs' ? $fk : $key;      // column of these models
         $their = $kind === 'belongs' ? $key : $fk;    // column of the related table
@@ -1174,8 +1448,7 @@ abstract class Model implements \JsonSerializable
             }
         } else {
             if ($keys) {
-                $base = $q ?? new ModelQuery($related, db()->from($related::table()));
-                $found = $base->whereIn($their, $keys)->get();
+                $found = $q->whereIn($their, $keys)->get()->all();
             }
             foreach ($found as $r) {
                 $by[(string)$r->$their][] = $r;
@@ -1184,7 +1457,7 @@ abstract class Model implements \JsonSerializable
         $single = $kind === 'one' || $kind === 'belongs' || ($kind === 'through' && $extra['one']);
         foreach ($models as $m) {
             $list = $by[(string)$m->$own] ?? [];
-            $m->relations[$name] = $single ? ($list[0] ?? null) : $list;
+            $m->relations[$name] = $single ? ($list[0] ?? null) : new Collection($list);
         }
         return $found;
     }
@@ -1202,8 +1475,8 @@ abstract class Model implements \JsonSerializable
         return array_values($keys);
     }
 
-    /** morphTo: one query per owner type (WHERE key IN (...)) */
-    private static function eagerLoadMorphTo(array $models, string $name, string $typeCol, string $idCol, string $ownerKey): array
+    /** morphTo: one query per owner type (WHERE key IN (...)); a constraint applies to every type's query */
+    private static function eagerLoadMorphTo(array $models, string $name, string $typeCol, string $idCol, string $ownerKey, ?\Closure $fn = null): array
     {
         $byType = [];
         foreach ($models as $m) {
@@ -1218,7 +1491,14 @@ abstract class Model implements \JsonSerializable
             $alias = (string)$alias;
             $cls = self::getMorphedModel($alias) ?? throw new \RuntimeException("morphTo: unknown model type '$alias' (Model::morphMap())");
             $keys = self::keysOf($group, $idCol);
-            foreach ($keys ? $cls::query()->whereIn($ownerKey, $keys)->get() : [] as $o) {
+            if (!$keys) {
+                continue;
+            }
+            $q = $cls::query();
+            if ($fn !== null) {
+                $q = $q->apply($fn);
+            }
+            foreach ($q->whereIn($ownerKey, $keys)->get()->all() as $o) {
                 $owners[$alias][(string)$o->$ownerKey] = $o;
                 $found[] = $o;
             }
@@ -1233,14 +1513,14 @@ abstract class Model implements \JsonSerializable
     private static function eagerLoadPivot(array $models, string $name, string $fk, string $key, ModelQuery $q): array
     {
         $keys = self::keysOf($models, $key);
-        $found = $keys ? $q->whereIn($q->pivotRelation()->table . '.' . $fk, $keys)->get() : [];
+        $found = $keys ? $q->whereIn($q->pivotRelation()->table . '.' . $fk, $keys)->get()->all() : [];
         $by = [];
         foreach ($found as $r) {
             $pivot = $r->relations['pivot'];
             $by[(string)$pivot->attributes[$fk]][] = $r;
         }
         foreach ($models as $m) {
-            $m->relations[$name] = $by[(string)$m->$key] ?? [];
+            $m->relations[$name] = new Collection($by[(string)$m->$key] ?? []);
         }
         return $found;
     }
@@ -1249,7 +1529,7 @@ abstract class Model implements \JsonSerializable
     public function attributes(): array
     {
         $a = get_object_vars($this);
-        unset($a['relations'], $a['validationErrors']);
+        unset($a['relations'], $a['validationErrors'], $a['serialization']);
         return $a;
     }
 
@@ -1257,19 +1537,25 @@ abstract class Model implements \JsonSerializable
     public function toArray(): array
     {
         $a = $this->attributes();
-        foreach (static::HIDDEN as $h) {
-            unset($a[$h]);
-        }
-        foreach (static::APPENDS as $name) {
+        foreach (array_merge(static::APPENDS, $this->serialization['appends'] ?? []) as $name) {
             $a[$name] = $this->__get($name);
         }
         foreach ($this->relations as $name => $v) {
-            if ($v instanceof Model || $v instanceof Pivot) {
+            if ($v instanceof Model || $v instanceof Pivot || $v instanceof Collection) {
                 $a[$name] = $v->toArray();
             } elseif (is_array($v)) {
-                $a[$name] = array_map(fn (Model $m) => $m->toArray(), $v);
+                $a[$name] = array_map(fn ($m) => $m instanceof Model ? $m->toArray() : $m, $v);
             } else {
                 $a[$name] = $v;
+            }
+        }
+        $visible = array_merge(static::VISIBLE, static::VISIBLE ? ($this->serialization['visible'] ?? []) : []);
+        if ($visible) {
+            $a = array_intersect_key($a, array_flip($visible));
+        }
+        foreach (array_merge(static::HIDDEN, $this->serialization['hidden'] ?? []) as $h) {
+            if (!in_array($h, $this->serialization['visible'] ?? [], true)) {
+                unset($a[$h]);
             }
         }
         return $a;
@@ -1286,7 +1572,7 @@ final class ModelQuery
 {
     /**
      * @param array<string, mixed> $defaults column values create() adds (set by hasMany: the foreign key)
-     * @param list<string> $eager relations get() loads (with())
+     * @param array<string, ?\Closure> $eager relations get() loads (with()): path => constraint
      */
     public function __construct(
         private string $model,
@@ -1304,6 +1590,8 @@ final class ModelQuery
     private array $withoutScopes = [];
     /** the relation's own conditions (the first N): later OR conditions are grouped so they cannot bypass them */
     private int $baseWheres = 0;
+    /** @var array<string, string> withCount() / withSum() ... columns: alias -> cast (int, float, bool, mixed) */
+    private array $aggregates = [];
 
     private function wrap(Query $q): ModelQuery
     {
@@ -1331,6 +1619,7 @@ final class ModelQuery
             $this->eager = $out->eager;
             $this->trashed = $out->trashed;
             $this->withoutScopes = $out->withoutScopes;
+            $this->aggregates = $out->aggregates;
             return $this;
         }
         return $out;
@@ -1415,12 +1704,39 @@ final class ModelQuery
         return $this->model;
     }
 
-    /** eager loading: ->with('tasks', 'brief') — each relation is loaded with one extra query by get() / first() / paginate() */
-    public function with(string ...$relations): ModelQuery
+    /**
+     * eager loading: ->with('tasks', 'brief') — each relation is loaded with one extra query by get() / first() / paginate();
+     * 'tasks.project' nests; constraints: ->with(['tasks' => fn (ModelQuery $q) => $q->where('done', false)->latest()])
+     */
+    public function with(string|array ...$relations): ModelQuery
     {
         $c = $this->inPlace ? $this : clone $this;
-        $c->eager = array_values(array_unique(array_merge($this->eager, $relations)));
+        foreach (Model::normalizeRelations($relations) as $path => $fn) {
+            $c->eager[$path] = $fn ?? ($c->eager[$path] ?? null);
+        }
         return $c;
+    }
+
+    /** leaves out relations with() added (e.g. ones a relation method or a scope adds) */
+    public function without(string ...$relations): ModelQuery
+    {
+        $c = $this->inPlace ? $this : clone $this;
+        foreach ($relations as $r) {
+            unset($c->eager[$r]);
+        }
+        return $c;
+    }
+
+    /** the relations get() eager loads: path => ?constraint */
+    public function getEagerLoads(): array
+    {
+        return $this->eager;
+    }
+
+    /** the columns withCount() / withSum() ... add (aliases) */
+    public function aggregateAliases(): array
+    {
+        return array_keys($this->aggregates);
     }
 
     /** soft deletes: include trashed rows */
@@ -1428,6 +1744,14 @@ final class ModelQuery
     {
         $c = $this->inPlace ? $this : clone $this;
         $c->trashed = 'with';
+        return $c;
+    }
+
+    /** soft deletes: no trashed rows (the default; undoes withTrashed()) */
+    public function withoutTrashed(): ModelQuery
+    {
+        $c = $this->inPlace ? $this : clone $this;
+        $c->trashed = 'without';
         return $c;
     }
 
@@ -1472,7 +1796,8 @@ final class ModelQuery
     {
         $cls = $this->model;
         if ($this->pivot === null) {
-            return $cls::hydrate($row);
+            $m = $cls::hydrate($row);
+            return $this->aggregates ? $this->withAggregates($m, $row) : $m;
         }
         $cols = [];
         $pivot = [];
@@ -1485,6 +1810,24 @@ final class ModelQuery
         }
         $m = $cls::hydrate($cols);
         $m->setRelation('pivot', new Pivot(db()->from($this->pivot->table)->castRow($pivot)));
+        return $this->aggregates ? $this->withAggregates($m, $cols) : $m;
+    }
+
+    /** withCount() / withSum() ... values of a fetched row -> $model->posts_count (kept with the relations, never saved) */
+    private function withAggregates(Model $m, array $row): Model
+    {
+        foreach ($this->aggregates as $alias => $cast) {
+            if (!array_key_exists($alias, $row) || property_exists($m, $alias)) {
+                continue;
+            }
+            $v = $row[$alias];
+            $m->setRelation($alias, match ($cast) {
+                'int' => (int)$v,
+                'bool' => (bool)(int)$v,
+                'float' => $v === null ? null : (float)$v,
+                default => is_string($v) && is_numeric($v) ? $v + 0 : $v,
+            });
+        }
         return $m;
     }
 
@@ -1738,38 +2081,78 @@ final class ModelQuery
     }
 
     /**
-     * rows with (or without) related rows: has('posts'), has('posts', '>=', 3), whereHas('posts', fn ($q) => $q->where('published', true)),
-     * doesntHave('posts'), whereDoesntHave(...) — hasMany / hasOne / belongsTo / morphMany / morphOne relations (an EXISTS subquery)
+     * the related query of $relation correlated with this query's rows (EXISTS / COUNT subqueries), $fn applied after
+     * the correlation; every relation kind except morphTo
+     * @return array{0: ModelQuery, 1: string} the query and the related table
      */
-    public function whereHas(string $relation, ?\Closure $fn = null, string $op = '>=', int $count = 1): ModelQuery
+    private function relatedSubquery(string $relation, ?\Closure $fn, string $op): array
     {
         $cls = $this->model;
         $info = $cls::relationInfo($relation);
-        if ($info === null || !in_array($info['kind'], ['many', 'one', 'belongs'], true)) {
-            throw new \LogicException("whereHas('$relation'): only for hasMany / hasOne / belongsTo / morphMany / morphOne relations");
+        if ($info === null) {
+            throw new \LogicException("$op('$relation'): " . (method_exists($cls, $relation) ? "$cls::$relation() is not a relation" : "undefined relation $cls::$relation()"));
+        }
+        if ($info['kind'] === 'morphTo') {
+            throw new \LogicException("$op('$relation'): not supported for morphTo relations");
         }
         $related = $info['related'];
         $rt = $related::table();
         $own = $this->q->getTable();
         $sub = $info['query'] ?? $related::query(); // the relation method's query: its conditions (morph type, where ...) apply
+        $sub = match ($info['kind']) {
+            'belongs' => $sub->whereColumn("$rt.{$info['key']}", '=', "$own.{$info['foreignKey']}"),
+            'pivot' => $sub->whereColumn($sub->pivotRelation()->table . '.' . $info['foreignKey'], '=', "$own.{$info['key']}"),
+            'through' => $sub->whereColumn($info['foreignKey'], '=', "$own.{$info['key']}"),
+            default => $sub->whereColumn("$rt.{$info['foreignKey']}", '=', "$own.{$info['key']}"),
+        };
+        $sub = $sub->relationBase(); // an orWhere() in $fn stays inside the relation's conditions
         if ($fn !== null) {
             $sub = $sub->apply($fn);
         }
-        $sub = $info['kind'] === 'belongs'
-            ? $sub->whereColumn("$rt.{$info['key']}", '=', "$own.{$info['foreignKey']}")
-            : $sub->whereColumn("$rt.{$info['foreignKey']}", '=', "$own.{$info['key']}");
+        // the relation's ordering (hasMany(...)->latest()) means nothing in an EXISTS / COUNT subquery — and PostgreSQL
+        // rejects ORDER BY next to an aggregate
+        return [$sub->reorder(), $rt];
+    }
+
+    /**
+     * rows with (or without) related rows: has('posts'), has('posts', '>=', 3), whereHas('posts', fn ($q) => $q->where('published', true)),
+     * doesntHave('posts'), whereDoesntHave(...), has('posts.comments') (nested) — every relation kind except morphTo
+     * (an EXISTS subquery; a count other than ">= 1" compares a COUNT subquery)
+     */
+    public function whereHas(string $relation, ?\Closure $fn = null, string $op = '>=', int $count = 1): ModelQuery
+    {
+        return $this->hasWhere('AND', $relation, $fn, $op, $count);
+    }
+
+    public function orWhereHas(string $relation, ?\Closure $fn = null, string $op = '>=', int $count = 1): ModelQuery
+    {
+        return $this->hasWhere('OR', $relation, $fn, $op, $count);
+    }
+
+    private function hasWhere(string $boolean, string $relation, ?\Closure $fn, string $op, int $count): ModelQuery
+    {
+        $not = ($op === '<' && $count === 1) || ($op === '=' && $count === 0);
+        if (str_contains($relation, '.')) {
+            // posts.comments: rows with posts that have comments (doesntHave: rows with no post that has comments)
+            [$first, $rest] = explode('.', $relation, 2);
+            [$iop, $icount] = $not ? ['>=', 1] : [$op, $count];
+            return $this->hasWhere($boolean, $first, fn (ModelQuery $q) => $q->whereHas($rest, $fn, $iop, $icount), $not ? '<' : '>=', 1);
+        }
+        [$sub] = $this->relatedSubquery($relation, $fn, 'whereHas');
         $base = $sub->toBase();
         if ($op === '>=' && $count === 1) {
-            return $this->wrap($this->q->whereExists($base));
+            return $this->wrap($this->q->whereExists($base, $boolean));
         }
-        if (($op === '<' && $count === 1) || ($op === '=' && $count === 0)) {
-            return $this->wrap($this->q->whereNotExists($base));
+        if ($not) {
+            return $this->wrap($this->q->whereExists($base, $boolean, true));
         }
         if (!in_array($op, ['=', '<>', '!=', '<', '<=', '>', '>='], true)) {
             throw new \InvalidArgumentException("whereHas('$relation'): unknown operator $op");
         }
         $sub = $base->select(Db::raw('COUNT(*)'));
-        return $this->wrap($this->q->whereRaw('(' . $sub->toSql() . ") $op ?", [...$sub->getBindings(), $count]));
+        $sql = '(' . $sub->toSql() . ") $op ?";
+        $b = [...$sub->getBindings(), $count];
+        return $this->wrap($boolean === 'OR' ? $this->q->orWhereRaw($sql, $b) : $this->q->whereRaw($sql, $b));
     }
 
     public function has(string $relation, string $op = '>=', int $count = 1): ModelQuery
@@ -1777,9 +2160,19 @@ final class ModelQuery
         return $this->whereHas($relation, null, $op, $count);
     }
 
+    public function orHas(string $relation, string $op = '>=', int $count = 1): ModelQuery
+    {
+        return $this->orWhereHas($relation, null, $op, $count);
+    }
+
     public function doesntHave(string $relation): ModelQuery
     {
         return $this->whereHas($relation, null, '<', 1);
+    }
+
+    public function orDoesntHave(string $relation): ModelQuery
+    {
+        return $this->orWhereHas($relation, null, '<', 1);
     }
 
     public function whereDoesntHave(string $relation, ?\Closure $fn = null): ModelQuery
@@ -1787,34 +2180,124 @@ final class ModelQuery
         return $this->whereHas($relation, $fn, '<', 1);
     }
 
-    /** adds "<relation>_count" (a subquery) to every model: withCount('posts') — read it as $user->posts_count (kept with the relations, not saved) */
-    public function withCount(string ...$relations): ModelQuery
+    public function orWhereDoesntHave(string $relation, ?\Closure $fn = null): ModelQuery
     {
-        $cls = $this->model;
-        $q = $this->q->hasColumns() ? $this->q : $this->q->select($this->q->getTable() . '.*');
-        foreach ($relations as $relation) {
-            $info = $cls::relationInfo($relation);
-            if ($info === null || !in_array($info['kind'], ['many', 'one'], true)) {
-                throw new \LogicException("withCount('$relation'): only for hasMany / hasOne / morphMany relations");
-            }
-            $related = $info['related'];
-            $rt = $related::table();
-            $sub = ($info['query'] ?? $related::query())->whereColumn("$rt.{$info['foreignKey']}", '=', $this->q->getTable() . ".{$info['key']}");
-            $q = $q->selectSub($sub->toBase()->select(Db::raw('COUNT(*)')), $relation . '_count');
-        }
-        return $this->wrap($q);
+        return $this->orWhereHas($relation, $fn, '<', 1);
     }
 
-    /** @return list<Model> */
-    public function get(): array
+    /** whereHas() with one condition: whereRelation('comments', 'approved', true), whereRelation('posts', 'views', '>', 100) */
+    public function whereRelation(string $relation, string $col, mixed $op = null, mixed $val = "\0phpn:none"): ModelQuery
     {
-        $cls = $this->model;
+        return $this->whereHas($relation, fn (ModelQuery $q) => $q->where($col, $op, $val));
+    }
+
+    public function orWhereRelation(string $relation, string $col, mixed $op = null, mixed $val = "\0phpn:none"): ModelQuery
+    {
+        return $this->orWhereHas($relation, fn (ModelQuery $q) => $q->where($col, $op, $val));
+    }
+
+    /** whereHas() + with() with the same constraint: only rows that have matching related rows, and only those are loaded */
+    public function withWhereHas(string $relation, ?\Closure $fn = null): ModelQuery
+    {
+        return $this->whereHas($relation, $fn)->with([$relation => $fn]);
+    }
+
+    /**
+     * adds "<relation>_count" (a subquery) to every model: withCount('posts') — read it as $user->posts_count
+     * (kept with the relations, in toArray() / JSON, never saved); withCount(['posts' => fn ($q) => $q->where(...)]),
+     * withCount('posts as drafts_count'); every relation kind except morphTo
+     */
+    public function withCount(string|array ...$relations): ModelQuery
+    {
+        return $this->withAggregate($relations, 'count');
+    }
+
+    /** "<relation>_sum_<column>": withSum('orders', 'total') -> $user->orders_sum_total (null when there are none) */
+    public function withSum(string|array $relation, string $column): ModelQuery
+    {
+        return $this->withAggregate([$relation], 'sum', $column);
+    }
+
+    public function withAvg(string|array $relation, string $column): ModelQuery
+    {
+        return $this->withAggregate([$relation], 'avg', $column);
+    }
+
+    public function withMin(string|array $relation, string $column): ModelQuery
+    {
+        return $this->withAggregate([$relation], 'min', $column);
+    }
+
+    public function withMax(string|array $relation, string $column): ModelQuery
+    {
+        return $this->withAggregate([$relation], 'max', $column);
+    }
+
+    /** "<relation>_exists" (bool): withExists('comments') */
+    public function withExists(string|array ...$relations): ModelQuery
+    {
+        return $this->withAggregate($relations, 'exists');
+    }
+
+    /** a related aggregate per row as a subquery column: $fn count | sum | avg | min | max | exists */
+    public function withAggregate(array $relations, string $fn, string $column = '*'): ModelQuery
+    {
+        $fn = strtolower($fn);
+        if (!in_array($fn, ['count', 'sum', 'avg', 'min', 'max', 'exists'], true)) {
+            throw new \InvalidArgumentException("withAggregate(): unknown function $fn");
+        }
+        $q = $this->q->hasColumns() ? $this->q : $this->q->select($this->q->getTable() . '.*');
+        $aggs = $this->aggregates;
+        foreach (Model::normalizeRelations($relations) as $spec => $constraint) {
+            $name = (string)$spec;
+            $alias = '';
+            if (preg_match('/^(\S+)\s+as\s+(\w+)$/i', $name, $mm)) {
+                [$name, $alias] = [$mm[1], $mm[2]];
+            }
+            if ($alias === '') {
+                $snake = strtolower((string)preg_replace('/(?<=[a-z0-9])([A-Z])/', '_$1', $name));
+                $alias = match ($fn) {
+                    'count' => "{$snake}_count",
+                    'exists' => "{$snake}_exists",
+                    default => "{$snake}_{$fn}_" . str_replace(['.', '->'], '_', $column),
+                };
+            }
+            [$sub, $rt] = $this->relatedSubquery($name, $constraint, 'with' . ucfirst($fn));
+            $base = $sub->toBase();
+            if ($fn === 'exists') {
+                $inner = $base->select(Db::raw('1'));
+                $q = $q->selectRaw('CASE WHEN EXISTS (' . $inner->toSql() . ') THEN 1 ELSE 0 END AS ' . Query::wrapName($alias), $inner->getBindings());
+            } else {
+                $col = $column === '*' ? '*' : $base->col(str_contains($column, '.') ? $column : "$rt.$column");
+                $q = $q->selectSub($base->select(Db::raw(strtoupper($fn) . "($col)")), $alias);
+            }
+            $aggs[$alias] = match ($fn) {
+                'count' => 'int',
+                'exists' => 'bool',
+                'avg' => 'float',
+                default => 'mixed',
+            };
+        }
+        $c = $this->wrap($q);
+        $c->aggregates = $aggs;
+        return $c;
+    }
+
+    /** the models: a Collection (->all() for a plain array) */
+    public function get(): Collection
+    {
+        return new Collection($this->getModels());
+    }
+
+    /** @return list<Model> the models as a plain array, relations loaded */
+    public function getModels(): array
+    {
         $out = [];
         foreach ($this->scoped()->all() as $row) {
             $out[] = $this->make($row);
         }
         if ($this->eager && $out) {
-            Model::loadRelations($out, ...$this->eager);
+            Model::loadRelations($out, $this->eager);
         }
         return $out;
     }
@@ -1833,7 +2316,7 @@ final class ModelQuery
             $by[(string)($row[$col] ?? '')][] = $m;
         }
         if ($this->eager && $out) {
-            Model::loadRelations($out, ...$this->eager);
+            Model::loadRelations($out, $this->eager);
         }
         return [$out, $by];
     }
@@ -1841,18 +2324,38 @@ final class ModelQuery
     /**
      * one page of models plus the total: Task::latest()->paginate(page: 2, perPage: 20)
      * -> Paginator, JSON {"data": [...], "page": 2, "perPage": 20, "total": 45, "lastPage": 3}
-     * Two queries (COUNT + the page); page < 1 is page 1; a page after the last one has empty data.
+     * Two queries (COUNT + the page); page < 0 is page 1; a page after the last one has empty data.
+     * page 0 (the default): the current request's ?page= (1 outside a request), and the JSON gets links (withLinks()).
      */
-    public function paginate(int $page = 1, int $perPage = 20): Paginator
+    public function paginate(int $page = 0, int $perPage = 20): Paginator
     {
-        $page = max(1, $page);
+        [$page, $auto] = Paginator::resolvePage($page);
         $perPage = max(1, $perPage);
         $total = $this->scoped()->count();
-        $data = $total > ($page - 1) * $perPage ? $this->page($page, $perPage)->get() : [];
-        return new Paginator($data, $page, $perPage, $total);
+        $data = $total > ($page - 1) * $perPage ? $this->page($page, $perPage)->getModels() : [];
+        $p = new Paginator($data, $page, $perPage, $total);
+        return $auto ? $p->withLinks() : $p;
     }
 
-    public function all(): array
+    /**
+     * a page without the total (no COUNT query — one query for perPage + 1 rows): "previous / next" pagers, infinite lists
+     * -> SimplePaginator, JSON {"data": [...], "page": 2, "perPage": 20, "hasMore": true}; page 0: as paginate()
+     */
+    public function simplePaginate(int $page = 0, int $perPage = 20): SimplePaginator
+    {
+        [$page, $auto] = Paginator::resolvePage($page);
+        $perPage = max(1, $perPage);
+        $items = $this->limit($perPage + 1, ($page - 1) * $perPage)->getModels();
+        $more = count($items) > $perPage;
+        if ($more) {
+            array_pop($items);
+        }
+        $p = new SimplePaginator($items, $page, $perPage, $more);
+        return $auto ? $p->withLinks() : $p;
+    }
+
+    /** the same as get() */
+    public function all(): Collection
     {
         return $this->get();
     }
@@ -1865,7 +2368,7 @@ final class ModelQuery
         }
         $m = $this->make($row);
         if ($this->eager) {
-            Model::loadRelations([$m], ...$this->eager);
+            Model::loadRelations([$m], $this->eager);
         }
         return $m;
     }
@@ -2038,7 +2541,7 @@ final class ModelQuery
     {
         $q = $this->q->hasOrders() ? $this : $this->orderBy($this->q->getTable() . '.id');
         for ($page = 1; ; $page++) {
-            $models = $q->page($page, $size)->get();
+            $models = $q->page($page, $size)->getModels();
             if (!$models) {
                 return true;
             }
@@ -2060,7 +2563,7 @@ final class ModelQuery
             if ($last !== null) {
                 $q = $q->where($col, '>', $last);
             }
-            $models = $q->limit($size)->get();
+            $models = $q->limit($size)->getModels();
             if (!$models) {
                 return true;
             }
@@ -2079,7 +2582,7 @@ final class ModelQuery
     {
         $q = $this->q->hasOrders() ? $this : $this->orderBy($this->q->getTable() . '.id');
         for ($page = 1; ; $page++) {
-            $models = $q->page($page, $size)->get();
+            $models = $q->page($page, $size)->getModels();
             foreach ($models as $m) {
                 yield $m;
             }
@@ -2098,7 +2601,7 @@ final class ModelQuery
             if ($last !== null) {
                 $q = $q->where($col, '>', $last);
             }
-            $models = $q->limit($size)->get();
+            $models = $q->limit($size)->getModels();
             foreach ($models as $m) {
                 yield $m;
             }
@@ -2125,7 +2628,7 @@ final class ModelQuery
     /** keyset pagination of models: Post::latest()->cursorPaginate(20, $cursor) — see CursorPaginator */
     public function cursorPaginate(int $perPage = 20, ?string $cursor = null): CursorPaginator
     {
-        return CursorPaginator::run($this, max(1, $perPage), $cursor, fn (ModelQuery $q) => $q->get());
+        return CursorPaginator::run($this, max(1, $perPage), $cursor, fn (ModelQuery $q) => $q->getModels());
     }
 }
 
@@ -2196,26 +2699,32 @@ final class Pivot implements \JsonSerializable
 }
 
 /**
- * one page of results: Task::latest()->paginate(page: 2, perPage: 20), db()->tasks->paginate(2)
- * JSON (a controller can return it): {"data": [...], "page": 2, "perPage": 20, "total": 45, "lastPage": 3}
+ * what the paginators share: the page's items ($p->data — models or rows), foreach / count(), links, through()
  */
-final class Paginator implements \JsonSerializable
+abstract class BasePaginator implements \JsonSerializable, \IteratorAggregate, \Countable
 {
-    public int $lastPage;
     /** withLinks() / withPath(): the URL path the page links point at ('' — no links in the JSON) */
     public string $path = '';
-    /** query parameters kept in the links (besides page) */
+    /** query parameters kept in the links (besides the page / cursor) */
     public array $query = [];
 
     /** @param list<mixed> $data models (ModelQuery) or rows (Query) of this page */
-    public function __construct(public array $data, public int $page, public int $perPage, public int $total)
+    public function __construct(public array $data)
     {
-        $this->lastPage = max(1, (int)ceil($total / max(1, $perPage)));
     }
 
-    public function hasMore(): bool
+    /** the page number for paginate(0): the current request's ?page= ([page, true]) — 1 outside a request; a given page: [max(1, page), false] */
+    public static function resolvePage(int $page, string $name = 'page'): array
     {
-        return $this->page < $this->lastPage;
+        if ($page !== 0) {
+            return [max(1, $page), false];
+        }
+        $r = RequestContext::$request;
+        if ($r === null) {
+            return [1, false];
+        }
+        $v = $r->query[$name] ?? '1';
+        return [is_numeric($v) ? max(1, (int)$v) : 1, true];
     }
 
     /** items on this page */
@@ -2224,11 +2733,51 @@ final class Paginator implements \JsonSerializable
         return count($this->data);
     }
 
-    /** adds from / to / links (first, last, prev, next) to the JSON: ->withPath('/api/tasks', ['q' => 'x']) */
+    public function getIterator(): \Iterator
+    {
+        foreach ($this->data as $k => $v) {
+            yield $k => $v;
+        }
+    }
+
+    /** the items of this page (a plain array) */
+    public function items(): array
+    {
+        return $this->data;
+    }
+
+    /** the items of this page as a Collection */
+    public function getCollection(): Collection
+    {
+        return new Collection($this->data);
+    }
+
+    public function isEmpty(): bool
+    {
+        return !$this->data;
+    }
+
+    public function isNotEmpty(): bool
+    {
+        return (bool)$this->data;
+    }
+
+    /** replaces every item with $fn($item) (e.g. an API resource or a summary array); returns the paginator */
+    public function through(\Closure $fn): static
+    {
+        $out = [];
+        foreach ($this->data as $k => $v) {
+            $out[$k] = $fn($v, $k);
+        }
+        $this->data = $out;
+        return $this;
+    }
+
+    /** adds links to the JSON: ->withPath('/api/tasks', ['q' => 'x']) (the page / cursor parameter is replaced) */
     public function withPath(string $path, array $query = []): static
     {
         $this->path = $path;
-        unset($query['page']);
+        unset($query[$this->pageParam()]);
         $this->query = $query;
         return $this;
     }
@@ -2240,6 +2789,109 @@ final class Paginator implements \JsonSerializable
         return $this->withPath($r !== null ? $r->path : '/', $r !== null ? $r->query : []);
     }
 
+    /** adds query parameters to the links: ->appends(['sort' => 'name']) */
+    public function appends(array $query): static
+    {
+        unset($query[$this->pageParam()]);
+        $this->query = $query + $this->query;
+        return $this;
+    }
+
+    /** 'page' or 'cursor' */
+    abstract protected function pageParam(): string;
+
+    abstract public function previousPageUrl(): ?string;
+
+    abstract public function nextPageUrl(): ?string;
+
+    abstract public function toArray(): array;
+
+    public function jsonSerialize(): mixed
+    {
+        return $this->toArray();
+    }
+
+    /** the items as JSON-ready arrays */
+    protected function dataArray(): array
+    {
+        $out = [];
+        foreach ($this->data as $item) {
+            $out[] = $item instanceof Model ? $item->toArray() : ($item instanceof \JsonSerializable ? $item->jsonSerialize() : $item);
+        }
+        return $out;
+    }
+
+    /** a link of the HTML pager */
+    protected static function linkHtml(?string $url, string $label, string $rel = ''): string
+    {
+        $label = htmlspecialchars($label, ENT_QUOTES);
+        if ($url === null) {
+            return '<span class="disabled" aria-disabled="true">' . $label . '</span>';
+        }
+        return '<a href="' . htmlspecialchars($url, ENT_QUOTES) . '"' . ($rel !== '' ? ' rel="' . $rel . '"' : '') . '>' . $label . '</a>';
+    }
+
+    /**
+     * an HTML pager for server views: {$posts->links() nofilter} — <nav class="pagination"> with previous / next
+     * (and page numbers for paginate()); empty when everything fits on one page
+     */
+    public function links(string $prev = '‹ Previous', string $next = 'Next ›'): string
+    {
+        if ($this->previousPageUrl() === null && $this->nextPageUrl() === null) {
+            return '';
+        }
+        return '<nav class="pagination" aria-label="Pagination">' . self::linkHtml($this->previousPageUrl(), $prev, 'prev')
+            . ' ' . self::linkHtml($this->nextPageUrl(), $next, 'next') . '</nav>';
+    }
+}
+
+/**
+ * one page of results: Task::latest()->paginate(page: 2, perPage: 20), db()->tasks->paginate(2)
+ * JSON (a controller can return it): {"data": [...], "page": 2, "perPage": 20, "total": 45, "lastPage": 3}
+ * foreach ($page as $task), count($page), $page->links() (HTML), ->through(fn ($t) => ...) work too.
+ */
+final class Paginator extends BasePaginator
+{
+    public int $lastPage;
+
+    /** @param list<mixed> $data models (ModelQuery) or rows (Query) of this page */
+    public function __construct(array $data, public int $page, public int $perPage, public int $total)
+    {
+        parent::__construct($data);
+        $this->lastPage = max(1, (int)ceil($total / max(1, $perPage)));
+    }
+
+    protected function pageParam(): string
+    {
+        return 'page';
+    }
+
+    public function hasMore(): bool
+    {
+        return $this->page < $this->lastPage;
+    }
+
+    public function hasMorePages(): bool
+    {
+        return $this->hasMore();
+    }
+
+    /** more than one page */
+    public function hasPages(): bool
+    {
+        return $this->lastPage > 1;
+    }
+
+    public function onFirstPage(): bool
+    {
+        return $this->page <= 1;
+    }
+
+    public function onLastPage(): bool
+    {
+        return $this->page >= $this->lastPage;
+    }
+
     /** the URL of page $n (null outside 1..lastPage) */
     public function url(int $n): ?string
     {
@@ -2247,6 +2899,16 @@ final class Paginator implements \JsonSerializable
             return null;
         }
         return ($this->path !== '' ? $this->path : '') . '?' . http_build_query($this->query + ['page' => $n]);
+    }
+
+    public function previousPageUrl(): ?string
+    {
+        return $this->page > 1 ? $this->url(min($this->page - 1, $this->lastPage)) : null;
+    }
+
+    public function nextPageUrl(): ?string
+    {
+        return $this->url($this->page + 1);
     }
 
     /** number of the first / last item on this page (0 when the page is empty) */
@@ -2260,13 +2922,37 @@ final class Paginator implements \JsonSerializable
         return $this->data ? ($this->page - 1) * $this->perPage + count($this->data) : 0;
     }
 
+    /** previous, the page numbers around this one ($onEachSide), first / last and next; "…" for the gaps */
+    public function links(string $prev = '‹ Previous', string $next = 'Next ›', int $onEachSide = 2): string
+    {
+        if ($this->lastPage <= 1) {
+            return '';
+        }
+        $parts = [self::linkHtml($this->previousPageUrl(), $prev, 'prev')];
+        $lo = max(1, $this->page - $onEachSide);
+        $hi = min($this->lastPage, $this->page + $onEachSide);
+        if ($lo > 1) {
+            $parts[] = self::linkHtml($this->url(1), '1');
+            if ($lo > 2) {
+                $parts[] = '<span class="gap">…</span>';
+            }
+        }
+        for ($n = $lo; $n <= $hi; $n++) {
+            $parts[] = $n === $this->page ? '<span aria-current="page">' . $n . '</span>' : self::linkHtml($this->url($n), (string)$n);
+        }
+        if ($hi < $this->lastPage) {
+            if ($hi < $this->lastPage - 1) {
+                $parts[] = '<span class="gap">…</span>';
+            }
+            $parts[] = self::linkHtml($this->url($this->lastPage), (string)$this->lastPage);
+        }
+        $parts[] = self::linkHtml($this->nextPageUrl(), $next, 'next');
+        return '<nav class="pagination" aria-label="Pagination">' . implode(' ', $parts) . '</nav>';
+    }
+
     public function toArray(): array
     {
-        $data = [];
-        foreach ($this->data as $item) {
-            $data[] = $item instanceof Model ? $item->toArray() : $item;
-        }
-        $out = ['data' => $data, 'page' => $this->page, 'perPage' => $this->perPage, 'total' => $this->total, 'lastPage' => $this->lastPage];
+        $out = ['data' => $this->dataArray(), 'page' => $this->page, 'perPage' => $this->perPage, 'total' => $this->total, 'lastPage' => $this->lastPage];
         if ($this->path !== '') {
             $out['from'] = $this->from();
             $out['to'] = $this->to();
@@ -2274,10 +2960,75 @@ final class Paginator implements \JsonSerializable
         }
         return $out;
     }
+}
 
-    public function jsonSerialize(): mixed
+/**
+ * a page without the total: Post::latest()->simplePaginate(page: 2, perPage: 20) — one query (perPage + 1 rows), no COUNT
+ * JSON: {"data": [...], "page": 2, "perPage": 20, "hasMore": true} (+ from, to, links prev / next with withLinks())
+ */
+final class SimplePaginator extends BasePaginator
+{
+    /** @param list<mixed> $data models or rows of this page */
+    public function __construct(array $data, public int $page, public int $perPage, public bool $more)
     {
-        return $this->toArray();
+        parent::__construct($data);
+    }
+
+    protected function pageParam(): string
+    {
+        return 'page';
+    }
+
+    public function hasMore(): bool
+    {
+        return $this->more;
+    }
+
+    public function hasMorePages(): bool
+    {
+        return $this->more;
+    }
+
+    public function onFirstPage(): bool
+    {
+        return $this->page <= 1;
+    }
+
+    /** the URL of page $n (null for n < 1) */
+    public function url(int $n): ?string
+    {
+        return $n < 1 ? null : $this->path . '?' . http_build_query($this->query + ['page' => $n]);
+    }
+
+    public function previousPageUrl(): ?string
+    {
+        return $this->page > 1 ? $this->url($this->page - 1) : null;
+    }
+
+    public function nextPageUrl(): ?string
+    {
+        return $this->more ? $this->url($this->page + 1) : null;
+    }
+
+    public function from(): int
+    {
+        return $this->data ? ($this->page - 1) * $this->perPage + 1 : 0;
+    }
+
+    public function to(): int
+    {
+        return $this->data ? ($this->page - 1) * $this->perPage + count($this->data) : 0;
+    }
+
+    public function toArray(): array
+    {
+        $out = ['data' => $this->dataArray(), 'page' => $this->page, 'perPage' => $this->perPage, 'hasMore' => $this->more];
+        if ($this->path !== '') {
+            $out['from'] = $this->from();
+            $out['to'] = $this->to();
+            $out['links'] = ['prev' => $this->previousPageUrl(), 'next' => $this->nextPageUrl()];
+        }
+        return $out;
     }
 }
 
@@ -2287,13 +3038,26 @@ final class Paginator implements \JsonSerializable
  * No COUNT and no OFFSET: fast on big tables and stable while rows are added. The order comes from the query's
  * orderBy() columns (default: id); the last column should be unique (add ->orderBy('id') after a non-unique one).
  */
-final class CursorPaginator implements \JsonSerializable
+final class CursorPaginator extends BasePaginator
 {
-    public string $path = '';
-    public array $query = [];
-
-    public function __construct(public array $data, public int $perPage, public ?string $nextCursor, public ?string $prevCursor)
+    public function __construct(array $data, public int $perPage, public ?string $nextCursor, public ?string $prevCursor)
     {
+        parent::__construct($data);
+    }
+
+    protected function pageParam(): string
+    {
+        return 'cursor';
+    }
+
+    public function previousPageUrl(): ?string
+    {
+        return $this->link($this->prevCursor);
+    }
+
+    public function nextPageUrl(): ?string
+    {
+        return $this->link($this->nextCursor);
     }
 
     /** @param Query|ModelQuery $q */
@@ -2381,24 +3145,9 @@ final class CursorPaginator implements \JsonSerializable
         return $this->nextCursor !== null;
     }
 
-    public function count(): int
+    public function hasMorePages(): bool
     {
-        return count($this->data);
-    }
-
-    /** adds links (next, prev) to the JSON: ->withPath('/api/posts') */
-    public function withPath(string $path, array $query = []): static
-    {
-        $this->path = $path;
-        unset($query['cursor']);
-        $this->query = $query;
-        return $this;
-    }
-
-    public function withLinks(): static
-    {
-        $r = RequestContext::$request;
-        return $this->withPath($r !== null ? $r->path : '/', $r !== null ? $r->query : []);
+        return $this->nextCursor !== null;
     }
 
     private function link(?string $cursor): ?string
@@ -2408,20 +3157,11 @@ final class CursorPaginator implements \JsonSerializable
 
     public function toArray(): array
     {
-        $data = [];
-        foreach ($this->data as $item) {
-            $data[] = $item instanceof Model ? $item->toArray() : $item;
-        }
-        $out = ['data' => $data, 'perPage' => $this->perPage, 'nextCursor' => $this->nextCursor, 'prevCursor' => $this->prevCursor, 'hasMore' => $this->hasMore()];
+        $out = ['data' => $this->dataArray(), 'perPage' => $this->perPage, 'nextCursor' => $this->nextCursor, 'prevCursor' => $this->prevCursor, 'hasMore' => $this->hasMore()];
         if ($this->path !== '') {
             $out['links'] = ['prev' => $this->link($this->prevCursor), 'next' => $this->link($this->nextCursor)];
         }
         return $out;
-    }
-
-    public function jsonSerialize(): mixed
-    {
-        return $this->toArray();
     }
 }
 

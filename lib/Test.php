@@ -80,7 +80,7 @@ final class Expectation
 
     public function toBeEmpty(): Expectation
     {
-        return $this->check(empty($this->value), 'to be empty');
+        return $this->check($this->value instanceof \Countable ? count($this->value) === 0 : empty($this->value), 'to be empty');
     }
 
     public function toBeGreaterThan(int|float $v): Expectation
@@ -100,13 +100,14 @@ final class Expectation
 
     public function toHaveCount(int $n): Expectation
     {
-        return $this->check(is_array($this->value) && count($this->value) === $n, "to have $n items");
+        return $this->check((is_array($this->value) || $this->value instanceof \Countable) && count($this->value) === $n, "to have $n items");
     }
 
     public function toContain(mixed $v): Expectation
     {
         $ok = is_array($this->value) ? in_array($v, $this->value, true)
-            : (is_string($this->value) && is_string($v) && str_contains($this->value, $v));
+            : ($this->value instanceof \Traversable ? in_array($v, iterator_to_array($this->value, false), true)
+            : (is_string($this->value) && is_string($v) && str_contains($this->value, $v)));
         return $this->check($ok, 'to contain ' . show($v));
     }
 

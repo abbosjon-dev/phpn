@@ -11,9 +11,10 @@ class PageController
 {
     public function home(): Response
     {
+        $tasks = Task::ownedBy(auth()->id())->latest()->get(); // a Phpn\Collection: the open count needs no second query
         return view('web/Home', [
-            'tasks' => Task::where('user_id', auth()->id())->latest()->get(),
-            'remaining' => Task::where('user_id', auth()->id())->where('done', false)->count(),
+            'tasks' => $tasks,
+            'remaining' => $tasks->where('done', false)->count(),
             'user' => auth()->user()?->name ?? '',
         ]);
     }
