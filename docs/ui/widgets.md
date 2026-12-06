@@ -8,6 +8,10 @@ Flags are written without a value: `{button primary full}`. Every widget accepts
 `label` (the name screen readers announce, see [Accessibility](accessibility.md)) and `dir` (`rtl` / `ltr`, see
 [Right to left](rtl.md)).
 
+Their look can also come from a stylesheet: `styles.php` maps selectors (`card.task`, `.meta`, `row > button`) to
+properties, with `:hover`/`:pressed` states, `@dark`, `@md` breakpoints and Tailwind-like utility classes
+(`class="p-4 rounded-lg"`). See [Styles](styles.md).
+
 ## Layout
 
 | Widget | Attributes |
@@ -233,7 +237,8 @@ page on four route tabs: **Basics** (text, buttons, icons, progress, images, emp
 **Inputs** (fields, checkbox, toggle, segmented, dropdown, slider, date picker, a validated form), **Overlays**
 (dialog, bottom sheets including a scrolling one and one with a 500-row list, toast, tabs) and **Lists** (1,000
 virtual rows with pull to refresh, swipe to delete, a grid and a detail page). The **More** tab on the Overlays page
-opens text areas with context menus, a reorderable list with drag and drop, and a right-to-left page.
+opens text areas with context menus, a reorderable list with drag and drop, a right-to-left page and a **Styles**
+page (a stylesheet with states, breakpoints and utility classes, see [Styles](styles.md)).
 
 ```bash
 phpn run examples/gallery

@@ -22,7 +22,8 @@ use Phpn\CompileError;
  *
  * The bootstrap runs before the entry file:
  *  - all:    .env loading (Phpn\Env) and config/*.php registration (Phpn\Config), when the project has them
- *  - app:    views/ (except web/) are included, the page registry (View::$pages) is filled
+ *  - app:    styles.php / styles/*.php (Phpn\View\Style), views/ (except web/) are included, the page registry
+ *            (View::$pages) is filled
  *  - server: views/web is included, the HTML template registry (Site::$views), controller handlers (Site::$handlers),
  *            middleware classes (Site::$middleware), then routes/web.php and routes/api.php (Phpn\Route)
  *  - both:   lang/*.json translations
@@ -70,6 +71,8 @@ final class Bootstrap
         $proj = new Project(is_dir($views) ? $views : $base, $base);
         $code = "<?php\n// phpn bootstrap ($kind) — auto-generated\n" . self::config($base);
         if ($kind === 'app') {
+            // styles.php, styles/*.php: checked and compiled now, loaded before main.php runs (custom theme colors)
+            $code .= Styles::bootstrap($base);
             foreach ($proj->tpl as $key => $info) {
                 if (!str_starts_with($key, 'web/')) {
                     $code .= 'require_once ' . var_export($info['path'], true) . ";\n";

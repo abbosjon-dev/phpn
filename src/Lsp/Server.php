@@ -1111,8 +1111,14 @@ final class Server
         if ($doc['lang'] === 'tpl') {
             return ['isIncomplete' => false, 'items' => $this->tplCompletion($doc, $offset)];
         }
-        $s = $this->scanner($uri);
         $before = substr($doc['text'], max(0, $offset - 300), min(300, $offset));
+        if (basename($doc['path']) === 'styles.php' || basename(dirname($doc['path'])) === 'styles') {
+            $items = $this->styleSheetCompletion($before);
+            if ($items !== null) {
+                return ['isIncomplete' => false, 'items' => $items];
+            }
+        }
+        $s = $this->scanner($uri);
         return ['isIncomplete' => false, 'items' => $this->phpCompletion($s, $offset, $before, null, true)];
     }
 
@@ -1594,8 +1600,14 @@ final class Server
             }
             return $this->phpCompletion($s, $local, $before, preg_match('/(->|::)\s*\w*$/', $before) ? $vars : null, false);
         }
-        $ctx = $tpl->context($offset);
         $views = $tpl->viewsDir();
+        // inside class="...": stylesheet classes and utility classes
+        $before = substr($doc['text'], max(0, $offset - 300), min(300, $offset));
+        if (preg_match('/\{[A-Za-z_]\w*[^{}]*\bclass=(["\'])([^"\'{}]*)$/', $before, $cm)) {
+            preg_match('/[\w:.\-]*$/', $cm[2], $pm);
+            return self::filter($this->styleClassItems(dirname($views)), $pm[0]);
+        }
+        $ctx = $tpl->context($offset);
         $items = [];
         switch ($ctx['kind']) {
             case 'tag':
@@ -1644,6 +1656,103 @@ final class Server
                 return $items;
         }
         return [];
+    }
+
+    /** the stylesheet of the project at $base (null: none, or it does not compile) */
+    private function stylesheet(string $base): ?array
+    {
+        try {
+            return \Phpn\Dialect\Styles::compile($base);
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /** completion items for class="...": the project's classes (with their rules) and a sample of utility classes */
+    private function styleClassItems(string $base): array
+    {
+        $items = [];
+        $sheet = $this->stylesheet($base);
+        foreach (array_keys($sheet['classes'] ?? []) as $c) {
+            $items[] = $this->item((string)$c, 'const', 'class (styles.php)', $this->classDoc($base, (string)$c));
+        }
+        foreach (self::UTILITIES as $u => $what) {
+            $items[] = $this->item($u, 'keyword', "utility: $what", null);
+        }
+        return $items;
+    }
+
+    /** utility classes offered by completion (the full set: docs/ui/styles.md) */
+    private const UTILITIES = ['p-4' => 'padding 16', 'px-4' => 'padding left/right 16', 'py-2' => 'padding top/bottom 8',
+        'm-2' => 'margin 8', 'mt-2' => 'margin top 8', 'mb-2' => 'margin bottom 8', 'gap-2' => 'gap 8', 'gap-4' => 'gap 16',
+        'w-24' => 'width 96', 'h-12' => 'height 48', 'max-w-96' => 'max width 384',
+        'rounded' => 'radius 8', 'rounded-lg' => 'radius 12', 'rounded-xl' => 'radius 16', 'rounded-full' => 'pill',
+        'shadow' => 'elevation 2', 'shadow-md' => 'elevation 3', 'shadow-none' => 'no shadow', 'border' => 'border',
+        'bg-surface' => 'background', 'bg-primary' => 'background', 'bg-primary-soft' => 'background', 'text-muted' => 'text color',
+        'text-primary' => 'text color', 'text-danger' => 'text color', 'text-xs' => 'size 12', 'text-sm' => 'size 13',
+        'text-lg' => 'size 16', 'text-xl' => 'size 20', 'text-2xl' => 'size 24', 'text-center' => 'text alignment',
+        'font-medium' => 'weight 500', 'font-semibold' => 'weight 600', 'font-bold' => 'weight 700',
+        'opacity-50' => 'opacity 0.5', 'hidden' => 'hidden', 'flex' => 'shown', 'flex-row' => 'direction row',
+        'flex-col' => 'direction column', 'grow' => 'grow', 'items-center' => 'align center', 'justify-between' => 'justify',
+        'leading-relaxed' => 'line height 1.65', 'tracking-wide' => 'letter spacing 0.5',
+        'sm:' => 'from 640 dp', 'md:' => 'from 768 dp', 'lg:' => 'from 1024 dp', 'dark:' => 'dark mode', 'hover:' => 'mouse over',
+        'pressed:' => 'pointer down'];
+
+    /** markdown: the rules of the stylesheet that name class $c */
+    private function classDoc(string $base, string $c): ?string
+    {
+        $sheet = $this->stylesheet($base);
+        $out = [];
+        foreach ($sheet['rules'] ?? [] as [$sel, $conds, $decls]) {
+            $names = [];
+            foreach ($sel as [, $cls]) {
+                $names = array_merge($names, $cls);
+            }
+            if (!in_array($c, $names, true)) {
+                continue;
+            }
+            $text = implode('', array_map(fn ($p) => ($p[2] === '>' ? ' > ' : ($p[2] === ' ' ? ' ' : '')) . $p[0] . ($p[1] ? '.' . implode('.', $p[1]) : ''), $sel));
+            foreach ($conds as $k => $v) {
+                $text .= $k === 'bp' ? " @$v" : ($k === 'dark' ? ' @dark' : " :$k");
+            }
+            $out[] = '`' . $text . '` ' . implode(', ', array_map(fn ($k, $v) => "$k: " . var_export($v, true), array_keys($decls), $decls));
+        }
+        if (!$out) {
+            $u = \Phpn\View\StyleRules::utility($c, $sheet['colors'] ?? []);
+            if ($u === null) {
+                return null;
+            }
+            return 'utility class: ' . implode(', ', array_map(fn ($k, $v) => "$k: " . var_export($v, true), array_keys($u[1]), $u[1]))
+                . ($u[0] ? ' (' . implode(', ', array_map(fn ($k, $v) => $k === 'bp' ? "@$v" : $k, array_keys($u[0]), $u[0])) . ')' : '');
+        }
+        return implode("\n\n", $out);
+    }
+
+    /** styles.php / styles/*.php: properties, states and breakpoints as array keys */
+    private function styleSheetCompletion(string $before): ?array
+    {
+        if (!preg_match('/[\'"]([\w:@]*)$/', $before, $m)) {
+            return null;
+        }
+        $items = [];
+        foreach (\Phpn\View\StyleRules::PROPS as $prop => $type) {
+            $items[] = $this->item($prop, 'prop', "style property: $type", null);
+        }
+        foreach (\Phpn\View\StyleRules::STATES as $st) {
+            $items[] = $this->item(":$st", 'keyword', 'state variant', null);
+        }
+        foreach (\Phpn\View\StyleRules::BREAKPOINTS as $bp => $w) {
+            $items[] = $this->item("@$bp", 'keyword', "breakpoint: from $w dp", null);
+        }
+        $items[] = $this->item('@dark', 'keyword', 'dark mode variant', null);
+        $items[] = $this->item('@tokens', 'keyword', 'custom colors: name => #RRGGBB or [light, dark]', null);
+        $out = [];
+        foreach ($items as $it) {
+            if ($m[1] === '' || str_starts_with($it['label'], $m[1])) {
+                $out[] = $it;
+            }
+        }
+        return $out;
     }
 
     private function tplWordAt(string $text, int $offset): array
@@ -1779,6 +1888,14 @@ final class Server
 
     private function tplHover(array $doc, int $offset): ?array
     {
+        // a class name inside class="...": its rules
+        $text = $doc['text'];
+        $before = substr($text, max(0, $offset - 300), min(300, $offset));
+        if (preg_match('/\{[A-Za-z_]\w*[^{}]*\bclass=(["\'])([^"\'{}]*)$/', $before) && preg_match('/[\w:.\-]*$/', $before, $a)
+            && preg_match('/^[\w:.\-]*/', substr($text, $offset), $b) && ($cls = $a[0] . $b[0]) !== '') {
+            $md = $this->classDoc(dirname((new Tpl($doc['path'], $text))->viewsDir()), $cls);
+            return $md === null ? null : ['contents' => ['kind' => 'markdown', 'value' => "class `$cls`\n\n" . $md]];
+        }
         $t = $this->tplTarget($doc, $offset);
         if ($t === null) {
             return null;

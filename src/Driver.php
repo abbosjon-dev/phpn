@@ -67,7 +67,7 @@ final class Driver
             'libs' => ['-lmariadb'], 'cflags' => ['-I/usr/include/mariadb'], 'requires' => ['pdo'], 'native_only' => true],
         // projects (main.php/server.php + views/*.tpl): common helpers, declarative UI, server + database
         'kit' => ['title' => 'phpn kit', 'detect' => '/\\b(filter|remove_where|group_by)\\s*\\(/', 'lib' => ['lib/kit.php'], 'requires' => ['loop']],
-        'view' => ['title' => 'declarative UI (.tpl)', 'detect' => '/Phpn\\\\(View|App|Store)\\b|\\bextends\\s+Store\\b/', 'lib' => ['lib/View.php', 'lib/App.php', 'lib/kit_view.php'],
+        'view' => ['title' => 'declarative UI (.tpl)', 'detect' => '/Phpn\\\\(View|App|Store)\\b|\\bextends\\s+Store\\b/', 'lib' => ['lib/View.php', 'lib/Style.php', 'lib/StyleRules.php', 'lib/App.php', 'lib/kit_view.php'],
             'requires' => ['ui', 'kit', 'url', 'i18n']],
         'web' => ['title' => 'db() and server helpers', 'detect' => '/Phpn\\\\(Web|Server|Model|Migration|FormRequest|Schema|Blueprint|Factory|Seeder|Auth|Mail|Route)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Model.php', 'lib/Schema.php', 'lib/Factory.php', 'lib/Server.php', 'lib/Auth.php', 'lib/kit_web.php', 'lib/Mail.php', 'lib/AuthExtra.php', 'lib/kit_auth.php'],
             'requires' => ['http', 'kit', 'pdo', 'pdo_sqlite', 'password']],

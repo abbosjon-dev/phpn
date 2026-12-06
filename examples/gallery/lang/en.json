@@ -138,5 +138,29 @@
     "layout": "Mirrored layout",
     "mixed": "Left to right inside",
     "ltr_row": "This row stays left to right"
+  },
+  "styles": {
+    "open": "Styles and themes",
+    "title": "Styles",
+    "states": "States",
+    "states_help": "Hover, press and select a plan: colors come from styles.php (:hover, :pressed, :selected) and fade in.",
+    "solo": "Solo",
+    "team": "Team",
+    "company": "Company",
+    "continue": "Continue",
+    "disabled": "Disabled",
+    "responsive": "Breakpoints",
+    "phone": "Phone width: the cards stack. From 768 dp (@md) they sit side by side.",
+    "wide": "Wide window (@md and up): the cards sit side by side.",
+    "tasks": "Tasks",
+    "projects": "Projects",
+    "people": "People",
+    "utilities": "Utility classes",
+    "new": "NEW",
+    "late": "LATE",
+    "draft": "Draft",
+    "banner": "Custom colors",
+    "banner_text": "brand and brand_soft are tokens from styles.php; the text inherits the banner's color.",
+    "inline": "Inline attributes always win over styles: {text size=12} keeps 12 whatever the stylesheet says."
   }
 }

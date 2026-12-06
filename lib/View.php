@@ -91,6 +91,8 @@ final class View
     {
         $w = self::inst($cls, $key);
         $w->set($p, $kids);
+        $w->tag = Style::TAGS[$cls] ?? '';
+        $w->inl = $w->currentProps();
         return $w;
     }
 
@@ -170,7 +172,9 @@ abstract class Component
         if (count($kids) === 1) {
             return $kids[0];
         }
-        return View::w(Column::class, $key . '#root', ['gap' => 0], $kids);
+        $w = View::w(Column::class, $key . '#root', ['gap' => 0], $kids);
+        $w->tag = ''; // not a template element: selectors do not see it
+        return $w;
     }
 }
 
@@ -426,6 +430,25 @@ final class Form
 /** App theme: a few base colors are given, the rest (hover, soft background...) are derived */
 final class ThemeData
 {
+    /** @var array<string, int> custom color tokens: name => palette index (16 ...) */
+    public static array $names = [];
+    /** @var array<string, array{0: int, 1: ?int}> default light and dark values of custom tokens (styles.php '@tokens') */
+    public static array $defaults = [];
+    const BUILTIN = ['bg', 'surface', 'text', 'muted', 'border', 'primary', 'danger', 'success', 'on_primary'];
+
+    /** a custom color token (also usable as color=name, bg-name ...): its palette slot and default values */
+    public static function token(string $name, mixed $light, mixed $dark = null): void
+    {
+        self::$names[$name] ??= 16 + count(self::$names);
+        self::$defaults[$name] = [color($light), $dark !== null ? color($dark) : null];
+    }
+
+    /** dark value of a custom color that has none: pale tints become tinted dark surfaces, other colors get a little lighter */
+    private static function darken(int $c): int
+    {
+        return self::luminance($c) > 0.6 ? Theme::mix(0x161B2E, $c, 0.18) : Theme::mix($c, 0xFFFFFF, 0.22);
+    }
+
     public array $c = [];
     public float $radius = 12;
     public string $font = '';
@@ -438,6 +461,9 @@ final class ThemeData
             'bg' => $base[0], 'surface' => $base[1], 'text' => $base[2], 'muted' => $base[3], 'border' => $base[4],
             'primary' => $base[5], 'danger' => $base[8], 'success' => $base[9], 'on_primary' => $base[10],
         ];
+        foreach (self::$defaults as $name => [$light, $darkC]) {
+            $this->c[$name] = $dark ? ($darkC ?? self::darken($light)) : $light;
+        }
         $this->apply($v);
         if (!isset($v['on_primary'])) {
             $this->c['on_primary'] = self::onColor($this->c['primary']);
@@ -473,6 +499,9 @@ final class ThemeData
             } elseif ($k === 'font') {
                 $this->font = (string)$val;
             } else {
+                if (!in_array($k, self::BUILTIN, true) && !isset(self::$names[$k])) {
+                    self::$names[$k] = 16 + count(self::$names); // a custom token: Theme(brand: '#0EA5E9')
+                }
                 $this->c[$k] = color($val);
             }
         }
@@ -492,6 +521,11 @@ final class ThemeData
         $t = new ThemeData([], true);
         $t->c['primary'] = Theme::mix($this->c['primary'], 0xFFFFFF, 0.22);
         $t->c['on_primary'] = self::onColor($t->c['primary']);
+        foreach (self::$names as $name => $i) {
+            if (isset($this->c[$name]) && !isset(self::$defaults[$name][1])) {
+                $t->c[$name] = self::darken($this->c[$name]);
+            }
+        }
         $t->radius = $this->radius;
         $t->font = $this->font;
         return $t;
@@ -509,7 +543,7 @@ final class ThemeData
         $c = $this->c;
         $dark = $this->isDark();
         $mix = fn (int $a, int $b, float $t) => Theme::mix($a, $b, $t);
-        return [
+        $out = [
             $c['bg'], $c['surface'], $c['text'], $c['muted'], $c['border'], $c['primary'],
             $mix($c['primary'], $dark ? 0xFFFFFF : 0x000000, 0.15),
             $mix($c['surface'], $c['primary'], $dark ? 0.18 : 0.08),
@@ -520,6 +554,10 @@ final class ThemeData
             $mix($c['surface'], $c['muted'], 0.75),
             $mix($c['surface'], $c['muted'], 0.5),
         ];
+        foreach (self::$names as $name => $i) {
+            $out[$i] = $c[$name] ?? 0xFF00FF;
+        }
+        return $out;
     }
 }
 
@@ -545,9 +583,18 @@ function color(mixed $v): int
         'surface' => Theme::SURFACE,
         'bg', 'background' => Theme::BG,
         'border' => Theme::BORDER,
+        'primary_hover' => Theme::PRIMARY_HOVER,
+        'primary_soft' => Theme::PRIMARY_SOFT,
+        'on_primary' => Theme::ON_PRIMARY,
+        'hover' => Theme::HOVER,
+        'danger_soft' => Theme::DANGER_SOFT,
+        'danger_border' => Theme::DANGER_BORDER,
+        'placeholder' => Theme::PLACEHOLDER,
+        'scrollbar' => Theme::SCROLLBAR,
         'white' => 0xFFFFFF,
         'black' => 0x000000,
-        default => Theme::TEXT,
+        'transparent' => -1,
+        default => isset(ThemeData::$names[$s]) ? -100 - ThemeData::$names[$s] : Theme::TEXT,
     };
 }
 
@@ -825,6 +872,7 @@ class Host
         $this->applyTheme();
         $this->ui->every(16, fn () => $this->tick());
         $this->ui->bg = Theme::BG;
+        App::$dumpers['styles'] = fn (Widget $root): string => Style::dump($root);
         $this->ui->run(new Root($this));
         Dev::dump($this, $this->stores, true);
     }
@@ -868,6 +916,12 @@ final class Root extends Widget
         return $c ?: ($this->page ? [$this->page] : []);
     }
 
+    /** the page and the open overlays above it ("dump styles") */
+    public function layers(): array
+    {
+        return array_merge($this->page ? [$this->page] : [], self::$overlays);
+    }
+
     public function layout(float $x, float $y, float $w, float $h): void
     {
         parent::layout($x, $y, $w, $h);
@@ -890,6 +944,8 @@ final class Root extends Widget
         View::begin();
         self::$overlays = [];
         $this->page = $this->host->build();
+        // styles (styles.php, utility classes, inherited text properties) before anything is measured
+        Style::run($this->page, self::$context !== null ? array_merge(self::$overlays, [self::$context]) : self::$overlays, $w, $this->host->dark);
         $slide = $this->old !== null && $this->host->transition === 'slide';
         $off = $slide ? ($this->dir > 0 ? $w * (1 - $this->t) : -$w * 0.3 * (1 - $this->t)) : 0;
         $this->page->layout($x + $off, $y, $w, $h);
@@ -1203,6 +1259,18 @@ final class Root extends Widget
         if ($type === 'drop' || $type === 'dragover' || $type === 'dragleave') {
             return $this->osDrop($e);
         }
+        // the :pressed state of styles: where the pointer went down, until it goes up
+        $styled = false;
+        if ($type === 'down' && (int)($e['button'] ?? 1) === 1) {
+            Style::$down = [$e['x'], $e['y']];
+            $styled = Style::$pressRules;
+        } elseif ($type === 'up' || $type === 'cancel') {
+            $styled = Style::$down !== null && Style::$pressRules;
+            Style::$down = null;
+        }
+        if ($styled) {
+            $this->host->ui->invalidate();
+        }
         // a drag of a draggable node (drag=...) owns the moves and the release
         $d = Drag::event($e, $this->layer());
         if ($d !== null) {
@@ -1294,6 +1362,60 @@ abstract class Node extends Widget
 
     public function children(): array { return $this->kids; }
 
+    public function currentProps(): ?array { return $this->p; }
+
+    public function restyle(array $p): void
+    {
+        $this->p = $p;
+        if (array_key_exists('grow', $p)) {
+            $this->grow = (bool)$p['grow'];
+        }
+    }
+
+    /** draws a child with its style opacity */
+    public static function paintKid(Widget $k): void
+    {
+        if ($k->sopacity < 1.0) {
+            $prev = Style::$opacity;
+            Style::$opacity = $prev * max(0.0, $k->sopacity);
+            __ui_opacity(Style::$opacity);
+            $k->draw();
+            Style::$opacity = $prev;
+            __ui_opacity($prev);
+            return;
+        }
+        $k->draw();
+    }
+
+    /** style box paint: shadow (elevation 0..5), background, border — false when there is nothing to paint */
+    protected function drawBox(float $x, float $y, float $w, float $h, float $r, mixed $bg, mixed $border, int $shadow): void
+    {
+        if ($shadow > 0) {
+            for ($i = $shadow; $i >= 1; $i--) {
+                $sp = $i * 1.5;
+                __ui_rect($x - $sp / 2, $y + $i * 0.8, $w + $sp, $h + $sp / 2, Root::argb(0x000000, 0.035 + 0.012 * (5 - $shadow)), $r + $sp / 2);
+            }
+        }
+        $bw = (float)$this->pv('border_width', 1);
+        $bc = -1;
+        if ($border !== null && $border !== false && $bw > 0) {
+            $bc = isset($this->p['border_color']) ? color($this->p['border_color']) : color($border === true ? 'border' : $border);
+        }
+        if ($bg !== null || $bc !== -1) {
+            __ui_rect($x, $y, $w, $h, $bg !== null ? color($bg) : -1, $r, $bc, $bw);
+        }
+    }
+
+    /** padding: [top, right, bottom, left] from pad, pad_x / pad_y and pad_top ... pad_left */
+    public function padding(float $def): array
+    {
+        $p = $this->p;
+        $b = (float)($p['pad'] ?? $def);
+        $x = (float)($p['pad_x'] ?? $b);
+        $y = (float)($p['pad_y'] ?? $b);
+        return [(float)($p['pad_top'] ?? $y), (float)($p['pad_right'] ?? $x), (float)($p['pad_bottom'] ?? $y), (float)($p['pad_left'] ?? $x)];
+    }
+
     /** mouse cursor: a hand over clickable widgets */
     public function cursor(): string
     {
@@ -1370,7 +1492,7 @@ abstract class Node extends Widget
     public function draw(): void
     {
         foreach ($this->kids as $k) {
-            $k->draw();
+            self::paintKid($k);
         }
     }
 
@@ -1537,16 +1659,42 @@ abstract class Flex extends Node
     protected function gap(): float { return (float)$this->pv('gap', 8); }
     protected function pad(): float { return (float)$this->pv('pad', 0); }
 
+    /** the main axis is vertical: direction=column|row (styles, breakpoints) or the widget's own */
+    protected function isVertical(): bool
+    {
+        $d = $this->p['direction'] ?? null;
+        return $d === null ? $this->vertical() : $d === 'column';
+    }
+
+    /**
+     * a child's size with its style limits (min_/max_width, min_/max_height) and its margins:
+     * [w, h, top, right, bottom, left]
+     */
+    private static function sized(Widget $k, float $avail): array
+    {
+        $b = $k->sbox;
+        if ($b === null) {
+            [$w, $h] = $k->measure($avail);
+            return [$w, $h, 0.0, 0.0, 0.0, 0.0];
+        }
+        $inner = min($avail - $b[1] - $b[3], $b[5]);
+        [$w, $h] = $k->measure($inner);
+        return [min(max($w, $b[4]), $b[5]), min(max($h, $b[6]), $b[7]), $b[0], $b[1], $b[2], $b[3]];
+    }
+
     public function measure(float $maxW): array
     {
-        $pad = $this->pad();
+        [$pt, $pr, $pb, $pl] = $this->padding($this->pad());
         $gap = $this->gap();
+        $vert = $this->isVertical();
         $w = 0.0;
         $h = 0.0;
         $n = 0;
         foreach ($this->kids as $k) {
-            [$cw, $ch] = $k->measure($maxW - 2 * $pad);
-            if ($this->vertical()) {
+            [$cw, $ch, $mt, $mr, $mb, $ml] = self::sized($k, $maxW - $pl - $pr);
+            $cw += $ml + $mr;
+            $ch += $mt + $mb;
+            if ($vert) {
                 $w = max($w, $cw);
                 $h += $ch + ($n > 0 ? $gap : 0);
             } else {
@@ -1557,7 +1705,7 @@ abstract class Flex extends Node
         }
         $fw = (float)$this->pv('width', 0);
         $fh = (float)$this->pv('height', 0);
-        return [$fw ?: $w + 2 * $pad, $fh ?: $h + 2 * $pad];
+        return [$fw ?: $w + $pl + $pr, $fh ?: $h + $pt + $pb];
     }
 
     public function layout(float $x, float $y, float $w, float $h): void
@@ -1574,48 +1722,68 @@ abstract class Flex extends Node
     /** lays out the children (mirrored when right to left: rows run from the right, start/end swap) */
     private function place(float $x, float $y, float $w, float $h): void
     {
-        $pad = $this->pad();
+        [$pt, $pr, $pb, $pl] = $this->padding($this->pad());
         $gap = $this->gap();
-        $iw = $w - 2 * $pad;
-        $ih = $h - 2 * $pad;
+        $vert = $this->isVertical();
+        $iw = $w - $pl - $pr;
+        $ih = $h - $pt - $pb;
         $sizes = [];
         $fixed = 0.0;
         $growers = 0;
         // align=stack (sheet / dialog content): only lists, scrolls and tabs grow in height
-        $stack = $this->vertical() && $this->pv('align') === 'stack';
+        $stack = $vert && $this->pv('align') === 'stack';
         $grows = [];
         foreach ($this->kids as $i => $k) {
-            $sizes[$i] = $k->measure($iw);
+            $sizes[$i] = self::sized($k, $iw);
             $grows[$i] = $k->grow && (!$stack || ScrollColumn::shrinkable($k));
+            $sz = $sizes[$i];
             if ($grows[$i]) {
                 $growers++;
+                $fixed += $vert ? $sz[2] + $sz[4] : $sz[3] + $sz[5];
             } else {
-                $fixed += $this->vertical() ? $sizes[$i][1] : $sizes[$i][0];
+                $fixed += $vert ? $sz[1] + $sz[2] + $sz[4] : $sz[0] + $sz[3] + $sz[5];
             }
         }
-        $total = $this->vertical() ? $ih : $iw;
-        $free = max(0.0, $total - $fixed - $gap * max(0, count($this->kids) - 1));
-        $align = (string)$this->pv('align', $this->vertical() ? 'stretch' : 'center');
+        $total = $vert ? $ih : $iw;
+        $n = count($this->kids);
+        $free = max(0.0, $total - $fixed - $gap * max(0, $n - 1));
+        $align = (string)$this->pv('align', $vert ? 'stretch' : 'center');
         $justify = (string)$this->pv('justify', 'start');
-        $pos = $this->vertical() ? $y + $pad : $x + $pad;
+        $pos = $vert ? $y + $pt : $x + $pl;
         if ($growers === 0 && $justify !== 'start') {
-            $pos += $justify === 'center' ? $free / 2 : $free;
+            if ($justify === 'between') {
+                $gap += $n > 1 ? $free / ($n - 1) : 0;
+            } else {
+                $pos += $justify === 'center' ? $free / 2 : $free;
+            }
         }
         foreach ($this->kids as $i => $k) {
-            [$cw, $ch] = $sizes[$i];
-            if ($this->vertical()) {
+            [$cw, $ch, $mt, $mr, $mb, $ml] = $sizes[$i];
+            $b = $k->sbox;
+            if ($vert) {
                 $ch = $grows[$i] ? $free / $growers : $ch;
-                $cw2 = $align === 'stretch' || ($stack && ($k instanceof Row || $k->grow)) ? $iw : min($cw, $iw);
-                $off = match ($align) { 'center' => ($iw - $cw2) / 2, 'end' => $iw - $cw2, default => 0 };
-                $cx = $x + $pad + ($this->rtl ? $iw - $cw2 - $off : $off);
-                $k->layout($cx, $pos, $cw2, $ch);
-                $pos += $ch + $gap;
+                $room = $iw - $ml - $mr;
+                $cw2 = $align === 'stretch' || ($stack && ($k instanceof Row || $k->grow)) ? $room : min($cw, $room);
+                if ($b !== null) {
+                    $cw2 = min(max($cw2, $b[4]), $b[5]);
+                    $ch = min(max($ch, $b[6]), $b[7]);
+                }
+                $off = match ($align) { 'center' => ($room - $cw2) / 2, 'end' => $room - $cw2, default => 0 };
+                $cx = $x + $pl + ($this->rtl ? $iw - $cw2 - $off - $ml : $off + $ml);
+                $k->layout($cx, $pos + $mt, $cw2, $ch);
+                $pos += $ch + $mt + $mb + $gap;
             } else {
                 $cw = $grows[$i] ? $free / $growers : $cw;
-                $ch2 = $align === 'stretch' ? $ih : min($ch, $ih);
-                $cy = $y + $pad + match ($align) { 'start' => 0, 'end' => $ih - $ch2, default => ($ih - $ch2) / 2 };
-                $k->layout($this->rtl ? $x + $w - ($pos - $x) - $cw : $pos, $cy, $cw, $ch2);
-                $pos += $cw + $gap;
+                $room = $ih - $mt - $mb;
+                $ch2 = $align === 'stretch' ? $room : min($ch, $room);
+                if ($b !== null) {
+                    $cw = min(max($cw, $b[4]), $b[5]);
+                    $ch2 = min(max($ch2, $b[6]), $b[7]);
+                }
+                $cy = $y + $pt + $mt + match ($align) { 'start' => 0, 'end' => $room - $ch2, default => ($room - $ch2) / 2 };
+                $start = $pos + $ml;
+                $k->layout($this->rtl ? $x + $w - ($start - $x) - $cw : $start, $cy, $cw, $ch2);
+                $pos += $cw + $ml + $mr + $gap;
             }
         }
     }
@@ -1624,9 +1792,9 @@ abstract class Flex extends Node
     {
         $bg = $this->pv('bg');
         $border = $this->pv('border');
-        if ($bg !== null || $border !== null) {
-            __ui_rect($this->x, $this->y, $this->w, $this->h, $bg !== null ? color($bg) : -1,
-                (float)$this->pv('radius', 0), $border !== null ? color($border === true ? 'border' : $border) : -1, 1);
+        $shadow = (int)$this->pv('shadow', 0);
+        if ($bg !== null || ($border !== null && $border !== false) || $shadow > 0) {
+            $this->drawBox($this->x, $this->y, $this->w, $this->h, (float)$this->pv('radius', 0), $bg, $border, $shadow);
         }
         parent::draw();
     }
@@ -1685,6 +1853,10 @@ abstract class ScrollColumn extends \Phpn\Ui\Scrollable
 
     public function children(): array { return [$this->col]; }
 
+    public function currentProps(): ?array { return $this->p; }
+
+    public function restyle(array $p): void { $this->set($p, $this->kids); }
+
     public function measure(float $maxW): array
     {
         return $this->col->measure($maxW - $this->gutter);
@@ -1703,7 +1875,7 @@ abstract class ScrollColumn extends \Phpn\Ui\Scrollable
         $gap = (float)$this->col->p['gap'];
         $h = 2 * $pad;
         $n = 0;
-        foreach ($this->kids as $k) {
+        foreach ($this->col->kids as $k) { // the column's children: those hidden by a style are gone
             $ch = $k->measure($w - 2 * $pad)[1];
             $h += (self::shrinkable($k) ? min(120.0, $ch) : $ch) + ($n++ > 0 ? $gap : 0);
         }
@@ -1859,7 +2031,16 @@ final class Divider extends Node
 class Text extends Node
 {
     protected function size(): float { return (float)$this->pv('size', 14); }
-    protected function bold(): bool { return $this->flag('bold'); }
+
+    /** bold: the bold flag or font_weight semibold and heavier (the renderer has a regular and a bold face) */
+    protected function bold(): bool
+    {
+        if ($this->flag('bold')) {
+            return true;
+        }
+        $wt = $this->p['font_weight'] ?? null;
+        return $wt !== null && (is_int($wt) ? $wt : (\Phpn\View\StyleRules::WEIGHTS[$wt] ?? 400)) >= 600;
+    }
 
     protected function str(): string
     {
@@ -1875,6 +2056,26 @@ class Text extends Node
         return $this->flag('muted') ? Theme::MUTED : Theme::TEXT;
     }
 
+    /** line height: line_height (a multiple of the font size) */
+    private function lineH(): float
+    {
+        return $this->size() * (float)($this->p['line_height'] ?? 1.45);
+    }
+
+    /** letter_spacing (dp between characters) */
+    private function spacing(): float
+    {
+        return (float)($this->p['letter_spacing'] ?? 0);
+    }
+
+    /** text width, letter spacing included */
+    private function width(string $s): float
+    {
+        $w = Bidi::width($s, $this->size(), $this->bold());
+        $ls = $this->spacing();
+        return $ls != 0 ? $w + $ls * max(0, mb_strlen($s) - 1) : $w;
+    }
+
     /** wrap: split into lines at word boundaries */
     protected function lines(float $w): array
     {
@@ -1887,7 +2088,7 @@ class Text extends Node
             $line = '';
             foreach (preg_split('/ +/', $para) as $word) {
                 $try = $line === '' ? $word : "$line $word";
-                if ($line !== '' && Bidi::width($try, $this->size(), $this->bold()) > $w) {
+                if ($line !== '' && $this->width($try) > $w) {
                     $out[] = $line;
                     $line = $word;
                 } else {
@@ -1901,30 +2102,56 @@ class Text extends Node
 
     public function measure(float $maxW): array
     {
-        $lines = $this->lines($maxW);
+        [$pt, $pr, $pb, $pl] = isset($this->p['pad']) || isset($this->p['pad_x']) || isset($this->p['pad_y']) || isset($this->p['pad_left'])
+            || isset($this->p['pad_right']) || isset($this->p['pad_top']) || isset($this->p['pad_bottom']) ? $this->padding(0) : [0.0, 0.0, 0.0, 0.0];
+        $inner = $maxW - $pl - $pr;
+        $lines = $this->lines($inner);
         $w = 0.0;
         foreach ($lines as $l) {
-            $w = max($w, Bidi::width($l, $this->size(), $this->bold()));
+            $w = max($w, $this->width($l));
         }
-        return [$this->flag('wrap') ? min($w, $maxW) : $w, $this->size() * 1.45 * count($lines)];
+        $w = ($this->flag('wrap') ? min($w, $inner) : $w) + $pl + $pr;
+        $h = $this->lineH() * count($lines) + $pt + $pb;
+        return [(float)($this->p['width'] ?? $w), (float)($this->p['height'] ?? $h)];
     }
 
     public function draw(): void
     {
+        $p = $this->p;
+        $bg = $p['bg'] ?? null;
+        $border = $p['border'] ?? null;
+        $shadow = (int)($p['shadow'] ?? 0);
+        if ($bg !== null || ($border !== null && $border !== false) || $shadow > 0) {
+            $this->drawBox($this->x, $this->y, $this->w, $this->h, (float)($p['radius'] ?? 0), $bg, $border, $shadow);
+        }
+        [$pt, $pr, $pb, $pl] = isset($p['pad']) || isset($p['pad_x']) || isset($p['pad_y']) || isset($p['pad_left'])
+            || isset($p['pad_right']) || isset($p['pad_top']) || isset($p['pad_bottom']) ? $this->padding(0) : [0.0, 0.0, 0.0, 0.0];
+        $bw = $this->w - $pl - $pr;
         $size = $this->size();
-        $lh = $size * 1.45;
-        $lines = $this->lines($this->w);
-        $y = $this->y + ($this->h - $lh * count($lines)) / 2;
+        $lh = $this->lineH();
+        $lines = $this->lines($bw);
+        $y = $this->y + $pt + ($this->h - $pt - $pb - $lh * count($lines)) / 2;
         $c = $this->col();
+        $bold = $this->bold();
+        $ls = $this->spacing();
+        $align = (string)($p['text_align'] ?? $this->pv('align', 'start'));
+        if ($this->rtl && $align !== 'center') { // right to left: start is the right edge
+            $align = $align === 'end' ? 'start' : 'end';
+        }
         foreach ($lines as $l) {
-            $l = self::fit($l, $size, $this->bold(), $this->w);
-            $tw = Bidi::width($l, $size, $this->bold());
-            $align = (string)$this->pv('align', 'start');
-            if ($this->rtl && $align !== 'center') { // right to left: start is the right edge
-                $align = $align === 'end' ? 'start' : 'end';
+            $l = self::fit($l, $size, $bold, $bw);
+            $tw = $this->width($l);
+            $x = $this->x + $pl + match ($align) { 'center' => ($bw - $tw) / 2, 'end' => $bw - $tw, default => 0 };
+            $ty = $y + ($lh - $size * 1.25) / 2;
+            if ($ls != 0 && !Bidi::has($l)) { // letter spacing: one character at a time (left to right text)
+                $cx = $x;
+                foreach (mb_str_split($l) as $ch) {
+                    __ui_text($cx, $ty, $ch, $size, $c, $bold);
+                    $cx += Bidi::width($ch, $size, $bold) + $ls;
+                }
+            } else {
+                Bidi::text($x, $ty, $l, $size, $c, $bold, $this->rtl);
             }
-            $x = $this->x + match ($align) { 'center' => ($this->w - $tw) / 2, 'end' => $this->w - $tw, default => 0 };
-            Bidi::text($x, $y + ($lh - $size * 1.25) / 2, $l, $size, $c, $this->bold(), $this->rtl);
             if ($this->flag('strike')) {
                 $ly = $y + $lh / 2 + 1;
                 __ui_line($x, $ly, $x + $tw, $ly, $c, 1.3);
@@ -2203,11 +2430,22 @@ final class Button extends Node
 
     private function label(): string { return (string)$this->pv('text', ''); }
 
+    private function fontSize(): float { return (float)($this->p['size'] ?? ($this->flag('small') ? 13 : 14)); }
+
+    /** labels are bold unless a style asks for a lighter font_weight */
+    private function bold(): bool
+    {
+        $wt = $this->p['font_weight'] ?? null;
+        return $wt === null || (is_int($wt) ? $wt : (StyleRules::WEIGHTS[$wt] ?? 400)) >= 600;
+    }
+
     public function measure(float $maxW): array
     {
         $small = $this->flag('small');
-        $w = Bidi::width($this->label(), $small ? 13 : 14, true) + ($small ? 22 : 32) + ($this->pv('icon') ? 26 : 0);
-        return [$this->flag('full') ? $maxW : $w, $small ? 32 : 42];
+        $padX = isset($this->p['pad_x']) || isset($this->p['pad']) || isset($this->p['pad_left']) || isset($this->p['pad_right'])
+            ? $this->padding(0)[1] + $this->padding(0)[3] : ($small ? 22 : 32);
+        $w = Bidi::width($this->label(), $this->fontSize(), $this->bold()) + $padX + ($this->pv('icon') ? 26 : 0);
+        return [$this->flag('full') ? $maxW : (float)($this->p['width'] ?? $w), (float)($this->p['height'] ?? ($small ? 32 : 42))];
     }
 
     public function draw(): void
@@ -2223,23 +2461,44 @@ final class Button extends Node
         if ($dis) {
             [$bg, $fg, $border] = [Theme::HOVER, Theme::PLACEHOLDER, -1];
         }
-        __ui_rect($this->x, $this->y, $this->w, $this->h, $bg, min($this->h / 2, 10), $border, 1);
-        $size = $this->flag('small') ? 13 : 14;
+        // styles: bg, color, border, border_color, border_width, radius, shadow (a :hover rule sets its own colors;
+        // without one a styled background darkens a little under the mouse)
+        $p = $this->p;
+        if (isset($p['bg']) && !$dis) {
+            $bg = color($p['bg']);
+            if ($hv && !$this->stateful) {
+                $bg = Theme::mix($bg, Theme::isDarkColor() ? 0xFFFFFF : 0x000000, 0.08);
+            }
+        }
+        if (isset($p['color']) && !$dis) {
+            $fg = color($p['color']);
+        }
+        if (array_key_exists('border', $p) || isset($p['border_color'])) {
+            $b = $p['border'] ?? true;
+            $border = $b === false ? -1 : color($p['border_color'] ?? ($b === true ? 'border' : $b));
+        }
+        $r = (float)($p['radius'] ?? min($this->h / 2, 10));
+        if (isset($p['shadow'])) {
+            $this->drawBox($this->x, $this->y, $this->w, $this->h, $r, null, null, (int)$p['shadow']);
+        }
+        __ui_rect($this->x, $this->y, $this->w, $this->h, $bg, $r, $border, (float)($p['border_width'] ?? 1));
+        $size = $this->fontSize();
+        $bold = $this->bold();
         $label = $this->label();
-        $tw = Bidi::width($label, $size, true);
+        $tw = Bidi::width($label, $size, $bold);
         $icon = (string)$this->pv('icon', '');
         $total = $tw + ($icon !== '' ? ($label !== '' ? 26 : 18) : 0);
         $x = $this->x + ($this->w - $total) / 2;
         if ($icon !== '' && $this->rtl) { // right to left: the icon after (right of) the label
             Icons::draw(Icons::dir($icon, true), $x + $total - 9, $this->y + $this->h / 2, 18, $fg);
-            Bidi::text($x, $this->y + ($this->h - $size * 1.25) / 2, $label, $size, $fg, true, true);
+            Bidi::text($x, $this->y + ($this->h - $size * 1.25) / 2, $label, $size, $fg, $bold, true);
             return;
         }
         if ($icon !== '') {
             Icons::draw(Icons::dir($icon, $this->rtl), $x + 9, $this->y + $this->h / 2, 18, $fg);
             $x += 26;
         }
-        Bidi::text($x, $this->y + ($this->h - $size * 1.25) / 2, $label, $size, $fg, true, $this->rtl);
+        Bidi::text($x, $this->y + ($this->h - $size * 1.25) / 2, $label, $size, $fg, $bold, $this->rtl);
     }
 
     public function event(array $e, App $app): bool
@@ -2267,12 +2526,14 @@ final class IconButton extends Node
     {
         $r = $this->w / 2;
         $primary = $this->flag('primary');
-        if ($primary) {
+        if (isset($this->p['bg'])) {
+            __ui_circle($this->x + $r, $this->y + $r, $r, color($this->p['bg']));
+        } elseif ($primary) {
             __ui_circle($this->x + $r, $this->y + $r, $r, $this->hover ? Theme::PRIMARY_HOVER : Theme::PRIMARY);
         } elseif ($this->hover) {
             __ui_circle($this->x + $r, $this->y + $r, $r, Theme::HOVER);
         }
-        $c = $primary ? Theme::ON_PRIMARY : (isset($this->p['color']) ? color($this->p['color']) : ($this->flag('ghost') ? Theme::MUTED : Theme::TEXT));
+        $c = isset($this->p['color']) ? color($this->p['color']) : ($primary ? Theme::ON_PRIMARY : ($this->flag('ghost') ? Theme::MUTED : Theme::TEXT));
         Icons::draw(Icons::dir((string)$this->pv('icon', ''), $this->rtl), $this->x + $r, $this->y + $r, $this->w * 0.5, $c);
     }
 
@@ -3142,6 +3403,8 @@ final class Image extends Node
         }
     }
 
+    public function restyle(array $p): void { $this->set($p, $this->kids); }
+
     public function measure(float $maxW): array
     {
         return $this->img ? $this->img->measure($maxW) : [0, 0];
@@ -3256,14 +3519,24 @@ final class Card extends Flex
         $r = (float)$this->pv('radius', Host::$cur?->currentTheme()->radius ?? 12);
         $this->drawSwipeBg($r);
         $bg = isset($this->p['bg']) ? color($this->p['bg']) : (isset($this->p['tap']) && $this->hover ? Theme::HOVER : Theme::SURFACE);
+        if (isset($this->p['bg'], $this->p['tap']) && $this->hover && !$this->stateful) {
+            $bg = Theme::mix($bg, Theme::TEXT, 0.06); // a styled background without a :hover rule still reacts
+        }
         if ($this->pressing && isset($this->p['hold'])) {
             $bg = Theme::mix($bg, Theme::PRIMARY, min(0.12, (__ui_now() - Hold::$t0) * 0.3));
             Host::$cur?->ui->invalidate();
         }
-        __ui_rect($this->x, $this->y + 1.5, $this->w, $this->h, Theme::mix(Theme::BG, 0x000000, 0.05), $r);
-        __ui_rect($this->x, $this->y, $this->w, $this->h, $bg, $r, Theme::BORDER, 1);
+        if (isset($this->p['shadow'])) { // style elevation 0..5 instead of the default soft edge
+            $this->drawBox($this->x, $this->y, $this->w, $this->h, $r, null, null, (int)$this->p['shadow']);
+        } else {
+            __ui_rect($this->x, $this->y + 1.5, $this->w, $this->h, Theme::mix(Theme::BG, 0x000000, 0.05), $r);
+        }
+        $border = $this->p['border'] ?? true;
+        $bw = (float)$this->pv('border_width', 1);
+        $bc = $border === false || $bw <= 0 ? -1 : color($this->p['border_color'] ?? ($border === true ? 'border' : $border));
+        __ui_rect($this->x, $this->y, $this->w, $this->h, $bg, $r, $bc, $bw);
         foreach ($this->kids as $k) {
-            $k->draw();
+            self::paintKid($k);
         }
     }
 
@@ -3304,6 +3577,10 @@ final class Scroll extends \Phpn\Ui\Scrollable
     }
 
     public function children(): array { return [$this->col]; }
+
+    public function currentProps(): ?array { return $this->p; }
+
+    public function restyle(array $p): void { $this->set($p, $this->kids); }
 
     public function measure(float $maxW): array
     {
@@ -3366,6 +3643,10 @@ final class VList extends \Phpn\Ui\Scrollable
         $this->rows = [];
     }
 
+    public function currentProps(): ?array { return $this->p; }
+
+    public function restyle(array $p): void { $this->set($p, $this->kids); }
+
     private function count(): int { return (int)($this->p['count'] ?? 0); }
     private function gap(): float { return (float)($this->p['gap'] ?? 10); }
 
@@ -3379,7 +3660,11 @@ final class VList extends \Phpn\Ui\Scrollable
 
     private function row(int $i): Widget
     {
-        return $this->rows[$i] ??= ($this->p['builder'])($i);
+        if (!isset($this->rows[$i])) {
+            $this->rows[$i] = ($this->p['builder'])($i);
+            Style::late($this->rows[$i], $this->sctx); // rows built during layout get the styles of the list's place
+        }
+        return $this->rows[$i];
     }
 
     public function children(): array { return $this->count() ? array_values($this->rows) : ($this->emptyCol ? [$this->emptyCol] : []); }

@@ -1,0 +1,28 @@
+# Screenshots of the Styles page (Overlays > Tabs > More > Styles and themes): phone light and dark, then a wide window.
+#   phpn build main.php --ui headless -o /tmp/gallery-app
+#   PHPN_UI_SCRIPT=screenshots-styles.txt PHPN_UI_SCALE=2 /tmp/gallery-app   (writes /tmp/claude-0/gallery/styles-*.png)
+wait 100
+tap 250 728
+wait 300
+swipe 200 600 200 200 300
+wait 800
+tap 313 429
+wait 500
+swipe 200 620 200 520 300
+wait 800
+tap 200 644
+wait 600
+move 380 700
+wait 300
+shot /tmp/claude-0/gallery/styles-light.png
+tap 370 30
+wait 600
+shot /tmp/claude-0/gallery/styles-dark.png
+resize 1100 800
+wait 600
+shot /tmp/claude-0/gallery/styles-desktop-dark.png
+tap 1072 27
+wait 600
+move 1000 780
+wait 300
+shot /tmp/claude-0/gallery/styles-desktop-light.png

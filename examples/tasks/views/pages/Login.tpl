@@ -7,13 +7,13 @@
     {appbar title=t('auth.title') back}
     {body}
         {if $auth->signedIn()}
-            {card gap=8}
+            {card class="panel"}
                 {text bold}{t('auth.signed_in_as', name: $auth->name)}{/text}
-                {text muted size=13}{$auth->email} · {$auth->server}{/text}
+                {text class="caption"}{$auth->email} · {$auth->server}{/text}
                 {button full click={$auth->logout()}}{'auth.logout'|t}{/button}
             {/card}
         {else}
-            {card gap=10}
+            {card class="form"}
                 {segmented bind=$mode options=['login' => t('auth.login'), 'register' => t('auth.register')]}
                 {if $mode === 'register'}
                     {input form=$form name=name label=t('auth.name') full}
@@ -22,10 +22,10 @@
                 {input form=$form name=password label=t('auth.password') password full}
                 {button primary full icon=check click={$form->submit(submit)}}{$mode === 'register' ? t('auth.register') : t('auth.login')}{/button}
                 {if $auth->error}
-                    {text size=13 color=danger}{$auth->error}{/text}
+                    {text class="caption" color=danger}{$auth->error}{/text}
                 {/if}
             {/card}
-            {text muted size=12 align=center wrap}{t('auth.hint', server: $store->server)}{/text}
+            {text class="footer" wrap}{t('auth.hint', server: $store->server)}{/text}
         {/if}
     {/body}
 {/scaffold}

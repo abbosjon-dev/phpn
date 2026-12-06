@@ -1,0 +1,34 @@
+# Styles on the headless backend: phone width, hover, press, dark, then wider windows (breakpoints).
+wait 50
+dump styles
+# hover over the card, then press it
+move 100 40
+wait 50
+mark hover
+dump styles
+down 100 40
+wait 50
+mark pressed
+dump styles
+up 100 40
+wait 50
+# the checkbox: :checked adds a margin
+tap 30 448
+wait 50
+mark checked
+dump styles
+# dark mode (the Dark button in the toolbar)
+tap 180 214
+wait 50
+mark dark
+dump styles
+# tablet width: @md (toolbar becomes a row, the card gets more padding, md:flex shows)
+resize 800 640
+wait 50
+mark md
+dump styles
+# desktop width: @lg shows .side
+resize 1100 640
+wait 50
+mark lg
+dump a11y

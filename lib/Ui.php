@@ -107,6 +107,31 @@ abstract class Widget
     public bool $hover = false;
     /** laid out right to left (Dir::$rtl when it was laid out): mirrored rows, right-aligned text */
     public bool $rtl = false;
+    // ---- styles (Phpn\View\Style): set for widgets built from templates
+    /** template tag (the type selector), '' — not styled */
+    public string $tag = '';
+    /** the attributes the template gave (before styles) */
+    public ?array $inl = null;
+    /** frame number of the last style pass that styled it */
+    public int $sframe = 0;
+    /** running color transitions: property => [target, from, start, seconds] */
+    public ?array $sanim = null;
+    /** margins and size limits: [top, right, bottom, left, min w, max w, min h, max h], null — none */
+    public ?array $sbox = null;
+    /** opacity (style "opacity") */
+    public float $sopacity = 1.0;
+    /** hidden by a style: left out of its parent's children */
+    public bool $gone = false;
+    /** some :hover / :pressed ... rule applies to it (widgets then leave their own hover tint out) */
+    public bool $stateful = false;
+    /** style context of the lazily built children (lists): [ancestor id, inherited properties] */
+    public ?array $sctx = null;
+
+    /** the current attributes (null — not a template widget) */
+    public function currentProps(): ?array { return null; }
+
+    /** the attributes after styles were applied */
+    public function restyle(array $p): void {}
 
     /** Desired size: [width, height] */
     abstract public function measure(float $maxW): array;
@@ -1863,6 +1888,8 @@ final class App
     private array $timers = [];
     private int $nextId = 1;
     public static ?App $current = null;
+    /** more "dump WHAT" script commands: what => fn (Widget $root): string */
+    public static array $dumpers = [];
     /** Android "back" button: if it returns false, the app is not closed */
     public ?\Closure $onBack = null;
 
@@ -2086,6 +2113,10 @@ final class App
     {
         if ($what === 'ime') {
             echo 'ime: ' . implode(' ', TextEdit::$ime) . "\n";
+            return;
+        }
+        if (isset(self::$dumpers[$what])) { // e.g. "dump styles" (Phpn\View\Style)
+            echo (self::$dumpers[$what])($this->root);
             return;
         }
         if ($what === 'a11y-json') { // what a platform accessibility bridge receives (__ui_a11y)

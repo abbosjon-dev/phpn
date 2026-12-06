@@ -46,6 +46,7 @@ nav:
   - UI:
       - Templates (.tpl): ui/templates.md
       - Widgets: ui/widgets.md
+      - Styles: ui/styles.md
       - State and stores: ui/state.md
       - Forms: ui/forms.md
       - Navigation and animation: ui/navigation.md
