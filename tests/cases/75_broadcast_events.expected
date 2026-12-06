@@ -1,0 +1,34 @@
+== /broadcasting/auth
+private-tasks.1 (ann) -> 200 signed: true
+signature: true
+private-tasks.1 (bob) -> 403 {"error":"Forbidden"}
+private-tasks.1 (guest) -> 403 {"error":"Forbidden"}
+presence-team.red (ann) -> 200 channel_data: {"user_id":1,"user_info":{"id":1,"name":"Ann"}}
+presence signed: true
+presence-team.blue (ann) -> 403 {"error":"Forbidden"}
+private-nothing.1 (ann) -> 403 {"error":"Forbidden"}
+news (public) -> 200 {"auth":""}
+bad socket id -> 422 {"error":"socket_id and channel_name are required"}
+== model broadcasting
+create -> 201
+  TaskCreated ["private-tasks.1","private-App.Models.Task.1"] {"model":{"id":1,"user_id":1,"title":"Write docs","done":false}} except 5.6
+private-App.Models.Task.1 (ann) -> 200 signed: true
+private-App.Models.Task.1 (bob) -> 403 {"error":"Forbidden"}
+  TaskUpdated ["private-tasks.1","private-App.Models.Task.1"] {"model":{"id":1,"user_id":1,"title":"Write docs","done":true}}
+  TaskDeleted ["private-tasks.1"] {"model":{"id":1,"user_id":1,"title":"Write docs","done":true}}
+== broadcast()->toOthers()
+assign -> 201
+  App\Events\TaskAssigned ["private-tasks.1","activity"] {"task":{"id":2,"user_id":1,"title":"Review","done":false},"by":"Bob"} except 7.8
+== events
+  listener: Review by Cy
+  listener: Review by Dee
+  listener: quiet by Eve
+  App\Events\TaskAssigned ["private-tasks.1","activity"] {"task":{"id":2,"user_id":1,"title":"Review","done":false},"by":"Cy"}
+  TaskCreated ["private-tasks.2","private-App.Models.Task.3"] {"model":{"id":3,"user_id":2,"title":"quiet","done":false}}
+  App\Events\TaskAssigned ["private-tasks.1","activity"] {"task":{"id":2,"user_id":1,"title":"Review","done":false},"by":"Dee"}
+TaskAssigned broadcasts: 2
+== anonymous events
+  Published ["news","private-staff"] {"title":"Hello"}
+  Pinged ["private-App.Models.Task.2"] []
+== Event::fake()
+dispatched: 1, broadcast: 0

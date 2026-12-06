@@ -86,6 +86,8 @@ final class Driver
         'fetch_thread' => ['title' => 'async http() worker threads', 'detect' => '/(?!)/', 'c' => ['mod_fetch_thread.c']],
         'fetch' => ['title' => 'HTTP client (http())', 'detect' => '/(?<![\\w$>:])(http|ws)\\s*\\(\\s*[\'"$]|Phpn\\\\Net\\b/', 'lib' => ['lib/Fetch.php', 'lib/Ws.php', 'lib/kit_fetch.php'],
             'requires' => ['net', 'url', 'kit']],
+        // the app side of broadcasting: EchoClient::private('orders.1')->listen('OrderShipped', fn ($e) => ...) (lib/EchoClient.php)
+        'echo' => ['title' => 'broadcasting client (EchoClient)', 'detect' => '/Phpn\\\\Echo(Client|Connection|Channel)\\b/', 'lib' => ['lib/EchoClient.php'], 'requires' => ['fetch']],
         // OAuth 2 login (lib/OAuth.php): OAuth::redirect('github'), OAuth::callback('github')
         'oauth' => ['title' => 'OAuth 2 login', 'detect' => '/Phpn\\\\OAuth\\b/', 'lib' => ['lib/OAuth.php'], 'requires' => ['web', 'fetch']],
         // self-update from a signed JSON feed (lib/Update.php, runtime/sys.c; feed: phpn release:feed) — docs/deploy/updates.md
@@ -492,6 +494,14 @@ final class Driver
                 $this->enableModule('tls');
             }
             $prelude = array_merge($prelude, $exp->load($this->root . '/lib/mail_' . ($mailTls ? 'tls' : 'sock') . '.php'));
+            // real-time broadcasting (lib/Broadcast.php: events, channels, the Pusher-protocol endpoint) when the program
+            // uses it (routes/channels.php, Phpn\Broadcast, ShouldBroadcast, broadcast(new ...)); otherwise only the
+            // plain broadcast('/path', $data) helper
+            if (preg_match('/Phpn\\\\(Broadcast|Broadcasting|Event)\\b|(?<![\\w$>:\\\\])(broadcast|event)\\s*\\(\\s*new\\b/', $text)) {
+                $prelude = array_merge($prelude, $exp->load($this->root . '/lib/Broadcast.php'), $exp->load($this->root . '/lib/kit_broadcast.php'));
+            } else {
+                $prelude = array_merge($prelude, $exp->load($this->root . '/lib/broadcast_off.php'));
+            }
         }
         foreach (array_keys($this->modules) as $name) {
             $m = self::MODULES[$name];

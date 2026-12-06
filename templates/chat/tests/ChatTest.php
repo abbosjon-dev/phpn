@@ -1,9 +1,9 @@
 <?php
-// phpn test — server.php in-process: the HTTP API and the WebSocket message handler
+// phpn test — server.php in-process: the HTTP API, broadcasting (Broadcast::fake()) and channel authorization
 
-use App\Controllers\ChatController;
 use App\Models\Message;
 use App\Models\Room;
+use Phpn\Broadcast;
 
 require __DIR__ . '/../server.php';
 
@@ -36,17 +36,26 @@ test('the newest 50 messages, oldest first; "after" returns only newer ones', fu
     expect($after)->toHaveCount(2);
 });
 
-test('WebSocket frames: stored and answered, bad frames get an error', function () {
-    $r = ChatController::receive(json_encode(['type' => 'message', 'room' => 1, 'author' => 'Bo', 'text' => 'over ws']));
-    expect($r['type'])->toBe('message');
-    expect($r['message']['text'])->toBe('over ws');
-    expect(Message::where('author', 'Bo')->count())->toBe(1);
-    expect(ChatController::receive('not json')['type'])->toBe('error');
-    expect(ChatController::receive('{"type": "message", "room": 42, "author": "Bo", "text": "x"}')['error'])->toBe('no such room');
-    expect(ChatController::receive('{"type": "message", "room": 1, "author": "", "text": "x"}')['errors'])
-        ->toBe(['author' => 'author is required']);
+test('new messages and rooms are broadcast; the sender is left out (toOthers)', function () {
+    Broadcast::fake();
+    post('/api/rooms', ['name' => 'live']);
+    expect(post('/api/rooms/1/messages', ['author' => 'Ann', 'text' => 'hello'], ['X-Socket-ID' => '12.34']))->toHaveStatus(201);
+    $sent = Broadcast::broadcasted();
+    expect(array_column($sent, 'event'))->toBe(['App\\Events\\RoomCreated', 'App\\Events\\MessageSent']);
+    expect($sent[0]['channels'])->toBe(['rooms']);
+    expect($sent[1]['channels'])->toBe(['presence-chat.1']);
+    expect($sent[1]['data']['message']['text'])->toBe('hello');
+    expect($sent[1]['except'])->toBe('12.34');
+});
+
+test("anyone may join a room's presence channel under their name", function () {
+    post('/api/rooms', ['name' => 'general']);
+    $r = post('/broadcasting/auth', ['socket_id' => '1.2', 'channel_name' => 'presence-chat.1', 'name' => 'Ann']);
+    expect($r)->toHaveStatus(200);
+    expect(json_decode(json_decode($r->body, true)['channel_data'], true))->toBe(['user_id' => '1.2', 'user_info' => ['name' => 'Ann']]);
+    expect(post('/broadcasting/auth', ['socket_id' => '1.2', 'channel_name' => 'presence-chat.99']))->toHaveStatus(403);
 });
 
 test('the home page lists the rooms', function () {
-    expect(get('/')->body)->toContain('#general')->toContain('ws://this-host/chat');
+    expect(get('/')->body)->toContain('#general')->toContain('/broadcasting/echo.js');
 });

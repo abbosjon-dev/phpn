@@ -1,23 +1,15 @@
 <?php
-// __APP_TITLE__ — chat server: rooms and messages over HTTP, live delivery over WebSocket.
-// phpn run server.php  ->  http://localhost:8080, ws://localhost:8080/chat
-// HTTP routes: routes/web.php and routes/api.php (phpn route:list); the WebSocket handler is below.
+// __APP_TITLE__ — chat server: rooms and messages over HTTP, live updates by broadcasting.
+// phpn run server.php  ->  http://localhost:8080 (a chat page for the browser), WebSocket ws://localhost:8080/app/phpn
+// HTTP routes: routes/web.php and routes/api.php (phpn route:list); who may join a room: routes/channels.php.
+// Events (app/Events) go to the Pusher-protocol WebSocket endpoint: the app (EchoClient), the page (/broadcasting/echo.js),
+// pusher-js / Laravel Echo all connect to it. Several workers (workers: 4) share the events through a local hub.
 
-use App\Controllers\ChatController;
-use Phpn\Http\WebSocket;
 use Phpn\Server;
 use Phpn\Web\Cors;
 
-$server = new Server(port: 8080, db: 'chat.db'); // one worker: broadcast() reaches the clients of its own process
+$server = new Server(port: 8080, db: 'chat.db');
 $server->middleware(Cors::class);
 $server->health(); // GET /up -> {"status": "ok"}: load balancers, Docker HEALTHCHECK, phpn deploy
-
-// clients send {"type": "message", "room": 1, "author": "Ann", "text": "Hi"}; everyone gets the stored message
-$server->ws('/chat', function (WebSocket $ws, string $frame) {
-    $result = ChatController::receive($frame);
-    if ($result['type'] === 'error') {
-        $ws->send(json_encode($result));
-    }
-});
 
 $server->run();

@@ -407,6 +407,8 @@ final class Queue
                 self::say("$name #{$r->id} RETRY in {$wait}s: {$e->getMessage()}");
             }
             return;
+        } finally {
+            Http\Server::terminate(); // e.g. the events the job broadcast
         }
         $driver->delete($r);
         self::say("$name #{$r->id} DONE");

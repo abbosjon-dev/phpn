@@ -230,6 +230,9 @@ abstract class Model implements \JsonSerializable
         foreach (static::GLOBAL_SCOPES as $scope) {
             static::addGlobalScope(new $scope());
         }
+        if (method_exists($cls, 'bootBroadcastsEvents')) {
+            $cls::bootBroadcastsEvents(); // use Phpn\Broadcasting\BroadcastsEvents (lib/Broadcast.php)
+        }
         static::booted();
     }
 

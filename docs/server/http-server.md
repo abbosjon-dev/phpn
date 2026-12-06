@@ -21,6 +21,6 @@ $app->listen('0.0.0.0', 8080, workers: 4);
 | Multi-process | `workers: N` — `SO_REUSEPORT`; a crashed worker is restarted |
 | `Request` | `method`, `path`, `params`, `query`, `headers`, `body`, `json()`, `validate()` |
 
-`broadcast()` reaches only clients of the same worker process. Windows has no `fork` — single process.
+`broadcast()` reaches only clients of the same worker process ([Broadcasting](broadcasting.md) events reach every worker). Windows has no `fork` — single process.
 
 Examples: `examples/task_api.php` (REST + SQLite + HTML), `examples/chat.php` (WebSocket chat).

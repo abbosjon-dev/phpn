@@ -69,6 +69,7 @@ final class Ws
         $this->sock = null;
         $this->connected = false;
         $this->retry = 0;
+        $this->retryAt = PHP_FLOAT_MAX; // closed for good: poll() does not connect again
     }
 
     public static function pollAll(): bool

@@ -13,7 +13,7 @@ use Phpn\CompileError;
  *     phpn.json        name, autoload {"psr-4": {"App\\": "app/"}}
  *     main.php         app:    $app = new Phpn\App(...); $app->route('/', 'pages/Home'); $app->run();
  *     server.php       server: $s = new Phpn\Server(...); $s->middleware(...); $s->run();
- *     routes/          web.php, api.php: Route::get('/x', [XController::class, 'x'])->name('x');
+ *     routes/          web.php, api.php: Route::get('/x', [XController::class, 'x'])->name('x'); channels.php
  *     config/          *.php files returning arrays: config('app.name'); .env is read at startup (env())
  *     app/             classes (Models, Stores, Controllers, Http/Middleware ...) — PSR-4
  *     views/           templates: pages/, components/ (UI), web/ (HTML)
@@ -25,7 +25,8 @@ use Phpn\CompileError;
  *  - app:    styles.php / styles/*.php (Phpn\View\Style), views/ (except web/) are included, the page registry
  *            (View::$pages) is filled
  *  - server: views/web is included, the HTML template registry (Site::$views), controller handlers (Site::$handlers),
- *            middleware classes (Site::$middleware), then routes/web.php and routes/api.php (Phpn\Route)
+ *            middleware classes (Site::$middleware), then routes/web.php and routes/api.php (Phpn\Route), and
+ *            routes/channels.php (Phpn\Broadcast::channel(): broadcasting authorization)
  *  - both:   lang/*.json translations
  *  - app:    assets/ images (View\Assets)
  */
@@ -108,6 +109,13 @@ final class Bootstrap
                 // routes/api.php: the /api prefix and the 'api' middleware group; routes/web.php: the 'web' group
                 $code .= '\\Phpn\\Route::open(' . var_export($file === 'api' ? '/api' : '', true) . ', [' . var_export($file, true) . "], '');\n"
                     . 'require_once ' . var_export($path, true) . ";\n\\Phpn\\Route::close();\n";
+            }
+            // routes/channels.php: Broadcast::channel() authorizations; turns on the broadcasting routes and endpoint
+            $channels = realpath("$base/routes/channels.php");
+            $seen = [];
+            self::entryText($entry, $seen);
+            if ($channels !== false && !isset($seen[$channels])) {
+                $code .= "\\Phpn\\Broadcast::enable();\nrequire_once " . var_export($channels, true) . ";\n";
             }
         } else {
             // a plain program in a project (e.g. a test file): migrations and translations

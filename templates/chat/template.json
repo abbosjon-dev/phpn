@@ -1,7 +1,7 @@
 {
-    "description": "Chat: real-time rooms over WebSocket (messages stored in SQLite, broadcast to every client) + a chat app",
+    "description": "Chat: real-time rooms with broadcasting (Pusher-protocol WebSocket, presence: who is online; messages in SQLite) + a browser page and a chat app",
     "next": [
-        "phpn run server.php        # http://localhost:8080, WebSocket ws://localhost:8080/chat",
+        "phpn run server.php        # http://localhost:8080 (chat page), WebSocket ws://localhost:8080/app/phpn",
         "phpn run                   # the chat app (start two to talk to yourself)",
         "phpn test"
     ]

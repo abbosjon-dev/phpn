@@ -114,6 +114,7 @@ nav:
       - Authentication and security: server/auth.md
       - Background jobs (queue): server/queue-jobs.md
       - Task scheduler: server/scheduler.md
+      - Broadcasting (real-time events): server/broadcasting.md
       - Push notifications: server/push.md
       - Mail: server/mail.md
   - Platforms:

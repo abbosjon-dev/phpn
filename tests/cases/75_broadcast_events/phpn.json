@@ -1,0 +1,4 @@
+{
+    "name": "test/broadcast-events",
+    "autoload": {"psr-4": {"App\\": "app/"}}
+}

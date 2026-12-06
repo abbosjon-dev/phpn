@@ -2,11 +2,14 @@
 
 namespace App\Stores;
 
+use Phpn\EchoClient;
 use Phpn\Net\FetchError;
-use Phpn\Net\Ws;
 use Phpn\Store;
 
-/** The chat app: rooms over HTTP, messages live over one WebSocket (ws://server/chat) */
+/**
+ * The chat app: rooms and messages over HTTP, live updates by broadcasting (EchoClient — the Pusher protocol over one
+ * WebSocket): RoomCreated on the channel "rooms", MessageSent and who is online on the presence channel "chat.{room}".
+ */
 class ChatStore extends Store
 {
     /** the chat server; CHAT_SERVER overrides it */
@@ -17,8 +20,9 @@ class ChatStore extends Store
     public int $room = 0;
     /** @var list<array> messages of the open room, oldest first: id, room_id, author, text, created_at */
     public array $messages = [];
+    /** @var list<string> names of the people in the open room (you too) */
+    public array $online = [];
     public string $error = '';
-    private ?Ws $ws = null;
 
     public function __construct()
     {
@@ -27,11 +31,15 @@ class ChatStore extends Store
         $this->connect();
     }
 
-    /** load the rooms and open the WebSocket (it reconnects by itself after a disconnect) */
+    /** load the rooms and (re)connect to the broadcasting server (it reconnects by itself after a disconnect) */
     public function connect(): void
     {
-        $this->ws?->close();
-        $this->ws = ws(preg_replace('#^http#', 'ws', $this->server) . '/chat')->on(fn ($event) => $this->event($event));
+        // the name goes with each channel authorization: routes/channels.php puts it in the member info
+        EchoClient::connect($this->server, params: ['name' => $this->name]);
+        EchoClient::channel('rooms')->listen('RoomCreated', fn () => $this->loadRooms());
+        if ($this->room > 0) {
+            $this->join($this->room);
+        }
         $this->loadRooms();
     }
 
@@ -55,46 +63,66 @@ class ChatStore extends Store
     /** show a room: its last messages, then live ones */
     public function open(int $id): void
     {
+        if ($this->room > 0 && $this->room !== $id) {
+            EchoClient::leave("chat.{$this->room}");
+        }
         $this->room = $id;
         $this->messages = [];
+        $this->online = [];
         go("/room/$id");
+        $this->join($id);
         http($this->server)->async()->get("/api/rooms/$id/messages")
             ->then(function (array $list) use ($id) {
                 if ($this->room === $id) {
-                    // messages that arrived over the WebSocket meanwhile stay
+                    // messages that arrived live meanwhile stay
                     $this->messages = self::merge($list, $this->messages);
                 }
             })
             ->catch(fn (FetchError $e) => toast($e->getMessage()));
     }
 
+    /** the room's presence channel: who is online, and new messages */
+    private function join(int $id): void
+    {
+        EchoClient::connection()->params['name'] = $this->name; // the name may have changed since connect()
+        EchoClient::join("chat.$id")
+            ->here(fn (array $users) => $this->online = self::names($users))
+            ->joining(fn (array $user) => $this->online = self::names($this->members()))
+            ->leaving(fn (array $user) => $this->online = self::names($this->members()))
+            ->listen('MessageSent', fn (array $e) => $this->receive($e['message']));
+    }
+
+    /** the open room's members right now */
+    private function members(): array
+    {
+        return array_values(EchoClient::connection()->channels["presence-chat.{$this->room}"]->members ?? []);
+    }
+
+    /** post over HTTP: the server broadcasts it to the others (toOthers — http() requests carry this app's socket id) */
     public function send(string $text): bool
     {
         $text = trim($text);
-        if ($text === '' || $this->ws === null) {
+        if ($text === '' || $this->room === 0) {
             return false;
         }
-        $this->ws->send(['type' => 'message', 'room' => $this->room, 'author' => $this->name, 'text' => $text]);
+        http($this->server)->async()->post("/api/rooms/{$this->room}/messages", ['author' => $this->name, 'text' => $text])
+            ->then(fn (array $message) => $this->receive($message))
+            ->catch(fn (FetchError $e) => toast($e->fields()['text'] ?? $e->getMessage()));
         return true;
     }
 
-    /** a WebSocket event from the server */
-    public function event(mixed $event): void
+    /** a message from the server (live, or the reply to our own post) */
+    public function receive(array $message): void
     {
-        $type = is_array($event) ? ($event['type'] ?? '') : '';
-        if ($type === 'message' && $event['message']['room_id'] === $this->room) {
-            $this->messages = self::merge($this->messages, [$event['message']]);
-        } elseif ($type === 'room') {
-            $this->loadRooms();
-        } elseif ($type === 'error') {
-            toast($event['error']);
+        if ($message['room_id'] === $this->room) {
+            $this->messages = self::merge($this->messages, [$message]);
         }
         $this->notify();
     }
 
     public function connected(): bool
     {
-        return $this->ws?->connected ?? false;
+        return EchoClient::connected();
     }
 
     public function roomName(): string
@@ -122,5 +150,16 @@ class ChatStore extends Store
         }
         ksort($byId);
         return array_values($byId);
+    }
+
+    /** member infos -> sorted names */
+    public static function names(array $users): array
+    {
+        $names = [];
+        foreach ($users as $u) {
+            $names[] = (string)($u['name'] ?? '?');
+        }
+        sort($names);
+        return $names;
     }
 }

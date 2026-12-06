@@ -1,5 +1,5 @@
 <?php
-// phpn kit (server): db(), abort(), view(), broadcast(), session(), auth(), csrf_token(), csrf_field(), route()
+// phpn kit (server): db(), abort(), view(), session(), auth(), csrf_token(), csrf_field(), route()
 
 /** default database: new Server(db: '...') or PHPN_DB / DATABASE_URL / DB_CONNECTION + DB_HOST ..., otherwise app.db (SQLite) */
 function db(): \Phpn\Web\Db
@@ -15,13 +15,6 @@ function abort(int $code, string $message = ''): void
         409 => 'Conflict', 419 => 'CSRF token mismatch', 422 => 'Validation failed', 429 => 'Too many requests', 500 => 'Internal server error', default => 'Error',
     };
     throw new \Phpn\Http\HttpError($message !== '' ? $message : $default, $code);
-}
-
-/** message to WebSocket clients: broadcast('/live', ['type' => 'updated']) — returns the number sent */
-function broadcast(string $path, mixed $data): int
-{
-    $s = \Phpn\Web\Site::$server;
-    return $s === null ? 0 : $s->broadcast($path, is_string($data) ? $data : json_encode($data, JSON_UNESCAPED_UNICODE));
 }
 
 /** HTML response: return view('web/Home', ['tasks' => $t]) — views/web/Home.tpl */

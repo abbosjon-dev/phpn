@@ -23,11 +23,15 @@ test('messages are merged by id, without duplicates', function () {
     expect(array_column(ChatStore::merge($a, $b), 'id'))->toBe([1, 2, 3]);
 });
 
-test('live events only add messages of the open room', function () {
+test('live messages are added only to the open room', function () {
     $chat = app()->store(ChatStore::class);
     $chat->room = 2;
-    $chat->event(['type' => 'message', 'message' => ['id' => 5, 'room_id' => 2, 'author' => 'Bo', 'text' => 'hi', 'created_at' => 0]]);
-    $chat->event(['type' => 'message', 'message' => ['id' => 6, 'room_id' => 3, 'author' => 'Bo', 'text' => 'elsewhere', 'created_at' => 0]]);
+    $chat->receive(['id' => 5, 'room_id' => 2, 'author' => 'Bo', 'text' => 'hi', 'created_at' => 0]);
+    $chat->receive(['id' => 6, 'room_id' => 3, 'author' => 'Bo', 'text' => 'elsewhere', 'created_at' => 0]);
     expect($chat->messages)->toHaveCount(1);
     expect($chat->newestFirst()[0]['text'])->toBe('hi');
+});
+
+test('who is online: member infos to sorted names', function () {
+    expect(ChatStore::names([['name' => 'Bo'], ['name' => 'Ann']]))->toBe(['Ann', 'Bo']);
 });
