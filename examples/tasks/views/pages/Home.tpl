@@ -11,7 +11,7 @@
         {segmented bind=$store->filter options=['all' => t('filter.all'), 'active' => t('filter.active'), 'done' => t('filter.done')]}
 
         {row}
-            {text muted size=13}{t('home.remaining', n: $store->remaining())}{/text}
+            {text class="caption"}{t('home.remaining', n: $store->remaining())}{/text}
             {spacer}
             {if $store->remaining() < count($store->tasks)}
                 {button ghost small click={$store->clearDone()}}{'home.clear'|t}{/button}
@@ -31,7 +31,7 @@
 
     {sheet bind=$open title=t('new.title')}
         {input form=$form name=title label=t('new.task') hint=t('new.hint') full}
-        {row gap=10}
+        {row class="actions"}
             {dropdown form=$form name=priority label=t('priority.label') options=priorities() grow}
             {date_picker form=$form name=due label=t('new.due') hint=t('new.optional') min=today clearable grow}
         {/row}

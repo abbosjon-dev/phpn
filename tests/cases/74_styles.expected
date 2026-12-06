@@ -1,0 +1,156 @@
+scaffold @0,0 360x640
+  body gap=8 @0,0 360x640
+    card.task bg=surface gap=4 pad=16 radius=4 shadow=2 transition=0 @16,16 328x121
+      text "Task one" size=15 @32,32 296x22
+      text.note "inline size wins" color=muted size=12 @32,58 296x17
+      button "Edit" ghost=true @32,79 296x42
+    card gap=2 pad=10 radius=8 @16,145 328x42
+      text "plain card" size=15 @26,155 308x22
+    row.toolbar direction=column gap=6 @16,195 328x70
+      button "Dark" bg=brand color=white radius=6 small=true @16,195 328x32
+      button "Remove" bg=brand color=white primary=true radius=6 small=true @16,233 328x32
+    column.inherit color=danger font_weight=bold gap=2 letter_spacing=1 size=18 @16,273 328x119
+      text "inherited" color=danger font_weight=bold letter_spacing=1 size=18 @16,273 328x26
+      text "own color" color=success font_weight=bold letter_spacing=1 size=18 @16,301 328x26
+      text "muted wins" font_weight=bold letter_spacing=1 muted=true size=18 @16,329 328x26
+      title "Title keeps its size" color=danger font_weight=bold letter_spacing=1 @16,357 328x35
+    row.p-2.gap-3.bg-surface.rounded-lg bg=surface gap=12 pad=8 radius=12 @16,400 328x39
+      text.text-lg.font-semibold.text-primary "utility" color=primary font_weight=semibold size=16 @24,408 54x23
+      text.chip.opacity-50 "tag" bg=brand_soft color=brand line_height=1.6 opacity=0.5 pad_x=10 pad_y=2 radius=9999 size=12 @90,408 40x23
+    checkbox @16,447 328x28
+    column.box border=accent border_width=2 margin=8 min_height=60 opacity=0.5 pad_x=20 pad_y=4 @24,491 312x60
+      text "box" @44,495 272x20
+    text "dynamic class" @16,567 328x20
+scaffold @0,0 360x640
+  body gap=8 @0,0 360x640
+    card.task bg=primary_soft gap=4 pad=16 radius=4 shadow=2 transition=0 @16,16 328x121
+      text "Task one" size=15 @32,32 296x22
+      text.note "inline size wins" color=muted size=12 @32,58 296x17
+      button "Edit" ghost=true @32,79 296x42
+    card gap=2 pad=10 radius=8 @16,145 328x42
+      text "plain card" size=15 @26,155 308x22
+    row.toolbar direction=column gap=6 @16,195 328x70
+      button "Dark" bg=brand color=white radius=6 small=true @16,195 328x32
+      button "Remove" bg=brand color=white primary=true radius=6 small=true @16,233 328x32
+    column.inherit color=danger font_weight=bold gap=2 letter_spacing=1 size=18 @16,273 328x119
+      text "inherited" color=danger font_weight=bold letter_spacing=1 size=18 @16,273 328x26
+      text "own color" color=success font_weight=bold letter_spacing=1 size=18 @16,301 328x26
+      text "muted wins" font_weight=bold letter_spacing=1 muted=true size=18 @16,329 328x26
+      title "Title keeps its size" color=danger font_weight=bold letter_spacing=1 @16,357 328x35
+    row.p-2.gap-3.bg-surface.rounded-lg bg=surface gap=12 pad=8 radius=12 @16,400 328x39
+      text.text-lg.font-semibold.text-primary "utility" color=primary font_weight=semibold size=16 @24,408 54x23
+      text.chip.opacity-50 "tag" bg=brand_soft color=brand line_height=1.6 opacity=0.5 pad_x=10 pad_y=2 radius=9999 size=12 @90,408 40x23
+    checkbox @16,447 328x28
+    column.box border=accent border_width=2 margin=8 min_height=60 opacity=0.5 pad_x=20 pad_y=4 @24,491 312x60
+      text "box" @44,495 272x20
+    text "dynamic class" @16,567 328x20
+scaffold @0,0 360x640
+  body gap=8 @0,0 360x640
+    card.task bg=brand_soft gap=4 pad=16 radius=4 shadow=2 transition=0 @16,16 328x121
+      text "Task one" size=15 @32,32 296x22
+      text.note "inline size wins" color=muted size=12 @32,58 296x17
+      button "Edit" ghost=true @32,79 296x42
+    card gap=2 pad=10 radius=8 @16,145 328x42
+      text "plain card" size=15 @26,155 308x22
+    row.toolbar direction=column gap=6 @16,195 328x70
+      button "Dark" bg=brand color=white radius=6 small=true @16,195 328x32
+      button "Remove" bg=brand color=white primary=true radius=6 small=true @16,233 328x32
+    column.inherit color=danger font_weight=bold gap=2 letter_spacing=1 size=18 @16,273 328x119
+      text "inherited" color=danger font_weight=bold letter_spacing=1 size=18 @16,273 328x26
+      text "own color" color=success font_weight=bold letter_spacing=1 size=18 @16,301 328x26
+      text "muted wins" font_weight=bold letter_spacing=1 muted=true size=18 @16,329 328x26
+      title "Title keeps its size" color=danger font_weight=bold letter_spacing=1 @16,357 328x35
+    row.p-2.gap-3.bg-surface.rounded-lg bg=surface gap=12 pad=8 radius=12 @16,400 328x39
+      text.text-lg.font-semibold.text-primary "utility" color=primary font_weight=semibold size=16 @24,408 54x23
+      text.chip.opacity-50 "tag" bg=brand_soft color=brand line_height=1.6 opacity=0.5 pad_x=10 pad_y=2 radius=9999 size=12 @90,408 40x23
+    checkbox @16,447 328x28
+    column.box border=accent border_width=2 margin=8 min_height=60 opacity=0.5 pad_x=20 pad_y=4 @24,491 312x60
+      text "box" @44,495 272x20
+    text "dynamic class" @16,567 328x20
+card tapped
+scaffold @0,0 360x640
+  body gap=8 @0,0 360x640
+    card.task bg=primary_soft gap=4 pad=16 radius=4 shadow=2 transition=0 @16,16 328x121
+      text "Task one" size=15 @32,32 296x22
+      text.note "inline size wins" color=muted size=12 @32,58 296x17
+      button "Edit" ghost=true @32,79 296x42
+    card gap=2 pad=10 radius=8 @16,145 328x42
+      text "plain card" size=15 @26,155 308x22
+    row.toolbar direction=column gap=6 @16,195 328x70
+      button "Dark" bg=brand color=white radius=6 small=true @16,195 328x32
+      button "Remove" bg=brand color=white primary=true radius=6 small=true @16,233 328x32
+    column.inherit color=danger font_weight=bold gap=2 letter_spacing=1 size=18 @16,273 328x119
+      text "inherited" color=danger font_weight=bold letter_spacing=1 size=18 @16,273 328x26
+      text "own color" color=success font_weight=bold letter_spacing=1 size=18 @16,301 328x26
+      text "muted wins" font_weight=bold letter_spacing=1 muted=true size=18 @16,329 328x26
+      title "Title keeps its size" color=danger font_weight=bold letter_spacing=1 @16,357 328x35
+    row.p-2.gap-3.bg-surface.rounded-lg bg=surface gap=12 pad=8 radius=12 @16,400 328x39
+      text.text-lg.font-semibold.text-primary "utility" color=primary font_weight=semibold size=16 @24,408 54x23
+      text.chip.opacity-50 "tag" bg=brand_soft color=brand line_height=1.6 opacity=0.5 pad_x=10 pad_y=2 radius=9999 size=12 @90,408 40x23
+    checkbox.done margin_left=12 @28,447 316x28
+    column.box border=accent border_width=2 margin=8 min_height=60 opacity=0.5 pad_x=20 pad_y=4 @24,491 312x60
+      text "box" @44,495 272x20
+    text.note "dynamic class" color=muted size=13 @16,567 328x19
+scaffold @0,0 360x640
+  body gap=8 @0,0 360x640
+    card.task bg=brand gap=4 pad=16 radius=4 shadow=2 transition=0 @16,16 328x121
+      text "Task one" size=15 @32,32 296x22
+      text.note "inline size wins" color=muted size=12 @32,58 296x17
+      button "Edit" ghost=true @32,79 296x42
+    card gap=2 pad=10 radius=8 @16,145 328x42
+      text "plain card" size=15 @26,155 308x22
+    row.toolbar direction=column gap=6 @16,195 328x70
+      button "Dark" bg=brand color=white radius=6 small=true @16,195 328x32
+      button "Remove" bg=brand color=white primary=true radius=6 small=true @16,233 328x32
+    column.inherit color=danger font_weight=bold gap=2 letter_spacing=1 size=18 @16,273 328x119
+      text "inherited" color=danger font_weight=bold letter_spacing=1 size=18 @16,273 328x26
+      text "own color" color=success font_weight=bold letter_spacing=1 size=18 @16,301 328x26
+      text "muted wins" font_weight=bold letter_spacing=1 muted=true size=18 @16,329 328x26
+      title "Title keeps its size" color=danger font_weight=bold letter_spacing=1 @16,357 328x35
+    row.p-2.gap-3.bg-surface.rounded-lg bg=surface gap=12 pad=8 radius=12 @16,400 328x39
+      text.text-lg.font-semibold.text-primary "utility" color=primary font_weight=semibold size=16 @24,408 54x23
+      text.chip.opacity-50 "tag" bg=brand_soft color=brand line_height=1.6 opacity=0.5 pad_x=10 pad_y=2 radius=9999 size=12 @90,408 40x23
+    checkbox.done margin_left=12 @28,447 316x28
+    column.box border=accent border_width=2 margin=8 min_height=60 opacity=0.5 pad_x=20 pad_y=4 @24,491 312x60
+      text "box" @44,495 272x20
+    text.note "dynamic class" color=muted size=13 @16,567 328x19
+scaffold @0,0 800x640
+  body gap=8 @0,0 800x640
+    card.task bg=brand gap=4 pad=24 radius=4 shadow=2 transition=0 @16,16 768x137
+      text "Task one" size=15 @40,40 720x22
+      text.note "inline size wins" color=muted size=12 @40,66 720x17
+      button "Edit" ghost=true @40,87 720x42
+    card gap=2 pad=10 radius=8 @16,161 768x42
+      text "plain card" size=15 @26,171 748x22
+    row.toolbar direction=row gap=10 @16,211 768x32
+      button "Dark" bg=brand color=white radius=6 small=true @16,211 57x32
+      button "Remove" bg=brand color=white primary=true radius=6 small=true @83,211 81x32
+    column.inherit color=danger font_weight=bold gap=2 letter_spacing=1 size=18 @16,251 768x119
+      text "inherited" color=danger font_weight=bold letter_spacing=1 size=18 @16,251 768x26
+      text "own color" color=success font_weight=bold letter_spacing=1 size=18 @16,279 768x26
+      text "muted wins" font_weight=bold letter_spacing=1 muted=true size=18 @16,307 768x26
+      title "Title keeps its size" color=danger font_weight=bold letter_spacing=1 @16,335 768x35
+    row.p-2.gap-3.bg-surface.rounded-lg bg=surface gap=12 pad=8 radius=12 @16,378 768x39
+      text.text-lg.font-semibold.text-primary "utility" color=primary font_weight=semibold size=16 @24,386 54x23
+      text.hidden.md:flex.text-accent "md and up" color=accent hidden=false @90,387 76x20
+      text.chip.opacity-50 "tag" bg=brand_soft color=brand line_height=1.6 opacity=0.5 pad_x=10 pad_y=2 radius=9999 size=12 @177,386 40x23
+    checkbox.done margin_left=12 @28,425 756x28
+    column.box border=accent border_width=2 margin=8 min_height=60 opacity=0.5 pad_x=20 pad_y=4 @24,469 752x60
+      text "box" @44,473 712x20
+    text.note "dynamic class" color=muted size=13 @16,545 768x19
+window "Styles" @0,0 1100x640
+  button "Task one inline size wins Edit" @16,16 1068x137
+  text "plain card" @26,171 1048x22
+  button "Dark" @16,211 57x32
+  button "Remove" @83,211 81x32
+  text "inherited" @16,251 1068x26
+  text "own color" @16,279 1068x26
+  text "muted wins" @16,307 1068x26
+  heading "Title keeps its size" @16,335 1068x35
+  text "utility" @24,386 54x23
+  text "md and up" @90,387 76x20
+  text "tag" @177,386 40x23
+  text "large only" @16,425 1068x20
+  checkbox "Check" checked @28,454 1056x28
+  text "box" @44,502 1012x20
+  text "dynamic class" @16,574 1068x19

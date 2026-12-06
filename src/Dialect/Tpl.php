@@ -1053,6 +1053,13 @@ final class TplCompiler
                     throw $this->err("$name: positional argument '$p' is not understood — write name=value");
                 }
             }
+            $compClass = null;
+            if (isset($named['class']) && !in_array('class', $propNames, true)) {
+                // class="..." on a component: the classes go on its root widget
+                $this->checkClass($named['class']);
+                $compClass = $this->attrPhp(self::classAttr($named['class']));
+                unset($named['class']);
+            }
             foreach ($named as $k => $v) {
                 if (!in_array($k, $propNames, true)) {
                     throw $this->err("$name: unknown prop '$k'" . ($propNames ? ' (available: ' . implode(', ', $propNames) . ')' : ''));
@@ -1068,7 +1075,11 @@ final class TplCompiler
                 $code .= "$pad$sv = [];\n" . $this->ui(array_values($kids), $sv, $sfx, $ind);
                 $slot = $sv;
             }
-            return $code . "$pad{$arr}[] = \\{$info['class']}::__c($key, $slot" . ($args ? ', ' . implode(', ', $args) : '') . ");\n";
+            $call = "\\{$info['class']}::__c($key, $slot" . ($args ? ', ' . implode(', ', $args) : '') . ')';
+            if ($compClass !== null) {
+                $call = "\\Phpn\\View\\Style::addClass($call, $compClass)";
+            }
+            return $code . "$pad{$arr}[] = $call;\n";
         }
         $cls = self::WIDGETS[$name] ?? throw $this->err("unknown tag: {{$name}}" . $this->suggest($name));
         $props = [];
@@ -1094,6 +1105,10 @@ final class TplCompiler
                 $props['value'] = $target;
                 $props['bind'] = 'function ($value)' . $this->uses($v[1]) . " { $target = \$value; }";
                 continue;
+            }
+            if ($k === 'class') {
+                $this->checkClass($v);
+                $v = self::classAttr($v);
             }
             $props[$k] = $this->attrPhp($v, self::isCallbackAttr($k), $k);
         }
@@ -1130,6 +1145,27 @@ final class TplCompiler
             $pa[] = var_export($k, true) . " => $v";
         }
         return $code . "$pad{$arr}[] = \\Phpn\\View\\View::w(\\Phpn\\View\\$cls::class, " . $this->key($sfx) . ', [' . implode(', ', $pa) . "], $kidsVar);\n";
+    }
+
+    /** class="a b" written out in the template: every class must be in the stylesheet or be a utility class */
+    /** class={expr} is a value (the classes), not an action: class={$done ? 'done' : ''}, class={['done' => $done]} */
+    private static function classAttr(array $v): array
+    {
+        return $v[0] === 'action' ? ['expr', $v[1]] : $v;
+    }
+
+    private function checkClass(array $v): void
+    {
+        [$kind, $code] = $v;
+        $list = null;
+        if ($kind === 'word') {
+            $list = $code;
+        } elseif ($kind === 'expr' && preg_match('/^(["\'])([\w\s:.\-]*)\1$/', $code, $m)) {
+            $list = $m[2];
+        }
+        if ($list !== null && ($err = Styles::checkClasses($this->proj->base, $list)) !== null) {
+            throw $this->err($err);
+        }
     }
 
     /** text inside {text}...{/text}: text, {$expr}, {if}, {foreach} */

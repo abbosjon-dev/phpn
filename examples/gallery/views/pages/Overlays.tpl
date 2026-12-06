@@ -35,6 +35,7 @@
                     {button full icon=edit click={go('/overlays/text')}}{'text.open'|t}{/button}
                     {button full icon=list click={go('/overlays/reorder')}}{'reorder.open'|t}{/button}
                     {button full icon=forward click={go('/overlays/rtl')}}{'rtl.open'|t}{/button}
+                    {button full icon=star click={go('/overlays/styles')}}{'styles.open'|t}{/button}
                 {/tab}
             {/tabs}
         {/Section}

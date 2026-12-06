@@ -138,5 +138,29 @@
     "layout": "Ko'zgu tartib",
     "mixed": "Ichida chapdan o'ngga",
     "ltr_row": "Bu qator chapdan o'ngga qoladi"
+  },
+  "styles": {
+    "open": "Uslublar va mavzular",
+    "title": "Uslublar",
+    "states": "Holatlar",
+    "states_help": "Rejani tanlang: ranglar styles.php dan keladi (:hover, :pressed, :selected) va silliq o'zgaradi.",
+    "solo": "Yakka",
+    "team": "Jamoa",
+    "company": "Kompaniya",
+    "continue": "Davom etish",
+    "disabled": "O'chirilgan",
+    "responsive": "Ekran kengligi",
+    "phone": "Telefon kengligi: kartalar ustma-ust. 768 dp dan (@md) yonma-yon turadi.",
+    "wide": "Keng oyna (@md va undan katta): kartalar yonma-yon.",
+    "tasks": "Vazifalar",
+    "projects": "Loyihalar",
+    "people": "Odamlar",
+    "utilities": "Yordamchi klasslar",
+    "new": "YANGI",
+    "late": "KECHIKKAN",
+    "draft": "Qoralama",
+    "banner": "O'z ranglaringiz",
+    "banner_text": "brand va brand_soft styles.php dagi tokenlar; matn rangini bannerdan meros oladi.",
+    "inline": "Teg atributlari doim uslubdan ustun: {text size=12} har doim 12 bo'lib qoladi."
   }
 }

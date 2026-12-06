@@ -307,6 +307,22 @@ try {
     note('textDocument/didChange', ['textDocument' => ['uri' => $home, 'version' => 2], 'contentChanges' => [['text' => "{scaffold}\n{bogus_widget}\n{/scaffold}\n"]]]);
     $d = diagnostics($home, fn ($ds) => count($ds) > 0);
     check('tpl diagnostics: unknown tag on its line', ($d[0]['range']['start']['line'] ?? -1) === 1 && str_contains($d[0]['message'], 'bogus_widget'), $d);
+    // classes from styles.php: completion inside class="...", hover on a class name
+    note('textDocument/didChange', ['textDocument' => ['uri' => $home, 'version' => 3], 'contentChanges' => [['text' => "{scaffold}\n{text class=\"mt-2 ba\"}hi{/text}\n{/scaffold}\n"]]]);
+    $c = complete($home, ['line' => 1, 'character' => 20]);
+    check('tpl completion: stylesheet class in class="..."', in_array('badge', $c, true) && !in_array('mt-2', $c, true), $c);
+    $c = complete($home, ['line' => 1, 'character' => 15]);
+    check('tpl completion: utility classes', in_array('mt-2', $c, true), $c);
+    note('textDocument/didChange', ['textDocument' => ['uri' => $home, 'version' => 4], 'contentChanges' => [['text' => "{scaffold}\n{text class=\"badge p-4\"}hi{/text}\n{/scaffold}\n"]]]);
+    $h = req('textDocument/hover', ['textDocument' => ['uri' => $home], 'position' => ['line' => 1, 'character' => 15]]);
+    $h = (string)($h['contents']['value'] ?? '');
+    check('tpl hover: class rules', str_contains($h, '.badge') && str_contains($h, ':hover') && str_contains($h, 'primary_soft'), $h);
+    $h = req('textDocument/hover', ['textDocument' => ['uri' => $home], 'position' => ['line' => 1, 'character' => 20]]);
+    $h = (string)($h['contents']['value'] ?? '');
+    check('tpl hover: utility class', str_contains($h, 'utility') && str_contains($h, '16'), $h);
+    $st = openDoc('styles.php', "<?php\nreturn ['.badge' => ['pad");
+    $c = complete($st, ['line' => 1, 'character' => 27]);
+    check('styles.php completion: properties', in_array('pad_x', $c, true) && !in_array('color', $c, true), $c);
 
     req('shutdown', []);
     note('exit', []);
