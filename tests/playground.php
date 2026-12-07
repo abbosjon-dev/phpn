@@ -193,6 +193,9 @@ function apiChecks(string $base, bool $ownService): void
         $j = json_decode($b, true);
         check('run: no host files, no network', ($j['ok'] ?? false) && substr_count($j['output'], 'bool(false)') === 3
             && !str_contains($j['output'], 'root:'), $b);
+        [$s, $b] = http('POST', "$base/api/run", json_encode(['source' => "<?php\necho 1;\n",
+            'stdin' => str_repeat('i', (int)($health['limits']['max_stdin'] ?? 65536) + 1)]));
+        check('run: STDIN over max_stdin is refused (413)', $s === 413 && str_contains($b, 'too large'), "$s $b");
         [$s, $b] = http('POST', "$base/api/run", json_encode(['source' => "<?php\nuse Phpn\\Ui\\{App, Label};\n(new App('x', 100, 100))->run(new Label('x'));\n"]));
         check('run: UI programs are sent to the browser', !(json_decode($b, true)['ok'] ?? true) && str_contains($b, 'browser'), $b);
     } elseif (!$ownService) {
@@ -302,6 +305,15 @@ if ($r['ok']) {
     check('limit: server run: WebAssembly memory is capped at run_memory', $s['reason'] === 'memory' && $s['exit_code'] !== 0, json_encode($s));
 }
 
+$cpu = new Playground($root, ['state' => $tmp, 'run' => true, 'run_timeout' => 20, 'run_cpu' => 2]);
+$r = $cpu->compileCached("<?php\nwhile (true) { }\n");
+if ($r['ok']) {
+    $t = microtime(true);
+    $s = $cpu->run($r);
+    check('limit: server run: CPU time is capped at run_cpu (2 s of CPU, although run_timeout is 20 s: ' . round(microtime(true) - $t, 1) . ' s)',
+        $s['reason'] === 'cpu' && $s['exit_code'] !== 0 && microtime(true) - $t < 10, json_encode($s));
+}
+
 $r = $p->compileCached("<?php\n\$x = trim((string)fgets(STDIN));\necho strrev(\$x), \"\\n\";\nexit(7);\n");
 if ($r['ok']) {
     $s = $p->run($r, "abc\n");
@@ -371,6 +383,71 @@ for ($i = 0; $i < 4; $i++) {
 check('limit: rate limit (3 per minute, per client and bucket)', $waits[0] === 0 && $waits[2] === 0 && $waits[3] > 0
     && $p->rateLimit('203.0.113.10') === 0 && $p->rateLimit('203.0.113.9', 'share', 30) === 0, json_encode($waits));
 
+// clients: IPv6 networks and addresses behind proxies
+check('limit: IPv6 clients are counted by /64 (IPv4-mapped addresses as IPv4)',
+    Playground::rateKey('2001:db8:1:2:aaaa::1') === Playground::rateKey('2001:db8:1:2:bbbb::9')
+    && Playground::rateKey('2001:db8:1:3::1') !== Playground::rateKey('2001:db8:1:2::1')
+    && Playground::rateKey('::ffff:203.0.113.5') === '203.0.113.5' && Playground::rateKey('203.0.113.5') === '203.0.113.5');
+$w = [];
+foreach (['2001:db8:9:9::1', '2001:db8:9:9::2', '2001:db8:9:9:ffff::3', '2001:db8:9:9::4'] as $a) {
+    $w[] = $p->rateLimit($a, 'v6');
+}
+check('limit: a client cannot dodge the rate limit with new IPv6 addresses of its /64', $w[0] === 0 && $w[1] === 0 && $w[2] === 0 && $w[3] > 0
+    && $p->rateLimit('2001:db8:9:a::1', 'v6') === 0, json_encode($w));
+$clientOf = function (Playground $svc, string $peer, ?string $xff): string {
+    $_SERVER['REMOTE_ADDR'] = $peer;
+    if ($xff === null) {
+        unset($_SERVER['HTTP_X_FORWARDED_FOR']);
+    } else {
+        $_SERVER['HTTP_X_FORWARDED_FOR'] = $xff;
+    }
+    $ip = $svc->clientIp();
+    unset($_SERVER['REMOTE_ADDR'], $_SERVER['HTTP_X_FORWARDED_FOR']);
+    return $ip;
+};
+$px = new Playground($root, ['state' => $tmp, 'trust_proxy' => true]);
+$cases = [
+    ['172.17.0.1', '203.0.113.7', '203.0.113.7'],                      // Caddy (compose) -> service
+    ['127.0.0.1', '203.0.113.7, 172.19.0.2', '203.0.113.7'],           // edge -> Caddy -> the image's own Caddy -> php-fpm
+    ['172.17.0.1', '198.51.100.1, 203.0.113.7', '203.0.113.7'],        // an address the client made up is ignored
+    ['fdaa:0:1:a7b::3', '2001:db8:1:2::5', '2001:db8:1:2::5'],         // Fly's edge (private IPv6)
+    ['203.0.113.99', '198.51.100.1', '203.0.113.99'],                  // a public peer: no proxy in front, the header is ignored
+    ['172.17.0.1', 'unknown, 10.1.2.3', '10.1.2.3'],                   // a client on a private network
+    ['172.17.0.1', null, '172.17.0.1'],
+];
+$got = array_map(fn ($c) => $clientOf($px, $c[0], $c[1]), $cases);
+check('proxy: the client address is the first non-private X-Forwarded-For entry from the right', $got === array_column($cases, 2), json_encode($got));
+check('proxy: without --trust-proxy, X-Forwarded-For is ignored', $clientOf($p, '172.17.0.1', '203.0.113.7') === '172.17.0.1');
+
+// processes: RLIMIT_NPROC inside the job's own user namespace
+$pre = $p->namespacePrefix(32);
+if ($p->isolatedNetwork()) {
+    check('sandbox: compiles and runs get a process limit inside their user namespace', implode(' ', $pre) === 'unshare --user --map-root-user --net -- prlimit --nproc=32 --'
+        && str_contains(implode(' ', $p->command("$tmp/jobs/x")), '--net -- prlimit --nproc=256 -- timeout')
+        && str_contains(implode(' ', $p->runCommand("$tmp/jobs/x")), '--net -- prlimit --nproc=64 -- timeout'), implode(' ', $pre));
+    // root ignores RLIMIT_NPROC: as root, the check runs the job as nobody (the service runs unprivileged anyway)
+    $drop = posix_geteuid() !== 0 ? [] : (trim((string)shell_exec('command -v setpriv 2>/dev/null')) !== '' ? ['setpriv', '--reuid=65534', '--regid=65534', '--clear-groups', '--'] : null);
+    if ($drop !== null) {
+        $bomb = 'i=0; while [ $i -lt 100 ]; do sleep 2 & i=$((i+1)); done; echo "started $i"';
+        $forks = function (int $limit) use ($p, $drop, $bomb): string {
+            $proc = proc_open(array_merge($drop, $p->namespacePrefix($limit), ['timeout', '-s', 'KILL', '10', 'sh', '-c', $bomb]),
+                [['file', '/dev/null', 'r'], ['pipe', 'w'], ['redirect', 1]], $pipes, '/');
+            $out = stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            proc_close($proc);
+            return trim((string)$out);
+        };
+        $free = $forks(1000);
+        $capped = $forks(16);
+        check('limit: a fork bomb in a job stops at the process limit (100 processes: allowed with 1000, refused with 16)',
+            str_contains($free, 'started 100') && !str_contains($capped, 'started 100'), "1000: $free\n16: $capped");
+    } else {
+        echo "note: the fork-bomb check needs a non-root user or setpriv\n";
+    }
+} else {
+    check('sandbox: no user namespaces here, so no per-job process limit (a container relies on its pids limit)', $pre === []);
+}
+
 $slot = $p->acquireSlot();
 $busy = new Playground($root, ['state' => $tmp, 'concurrency' => 1, 'queue_wait' => 1]);
 check('limit: concurrency slots (the second request waits, then gives up)', $slot !== null && $busy->acquireSlot() === null && $busy->busySlots() === 1);
@@ -418,6 +495,15 @@ check('queue: with 1 slot and queue_wait 1 s, a second parallel request gets 503
 check('rate limit: the third job within a minute gets 429 + Retry-After', $s === 429 && stripos($h, 'Retry-After:') !== false, "$s $b");
 [$s] = http('POST', "$base/api/share", json_encode(['source' => "<?php\necho 1;\n"]));
 check('rate limit: sharing has its own budget', $s === 200, (string)$s);
+stopService($server);
+
+// the rate limit behind a reverse proxy (--trust-proxy): per client, not per proxy
+$prox = new Playground($root, ['state' => "$tmp/prox", 'trust_proxy' => true, 'share_rate' => 1]);
+[$server, $base] = startService($prox, "$tmp/prox.log");
+$share = fn (string $xff) => http('POST', "$base/api/share", json_encode(['source' => "<?php\necho 1;\n"]), ["X-Forwarded-For: $xff"])[0];
+$codes = [$share('203.0.113.20'), $share('198.51.100.5, 203.0.113.20'), $share('203.0.113.21'), $share('2001:db8:7:7::1'), $share('2001:db8:7:7::2')];
+check('rate limit behind a proxy: one budget per client (forged X-Forwarded-For entries and new addresses of an IPv6 /64 do not help)',
+    $codes === [200, 429, 200, 200, 429], json_encode($codes));
 stopService($server);
 
 check('cleanup: no job directories left', count(array_merge(glob("$tmp/jobs/*") ?: [], glob("$tmp/svc/jobs/*") ?: [], glob("$tmp/lim/jobs/*") ?: [])) === 0,

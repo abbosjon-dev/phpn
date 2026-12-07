@@ -29,7 +29,7 @@ To put it on the internet, see [Deploying the playground](../deploy/playground.m
 | `POST /api/compile` with `{"source": "<?php ..."}` | `{"ok": true, "ui": false, "js": "...", "wasm": "<base64>", "compile_ms": 2100, "wasm_bytes": 1151436, "cached": false}` |
 | | `{"ok": false, "error": "main.php:3: ..."}` — a compile error (HTTP 200) |
 | `POST /api/run` with `{"source": "...", "stdin": "..."}` (`--run`) | `{"ok": true, "output": "...", "exit_code": 0, "reason": "exit", "truncated": false, "run_ms": 80, "compile_ms": 1900, "cached": false}` |
-| | `reason`: `exit`, `timeout`, `output` (cut at the output limit), `memory`, `signal`; 404 without `--run` |
+| | `reason`: `exit`, `timeout`, `output` (cut at the output limit), `memory`, `cpu` (CPU-time limit), `signal`; 404 without `--run` |
 | `POST /api/share` with `{"source": "..."}` | `{"ok": true, "id": "G5D9NzDbQd"}` — the page links it as `?s=G5D9NzDbQd` |
 | `GET /api/share/ID` | `{"ok": true, "id": "...", "source": "..."}`, or 404 |
 | `GET /api/health` (also `/healthz`) | `{"ok": true, "limits": {...}, "features": {"run": false, "share": true}, "busy": 0, "network_isolated": true, "build": "..."}` |
@@ -73,12 +73,15 @@ Every option can also be set with an environment variable `PHPN_PLAY_<NAME>` (`P
 | `--rate N` | 10 | compiles and runs per client address per minute (`0`: no limit); cached compiles are free |
 | `--timeout S` | 90 | wall-clock seconds per compile |
 | `--memory MB` | 4096 | address-space limit of each compiler process (`0`: none) |
+| `--procs N` | 256 | processes and threads per compile, inside its user namespace (`0`: none) |
 | `--max-source BYTES` | 65536 | largest accepted source |
 | `--origin URL` | `*` | `Access-Control-Allow-Origin`, e.g. `https://you.github.io` |
-| `--trust-proxy` | off | take the client address from `X-Forwarded-For` (only behind your own proxy) |
+| `--trust-proxy` | off | take the client address from `X-Forwarded-For` (only behind your own proxy; see [Rate limits](#rate-limits-and-abuse)) |
 | `--network auto\|off\|require` | `auto` | cut compiles and runs off the network with a user namespace |
 | `--run` | off | `POST /api/run`: run console programs on the server |
 | `--run-timeout S` | 10 | wall-clock seconds per run |
+| `--run-cpu S` | 10 | CPU seconds per run (`"reason": "cpu"` when used up) |
+| `--run-procs N` | 64 | processes and threads per run (node's own threads), inside its user namespace (`0`: none) |
 | `--run-memory MB` | 256 | WebAssembly memory per run |
 | `--run-output BYTES` | 65536 | output kept per run; the program is stopped there |
 | `--no-share` | | no `POST /api/share` (share links then carry the code) |
@@ -138,8 +141,9 @@ node in a fresh job directory (`tools/playground/runner.cjs`):
 | Endless loops, CPU | `--run-timeout` wall clock (the process group is killed), `prlimit` CPU seconds |
 | Memory | `--run-memory`: the runner refuses to grow the WebAssembly memory past it (the program fails with "out of memory"), and V8's heap is capped |
 | Endless output | the service reads at most `--run-output` bytes, then kills the program; the answer says `"truncated": true` |
-| Fork bombs, files | `prlimit` file size (1 MB) and open files; no process creation from node |
-| Abuse | the same rate limit and queue as compiles |
+| Endless CPU without an endless wall clock (threads) | `--run-cpu` CPU seconds (`prlimit --cpu`); the answer says `"reason": "cpu"` |
+| Fork bombs, files | node may not start processes (permission model); `--run-procs` processes and threads, counted inside the run's own user namespace (`prlimit --nproc` after `unshare`, Linux 5.14+); `prlimit` file size (1 MB) and open files. Without user namespaces (Docker's default seccomp profile) the container's `pids_limit` caps them instead |
+| Abuse | the same rate limit and queue as compiles; `--max-stdin` |
 
 **Compiling** runs `phpn build main.php --target web -O1 -o out/main.js` as a separate process for each request:
 
@@ -148,11 +152,32 @@ node in a fresh job directory (`tools/playground/runner.cjs`):
 | Reading server files at compile time (`require '/etc/passwd'`, `include` of a guessed path) | PHP `open_basedir`: the compiler can open only phpn itself, the job directory, the jobs' cache (`--cache`: runtime objects and wasm libraries, nothing private), the emscripten SDK and the DejaVu fonts. The user's own `~/.cache/phpn` (which can hold signing keys) is not readable: the wasm libraries are copied out of it |
 | Running code at compile time | phpn does not run the program while compiling (no `eval`, no build scripts or compile-time hooks); it parses, type-checks and generates C. Nothing from the request becomes a command-line argument: the source is always `main.php` |
 | A slow or endless compile, huge memory | `timeout -s KILL` on the whole process group (`--timeout`), `prlimit` CPU time and address space (`--memory`), at most `--concurrency` jobs at once, a queue that answers 503 after `--queue-wait` |
+| Too many processes | `--procs` processes and threads per compile, counted inside the job's user namespace, so the service's own processes do not count against it (the container's `pids_limit` without namespaces) |
 | Filling the disk | `prlimit --fsize` 64 MB per file, `--max-source`, a limit on the output size (32 MB), each job directory is deleted when the request ends, the compile cache and the snippet store have size limits |
 | Network access from the compiler | with user namespaces (`unshare --user --net`) the compiler has no network interface at all; `--network require` refuses to start without them |
 | Leaking secrets from the environment | the compiler and the runner get a fresh environment (`PATH`, `HOME`/`TMPDIR` in the job directory, the cache and SDK paths); under php-fpm the pool gets only the service's own variables (`clear_env`); error messages have the server's paths removed |
 | Writing into shared state | jobs write only to their own directory and emscripten's link cache (a per-service copy whose system libraries are a read-only link to the SDK) |
-| Abuse and floods | `--rate` jobs per client per minute (`Retry-After`), a separate budget for shares, `--max-source`, the queue limit, Caddy's request size limit |
+| Abuse and floods | `--rate` jobs per client per minute (`Retry-After`), a separate budget for shares, `--max-source`, the queue limit, Caddy's request size limit; see [Rate limits and abuse](#rate-limits-and-abuse) |
+
+### Rate limits and abuse
+
+- **Per client.** `--rate` counts compiles and runs per client address and minute (a sliding window); compiles
+  served from the cache are free, shares have their own budget (`PHPN_PLAY_SHARE_RATE`, 30). An IPv6 client is
+  counted by its /64 network, because one subscriber usually gets a whole /64 and could otherwise use a fresh
+  address for every request.
+- **Behind a proxy** (`--trust-proxy`, set by the compose file and fly.toml) the client is read from
+  `X-Forwarded-For` from the right: the private and loopback entries there are the service's own proxies (Caddy,
+  Fly's edge), and the first other address is the client. Addresses a client puts into the header itself stand
+  further left and are never used, so a forged header buys no new budget. Without a proxy in front (the peer is a
+  public address) the header is ignored. Never set `--trust-proxy` on a service the internet reaches directly
+  *and* through private addresses.
+- **Globally.** `--concurrency` jobs run at once and the rest wait at most `--queue-wait` seconds (then 503 with
+  `Retry-After`): a flood from many addresses makes the service slow, not the host unstable. The compile cache
+  and the snippet store have fixed sizes.
+- **What is left.** Someone with many addresses (a botnet, a large IPv6 allocation) can keep the queue full; put
+  the service behind a CDN or WAF with its own limits if that happens, lower `--rate`, or turn server runs off
+  (`--run` is the most expensive endpoint: a compile plus up to `--run-timeout` seconds). The service logs a
+  hash of the client address with every request, so floods can be seen in the logs without storing addresses.
 
 What it does **not** do: it is not a container or VM by itself. A bug in phpn, emscripten, clang or V8 that a
 crafted source can exploit would run with the service user's rights inside those limits — so deploy it as in

@@ -48,6 +48,7 @@
 | `phpn deploy:systemd [server.php]` | systemd service and socket units, env file, `install.sh` → [systemd](deploy/server.md#systemd-your-own-server) |
 | `phpn deploy:fly [server.php]` | `fly.toml` (and a `Dockerfile`) → [Fly.io](deploy/server.md#flyio) |
 | `phpn deploy:playground [-o DIR] [--domain D] [--origin URL] [--run]` | the playground service for a server: `docker-compose.yml` + `Caddyfile` (TLS), `.env`, `fly.toml` → [Deploying the playground](deploy/playground.md) |
+| `phpn deploy:playground --fly [--app NAME] [--region fra] [--deploy] [--dry-run]` | Fly.io: `fly.toml` only; with `--deploy` it creates the app and its volume when missing, runs `flyctl deploy` and checks `/api/health` → [Deploy to Fly.io](deploy/playground.md#deploy-to-flyio) |
 | `phpn deploy user@host [server.php] [--dry-run]` | Build, upload over SSH to `releases/<time>`, migrate, switch `current`, reload, health check with rollback → [phpn deploy](deploy/server.md#phpn-deploy-userhost) |
 | `phpn release:keygen` | Ed25519 key pair for update feeds → [Updates](deploy/updates.md) |
 | `phpn push:vapid` | VAPID key pair for Web Push (`Push::vapid()`, `push_subscribe()`) → [Push](server/push.md#web-push) |

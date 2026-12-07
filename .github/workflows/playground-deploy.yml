@@ -1,0 +1,171 @@
+# The playground service (docs/deploy/playground.md): builds the image from tools/playground/Dockerfile, checks it
+# (tests/playground.php against the running container), pushes it to the GitHub Container Registry and, only when
+# the repository has a FLY_API_TOKEN secret, deploys that image to Fly.io with fly.toml.
+#
+# Without FLY_API_TOKEN the workflow still builds, checks and publishes the image and skips the deploy.
+# Optional repository variables: FLY_APP (the Fly app, default phpn), PLAYGROUND_ORIGIN (the docs site
+# allowed to call the API, default *), PLAYGROUND_RUN (1: server runs, default 0).
+name: playground-deploy
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy to Fly.io after the build (only when the FLY_API_TOKEN secret exists)
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: playground-deploy
+  cancel-in-progress: false
+env:
+  FLYCTL_VERSION: 0.5.27
+jobs:
+  image:
+    name: Build, check and publish the image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+      fly: ${{ steps.fly.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image name and tags
+        id: name
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/phpn-playground"
+          tags="$image:sha-${GITHUB_SHA::12}"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tags="$tags $image:${GITHUB_REF_NAME} $image:latest"; fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: tools/playground/Dockerfile
+          tags: phpn-playground:ci
+          load: true
+          cache-from: type=gha,scope=playground
+          cache-to: type=gha,scope=playground,mode=max
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: Check the image (as compose runs it, unprivileged, with server runs)
+        run: |
+          docker run -d --name play --user 10001:10001 --read-only --tmpfs /tmp:rw,size=512m,exec \
+            -v playground-ci-data:/var/lib/phpn-playground/data \
+            --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --memory 3g \
+            -e PHPN_PLAY_RUN=1 -e PHPN_PLAY_RATE=60 -p 127.0.0.1:8090:8090 phpn-playground:ci
+          for _ in $(seq 1 60); do curl -fsS http://127.0.0.1:8090/api/health && break; sleep 2; done
+          echo
+          php tests/playground.php --url http://127.0.0.1:8090
+      - name: Check the image (as Fly.io starts it, as root on a fresh root-owned volume)
+        run: |
+          docker run -d --name flylike --mount type=tmpfs,destination=/var/lib/phpn-playground/data \
+            -e PHPN_PLAY_TRUST_PROXY=1 -p 127.0.0.1:8091:8090 phpn-playground:ci
+          for _ in $(seq 1 60); do curl -fsS http://127.0.0.1:8091/api/health && break; sleep 2; done
+          echo
+          test "$(docker exec flylike stat -c %U /var/lib/phpn-playground/data/snippets)" = play
+          # nothing but tini (pid 1) runs as root
+          test -z "$(docker exec flylike ps -eo user=,comm= | awk '$1 != "play" && $2 != "tini" && $2 != "ps"')"
+          curl -fsS -X POST -H 'Content-Type: application/json' -d '{"source":"<?php echo 1;"}' http://127.0.0.1:8091/api/share
+      - name: Logs of the checked containers
+        if: always()
+        run: |
+          docker logs play 2>&1 | tail -n 50 || true
+          docker logs flylike 2>&1 | tail -n 50 || true
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish
+        id: push
+        env:
+          TAGS: ${{ steps.name.outputs.tags }}
+          IMAGE: ${{ steps.name.outputs.image }}
+        run: |
+          for t in $TAGS; do docker tag phpn-playground:ci "$t" && docker push "$t"; done
+          echo "image=$IMAGE:sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          echo "### Image" >> "$GITHUB_STEP_SUMMARY"
+          for t in $TAGS; do echo "- \`$t\`" >> "$GITHUB_STEP_SUMMARY"; done
+      - name: Fly.io configured?
+        id: fly
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          if [ -n "$FLY_API_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "No FLY_API_TOKEN secret: the image is published, the Fly.io deploy is skipped (docs/deploy/playground.md)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  fly:
+    name: Deploy to Fly.io
+    needs: image
+    if: needs.image.outputs.fly == 'true' && (github.event_name == 'push' || inputs.deploy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    environment:
+      name: playground
+      url: https://${{ vars.FLY_APP || 'phpn' }}.fly.dev
+    env:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      APP: ${{ vars.FLY_APP || 'phpn' }}
+      SOURCE_IMAGE: ${{ needs.image.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: flyctl ${{ env.FLYCTL_VERSION }}
+        run: |
+          curl -fsSL https://fly.io/install.sh | sh -s "$FLYCTL_VERSION"
+          echo "$HOME/.fly/bin" >> "$GITHUB_PATH"
+      - name: Validate fly.toml (repository root)
+        run: flyctl config validate --strict --config fly.toml --app "$APP"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Fly pulls from its own registry: the package on GHCR may be private
+      - name: Copy the image to registry.fly.io
+        id: copy
+        run: |
+          target="registry.fly.io/$APP:${SOURCE_IMAGE##*:}"
+          docker pull "$SOURCE_IMAGE"
+          docker tag "$SOURCE_IMAGE" "$target"
+          flyctl auth docker
+          docker push "$target"
+          echo "image=$target" >> "$GITHUB_OUTPUT"
+      - name: The data volume (share links), once
+        run: |
+          region=$(sed -n 's/^primary_region = "\(.*\)"/\1/p' fly.toml)
+          if [ "$(flyctl volumes list --app "$APP" --json | jq '[.[] | select(.name == "playground_data")] | length')" = 0 ]; then
+            flyctl volumes create playground_data --size 1 --region "$region" --app "$APP" --yes
+          fi
+      - name: Deploy
+        env:
+          IMAGE: ${{ steps.copy.outputs.image }}
+          ORIGIN: ${{ vars.PLAYGROUND_ORIGIN || '*' }}
+          RUN: ${{ vars.PLAYGROUND_RUN || '0' }}
+        run: |
+          extra=()
+          if [ "$RUN" = 1 ]; then extra=(--env PHPN_PLAY_NETWORK=require); fi
+          flyctl deploy --config fly.toml --app "$APP" --image "$IMAGE" --ha=false \
+            --env "PHPN_PLAY_ORIGIN=$ORIGIN" --env "PHPN_PLAY_RUN=$RUN" "${extra[@]}"
+      - name: Health
+        run: |
+          for _ in $(seq 1 12); do
+            if curl -fsS "https://$APP.fly.dev/api/health"; then echo; exit 0; fi
+            sleep 10
+          done
+          exit 1

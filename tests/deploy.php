@@ -220,14 +220,76 @@ $envf = (string)@file_get_contents("$tmp/play/.env");
 $ft = (string)@file_get_contents("$tmp/play/fly.toml");
 check('deploy:playground: compose builds from this checkout, internal network, hardened', $code === 0
     && has($dc, 'context: "' . $root . '"', 'dockerfile: tools/playground/Dockerfile', 'internal: true', 'read_only: true', 'cap_drop: [ALL]',
-        'no-new-privileges:true', 'pids_limit:', '--trust-proxy', 'playground-data:/var/lib/phpn-playground/data')
+        'no-new-privileges:true', 'pids_limit:', '--trust-proxy', 'playground-data:/var/lib/phpn-playground/data', 'user: "10001:10001"')
     && has((string)@file_get_contents("$tmp/play/Caddyfile"), '{$PLAYGROUND_SITE:localhost}', 'reverse_proxy playground:8090'), $out);
 check('deploy:playground: .env and fly.toml carry the options', has($envf, 'PLAYGROUND_SITE=play.example.com', 'PLAYGROUND_ORIGIN=https://docs.example.com',
-    'PLAYGROUND_RATE=6', 'PLAYGROUND_RUN=1') && has($ft, 'app = "phpn-playground"', 'dockerfile = "tools/playground/Dockerfile"', 'internal_port = 8090',
-    'path = "/api/health"', 'PHPN_PLAY_RUN = "1"', 'destination = "/var/lib/phpn-playground/data"'));
+    'PLAYGROUND_RATE=6', 'PLAYGROUND_RUN=1') && has($ft, 'app = "phpn"', 'primary_region = "fra"', 'internal_port = 8090', 'path = "/api/health"',
+    'PHPN_PLAY_RUN = "1"', 'PHPN_PLAY_NETWORK = "require"', 'PHPN_PLAY_TRUST_PROXY = "1"', 'PHPN_PLAY_ORIGIN = "https://docs.example.com"',
+    'destination = "/var/lib/phpn-playground/data"', 'auto_stop_machines = "stop"', 'min_machines_running = 0', 'memory = "4gb"'), $ft);
+// flyctl reads [build] dockerfile and ignorefile relative to the fly.toml
+$flyPath = fn (string $toml, string $key) => preg_match('/^\s*' . $key . ' = "([^"]+)"/m', $toml, $m) ? realpath("$tmp/play/" . $m[1]) : false;
+check('deploy:playground: fly.toml finds the Dockerfile and its ignore file relative to itself',
+    $flyPath($ft, 'dockerfile') === "$root/tools/playground/Dockerfile" && $flyPath($ft, 'ignorefile') === "$root/tools/playground/Dockerfile.dockerignore", $ft);
 $out = run("cd " . escapeshellarg($tmp) . " && $phpn deploy:playground -o play", $code);
 check('deploy:playground: existing files are kept without --force', $code === 0 && str_contains($out, 'Kept:    play/.env')
     && str_contains((string)file_get_contents("$tmp/play/.env"), 'PLAYGROUND_RATE=6'), $out);
+
+// ---- phpn deploy:playground --fly (Fly.io: fly.toml only, then flyctl)
+$out = run("cd " . escapeshellarg($tmp) . " && $phpn deploy:playground --fly -o flyplay --app 'My Play' --region fra --concurrency 3", $code);
+$ft = (string)@file_get_contents("$tmp/flyplay/fly.toml");
+check('deploy:playground --fly: only fly.toml, with app, region and a machine sized for the concurrency', $code === 0
+    && glob("$tmp/flyplay/*") === ["$tmp/flyplay/fly.toml"] && has($ft, 'app = "my-play"', 'primary_region = "fra"', 'PHPN_PLAY_CONCURRENCY = "3"',
+        'PHPN_PLAY_RUN = "0"', 'size = "shared-cpu-4x"', 'memory = "6gb"', 'soft_limit = 12') && !preg_match('/^\s*PHPN_PLAY_NETWORK =/m', $ft)
+    && has($out, 'flyctl apps create my-play', 'flyctl volumes create playground_data --size 1 --region fra --app my-play',
+        'flyctl deploy ' . $root . ' --config ' . "$tmp/flyplay/fly.toml", '--ha=false', 'https://my-play.fly.dev/api/health'), $out);
+$out = run("cd " . escapeshellarg($tmp) . " && PHPN_FLYCTL=/nonexistent/flyctl $phpn deploy:playground --fly -o flyplay --app my-play --deploy --dry-run "
+    . "--image ghcr.io/example/phpn-playground:1.0", $code);
+check('deploy:playground --fly --deploy --dry-run: the flyctl plan (an existing app and volume are kept), nothing runs', $code === 0
+    && has($out, '[1/4] create the app (unless it exists)', '[2/4] create the volume playground_data (unless it exists)',
+        '[3/4] deploy ghcr.io/example/phpn-playground:1.0', "'--image' 'ghcr.io/example/phpn-playground:1.0'", '[4/4] health check',
+        'dry run: nothing was executed'), $out);
+$out = run("cd " . escapeshellarg($tmp) . " && $phpn deploy:playground --fly -o flyplay --region frankfurt --force", $code);
+check('deploy:playground --fly: a bad region is refused', $code !== 0 && str_contains($out, 'region'), $out);
+$flyctl = trim((string)shell_exec('command -v flyctl 2>/dev/null')) ?: (is_file(getenv('HOME') . '/.fly/bin/flyctl') ? getenv('HOME') . '/.fly/bin/flyctl' : '');
+if ($flyctl !== '') {
+    // flyctl validates locally; it only wants some token to be set
+    $res = [];
+    foreach (["$root/fly.toml", "$tmp/play/fly.toml", "$tmp/flyplay/fly.toml"] as $f) {
+        exec('FLY_API_TOKEN=${FLY_API_TOKEN:-offline-validation} ' . escapeshellarg($flyctl) . ' config validate --strict --config ' . escapeshellarg($f) . ' 2>&1', $o, $c);
+        $res[] = $c;
+    }
+    check('fly.toml (template and generated): flyctl config validate --strict', $res === [0, 0, 0], implode("\n", $o));
+} else {
+    echo "skip flyctl config validate (no flyctl)\n";
+}
+
+// the repository root's fly.toml (Fly's "Launch from GitHub" reads it; context: the repository root)
+$rf = (string)@file_get_contents("$root/fly.toml");
+$rootPath = fn (string $key) => preg_match('/^\s*' . $key . ' = "([^"]+)"/m', $rf, $m) ? realpath("$root/" . $m[1]) : false;
+check('fly.toml at the repository root: app phpn in fra, the playground Dockerfile, port 8090, health check, volume, 4 GB, stops when idle',
+    $rootPath('dockerfile') === "$root/tools/playground/Dockerfile" && $rootPath('ignorefile') === "$root/tools/playground/Dockerfile.dockerignore"
+    && has($rf, 'app = "phpn"', 'primary_region = "fra"', 'internal_port = 8090', 'path = "/api/health"', 'destination = "/var/lib/phpn-playground/data"',
+        'memory = "4gb"', 'auto_stop_machines = "stop"', 'min_machines_running = 0', 'PHPN_PLAY_TRUST_PROXY = "1"'), $rf);
+
+// ---- the playground image and workflows are reproducible: pinned emscripten, base images and tools
+$df = (string)file_get_contents("$root/tools/playground/Dockerfile");
+$em = preg_match('/^ARG EMSDK_VERSION=(\d+\.\d+\.\d+)$/m', $df, $m) ? $m[1] : '';
+check('playground image: emscripten pinned by version and digest, apt from a snapshot, sources by checksum', $em !== ''
+    && preg_match('/^ARG EMSDK_DIGEST=sha256:[0-9a-f]{64}$/m', $df) === 1 && str_contains($df, 'FROM emscripten/emsdk:${EMSDK_VERSION}@${EMSDK_DIGEST}')
+    && preg_match('/^ARG UBUNTU_SNAPSHOT=\d{8}T\d{6}Z$/m', $df) === 1 && has($df, 'snapshot.ubuntu.com', 'sha256sum -c')
+    && !preg_match('/:latest\b/', $df), $em);
+$wf = '';
+foreach (glob("$root/.github/workflows/*.yml") as $f) {
+    $wf .= file_get_contents($f);
+}
+preg_match_all('/setup-emsdk@\S+\s*\n\s*with:\s*\n\s*version:\s*(\S+)/', $wf, $mm);
+check("CI workflows use the image's emscripten ($em) wherever they set up emsdk", substr_count($wf, 'setup-emsdk@') > 0
+    && count($mm[1]) === substr_count($wf, 'setup-emsdk@') && array_unique($mm[1]) === [$em], json_encode($mm[1]));
+$dcSrc = (string)file_get_contents("$root/tools/playground/docker-compose.yml");
+check('compose: Caddy pinned by version and digest', preg_match('/caddy:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}/', $dcSrc) === 1);
+$pd = (string)@file_get_contents("$root/.github/workflows/playground-deploy.yml");
+check('playground-deploy workflow: GHCR image, Fly deploy only with FLY_API_TOKEN, manual and on tags', has($pd, 'workflow_dispatch:', 'tags:',
+    'ghcr.io', 'packages: write', 'FLY_API_TOKEN', '--config fly.toml', 'tools/playground/Dockerfile'));
 
 // ---- phpn deploy --dry-run
 $out = run("cd " . escapeshellarg($app) . " && PHPN_SSH='ssh -p 2222' $phpn deploy deploy@example.com --dry-run --release-name 20261201120000", $code);

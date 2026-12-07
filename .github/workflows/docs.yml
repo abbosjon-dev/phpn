@@ -40,6 +40,8 @@ jobs:
       - name: Links
         run: php tools/check-docs-links.php
       - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.3 # = EMSDK_VERSION of tools/playground/Dockerfile (tests/deploy.php checks they match)
       - name: PCRE2 and SQLite (wasm)
         env: { PHPN_TARGET: web }
         run: |

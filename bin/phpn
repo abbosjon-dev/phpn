@@ -71,6 +71,8 @@ Deploy and release (docs/deploy/):
   phpn deploy:fly [server.php] [--app name] [--region ams]               fly.toml (+ Dockerfile)
   phpn deploy:playground [-o deploy/playground] [--domain play.example.com] [--origin URL] [--run] [--rate N]
                                          the playground service: docker-compose.yml + Caddyfile (TLS), .env, fly.toml
+  phpn deploy:playground --fly [--app phpn] [--region fra] [--org personal] [--image ref] [--deploy] [--dry-run]
+                                         Fly.io: fly.toml only; --deploy: app + volume if missing, flyctl deploy, health
   phpn deploy <user@host> [server.php] [--dir /srv/app] [--service app] [--keep 5] [--dry-run] [--bin file]
                                 [--no-migrate] [--restart "cmd"] [--no-restart] [--no-health]   (PHPN_SSH, PHPN_SCP)
   phpn package [main.php] [--target linux|windows|macos] [-o dist] [--bin file] [--icon icon.png]

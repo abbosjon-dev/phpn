@@ -54,6 +54,7 @@ final class Playground
         'cpu' => 180,              // seconds of CPU time per process (rlimit)
         'memory' => 4096,          // MB of address space per compiler process (rlimit; 0: none)
         'concurrency' => 2,        // compiles (and runs) at the same time
+        'procs' => 256,            // processes + threads per compile (RLIMIT_NPROC inside the job's user namespace; 0: none)
         'queue_wait' => 30,        // seconds a request waits for a free slot before 503
         'rate' => 10,              // compiles and runs per client per minute (0: unlimited); cached compiles are free
         'origin' => '*',           // Access-Control-Allow-Origin
@@ -65,6 +66,7 @@ final class Playground
         'run_cpu' => 10,           // seconds of CPU time per run (rlimit)
         'run_memory' => 256,       // MB of WebAssembly memory per run
         'run_output' => 65536,     // bytes of output kept from a run (the run is stopped there)
+        'run_procs' => 64,         // processes + threads per run (node's own threads; RLIMIT_NPROC as for procs)
         'build_id' => '',          // the compiler's fingerprint for the cache key (default: computed from phpn's files)
     ];
 
@@ -117,6 +119,7 @@ phpn playground [--host 127.0.0.1] [--port 8090] [options]
   --rate N            compiles/runs per client per minute (default 10, 0: unlimited; cached compiles are free)
   --timeout S         wall-clock seconds per compile (default 90)
   --memory MB         address-space limit per compiler process (default 4096, 0: none)
+  --procs N           processes + threads per compile, with user namespaces (default 256, 0: none)
   --max-source BYTES  largest accepted source (default 65536)
   --origin URL        Access-Control-Allow-Origin (default *; e.g. https://you.github.io)
   --trust-proxy       client address from X-Forwarded-For (only behind your own reverse proxy)
@@ -125,6 +128,8 @@ phpn playground [--host 127.0.0.1] [--port 8090] [options]
   --run-timeout S     wall-clock seconds per run (default 10)
   --run-memory MB     WebAssembly memory per run (default 256)
   --run-output BYTES  output kept per run; the run is stopped there (default 65536)
+  --run-cpu S         CPU seconds per run (default 10)
+  --run-procs N       processes + threads per run, with user namespaces (default 64, 0: none)
   --no-share          disable POST /api/share (share links then live in the URL only)
   --state DIR         job, queue and rate-limit files (default: <tmp>/phpn-playground)
   --cache DIR         the jobs' compiler cache (default: <state>/cache)
@@ -156,7 +161,8 @@ TXT;
             '--cache' => 'cache', '--cpu' => 'cpu', '--queue-wait' => 'queue_wait', '--compiled' => 'compiled',
             '--compiled-mb' => 'compiled_mb', '--snippets' => 'snippets', '--share-rate' => 'share_rate',
             '--share-mb' => 'share_mb', '--run-timeout' => 'run_timeout', '--run-cpu' => 'run_cpu',
-            '--run-memory' => 'run_memory', '--run-output' => 'run_output', '--max-stdin' => 'max_stdin', '--opt' => 'opt'];
+            '--run-memory' => 'run_memory', '--run-output' => 'run_output', '--max-stdin' => 'max_stdin', '--opt' => 'opt',
+            '--procs' => 'procs', '--run-procs' => 'run_procs'];
         // the environment first (PHPN_PLAY_*: containers, Fly/Render settings), then the command line
         $cfg = self::fromEnv($root)->cfg;
         foreach (['state', 'cache', 'compiled', 'snippets'] as $k) {
@@ -366,6 +372,10 @@ $env
 INI);
         $max = (int)$this->cfg['max_source'] * 2 + (int)$this->cfg['max_stdin'] * 2 + 4096;
         $bind = $host === '0.0.0.0' ? '' : "\n\tbind $host";
+        // behind a reverse proxy (--trust-proxy: Caddy of docker-compose.yml, Fly's edge), this Caddy keeps the
+        // X-Forwarded-For it gets from private addresses and appends its peer; otherwise it would replace the
+        // header with the proxy's address and every visitor would share one rate-limit budget (clientIp())
+        $trusted = $this->cfg['trust_proxy'] ? "\n\t\ttrusted_proxies private_ranges" : '';
         file_put_contents("$dir/Caddyfile", <<<CADDY
 {
 	admin off
@@ -384,7 +394,7 @@ http://:$port {{$bind}
 	}
 	root * {$this->root}/tools/playground
 	rewrite * /router.php
-	php_fastcgi unix/$sock {
+	php_fastcgi unix/$sock {{$trusted}
 		read_timeout {$hard}s
 		write_timeout {$hard}s
 	}
@@ -572,8 +582,9 @@ CADDY);
             'queue_wait' => (int)$this->cfg['queue_wait'],
         ];
         if ($this->cfg['run']) {
-            $l += ['run_timeout' => (int)$this->cfg['run_timeout'], 'run_memory_mb' => (int)$this->cfg['run_memory'],
-                'run_output' => (int)$this->cfg['run_output'], 'max_stdin' => (int)$this->cfg['max_stdin']];
+            $l += ['run_timeout' => (int)$this->cfg['run_timeout'], 'run_cpu' => (int)$this->cfg['run_cpu'],
+                'run_memory_mb' => (int)$this->cfg['run_memory'], 'run_output' => (int)$this->cfg['run_output'],
+                'max_stdin' => (int)$this->cfg['max_stdin']];
         }
         return $l;
     }
@@ -1028,9 +1039,7 @@ HTML;
             }
             $cmd[] = '--';
         }
-        if ($this->isolatedNetwork()) {
-            $cmd = array_merge($cmd, ['unshare', '--user', '--map-root-user', '--net', '--']);
-        }
+        $cmd = array_merge($cmd, $this->namespacePrefix((int)$this->cfg['procs']));
         $cmd = array_merge($cmd, ['timeout', '-s', 'KILL', (string)(int)$this->cfg['timeout']]);
         return array_merge($cmd, [
             self::phpCli(),
@@ -1080,6 +1089,26 @@ HTML;
         return $this->nodePerm;
     }
 
+    /**
+     * The part of a job's command line that cuts it off: a new user + network namespace (no interface at all) and,
+     * inside it, a limit on processes and threads. RLIMIT_NPROC is counted per user namespace (Linux 5.14+), so
+     * the limit covers only this job, not the service's other processes running as the same user; outside a
+     * namespace it would count all of them, so it is only set together with one (a container relies on its pids
+     * limit instead: docker-compose.yml). Empty without user namespaces.
+     * @return list<string>
+     */
+    public function namespacePrefix(int $procs): array
+    {
+        if (!$this->isolatedNetwork()) {
+            return [];
+        }
+        $cmd = ['unshare', '--user', '--map-root-user', '--net', '--'];
+        if ($procs > 0 && $this->hasCommand('prlimit')) {
+            $cmd = array_merge($cmd, ['prlimit', '--nproc=' . $procs, '--']);
+        }
+        return $cmd;
+    }
+
     /** @return list<string> the sandboxed command that runs a compiled program in $job */
     public function runCommand(string $job): array
     {
@@ -1087,12 +1116,12 @@ HTML;
         $cmd = [];
         if ($this->hasCommand('prlimit')) {
             // no address-space limit: V8 reserves large virtual ranges for WebAssembly memories (the runner caps
-            // the memory a program can actually grow instead)
-            $cmd = ['prlimit', '--cpu=' . (int)$this->cfg['run_cpu'], '--fsize=' . (1 << 20), '--nofile=64', '--core=0', '--'];
+            // the memory a program can actually grow instead). CPU: SIGXCPU at the soft limit (reported as
+            // "reason": "cpu"), SIGKILL one second later at the hard limit
+            $cpu = max(1, (int)$this->cfg['run_cpu']);
+            $cmd = ['prlimit', "--cpu=$cpu:" . ($cpu + 1), '--fsize=' . (1 << 20), '--nofile=64', '--core=0', '--'];
         }
-        if ($this->isolatedNetwork()) {
-            $cmd = array_merge($cmd, ['unshare', '--user', '--map-root-user', '--net', '--']);
-        }
+        $cmd = array_merge($cmd, $this->namespacePrefix((int)$this->cfg['run_procs']));
         $cmd = array_merge($cmd, ['timeout', '-s', 'KILL', (string)((int)$this->cfg['run_timeout'] + 1), (string)$this->node()]);
         $perm = $this->nodePermissionFlag();
         if ($perm !== '') {
@@ -1106,7 +1135,8 @@ HTML;
     /**
      * Runs a compiled console program (compile()'s result) on the server with the run limits.
      * @return array{output: string, exit_code: int, reason: string, truncated: bool, ms: int}
-     *   reason: exit (it ended by itself), timeout, output (stopped at run_output bytes), memory, signal
+     *   reason: exit (it ended by itself), timeout, output (stopped at run_output bytes), memory, cpu (run_cpu
+     *   seconds of CPU time used up), signal
      */
     public function run(array $compiled, string $stdin = ''): array
     {
@@ -1155,7 +1185,13 @@ HTML;
                 }
             }
             fclose($pipes[1]);
+            // the pipe closes a moment before the process is reaped: wait for it (up to 2 s), so a death by signal
+            // (SIGXCPU: the CPU limit) is told apart from an exit code
             $st = proc_get_status($proc);
+            for ($i = 0; $i < 200 && $st['running']; $i++) {
+                usleep(10000);
+                $st = proc_get_status($proc);
+            }
             $code = proc_close($proc);
             $exit = $st['running'] ? $code : ($st['signaled'] ? 128 + $st['termsig'] : $st['exitcode']);
             if ($exit === -1) {
@@ -1170,8 +1206,10 @@ HTML;
             $res['exit_code'] = $killed !== null ? 137 : (int)$exit;
             $res['reason'] = $killed ?? match (true) {
                 str_contains($out, '[playground] memory limit reached') => 'memory',
-                // timeout -s KILL (the backstop) or the CPU-time rlimit (SIGXCPU, SIGKILL)
-                in_array($exit, [124, 137, 152], true) => $res['ms'] >= (int)$this->cfg['run_timeout'] * 1000 ? 'timeout' : 'signal',
+                // the CPU-time rlimit (prlimit --cpu: SIGXCPU = 128 + 24)
+                $exit === 152 => 'cpu',
+                // timeout -s KILL (the backstop) or a SIGKILL
+                in_array($exit, [124, 137], true) => $res['ms'] >= (int)$this->cfg['run_timeout'] * 1000 ? 'timeout' : 'signal',
                 $exit > 128 => 'signal',
                 default => 'exit',
             };
@@ -1477,12 +1515,50 @@ HTML;
 
     // ---------------------------------------------------------------- limits
 
+    /**
+     * The client's address. With trust_proxy, X-Forwarded-For is read from the right: each proxy appends the
+     * address it saw, so the entries on the right are the service's own proxies (Caddy, Fly's edge, the Docker
+     * network: private or loopback addresses), and the first other address from the right is the client.
+     * Entries further left are whatever the client sent and are not used. When every hop is private (a client on
+     * a private network), the leftmost one. Without trust_proxy, or when the peer itself is a public address (no
+     * proxy in front after all), the peer.
+     */
     public function clientIp(): string
     {
         $ip = (string)($_SERVER['REMOTE_ADDR'] ?? '?');
-        if ($this->cfg['trust_proxy'] && !empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
-            $parts = array_map('trim', explode(',', (string)$_SERVER['HTTP_X_FORWARDED_FOR']));
-            $ip = (string)end($parts);   // the address the (trusted) proxy saw
+        if ($this->cfg['trust_proxy'] && !empty($_SERVER['HTTP_X_FORWARDED_FOR']) && self::isProxyHop($ip)) {
+            $parts = array_values(array_filter(array_map('trim', explode(',', (string)$_SERVER['HTTP_X_FORWARDED_FOR'])),
+                fn ($p) => filter_var($p, FILTER_VALIDATE_IP) !== false));
+            for ($i = count($parts) - 1; $i >= 0; $i--) {
+                if (!self::isProxyHop($parts[$i])) {
+                    return $parts[$i];
+                }
+            }
+            if ($parts) {
+                $ip = $parts[0];
+            }
+        }
+        return $ip;
+    }
+
+    /** a private or loopback address: one of the service's own proxies (or a client on a private network) */
+    private static function isProxyHop(string $ip): bool
+    {
+        return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE) === false
+            || str_starts_with($ip, '127.') || $ip === '::1' || str_starts_with(strtolower($ip), '::ffff:127.');
+    }
+
+    /**
+     * The rate-limit key of an address: IPv4 as is, IPv6 by its /64 network (one subscriber usually gets a whole
+     * /64, so counting single IPv6 addresses would let one client pick a fresh address for every request).
+     */
+    public static function rateKey(string $ip): string
+    {
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false && ($bin = @inet_pton($ip)) !== false) {
+            if (str_starts_with($bin, str_repeat("\0", 10) . "\xff\xff")) {
+                return (string)inet_ntop(substr($bin, 12));   // ::ffff:a.b.c.d is an IPv4 client
+            }
+            return (string)inet_ntop(substr($bin, 0, 8) . str_repeat("\0", 8)) . '/64';
         }
         return $ip;
     }
@@ -1502,7 +1578,7 @@ HTML;
         }
         $dir = $this->cfg['state'] . '/rate';
         is_dir($dir) || @mkdir($dir, 0700, true);
-        $f = fopen("$dir/" . sha1("$bucket:$ip") . '.json', 'c+');
+        $f = fopen("$dir/" . sha1($bucket . ':' . self::rateKey($ip)) . '.json', 'c+');
         if ($f === false) {
             return 0;
         }

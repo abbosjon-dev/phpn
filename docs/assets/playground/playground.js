@@ -443,7 +443,7 @@
         run = null;
         if (!j.ok) { var e = new Error(j.error || 'failed'); e.compile = /^main\.php|compile/i.test(j.error || ''); throw e; }
         write(j.output);
-        var why = { exit: 'exit code ' + j.exit_code, timeout: 'stopped: time limit', output: 'stopped: output limit', memory: 'stopped: memory limit', signal: 'killed (exit code ' + j.exit_code + ')' };
+        var why = { exit: 'exit code ' + j.exit_code, timeout: 'stopped: time limit', output: 'stopped: output limit', memory: 'stopped: memory limit', cpu: 'stopped: CPU time limit', signal: 'killed (exit code ' + j.exit_code + ')' };
         if (j.reason === 'timeout') write('\n[stopped after ' + (limits && limits.run_timeout || '?') + ' s on the server: endless loop?]\n', true);
         if (j.reason === 'output') write('\n[output cut at ' + size(limits && limits.run_output || j.output.length) + ']\n', true);
         status.textContent = (why[j.reason] || j.reason) + ' · ' + j.run_ms + ' ms on the server · ' +
