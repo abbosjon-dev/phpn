@@ -49,6 +49,7 @@ public final class PlatformViews {
         Popup popup;
         FrameLayout frame;
         View view;
+        View box; /* placed at the widget's box: the web view, or a black box with the video centered in it */
         String props = "";
         String url = "";
         int[] at = new int[4];
@@ -212,6 +213,11 @@ public final class PlatformViews {
                 }
             });
             e.view = v;
+            FrameLayout holder = new FrameLayout(act);
+            holder.setBackgroundColor(Color.BLACK);
+            // a VideoView keeps the video's aspect ratio: centered in the box, black around it
+            holder.addView(v, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+            e.box = holder;
         } else {
             final Web w = new Web(act);
             w.getSettings().setJavaScriptEnabled(true);
@@ -231,8 +237,9 @@ public final class PlatformViews {
                 }
             });
             e.view = w;
+            e.box = w;
         }
-        e.frame.addView(e.view, new FrameLayout.LayoutParams(1, 1));
+        e.frame.addView(e.box, new FrameLayout.LayoutParams(1, 1));
         final Popup popup = new Popup(e.frame);
         e.popup = popup;
         popup.setTouchable(true);
@@ -330,7 +337,7 @@ public final class PlatformViews {
         lp.leftMargin = x - vx;
         lp.topMargin = y - vy;
         lp.gravity = Gravity.LEFT | Gravity.TOP;
-        e.view.setLayoutParams(lp);
+        e.box.setLayoutParams(lp);
         boolean show = !hidden && vw > 0 && vh > 0;
         if (!show) {
             if (e.popup.isShowing()) {

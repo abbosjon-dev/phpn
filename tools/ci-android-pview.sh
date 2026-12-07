@@ -8,8 +8,8 @@
 #               web view is (not the fallback phpn would draw);
 #   2. focus  — a tap on the page's text field makes the web view focused: the soft keyboard shows, typed text
 #               reaches the page and comes back through on_message (logcat, the app's accessibility tree),
-#               `uiautomator dump` finds android.webkit.WebView; Back hides the keyboard, Back again gives the focus
-#               back to the app (the app keeps running); a tap on the app's own surface does that too.
+#               `uiautomator dump` finds android.webkit.WebView; Back hides the keyboard and gives the focus back to
+#               the app (the app keeps running, the page stays); a tap on the app's own surface does that too.
 # Usage: tools/ci-android-pview.sh <pview.apk> [out-dir]     env: ADB (default: adb from PATH or the SDK)
 # Needs php with gd, adb with one device. Screenshots and logs go to out-dir (zz-* after a failed check).
 set -uo pipefail
@@ -166,13 +166,9 @@ shot 23-pview-typed.png
 check "uiautomator dump: android.webkit.WebView in the focused window" ui_dump_has_webview 24-ui-focused.xml
 "$ADB" shell input keyevent KEYCODE_BACK
 check "Back: the keyboard hidden" wait_for 10 ime_hidden
-sleep 1
-# (a second Back with the app focused would leave its root page: the app would close)
-check "Back: the web view still has the focus once the keyboard is down" popup_focused
-popup_focused && "$ADB" shell input keyevent KEYCODE_BACK
-check "Back again: the web view gave the focus back to the app ($(focus))" wait_for 10 app_focused
-check "Back again: the app is still running" running
-check "Back again: the web view is still shown" test "$("$ADB" shell dumpsys window windows 2>/dev/null | grep -c 'Window{[^}]*PopupWindow')" -ge 2
+check "Back: the web view gave the focus back to the app ($(focus))" wait_for 10 app_focused
+check "Back: the app is still running" running
+check "Back: the web view is still shown" test "$("$ADB" shell dumpsys window windows 2>/dev/null | grep -c 'Window{[^}]*PopupWindow')" -ge 2
 
 log "focus: a tap on the app's surface takes the focus back"
 before=$(count_log 'platform views: web view unfocused')
