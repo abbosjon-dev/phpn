@@ -151,7 +151,19 @@ class Collator
     public function key(string $s): ?string
     {
         $nfd = __uni_norm($s, $this->attr[self::NORMALIZATION_MODE] === self::ON ? 0 : 6);
-        return $nfd === null ? null : __coll_key($nfd, $this->tailoring, $this->options());
+        if ($nfd === null) {
+            return null;
+        }
+        $k = __coll_key($nfd, $this->tailoring, $this->options());
+        if ($this->attr[self::STRENGTH] === self::IDENTICAL && $this->attr[self::NORMALIZATION_MODE] !== self::ON) {
+            // the identical level is the NFD of the input (with canonical reordering); BOCSU bytes are never 01
+            $full = __uni_norm($s, 0);
+            if ($full !== $nfd) {
+                $f = __coll_key($full, $this->tailoring, $this->options());
+                $k = substr($k, 0, strrpos($k, "\x01") + 1) . substr($f, strrpos($f, "\x01") + 1);
+            }
+        }
+        return $k;
     }
 
     public function compare(string $string1, string $string2): int|false

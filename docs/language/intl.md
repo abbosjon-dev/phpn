@@ -89,12 +89,12 @@ each part, on Linux x86-64:
 
 | Part | Added to the binary |
 |---|---|
-| `NumberFormatter` with all 24 locales | SIZE_NUM |
-| `NumberFormatter` with `PHPN_INTL_LOCALES=en` | SIZE_NUM_EN |
-| `Normalizer` / `grapheme_*` (Unicode tables) | SIZE_TEXT |
-| `Collator` (+ Unicode tables) | SIZE_COLL |
-| `Transliterator` (+ Unicode tables) | SIZE_TR |
-| everything, all locales | SIZE_ALL |
+| `NumberFormatter` with all 24 locales | 1.7 MB |
+| `NumberFormatter` with `PHPN_INTL_LOCALES=en` | 1.4 MB |
+| `Normalizer` / `grapheme_*` (Unicode tables) | 650 KB |
+| `Collator` | 400 KB |
+| `Transliterator` (`Any-Latin`) | 670 KB |
+| everything, all locales | 2.9 MB |
 
 ## Differences from ICU
 

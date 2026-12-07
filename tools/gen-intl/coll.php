@@ -472,6 +472,47 @@ function collTailoring(string $id, array $rootCes, array $known, array $compress
             }
         }
     }
+    // precomposed letters whose tailored weights differ from those of their decomposition (zh: á before a)
+    foreach ([[0xC0, 0x24F], [0x1E00, 0x1EFF], [0x370, 0x3FF], [0x400, 0x4FF]] as [$lo, $hi]) {
+        for ($cp = $lo; $cp <= $hi; $cp++) {
+            $ch = IntlChar::chr($cp);
+            $nfd = $ch === null ? false : Normalizer::normalize($ch, Normalizer::FORM_D);
+            if ($nfd === false || $nfd === $ch || isset($out['contr'][$nfd])) {
+                continue;
+            }
+            $ces = [];
+            foreach (preg_split('//u', $nfd, -1, PREG_SPLIT_NO_EMPTY) as $part) {
+                $e = $ceOf(IntlChar::ord($part));
+                if ($e === null) {
+                    continue 2;
+                }
+                $ces = array_merge($ces, $e);
+            }
+            $k = collKeyOf($c, $ch);
+            if ($k === collKey($out['contr'][$nfd] ?? $baseContr[$nfd] ?? $ces, 2, 0, $reorder, $compressible)) {
+                continue;
+            }
+            $d = collKeyDecode($k, collKeyOf($l, $ch), $tknown, $compressible, $inv);
+            if ($d === null || collKey($d, 2, 0, $reorder, $compressible) !== $k) {
+                // a letter with a secondary weight below the common one (zh: ā á ǎ à before a): the base letter's
+                // element with the key's 16-bit secondary
+                $sb = explode("\x01", $k)[1] ?? '';
+                if (strlen($sb) === 1 || strlen($sb) === 2) {
+                    $d = [$ces[0]];
+                    $d[0][1] = strlen($sb) === 1 ? ord($sb) << 8 : (ord($sb[0]) << 8) | ord($sb[1]);
+                    // upper case: the tertiary of the precomposed letter can differ from the base letter's
+                    for ($x = 0x05; $x <= 0x3F && collKey($d, 2, 0, $reorder, $compressible) !== $k; $x++) {
+                        $d[0][2] = ($ces[0][2] & 0xC000) | ($x << 8);
+                    }
+                }
+            }
+            if ($d !== null && collKey($d, 2, 0, $reorder, $compressible) === $k) {
+                $out['contr'][$nfd] = $d;
+            } else {
+                fwrite(STDERR, "coll: $id: " . json_encode($ch) . ' (' . bin2hex($k) . ") not decodable\n");
+            }
+        }
+    }
     fwrite(STDERR, sprintf("coll: %s: %s, %d characters, %d contractions\n", $id, $reorder === null ? 'no reordering' : 'reordered', count($out['chars']), count($out['contr'])));
     return $out;
 }

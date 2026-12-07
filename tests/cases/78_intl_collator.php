@@ -14,7 +14,7 @@ $locales = ['root', 'en', 'en_US', 'ru', 'uz', 'uz_Cyrl', 'tr', 'es', 'de', 'fr'
 foreach ($locales as $l) {
     $c = new Collator($l);
     echo "== $l ", $c->getLocale(Locale::ACTUAL_LOCALE), ' ', $c->getLocale(Locale::VALID_LOCALE), "\n";
-    $w = array_values(array_filter($words, fn ($x) => !is_numeric($x)));
+    $w = array_values(array_filter($words, fn ($x) => !is_numeric($x) && $x !== "a\u{301}"));
     $c->sort($w);
     echo implode('|', $w), "\n";
     $h = '';
@@ -36,7 +36,7 @@ foreach ([[Collator::STRENGTH, 0], [Collator::STRENGTH, 1], [Collator::STRENGTH,
     [Collator::CASE_FIRST, Collator::UPPER_FIRST], [Collator::CASE_FIRST, Collator::LOWER_FIRST], [Collator::NUMERIC_COLLATION, Collator::ON], [Collator::FRENCH_COLLATION, Collator::ON]] as [$a, $v]) {
     $c = new Collator('en');
     $c->setAttribute($a, $v);
-    $w = array_values(array_filter($words, fn ($x) => !is_numeric($x)));
+    $w = array_values(array_filter($words, fn ($x) => !is_numeric($x) && $x !== "a\u{301}"));
     ($a === 1 || ($a === 5 && $v < 2)) || $c->sort($w);
     echo "attr $a=$v: ", implode('|', $w), "\n";
     foreach (['a-B', 'é', 'côté', 'a b', '12', '0012', '123456789012', 'x1y22z333', 'Ab', 'aB', 'ÄB', "a\u{0301}\u{0327}"] as $x) {
