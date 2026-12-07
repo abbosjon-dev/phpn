@@ -19,8 +19,9 @@ extern const char *const phpn_brk_extra_names[];
 extern const uint32_t *const phpn_brk_extra_data[];
 extern const uint32_t phpn_brk_extra_lens[];
 
-static const uint32_t *const brk_root[4] = {brk_root_character, brk_root_word, brk_root_line, brk_root_sentence};
-static const uint32_t brk_root_lens[4] = {brk_root_character_len, brk_root_word_len, brk_root_line_len, brk_root_sentence_len};
+static const uint32_t *const brk_root[5] = {brk_root_character, brk_root_word, brk_root_line, brk_root_sentence, brk_root_title};
+static const uint32_t brk_root_lens[5] = {brk_root_character_len, brk_root_word_len, brk_root_line_len, brk_root_sentence_len,
+    brk_root_title_len};
 
 static uint32_t rd32(const unsigned char *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint32_t rd16(const unsigned char *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
@@ -206,7 +207,7 @@ PHPN_BUILTIN(__brk_rules) {
     (void)self_; (void)argc;
     Value lv = S(argv[0]);
     int type = (int)phpn_to_int(argv[1]);
-    if (type < 0 || type > 3) type = 0;
+    if (type < 0 || type > 4) type = 0;
     const char *id = phpn_sdata(lv);
     size_t len = lv.len;
     int found = -1;
@@ -223,8 +224,9 @@ PHPN_BUILTIN(__brk_rules) {
     const char *valid = "", *actual = "";
     if (found >= 0) {
         valid = brk_locales[found][0];
-        actual = brk_locales[found][1 + 2 * type];
-        const char *variant = brk_locales[found][2 + 2 * type];
+        /* title: the root rules, no actual locale */
+        actual = type == 4 ? "" : brk_locales[found][1 + 2 * type];
+        const char *variant = type == 4 ? "" : brk_locales[found][2 + 2 * type];
         if (*variant) {
             for (int i = 0; phpn_brk_extra_names[i]; i++) {
                 if (strcmp(phpn_brk_extra_names[i], variant) == 0) {

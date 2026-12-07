@@ -198,3 +198,10 @@ foreach (["e\u{301}abcdé", "👨‍👩‍👧‍👦🇺🇿x", "क्षत�
     echo grapheme_strlen($s), ' ', implode(',', array_map('bin2hex', $parts)), ' ', bin2hex((string)grapheme_substr($s, 1, 2)), ' ',
         bin2hex((string)grapheme_extract($s, 2, GRAPHEME_EXTR_MAXBYTES, 0, $nx)), ' ', $nx, " ;\n";
 }
+
+// the title instance (root rules for every locale)
+foreach (['en', 'ja', 'xx'] as $loc) {
+    $bi = IntlBreakIterator::createTitleInstance($loc);
+    echo "title $loc: ", segs($bi, "hello world. It is O'Neil, 3.5 x ÉCOLE d'été"), ' ', var_export($bi->getLocale(Locale::ACTUAL_LOCALE), true), ' ',
+        var_export($bi->getLocale(Locale::VALID_LOCALE), true), " ;\n";
+}

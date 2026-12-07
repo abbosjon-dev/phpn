@@ -76,6 +76,8 @@ function genBreak(string $out, string $stamp): void
     foreach ($root as $t => $blob) {
         $h .= brkBlob("brk_root_$t", $blob);
     }
+    // the (deprecated) title rules: the same for every locale
+    $h .= brkBlob('brk_root_title', IntlBreakIterator::createTitleInstance('root')->getBinaryRules());
     $h .= "/* ICU's break iterator locales: id, then per type (character, word, line, sentence) the actual locale and the\n"
         . " * variant of its rules (\"\": the root rules) */\n";
     $h .= "static const char *const brk_locales[][9] = {\n";

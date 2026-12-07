@@ -53,7 +53,7 @@ class IntlBreakIterator implements IteratorAggregate
 
     public static function createTitleInstance(?string $locale = null): ?IntlBreakIterator
     {
-        return IntlRuleBasedBreakIterator::__create($locale, 1);
+        return IntlRuleBasedBreakIterator::__create($locale, 4);
     }
 
     public static function createCodePointInstance(): IntlCodePointBreakIterator
@@ -215,7 +215,7 @@ class IntlRuleBasedBreakIterator extends IntlBreakIterator
         }
     }
 
-    /** @internal a break iterator of a type (0 character, 1 word, 2 line, 3 sentence) for a locale */
+    /** @internal a break iterator of a type (0 character, 1 word, 2 line, 3 sentence, 4 title) for a locale */
     public static function __create(?string $locale, int $type): IntlRuleBasedBreakIterator
     {
         $id = $locale === null || $locale === '' ? __Intl::defaultLocale() : $locale;

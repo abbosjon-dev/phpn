@@ -3,9 +3,10 @@
  * The collation elements of the root collation and of the locale tailorings (runtime/intl/coll.h) are decoded from
  * ICU's sort keys by tools/gen-intl/coll.php; the key written here has ICU's format (primary compression, common
  * weight runs of the secondary and tertiary levels, the quaternary of "shifted", the BOCSU identical level), so
- * that Collator::getSortKey() gives the bytes ICU gives for the characters in the tables. Han characters get
- * primaries in code point order (ICU: radical-stroke order), code points outside the tables ICU's implicit weights
- * for unassigned characters. The input is NFD (the PHP side normalizes it). */
+ * that Collator::getSortKey() gives the bytes ICU gives for the characters in the tables. Han characters get their
+ * radical-stroke rank primaries; the zh (pinyin), ja and ko Han tailorings (runtime/intl/coll_cjk_*.h) are linked
+ * only with those locales (Driver::intlExtraTables). Code points outside the tables get ICU's implicit weights for
+ * unassigned characters. The input is NFD (the PHP side normalizes it). */
 #include "phpn.h"
 
 #include <stdlib.h>
@@ -15,7 +16,13 @@
 
 #define S(v) ((v).t == T_STRING ? (v) : phpn_to_str(v))
 
-typedef struct { uint32_t p; uint16_t s, t; } CE;
+/* the Han tailorings of the linked locales (Driver::intlExtraTables) */
+extern const char *const phpn_coll_cjk_extra_names[];
+extern const uint32_t *const phpn_coll_cjk_extra_data[];
+extern const uint32_t phpn_coll_cjk_extra_lens[];
+
+/* f: the primary is final (a Han tailoring's own weight: no reordering, no compression) */
+typedef struct { uint32_t p; uint16_t s, t; bool f; } CE;
 typedef struct { CE *a; size_t n, cap; } CeBuf;
 typedef struct { unsigned char *a; size_t n, cap; } Bytes;
 
@@ -24,7 +31,7 @@ static void ce_push(CeBuf *b, uint32_t p, uint16_t s, uint16_t t) {
         b->cap = b->cap ? b->cap * 2 : 64;
         b->a = (CE *)realloc(b->a, b->cap * sizeof(CE));
     }
-    b->a[b->n].p = p; b->a[b->n].s = s; b->a[b->n].t = t;
+    b->a[b->n].p = p; b->a[b->n].s = s; b->a[b->n].t = t; b->a[b->n].f = false;
     b->n++;
 }
 
@@ -88,13 +95,109 @@ static const unsigned char *root_find(uint32_t cp) {
     return NULL;
 }
 
+/* a Han tailoring: zh / ja characters with their own primary, ko Hanja with the syllable of their reading */
+typedef struct { uint32_t cp, w; uint16_t s, t; } HanEntry;
+typedef struct {
+    int kind; /* 0 none, 1 own primaries, 2 Hanja */
+    size_t n;
+    HanEntry *e;
+    int npairs; /* zh compounds (重庆): the first character's primary when the second follows */
+    uint32_t pair[8][3];
+} HanTail;
+
 typedef struct {
     const unsigned char *reorder; /* 256 lead bytes or NULL */
     int nchars, ncontr;
     uint32_t *cps;
     const unsigned char **chars;
     const unsigned char **contr; /* each: len, UTF-8, elements */
+    HanTail han;
 } Tailoring;
+
+static int han_cmp(const void *a, const void *b) {
+    uint32_t x = ((const HanEntry *)a)->cp, y = ((const HanEntry *)b)->cp;
+    return x < y ? -1 : x > y;
+}
+
+#define B(i) ((unsigned)(w[(i) >> 2] >> (8 * ((i) & 3)) & 0xFF))
+/* a code point of a CJK table: two bytes, or a plane byte (< 4) and two bytes */
+static uint32_t cjk_cp(const uint32_t *w, size_t *at) {
+    unsigned b0 = B(*at);
+    if (b0 < 4) { *at += 3; return (uint32_t)b0 << 16 | B(*at - 2) << 8 | B(*at - 1); }
+    *at += 2;
+    return b0 << 8 | B(*at - 1);
+}
+#undef B
+
+static void han_tail_load(HanTail *h, const char *name) {
+    h->kind = 0;
+    h->npairs = 0;
+    h->n = 0;
+    h->e = NULL;
+    const uint32_t *w = NULL;
+    size_t len = 0;
+    for (int i = 0; phpn_coll_cjk_extra_names[i]; i++) {
+        if (strcmp(phpn_coll_cjk_extra_names[i], name) == 0) { w = phpn_coll_cjk_extra_data[i]; len = phpn_coll_cjk_extra_lens[i]; }
+    }
+    if (!w || len < 4) return;
+#define B(i) ((unsigned)(w[(i) >> 2] >> (8 * ((i) & 3)) & 0xFF))
+    size_t at = 4, n = (size_t)B(0) << 24 | B(1) << 16 | B(2) << 8 | B(3);
+    h->e = (HanEntry *)malloc((n + 1) * sizeof(HanEntry));
+    bool ko = strcmp(name, "ko") == 0;
+    h->kind = ko ? 2 : 1;
+    uint32_t prev = 0;
+    for (size_t k = 0; k < n && at < len; k++) {
+        HanEntry *e = &h->e[h->n++];
+        e->s = e->t = 0x0500;
+        if (ko) {
+            uint32_t d = 0;
+            int sh = 0;
+            for (;;) {
+                unsigned b = B(at); at++;
+                d |= (uint32_t)(b & 0x7F) << sh;
+                sh += 7;
+                if (!(b & 0x80)) break;
+            }
+            prev += d;
+            e->cp = prev;
+            unsigned syl = B(at) << 8 | B(at + 1);
+            e->w = syl & 0x7FFF;
+            e->s = (uint16_t)(B(at + 2) << 8 | B(at + 3));
+            at += 4;
+            e->t = 0; /* the jamo's own tertiary */
+            if (syl & 0x8000) { e->t = (uint16_t)(B(at) << 8 | B(at + 1)); at += 2; }
+        } else {
+            e->cp = cjk_cp(w, &at);
+            unsigned d = B(at); at++;
+            if (d) prev += d;
+            else { prev = B(at) << 8 | B(at + 1); at += 2; }
+            e->w = prev << 16; /* the 1- or 2-byte primary */
+        }
+    }
+    if (!ko && at < len) {
+        int np = (int)B(at);
+        at++;
+        for (int k = 0; k < np && k < 8; k++) {
+            h->pair[k][0] = cjk_cp(w, &at);
+            h->pair[k][1] = cjk_cp(w, &at);
+            h->pair[k][2] = (uint32_t)(B(at) << 8 | B(at + 1)) << 16;
+            at += 2;
+            h->npairs = k + 1;
+        }
+    }
+#undef B
+    if (!ko) qsort(h->e, h->n, sizeof(HanEntry), han_cmp);
+}
+
+static const HanEntry *han_tail_find(const HanTail *h, uint32_t cp) {
+    size_t lo = 0, hi = h->n;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (h->e[mid].cp == cp) return &h->e[mid];
+        if (h->e[mid].cp < cp) lo = mid + 1; else hi = mid;
+    }
+    return NULL;
+}
 
 #define COLL_MAX_T 32
 static Tailoring tails[COLL_MAX_T];
@@ -124,6 +227,7 @@ static Tailoring *tailoring(int idx) {
         t->contr[i] = d;
         d = ce_read(d + 1 + d[0], NULL);
     }
+    han_tail_load(&t->han, coll_tailorings[idx].name);
     tails_ok[idx] = true;
     return t;
 }
@@ -182,13 +286,36 @@ static uint32_t primary_add(uint32_t base, uint32_t n) {
     return v << 24 | (b2 + 2) << 16 | (b3 + 2) << 8;
 }
 
+/* the radical-stroke ranks of the Han runs, decoded on first use */
+static uint32_t *han_rank;
+
+static void han_init(void) {
+    if (han_rank) return;
+    han_rank = (uint32_t *)malloc(COLL_HAN_N * sizeof(uint32_t));
+    size_t nib = 0;
+#define NIB() ((coll_han_ranks[nib >> 1] >> ((nib & 1) ? 0 : 4)) & 15)
+    int32_t prev = -1;
+    for (int i = 0; i < COLL_HAN_N; i++) {
+        uint32_t z = NIB(); nib++;
+        if (z == 14) { z = NIB() << 4; nib++; z |= NIB(); nib++; z += 14; }
+        else if (z == 15) { z = 0; for (int k = 0; k < 5; k++) { z = z << 4 | NIB(); nib++; } }
+#undef NIB
+        int32_t d = (z & 1) ? -(int32_t)((z + 1) / 2) : (int32_t)(z / 2);
+        prev += d + 1;
+        han_rank[i] = (uint32_t)prev;
+    }
+}
+
+/* the root primary of a Han character, 0 if it is not one */
 static uint32_t han_primary(uint32_t c) {
-    uint32_t k;
-    if (c >= 0x4E00 && c <= 0x9FFF) k = c - 0x4E00;
-    else if (c >= 0x3400 && c <= 0x4DBF) k = 0x5200 + (c - 0x3400);
-    else if (c >= 0xF900 && c <= 0xFAFF) k = 0x6C00 + (c - 0xF900);
-    else k = 0x6E00 + (c - 0x20000);
-    return primary_add(COLL_HAN_BASE, k);
+    han_init();
+    uint32_t off = 0;
+    for (int i = 0; i < COLL_HAN_RUNS; i++) {
+        uint32_t start = coll_han_runs[2 * i], n = coll_han_runs[2 * i + 1];
+        if (c >= start && c < start + n) return primary_add(COLL_HAN_BASE, han_rank[off + c - start]);
+        off += n;
+    }
+    return 0;
 }
 
 /* ICU Collation::unassignedPrimaryFromCodePoint */
@@ -287,11 +414,48 @@ static void elements(const unsigned char *s, size_t n, Tailoring *t, Tailoring *
             i = j;
             continue;
         }
+        if (t && t->han.kind == 1 && cp >= 0x2E80) {
+            if (t->han.npairs && i < n) {
+                size_t k = i;
+                uint32_t nx = (uint32_t)u8_dec(s, n, &k);
+                int x = 0;
+                while (x < t->han.npairs && (t->han.pair[x][0] != cp || t->han.pair[x][1] != nx)) x++;
+                if (x < t->han.npairs) {
+                    ce_push(out, t->han.pair[x][2], 0x0500, 0x0500);
+                    out->a[out->n - 1].f = true;
+                    continue;
+                }
+            }
+            const HanEntry *h = han_tail_find(&t->han, cp);
+            if (h) {
+                ce_push(out, h->w, 0x0500, 0x0500);
+                out->a[out->n - 1].f = true;
+                continue;
+            }
+        }
         const unsigned char *d = t ? tail_find(t, cp) : NULL;
         if (!d) d = root_find(cp);
         if (d) { ce_read(d, out); continue; }
-        if (is_han(cp)) ce_push(out, han_primary(cp), 0x0500, 0x0500);
-        else if (cp != 0) ce_push(out, unassigned_primary((int32_t)cp), 0x0500, 0x0500);
+        if (is_han(cp)) {
+            const HanEntry *h = t && t->han.kind == 2 ? han_tail_find(&t->han, cp) : NULL;
+            if (h) {
+                /* ko: the elements of the reading's jamo, the last one with the Hanja's weights */
+                uint32_t j[3] = {0x1100 + h->w / 588, 0x1161 + h->w % 588 / 28, h->w % 28 ? 0x11A7 + h->w % 28 : 0};
+                for (int k = 0; k < 3 && j[k]; k++) {
+                    const unsigned char *jd = tail_find(t, j[k]);
+                    if (!jd) jd = root_find(j[k]);
+                    if (jd) ce_read(jd, out);
+                }
+                if (out->n) {
+                    out->a[out->n - 1].s = h->s;
+                    if (h->t) out->a[out->n - 1].t = h->t;
+                }
+                continue;
+            }
+            uint32_t p = han_primary(cp);
+            if (p) { ce_push(out, p, 0x0500, 0x0500); continue; }
+        }
+        if (cp != 0) ce_push(out, unassigned_primary((int32_t)cp), 0x0500, 0x0500);
     }
 }
 
@@ -365,7 +529,7 @@ static void sort_key(const unsigned char *s, size_t n, Tailoring *t, Tailoring *
     if (shifted) {
         bool after = false;
         for (size_t i = 0; i < ce.n; i++) {
-            if (ce.a[i].p != 0 && ce.a[i].p <= COLL_VARIABLE_TOP) { var[i] = 1; after = true; }
+            if (ce.a[i].p != 0 && !ce.a[i].f && ce.a[i].p <= COLL_VARIABLE_TOP) { var[i] = 1; after = true; }
             else if (ce.a[i].p == 0 && after) var[i] = 2;
             else if (ce.a[i].p != 0) after = false;
         }
@@ -376,7 +540,7 @@ static void sort_key(const unsigned char *s, size_t n, Tailoring *t, Tailoring *
     for (size_t i = 0; i < ce.n; i++) {
         uint32_t p = ce.a[i].p;
         if (!p || var[i]) continue;
-        unsigned int orig = p >> 24, l = reorder ? reorder[orig] : orig;
+        unsigned int orig = p >> 24, l = reorder && !ce.a[i].f ? reorder[orig] : orig;
         if (l == prev && prevComp) {
             /* same compressible lead: the lead byte is left out */
         } else {
@@ -385,7 +549,7 @@ static void sort_key(const unsigned char *s, size_t n, Tailoring *t, Tailoring *
         }
         for (int k = 16; k >= 0 && (p & ((1u << (k + 8)) - 1)); k -= 8) by_push(o, (unsigned char)(p >> k));
         prev = l;
-        prevComp = coll_compressible[orig];
+        prevComp = !ce.a[i].f && coll_compressible[orig];
     }
     if (strength >= 1) {
         by_push(o, 0x01);
