@@ -20,7 +20,7 @@
 {script}
 function native(): void
 {
-    putenv('PHPN_UI_PVIEW_NATIVE=webview,video');
+    putenv('PHPN_UI_PVIEW_NATIVE=webview,video,map');
     go('/native');
 }
 {/script}

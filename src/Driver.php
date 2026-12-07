@@ -177,9 +177,11 @@ final class Driver
             'headless' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_script.c', 'ui_headless.c'], []],
             'android' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_android.c'], ['-landroid']],
             'win32' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_script.c', 'ui_win32.c'], ['-lgdi32', '-luser32', '-limm32', '-lshell32', '-mwindows', '-mconsole']],
-            'cocoa' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_script.c', 'ui_cocoa.m'], ['-framework', 'Cocoa', '-framework', 'WebKit', '-framework', 'AVKit', '-framework', 'AVFoundation']],
+            'cocoa' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_script.c', 'ui_cocoa.m', 'ui_mapkit.m'],
+                ['-framework', 'Cocoa', '-framework', 'WebKit', '-framework', 'AVKit', '-framework', 'AVFoundation', '-framework', 'MapKit', '-framework', 'CoreLocation']],
             'web' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_web.c'], []],
-            'ios' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_ios.m'], ['-framework', 'UIKit', '-framework', 'QuartzCore', '-framework', 'UserNotifications', '-framework', 'WebKit', '-framework', 'AVKit', '-framework', 'AVFoundation']],
+            'ios' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_ios.m', 'ui_mapkit.m'],
+                ['-framework', 'UIKit', '-framework', 'QuartzCore', '-framework', 'UserNotifications', '-framework', 'WebKit', '-framework', 'AVKit', '-framework', 'AVFoundation', '-framework', 'MapKit', '-framework', 'CoreLocation']],
             default => throw new CompileError("unknown UI backend: {$this->uiBackend} (x11, headless, android, win32, cocoa, web, ios)"),
         };
     }
@@ -256,6 +258,9 @@ final class Driver
     /** extra flags specific to a module's C file (e.g. -I/usr/include/postgresql) */
     private function srcCflags(string $src): array
     {
+        if (basename($src) === 'ui_mapkit.m') {
+            return ['-fobjc-arc']; // ui_cocoa.m is not ARC, the MapKit backend shared with iOS is
+        }
         if (basename($src) === 'mod_sign.c') {
             return match ($this->signMode()) {
                 'mbedtls' => ['-I', $this->androidModuleDir('sign') . '/include'],
@@ -1753,7 +1758,7 @@ final class Driver
             $sdkSettings["OTHER_LDFLAGS[sdk=$sdk*]"] = $sLibs;
         }
 
-        $frameworks = $ui ? ['UIKit', 'QuartzCore', 'UserNotifications', 'WebKit', 'AVKit', 'AVFoundation'] : ($push ? ['UIKit', 'UserNotifications'] : ['UIKit']); // notify(), push
+        $frameworks = $ui ? ['UIKit', 'QuartzCore', 'UserNotifications', 'WebKit', 'AVKit', 'AVFoundation', 'MapKit', 'CoreLocation'] : ($push ? ['UIKit', 'UserNotifications'] : ['UIKit']); // notify(), push
         $deps = array_map(fn ($f) => ['sdk' => "$f.framework"], $frameworks);
         foreach (array_keys($this->modules) as $m) {
             if (isset(self::IOS_SYSTEM_LIBS[$m])) {

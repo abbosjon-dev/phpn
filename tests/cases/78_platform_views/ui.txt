@@ -40,9 +40,14 @@ dump pviews
 pview 6 load https://example.com/native
 pview 6 message ping
 pview 7 ended
+# a native map reports a pan (the widget follows it) and a tapped marker (by its index in markers=)
+pview 9 move {"lat":41.3,"lng":69.25,"zoom":11.5}
+pview 9 marker 0
+pview 9 marker 1
+tap 180 583
 wait 50
 # a dialog hides the native views below it
-tap 180 600
+tap 180 527
 wait 400
 dump pviews
 back

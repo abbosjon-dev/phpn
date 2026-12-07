@@ -555,10 +555,10 @@ UIViewController *phpn_ios_ui_controller(void) {
     return g_vc;
 }
 
-/* ---------- platform views (ui_pview.c): {webview} -> WKWebView, {video} -> AVPlayerViewController (UNTESTED) ----------
+/* ---------- platform views (ui_pview.c): {webview} -> WKWebView, {video} -> AVPlayerViewController, {map} -> MKMapView ----------
  * The app thread reports the views (ui_pview_hooks); the changes are copied and applied on the main thread, where
  * each view is a subview of the content view: a clipping UIView at the visible part of the widget's box with the
- * WKWebView / player view inside it at the full box (offset by what is clipped away). What the views report is
+ * WKWebView / player view / MKMapView (ui_mapkit.m) inside it at the full box (offset by what is clipped away). What the views report is
  * queued with ui_pview_emit; a "pview" entry in the event queue wakes ui_plat_poll. Logical px == points. */
 static NSString *const pv_bridge = @"window.phpn=window.phpn||{postMessage:function(m){"
                                     @"window.webkit.messageHandlers.phpn.postMessage(String(m));}};";
@@ -568,6 +568,7 @@ static NSString *const pv_bridge = @"window.phpn=window.phpn||{postMessage:funct
 @property (nonatomic, strong) UIView *clip;
 @property (nonatomic, strong) WKWebView *web;
 @property (nonatomic, strong) AVPlayerViewController *pvc;
+@property (nonatomic) void *map; /* MKMapView, retained by ui_mapkit_create */
 @property (nonatomic, strong) NSString *src;
 @property (nonatomic, strong) NSString *props;
 @property (nonatomic) BOOL loop, observing;
@@ -632,6 +633,7 @@ static NSURL *pv_url(NSString *s) {
 static void pv_apply(PhpnPView *p, NSString *js) {
     if (p.props && [p.props isEqualToString:js]) return;
     p.props = js;
+    if (p.map) return; /* pv_place applies them (they need the box) */
     NSDictionary *o = [NSJSONSerialization JSONObjectWithData:[js dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
     if (![o isKindOfClass:[NSDictionary class]]) o = @{};
     if (p.web) {
@@ -686,19 +688,23 @@ typedef struct { double x, y, w, h, vx, vy, vw, vh; bool hidden; } PvRect;
 
 static void pv_place(PhpnPView *p, PvRect r) {
     p.clip.frame = CGRectMake(r.vx, r.vy, r.vw, r.vh);
-    UIView *inner = p.web ? (UIView *)p.web : p.pvc.view;
+    UIView *inner = p.web ? (UIView *)p.web : p.map ? (__bridge UIView *)p.map : p.pvc.view;
     inner.frame = CGRectMake(r.x - r.vx, r.y - r.vy, r.w, r.h);
     p.clip.hidden = r.hidden || r.vw <= 0 || r.vh <= 0;
+    if (p.map) ui_mapkit_apply(p.map, p.props.UTF8String, r.w, r.h);
+    if (getenv("PHPN_UI_TRACE"))
+        fprintf(stderr, "[ui] pview #%lld native %s at %.0f,%.0f %.0fx%.0f%s\n", (long long)p.pid, NSStringFromClass([inner class]).UTF8String,
+                r.vx, r.vy, r.vw, r.vh, p.clip.hidden ? " hidden" : "");
 }
 
 static PvRect pv_rect(UiPView *v) { return (PvRect){v->x, v->y, v->w, v->h, v->vx, v->vy, v->vw, v->vh, v->hidden}; }
 
-static bool pv_supports(const char *kind) { return !strcmp(kind, "webview") || !strcmp(kind, "video"); }
+static bool pv_supports(const char *kind) { return !strcmp(kind, "webview") || !strcmp(kind, "video") || !strcmp(kind, "map"); }
 
 /* app thread -> main thread: create or update view id */
 static void pv_set(UiPView *v) {
     int64_t id = v->id;
-    BOOL video = !strcmp(v->kind, "video");
+    BOOL video = !strcmp(v->kind, "video"), map = !strcmp(v->kind, "map");
     NSString *props = [NSString stringWithUTF8String:v->props ? v->props : "{}"] ?: @"{}";
     PvRect r = pv_rect(v);
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -715,6 +721,9 @@ static void pv_set(UiPView *v) {
                 [g_vc addChildViewController:p.pvc];
                 [p.clip addSubview:p.pvc.view];
                 [p.pvc didMoveToParentViewController:g_vc];
+            } else if (map) {
+                p.map = ui_mapkit_create(id);
+                [p.clip addSubview:(__bridge UIView *)p.map];
             } else {
                 WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
                 cfg.allowsInlineMediaPlayback = YES;
@@ -754,6 +763,8 @@ static void pv_destroy(UiPView *v) {
             [p.pvc.view removeFromSuperview];
             [p.pvc removeFromParentViewController];
         }
+        if (p.map) ui_mapkit_destroy(p.map);
+        p.map = NULL;
         [p.clip removeFromSuperview];
         [pv_views removeObjectForKey:@(id)];
     });

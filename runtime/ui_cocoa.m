@@ -440,10 +440,10 @@ static void make_menu(NSString *name, id delegate) {
     NSApp.windowsMenu = win;
 }
 
-/* ---------- platform views (ui_pview.c): {webview} -> WKWebView, {video} -> AVPlayerView (UNTESTED: needs a Mac) ----------
+/* ---------- platform views (ui_pview.c): {webview} -> WKWebView, {video} -> AVPlayerView, {map} -> MKMapView ----------
  * Each view is a subview of the content view: a flipped clip view at the visible part of the widget's box, with the
- * WKWebView / AVPlayerView inside it at the full box (offset by what is clipped away), so scrolling clips it like the
- * software-drawn content. Everything runs on the main thread (the app's thread here); what the views report is
+ * WKWebView / AVPlayerView / MKMapView (ui_mapkit.m) inside it at the full box (offset by what is clipped away), so
+ * scrolling clips it like the software-drawn content. Everything runs on the main thread (the app's thread here); what the views report is
  * queued with ui_pview_emit, and an application-defined event wakes ui_plat_poll's run loop. */
 @interface PhpnClipView : NSView
 @end
@@ -460,6 +460,7 @@ static NSString *const pv_bridge = @"window.phpn=window.phpn||{postMessage:funct
     PhpnClipView *clip;
     WKWebView *web;
     AVPlayerView *pview;
+    void *map; /* MKMapView, retained by ui_mapkit_create */
     AVPlayer *player;
     NSString *src;   /* the loaded url / src (retained) */
     NSString *props; /* the applied props JSON (retained) */
@@ -527,6 +528,7 @@ static void pv_apply(PhpnPView *p, const char *json) {
     if (p->props && [p->props isEqualToString:js]) return;
     [p->props release];
     p->props = [js retain];
+    if (p->map) return; /* pv_place applies them (they need the box) */
     NSDictionary *o = [NSJSONSerialization JSONObjectWithData:[js dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
     if (![o isKindOfClass:[NSDictionary class]]) o = @{};
     if (p->web) {
@@ -584,15 +586,20 @@ static void pv_apply(PhpnPView *p, const char *json) {
     if (p->player) p->player.muted = muted;
 }
 
-static bool pv_supports(const char *kind) { return !strcmp(kind, "webview") || !strcmp(kind, "video"); }
+static bool pv_supports(const char *kind) { return !strcmp(kind, "webview") || !strcmp(kind, "video") || !strcmp(kind, "map"); }
 
 static void pv_place(PhpnPView *p, UiPView *v) {
     /* logical px -> points (equal unless PHPN_UI_SCALE overrides the screen's density) */
     double f = window && window.backingScaleFactor > 0 ? ui_scale / window.backingScaleFactor : 1;
     p->clip.frame = NSMakeRect(v->vx * f, v->vy * f, v->vw * f, v->vh * f);
-    NSView *inner = p->web ? (NSView *)p->web : (NSView *)p->pview;
+    NSView *inner = p->web ? (NSView *)p->web : p->map ? (NSView *)p->map : (NSView *)p->pview;
     inner.frame = NSMakeRect((v->x - v->vx) * f, (v->y - v->vy) * f, v->w * f, v->h * f);
     p->clip.hidden = v->hidden || v->vw <= 0 || v->vh <= 0;
+    if (p->map) ui_mapkit_apply(p->map, v->props, v->w * f, v->h * f);
+    if (getenv("PHPN_UI_TRACE"))
+        fprintf(stderr, "[ui] pview #%lld native %s at %.0f,%.0f %.0fx%.0f%s\n", (long long)v->id, inner.className.UTF8String,
+                p->clip.frame.origin.x, p->clip.frame.origin.y, p->clip.frame.size.width, p->clip.frame.size.height,
+                p->clip.hidden ? " hidden" : "");
 }
 
 static void pv_create(UiPView *v) {
@@ -606,6 +613,9 @@ static void pv_create(UiPView *v) {
     if (!strcmp(v->kind, "video")) {
         p->pview = [[AVPlayerView alloc] initWithFrame:NSZeroRect];
         [p->clip addSubview:p->pview];
+    } else if (!strcmp(v->kind, "map")) {
+        p->map = ui_mapkit_create(v->id);
+        [p->clip addSubview:(NSView *)p->map];
     } else {
         WKWebViewConfiguration *cfg = [[[WKWebViewConfiguration alloc] init] autorelease];
         WKUserScript *us = [[[WKUserScript alloc] initWithSource:pv_bridge injectionTime:WKUserScriptInjectionTimeAtDocumentStart
@@ -641,6 +651,8 @@ static void pv_destroy(UiPView *v) {
         [p->web release];
         p->web = nil;
     }
+    if (p->map) ui_mapkit_destroy(p->map);
+    p->map = NULL;
     if (p->player) [p->player pause];
     p->pview.player = nil;
     [p->pview release];
@@ -718,6 +730,8 @@ bool ui_plat_open(const char *title, int w, int h) {
         if (keep_size || cs.width != w || cs.height != h)
             fprintf(stderr, "[ui] Cocoa: content %gx%g (asked %dx%d), scale %g, buffer %dx%d, screen %gx%g visible\n",
                     cs.width, cs.height, w, h, ui_scale, ui_pw, ui_ph, vis.size.width, vis.size.height);
+        /* the window's number: `screencapture -l N` takes a picture of it with the native views (CI) */
+        if (getenv("PHPN_UI_TRACE")) fprintf(stderr, "[ui] Cocoa: window number %ld\n", (long)window.windowNumber);
         if (keep_size && window.frame.size.height > vis.size.height)
             fprintf(stderr, "[ui] Cocoa: the window is taller than the screen: its bottom is off-screen (the app's own "
                             "frames, \"shot\", are whole)\n");
