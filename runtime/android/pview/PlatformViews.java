@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -34,7 +35,7 @@ import java.util.HashMap;
  * Focus: the popups start out not focusable, so the app keeps the keyboard and the Back button. A touch on a web view
  * makes its popup focusable (a web page's text field then gets the soft keyboard and the typed keys); a touch
  * anywhere else (the app's surface: ACTION_OUTSIDE, the popups are not touch-modal) or Back makes it not focusable
- * again, which hands the keyboard back to the app.
+ * again, which hands the keyboard back to the app (Back also hides the soft keyboard in the same step).
  * Every method runs on the main thread (called through JNI); what the views report goes back through report().
  */
 public final class PlatformViews {
@@ -104,9 +105,20 @@ public final class PlatformViews {
     /** a WebView that, focused by a tap, shows the soft keyboard once its window has the focus (if an editable has it) */
     static final class Web extends WebView {
         boolean wantIme;
+        Popup popup;
 
         Web(Activity a) {
             super(a);
+        }
+
+        /** Back while the page has the focus: the keyboard goes down and the app gets the focus back (in one step) */
+        @Override
+        public boolean dispatchKeyEventPreIme(KeyEvent ev) {
+            if (ev.getKeyCode() == KeyEvent.KEYCODE_BACK && popup != null && popup.isFocusable()) {
+                if (ev.getAction() == KeyEvent.ACTION_UP) blur(popup);
+                return true;
+            }
+            return super.dispatchKeyEventPreIme(ev);
         }
 
         @Override
@@ -242,6 +254,7 @@ public final class PlatformViews {
         e.frame.addView(e.box, new FrameLayout.LayoutParams(1, 1));
         final Popup popup = new Popup(e.frame);
         e.popup = popup;
+        if (e.view instanceof Web) ((Web) e.view).popup = popup;
         popup.setTouchable(true);
         popup.setClippingEnabled(false);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));

@@ -109,7 +109,7 @@ each platform that has native views:
 | Web | runs | headless Chromium: positions, clipping while scrolling, `on_load`, `on_message` from the `html` bridge and from a page, `on_error` of a video |
 | Android | runs (emulator, API 30, x86_64) | `tools/ci-android-pview.sh`: a `WebView` and a `VideoView` are shown, the page loads (`on_load`), its script reaches PHP (`on_message`), the page's color is in a screenshot where the web view is; a tap on the page's text field focuses the web view (the soft keyboard shows, typed text comes back through `on_message`, `uiautomator dump` lists `android.webkit.WebView`), Back and a tap on the app give the focus back |
 | iOS | STATUS_IOS | STATUS_IOS_DETAIL |
-| macOS | STATUS_MACOS | STATUS_MACOS_DETAIL |
+| macOS | runs (GitHub macOS runner) | `tools/ci-macos-pview.sh`: a `WKWebView`, an `AVPlayerView` and an `MKMapView` are created and placed at the widgets' boxes, the page loads (`on_load`), its script reaches PHP (`on_message`), the video loads; a screenshot of the window (`screencapture -l`) |
 | Linux, Windows | fallback | the fallbacks and the recorded rectangles: `tests/cases/78_platform_views` (headless) |
 
 Not covered by the CI: the native map's gestures (a pan, a marker tap) on a device, playing a video to its end, a
@@ -135,7 +135,7 @@ false, a row of a virtual list scrolled out of view.
   visible.
 - **Input**: touches and clicks on a native view go to it (a web page scrolls itself). On Android a tap on a web
   view gives it the keyboard focus (a text field in the page gets the soft keyboard and the typed keys); a tap on the
-  app's own UI or Back gives the focus back to the app (the first Back hides the keyboard, as usual). On iOS and
+  app's own UI or Back gives the focus back to the app (and hides the keyboard); the page stays. On iOS and
   macOS the system moves the focus between the views.
 - **Events** from the views (`load`, `message`, `ended` …) are queued and handed to the app's event loop as
   `{type: "pview", id, event, data}`, which calls the widget's `on_*` callback.
