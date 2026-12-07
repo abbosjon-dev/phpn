@@ -106,6 +106,26 @@ static FILE *stream_warg(Value v, const char *fn) {
     return v.r->wfp ? v.r->wfp : fp;
 }
 
+/* an anonymous temporary file in the temp directory PHP reports (TMPDIR, else /tmp): bionic's tmpfile()
+ * uses /data/local/tmp, which apps (and qemu test runs) cannot write */
+static FILE *phpn_tmpfp(void) {
+    FILE *fp = NULL;
+#ifndef _WIN32
+    const char *dir = getenv("TMPDIR");
+    if (!dir || !*dir) dir = "/tmp";
+    char path[4096];
+    snprintf(path, sizeof path, "%s/phpnXXXXXX", dir);
+    int fd = mkstemp(path);
+    if (fd >= 0) {
+        unlink(path);
+        fp = fdopen(fd, "w+b");
+        if (!fp) close(fd);
+    }
+#endif
+    if (!fp) fp = tmpfile();
+    return fp;
+}
+
 PHPN_BUILTIN(fopen) {
     (void)self_; (void)argc;
     char *path = cstr(ARG(0)), *mode = cstr(ARG(1));
@@ -113,7 +133,7 @@ PHPN_BUILTIN(fopen) {
     if (strcmp(path, "php://stdin") == 0) return phpn_res_stdin();
     if (strcmp(path, "php://stdout") == 0 || strcmp(path, "php://output") == 0) return phpn_res_stdout();
     if (strcmp(path, "php://stderr") == 0) return phpn_res_stderr();
-    if (strcmp(path, "php://memory") == 0 || strcmp(path, "php://temp") == 0) fp = tmpfile();
+    if (strcmp(path, "php://memory") == 0 || strcmp(path, "php://temp") == 0) fp = phpn_tmpfp();
     else {
 #ifdef _WIN32
         /* PHP opens files in binary mode unless 't' is given; the C runtime's default is text (\n -> \r\n) */
@@ -279,7 +299,7 @@ PHPN_BUILTIN(__stream_replace) { /* the unread rest of the stream becomes $data 
     (void)self_; (void)argc;
     FILE *fp = stream_arg(ARG(0), "stream_filter_append");
     Value d = S(ARG(1));
-    FILE *t = tmpfile();
+    FILE *t = phpn_tmpfp();
     if (!t) return FALSE_V;
     fwrite(d.s->data, 1, d.len, t);
     rewind(t);
@@ -3179,22 +3199,7 @@ PHPN_BUILTIN(readfile) {
 
 PHPN_BUILTIN(tmpfile) {
     (void)self_; (void)argc; (void)argv;
-    FILE *fp = NULL;
-#ifndef _WIN32
-    /* in the temp directory PHP reports (TMPDIR, else /tmp): bionic's tmpfile() uses /data/local/tmp,
-     * which apps (and qemu test runs) cannot write */
-    const char *dir = getenv("TMPDIR");
-    if (!dir || !*dir) dir = "/tmp";
-    char path[4096];
-    snprintf(path, sizeof path, "%s/phpnXXXXXX", dir);
-    int fd = mkstemp(path);
-    if (fd >= 0) {
-        unlink(path);
-        fp = fdopen(fd, "w+b");
-        if (!fp) close(fd);
-    }
-#endif
-    if (!fp) fp = tmpfile();
+    FILE *fp = phpn_tmpfp();
     return fp ? phpn_res_new(fp, false) : FALSE_V;
 }
 

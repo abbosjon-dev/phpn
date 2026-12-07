@@ -11,6 +11,18 @@
 #ifndef PHPN_H
 #define PHPN_H
 
+/* PHP_OS / PHP_OS_FAMILY of the target (Android reports Linux, as PHP built for it does) */
+#if defined(_WIN32)
+#define PHPN_OS "WINNT"
+#define PHPN_OS_FAMILY "Windows"
+#elif defined(__APPLE__)
+#define PHPN_OS "Darwin"
+#define PHPN_OS_FAMILY "Darwin"
+#else
+#define PHPN_OS "Linux"
+#define PHPN_OS_FAMILY "Linux"
+#endif
+
 #ifdef _WIN32
 #include "compat_win.h"
 #else
