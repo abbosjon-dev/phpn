@@ -534,6 +534,7 @@ final class TplCompiler
         'tabs' => 'Tabs', 'tab' => 'Tab', 'bottom_nav' => 'BottomNav', 'nav_item' => 'NavItem', 'dialog' => 'Dialog',
         'sheet' => 'Sheet', 'dropdown' => 'Dropdown', 'date_picker' => 'DatePicker', 'grid' => 'Grid', 'image_card' => 'ImageCard',
         'textarea' => 'TextArea', 'item' => 'MenuItem', 'handle' => 'DragHandle',
+        'webview' => 'WebView', 'video' => 'Video', 'map' => 'Map',
     ];
     /** widgets whose text is written inside them: {text}Hello {$name}{/text} */
     private const TEXTUAL = ['text', 'title', 'button', 'item'];
@@ -846,10 +847,24 @@ final class TplCompiler
                 break;
             }
         }
-        if (str_starts_with($this->rel, 'web/') || preg_match('/<[a-zA-Z!\/]/', $this->src) || $first !== null && $first['name'] === 'extends') {
+        if (str_starts_with($this->rel, 'web/') || self::hasMarkup($nodes) || $first !== null && $first['name'] === 'extends') {
             return $this->compileHtml($nodes);
         }
         return $this->compileComponent($nodes);
+    }
+
+    /** HTML outside the {tags} makes an HTML template (markup inside an attribute, e.g. {webview html="<h1>..."}, does not) */
+    private static function hasMarkup(array $nodes): bool
+    {
+        foreach ($nodes as $nd) {
+            if ($nd['type'] === 'text' && preg_match('/<[a-zA-Z!\/]/', $nd['s'])) {
+                return true;
+            }
+            if (!empty($nd['kids']) && self::hasMarkup($nd['kids'])) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ------------------------------------------------------------------ UI component
@@ -1088,8 +1103,10 @@ final class TplCompiler
                 $props[$p] = 'true';
             } elseif (in_array($name, ['icon', 'icon_button', 'fab'], true)) {
                 $props[$name === 'icon' ? 'name' : 'icon'] = $this->e($p);
-            } elseif ($name === 'image') {
+            } elseif ($name === 'image' || $name === 'video') {
                 $props['src'] = $this->e($p);
+            } elseif ($name === 'webview') {
+                $props['url'] = $this->e($p);
             } elseif (in_array($name, ['image_card', 'dialog', 'sheet'], true)) {
                 $props['title'] = $this->e($p);
             } else {

@@ -691,6 +691,8 @@ PHPN_BUILTIN(__ui_poll) {
     (void)self_; (void)argc;
     int64_t timeout = phpn_to_int(argv[0]);
     if (evq_n) return evq_pop();
+    Value pe = ui_pview_next_event(); /* platform views (none are native on X11, but scripts emit their events) */
+    if (pe.t != T_NULL) return pe;
     if (scripted && !XPending(dpy)) {
         /* scripted input between the real events: the next step, or how long until it is due */
         int wait = 0;
@@ -796,6 +798,7 @@ PHPN_BUILTIN(__ui_close) {
     const char *shot = getenv("PHPN_UI_SHOT");
     if (shot) script_shot(shot);
     ui_script_stop();
+    ui_pview_close_all();
     ui_clipboard_set_hook = NULL;
     ui_clipboard_get_hook = NULL;
     ui_cursor_hook = NULL;
@@ -814,6 +817,7 @@ PHPN_BUILTIN(__ui_keyboard) { (void)self_; (void)argc; (void)argv; return PHPN_N
 PHPN_BUILTIN(__ui_clip) {
     (void)self_; (void)argc;
     ensure_backbuffer();
+    ui_pview_clip_push(phpn_to_float(argv[0]), phpn_to_float(argv[1]), phpn_to_float(argv[2]), phpn_to_float(argv[3]));
     cairo_save(cr);
     cairo_rectangle(cr, phpn_to_float(argv[0]), phpn_to_float(argv[1]), phpn_to_float(argv[2]), phpn_to_float(argv[3]));
     cairo_clip(cr);
@@ -822,6 +826,7 @@ PHPN_BUILTIN(__ui_clip) {
 
 PHPN_BUILTIN(__ui_unclip) {
     (void)self_; (void)argc; (void)argv;
+    ui_pview_clip_pop();
     cairo_restore(cr);
     return PHPN_NULL;
 }

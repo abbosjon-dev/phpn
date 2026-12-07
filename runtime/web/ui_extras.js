@@ -2,6 +2,7 @@
 // Events go to the queue the C side reads (Module.phpnEvents, web_ui_next): codes 9 and up carry a string first.
 //   9 compose [text, caret] · 10 dragover [x, y] · 11 dragleave · 12 drop [paths "\n", x, y]
 //   13 a11y action ["action\nvalue", id] · 14 pointer with a button or touch ["down"/"up"/"move", x, y, button, touch]
+//   15 platform view report ["event\ndata", id]
 // Module['…'] for the names the C side calls: Closure Compiler (release builds) renames dotted ones.
 
 // Right / middle buttons, touch (long press opens context menus), IME composition, files dropped on the canvas.
@@ -226,4 +227,103 @@ Module['phpnA11y'] = function (json) {
     st.focusId = fid;
     if (focused && st.root.contains(document.activeElement) && document.activeElement !== focused) focused.focus({preventScroll: true});
   }
+};
+
+// Platform views (runtime/ui_pview.c): DOM elements over the canvas — an <iframe> for {webview} (url= as src,
+// html= as srcdoc with the phpn.postMessage bridge), a <video> for {video}. op: 1 create, 2 update, 3 destroy.
+// Box (x, y, w, h) and visible part (vx, vy, vw, vh) are in CSS pixels relative to the canvas; the element is
+// clipped to the visible part with clip-path. Reports go to the queue as [15, "event\ndata", id]:
+// load (the URL), message (what the page posted), play, pause, ended, error.
+Module['phpnPview'] = function (op, id, kind, props, x, y, w, h, vx, vy, vw, vh, hidden) {
+  var canvas = Module['canvas'];
+  var q = Module.phpnEvents;
+  if (!canvas || !q) return;
+  var st = Module.phpnPviewState;
+  if (!st) {
+    var layer = document.createElement('div');
+    layer.id = 'phpn-pviews';
+    layer.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;overflow:visible;z-index:2';
+    document.body.appendChild(layer);
+    st = Module.phpnPviewState = {layer: layer, els: {}};
+    // messages from web views: phpn.postMessage(text) in an html= page (the bridge below), or parent.postMessage
+    window.addEventListener('message', function (e) {
+      for (var k in st.els) {
+        var el = st.els[k];
+        if (el.tagName === 'IFRAME' && e.source === el.contentWindow) {
+          var d = e.data && typeof e.data === 'object' && '__phpn' in e.data ? e.data['__phpn'] : e.data;
+          q.push([15, 'message\n' + (typeof d === 'string' ? d : JSON.stringify(d)), +k]);
+          return;
+        }
+      }
+    });
+  }
+  var el = st.els[id];
+  if (op === 3) {
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+    delete st.els[id];
+    return;
+  }
+  var p = {};
+  try { p = JSON.parse(props) || {}; } catch (err) { p = {}; }
+  var report = function (ev, data) { q.push([15, ev + '\n' + (data == null ? '' : data), id]); };
+  if (!el) {
+    if (kind === 'video') {
+      el = document.createElement('video');
+      el.setAttribute('playsinline', '');
+      ['play', 'pause', 'ended'].forEach(function (ev) {
+        el.addEventListener(ev, function () { report(ev, el.currentSrc); });
+      });
+      el.addEventListener('error', function () { report('error', el.error ? 'media error ' + el.error.code : 'error'); });
+      el.addEventListener('loadeddata', function () { report('load', el.currentSrc); });
+    } else {
+      el = document.createElement('iframe');
+      el.setAttribute('allow', 'fullscreen; autoplay; clipboard-write');
+      // the blank page an iframe loads before it has a source is not reported
+      el.addEventListener('load', function () { if (el.dataset.url) report('load', el.dataset.url); });
+    }
+    el.style.cssText = 'position:absolute;border:0;margin:0;padding:0;box-sizing:border-box';
+    st.fresh = el; // appended once it has its source (below)
+    st.els[id] = el;
+  }
+  if (el.dataset.props !== props) {
+    el.dataset.props = props;
+    if (kind === 'video') {
+      el.controls = !!p['controls'];
+      el.loop = !!p['loop'];
+      el.muted = !!p['muted'];
+      el.autoplay = !!p['autoplay'];
+      if (p['poster']) el.poster = p['poster']; else el.removeAttribute('poster');
+      if (el.getAttribute('src') !== (p['src'] || '')) el.setAttribute('src', p['src'] || '');
+      el.style.background = '#000';
+    } else if (p['url']) {
+      if (el.dataset.url !== p['url']) { el.dataset.url = p['url']; el.removeAttribute('srcdoc'); el.src = p['url']; }
+      el.style.background = '#fff';
+    } else {
+      // inline HTML: phpn.postMessage(text) reaches the app as on_message
+      var bridge = '<script>window.phpn={postMessage:function(m){parent.postMessage({__phpn:String(m)},"*");}};<\/script>';
+      el.dataset.url = 'about:srcdoc';
+      el.style.background = '#fff';
+      el.srcdoc = bridge + (p['html'] || '');
+    }
+  }
+  if (st.fresh === el) {
+    st.layer.appendChild(el);
+    st.fresh = null;
+  }
+  var r = canvas.getBoundingClientRect();
+  st.layer.style.left = (r.left + window.scrollX) + 'px';
+  st.layer.style.top = (r.top + window.scrollY) + 'px';
+  el.style.left = x + 'px';
+  el.style.top = y + 'px';
+  el.style.width = w + 'px';
+  el.style.height = h + 'px';
+  // the visible part: insets from each edge of the box
+  var t = Math.max(0, vy - y), l = Math.max(0, vx - x), b = Math.max(0, y + h - vy - vh), rt = Math.max(0, x + w - vx - vw);
+  el.style.clipPath = t || l || b || rt ? 'inset(' + t + 'px ' + rt + 'px ' + b + 'px ' + l + 'px)' : '';
+  el.style.display = hidden || vw <= 0 || vh <= 0 ? 'none' : 'block';
+};
+
+// __ui_open_url: a new tab (or the URL's handler)
+Module['phpnOpenUrl'] = function (url) {
+  try { return !!window.open(url, '_blank', 'noopener'); } catch (err) { return false; }
 };

@@ -5,7 +5,9 @@
  * (Ui.php: while (true) { $e = poll(); ... }) runs unchanged and the browser stays responsive.
  * Text input, IME and accessibility extras live in runtime/web/ui_extras.js (a --pre-js): right / middle buttons and
  * touch, composition events, dropped files (written to /drop/), the caret rect for the input method, and the
- * accessibility mirror (invisible ARIA elements over the canvas, built from the app's semantic tree). */
+ * accessibility mirror (invisible ARIA elements over the canvas, built from the app's semantic tree), and the
+ * platform views (ui_pview.c): {webview} as an <iframe>, {video} as a <video> element, placed over the canvas at the
+ * widget's box and clipped to its visible part; their load / message / play / ended reports come back as events. */
 #include "ui_platform.h"
 #include "ui_image.h"
 
@@ -138,6 +140,24 @@ EM_JS(void, web_ui_a11y, (const char *json), {
     if (Module['phpnA11y']) Module['phpnA11y'](UTF8ToString(json));
 });
 
+/* platform views (ui_pview.c): <iframe> / <video> elements over the canvas (ui_extras.js: phpnPview) */
+EM_JS(void, web_ui_pview, (int op, int id, const char *kind, const char *props, double x, double y, double w, double h,
+                           double vx, double vy, double vw, double vh, int hidden), {
+    if (Module['phpnPview']) Module['phpnPview'](op, id, UTF8ToString(kind), props ? UTF8ToString(props) : '', x, y, w, h, vx, vy, vw, vh, hidden);
+});
+EM_JS(int, web_ui_open_url, (const char *url), {
+    return Module['phpnOpenUrl'] ? (Module['phpnOpenUrl'](UTF8ToString(url)) ? 1 : 0) : 0;
+});
+
+static bool pv_supports(const char *kind) { return !strcmp(kind, "webview") || !strcmp(kind, "video"); }
+static void pv_send(int op, UiPView *v) {
+    web_ui_pview(op, (int)v->id, v->kind, op == 3 ? NULL : v->props, v->x, v->y, v->w, v->h, v->vx, v->vy, v->vw, v->vh, v->hidden ? 1 : 0);
+}
+static void pv_create(UiPView *v) { pv_send(1, v); }
+static void pv_update(UiPView *v, int changed) { (void)changed; pv_send(2, v); }
+static void pv_destroy(UiPView *v) { pv_send(3, v); }
+static bool open_url(const char *url) { return web_ui_open_url(url) != 0; }
+
 static void ime_hook(int x, int y, int w, int h) { web_ui_ime(x, y, w, h); }
 static void a11y_hook(const char *json, size_t n) { (void)n; web_ui_a11y(json); }
 
@@ -162,6 +182,8 @@ bool ui_plat_open(const char *title, int w, int h) {
     web_ui_extras();
     ui_ime_hook = ime_hook;
     ui_a11y_hook = a11y_hook;
+    ui_pview_hooks = (UiPViewHooks){.supports = pv_supports, .create = pv_create, .update = pv_update, .destroy = pv_destroy};
+    ui_open_url_hook = open_url;
     return true;
 }
 
@@ -282,6 +304,12 @@ static Value poll_events(int timeout_ms) {
             if (nl && nl[1]) ui_event_set(e, "value", phpn_str_cstr(nl + 1));
             ui_event_set(e, "id", phpn_int((int64_t)nums[0]));
             return e;
+        }
+        case 15: { /* a platform view's report: "event\ndata", view id */
+            char *nl = strchr(buf, '\n');
+            if (nl) *nl = 0;
+            ui_pview_emit((int64_t)nums[0], buf, nl ? nl + 1 : "");
+            return ui_pview_next_event();
         }
         case 14: { /* a pointer with a secondary button or a touch */
             Value e = ui_pointer_event(buf, nums[0], nums[1]);

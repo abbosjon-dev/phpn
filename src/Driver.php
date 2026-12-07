@@ -117,6 +117,9 @@ final class Driver
         // UnifiedPush receiver runtime/android/push/, iOS APNs in runtime/ios/main.m) + lib/kit_push.php
         'push_client' => ['title' => 'push notifications (app)', 'detect' => '/(?<![\\w$>:\\\\])(?<!function )(push_subscribe|push_token|push_platform|on_push)\\s*\\(/',
             'c' => ['mod_push.c'], 'lib' => ['lib/kit_push.php'], 'requires' => ['loop']],
+        // {webview} / {video} (lib/View.php): no extra C or PHP (ui_pview.c is part of every UI backend); on Android the
+        // helper runtime/android/pview/PlatformViews.java goes into classes.dex
+        'pview' => ['title' => 'native platform views', 'detect' => '/Phpn\\\\View\\\\(WebView|Video)\\b/'],
         // DateTime, DateTimeImmutable, DateTimeZone, DateInterval, DatePeriod, date_create() ... (lib/DateTime.php; C part: runtime/datetime.c)
         'datetime' => ['title' => 'DateTime classes', 'detect' => '/\\b(DateTime(Immutable|Zone|Interface)?|DateInterval|DatePeriod|Date\\w*Exception|date_(create\\w*|diff|add|sub|format|modify|interval_\\w+|timestamp_\\w+|timezone_\\w+|offset_get|date_set|time_set|isodate_set|get_last_errors)|timezone_\\w+)\\b/', 'lib' => ['lib/DateTime.php']],
         // unserialize(): objects of unknown (or not allowed) classes become __PHP_Incomplete_Class (lib/serialize.php)
@@ -154,13 +157,13 @@ final class Driver
     private function uiParts(): array
     {
         return match ($this->uiBackendName()) {
-            'x11' => [['ui_x11.c', 'ui_image.c', 'ui_script.c'], ['-lX11', '-lcairo']],
-            'headless' => [['ui_soft.c', 'ui_image.c', 'ui_script.c', 'ui_headless.c'], []],
-            'android' => [['ui_soft.c', 'ui_image.c', 'ui_android.c'], ['-landroid']],
-            'win32' => [['ui_soft.c', 'ui_image.c', 'ui_script.c', 'ui_win32.c'], ['-lgdi32', '-luser32', '-limm32', '-lshell32', '-mwindows', '-mconsole']],
-            'cocoa' => [['ui_soft.c', 'ui_image.c', 'ui_script.c', 'ui_cocoa.m'], ['-framework', 'Cocoa']],
-            'web' => [['ui_soft.c', 'ui_image.c', 'ui_web.c'], []],
-            'ios' => [['ui_soft.c', 'ui_image.c', 'ui_ios.m'], ['-framework', 'UIKit', '-framework', 'QuartzCore', '-framework', 'UserNotifications']],
+            'x11' => [['ui_x11.c', 'ui_image.c', 'ui_pview.c', 'ui_script.c'], ['-lX11', '-lcairo']],
+            'headless' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_script.c', 'ui_headless.c'], []],
+            'android' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_android.c'], ['-landroid']],
+            'win32' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_script.c', 'ui_win32.c'], ['-lgdi32', '-luser32', '-limm32', '-lshell32', '-mwindows', '-mconsole']],
+            'cocoa' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_script.c', 'ui_cocoa.m'], ['-framework', 'Cocoa', '-framework', 'WebKit', '-framework', 'AVKit', '-framework', 'AVFoundation']],
+            'web' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_web.c'], []],
+            'ios' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_ios.m'], ['-framework', 'UIKit', '-framework', 'QuartzCore', '-framework', 'UserNotifications', '-framework', 'WebKit', '-framework', 'AVKit', '-framework', 'AVFoundation']],
             default => throw new CompileError("unknown UI backend: {$this->uiBackend} (x11, headless, android, win32, cocoa, web, ios)"),
         };
     }
@@ -1270,7 +1273,9 @@ final class Driver
             $native = isset($this->modules['ui']) && $this->uiBackendName() === 'android';
             // push_subscribe() in a UI app: the UnifiedPush receiver (runtime/android/push/*.java) goes into classes.dex
             $push = $native && isset($this->modules['push_client']);
-            $hasDex = !$native || $push;
+            // {webview} / {video}: the platform view helper (runtime/android/pview/*.java) goes into classes.dex
+            $pview = $native && isset($this->modules['pview']);
+            $hasDex = !$native || $push || $pview;
             // permissions: INTERNET is added automatically if network modules are used
             $perms = $opt['permissions'] ?? [];
             if ($dev !== null) {
@@ -1284,7 +1289,7 @@ final class Driver
                 }
                 $perms[] = 'INTERNET'; // the loader polls the dev server
             }
-            if (array_intersect(array_keys($this->modules), ['net', 'http', 'curl', 'pdo_pgsql', 'pdo_mysql'])) {
+            if ($pview || array_intersect(array_keys($this->modules), ['net', 'http', 'curl', 'pdo_pgsql', 'pdo_mysql'])) {
                 array_push($perms, 'INTERNET', 'ACCESS_NETWORK_STATE');
             }
             if (isset($this->modules['notify']) || $push) {
@@ -1305,6 +1310,9 @@ final class Driver
             if ($push) {
                 $manifest = self::pushManifest($manifest);
             }
+            if ($pview) {
+                $manifest = str_replace('android:hasCode="false"', 'android:hasCode="true"', $manifest);
+            }
             file_put_contents("$work/AndroidManifest.xml", $manifest);
             copy($icon, "$work/res/mipmap-xxxhdpi/ic_launcher.png");
             $this->run(["$bt/aapt2", 'compile', '-o', "$work/flat", "$work/res/mipmap-xxxhdpi/ic_launcher.png"], 'aapt2 compile failed');
@@ -1312,7 +1320,7 @@ final class Driver
                 '--min-sdk-version', '24', '--target-sdk-version', (string)(int)($opt['targetSdk'] ?? 34)], $aab ? ['--proto-format'] : [], glob("$work/flat/*.flat")),
                 'aapt2 link failed');
             if ($hasDex) {
-                $java = $push ? glob("$tpl/push/*.java") : [];
+                $java = array_merge($push ? glob("$tpl/push/*.java") : [], $pview ? glob("$tpl/pview/*.java") : []);
                 if (!$native) {
                     $javaDir = "$work/java/" . str_replace('.', '/', $package);
                     @mkdir($javaDir, 0777, true);
@@ -1526,7 +1534,7 @@ final class Driver
             $sdkSettings["OTHER_LDFLAGS[sdk=$sdk*]"] = $sLibs;
         }
 
-        $frameworks = $ui ? ['UIKit', 'QuartzCore', 'UserNotifications'] : ($push ? ['UIKit', 'UserNotifications'] : ['UIKit']); // notify(), push
+        $frameworks = $ui ? ['UIKit', 'QuartzCore', 'UserNotifications', 'WebKit', 'AVKit', 'AVFoundation'] : ($push ? ['UIKit', 'UserNotifications'] : ['UIKit']); // notify(), push
         $deps = array_map(fn ($f) => ['sdk' => "$f.framework"], $frameworks);
         foreach (array_keys($this->modules) as $m) {
             if (isset(self::IOS_SYSTEM_LIBS[$m])) {

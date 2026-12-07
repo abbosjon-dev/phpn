@@ -159,6 +159,8 @@ final class Builtins
         '__ui_clip' => [4, 4], '__ui_unclip' => [0, 0], '__ui_image' => [5, 8], '__ui_image_load' => [1, 1], '__ui_image_from' => [1, 1], '__ui_palette' => [1, 1],
         '__ui_now' => [0, 0], '__ui_clipboard_get' => [0, 0], '__ui_clipboard_set' => [1, 1], '__ui_cursor' => [1, 1], '__ui_live' => [1, 1],
         '__ui_ime' => [4, 4], '__ui_a11y' => [1, 1],
+        // platform views (runtime/ui_pview.c)
+        '__ui_pview' => [8, 8], '__ui_pview_end' => [0, 0], '__ui_pview_native' => [1, 1], '__ui_pviews' => [0, 0], '__ui_open_url' => [1, 1],
     ];
 
     /** Functions whose first argument is passed by reference (&) */

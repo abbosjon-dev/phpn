@@ -8,10 +8,14 @@
  * (PHPN_UI_SCRIPT, ui_script.c: the window keeps the asked size even on a small screen, the real mouse is ignored).
  * Right / middle buttons (button 3 / 2: context menus), input methods (NSTextInputClient: marked text -> "compose"
  * events drawn by the app, the candidate window at the reported caret), files dropped from Finder (file URLs ->
- * "dragover" / "drop" events).
+ * "dragover" / "drop" events). Platform views: {webview} as a WKWebView, {video} as an AVPlayerView (subviews of the
+ * content view, clipped to the visible part of their box; see below).
  * A frame marks only its damaged rectangles (ui_damage) for redrawing.
  * Compiled without ARC (the window and view live until program exit). */
+#import <AVFoundation/AVFoundation.h>
+#import <AVKit/AVKit.h>
 #import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
 
 #include "ui_platform.h"
 #include "ui_image.h"
@@ -436,6 +440,238 @@ static void make_menu(NSString *name, id delegate) {
     NSApp.windowsMenu = win;
 }
 
+/* ---------- platform views (ui_pview.c): {webview} -> WKWebView, {video} -> AVPlayerView (UNTESTED: needs a Mac) ----------
+ * Each view is a subview of the content view: a flipped clip view at the visible part of the widget's box, with the
+ * WKWebView / AVPlayerView inside it at the full box (offset by what is clipped away), so scrolling clips it like the
+ * software-drawn content. Everything runs on the main thread (the app's thread here); what the views report is
+ * queued with ui_pview_emit, and an application-defined event wakes ui_plat_poll's run loop. */
+@interface PhpnClipView : NSView
+@end
+@implementation PhpnClipView
+- (BOOL)isFlipped { return YES; }
+@end
+
+static NSString *const pv_bridge = @"window.phpn=window.phpn||{postMessage:function(m){"
+                                    @"window.webkit.messageHandlers.phpn.postMessage(String(m));}};";
+
+@interface PhpnPView : NSObject <WKNavigationDelegate, WKScriptMessageHandler> {
+@public
+    int64_t pid;
+    PhpnClipView *clip;
+    WKWebView *web;
+    AVPlayerView *pview;
+    AVPlayer *player;
+    NSString *src;   /* the loaded url / src (retained) */
+    NSString *props; /* the applied props JSON (retained) */
+    BOOL loop, autoplay, observing;
+    id endObserver;
+}
+- (void)stopObserving;
+@end
+
+static NSMutableDictionary *pv_views = nil; /* id -> PhpnPView */
+
+static void pv_emit_ns(int64_t id, const char *event, NSString *data) {
+    const char *s = data ? data.UTF8String : NULL;
+    ui_pview_emit(id, event, s ? s : "");
+}
+
+@implementation PhpnPView
+- (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n {
+    (void)n;
+    pv_emit_ns(pid, "load", w.URL.absoluteString);
+}
+- (void)webView:(WKWebView *)w didFailNavigation:(WKNavigation *)n withError:(NSError *)e {
+    (void)w; (void)n;
+    pv_emit_ns(pid, "error", e.localizedDescription);
+}
+- (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e {
+    (void)w; (void)n;
+    pv_emit_ns(pid, "error", e.localizedDescription);
+}
+- (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)m {
+    (void)c;
+    pv_emit_ns(pid, "message", [m.body isKindOfClass:[NSString class]] ? (NSString *)m.body : [m.body description]);
+}
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)obj change:(NSDictionary *)change context:(void *)ctx {
+    (void)obj; (void)change; (void)ctx;
+    if ([path isEqualToString:@"status"]) {
+        AVPlayerItem *it = player.currentItem;
+        if (it.status == AVPlayerItemStatusReadyToPlay) pv_emit_ns(pid, "load", src);
+        else if (it.status == AVPlayerItemStatusFailed) pv_emit_ns(pid, "error", it.error.localizedDescription);
+    } else if ([path isEqualToString:@"rate"]) {
+        pv_emit_ns(pid, player.rate != 0 ? "play" : "pause", nil);
+    }
+}
+- (void)stopObserving {
+    if (observing && player) {
+        [player removeObserver:self forKeyPath:@"rate"];
+        [player.currentItem removeObserver:self forKeyPath:@"status"];
+    }
+    observing = NO;
+    if (endObserver) [[NSNotificationCenter defaultCenter] removeObserver:endObserver];
+    endObserver = nil;
+}
+@end
+
+/* a video src: a URL, or a path (relative to the working directory) */
+static NSURL *pv_url(NSString *s) {
+    if (!s.length) return nil;
+    if ([s rangeOfString:@"://"].location != NSNotFound || [s hasPrefix:@"data:"]) return [NSURL URLWithString:s];
+    return [NSURL fileURLWithPath:s];
+}
+
+static void pv_apply(PhpnPView *p, const char *json) {
+    NSString *js = [NSString stringWithUTF8String:json ? json : "{}"];
+    if (!js) js = @"{}";
+    if (p->props && [p->props isEqualToString:js]) return;
+    [p->props release];
+    p->props = [js retain];
+    NSDictionary *o = [NSJSONSerialization JSONObjectWithData:[js dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
+    if (![o isKindOfClass:[NSDictionary class]]) o = @{};
+    if (p->web) {
+        NSString *url = [o[@"url"] isKindOfClass:[NSString class]] ? o[@"url"] : @"";
+        if (url.length) {
+            if (![url isEqualToString:p->src ? p->src : @""]) {
+                [p->src release];
+                p->src = [url retain];
+                NSURL *u = [NSURL URLWithString:url];
+                if (u) [p->web loadRequest:[NSURLRequest requestWithURL:u]];
+            }
+        } else {
+            [p->src release];
+            p->src = nil;
+            NSString *html = [o[@"html"] isKindOfClass:[NSString class]] ? o[@"html"] : @"";
+            [p->web loadHTMLString:html baseURL:nil];
+        }
+        return;
+    }
+    BOOL controls = [o[@"controls"] boolValue], muted = [o[@"muted"] boolValue];
+    p->loop = [o[@"loop"] boolValue];
+    p->autoplay = [o[@"autoplay"] boolValue];
+    p->pview.controlsStyle = controls ? AVPlayerViewControlsStyleInline : AVPlayerViewControlsStyleNone;
+    NSString *s = [o[@"src"] isKindOfClass:[NSString class]] ? o[@"src"] : @"";
+    if (![s isEqualToString:p->src ? p->src : @""]) {
+        [p stopObserving];
+        [p->src release];
+        p->src = [s retain];
+        NSURL *u = pv_url(s);
+        AVPlayer *pl = u ? [AVPlayer playerWithURL:u] : nil;
+        [p->player release];
+        p->player = [pl retain];
+        p->pview.player = pl;
+        if (pl) {
+            [pl addObserver:p forKeyPath:@"rate" options:0 context:NULL];
+            [pl.currentItem addObserver:p forKeyPath:@"status" options:0 context:NULL];
+            p->observing = YES;
+            int64_t id = p->pid;
+            p->endObserver = [[NSNotificationCenter defaultCenter]
+                addObserverForName:AVPlayerItemDidPlayToEndTimeNotification object:pl.currentItem queue:nil
+                        usingBlock:^(NSNotification *n) {
+                            (void)n;
+                            PhpnPView *cur = pv_views[@(id)];
+                            if (!cur) return;
+                            if (cur->loop) {
+                                [cur->player seekToTime:kCMTimeZero];
+                                [cur->player play];
+                            } else {
+                                ui_pview_emit(id, "ended", "");
+                            }
+                        }];
+            if (p->autoplay) [pl play];
+        }
+    }
+    if (p->player) p->player.muted = muted;
+}
+
+static bool pv_supports(const char *kind) { return !strcmp(kind, "webview") || !strcmp(kind, "video"); }
+
+static void pv_place(PhpnPView *p, UiPView *v) {
+    /* logical px -> points (equal unless PHPN_UI_SCALE overrides the screen's density) */
+    double f = window && window.backingScaleFactor > 0 ? ui_scale / window.backingScaleFactor : 1;
+    p->clip.frame = NSMakeRect(v->vx * f, v->vy * f, v->vw * f, v->vh * f);
+    NSView *inner = p->web ? (NSView *)p->web : (NSView *)p->pview;
+    inner.frame = NSMakeRect((v->x - v->vx) * f, (v->y - v->vy) * f, v->w * f, v->h * f);
+    p->clip.hidden = v->hidden || v->vw <= 0 || v->vh <= 0;
+}
+
+static void pv_create(UiPView *v) {
+    if (!view) return;
+    if (!pv_views) pv_views = [[NSMutableDictionary alloc] init];
+    PhpnPView *p = [[PhpnPView alloc] init];
+    p->pid = v->id;
+    p->clip = [[PhpnClipView alloc] initWithFrame:NSZeroRect];
+    p->clip.wantsLayer = YES;
+    p->clip.layer.masksToBounds = YES;
+    if (!strcmp(v->kind, "video")) {
+        p->pview = [[AVPlayerView alloc] initWithFrame:NSZeroRect];
+        [p->clip addSubview:p->pview];
+    } else {
+        WKWebViewConfiguration *cfg = [[[WKWebViewConfiguration alloc] init] autorelease];
+        WKUserScript *us = [[[WKUserScript alloc] initWithSource:pv_bridge injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                forMainFrameOnly:YES] autorelease];
+        [cfg.userContentController addUserScript:us];
+        [cfg.userContentController addScriptMessageHandler:p name:@"phpn"];
+        p->web = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:cfg];
+        p->web.navigationDelegate = p;
+        [p->clip addSubview:p->web];
+    }
+    [view addSubview:p->clip];
+    pv_views[@(v->id)] = p;
+    [p release];
+    pv_apply(p, v->props);
+    pv_place(p, v);
+}
+
+static void pv_update(UiPView *v, int changed) {
+    PhpnPView *p = pv_views[@(v->id)];
+    if (!p) return;
+    if (changed & UI_PV_PROPS) pv_apply(p, v->props);
+    pv_place(p, v);
+}
+
+static void pv_destroy(UiPView *v) {
+    PhpnPView *p = pv_views[@(v->id)];
+    if (!p) return;
+    [p stopObserving];
+    if (p->web) {
+        [p->web stopLoading];
+        p->web.navigationDelegate = nil;
+        [p->web.configuration.userContentController removeScriptMessageHandlerForName:@"phpn"];
+        [p->web release];
+        p->web = nil;
+    }
+    if (p->player) [p->player pause];
+    p->pview.player = nil;
+    [p->pview release];
+    [p->player release];
+    [p->clip removeFromSuperview];
+    [p->clip release];
+    [p->src release];
+    [p->props release];
+    p->pview = nil;
+    p->player = nil;
+    p->clip = nil;
+    p->src = nil;
+    p->props = nil;
+    [pv_views removeObjectForKey:@(v->id)];
+}
+
+/* a view reported something: wake the run loop that ui_plat_poll waits in */
+static void pv_wake(void) {
+    NSEvent *e = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
+                                windowNumber:0 context:nil subtype:0 data1:0 data2:0];
+    [NSApp postEvent:e atStart:NO];
+}
+
+/* __ui_open_url: the default browser (or the URL's handler); scripted runs open nothing */
+static bool open_url(const char *url) {
+    if (scripted && !getenv("PHPN_UI_OPEN_URLS")) return true;
+    NSString *s = [NSString stringWithUTF8String:url];
+    NSURL *u = s ? [NSURL URLWithString:s] : nil;
+    return u && [[NSWorkspace sharedWorkspace] openURL:u];
+}
+
 static bool script_resize(int w, int h) {
     [window setContentSize:NSMakeSize(w, h)];
     return false; /* setFrameSize: pushes the resize */
@@ -490,6 +726,9 @@ bool ui_plat_open(const char *title, int w, int h) {
     ui_clipboard_get_hook = clip_get;
     ui_cursor_hook = set_cursor;
     ui_ime_hook = ime_rect;
+    ui_pview_hooks = (UiPViewHooks){.supports = pv_supports, .create = pv_create, .update = pv_update, .destroy = pv_destroy};
+    ui_pview_wake = pv_wake;
+    ui_open_url_hook = open_url;
     scripted = ui_script_start(&(UiScriptHost){.virtual_clock = false, .resize = script_resize, .shot = ui_write_png});
     return true;
 }
@@ -543,7 +782,7 @@ Value ui_plat_poll(int timeout_ms) {
     }
     if (q_len == 0 && timeout_ms != 0)
         pump(timeout_ms < 0 ? [NSDate distantFuture] : [NSDate dateWithTimeIntervalSinceNow:timeout_ms / 1000.0]);
-    if (q_len == 0) return PHPN_NULL;
+    if (q_len == 0) return ui_pview_next_event(); /* woken by a platform view (or nothing: null) */
     MacEv e = queue[q_head];
     q_head = (q_head + 1) % QMAX;
     q_len--;
@@ -613,6 +852,9 @@ void ui_plat_close(void) {
     ui_clipboard_get_hook = NULL;
     ui_cursor_hook = NULL;
     ui_ime_hook = NULL;
+    ui_pview_hooks = (UiPViewHooks){0};
+    ui_pview_wake = NULL;
+    ui_open_url_hook = NULL;
     if (window) [window orderOut:nil];
     window = nil;
     view = nil;

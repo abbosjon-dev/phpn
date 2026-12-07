@@ -49,6 +49,7 @@ final class Style
         BottomNav::class => 'bottom_nav', NavItem::class => 'nav_item', Dialog::class => 'dialog', Sheet::class => 'sheet',
         Dropdown::class => 'dropdown', DatePicker::class => 'date_picker', Grid::class => 'grid', ImageCard::class => 'image_card',
         TextArea::class => 'textarea', MenuItem::class => 'item', DragHandle::class => 'handle', VList::class => 'list',
+        WebView::class => 'webview', Video::class => 'video', Map::class => 'map',
     ];
 
     const BOX = ['margin', 'margin_x', 'margin_y', 'margin_top', 'margin_right', 'margin_bottom', 'margin_left',

@@ -8,7 +8,9 @@
  * Desktop: live relayout while the window edge is dragged (the sizing loop is modal: __ui_live), minimum size,
  * F11 fullscreen, clipboard (CF_UNICODETEXT), cursors (arrow, I-beam, hand), scripted input (PHPN_UI_SCRIPT),
  * right / middle buttons (button 3 / 2: context menus), files dropped from Explorer (WM_DROPFILES -> "drop"), input
- * methods (WM_IME_COMPOSITION -> "compose" events drawn by the app; the candidate window at the reported caret). */
+ * methods (WM_IME_COMPOSITION -> "compose" events drawn by the app; the candidate window at the reported caret).
+ * Platform views (ui_pview.c): none is native here (WebView2 cannot be assumed to be installed and needs COM glue);
+ * web views and videos are drawn as the app's fallback, whose "Open in browser" goes through ShellExecuteW. */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -422,6 +424,15 @@ static wchar_t *widen(const char *s) {
     return w;
 }
 
+/* __ui_open_url: the default browser (or the URL's handler); scripted runs open nothing */
+static bool open_url(const char *url) {
+    if (scripted) return true;
+    wchar_t *w = widen(url);
+    HINSTANCE r = ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL);
+    free(w);
+    return (INT_PTR)r > 32;
+}
+
 /* the app's caret rect (logical px): the IME candidate window opens below it, the composition window at it */
 static void ime_rect(int x, int y, int w, int h) {
     if (!hwnd) return;
@@ -493,6 +504,7 @@ bool ui_plat_open(const char *title, int w, int h) {
     ui_clipboard_get_hook = clip_get;
     ui_cursor_hook = set_cursor;
     ui_ime_hook = ime_rect;
+    ui_open_url_hook = open_url;
     DragAcceptFiles(hwnd, TRUE);
     scripted = ui_script_start(&(UiScriptHost){.virtual_clock = false, .resize = script_resize, .shot = ui_write_png});
     return true;
