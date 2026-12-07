@@ -1,0 +1,451 @@
+43616665cc81 false 43616665cc81 false 436166c3a9 true 436166c3a9 true 636166c3a9 false
+65cc81 true 65cc81 true c3a9 false c3a9 false c3a9 false
+c5bfcca3cc87 false 73cca3cc87 false e1ba9bcca3 true e1b9a9 false e1b9a9 false
+efac8120e291a020e38e9220e285ab20c2bd true 66692031204d487a205849492031e2818432 false efac8120e291a020e38e9220e285ab20c2bd true 66692031204d487a205849492031e2818432 false 66692031206d687a207869692031e2818432 false
+e18492e185a1e186abe18480e185aee186a8e1848be185a5 false e18492e185a1e186abe18480e185aee186a8e1848be185a5 false ed959ceab5adec96b4 true ed959ceab5adec96b4 true ed959ceab5adec96b4 true
+e18480e185a1e186a8 true e18480e185a1e186a8 true eab081 false eab081 false eab081 false
+41cc88cc88cc81 false 41cc88cc88cc81 false c384cc88cc81 true c384cc88cc81 true c3a4cc88cc81 false
+6fcca3cc82 false 6fcca3cc82 false e1bb99 false e1bb99 false e1bb99 false
+41cc8a20cea9204b false 41cc8a20cea9204b false c38520cea9204b true c38520cea9204b true c3a520cf89206b false
+78d6aecc80cc80cc9579 false 78d6aecc80cc80cc9579 false 78d6aecc80cc80cc9579 false 78d6aecc80cc80cc9579 false 78d6aecc80cc80cc9579 false
+c785 true 447acc8c false c785 true 44c5be false 64c5be false
+d7a9d6bcd781 false d7a9d6bcd781 false d7a9d6bcd781 false d7a9d6bcd781 false d7a9d6bcd781 false
+c784c785c786 true 445acc8c447acc8c647acc8c false c784c785c786 true 44c5bd44c5be64c5be false 64c5be64c5be64c5be false
+e382a2e38299efbdb6efbe9e true e382a2e38299e382abe38299 false e382a2e38299efbdb6efbe9e true e382a2e38299e382ac false e382a2e38299e382ac false
+e0a495e0a4bce0a495e0a4bc false e0a495e0a4bce0a495e0a4bc false e0a495e0a4bce0a495e0a4bc false e0a495e0a4bce0a495e0a4bc false e0a495e0a4bce0a495e0a4bc false
+53747261c39f65 true 53747261c39f65 true 53747261c39f65 true 53747261c39f65 true 73747261737365 false
+ true  true  true  true  true
+bool(false)
+string(3) "abc"
+'é' 'é'
+NULL 'fi'
+'가' '가'
+'각' '각'
+NULL NULL
+NULL NULL
+'Å' 'Å'
+'ẛ' 'ẛ'
+5 el|lo|false
+2 a|éa|1
+8  f|ly|3
+3 🇺🇸🇯|🇺🇸🇯|false
+3 त्रिय|त्रिय|false
+2
+|
+
+|false
+2 b|a‍b|0
+2 x|👍🏽x|false
+3 국어|국어|false
+2 ᄀ|각ᄀ|false
+4 ให|หม่|false
+1 |Ǆ|false
+3 मस्ते|मस्ते|false
+1 |ക്ഷ|false
+2 !|🏳️‍🌈!|false
+2 b|ä́b|false
+int(4)
+int(1)
+int(15)
+int(15)
+int(13)
+int(24)
+string(24) "straße ÜNÏCÖDÉ éx"
+string(12) "Ünïcödé "
+bool(false)
+string(36) "Ünïcödé straße ÜNÏCÖDÉ éx"
+bool(false)
+bool(false)
+string(4) "éa"
+string(3) "é"
+string(4) "éa"
+int(4)
+string(2) "ll"
+int(4)
+int(4)
+string(3) "abc"
+string(0) ""
+int(2)
+grapheme_strpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+41: 1 [true,false,true,false,false,false,false,true,true,true,true,false,false,false,true] 41 61 41 61 -1 false -123456789 0
+61: 2 [true,false,false,true,false,false,false,true,true,true,true,false,false,false,true] 41 61 41 61 -1 false -123456789 0
+e9: 2 [true,false,false,true,false,false,false,true,true,true,true,false,false,false,false] c9 e9 c9 e9 -1 false -123456789 0
+130: 1 [true,false,true,false,false,false,false,true,true,true,true,false,false,false,false] 130 69 130 130 -1 false -123456789 0
+131: 2 [true,false,false,true,false,false,false,true,true,true,true,false,false,false,false] 49 131 49 131 -1 false -123456789 0
+3a3: 1 [true,false,true,false,false,false,false,true,true,true,true,false,false,false,false] 3a3 3c3 3a3 3c3 -1 false -123456789 0
+1c5: 3 [true,false,false,false,false,false,false,true,true,true,true,false,false,true,false] 1c4 1c6 1c5 1c6 -1 false -123456789 0
+df: 2 [true,false,false,true,false,false,false,true,true,true,true,false,false,false,false] df df df df -1 false -123456789 0
+660: 9 [false,true,false,false,false,false,false,true,true,true,true,false,false,false,true] 660 660 660 660 0 0 0 0
+669: 9 [false,true,false,false,false,false,false,true,true,true,true,false,false,false,true] 669 669 669 669 9 9 9 0
+1d7ce: 9 [false,true,false,false,false,false,false,true,true,true,true,false,false,false,true] 1d7ce 1d7ce 1d7ce 1d7ce 0 0 0 0
+20: 12 [false,false,false,false,true,true,false,false,true,true,false,false,true,false,false] 20 20 20 20 -1 false -123456789 0
+a0: 12 [false,false,false,false,true,false,false,false,true,true,false,false,true,false,false] a0 a0 a0 a0 -1 false -123456789 0
+2028: 13 [false,false,false,false,true,true,false,false,true,true,false,true,false,false,false] 2028 2028 2028 2028 -1 false -123456789 0
+9: 15 [false,false,false,false,true,true,false,false,true,false,false,true,true,false,false] 9 9 9 9 -1 false -123456789 0
+5f: 22 [false,false,false,false,false,false,true,false,true,true,true,false,false,false,false] 5f 5f 5f 5f -1 false -123456789 0
+2d: 19 [false,false,false,false,false,false,true,false,true,true,true,false,false,false,false] 2d 2d 2d 2d -1 false -123456789 0
+24: 25 [false,false,false,false,false,false,false,false,true,true,true,false,false,false,false] 24 24 24 24 -1 false -123456789 0
+1f600: 27 [false,false,false,false,false,false,false,false,true,true,true,false,false,false,false] 1f600 1f600 1f600 1f600 -1 false -123456789 0
+301: 6 [false,false,false,false,false,false,false,false,true,true,true,false,false,false,false] 301 301 301 301 -1 false -123456789 230
+10ffff: 0 [false,false,false,false,false,false,false,false,false,false,false,false,false,false,false] 10ffff 10ffff 10ffff 10ffff -1 false -123456789 0
+ffff: 0 [false,false,false,false,false,false,false,false,false,false,false,false,false,false,false] ffff ffff ffff ffff -1 false -123456789 0
+string(4) "😀"
+int(233)
+NULL
+NULL
+string(2) "Ä"
+int(35)
+int(98)
+array(4) {
+  [0]=>
+  int(15)
+  [1]=>
+  int(1)
+  [2]=>
+  int(0)
+  [3]=>
+  int(0)
+}
+string(4) "15.1"
+int(1)
+int(12)
+int(1)
+bool(true)
+bücher.de => 'xn--bcher-kva.de' 0 false | 'bücher.de' 0
+faß.de => 'fass.de' 0 true | 'fass.de' 0
+ПРИМЕР.рф => 'xn--e1afmkfd.xn--p1ai' 0 false | 'пример.рф' 0
+xn--bcher-kva.de => 'xn--bcher-kva.de' 0 false | 'bücher.de' 0
+example.com => 'example.com' 0 false | 'example.com' 0
+münchen.DE => 'xn--mnchen-3ya.de' 0 false | 'münchen.de' 0
+δοκιμή.gr => 'xn--jxalpdlp.gr' 0 false | 'δοκιμή.gr' 0
+日本語.jp => 'xn--wgv71a119e.jp' 0 false | '日本語.jp' 0
+a..b => false 1 false | false 1
+-abc.com => false 8 false | false 8
+xn--zz.com => false 256 false | false 256
+xn--fa-hia.de
+4 eab080|e29da4e2808c|e0b881|f09f8c88
+3 61|e0a695|f09f8c88
+5 f09f8c88|e0a495|61cc81|e0a495|f09f87ba
+7 f09f87bf|eab080|eab080|f09f91a9|e186a8|0a|f09f87ba
+1 e0a4bf
+2 e29da4|eab080
+4 f09f918de0b8b3cc88|e185a1|e0a695|eab081
+1 e0a78d
+4 e0a695|f09f8fb3|e185a1cc81|e0a4b7
+5 0a|f09f8fb3|0a|f09f91a9cc81|e0a695e0a483
+3 f09f91a9|f09f91a8|f09f91a8efb88f
+2 d880e2808de2808ce0a4bf|d880
+4 0d|f09f91a8f09f8fbd|0a|20
+4 cd8f|e0a4b7|e0a4b7|f09f918de0a4bf
+1 e185a1e0a78de0a4bf
+2 efb88fe2808d|f09f91a9cc88
+1 e0a483
+1 e0a4b7
+1 f09f87bfe0a483
+1 efb88fe0a483
+7 e0b881|eab081|f09f91a8cc88|f09f91a8|61|e0a495|f09f8c88
+2 cc81|20e2808d
+3 e0a495cc81|f09f918d|e18480e0a4bf
+3 e0a695|f09f87bf|e0a495efb88fe0a4bf
+4 e0a78d|d880eab081|e0a695|20
+5 e0b8b3|e186a8e0a483|e0a495cc81|e185a1|f09f91a9
+4 e0a695f09f8fbde0a4bf|eab081f09f8fbdcc81|f09f918d|eab081
+3 eab081|0a|f09f8c88
+6 e0a4bf|f09f91a9|f09f918de0a4bf|f09f918de0a78d|0a|e18480
+2 e0a78de0a483|d880e0b881
+6 e2808d|e0a495e0a483|e0b881|f09f91a8|e185a1|e0a495f09f8fbd
+3 f09f87bf|f09f918dcc81|f09f8c88
+1 e18480e185a1
+4 cc81cc88|e0b881|e0b881|f09f8c88
+3 f09f8fbd|61cc81e0b8b3|f09f91a8e2808ce2808c
+1 61
+4 cc88|f09f87ba|f09f8c88e2808c|d880e0a58d
+2 61e0b8b3|e0a695
+1 cc81
+1 e2808ce0b8b3
+3 d880e0a4b7|f09f91a9|e0a495
+4 e18480|e186a8|e29da4|e18480
+6 efb88f|e186a8|f09f87ba|e0a495|f09f8fb3e0a4bfcc88|e0a4b7
+2 e186a8|e18480e0b8b3cd8f
+6 e0a4bfe0a58d|e0a695|0d|cd8f|e0a695|0a
+2 e0a78d|e18480
+4 e0a4bf|eab080|e0b881|e186a8
+4 e0b8b3|d880cd8f|e186a8|f09f8fb3
+5 f09f8fb3|61|0d|efb88f|e185a1
+8 e0b8b3|0a|61|e0a695|f09f87bf|e0b881|eab081|0a
+2 e0b8b3|f09f87bf
+7 e0a495|61e0a78d|0a|e0a695|e185a1|eab081|f09f918d
+4 f09f918d|f09f91a9cc88|e0a4b7|f09f91a8
+4 e186a8|e18480|f09f87baf09f87bf|f09f8fb3
+3 f09f87ba|f09f91a9e0a483|f09f87bf
+4 e2808c|f09f8c88e2808c|eab081|f09f91a8cc81
+1 cc88e2808d
+5 e2808d|61|e18480e2808ccc88|f09f8c88|e186a8f09f8fbd
+4 0d|f09f91a9f09f8fbd|20|20
+1 e0a495e2808d
+2 61|f09f8c88
+3 f09f8c88cc88|e0b881e0a4bfcd8f|f09f918de0a58d
+1 e0a483
+2 20cd8f|eab080
+4 e18480|f09f918d|f09f918de0a483|eab080
+4 e29da4|20cd8f|0d|f09f8fbdcd8fefb88f
+5 e18480|f09f87bf|e0a695e2808d|f09f87bae0a58d|eab081
+3 e0a695e0a4bfcd8f|f09f87bfe0a58d|20
+5 e2808d|e0a4b7|e29da4e0a78d|e0a4b7|eab080
+2 e2808c|e18480
+2 cc81|f09f8fb3
+2 e0b8b3|eab080cc81
+4 f09f91a8cd8fe0a483|f09f91a9|f09f918d|e186a8cc88
+7 f09f8fbdcc81|e186a8|61|e186a8|f09f8fb3|f09f8c88|f09f91a8
+4 e185a1|eab081cc81|61e0a4bf|e0b881
+1 f09f8fbd
+5 f09f87bf|e185a1efb88fe0b8b3efb88f|f09f87ba|f09f8c88|20
+3 0d|e0a495|e0a495
+3 e0a58d|f09f91a8|f09f91a9cc88
+2 f09f8fbd|eab081
+4 e186a8|e29da4|f09f87ba|f09f918d
+1 d880e0a4b7efb88f
+1 e0a495
+5 f09f8fb3|e185a1|e0a495|0d|e0a4b7
+6 e29da4e2808ccc81|20|f09f91a9|f09f918d|e0a695|f09f918d
+3 e0a495|f09f87ba|e0b881f09f8fbd
+5 0a|0d|f09f918d|e0b881|eab080e0a58d
+4 0d|f09f8fbd|f09f918de0a4bf|d880
+6 e0b881f09f8fbd|e0a695|e29da4|e0a695f09f8fbd|e0b881|e0a4b7
+2 0a|e185a1
+5 f09f918dcc81e2808c|e29da4|f09f8c88cc88|e0a4b7|f09f8fb3
+4 e18480|f09f91a9|f09f87ba|61
+1 f09f8fbd
+4 20|f09f91a9cd8f|e18480|e0b881f09f8fbd
+7 efb88f|e185a1|f09f8fb3|e185a1|eab081|f09f8fb3|eab080f09f8fbd
+5 e18480|e186a8|f09f91a9|f09f91a9f09f8fbd|f09f8c88cc81e2808d
+1 e0b881
+2 f09f91a9e0a78de0a78d|f09f8fb3
+1 61
+3 e0a483|f09f87ba|e0a695
+5 cd8f|eab080|e0a495|e185a1|e0b881e0a4bfe2808d
+5 f09f87ba|eab081|f09f8fb3|e18480eab081e0a58d|e18480f09f8fbd
+5 e0a495|e18480|0a|e29da4|e0a695
+6 cc88e0a4bf|e0b881|f09f91a9|eab081|f09f87bfe0a4bf|20
+1 f09f8fbd
+6 f09f87bf|0a|e0a58dcc88|f09f87bf|e186a8e2808c|e0a695
+3 0d|e0a78d|f09f91a8e0a4bfefb88f
+1 cd8f
+3 d880f09f8fb3e0a58d|f09f87bfe0a483|eab081
+4 e0b881|eab081efb88fe0a58de0b8b3e0b8b3|e0b881|e29da4
+1 20
+3 f09f918d|20|20
+2 cc88|f09f91a9
+3 f09f91a9e0b8b3cd8f|e0a4b7efb88fefb88fcc81|e18480
+4 20|f09f91a8|e0a4b7|f09f91a8
+2 f09f87bf|d880e18480
+1 e185a1
+1 eab080
+1 f09f91a8
+2 f09f8fb3|f09f91a9e0a4bf
+2 f09f87bfe0a483|e186a8f09f8fbde2808d
+6 f09f8fb3|0a|f09f91a9|f09f8fb3|0d|e0b881cc81
+3 f09f8fbd|0a|f09f87bf
+5 eab081|f09f918d|61e0b8b3|e0a4b7|d880f09f8c88
+2 cc88|e0a495
+3 e2808c|e0a495cd8f|e0a495
+5 f09f87ba|f09f91a8|e0a495cc88e0a4bf|e29da4|e0b881
+3 e185a1e2808c|61f09f8fbd|f09f8c88
+3 e2808d|e0a4b7e0a78d|eab081
+2 cc81|e0b881efb88fe2808dcd8fe0b8b3cd8fefb88f
+4 e0a695cc81cc88|e0b881|f09f8fb3e2808d|eab081
+2 f09f8c88|eab081e0a483
+2 e0a495|e185a1e185a1cc88f09f8fbd
+5 e186a8|e0a495|0d|cc88|e0a4b7
+1 e0a78dcc88
+5 e0a58d|0d|e0a695|f09f91a9|e0b881e0a483e2808c
+1 f09f8fb3
+2 cd8f|eab080e0a4bf
+3 20|e29da4e0a78dcd8f|eab080
+2 0a|f09f918d
+5 e0a483|e0b881|e29da4cc81efb88fe2808d|0a|f09f87bf
+6 e0a695|20|f09f8fb3|0a|f09f87bacc81e0b8b3|f09f8c88
+3 e2808c|f09f8c88cc81cc88e0a483|f09f91a9
+1 e29da4
+5 efb88f|e0a4b7e0b8b3|e0a695|eab080|e18480
+7 eab080|e29da4|e0a495|f09f8fb3|eab081e0a483|f09f87bf|e29da4
+5 e0a495e0a78d|0a|e2808c|e185a1|20
+2 eab080f09f8fbd|f09f8fb3e2808d
+1 d880e29da4
+1 e29da4f09f8fbd
+6 e0a483|61|e0b881e0a58de0a78d|e0b881|f09f918d|e0b881
+1 eab080
+1 f09f91a8
+4 e0a78de2808de0b8b3|e0a695e2808d|e18480|d880
+4 e2808c|e0b881e2808d|e29da4e2808d|0a
+2 cc88|e186a8cd8f
+3 cd8fe0b8b3|e18480efb88f|f09f87ba
+2 f09f91a8|d880
+4 e0a695|e18480|e186a8|e0b881
+5 e2808d|e29da4efb88f|e18480|f09f8fb3f09f8fbd|e18480
+1 e0a78de2808dcc81
+3 f09f87ba|61|f09f87bfefb88ff09f8fbd
+3 e0a4b7|f09f918de2808ce0a483|f09f918de0b8b3
+3 0d|f09f87ba|f09f8c88
+3 f09f91a9e0a78d|e186a8|d880e0a495
+6 e2808c|f09f87bae0a4bf|0d|f09f91a9|e0b881|f09f918d
+1 d880e2808ccc88cc81e2808d
+6 f09f8fbd|f09f8c88e2808d|e0a4b7|e186a8|f09f91a8|0d
+1 e0a58d
+4 0a|cc81|e0a495|e0b881
+1 e29da4
+4 f09f87bf|e0a695f09f8fbd|e186a8|0a
+3 cc81e2808de0b8b3|0a|e185a1f09f8fbd
+1 cd8fe2808c
+3 e18480e0a78d|e29da4|0d
+2 f09f91a9|0d
+6 e2808c|20|eab081|20e0a58d|eab080|f09f8fb3
+1 cd8f
+4 f09f91a9|f09f8fb3|e0a495|e186a8efb88f
+3 e0a4b7e0a78de0b8b3e0a483|f09f8fb3|eab080
+3 0a|e0b8b3|d880cd8fe0b8b3
+5 eab081e0a483|0a|f09f91a8|f09f8c88e0a78de0a78d|e185a1
+3 e186a8cc81|f09f8c88|e18480
+1 f09f8fbdcd8fe0a483
+6 f09f918d|e0a495|0d|e0b8b3cc81|0a|f09f8c88e0a58d
+1 e185a1cd8f
+2 e0a4bf|e186a8
+1 e0a495e0a58dcd8f
+3 61e2808c|e29da4cc81|f09f8fb3e2808d
+3 e0a483cd8fe2808c|eab080|e0a4b7e2808c
+3 e0a495|0d|e0b8b3efb88ff09f8fbd
+6 e0a495|e185a1|f09f8c88|e29da4e2808de0a78d|f09f8c88|e0a4b7
+1 e2808de0a58df09f8fbd
+1 f09f8fb3
+1 f09f87ba
+5 e2808d|0a|f09f91a9|e0a4b7cc88|20
+7 e186a8e186a8|eab081|e0a695|f09f918d|e186a8|0d|e18480
+3 cc88|e186a8|20e0a78d
+1 f09f91a9
+6 e0a4b7|d880e0b881|e185a1e2808d|e0a4b7|f09f918d|eab081
+4 e0a78d|e0a4b7|f09f91a9|20
+1 efb88f
+3 f09f8fb3|20|f09f87bacc88
+3 f09f918de0b8b3cd8fe0a483e0a4bf|f09f87ba|d880
+3 e2808dcc88|61|e0b881f09f8fbd
+5 0a|eab081|f09f87bae0b8b3e0b8b3cc88|f09f918d|e186a8
+6 cc88|e29da4|e29da4|0d|d880efb88f|f09f91a8e0a4bf
+3 0a|e0b8b3|e0b881
+2 f09f8c88|f09f91a8
+6 efb88f|0d|f09f87bf|f09f8c88|eab081|f09f91a8e0a483
+3 e2808d|e29da4cd8fe0a4bff09f8fbd|20
+1 f09f918d
+5 f09f91a8|f09f8fb3|d880f09f87bf|f09f918d|20e0a58d
+1 eab081
+2 0a|e2808d
+1 eab080
+1 e0a78d
+1 e18480e18480f09f8fbdf09f8fbdf09f8fbd
+3 f09f8fbd|61|f09f91a9
+2 e186a8|e18480
+2 f09f87bf|e29da4
+5 f09f918d|f09f91a9|61|0a|d880
+1 f09f87bf
+4 f09f87bae0a78de0a78de0a78d|0d|f09f8fb3|61
+4 d880e0a4bf|0a|e186a8e2808c|e29da4
+2 e0b8b3e2808c|e0a695e2808ce0b8b3
+2 61efb88fe2808c|e185a1e185a1
+1 f09f87bfefb88fefb88fe0a78d
+3 e0a78d|e29da4|f09f87baf09f8fbdcd8fcc88
+2 e0b8b3e0a4bf|f09f918d
+1 efb88f
+2 f09f87bf|e29da4e0b8b3
+2 efb88f|eab081
+1 e0a4b7
+3 efb88f|0d|e0b881e0a78d
+1 e0b8b3
+2 f09f918d|e0b881cc81e0a58dcc81e0b8b3
+5 20|eab081|e18480|f09f8fb3cc81|eab081
+7 e186a8|eab080|f09f87ba|e185a1|0d|e29da4|f09f8fb3
+2 e0b881e0a483|eab080e0a78defb88fe2808de0a483
+5 f09f918d|e0a4b7|f09f8fb3|eab080|eab080cc81
+4 61cc81|f09f8fb3|0d|e18480
+5 e2808c|e29da4|d880cc81|0a|61
+2 f09f91a9e0b8b3cc88|e29da4
+4 f09f8fbd|e29da4cd8fe2808c|e29da4cd8f|d880
+6 e0a58defb88f|f09f8fb3|20|e185a1|f09f91a8|e18480
+2 e0a78d|0d
+4 e0a4b7f09f8fbd|f09f918d|0d|f09f91a9
+2 cc88|eab080
+3 e0a483|e18480|e0a495
+2 f09f8c88|e0a495
+7 0a|0d|f09f8c88|0a|f09f91a8|f09f918d|d88020
+3 61|e0a4b7|e18480
+5 cc81|20e0a483|20|0a|e186a8
+5 61cd8f|e186a8e0a4bf|0a|20|f09f91a8
+3 f09f918d|0a|f09f87ba
+3 eab081|e0a495|d880e185a1
+6 efb88fe0a78d|e186a8e0a4bf|f09f91a8|e29da4|eab080|e18480
+4 e0a58d|20|61|e29da4
+1 0d
+2 e18480|e29da4cc81
+7 cc81|f09f91a8|e0a695e0a4bf|eab080|0d|e186a8|f09f87ba
+2 eab080e186a8|e18480eab081
+5 e0a4bf|e185a1|eab080|f09f87ba|e0a695e0a58d
+5 d880e185a1|f09f87bf|f09f91a9|e186a8f09f8fbdcc88|f09f91a9
+3 efb88fcd8f|f09f91a9|d880e0a695
+3 0d|e0a483|0d
+1 f09f87bf
+1 cd8fe0a483
+3 f09f918df09f8fbd|20e0b8b3|e186a8
+4 f09f91a9cd8fcd8f|20|eab080|e0a695cc81
+1 e2808d
+4 f09f91a8efb88f|e29da4|20|e18480eab081
+4 e0a695e2808d|0d|f09f8fbdcc88|e29da4
+4 d880e0a483|e0a695|20|e18480
+3 e0a495|0d|e0a4bf
+6 e185a1|eab081|f09f91a8|eab080|e0a695|e0b881
+6 0a|f09f91a9|f09f87ba|f09f91a8|f09f918d|f09f8c88
+3 61|e18480|f09f87ba
+4 e0a483f09f8fbd|f09f91a9|f09f91a8|e29da4e2808c
+2 e0b8b3e2808ccd8fe0a483e2808d|e0b881
+1 e0a4bf
+2 e0a695e0a483|e29da4
+3 e185a1e0a78d|e0a495|eab081
+3 e2808dcc88e0a78d|e29da4|e0a695
+1 f09f91a9
+1 e0b8b3
+5 eab081|e0b881|f09f87ba|f09f91a8e0a4bf|e0a4b7
+3 f09f8c88|20|f09f91a8
+1 20e0a58d
+3 61|e18480e2808c|e0a4b7
+1 61
+1 d880f09f918dcc81e0a78d
+3 e0a4bfcd8fe2808c|e18480|f09f87bfcc81
+3 f09f8c88|f09f91a9efb88f|f09f8fb3
+4 cc81|e18480e0a483|eab080e0b8b3|e29da4cd8f
+1 e2808d
+3 e0a695|20|0a
+2 e2808d|f09f91a8
+2 e0a4b7cd8fcc88|e185a1cc88e0a58d
+0 f8b8ac7a a9428374 1b944536 eeee9c04 34a107be
+200 4a4067ba 2746acab 3fe49196 fd3d4564 8559dfa0
+400 f541cd60 97491124 0637a82d 63244b3a c780426b
+600 537ca5e4 50f0dd91 1aec08bc f9c00ee7 69606ff9
+800 5b4f8a3f 5b4f8a3f 4040bcc7 4040bcc7 a10de8b7
+a00 fe2514df fe2514df c4190b05 c4190b05 91c72c53
+c00 86049fbc 86049fbc 8297bbe5 8297bbe5 cd536bcc
+e00 fd4e9bf5 7cf10db1 fd4e9bf5 7cf10db1 c27cbe0f
+1000 22a36107 ac3ac1a2 55bd7a36 52852a38 1c0df714
+1200 e43ec3a2 e43ec3a2 e43ec3a2 e43ec3a2 4bdf778e
+1400 19b29d76 19b29d76 19b29d76 19b29d76 e058d653
+1600 8b0a3993 8b0a3993 8b0a3993 8b0a3993 21990916
+1800 29389721 29389721 29389721 29389721 ad41da89
+1a00 0db3418d 0db3418d 6517f7ff 6517f7ff 1fb808c1
+1c00 d960084b 04b71292 d960084b 04b71292 af4c014e
+1e00 162ab8f6 78524780 a46f600d ad1ff96d fc9f144d
+2000 008ea5ac 316d3490 c0c11ccb 78f6d106 0538de3f
+2200 bcb7c481 b6585e1a 516cd602 1d89d3b3 bb0713c1
+2400 588de0de 8bd633e7 588de0de 8bd633e7 f0a1f561
+2600 40ac26d2 40ac26d2 40ac26d2 40ac26d2 54a1aa8c
+2800 5644f77c 5644f77c 5644f77c 5644f77c 44dbea63
+2a00 01554a60 b34e637d 01554a60 b34e637d fce99599
+2c00 f0e4ace5 679ddc09 f0e4ace5 679ddc09 3de480cd
+2e00 8ce3b94f 3995de13 8ce3b94f 3995de13 a73e73cb
+3000 9d4b3418 f67f12a7 a81414b9 ef18076c b4729d54
+3200 fa21439a c4f5d70c fa21439a df6e9d7d 2af11c86

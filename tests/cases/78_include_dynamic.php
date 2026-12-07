@@ -61,6 +61,6 @@ var_dump($r);
 try {
     require "$base/lang/" . 'yy.php';
 } catch (Error $e) {
-    echo get_class($e), ': ', str_replace($base, '<base>', $e->getMessage()), "\n";
+    echo get_class($e), ': ', preg_replace('/\(include_path=.*\)/', '(include_path=...)', str_replace($base, '<base>', $e->getMessage())), "\n";
 }
 var_dump(file_exists("$base/lang/en.php"), is_file("$base/lang/zz.php"));

@@ -13,7 +13,7 @@ parts it uses:
 | `intl_translit` | `Transliterator`, `transliterator_*` | transliteration tables (`translit.h`) |
 | `intl_base` | `intl_get_error_code/message`, `intl_error_name`, `IntlException` | — |
 
-The output is checked against PHP 8.3 with ICU 74.2 (`tests/cases/78_intl_*.php`), on every target.
+The output is checked against PHP 8.3 with ICU 74.2 (`tests/cases/78_intl_*.php`), on every target. Its output is pinned in `78_intl_*.expected`, because hosts with another ICU version (e.g. Homebrew PHP on macOS) format some values differently; regenerate those files with a PHP built against ICU 74.2 when the tables are regenerated.
 
 ## Locales
 
