@@ -356,6 +356,28 @@ final class Driver
         return array_values(array_unique(array_map('strval', $out)));
     }
 
+    /**
+     * phpn.json "gc": "incremental" | "stw" — the default garbage collector mode of the built program (the PHPN_GC
+     * environment variable still overrides it at run time; docs/internals/runtime.md)
+     */
+    private function gcModeC(string $file): string
+    {
+        $json = self::projectRootFor($file) . '/phpn.json';
+        if (!is_file($json)) {
+            return '';
+        }
+        $cfg = json_decode((string)file_get_contents($json), true);
+        if (!is_array($cfg) || !isset($cfg['gc'])) {
+            return '';
+        }
+        $mode = strtolower((string)$cfg['gc']);
+        if (!in_array($mode, ['incremental', 'stw'], true)) {
+            throw new CompileError("phpn.json: \"gc\" must be \"incremental\" or \"stw\", got \"{$cfg['gc']}\"");
+        }
+        return "\nextern const char *phpn_gc_default_mode;\n"
+            . "__attribute__((constructor)) static void phpn_gc_mode_init(void) { phpn_gc_default_mode = \"$mode\"; }\n";
+    }
+
     private function enableModule(string $name): void
     {
         foreach (self::MODULES[$name]['requires'] ?? [] as $r) {
@@ -627,6 +649,7 @@ final class Driver
         if (isset($this->modules['intl'])) {
             $c .= $this->intlLocaleTables($file);
         }
+        $c .= $this->gcModeC($file);
         if ($gen->stubbed) {
             if ($this->verbose) {
                 foreach ($gen->stubbed as $s) {

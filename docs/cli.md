@@ -119,6 +119,8 @@
 | `PHPN_GC_STRESS=N`, `PHPN_GC_DEBUG=1` | GC stress mode / statistics |
 | `PHPN_GC_STATS=1` | Print one GC summary line at exit (runs, total, max, p50 and p99 pause, live and peak heap) → [Profiling](tools/profiling.md#gc-statistics) |
 | `PHPN_GC_THREADS=N` | Threads that mark big heaps (default: one per idle CPU, at most 8; 1 = no helper threads) |
+| `PHPN_GC=incremental` / `stw` | Collector mode: incremental marking (short pauses, write barrier by page protection; native targets) or stop-the-world (default; phpn.json `"gc"` sets the default of a build) → [Runtime](internals/runtime.md#incremental-mode) |
+| `PHPN_GC_STEP`, `PHPN_GC_PAUSE`, `PHPN_GC_THRESHOLD` | Incremental pacing: allocation between steps, target pause, minimum allocation between collections → [Runtime](internals/runtime.md#incremental-mode) |
 | `PHPN_PROFILE=out.folded` | Any phpn binary: sample PHP stacks with `SIGPROF` and write folded stacks (and `out.folded.lines`) at exit; costs nothing when unset → [Profiling](tools/profiling.md#phpn_profile-any-binary) |
 | `PHPN_PROFILE_HZ=N` | Sampling rate for `PHPN_PROFILE` (default 997) |
 | `PHPN_UI_SCALE`, `PHPN_UI_SCRIPT`, `PHPN_UI_FONT` | UI scale, headless script, font |
