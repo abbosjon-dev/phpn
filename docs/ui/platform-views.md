@@ -90,21 +90,35 @@ attributes change.
 
 ## Platforms
 
-| Platform | `webview` | `video` |
-|---|---|---|
-| Web | an `<iframe>` (`url` → `src`, `html` → `srcdoc` with the bridge) | a `<video>` element |
-| Android | `android.webkit.WebView` (JavaScript and DOM storage on; the bridge through `addJavascriptInterface`) | `VideoView`, `MediaController` for `controls` |
-| iOS | `WKWebView` (the bridge through a script message handler) | `AVPlayerViewController` |
-| macOS | `WKWebView` | `AVPlayerView` |
-| Linux (X11), Windows | fallback: an address bar, the host and *Open in browser* (`xdg-open`, `ShellExecute`) | fallback: the poster, a play button and the file name; play opens the file in the system player |
-| headless (tests) | fallback, rectangles recorded (see [Testing](#testing)) | the same |
+| Platform | `webview` | `video` | `map` |
+|---|---|---|---|
+| Web | an `<iframe>` (`url` → `src`, `html` → `srcdoc` with the bridge) | a `<video>` element | drawn by phpn |
+| Android | `android.webkit.WebView` (JavaScript and DOM storage on; the bridge through `addJavascriptInterface`) | `VideoView`, `MediaController` for `controls` | drawn by phpn |
+| iOS | `WKWebView` (the bridge through a script message handler) | `AVPlayerViewController` | `MKMapView` |
+| macOS | `WKWebView` | `AVPlayerView` | `MKMapView` |
+| Linux (X11), Windows | fallback: an address bar, the host and *Open in browser* (`xdg-open`, `ShellExecute`) | fallback: the poster, a play button and the file name; play opens the file in the system player | drawn by phpn |
+| headless (tests) | fallback, rectangles recorded (see [Testing](#testing)) | the same | drawn by phpn, recorded |
 
-Status: the web backend is checked in headless Chromium (positions, clipping while scrolling, `on_load`,
-`on_message` from the `html` bridge and from a page, `on_error` of a video). The Android code is built into the APK
-(`runtime/android/pview/PlatformViews.java` goes into `classes.dex` only when the app uses `webview` or `video`, which
-also adds the `INTERNET` permission) but has not yet run on a device. The iOS and macOS code is written without
-access to a Mac and has not been compiled yet. Windows has no lightweight system web view that is always there
-(WebView2 is an optional runtime), so it keeps the fallback.
+### What is verified
+
+The CI runs `examples/pview` (a web view with HTML from PHP whose script calls `phpn.postMessage`, a video, a map) on
+each platform that has native views:
+
+| Platform | Status | Checked by the CI |
+|---|---|---|
+| Web | runs | headless Chromium: positions, clipping while scrolling, `on_load`, `on_message` from the `html` bridge and from a page, `on_error` of a video |
+| Android | runs (emulator, API 30, x86_64) | `tools/ci-android-pview.sh`: a `WebView` and a `VideoView` are shown, the page loads (`on_load`), its script reaches PHP (`on_message`), the page's color is in a screenshot where the web view is; a tap on the page's text field focuses the web view (the soft keyboard shows, typed text comes back through `on_message`, `uiautomator dump` lists `android.webkit.WebView`), Back and a tap on the app give the focus back |
+| iOS | STATUS_IOS | STATUS_IOS_DETAIL |
+| macOS | STATUS_MACOS | STATUS_MACOS_DETAIL |
+| Linux, Windows | fallback | the fallbacks and the recorded rectangles: `tests/cases/78_platform_views` (headless) |
+
+Not covered by the CI: the native map's gestures (a pan, a marker tap) on a device, playing a video to its end, a
+physical device. Windows has no lightweight system web view that is always there (WebView2 is an optional runtime),
+so it keeps the fallback.
+
+<div class="phpn-shots" markdown>
+SHOTS
+</div>
 
 ## How it works
 
