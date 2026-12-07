@@ -74,6 +74,17 @@ percentile pause and the part of the total time spent marking (the rest is sweep
 number of threads that mark big heaps (see [Runtime: memory](../internals/runtime.md#memory)). `PHPN_GC_DEBUG=1` prints the same
 line.
 
+With `PHPN_GC=incremental` ([Runtime: incremental mode](../internals/runtime.md#incremental-mode)) every marking step
+and final pause counts as a pause, and a second line follows:
+
+```
+[gc] incremental: collections=9 steps=412 max_step=1.10ms max_final=2.85ms traps=15130
+```
+
+the number of incremental cycles, of marking steps, the longest step and the longest final pause, and the number of
+write-barrier traps (first stores into a write-protected 16 KB grain). `PHPN_GC_STATS=2` also prints each pause as it
+happens (`[gc] pause step 0.840ms heap=61234KB`), which shows where in the run the long ones come from.
+
 ## Limits
 
 - Samples are attributed to PHP functions. Time spent in the C runtime, such as `preg_*`, `json_encode` or the

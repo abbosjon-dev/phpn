@@ -324,8 +324,8 @@ the `json` pauses 1.7× longer: a helper that loses its CPU in the middle of
 the marking holds up the whole round. So the collector only uses helpers when the machine is idle enough: it reads
 `/proc/loadavg` at each collection, keeps one CPU spare, and stays on one thread when the one-minute load is at
 least the number of CPUs minus one. On a busy machine the pauses are those of the single-threaded collector.
-Incremental or generational collection would cut the pauses further but needs a write barrier in the generated
-code, which phpn does not have.
+Incremental or generational collection would cut the pauses further but needs a write barrier; the incremental
+mode below gets one from the MMU instead of the generated code.
 
 **Regex.**
 
@@ -359,6 +359,46 @@ code, which phpn does not have.
   0.9 MB and the runtime builtins 0.44 MB. Dropping methods whose name is never called anywhere would save only
   ~0.4 MB (a rough estimate), and the builtins are all reachable through the function table used by dynamic
   calls (`$f()`, `call_user_func`), so neither was done.
+
+### Incremental GC (December 2026)
+
+`PHPN_GC=incremental` (or phpn.json `"gc": "incremental"`) marks the heap in short steps between allocations,
+with a write barrier made of page protection: the scanned heap is write-protected in 16 KB grains and the first
+store into a grain traps and marks it dirty, so stores cost nothing in the generated code and the conservative
+scanning stays as it is. The design, the knobs and the limits are in [Runtime: incremental mode](runtime.md#incremental-mode).
+
+![Before and after: incremental GC](../screenshots/gc-incremental.png)
+
+Median of 7 interleaved runs of each program and mode (4-CPU VM, load 1–4 from other jobs; `PHPN_GC_STATS=1`;
+"before" is the runtime before this change, which is also what `PHPN_GC=stw`, the default, still is):
+
+| Program | max pause: before / stw / incremental | p99 pause | total GC time | CPU time | peak RSS |
+|---|---:|---:|---:|---:|---:|
+| orm | 35.1 / 36.4 / **3.0 ms** | 35.1 → **0.94 ms** | 71 → 130 ms | 0.76 → 0.83 s | 211 → 260 MB |
+| json | 7.6 / 7.8 / **1.4 ms** | 7.6 → **0.59 ms** | 23 → 51 ms | 0.27 → 0.28 s | 196 → 220 MB |
+| strings | 4.8 / 4.7 / **0.9 ms** | 4.8 → **0.90 ms** | 5.7 → 10.7 ms | 0.18 → 0.19 s | 102 → 115 MB |
+| regex | 6.1 / 6.7 / 5.8 ms | 6.1 → 5.8 ms | 11 → 12 ms | 0.27 → 0.32 s | 217 → 234 MB |
+| format | 3.2 / 3.0 / 3.1 ms | 3.2 → 3.1 ms | 8.2 → 14.6 ms | 0.21 → 0.23 s | 78 → 82 MB |
+| arrays | 2.7 / 2.5 / 3.8 ms | 2.7 → 3.8 ms | 6.8 → 12.4 ms | 0.26 → 0.30 s | 84 → 139 MB |
+| binary_trees | 1.4 / 1.5 / 1.3 ms | 1.4 → 1.3 ms | 12.6 → 14.1 ms | 0.24 → 0.25 s | 43 → 42 MB |
+
+On the run before (load 5–8, so the stop-the-world collector marked on one thread) the same binaries gave
+`orm` 82 → 3.8 ms, `json` 18.6 → 1.9 ms, `strings` 7.2 → 0.7 ms max pause: the incremental pauses do not depend on
+idle CPUs. In `orm` (200 MB live) a cycle is ~360 steps of at most ~1 ms and a final pause of ~1–3 ms, with ~16k
+barrier traps; the total GC time is higher than with parallel marking but lower than single-threaded marking.
+
+Where it does not help: programs that allocate a few very large arrays (`arrays`, `regex`) must finish the cycle
+before the big block is handed out, so their longest pause stays about the same, and the peak heap grows
+(the cycle runs while the program keeps allocating, and starts early to make up for it). Heaps whose whole
+collection takes less than `PHPN_GC_PAUSE` (4 ms) are collected stop-the-world after the first cycle, so small
+programs (`binary_trees`) pay almost nothing. Because the trade-off (pauses vs. 5–25% more peak memory (65% in `arrays`) and
+up to 2× the GC CPU time) depends on the program, the default stays stop-the-world; servers and UI apps with a
+large live heap are the programs that should turn it on.
+
+Tried along the way: rescanning whole large arrays in the final pause (10–14 ms finals in `arrays`/`regex`:
+replaced by per-grain protection of large blocks); an unbounded step budget after big allocations (12–14 ms
+steps: now capped, with the debt carried to the next steps); deciding incremental vs stop-the-world from the heap
+size (did not predict the pause: replaced by the measured collection time per surviving MB).
 
 ## Performance regression check in CI
 
