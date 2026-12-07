@@ -213,6 +213,22 @@ if (function_exists('sodium_crypto_sign_keypair')) {
     echo "skip update feed signing (no sodium)\n";
 }
 
+// ---- phpn deploy:playground (the playground service: compose + Caddy, fly.toml)
+$out = run("cd " . escapeshellarg($tmp) . " && $phpn deploy:playground -o play --domain play.example.com --origin https://docs.example.com --run --rate 6", $code);
+$dc = (string)@file_get_contents("$tmp/play/docker-compose.yml");
+$envf = (string)@file_get_contents("$tmp/play/.env");
+$ft = (string)@file_get_contents("$tmp/play/fly.toml");
+check('deploy:playground: compose builds from this checkout, internal network, hardened', $code === 0
+    && has($dc, 'context: "' . $root . '"', 'dockerfile: tools/playground/Dockerfile', 'internal: true', 'read_only: true', 'cap_drop: [ALL]',
+        'no-new-privileges:true', 'pids_limit:', '--trust-proxy', 'playground-data:/var/lib/phpn-playground/data')
+    && has((string)@file_get_contents("$tmp/play/Caddyfile"), '{$PLAYGROUND_SITE:localhost}', 'reverse_proxy playground:8090'), $out);
+check('deploy:playground: .env and fly.toml carry the options', has($envf, 'PLAYGROUND_SITE=play.example.com', 'PLAYGROUND_ORIGIN=https://docs.example.com',
+    'PLAYGROUND_RATE=6', 'PLAYGROUND_RUN=1') && has($ft, 'app = "phpn-playground"', 'dockerfile = "tools/playground/Dockerfile"', 'internal_port = 8090',
+    'path = "/api/health"', 'PHPN_PLAY_RUN = "1"', 'destination = "/var/lib/phpn-playground/data"'));
+$out = run("cd " . escapeshellarg($tmp) . " && $phpn deploy:playground -o play", $code);
+check('deploy:playground: existing files are kept without --force', $code === 0 && str_contains($out, 'Kept:    play/.env')
+    && str_contains((string)file_get_contents("$tmp/play/.env"), 'PLAYGROUND_RATE=6'), $out);
+
 // ---- phpn deploy --dry-run
 $out = run("cd " . escapeshellarg($app) . " && PHPN_SSH='ssh -p 2222' $phpn deploy deploy@example.com --dry-run --release-name 20261201120000", $code);
 check('deploy --dry-run prints every step and runs nothing', $code === 0 && has($out,

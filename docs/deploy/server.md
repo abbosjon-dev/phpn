@@ -8,6 +8,7 @@ place for its data and keeping it running. phpn writes the configuration for the
 | `phpn deploy:docker` | `Dockerfile`, `.dockerignore` | any container platform |
 | `phpn deploy:systemd` | `deploy/systemd/`: service and socket units, environment file, `install.sh` | your own Linux server (VPS) |
 | `phpn deploy:fly` | `fly.toml` (+ `Dockerfile`) | [Fly.io](https://fly.io) |
+| `phpn deploy:playground` | `deploy/playground/`: compose file, `Caddyfile`, `.env`, `fly.toml` | the [playground service](playground.md) |
 | `phpn deploy user@host` | — (runs the steps) | build here, upload over SSH, switch releases, migrate, reload |
 
 Existing files are kept; `--force` overwrites them.

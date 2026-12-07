@@ -1,0 +1,13 @@
+# Build context of tools/playground/Dockerfile (BuildKit reads <Dockerfile>.dockerignore): only what the image uses
+*
+!bin/
+!src/
+!lib/
+!runtime/
+!tools/playground/
+!tools/build-pcre2-android.sh
+!tools/build-sqlite-android.sh
+!docs/assets/playground/
+**/*.o
+**/node_modules
+tools/playground/.env

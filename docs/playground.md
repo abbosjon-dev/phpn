@@ -23,8 +23,12 @@ built, and runs in your browser — no PHP interpreter is involved. Press ++ctrl
     ```
 
     `phpn playground` also serves this playground itself at `http://localhost:8090/`. It can be deployed for a team
-    with Docker: see [Playground service](tools/playground.md), which also describes its limits and security model.
-    A link can carry the service: `playground/?server=https://play.example.com`.
+    with Docker: see [Deploying the playground](deploy/playground.md), and [Playground service](tools/playground.md)
+    for its limits and security model. A link can carry the service: `playground/?server=https://play.example.com`.
+
+**Share** gives a link to the program in the editor. Without a service the link carries the code itself
+(`playground/#code=...`), so it works on this static site; with a service it is also stored there and gets a
+short link (`playground/?s=ID`).
 
 ## How a run works
 

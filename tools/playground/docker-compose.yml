@@ -1,0 +1,62 @@
+# The phpn playground service behind Caddy (TLS), for a VPS: docs/deploy/playground.md
+#
+#   cp tools/playground/playground.env.example tools/playground/.env      # set PLAYGROUND_SITE, PLAYGROUND_ORIGIN
+#   docker compose -f tools/playground/docker-compose.yml up -d --build
+#   curl https://play.example.com/api/health
+#
+# The playground container sits on an internal network without a route to the internet: compiles and server
+# runs cannot reach anything but Caddy, even where the kernel does not allow user namespaces inside containers
+# (Docker's default seccomp profile). Only Caddy is published.
+name: phpn-playground
+
+services:
+  playground:
+    build:
+      context: ../..
+      dockerfile: tools/playground/Dockerfile
+    image: ${PLAYGROUND_IMAGE:-phpn-playground}
+    # behind Caddy: the client address comes from X-Forwarded-For
+    command: ["--trust-proxy"]
+    environment:
+      PHPN_PLAY_ORIGIN: ${PLAYGROUND_ORIGIN:-*}
+      PHPN_PLAY_RATE: ${PLAYGROUND_RATE:-10}
+      PHPN_PLAY_CONCURRENCY: ${PLAYGROUND_CONCURRENCY:-2}
+      PHPN_PLAY_RUN: ${PLAYGROUND_RUN:-0}
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=512m,exec
+    volumes:
+      - playground-data:/var/lib/phpn-playground/data     # shared snippets + compiled programs
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 3g
+    cpus: 2
+    networks: [internal]
+    restart: unless-stopped
+    stop_grace_period: 20s
+
+  caddy:
+    image: ${CADDY_IMAGE:-caddy:2}
+    depends_on: [playground]
+    environment:
+      PLAYGROUND_SITE: ${PLAYGROUND_SITE:-localhost}
+    ports:
+      - "${PLAYGROUND_HTTP_PORT:-80}:80"
+      - "${PLAYGROUND_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [internal, public]
+    restart: unless-stopped
+
+networks:
+  internal:
+    internal: true
+  public: {}
+
+volumes:
+  playground-data: {}
+  caddy-data: {}
+  caddy-config: {}

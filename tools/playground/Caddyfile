@@ -1,0 +1,22 @@
+# TLS front of the playground service (tools/playground/docker-compose.yml). PLAYGROUND_SITE is the public name,
+# e.g. play.example.com (Caddy gets a certificate for it), or :80 for plain HTTP behind another proxy.
+{$PLAYGROUND_SITE:localhost} {
+	encode zstd gzip
+	request_body {
+		max_size 1MB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	reverse_proxy playground:8090 {
+		# compiles can take a while (the service's own limits end them)
+		transport http {
+			read_timeout 180s
+		}
+	}
+	log {
+		output stdout
+		format json
+	}
+}

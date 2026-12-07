@@ -55,7 +55,7 @@ Run and build (defaults to main.php if no file is given):
      options: --package com.example.app  --name "App"  --permission CAMERA  -O1   (android-x86_64: emulator images)
   phpn test [filter] [-O0]                      Compile and run the project's tests/*Test.php (or tests/*.php)
   phpn serve-web [dir] [--port 8000] [-o dist]  Build for the browser, serve it, rebuild and reload the page on change
-  phpn playground [--host H] [--port 8090] [--rate N] [--origin URL]   Compile service for the browser playground (docs/tools/playground.md)
+  phpn playground [--host H] [--port 8090] [--rate N] [--origin URL] [--run]   Playground service: compile (and run) PHP for the browser playground (docs/tools/playground.md)
   phpn build <file.php> [-o output] [-O0|-O1|-O2|-O3] [--target native|android-arm64|android-x86_64|windows-x64|web] [--icon icon.png] [--jspi] [--ui x11|headless|win32|cocoa] [--cc compiler] [-v]
   phpn run --target android-arm64|android-x86_64|windows-x64 <file.php>   (via qemu-aarch64 / directly / wine)
   phpn apk <file.php> [-o app.apk] [--name "App name"]       Android app (ARM64, signed; --target android-x86_64: emulator)
@@ -69,6 +69,8 @@ Deploy and release (docs/deploy/):
   phpn deploy:docker [server.php] [--base auto|static|debian] [--force]   Dockerfile + .dockerignore (health: GET /up)
   phpn deploy:systemd [server.php] [--dir /srv/app] [--user app] [--port 8080] [--no-socket] [-o deploy/systemd]
   phpn deploy:fly [server.php] [--app name] [--region ams]               fly.toml (+ Dockerfile)
+  phpn deploy:playground [-o deploy/playground] [--domain play.example.com] [--origin URL] [--run] [--rate N]
+                                         the playground service: docker-compose.yml + Caddyfile (TLS), .env, fly.toml
   phpn deploy <user@host> [server.php] [--dir /srv/app] [--service app] [--keep 5] [--dry-run] [--bin file]
                                 [--no-migrate] [--restart "cmd"] [--no-restart] [--no-health]   (PHPN_SSH, PHPN_SCP)
   phpn package [main.php] [--target linux|windows|macos] [-o dist] [--bin file] [--icon icon.png]
@@ -1231,6 +1233,7 @@ try {
         case 'deploy:docker':
         case 'deploy:systemd':
         case 'deploy:fly':
+        case 'deploy:playground':
         case 'package':
         case 'release:keygen':
         case 'release:feed':
