@@ -238,8 +238,44 @@ final class CodeGen
         return $best !== null && $bestD <= max(2, intdiv(strlen($name), 3)) ? "did you mean `$best$suffix`?" : '';
     }
 
+    /**
+     * "eval": "interpreter" in phpn.json: functions and classes the program does not declare may be declared by
+     * eval()'d code, so they are looked up when the code runs instead of being build errors. (When the interpreter is
+     * linked in only because the program needs it, an unknown name stays a build error: it is most likely a typo.)
+     */
+    public bool $lateNames = false;
+
+    /**
+     * With late names, a class the program does not declare may be declared by eval()'d code: `new X`, `X::m()`,
+     * `X::C`, `X::$p` and `instanceof X` name it with a string looked up when the code runs.
+     */
+    private function interpClassRef(A\Expr $e): A\Expr
+    {
+        $lc = strtolower(ltrim($e->class, '\\'));
+        if (isset($this->classes[$lc]) || in_array($lc, ['self', 'static', 'parent', 'closure', 'generator'], true)
+            || ($e instanceof A\ClassConstFetch && strtolower($e->name) === 'class') || ($e instanceof A\New_ && $e->anonClass !== null)) {
+            return $e;
+        }
+        $e = clone $e;
+        $name = new A\StrLit(ltrim($e->class, '\\'));
+        $name->line = $e->line;
+        $name->fileIdx = $e->fileIdx;
+        $e->class = $name;
+        return $e;
+    }
+
     private function undefinedFunction(string $name, A\Node $n): string
     {
+        if ($this->lateNames) {
+            // the function may be declared by eval()'d code: looked up when called
+            $fname = $n instanceof A\Call && $n->fallback !== null ? $n->fallback : $name;
+            $nameC = 'phpn_str_cstr(' . $this->cStr(ltrim($fname, '\\')) . ')';
+            if ($n instanceof A\Call) {
+                $a = $this->callArgs($n->args);
+                return self::wrap($a['pre'], "phpn_call_value($nameC, {$a['argc']}, {$a['argv']})");
+            }
+            return "phpn_closure_from_callable($nameC)";
+        }
         if (isset($this->lenientFiles[$n->fileIdx])) {
             return '(phpn_throwf(&cls_Error, "Call to undefined function %s()", ' . $this->cStr($name) . '), phpn_null())';
         }
@@ -312,7 +348,21 @@ final class CodeGen
                     // variants chosen at run time): the first declaration is used
                     return;
                 }
+                $prev = $this->classes[strtolower($node->name)] ?? null;
+                if ($prev && !str_contains($node->name, '\\')
+                    && isset($this->lenientFiles[$node->fileIdx]) !== isset($this->lenientFiles[$prev->decl->fileIdx])) {
+                    // a package polyfill of a global class phpn provides itself (symfony/polyfill-intl-normalizer's
+                    // Normalizer stub): phpn's class is kept, as PHP with the extension loaded never loads the stub
+                    if (isset($this->lenientFiles[$node->fileIdx])) {
+                        return;
+                    }
+                    unset($this->classes[strtolower($node->name)]);
+                }
                 $this->registerClass($node);
+                // anonymous classes (and conditional declarations) inside its methods
+                foreach ($node->methods as $m) {
+                    $walk($m->body ?? [], true);
+                }
                 return;
             }
             if ($node instanceof A\ConstDecl) {
@@ -399,6 +449,10 @@ final class CodeGen
             }
             if ($node instanceof A\CatchClause && $node->var !== null) {
                 $vars[$node->var] = true;
+            }
+            if (($node instanceof A\DynInclude || $node instanceof A\DynEval) && in_array('interp', $this->modules, true)) {
+                // the variables the scope does not declare (runtime/stdlib.c phpn_scope_dynvar()), for interpreted code
+                $vars[''] = true;
             }
             if ($node instanceof A\Variable) {
                 $vars[$node->name] = true;
@@ -557,7 +611,8 @@ final class CodeGen
     private function bindRefParam(string $name): string
     {
         $c = 'v_' . self::mangle($name);
-        $this->scope->vars[$name] = ['lv' => "(*$c)", 'ptr' => $c, 'local' => false];
+        // a pointer to the caller's variable; `$x = &$other` re-points it, like a boxed variable
+        $this->scope->vars[$name] = ['lv' => "(*$c)", 'ptr' => $c, 'local' => false, 'boxed' => true];
         return $c;
     }
 
@@ -1628,6 +1683,10 @@ final class CodeGen
         if ($this->scope->ti !== null && ($t = $this->typedExpr($e)) !== null) {
             return $t;
         }
+        if (($e instanceof A\New_ || $e instanceof A\StaticCall || $e instanceof A\ClassConstFetch || $e instanceof A\StaticPropFetch
+                || $e instanceof A\Instanceof_) && is_string($e->class) && $this->lateNames) {
+            $e = $this->interpClassRef($e);
+        }
         switch (true) {
             case $e instanceof A\IntLit:
                 return $e->value === PHP_INT_MIN ? 'phpn_int(INT64_MIN)' : "phpn_int({$e->value}LL)";
@@ -2152,7 +2211,9 @@ final class CodeGen
         $namesC = $n ? '(const char *const[]){' . implode(', ', $names) . '}' : 'NULL';
         $ptrsC = $n ? '(Value *[]){' . implode(', ', $ptrs) . '}' : 'NULL';
         $this_ = $this->scope->thisC !== null && !$this->scope->dynScope ? $this->scope->thisC : '((Value){.t = T_UNDEF})';
-        return "&(PhpnScope){{$n}, $namesC, $ptrsC, $this_}";
+        $clsC = $this->scope->thisC === 'phpn_scope_this(sc)' ? 'sc->cls'
+            : ($this->scope->scopeExprC ?? ($this->scope->cls !== null ? "&{$this->scope->cls->cname}" : 'NULL'));
+        return "&(PhpnScope){{$n}, $namesC, $ptrsC, $this_, $clsC}";
     }
 
     /**
@@ -2451,8 +2512,7 @@ final class CodeGen
                     $t = "fnp_$cfn";
                     $cells = [];
                     foreach ($params as $p) {
-                        $flags = ($p->default !== null ? 1 : 0) | ($p->variadic ? 2 : 0) | ($p->byRef ? 4 : 0);
-                        $cells[] = '{' . $this->cStr($p->name) . ", $flags, " . ($p->type !== null ? $this->cStr($p->type) : 'NULL') . '}';
+                        $cells[] = $this->paramInfoC($p);
                     }
                     $this->defs[] = "static const PParamInfo {$t}[] = {" . implode(', ', $cells) . '};';
                 }
@@ -2526,6 +2586,11 @@ final class CodeGen
             $flags = isset($e->args[1]) ? $this->expr($e->args[1]->value) : 'phpn_int(0)';
             $prefix = isset($e->args[2]) ? $this->expr($e->args[2]->value) : 'PHPN_NULL';
             return 'phpn_extract(' . $this->expr($e->args[0]->value) . ", $flags, $prefix, " . $this->scopeDesc() . ')';
+        }
+        if ($lc === 'compact' && !isset($this->functions[$lc]) && !array_filter($e->args, fn ($a) => $a->name !== null)) {
+            // the scope's variables are all known at compile time: compact() reads those the arguments name
+            $a = $this->callArgs($e->args);
+            return self::wrap($a['pre'], "phpn_compact({$a['argc']}, {$a['argv']}, " . $this->scopeDesc() . ')');
         }
         if (in_array($lc, ['compact', 'extract', 'get_defined_vars', 'eval'], true)) {
             $this->error("$name() is not supported by the compiler", $e);
@@ -2958,6 +3023,123 @@ final class CodeGen
 
     /* ======================= assembly ======================= */
 
+    /**
+     * For the eval() interpreter: the parameters of every builtin in phpn_func_table, from PHP's own signatures
+     * (ReflectionFunction, as for named arguments in compiled code): names, flags (by reference only for the builtins
+     * phpn implements with by-reference arguments, Builtins::REF_FUNCS) and default values, encoded as
+     * "n" null, "b0"/"b1", "i<int>", "f<float>", "s<string>", "a" empty array (NULL: none).
+     * @return string[]
+     */
+    /**
+     * A PParamInfo initializer. With Reflection or the eval() interpreter linked in, a default value is recorded after
+     * the type (PARAM_DEFAULT, runtime/phpn.h) for ReflectionParameter::getDefaultValue().
+     */
+    private function paramInfoC(A\Param $p): string
+    {
+        $flags = ($p->default !== null ? 1 : 0) | ($p->variadic ? 2 : 0) | ($p->byRef ? 4 : 0);
+        $type = $p->type !== null ? $this->cStr($p->type) : 'NULL';
+        $def = $this->paramDefaultEnc($p);
+        if ($def !== null) {
+            $flags |= 8;
+            $type = $this->cStr(($p->type ?? '') . "\0" . $def);
+        }
+        return '{' . $this->cStr($p->name) . ", $flags, $type}";
+    }
+
+    /** a parameter's default value encoded as runtime/phpn.h says, or null when it is not recorded */
+    private function paramDefaultEnc(A\Param $p): ?string
+    {
+        if ($p->default === null || !array_intersect(['reflection', 'interp'], $this->modules)) {
+            return null;
+        }
+        $d = $p->default;
+        $neg = false;
+        if ($d instanceof A\Unary && $d->op === '-' && ($d->expr instanceof A\IntLit || $d->expr instanceof A\FloatLit)) {
+            $neg = true;
+            $d = $d->expr;
+        }
+        $enc = match (true) {
+            $d instanceof A\NullLit => 'n',
+            $d instanceof A\BoolLit => 'b' . (int)$d->value,
+            $d instanceof A\IntLit => 'i' . ($neg ? '-' : '') . $d->value,
+            $d instanceof A\FloatLit => 'f' . ($neg ? '-' : '') . var_export($d->value, true),
+            $d instanceof A\StrLit => 's' . $d->value,
+            $d instanceof A\ArrayLit && !$d->items => 'a',
+            $d instanceof A\ConstFetch && in_array(strtolower(ltrim($d->name, '\\')), ['null', 'true', 'false'], true)
+                => ['null' => 'n', 'true' => 'b1', 'false' => 'b0'][strtolower(ltrim($d->name, '\\'))],
+            $d instanceof A\ConstFetch && is_scalar($v = self::coreConstant($d->name)) => match (true) {
+                is_int($v) => 'i' . $v,
+                is_float($v) => 'f' . var_export($v, true),
+                is_bool($v) => 'b' . (int)$v,
+                default => 's' . $v,
+            },
+            default => 'u',
+        };
+        return $enc;
+    }
+
+    /** the value of a PHP core constant (PHP_INT_MAX, PHP_EOL, E_ALL ...), null for any other name */
+    private static function coreConstant(string $name): mixed
+    {
+        static $core = null;
+        $core ??= get_defined_constants(true)['Core'] ?? [];
+        $n = ltrim($name, '\\');
+        $p = strrpos($n, '\\');
+        $n = $p === false ? $n : substr($n, $p + 1);
+        return in_array($n, ['PHP_OS', 'PHP_OS_FAMILY', 'PHP_VERSION', 'PHP_BINARY', 'DIRECTORY_SEPARATOR', 'PATH_SEPARATOR', 'PHP_EOL'], true)
+            ? null : ($core[$n] ?? null);
+    }
+
+    private function interpBuiltinTable(): array
+    {
+        $names = array_keys($this->allBuiltins());
+        foreach (Builtins::ALIASES as $alias => $target) {
+            if (isset(Builtins::FUNCS[$target])) {
+                $names[] = $alias;
+            }
+        }
+        foreach (Builtins::REF_FUNCS as $name => $_) {
+            if (!isset($this->functions[$name])) {
+                $names[] = $name;
+            }
+        }
+        $defs = $rows = [];
+        foreach (array_unique($names) as $i => $name) {
+            if (!function_exists($name)) {
+                continue;
+            }
+            $ref = isset(Builtins::REF_FUNCS[Builtins::resolve($name)]);
+            $cells = $dcells = [];
+            foreach ((new \ReflectionFunction($name))->getParameters() as $p) {
+                $flags = ($p->isOptional() ? 1 : 0) | ($p->isVariadic() ? 2 : 0) | ($ref && $p->isPassedByReference() ? 4 : 0);
+                $cells[] = '{' . $this->cStr($p->getName()) . ", $flags, NULL}";
+                $d = 'NULL';
+                if ($p->isDefaultValueAvailable()) {
+                    $v = $p->getDefaultValue();
+                    $enc = match (true) {
+                        $v === null => 'n',
+                        is_bool($v) => 'b' . (int)$v,
+                        is_int($v) => "i$v",
+                        is_float($v) => 'f' . var_export($v, true),
+                        is_string($v) => "s$v",
+                        $v === [] => 'a',
+                        default => null,
+                    };
+                    $d = $enc !== null ? $this->cStr($enc) : 'NULL';
+                }
+                $dcells[] = $d;
+            }
+            if (!$cells) {
+                continue;
+            }
+            $defs[] = "static const PParamInfo ibp_{$i}[] = {" . implode(', ', $cells) . '};';
+            $defs[] = "static const char *const ibd_{$i}[] = {" . implode(', ', $dcells) . '};';
+            $rows[] = '    {' . $this->cStr($name) . ", ibp_$i, ibd_$i, " . count($cells) . '},';
+        }
+        return array_merge($defs, ['const PInterpBuiltin phpn_interp_builtins[] = {'], $rows ?: ['    {NULL, NULL, NULL, 0},'],
+            ['};', 'const int phpn_interp_builtins_len = ' . count($rows) . ';']);
+    }
+
     private function assemble(array $mainBody): string
     {
         $src = [];
@@ -2993,6 +3175,10 @@ final class CodeGen
         $src[] = '';
         // these add string constants (K[...]), so they run before K is sized
         $this->genConstTable();
+        $interp = in_array('interp', $this->modules, true);
+        if ($interp) {
+            $this->usesFnParams = true; // the interpreter passes by-reference and named arguments to compiled functions
+        }
         $this->genFnInfos();
         $src[] = 'static Value K[' . max(1, count($this->strConsts)) . '];';
         $src[] = 'static uint64_t KH[' . max(1, count($this->strConsts)) . '];';
@@ -3027,9 +3213,13 @@ final class CodeGen
         foreach ($this->classDefs as $d) {
             $src[] = $d;
         }
-        $src[] = 'const char *const phpn_files[] = {' . implode(', ', array_map(fn ($f) => $this->cStr($f), $this->files ?: [$this->file])) . '};';
+        $files = $this->files ?: [$this->file];
+        if ($interp) {
+            $files[] = "eval()'d code"; // phpn_line of interpreted code (runtime/mod_interp.c)
+        }
+        $src[] = 'const char *const phpn_files[] = {' . implode(', ', array_map(fn ($f) => $this->cStr($f), $files)) . '};';
         $strictRow = [];
-        foreach (($this->files ?: [$this->file]) as $i => $_) {
+        foreach ($files as $i => $_) {
             $strictRow[] = isset($this->strictFiles[$i]) ? 'true' : 'false';
         }
         $src[] = 'const bool phpn_files_strict[] = {' . implode(', ', $strictRow) . '};';
@@ -3113,6 +3303,23 @@ final class CodeGen
         $src[] = '};';
         $src[] = 'const int phpn_eval_table_len = ' . count($ev) . ';';
         $src[] = '';
+        if ($interp) {
+            // the eval() interpreter: parameters of the builtins (names, by-reference, defaults), the main script's
+            // variables, its file index
+            array_push($src, ...$this->interpBuiltinTable());
+            $src[] = 'const PInterpGlobal phpn_interp_globals[] = {';
+            foreach (array_keys($this->globals) as $g) {
+                $gc = 'g_' . self::mangle((string)$g);
+                $src[] = '    {' . $this->cStr((string)$g) . ', ' . (isset($this->boxedGlobals[$g]) ? "NULL, &$gc" : "&$gc, NULL") . '},';
+            }
+            if (!$this->globals) {
+                $src[] = '    {NULL, NULL, NULL},';
+            }
+            $src[] = '};';
+            $src[] = 'const int phpn_interp_globals_len = ' . count($this->globals) . ';';
+            $src[] = 'const int phpn_interp_file = ' . (count($files) - 1) . ';';
+            $src[] = '';
+        }
         $src[] = 'static void phpn_register_roots(void) {';
         $src[] = '    phpn_gc_add_root(K, sizeof K);';
         foreach (array_keys($this->globals) as $g) {
@@ -3137,6 +3344,9 @@ final class CodeGen
         $src[] = '    phpn_consts_init();';
         $src[] = '    phpn_file = ' . $this->cStr((string)(realpath($this->file) ?: $this->file)) . ';';
         $src[] = '    phpn_classes_init();';
+        if ($interp) {
+            $src[] = '    phpn_interp_init();';
+        }
         $src[] = '    phpn_main();';
         $src[] = '    phpn_shutdown();';
         $src[] = '    return 0;';

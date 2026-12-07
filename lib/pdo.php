@@ -245,6 +245,12 @@ class PDO
     public const ERRMODE_SILENT = 0;
     public const ERRMODE_WARNING = 1;
     public const ERRMODE_EXCEPTION = 2;
+    public const CASE_NATURAL = 0;
+    public const CASE_UPPER = 1;
+    public const CASE_LOWER = 2;
+    public const NULL_NATURAL = 0;
+    public const NULL_EMPTY_STRING = 1;
+    public const NULL_TO_STRING = 2;
     public const MYSQL_ATTR_INIT_COMMAND = 1002;
 
     /** @internal */ public ?__PdoDriver $__drv = null;

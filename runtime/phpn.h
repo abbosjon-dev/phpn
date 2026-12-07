@@ -110,9 +110,17 @@ typedef struct PType { uint32_t mask; int ncls; PClass *const *cls; const char *
 
 typedef struct { const char *name; uint32_t len; int vis; PClass *decl; bool readonly; const char *type; const PType *ty; bool strict; } PPropInfo;
 /* parameter of a method, for named arguments resolved at run time (flags: PARAM_OPTIONAL, PARAM_VARIADIC) */
+/* with PARAM_DEFAULT, the default value follows the type's NUL (type "" when none is declared), encoded: "n" null,
+ * "b0"/"b1", "i<int>", "f<float>", "s<string>", "a" empty array, "u" not a constant — recorded for Reflection and the
+ * eval() interpreter only (phpn_param_def()) */
 typedef struct { const char *name; int flags; const char *type; /* declared type or NULL (Reflection) */ } PParamInfo;
+Value phpn_param_row(const PParamInfo *p);
 #define PARAM_OPTIONAL 1
 #define PARAM_VARIADIC 2
+#define PARAM_DEFAULT 8
+static inline const char *phpn_param_def(const PParamInfo *p) {
+    return (p->flags & PARAM_DEFAULT) && p->type ? p->type + strlen(p->type) + 1 : NULL;
+}
 typedef struct { const char *name; PMethodFn fn; int vis; PClass *decl; bool is_static; bool is_abstract;
                  const PParamInfo *params; int n_params; const char *ret_type; /* declared return type or NULL */ } PMethodInfo;
 typedef struct { const char *name; Value *slot; int vis; PClass *decl; } PStaticInfo;
@@ -429,7 +437,25 @@ Value phpn_closure_from_callable(Value callable);
 typedef struct { Value *arr; int argc; Value *argv; int from; } PhpnVarRefs;
 Value *phpn_varvar(Value name, int n, const char *const *names, Value **ptrs, bool write);
 /* the variables of a scope, for code that runs in it: a file loaded by a dynamic include, eval() code */
-typedef struct PhpnScope { int n; const char *const *names; Value **ptrs; Value self; } PhpnScope;
+typedef struct PhpnScope { int n; const char *const *names; Value **ptrs; Value self; PClass *cls; } PhpnScope;
+/* the eval() interpreter (runtime/mod_interp.c, linked only into programs that use it): hooks the core calls when
+ * code, a function or a class constant is not part of the compiled program (NULL without the interpreter) */
+extern Value (*phpn_eval_hook)(Value code, PhpnScope *sc);
+/* include of a file on disk that was not compiled in; a variable a compiled scope does not declare (extract()) */
+extern Value (*phpn_include_file_hook)(Value path, int kind, PhpnScope *sc);
+extern Value *(*phpn_dynvar_hook)(PhpnScope *sc, const char *name, size_t len, bool create);
+extern PClosure *(*phpn_func_hook)(const char *name, size_t len);
+extern bool (*phpn_class_const_hook)(PClass *cls, const char *name, Value *out);
+/* generated for interpreter builds: the parameters of the builtins (defaults encoded as described in
+ * CodeGen::interpBuiltinTable()), the main script's variables (for `global`), the index of "eval()'d code" in phpn_files */
+typedef struct { const char *name; const PParamInfo *params; const char *const *defaults; int n_params; } PInterpBuiltin;
+typedef struct { const char *name; Value *slot; Value **boxed; } PInterpGlobal;
+extern const PInterpBuiltin phpn_interp_builtins[];
+extern const int phpn_interp_builtins_len;
+extern const PInterpGlobal phpn_interp_globals[];
+extern const int phpn_interp_globals_len;
+extern const int phpn_interp_file;
+void phpn_interp_init(void);
 typedef Value (*PUnitFn)(PhpnScope *sc);
 /* generated: files compiled in for dynamic includes (by real path) and eval() code compiled in at build time */
 typedef struct { const char *path; PUnitFn fn; bool *once; } PIncEntry;
@@ -439,10 +465,12 @@ extern const int phpn_inc_table_len;
 extern const PEvalEntry phpn_eval_table[];
 extern const int phpn_eval_table_len;
 Value *phpn_scope_var(PhpnScope *sc, const char *name);
+
 Value phpn_scope_this(PhpnScope *sc);
 Value phpn_include_dyn(Value path, int kind, const char *from, PhpnScope *sc);
 Value phpn_eval_dyn(Value code, PhpnScope *sc);
 Value phpn_extract(Value arr, Value flags, Value prefix, PhpnScope *sc);
+Value phpn_compact(int argc, Value *argv, PhpnScope *sc);
 Value phpn_const_blob(const char *p, size_t n);
 bool phpn_inc_compiled(const char *path, size_t len);
 void phpn_class_alias_add(const char *name, size_t len, PClass *cls);

@@ -20,7 +20,7 @@ bool phpn_is_callable_value(Value v) {
         }
         for (int i = 0; i < phpn_func_table_len; i++)
             if (strlen(phpn_func_table[i].name) == v.len && strncasecmp(phpn_func_table[i].name, v.s->data, v.len) == 0) return true;
-        return false;
+        return phpn_func_hook && phpn_func_hook(v.s->data, v.len);
     }
     if (v.t == T_ARRAY && v.a->count == 2) {
         Value *a = phpn_arr_lookup(v.a, phpn_int(0)), *b = phpn_arr_lookup(v.a, phpn_int(1));

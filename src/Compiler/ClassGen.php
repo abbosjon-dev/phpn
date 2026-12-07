@@ -40,6 +40,25 @@ trait ClassGen
 
     private function buildAllClasses(): void
     {
+        // package classes that extend, implement or use a class of a package that is not installed (an optional
+        // dependency, such as illuminate/queue for illuminate/events) are left out: code that uses them throws Error
+        do {
+            $dropped = false;
+            foreach ($this->classes as $lc => $c) {
+                $d = $c->decl;
+                if (!isset($this->lenientFiles[$d->fileIdx])) {
+                    continue;
+                }
+                foreach (array_merge($d->parent !== null ? [$d->parent] : [], $d->interfaces, $d->traits) as $dep) {
+                    if (!isset($this->classes[strtolower(ltrim($dep, '\\'))])) {
+                        unset($this->classes[$lc]);
+                        $this->stubbed[] = "class {$d->name}: \"$dep\" not found";
+                        $dropped = true;
+                        break;
+                    }
+                }
+            }
+        } while ($dropped);
         foreach ($this->classes as $c) {
             $this->buildClass($c, []);
         }
@@ -445,8 +464,7 @@ trait ClassGen
         if (!isset($this->paramTables[$key])) {
             $rows = [];
             foreach ($params as $p) {
-                $flags = ($p->default !== null ? 1 : 0) | ($p->variadic ? 2 : 0) | ($p->byRef ? 4 : 0);
-                $rows[] = '{' . $this->cStr($p->name) . ", $flags, " . ($p->type !== null ? $this->cStr($p->type) : 'NULL') . '}';
+                $rows[] = $this->paramInfoC($p);
             }
             $this->paramTables[$key] = "mp_$key";
             $this->classDefs[] = "static const PParamInfo mp_{$key}[] = {" . implode(', ', $rows) . '};';
@@ -1365,6 +1383,14 @@ trait ClassGen
             if ($lc === 'closure' && !isset($this->classes[$lc])) {
                 $t = $this->tmp();
                 return "({ Value $t = $v; $t.t == T_CLOSURE; })"; // closures are values, not objects of a declared class
+            }
+            if (!isset($this->classes[$lc]) && $this->lateNames) {
+                // a class eval()'d code may declare: looked up when the code runs (false while there is none)
+                $t = $this->tmp();
+                $c = $this->tmp();
+                $n = ltrim($e->class, '\\');
+                return "({ Value $t = $v; PClass *$c = phpn_class_lookup(" . $this->cStr($n) . ', ' . strlen($n)
+                    . ", false); $t.t == T_OBJECT && $c && phpn_instanceof_cls($t.o->cls, $c); })";
             }
             if (!isset($this->classes[$lc])) {
                 return "((void)$v, false)"; // unknown class: PHP does not error, false

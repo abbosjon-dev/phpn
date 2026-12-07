@@ -14,7 +14,7 @@ final class Builtins
     public const FUNCS = [
         // strings
         'strlen' => [1, 1], 'strtoupper' => [1, 1], 'strtolower' => [1, 1], 'ucfirst' => [1, 1], 'lcfirst' => [1, 1],
-        'ucwords' => [1, 1], 'trim' => [1, 2], 'ltrim' => [1, 2], 'rtrim' => [1, 2], 'str_repeat' => [2, 2],
+        'ucwords' => [1, 2], 'trim' => [1, 2], 'ltrim' => [1, 2], 'rtrim' => [1, 2], 'str_repeat' => [2, 2],
         'substr' => [2, 3], 'strpos' => [2, 3], 'stripos' => [2, 3], 'strrpos' => [2, 3], 'str_contains' => [2, 2],
         'str_starts_with' => [2, 2], 'str_ends_with' => [2, 2], 'str_replace' => [3, 3], 'strrev' => [1, 1],
         'str_split' => [1, 2], 'explode' => [2, 3], 'implode' => [1, 2], 'ord' => [1, 1], 'chr' => [1, 1],
@@ -28,7 +28,7 @@ final class Builtins
         // types
         'intval' => [1, 2], 'floatval' => [1, 1], 'strval' => [1, 1], 'boolval' => [1, 1], 'is_int' => [1, 1],
         'is_float' => [1, 1], 'is_string' => [1, 1], 'is_bool' => [1, 1], 'is_array' => [1, 1], 'is_null' => [1, 1],
-        'is_callable' => [1, 1], 'is_numeric' => [1, 1], 'gettype' => [1, 1], 'get_debug_type' => [1, 1],
+        'is_callable' => [1, 3], 'is_numeric' => [1, 1], 'gettype' => [1, 1], 'get_debug_type' => [1, 1],
         'var_dump' => [1, -1], 'print_r' => [1, 2], 'var_export' => [1, 2],
         // arrays
         'count' => [1, 2], 'array_keys' => [1, 3], 'array_values' => [1, 1], 'in_array' => [2, 3],
@@ -124,7 +124,7 @@ final class Builtins
         'tmpfile' => [0, 0], 'stat' => [1, 1], 'fstat' => [1, 1], 'fileperms' => [1, 1], 'is_link' => [1, 1],
         'clearstatcache' => [0, 2], 'flock' => [2, 3], 'shell_exec' => [1, 1], '__exec' => [2, 2],
         'str_rot13' => [1, 1], 'quoted_printable_encode' => [1, 1], 'quoted_printable_decode' => [1, 1],
-        '__stream_filters' => [3, 3], '__stream_replace' => [2, 2], '__filter_resource' => [0, 0], '__stream_rw' => [1, 1], '__fn_params' => [1, 1], '__method_info' => [2, 2], '__new_without_ctor' => [1, 1], 'stream_get_meta_data' => [1, 1], 'stream_set_chunk_size' => [2, 2], 'stream_set_write_buffer' => [2, 2], 'stream_set_read_buffer' => [2, 2], 'stream_is_local' => [1, 1], 'stream_supports_lock' => [1, 1], 'stream_isatty' => [1, 1], 'fsync' => [1, 1], 'stream_copy_to_stream' => [2, 4], 'stream_get_line' => [2, 3],
+        '__stream_filters' => [3, 3], '__stream_replace' => [2, 2], '__filter_resource' => [0, 0], '__stream_rw' => [1, 1], '__fn_params' => [1, 1], '__method_info' => [2, 2], '__class_flags' => [1, 1], '__new_without_ctor' => [1, 1], 'stream_get_meta_data' => [1, 1], 'stream_set_chunk_size' => [2, 2], 'stream_set_write_buffer' => [2, 2], 'stream_set_read_buffer' => [2, 2], 'stream_is_local' => [1, 1], 'stream_supports_lock' => [1, 1], 'stream_isatty' => [1, 1], 'fsync' => [1, 1], 'stream_copy_to_stream' => [2, 4], 'stream_get_line' => [2, 3],
         'fileinode' => [1, 1], 'fileowner' => [1, 1], 'filegroup' => [1, 1], 'fileatime' => [1, 1], 'filectime' => [1, 1],
         'filetype' => [1, 1], 'lstat' => [1, 1], 'readlink' => [1, 1], 'is_executable' => [1, 1], 'ftruncate' => [2, 2], 'fpassthru' => [1, 1],
         'php_sapi_name' => [0, 0], 'phpversion' => [0, 1], 'php_uname' => [0, 1], 'gethostname' => [0, 0],
@@ -404,6 +404,74 @@ final class Builtins
         'SUNFUNCS_RET_DOUBLE' => 'phpn_int(2)',
         // pcre
         'PCRE_VERSION' => ['str', '10.42 2022-12-11'], 'PCRE_VERSION_MAJOR' => 'phpn_int(10)', 'PCRE_VERSION_MINOR' => 'phpn_int(42)',
+        // filter
+        'FILTER_FLAG_NONE' => 'phpn_int(0)', 'FILTER_REQUIRE_SCALAR' => 'phpn_int(33554432)', 'FILTER_REQUIRE_ARRAY' =>
+        'phpn_int(16777216)', 'FILTER_FORCE_ARRAY' => 'phpn_int(67108864)', 'FILTER_NULL_ON_FAILURE' => 'phpn_int(134217728)',
+        'FILTER_VALIDATE_INT' => 'phpn_int(257)', 'FILTER_VALIDATE_BOOLEAN' => 'phpn_int(258)', 'FILTER_VALIDATE_BOOL' =>
+        'phpn_int(258)', 'FILTER_VALIDATE_FLOAT' => 'phpn_int(259)', 'FILTER_VALIDATE_REGEXP' => 'phpn_int(272)',
+        'FILTER_VALIDATE_DOMAIN' => 'phpn_int(277)', 'FILTER_VALIDATE_URL' => 'phpn_int(273)', 'FILTER_VALIDATE_EMAIL' =>
+        'phpn_int(274)', 'FILTER_VALIDATE_IP' => 'phpn_int(275)', 'FILTER_VALIDATE_MAC' => 'phpn_int(276)', 'FILTER_DEFAULT' =>
+        'phpn_int(516)', 'FILTER_UNSAFE_RAW' => 'phpn_int(516)', 'FILTER_SANITIZE_STRING' => 'phpn_int(513)', 'FILTER_SANITIZE_STRIPPED'
+        => 'phpn_int(513)', 'FILTER_SANITIZE_ENCODED' => 'phpn_int(514)', 'FILTER_SANITIZE_SPECIAL_CHARS' => 'phpn_int(515)',
+        'FILTER_SANITIZE_FULL_SPECIAL_CHARS' => 'phpn_int(522)', 'FILTER_SANITIZE_EMAIL' => 'phpn_int(517)', 'FILTER_SANITIZE_URL' =>
+        'phpn_int(518)', 'FILTER_SANITIZE_NUMBER_INT' => 'phpn_int(519)', 'FILTER_SANITIZE_NUMBER_FLOAT' => 'phpn_int(520)',
+        'FILTER_SANITIZE_ADD_SLASHES' => 'phpn_int(523)', 'FILTER_CALLBACK' => 'phpn_int(1024)', 'FILTER_FLAG_ALLOW_OCTAL' =>
+        'phpn_int(1)', 'FILTER_FLAG_ALLOW_HEX' => 'phpn_int(2)', 'FILTER_FLAG_STRIP_LOW' => 'phpn_int(4)', 'FILTER_FLAG_STRIP_HIGH' =>
+        'phpn_int(8)', 'FILTER_FLAG_STRIP_BACKTICK' => 'phpn_int(512)', 'FILTER_FLAG_ENCODE_LOW' => 'phpn_int(16)',
+        'FILTER_FLAG_ENCODE_HIGH' => 'phpn_int(32)', 'FILTER_FLAG_ENCODE_AMP' => 'phpn_int(64)', 'FILTER_FLAG_NO_ENCODE_QUOTES' =>
+        'phpn_int(128)', 'FILTER_FLAG_EMPTY_STRING_NULL' => 'phpn_int(256)', 'FILTER_FLAG_ALLOW_FRACTION' => 'phpn_int(4096)',
+        'FILTER_FLAG_ALLOW_THOUSAND' => 'phpn_int(8192)', 'FILTER_FLAG_ALLOW_SCIENTIFIC' => 'phpn_int(16384)',
+        'FILTER_FLAG_PATH_REQUIRED' => 'phpn_int(262144)', 'FILTER_FLAG_QUERY_REQUIRED' => 'phpn_int(524288)', 'FILTER_FLAG_IPV4' =>
+        'phpn_int(1048576)', 'FILTER_FLAG_IPV6' => 'phpn_int(2097152)', 'FILTER_FLAG_NO_RES_RANGE' => 'phpn_int(4194304)',
+        'FILTER_FLAG_NO_PRIV_RANGE' => 'phpn_int(8388608)', 'FILTER_FLAG_GLOBAL_RANGE' => 'phpn_int(268435456)', 'FILTER_FLAG_HOSTNAME'
+        => 'phpn_int(1048576)', 'FILTER_FLAG_EMAIL_UNICODE' => 'phpn_int(1048576)',
+        // tokenizer
+        'T_LNUMBER' => 'phpn_int(260)', 'T_DNUMBER' => 'phpn_int(261)', 'T_STRING' => 'phpn_int(262)',
+        'T_NAME_FULLY_QUALIFIED' => 'phpn_int(263)', 'T_NAME_RELATIVE' => 'phpn_int(264)', 'T_NAME_QUALIFIED' =>
+        'phpn_int(265)', 'T_VARIABLE' => 'phpn_int(266)', 'T_INLINE_HTML' => 'phpn_int(267)', 'T_ENCAPSED_AND_WHITESPACE' =>
+        'phpn_int(268)', 'T_CONSTANT_ENCAPSED_STRING' => 'phpn_int(269)', 'T_STRING_VARNAME' => 'phpn_int(270)',
+        'T_NUM_STRING' => 'phpn_int(271)', 'T_INCLUDE' => 'phpn_int(272)', 'T_INCLUDE_ONCE' => 'phpn_int(273)', 'T_EVAL' =>
+        'phpn_int(274)', 'T_REQUIRE' => 'phpn_int(275)', 'T_REQUIRE_ONCE' => 'phpn_int(276)', 'T_LOGICAL_OR' =>
+        'phpn_int(277)', 'T_LOGICAL_XOR' => 'phpn_int(278)', 'T_LOGICAL_AND' => 'phpn_int(279)', 'T_PRINT' => 'phpn_int(280)',
+        'T_YIELD' => 'phpn_int(281)', 'T_YIELD_FROM' => 'phpn_int(282)', 'T_INSTANCEOF' => 'phpn_int(283)', 'T_NEW' =>
+        'phpn_int(284)', 'T_CLONE' => 'phpn_int(285)', 'T_EXIT' => 'phpn_int(286)', 'T_IF' => 'phpn_int(287)', 'T_ELSEIF' =>
+        'phpn_int(288)', 'T_ELSE' => 'phpn_int(289)', 'T_ENDIF' => 'phpn_int(290)', 'T_ECHO' => 'phpn_int(291)', 'T_DO' =>
+        'phpn_int(292)', 'T_WHILE' => 'phpn_int(293)', 'T_ENDWHILE' => 'phpn_int(294)', 'T_FOR' => 'phpn_int(295)', 'T_ENDFOR'
+        => 'phpn_int(296)', 'T_FOREACH' => 'phpn_int(297)', 'T_ENDFOREACH' => 'phpn_int(298)', 'T_DECLARE' => 'phpn_int(299)',
+        'T_ENDDECLARE' => 'phpn_int(300)', 'T_AS' => 'phpn_int(301)', 'T_SWITCH' => 'phpn_int(302)', 'T_ENDSWITCH' =>
+        'phpn_int(303)', 'T_CASE' => 'phpn_int(304)', 'T_DEFAULT' => 'phpn_int(305)', 'T_MATCH' => 'phpn_int(306)', 'T_BREAK'
+        => 'phpn_int(307)', 'T_CONTINUE' => 'phpn_int(308)', 'T_GOTO' => 'phpn_int(309)', 'T_FUNCTION' => 'phpn_int(310)',
+        'T_FN' => 'phpn_int(311)', 'T_CONST' => 'phpn_int(312)', 'T_RETURN' => 'phpn_int(313)', 'T_TRY' => 'phpn_int(314)',
+        'T_CATCH' => 'phpn_int(315)', 'T_FINALLY' => 'phpn_int(316)', 'T_THROW' => 'phpn_int(317)', 'T_USE' =>
+        'phpn_int(318)', 'T_INSTEADOF' => 'phpn_int(319)', 'T_GLOBAL' => 'phpn_int(320)', 'T_STATIC' => 'phpn_int(321)',
+        'T_ABSTRACT' => 'phpn_int(322)', 'T_FINAL' => 'phpn_int(323)', 'T_PRIVATE' => 'phpn_int(324)', 'T_PROTECTED' =>
+        'phpn_int(325)', 'T_PUBLIC' => 'phpn_int(326)', 'T_READONLY' => 'phpn_int(327)', 'T_VAR' => 'phpn_int(328)', 'T_UNSET'
+        => 'phpn_int(329)', 'T_ISSET' => 'phpn_int(330)', 'T_EMPTY' => 'phpn_int(331)', 'T_HALT_COMPILER' => 'phpn_int(332)',
+        'T_CLASS' => 'phpn_int(333)', 'T_TRAIT' => 'phpn_int(334)', 'T_INTERFACE' => 'phpn_int(335)', 'T_ENUM' =>
+        'phpn_int(336)', 'T_EXTENDS' => 'phpn_int(337)', 'T_IMPLEMENTS' => 'phpn_int(338)', 'T_NAMESPACE' => 'phpn_int(339)',
+        'T_LIST' => 'phpn_int(340)', 'T_ARRAY' => 'phpn_int(341)', 'T_CALLABLE' => 'phpn_int(342)', 'T_LINE' =>
+        'phpn_int(343)', 'T_FILE' => 'phpn_int(344)', 'T_DIR' => 'phpn_int(345)', 'T_CLASS_C' => 'phpn_int(346)', 'T_TRAIT_C'
+        => 'phpn_int(347)', 'T_METHOD_C' => 'phpn_int(348)', 'T_FUNC_C' => 'phpn_int(349)', 'T_NS_C' => 'phpn_int(350)',
+        'T_ATTRIBUTE' => 'phpn_int(351)', 'T_PLUS_EQUAL' => 'phpn_int(352)', 'T_MINUS_EQUAL' => 'phpn_int(353)', 'T_MUL_EQUAL'
+        => 'phpn_int(354)', 'T_DIV_EQUAL' => 'phpn_int(355)', 'T_CONCAT_EQUAL' => 'phpn_int(356)', 'T_MOD_EQUAL' =>
+        'phpn_int(357)', 'T_AND_EQUAL' => 'phpn_int(358)', 'T_OR_EQUAL' => 'phpn_int(359)', 'T_XOR_EQUAL' => 'phpn_int(360)',
+        'T_SL_EQUAL' => 'phpn_int(361)', 'T_SR_EQUAL' => 'phpn_int(362)', 'T_COALESCE_EQUAL' => 'phpn_int(363)',
+        'T_BOOLEAN_OR' => 'phpn_int(364)', 'T_BOOLEAN_AND' => 'phpn_int(365)', 'T_IS_EQUAL' => 'phpn_int(366)',
+        'T_IS_NOT_EQUAL' => 'phpn_int(367)', 'T_IS_IDENTICAL' => 'phpn_int(368)', 'T_IS_NOT_IDENTICAL' => 'phpn_int(369)',
+        'T_IS_SMALLER_OR_EQUAL' => 'phpn_int(370)', 'T_IS_GREATER_OR_EQUAL' => 'phpn_int(371)', 'T_SPACESHIP' =>
+        'phpn_int(372)', 'T_SL' => 'phpn_int(373)', 'T_SR' => 'phpn_int(374)', 'T_INC' => 'phpn_int(375)', 'T_DEC' =>
+        'phpn_int(376)', 'T_INT_CAST' => 'phpn_int(377)', 'T_DOUBLE_CAST' => 'phpn_int(378)', 'T_STRING_CAST' =>
+        'phpn_int(379)', 'T_ARRAY_CAST' => 'phpn_int(380)', 'T_OBJECT_CAST' => 'phpn_int(381)', 'T_BOOL_CAST' =>
+        'phpn_int(382)', 'T_UNSET_CAST' => 'phpn_int(383)', 'T_OBJECT_OPERATOR' => 'phpn_int(384)',
+        'T_NULLSAFE_OBJECT_OPERATOR' => 'phpn_int(385)', 'T_DOUBLE_ARROW' => 'phpn_int(386)', 'T_COMMENT' => 'phpn_int(387)',
+        'T_DOC_COMMENT' => 'phpn_int(388)', 'T_OPEN_TAG' => 'phpn_int(389)', 'T_OPEN_TAG_WITH_ECHO' => 'phpn_int(390)',
+        'T_CLOSE_TAG' => 'phpn_int(391)', 'T_WHITESPACE' => 'phpn_int(392)', 'T_START_HEREDOC' => 'phpn_int(393)',
+        'T_END_HEREDOC' => 'phpn_int(394)', 'T_DOLLAR_OPEN_CURLY_BRACES' => 'phpn_int(395)', 'T_CURLY_OPEN' =>
+        'phpn_int(396)', 'T_PAAMAYIM_NEKUDOTAYIM' => 'phpn_int(397)', 'T_NS_SEPARATOR' => 'phpn_int(398)', 'T_ELLIPSIS' =>
+        'phpn_int(399)', 'T_COALESCE' => 'phpn_int(400)', 'T_POW' => 'phpn_int(401)', 'T_POW_EQUAL' => 'phpn_int(402)',
+        'T_AMPERSAND_FOLLOWED_BY_VAR_OR_VARARG' => 'phpn_int(403)', 'T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG' =>
+        'phpn_int(404)', 'T_BAD_CHARACTER' => 'phpn_int(405)', 'T_DOUBLE_COLON' => 'phpn_int(397)', 'TOKEN_PARSE' =>
+        'phpn_int(1)',
         // standard
         'EXTR_OVERWRITE' => 'phpn_int(0)', 'EXTR_SKIP' => 'phpn_int(1)', 'EXTR_PREFIX_SAME' => 'phpn_int(2)', 'EXTR_PREFIX_ALL' => 'phpn_int(3)',
         'EXTR_PREFIX_INVALID' => 'phpn_int(4)', 'EXTR_PREFIX_IF_EXISTS' => 'phpn_int(5)', 'EXTR_IF_EXISTS' => 'phpn_int(6)',

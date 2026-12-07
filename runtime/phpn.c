@@ -504,7 +504,20 @@ Value *phpn_ref_arg(int argc, Value *argv, int i) {
 /* first-class callable: strlen(...), $obj->m(...) — a Closure from any callable */
 static Value fcc_trampoline(PClosure *self, int argc, Value *argv) { return phpn_call_value(self->cap[0], argc, argv); }
 
-/* __fn_params($callable): ['name' => ..., 'params' => [['name', optional, variadic, byref], ...]] or null */
+/* one parameter as lib/reflection.php reads it: [name, optional, variadic, byref, type]; with PARAM_DEFAULT the type
+ * string goes on after a NUL with the encoded default value (runtime/phpn.h) */
+Value phpn_param_row(const PParamInfo *p) {
+    Value r = phpn_arr(5);
+    phpn_arr_push(r.a, phpn_str_cstr(p->name));
+    phpn_arr_push(r.a, phpn_bool(p->flags & PARAM_OPTIONAL));
+    phpn_arr_push(r.a, phpn_bool(p->flags & PARAM_VARIADIC));
+    phpn_arr_push(r.a, phpn_bool(p->flags & PARAM_BYREF));
+    const char *def = phpn_param_def(p);
+    phpn_arr_push(r.a, p->type ? phpn_str(p->type, def ? (size_t)(def - p->type) + strlen(def) : strlen(p->type)) : PHPN_NULL);
+    return r;
+}
+
+/* __fn_params($callable): ['name' => ..., 'params' => [phpn_param_row(), ...]] or null */
 PHPN_BUILTIN(__fn_params) {
     (void)self_; (void)argc;
     Value v = argv[0];
@@ -522,15 +535,7 @@ PHPN_BUILTIN(__fn_params) {
         const PUserFnInfo *f = &phpn_fn_infos[i];
         if (f->fn != fn) continue;
         Value ps = phpn_arr(f->n_params);
-        for (int k = 0; k < f->n_params; k++) {
-            Value p = phpn_arr(4);
-            phpn_arr_push(p.a, phpn_str_cstr(f->params[k].name));
-            phpn_arr_push(p.a, phpn_bool(f->params[k].flags & PARAM_OPTIONAL));
-            phpn_arr_push(p.a, phpn_bool(f->params[k].flags & PARAM_VARIADIC));
-            phpn_arr_push(p.a, phpn_bool(f->params[k].flags & PARAM_BYREF));
-            phpn_arr_push(p.a, f->params[k].type ? phpn_str_cstr(f->params[k].type) : PHPN_NULL);
-            phpn_arr_push(ps.a, p);
-        }
+        for (int k = 0; k < f->n_params; k++) phpn_arr_push(ps.a, phpn_param_row(&f->params[k]));
         Value r = phpn_arr(2);
         phpn_arr_set(r.a, phpn_str_cstr("name"), phpn_str_cstr(f->name));
         phpn_arr_set(r.a, phpn_str_cstr("params"), ps);
@@ -1905,6 +1910,8 @@ PCallable phpn_resolve_callable(Value v) {
             const char *name = phpn_func_table[i].name;
             if (strlen(name) == n && strncasecmp(name, s, n) == 0) { r.fn = phpn_func_table[i].fn; return r; }
         }
+        PClosure *ic = phpn_func_hook ? phpn_func_hook(s, n) : NULL;
+        if (ic) { r.fn = ic->fn; r.self = ic; return r; }
         phpn_throwf(&cls_Error, "Call to undefined function %.*s()", (int)n, s);
     }
     phpn_throwf(&cls_Error, "Value of type %s is not callable", phpn_type_name(v));

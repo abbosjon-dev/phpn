@@ -1,8 +1,9 @@
 # eval() and dynamic include
 
-phpn compiles a program ahead of time: there is no PHP interpreter in the binary. Code that PHP loads at run time
-(`include $path`, `eval($code)`) therefore has to be found **at build time** and compiled in. This page describes how
-phpn finds it and what happens when a program asks for code that was not compiled in.
+phpn compiles a program ahead of time: by default there is no PHP interpreter in the binary. Code that PHP loads at
+run time (`include $path`, `eval($code)`) therefore has to be found **at build time** and compiled in. This page
+describes how phpn finds it, what happens when a program asks for code that was not compiled in, and the
+[eval() interpreter](#the-eval-interpreter) a program can link in for code that exists only at run time.
 
 ## Dynamic include
 
@@ -54,6 +55,7 @@ When the path names no compiled file:
 |---|---|---|
 | no such file | PHP's warnings (`Failed to open stream`, `Failed opening ... for inclusion`), returns `false` | the same warning, then `Error: Failed opening required '...'` |
 | the file exists on disk but was not compiled in | warning that names `extra.phpn.include`, returns `false` | `Error` with the same explanation |
+| the same, with the [interpreter](#the-eval-interpreter) linked in | the file is interpreted | the file is interpreted |
 
 A file that only returns data (`return ['key' => 'value', ...];`, the usual locale or config file) is cheap: a large
 array literal whose keys and most values are constants is compiled to its serialized form, a single string the C
@@ -67,7 +69,8 @@ package code.
 |---|---|
 | a constant string: `eval('return 1 + 2;')` | parsed and compiled in place, at build time, in the scope of the call; a syntax error becomes a `ParseError` thrown where `eval` is called |
 | code produced at build time by a hook (twig templates, `extra.phpn.eval`) | compiled in as an eval unit; `eval()` finds the unit by its code |
-| anything else | `Error: eval(): this code was not compiled into the program ...` |
+| anything else, with the [interpreter](#the-eval-interpreter) linked in | interpreted, in the scope of the call |
+| anything else, without it | `Error: eval(): this code was not compiled into the program ...` |
 
 Eval units run in the scope of the `eval` call, like a dynamic include. When the code a program builds at run time
 differs from a compiled unit **only in the names of the classes, interfaces and traits it declares** (twig names a
@@ -113,8 +116,10 @@ return $twig;
 Template names can be listed with `"templates": [...]`; by default
 every file of the loader's paths is compiled. `"twig": false` turns the hook off.
 
-Not supported: templates created at run time from a string (`$twig->createTemplate($source)`) and templates that exist
-only at run time (a database loader). Rendering them throws the `eval()` error above.
+Templates created at run time from a string (`$twig->createTemplate($source)`) and templates that exist only at run
+time (a database loader) are compiled by Twig when the program runs; the PHP code Twig generates for them runs in the
+[eval() interpreter](#the-eval-interpreter), which `createTemplate()` in the program's code links in automatically.
+Without the interpreter (`"eval": "off"`) rendering them throws the `eval()` error above.
 
 ### Other eval code
 
@@ -132,6 +137,87 @@ return [
     'class Generated' . md5('x') . ' { public function hi() { return "hi"; } }',
 ];
 ```
+
+## The eval() interpreter
+
+For code that exists only at run time (built from input, read from a database, a template compiled by Twig at run
+time), phpn can link an interpreter into the program. phpn's own lexer, parser and name resolver (PHP, compiled into
+the program by phpn) turn the code into phpn's AST, and an AST interpreter written in C (`runtime/mod_interp.c`) runs it
+with the same runtime functions the compiled code uses. Constant code and build-time eval units are still compiled;
+only the rest is interpreted.
+
+It is linked in when:
+
+- `phpn.json` says so: `{ "eval": "interpreter" }` (`"eval": "off"` never links it);
+- or, by default, when the program's own code (not a package's) calls `eval()` with code that is not known at build
+  time, or calls `->createTemplate(` (Twig). The build prints a warning naming the call; set `"eval"` to silence it.
+
+Package code alone does not link it (package `eval()`s usually have a build-time form, such as the Twig hook), nor does
+a project that lists its eval code for the build (`extra.phpn.eval`). A program without the interpreter is exactly as
+before: none of it is in the binary.
+
+Interpreted code and compiled code work together both ways:
+
+```php
+function compiled_twice(int $v): int { return $v * 2; }
+abstract class Base { abstract public function area(): float; public function describe() { return static::class . ' ' . $this->area(); } }
+
+$n = (int)$argv[1];
+eval("function add$n(int \$a, int \$b = 10): int { return \$a + compiled_twice(\$b); }");
+echo ("add$n")(1), "\n";                    // compiled code calls an interpreted function by name
+
+eval("class Square$n extends Base {
+    public function __construct(private float \$side) {}
+    public function area(): float { return \$this->side ** 2; }
+}");
+$cls = "Square$n";
+echo (new $cls(3))->describe(), "\n";       // an interpreted class extends a compiled one; compiled code calls it
+
+$total = 0;
+$list = [3, 1, 2];
+eval('foreach ([1, 2, 3] as $v) { $total += $v; } sort($list);');  // the caller's variables, by-reference builtins
+```
+
+- **Scope.** The code runs in the scope of the `eval()` call: it reads and writes the caller's variables (and creates
+  new ones the caller sees after the call), `$this`, `self::`/`static::` and private members of the class it runs in.
+  `global`, `static` variables, `compact()`, `extract()`, `get_defined_vars()` and `$$name` work.
+- **Functions.** Interpreted code calls compiled functions, builtins and methods directly, with named arguments,
+  spreads, by-reference parameters (`sort($a)`, `preg_match(..., $m)`, compiled `function f(&$x)`) and defaults.
+  Functions it declares are found by name from compiled code (`$name()`, `call_user_func()`, `array_map('f', ...)`,
+  `function_exists()`, `is_callable()`). With `"eval": "interpreter"` in `phpn.json`, a direct call in compiled code
+  to a function the program does not declare (`ev_fn()`) is looked up when it runs; when the interpreter is linked in
+  automatically, such a call stays a build error (it is most likely a typo), and code calls the function by name.
+  Its closures are ordinary `Closure` values.
+- **Classes.** Classes, interfaces and traits it declares are real runtime classes: compiled code instantiates them,
+  calls their methods (each interpreted method gets one of a pool of 4096 C entry points), reads their properties,
+  constants and static properties, and `instanceof` works. They may extend compiled classes and implement compiled
+  interfaces. `new $name`, `$name::m()` and `instanceof $name` reach them from compiled code; with
+  `"eval": "interpreter"` in `phpn.json`, `new X`, `X::m()`, `X::C` and `instanceof X` for a class the program does not
+  declare are also looked up when they run.
+- **Statements and expressions:** everything the compiler supports except `goto`, enums, `declare`, references stored
+  in arrays or properties (`$a[0] = &$x` stores a copy) and return by reference. Generators (`yield`, `yield from`,
+  `send()`, `getReturn()`), exceptions with `finally`, `match`, closures with `use (&$x)`, arrow functions, first-class
+  callables, nullsafe calls, list destructuring and nested `eval()` work. A syntax error is a `ParseError`.
+- **Files made at run time.** With the interpreter linked in, an `include` / `require` of a file that was not compiled
+  in (a template cache written at run time, such as a compiled Blade view) reads the file and interprets it in the
+  including scope, instead of failing. `include_once` remembers the files by real path. Variables that `extract()`
+  creates in a compiled function that the function does not name itself are kept for the included code, so the usual
+  `extract($data); include $view;` pattern works. `__FILE__` and `__DIR__` in such a file are those of
+  `eval()'d code`.
+- **Parsing** happens once per distinct code string; the parsed code is kept for the life of the program.
+
+Cost: about 1.5 MB more binary (a hello world grows from 0.97 MB to 2.56 MB on x86-64 Linux; most of it is the
+compiled parser), and a few more seconds of build time. Interpreted code runs about 5 to 20 times slower than the
+same code compiled: on x86-64, `fib(27)` takes 7 ms compiled and 90 ms interpreted (PHP 8.3 without JIT: 39 ms), a
+loop of a million array appends 35 ms compiled and 185 ms interpreted (PHP: 70 ms). Calls from interpreted code into
+compiled code run at compiled speed, so code that mostly calls the program's functions (a Twig template calling Twig's
+runtime) loses less. On the web target the interpreter makes the program an ASYNCIFY build (interpreted generators
+run on emscripten fibers), which is larger and somewhat slower than a build without it.
+
+Not supported in interpreted code: compiled traits (a class declared by `eval()` can use traits declared by `eval()`
+only), typed property checks (types of interpreted properties are not enforced), `declare(strict_types=1)`, and the
+by-reference parameters of the few builtins phpn compiles specially (the `$count` of `str_replace()` /
+`preg_replace()`).
 
 ## Limits
 

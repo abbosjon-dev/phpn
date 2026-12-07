@@ -571,6 +571,8 @@ Value *phpn_static_prop(PClass *cls, const char *name, PClass *scope) {
 Value phpn_class_const(PClass *cls, const char *name) {
     for (int i = 0; i < cls->n_consts; i++)
         if (strcmp(cls->consts[i].name, name) == 0) return cls->consts[i].get();
+    Value v;
+    if (phpn_class_const_hook && phpn_class_const_hook(cls, name, &v)) return v;
     phpn_throwf(&cls_Error, "Undefined constant %s::%s", cls->name, name);
 }
 

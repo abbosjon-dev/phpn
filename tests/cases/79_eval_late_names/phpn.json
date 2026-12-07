@@ -1,0 +1,4 @@
+{
+    "name": "test/eval-late-names",
+    "eval": "interpreter"
+}

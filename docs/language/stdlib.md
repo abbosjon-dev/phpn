@@ -17,6 +17,8 @@ About 520 functions, written in C (`runtime/builtins.c`) or in PHP (`src/prelude
 | Hashing/encoding | `md5`, `sha1`, `hash('sha256')`, `hash_hmac` (md5, sha1, sha256), `hash_equals` (constant time), `md5_file/sha1_file/hash_file`, `crc32`, `base64_*`, `urlencode`, `bin2hex` |
 | Passwords | `password_hash`, `password_verify`, `password_needs_rehash`, `password_get_info` (bcrypt `$2y$`, compatible with PHP; no Argon2), `crypt` (bcrypt only) |
 | URL | `parse_url`, `parse_str`, `http_build_query` |
+| filter | `filter_var`, `filter_var_array`: the validate filters (`FILTER_VALIDATE_INT/FLOAT/BOOL/EMAIL/URL/IP/MAC/DOMAIN/REGEXP`, with their options and flags), `FILTER_DEFAULT`, `FILTER_CALLBACK` and the common sanitize filters; no `filter_input` |
+| Tokenizer | `token_get_all`, `token_name` and the `T_*` constants: PHP 8.3's tokens (checked against PHP on 670 files); no `PhpToken` |
 | Processes | `pcntl_fork`, `posix_kill`, `getenv`, `putenv`, `usleep`, `exec/system/passthru`, `shell_exec`, `popen`, `escapeshellarg` |
 | Network | `stream_socket_*`, `fsockopen`, `stream_select`, `curl_*` |
 | HTML | `htmlspecialchars`, `htmlentities`, `html_entity_decode`, `htmlspecialchars_decode` — all `ENT_*` flags (`ENT_HTML401/XML1/XHTML/HTML5`, `ENT_SUBSTITUTE`, `ENT_IGNORE`, `ENT_DISALLOWED`), full HTML 4.01 and HTML5 entity tables |
