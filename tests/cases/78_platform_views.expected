@@ -1,7 +1,7 @@
 pview #1 webview @16,76 328x200 visible @16,76 328x200 {"url":"https://example.com/docs"}
 pview #2 webview @16,286 328x120 visible @16,286 328x120 {"html":"<h1>Hello</h1><p>From PHP</p>"}
 pview #3 video @16,416 328x150 visible @16,416 328x150 {"src":"https://example.com/media/intro.mp4","controls":true,"autoplay":false,"loop":true,"muted":false}
-pview #4 map @16,576 328x200 visible @16,576 328x64 {"lat":41.3111,"lng":69.2797,"zoom":12,"markers":2}
+pview #4 map @16,576 328x200 visible @16,576 328x64 {"lat":41.3111,"lng":69.2797,"zoom":12,"markers":[{"lat":41.3111,"lng":69.2797,"label":"Tashkent"},{"lat":41.33,"lng":69.32}]}
 load: https://example.com/docs
 message: {"hi":1}
 ended
@@ -10,7 +10,7 @@ play: https://example.com/media/intro.mp4
 pview #1 webview @16,-232 328x200 clipped hidden {"url":"https://example.com/docs"}
 pview #2 webview @16,-22 328x120 visible @16,60 328x38 {"html":"<h1>Hello</h1><p>From PHP</p>"}
 pview #3 video @16,108 328x150 visible @16,108 328x150 {"src":"https://example.com/media/intro.mp4","controls":true,"autoplay":false,"loop":true,"muted":false}
-pview #4 map @16,268 328x200 visible @16,268 328x200 {"lat":41.3111,"lng":69.2797,"zoom":12,"markers":2}
+pview #4 map @16,268 328x200 visible @16,268 328x200 {"lat":41.3111,"lng":69.2797,"zoom":12,"markers":[{"lat":41.3111,"lng":69.2797,"label":"Tashkent"},{"lat":41.33,"lng":69.32}]}
 window "Platform views" @0,0 360x640
   toolbar "Platform views" @0,0 360x60
   group "https://example.com/docs" fallback @16,-232 328x200
@@ -27,25 +27,30 @@ map: {"lat":41.308521,"lng":69.286566,"zoom":13}
 pview #1 webview @16,-232 328x200 clipped hidden {"url":"https://example.com/docs"}
 pview #2 webview @16,-22 328x120 visible @16,60 328x38 hidden {"html":"<h1>Hello</h1><p>From PHP</p>"}
 pview #3 video @16,108 328x150 visible @16,108 328x150 hidden {"src":"https://example.com/media/intro.mp4","controls":true,"autoplay":false,"loop":true,"muted":false}
-pview #4 map @16,268 328x200 visible @16,268 328x200 hidden {"lat":41.308521,"lng":69.286566,"zoom":13,"markers":2}
+pview #4 map @16,268 328x200 visible @16,268 328x200 hidden {"lat":41.308521,"lng":69.286566,"zoom":13,"markers":[{"lat":41.3111,"lng":69.2797,"label":"Tashkent"},{"lat":41.33,"lng":69.32}]}
 pview #5 webview @20,386 320x120 visible @20,386 320x120 {"url":"https://example.com/help"}
 pview #1 webview @16,-232 328x200 clipped hidden {"url":"https://example.org/"}
 pview #2 webview @16,-22 328x120 visible @16,60 328x38 {"html":"<h1>Hello</h1><p>From PHP</p>"}
 pview #3 video @16,108 328x150 visible @16,108 328x150 {"src":"https://example.com/media/intro.mp4","controls":true,"autoplay":false,"loop":true,"muted":false}
-pview #4 map @16,268 328x200 visible @16,268 328x200 {"lat":41.308521,"lng":69.286566,"zoom":13,"markers":2}
+pview #4 map @16,268 328x200 visible @16,268 328x200 {"lat":41.308521,"lng":69.286566,"zoom":13,"markers":[{"lat":41.3111,"lng":69.2797,"label":"Tashkent"},{"lat":41.33,"lng":69.32}]}
 pview #6 webview @16,76 328x180 visible @16,76 328x180 native {"url":"https://example.com/native"}
 pview #7 video @16,266 328x120 visible @16,266 328x120 native {"src":"https://example.com/a.mp4","controls":false,"autoplay":true,"loop":false,"muted":true}
-pview #8 webview @16,396 320x300 visible @16,396 320x176 native {"url":"https://example.com/inner"}
+pview #8 webview @16,396 320x300 visible @16,396 320x100 native {"url":"https://example.com/inner"}
+pview #9 map @16,558 328x80 visible @16,558 328x80 native {"lat":41.3111,"lng":69.2797,"zoom":12,"markers":[{"lat":41.3111,"lng":69.2797,"label":"Tashkent","color":15357964},null,{"lat":41.33,"lng":69.32}]}
 native load: https://example.com/native
 native message: ping
 native ended
+native map: {"lat":41.3,"lng":69.25,"zoom":11.5}
+native marker: Tashkent
 pview #6 webview @16,76 328x180 visible @16,76 328x180 hidden native {"url":"https://example.com/native"}
 pview #7 video @16,266 328x120 visible @16,266 328x120 hidden native {"src":"https://example.com/a.mp4","controls":false,"autoplay":true,"loop":false,"muted":true}
-pview #8 webview @16,396 320x300 visible @16,396 320x176 hidden native {"url":"https://example.com/inner"}
+pview #8 webview @16,396 320x300 visible @16,396 320x100 hidden native {"url":"https://example.com/inner"}
+pview #9 map @16,558 328x80 visible @16,558 328x80 hidden native {"lat":41.3,"lng":69.25,"zoom":11.5,"markers":[{"lat":41.3111,"lng":69.2797,"label":"Tashkent","color":15357964},null,{"lat":41.33,"lng":69.32}]}
 pview #6 webview @16,76 328x180 visible @16,76 328x180 native {"url":"https://example.com/native"}
 pview #7 video @16,266 328x120 visible @16,266 328x120 native {"src":"https://example.com/a.mp4","controls":false,"autoplay":true,"loop":false,"muted":true}
-pview #8 webview @16,396 320x300 visible @16,396 320x176 native {"url":"https://example.com/inner"}
+pview #8 webview @16,396 320x300 visible @16,396 320x100 native {"url":"https://example.com/inner"}
+pview #9 map @16,558 328x80 visible @16,558 328x80 native {"lat":41.3,"lng":69.25,"zoom":11.5,"markers":[{"lat":41.3111,"lng":69.2797,"label":"Tashkent","color":15357964},null,{"lat":41.33,"lng":69.32}]}
 pview #1 webview @16,-232 328x200 clipped hidden native {"url":"https://example.org/"}
 pview #2 webview @16,-22 328x120 visible @16,60 328x38 native {"html":"<h1>Hello</h1><p>From PHP</p>"}
 pview #3 video @16,108 328x150 visible @16,108 328x150 native {"src":"https://example.com/media/intro.mp4","controls":true,"autoplay":false,"loop":true,"muted":false}
-pview #4 map @16,268 328x200 visible @16,268 328x200 {"lat":41.308521,"lng":69.286566,"zoom":13,"markers":2}
+pview #4 map @16,268 328x200 visible @16,268 328x200 native {"lat":41.308521,"lng":69.286566,"zoom":13,"markers":[{"lat":41.3111,"lng":69.2797,"label":"Tashkent"},{"lat":41.33,"lng":69.32}]}

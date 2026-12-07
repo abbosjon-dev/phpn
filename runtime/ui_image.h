@@ -64,4 +64,12 @@ Value ui_pview_next_event(void); /* app thread: the oldest queued event, or PHPN
 void ui_pview_clip_push(double x, double y, double w, double h);
 void ui_pview_clip_pop(void);
 void ui_pview_close_all(void); /* the window closes: destroy every native view */
+void ui_pview_refresh(void);   /* the backend's own offset of the UI changed: every native view gets its rect again */
+/* {map} as a MapKit map (ui_mapkit.m: iOS and macOS). ui_mapkit_create returns a retained MKMapView (a UIView /
+ * NSView) that reports "move" ({lat, lng, zoom} after the user panned or zoomed it) and "marker" (the index of a
+ * tapped marker) for view id; ui_mapkit_apply sets the props JSON ({lat, lng, zoom, markers}) for a box of w x h
+ * points (after the view got that size); ui_mapkit_destroy releases it. Main thread only. */
+void *ui_mapkit_create(int64_t id);
+void ui_mapkit_apply(void *map, const char *props, double w, double h);
+void ui_mapkit_destroy(void *map);
 #endif

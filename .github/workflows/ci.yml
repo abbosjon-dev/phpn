@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   native:
@@ -149,7 +150,7 @@ jobs:
         run: php tests/run.php --target android-x86_64
 
   android-emulator:
-    name: Android emulator (x86_64, Tasks app + hot reload)
+    name: Android emulator (x86_64, Tasks app + hot reload, platform views)
     runs-on: ubuntu-24.04
     continue-on-error: true # new: never run on a real Android before
     timeout-minutes: 45
@@ -183,6 +184,7 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null
           php bin/phpn apk examples/tasks --target android-x86_64 -o tasks-android-x86_64.apk --name Tasks --package com.example.tasks
+          php bin/phpn apk examples/pview --target android-x86_64 -o pview-android-x86_64.apk --name PView --package com.example.pview
       # an adb server up before the emulator starts (else "Unable to connect to adb daemon" while it boots);
       # tools/ci-android-emulator.sh restarts it if the device is lost
       - name: Start the adb server
@@ -199,8 +201,8 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          # one line: the action runs every script line as its own shell command
-          script: bash tools/ci-android-emulator.sh tasks-android-x86_64.apk android-emulator
+          # one line: the action runs every script line as its own shell command. Both scripts run; either failing fails
+          script: bash tools/ci-android-emulator.sh tasks-android-x86_64.apk android-emulator; a=$?; bash tools/ci-android-pview.sh pview-android-x86_64.apk android-emulator/pview; b=$?; exit $((a | b))
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -257,7 +259,31 @@ jobs:
       - name: Tests
         run: php tests/run.php --skip 26_pdo_pg_mysql,68_db_connection
       - name: Compile UI (Cocoa)
+        if: ${{ !cancelled() }}
         run: php bin/phpn build examples/contacts.php -o contacts
+
+  macos-ui:
+    name: macOS UI (Cocoa, platform views)
+    runs-on: macos-latest
+    continue-on-error: true # the macOS port is still new
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          brew install php@8.3 pcre2 pkg-config
+          echo "$(brew --prefix php@8.3)/bin" >> "$GITHUB_PATH"
+      # examples/pview: WKWebView, AVPlayerView and MKMapView in a Cocoa window (tools/ci-macos-pview.sh)
+      - name: Platform views (examples/pview)
+        run: bash tools/ci-macos-pview.sh macos-pview
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-pview
+          path: |
+            macos-pview/*.png
+            macos-pview/*.txt
+          if-no-files-found: ignore
 
   web:
     name: Tests (Web, emscripten + node)
@@ -406,4 +432,56 @@ jobs:
           path: |
             ios-async*.png
             ios-async*.txt
+          if-no-files-found: ignore
+      # platform views on iOS: examples/pview with a WKWebView, an AVPlayerViewController and an MKMapView
+      - name: Export the platform views example
+        id: pview_export
+        if: ${{ !cancelled() }}
+        run: |
+          test -d pcre2-10.44 || curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz
+          php bin/phpn ios examples/pview -o build/ios-pview --name PView --bundle-id com.example.pview --pcre2-src pcre2-10.44
+          test -f build/ios-pview/Sources/phpn/ui_mapkit.m
+      - name: Build the platform views example (simulator)
+        id: pview_build
+        if: ${{ !cancelled() && steps.pview_export.outcome == 'success' }}
+        working-directory: build/ios-pview
+        run: |
+          set -o pipefail
+          xcodegen
+          xcodebuild -project PView.xcodeproj -scheme PView -sdk iphonesimulator -configuration Debug \
+            -derivedDataPath dd CODE_SIGNING_ALLOWED=NO build | tail -40
+      - name: Run the platform views example in the simulator
+        if: ${{ !cancelled() && steps.pview_build.outcome == 'success' }}
+        working-directory: build/ios-pview
+        run: |
+          udid=$(xcrun simctl list devices available -j | php -r '$d=json_decode(stream_get_contents(STDIN),true)["devices"];foreach($d as $rt=>$l){if(str_contains($rt,"iOS"))foreach($l as $x)if(preg_match("/^iPhone \\d+ Pro$/",$x["name"])){echo $x["udid"];exit;}}')
+          xcrun simctl boot "$udid" 2>/dev/null || true # already booted by the Tasks step
+          xcrun simctl bootstatus "$udid" -b
+          app=$(find dd/Build/Products -name 'PView.app' -maxdepth 3 | head -1)
+          xcrun simctl install "$udid" "$app"
+          SIMCTL_CHILD_PHPN_UI_TRACE=1 xcrun simctl launch --stdout="$PWD/app-stdout.txt" --stderr="$PWD/app-stderr.txt" "$udid" com.example.pview
+          seen() { grep -qF -- "$1" app-stdout.txt app-stderr.txt 2>/dev/null; }
+          wait_seen() { for i in $(seq 1 "$2"); do seen "$1" && return 0; sleep 1; done; return 1; }
+          fails=0
+          for want in 'native WKWebView at' 'native MKMapView at' 'pview: webview load' 'pview: message ready'; do
+            if wait_seen "$want" 60; then echo "ok   $want"; else echo "FAIL $want"; fails=$((fails + 1)); fi
+          done
+          # the player controller's view (AVPlayerViewController) and the video (needs the network: a warning)
+          grep -Eo 'native AVPlayer[A-Za-z]* at' app-stderr.txt | head -1 || { echo "FAIL no player view"; fails=$((fails + 1)); }
+          wait_seen 'pview: video load' 30 || echo "::warning::the video did not load (network?)"
+          sleep 5 # map tiles, the video's first frame
+          xcrun simctl io "$udid" screenshot ../../ios-pview.png || true
+          echo "--- stdout"; cat app-stdout.txt || true
+          echo "--- stderr (pview lines)"; grep -E 'pview' app-stderr.txt | head -40 || true
+          cp app-stdout.txt ../../ios-pview-stdout.txt || true
+          cp app-stderr.txt ../../ios-pview-stderr.txt || true
+          xcrun simctl terminate "$udid" com.example.pview || true
+          test "$fails" -eq 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-pview
+          path: |
+            ios-pview*.png
+            ios-pview*.txt
           if-no-files-found: ignore

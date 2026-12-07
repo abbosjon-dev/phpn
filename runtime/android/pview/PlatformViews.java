@@ -1,13 +1,21 @@
 package phpn.pview;
 
 import android.app.Activity;
+import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.media.MediaPlayer;
 import android.net.Uri;
+import android.os.Build;
+import android.util.Log;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
@@ -23,8 +31,11 @@ import java.util.HashMap;
  * Native platform views of a phpn UI app ({webview}, {video}: runtime/ui_pview.c, driven by runtime/ui_android.c).
  * A NativeActivity owns its window's surface, so views added to its content are never drawn: each platform view
  * lives in its own PopupWindow over the activity, sized and placed at the visible part of the widget's box, with
- * the WebView / VideoView inside it at the full box (offset by what is clipped away). The popups are not focusable,
- * so the app keeps the keyboard and the back button.
+ * the WebView / VideoView inside it at the full box (offset by what is clipped away).
+ * Focus: the popups start out not focusable, so the app keeps the keyboard and the Back button. A touch on a web view
+ * makes its popup focusable (a web page's text field then gets the soft keyboard and the typed keys); a touch
+ * anywhere else (the app's surface: ACTION_OUTSIDE, the popups are not touch-modal) or Back makes it not focusable
+ * again, which hands the keyboard back to the app (Back also hides the soft keyboard in the same step).
  * Every method runs on the main thread (called through JNI); what the views report goes back through report().
  */
 public final class PlatformViews {
@@ -33,10 +44,13 @@ public final class PlatformViews {
 
     private static final String BRIDGE = "window.phpn=window.phpn||{postMessage:function(m){phpnBridge.postMessage(String(m));}};";
 
+    private static final String TAG = "phpn";
+
     private static final class Entry {
-        PopupWindow popup;
+        Popup popup;
         FrameLayout frame;
         View view;
+        View box; /* placed at the widget's box: the web view, or a black box with the video centered in it */
         String props = "";
         String url = "";
         int[] at = new int[4];
@@ -55,6 +69,116 @@ public final class PlatformViews {
         @JavascriptInterface
         public void postMessage(String m) {
             report(id, "message", m == null ? "" : m);
+        }
+    }
+
+    /**
+     * A PopupWindow that only this class closes: PopupWindow dismisses itself on Back (and on an outside touch) while
+     * it is focusable; here that gives the focus back to the app instead.
+     */
+    static final class Popup extends PopupWindow {
+        private boolean closing;
+
+        Popup(View content) {
+            super(content, 1, 1, false);
+        }
+
+        @Override
+        public void dismiss() {
+            if (closing) {
+                super.dismiss();
+            } else {
+                blur(this);
+            }
+        }
+
+        void close() {
+            closing = true;
+            try {
+                super.dismiss();
+            } finally {
+                closing = false;
+            }
+        }
+    }
+
+    /** a WebView that, focused by a tap, shows the soft keyboard once its window has the focus (if an editable has it) */
+    static final class Web extends WebView {
+        boolean wantIme;
+        Popup popup;
+
+        Web(Activity a) {
+            super(a);
+        }
+
+        /** Back while the page has the focus: the keyboard goes down and the app gets the focus back (in one step) */
+        @Override
+        public boolean dispatchKeyEventPreIme(KeyEvent ev) {
+            if (ev.getKeyCode() == KeyEvent.KEYCODE_BACK && popup != null && popup.isFocusable()) {
+                if (ev.getAction() == KeyEvent.ACTION_UP) blur(popup);
+                return true;
+            }
+            return super.dispatchKeyEventPreIme(ev);
+        }
+
+        @Override
+        public void onWindowFocusChanged(boolean hasFocus) {
+            super.onWindowFocusChanged(hasFocus);
+            if (!hasFocus || !wantIme) return;
+            wantIme = false;
+            evaluateJavascript("(function(e){return !!e&&(e.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName))})(document.activeElement)",
+                    new ShowIme(this));
+        }
+    }
+
+    /** the answer to Web's question "is an editable element focused?": then the soft keyboard */
+    @SuppressWarnings("rawtypes") // (d8 34.0.0 fails on this class with its generic signature)
+    static final class ShowIme implements ValueCallback {
+        private final View view;
+
+        ShowIme(View view) {
+            this.view = view;
+        }
+
+        @Override
+        public void onReceiveValue(Object v) {
+            if (!"true".equals(v)) return;
+            InputMethodManager imm = (InputMethodManager) view.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(view, 0);
+        }
+    }
+
+    /** a touch on a web view: its popup takes the focus (keys and the soft keyboard go to the page) */
+    private static void focus(Entry e) {
+        if (e.popup.isFocusable()) return;
+        e.popup.setFocusable(true);
+        if (e.popup.isShowing()) e.popup.update();
+        ((Web) e.view).wantIme = true;
+        e.view.requestFocus();
+        Log.i(TAG, "platform views: web view focused");
+    }
+
+    /** the focus back to the app: a touch outside the popup, Back */
+    static void blur(PopupWindow p) {
+        if (!p.isFocusable()) return;
+        View root = p.getContentView();
+        InputMethodManager imm = (InputMethodManager) root.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null && root.getWindowToken() != null) imm.hideSoftInputFromWindow(root.getWindowToken(), 0);
+        p.setFocusable(false);
+        if (p.isShowing()) p.update();
+        Log.i(TAG, "platform views: web view unfocused");
+    }
+
+    /** outside touches still reach the app below while a popup is focusable (setTouchModal: API 29, hidden before) */
+    private static void notTouchModal(PopupWindow p) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            p.setTouchModal(false);
+            return;
+        }
+        try {
+            PopupWindow.class.getMethod("setTouchModal", boolean.class).invoke(p, false);
+        } catch (Exception ex) {
+            Log.i(TAG, "platform views: setTouchModal: " + ex);
         }
     }
 
@@ -101,8 +225,13 @@ public final class PlatformViews {
                 }
             });
             e.view = v;
+            FrameLayout holder = new FrameLayout(act);
+            holder.setBackgroundColor(Color.BLACK);
+            // a VideoView keeps the video's aspect ratio: centered in the box, black around it
+            holder.addView(v, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+            e.box = holder;
         } else {
-            WebView w = new WebView(act);
+            final Web w = new Web(act);
             w.getSettings().setJavaScriptEnabled(true);
             w.getSettings().setDomStorageEnabled(true);
             w.addJavascriptInterface(new Bridge(id), "phpnBridge");
@@ -120,12 +249,39 @@ public final class PlatformViews {
                 }
             });
             e.view = w;
+            e.box = w;
         }
-        e.frame.addView(e.view, new FrameLayout.LayoutParams(1, 1));
-        e.popup = new PopupWindow(e.frame, 1, 1, false);
-        e.popup.setTouchable(true);
-        e.popup.setClippingEnabled(false);
-        e.popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        e.frame.addView(e.box, new FrameLayout.LayoutParams(1, 1));
+        final Popup popup = new Popup(e.frame);
+        e.popup = popup;
+        if (e.view instanceof Web) ((Web) e.view).popup = popup;
+        popup.setTouchable(true);
+        popup.setClippingEnabled(false);
+        popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        // the app's layout follows the soft keyboard (adjustResize) and moves the popup: it must not pan by itself
+        popup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+        popup.setOutsideTouchable(true);
+        notTouchModal(popup);
+        popup.setTouchInterceptor(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
+                if (ev.getAction() == MotionEvent.ACTION_OUTSIDE) {
+                    blur(popup); // a touch on the app (or another view): the app gets the focus back
+                    return true;
+                }
+                return false;
+            }
+        });
+        if (e.view instanceof Web) {
+            final Entry fe = e;
+            e.view.setOnTouchListener(new View.OnTouchListener() {
+                @Override
+                public boolean onTouch(View v, MotionEvent ev) {
+                    if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) focus(fe);
+                    return false;
+                }
+            });
+        }
         return e;
     }
 
@@ -194,10 +350,13 @@ public final class PlatformViews {
         lp.leftMargin = x - vx;
         lp.topMargin = y - vy;
         lp.gravity = Gravity.LEFT | Gravity.TOP;
-        e.view.setLayoutParams(lp);
+        e.box.setLayoutParams(lp);
         boolean show = !hidden && vw > 0 && vh > 0;
         if (!show) {
-            if (e.popup.isShowing()) e.popup.dismiss();
+            if (e.popup.isShowing()) {
+                blur(e.popup);
+                e.popup.close();
+            }
             return;
         }
         if (e.popup.isShowing()) {
@@ -209,6 +368,7 @@ public final class PlatformViews {
         View anchor = act.getWindow().getDecorView();
         try {
             e.popup.showAtLocation(anchor, Gravity.LEFT | Gravity.TOP, vx, vy);
+            Log.i(TAG, "platform views: #" + id + " " + e.view.getClass().getSuperclass().getName() + " shown at " + vx + "," + vy + " " + vw + "x" + vh);
         } catch (RuntimeException ex) {
             // the activity's window is not attached yet: try again shortly
             anchor.postDelayed(new Runnable() {
@@ -225,7 +385,10 @@ public final class PlatformViews {
     public static void remove(int id) {
         Entry e = views.remove(id);
         if (e == null) return;
-        if (e.popup.isShowing()) e.popup.dismiss();
+        if (e.popup.isShowing()) {
+            blur(e.popup);
+            e.popup.close();
+        }
         if (e.view instanceof WebView) {
             ((WebView) e.view).destroy();
         } else if (e.view instanceof VideoView) {

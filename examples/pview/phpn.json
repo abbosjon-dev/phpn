@@ -1,0 +1,4 @@
+{
+    "name": "phpn/pview",
+    "description": "Platform views: a native web view, video player and map (the CI runs it on Android, iOS and macOS)"
+}

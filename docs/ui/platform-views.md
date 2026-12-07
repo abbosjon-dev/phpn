@@ -1,7 +1,7 @@
 # Platform views
 
 Most of a phpn app is drawn by phpn itself. A few things are better done by the operating system: a web page, a
-video. **Platform views** put a real OS view (a browser view, a video player) on top of the drawn surface, at
+video, a map. **Platform views** put a real OS view (a browser view, a video player) on top of the drawn surface, at
 the place and size the layout gives the widget. Where the platform has no such view, the widget draws a
 **fallback**: a placeholder with an action that opens the page or the file in the system browser or player.
 
@@ -56,7 +56,11 @@ something else (the view reloads).
 
 ### Map
 
-The map is drawn by phpn on every platform (Web Mercator, 256-pixel tiles): drag pans, the + / − buttons and a
+On iOS and macOS the map is a native MapKit map (`MKMapView`, Apple Maps data): the system's gestures, the markers
+as `MKMarkerAnnotationView`s (`label` as their title, `color` as their tint), and `on_move` / `on_marker` as below. A
+map with its own `tiles=` stays drawn by phpn there too.
+
+Everywhere else the map is drawn by phpn (Web Mercator, 256-pixel tiles): drag pans, the + / − buttons and a
 pinch zoom, a tap on a marker fires `on_marker`. Tiles are images from a URL template
 (`tiles="https://tile.example.com/{z}/{x}/{y}.png"`, the OpenStreetMap tile server by default):
 
@@ -78,26 +82,46 @@ Map::$tiles = function (string $url, \Closure $done): void {
 
 Without a loader (and for tiles that fail) the map shows its grid, the markers and the coordinates, as in the
 screenshot above. With OpenStreetMap tiles the map draws the attribution "© OpenStreetMap" in its corner; keep it when you
-use OpenStreetMap data. A native map (MapKit, Google Maps) is not used: the map is also recorded as a platform view
-of kind `map`, so a backend could show one later without changing apps.
+use OpenStreetMap data. On Android the map is drawn by phpn: Google Maps needs Play services and an API key.
+
+The `zoom` of a native map means the same as for the drawn one (a 256-point tile at zoom 0 shows the world), so the
+same attributes show the same area. A pan or a zoom by the user is reported with `on_move` and kept until the
+attributes change.
 
 ## Platforms
 
-| Platform | `webview` | `video` |
-|---|---|---|
-| Web | an `<iframe>` (`url` → `src`, `html` → `srcdoc` with the bridge) | a `<video>` element |
-| Android | `android.webkit.WebView` (JavaScript and DOM storage on; the bridge through `addJavascriptInterface`) | `VideoView`, `MediaController` for `controls` |
-| iOS | `WKWebView` (the bridge through a script message handler) | `AVPlayerViewController` |
-| macOS | `WKWebView` | `AVPlayerView` |
-| Linux (X11), Windows | fallback: an address bar, the host and *Open in browser* (`xdg-open`, `ShellExecute`) | fallback: the poster, a play button and the file name; play opens the file in the system player |
-| headless (tests) | fallback, rectangles recorded (see [Testing](#testing)) | the same |
+| Platform | `webview` | `video` | `map` |
+|---|---|---|---|
+| Web | an `<iframe>` (`url` → `src`, `html` → `srcdoc` with the bridge) | a `<video>` element | drawn by phpn |
+| Android | `android.webkit.WebView` (JavaScript and DOM storage on; the bridge through `addJavascriptInterface`) | `VideoView`, `MediaController` for `controls` | drawn by phpn |
+| iOS | `WKWebView` (the bridge through a script message handler) | `AVPlayerViewController` | `MKMapView` |
+| macOS | `WKWebView` | `AVPlayerView` | `MKMapView` |
+| Linux (X11), Windows | fallback: an address bar, the host and *Open in browser* (`xdg-open`, `ShellExecute`) | fallback: the poster, a play button and the file name; play opens the file in the system player | drawn by phpn |
+| headless (tests) | fallback, rectangles recorded (see [Testing](#testing)) | the same | drawn by phpn, recorded |
 
-Status: the web backend is checked in headless Chromium (positions, clipping while scrolling, `on_load`,
-`on_message` from the `html` bridge and from a page, `on_error` of a video). The Android code is built into the APK
-(`runtime/android/pview/PlatformViews.java` goes into `classes.dex` only when the app uses `webview` or `video`, which
-also adds the `INTERNET` permission) but has not yet run on a device. The iOS and macOS code is written without
-access to a Mac and has not been compiled yet. Windows has no lightweight system web view that is always there
-(WebView2 is an optional runtime), so it keeps the fallback.
+### What is verified
+
+The CI runs `examples/pview` (a web view with HTML from PHP whose script calls `phpn.postMessage`, a video, a map) on
+Android, iOS and macOS (`.github/workflows/ci.yml`):
+
+| Platform | Status | Checked by the CI |
+|---|---|---|
+| Web | runs | checked in headless Chromium while it was written (not a CI job): positions, clipping while scrolling, `on_load`, `on_message` from the `html` bridge and from a page, `on_error` of a video |
+| Android | runs (emulator, API 30, x86_64) | `tools/ci-android-pview.sh`: a `WebView` and a `VideoView` are shown, the page loads (`on_load`), its script reaches PHP (`on_message`), the page's color is in a screenshot where the web view is; a tap on the page's text field focuses the web view (the soft keyboard shows and is drawn, the UI shrinks above it, typed text comes back through `on_message`, `uiautomator dump` lists `android.webkit.WebView`), Back and a tap on the app give the focus back |
+| iOS | runs (simulator, iPhone Pro) | the `ios` job: the Xcode project builds, the app runs in the simulator; a `WKWebView`, an `AVPlayerViewController`'s view and an `MKMapView` are placed, the page loads (`on_load`), its script reaches PHP (`on_message`), the video loads; a simulator screenshot |
+| macOS | runs (GitHub macOS runner) | `tools/ci-macos-pview.sh`: a `WKWebView`, an `AVPlayerView` and an `MKMapView` are created and placed at the widgets' boxes, the page loads (`on_load`), its script reaches PHP (`on_message`), the video loads; a screenshot of the window (`screencapture -l`) |
+| Linux, Windows | fallback | the fallbacks and the recorded rectangles: `tests/cases/78_platform_views` (headless) |
+
+Not covered by the CI: the native map's gestures (a pan, a marker tap) on a device, playing a video to its end, a
+physical device. Windows has no lightweight system web view that is always there (WebView2 is an optional runtime),
+so it keeps the fallback.
+
+<div class="phpn-shots" markdown>
+![Android emulator: text typed in the page came back to PHP](../screenshots/android-platform-views.png)
+![Android emulator: a tap on the page's field gives the web view the soft keyboard](../screenshots/android-platform-views-keyboard.png)
+![iOS simulator: WKWebView, AVPlayerViewController, MKMapView](../screenshots/ios-platform-views.png)
+![macOS: WKWebView, AVPlayerView, MKMapView in a Cocoa window](../screenshots/macos-platform-views.png)
+</div>
 
 ## How it works
 
@@ -112,9 +136,10 @@ false, a row of a virtual list scrolled out of view.
 - **Overlays**: a native view is always above everything phpn draws. While a dialog, sheet, menu or date picker is
   open, the views below it are hidden (the widget draws a backdrop in its place); views inside the overlay stay
   visible.
-- **Input**: touches and clicks on a native view go to it (a web page scrolls itself). On Android the views are
-  not focusable, so the app keeps the keyboard and the back button: typing into a web page's form does not work
-  there yet.
+- **Input**: touches and clicks on a native view go to it (a web page scrolls itself). On Android a tap on a web
+  view gives it the keyboard focus (a text field in the page gets the soft keyboard and the typed keys); a tap on the
+  app's own UI or Back gives the focus back to the app (and hides the keyboard); the page stays. On iOS and
+  macOS the system moves the focus between the views.
 - **Events** from the views (`load`, `message`, `ended` …) are queued and handed to the app's event loop as
   `{type: "pview", id, event, data}`, which calls the widget's `on_*` callback.
 
@@ -133,15 +158,16 @@ pview 2 message {"hi":1}
 pview #1 webview @16,76 328x200 visible @16,76 328x200 {"url":"https://example.com/docs"}
 pview #2 webview @16,-22 328x120 visible @16,60 328x38 {"html":"<h1>Hello</h1><p>From PHP</p>"}
 pview #3 video @16,108 328x150 visible @16,108 328x150 hidden {"src":"https://example.com/media/intro.mp4",…}
-pview #4 map @16,268 328x200 clipped hidden {"lat":41.3111,"lng":69.2797,"zoom":12,"markers":2}
+pview #4 map @16,268 328x200 clipped hidden {"lat":41.3111,"lng":69.2797,"zoom":12,"markers":[{"lat":41.3111,"lng":69.2797,"label":"Tashkent"}]}
 ```
 
 Each line: the id, the kind, the box (`@x,y wxh`, logical pixels), the visible part (`clipped` when none is
 visible), `hidden` (under an overlay or clipped away), `native` (the backend shows it natively) and the attributes
 passed to the native view. Views are numbered in the order they were first drawn.
 
-`PHPN_UI_PVIEW_NATIVE=webview,video` makes the headless backend claim native views of those kinds (nothing is
-shown; the widget draws its backdrop instead of the fallback), to test an app's native path. `__ui_pviews()`
+`PHPN_UI_PVIEW_NATIVE=webview,video,map` makes the headless backend claim native views of those kinds (nothing is
+shown; the widget draws its backdrop instead of the fallback), to test an app's native path; `pview ID move
+{"lat":…,"lng":…,"zoom":…}` and `pview ID marker INDEX` are what a native map reports. `__ui_pviews()`
 returns the same records as arrays, and *Open in browser* prints `[ui] open url: …` instead of opening anything.
 `tests/cases/78_platform_views` covers layout, scrolling, clipping inside a `{scroll}`, overlays, events and the map.
 

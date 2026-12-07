@@ -157,8 +157,13 @@ static void on_destroy(ANativeActivity *a) {
     kb_release();
     destroyed = true;
     send_cmd(CMD_DESTROY);
-    /* if the PHP program has finished, exit the process: the runtime starts from a clean state next launch */
-    if (app_finished) exit(0);
+    /* if the PHP program has finished, exit the process: the runtime starts from a clean state next launch.
+     * _exit: no atexit handlers — a WebView's (platform views) aborts the process when they run while its threads
+     * are still up ("pthread_mutex_lock called on a destroyed mutex") */
+    if (app_finished) {
+        fflush(NULL);
+        _exit(0);
+    }
 }
 
 /* ---------- main thread: system bars and the soft keyboard (JNI on the activity) ---------- */
@@ -917,17 +922,22 @@ static void content_box(int ww, int wh, int *x, int *y, int *w, int *h) {
 }
 
 static void sync_size(void) {
+    bool moved = false;
     pthread_mutex_lock(&mu);
     if (g_win) {
         int x, y, w, h;
         content_box(ANativeWindow_getWidth(g_win), ANativeWindow_getHeight(g_win), &x, &y, &w, &h);
         if (w != ui_pw || h != ui_ph || x != ui_ox || y != ui_oy) {
             ui_resize(w, h);
+            moved = x != ui_ox || y != ui_oy;
             ui_ox = x, ui_oy = y;
             LOGI("UI: %dx%d pixels at %d,%d, density %.2f", w, h, x, y, ui_scale);
         }
     }
     pthread_mutex_unlock(&mu);
+    /* the platform views' window positions include the UI's offset (the status bar): move them too, even where
+     * their logical boxes stay the same */
+    if (moved) ui_pview_refresh();
 }
 
 bool ui_plat_open(const char *title, int w, int h) {
