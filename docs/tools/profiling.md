@@ -65,11 +65,13 @@ To turn the files into the flame graph page and the table, run `phpn profile --f
 
 ```bash
 PHPN_GC_STATS=1 ./app
-[gc] runs=14 time=3.2ms max_pause=0.61ms avg_pause=0.23ms live=812KB peak=2304KB pages=40 large=2
+[gc] runs=14 time=3.2ms max_pause=0.61ms avg_pause=0.23ms live=812KB peak=2304KB pages=40 large=2 p50=0.19ms p99=0.61ms mark=3.0ms
 ```
 
 At exit the program prints one line to stderr: the number of collections, their total time, the longest and
-average pauses, the live and peak heap, the heap pages and the large allocations. `PHPN_GC_DEBUG=1` prints the same
+average pauses, the live and peak heap, the heap pages and the large allocations, then the median and 99th
+percentile pause and the part of the total time spent marking (the rest is sweeping). `PHPN_GC_THREADS=N` sets the
+number of threads that mark big heaps (see [Runtime: memory](../internals/runtime.md#memory)). `PHPN_GC_DEBUG=1` prints the same
 line.
 
 ## Limits

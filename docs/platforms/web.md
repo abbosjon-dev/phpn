@@ -141,10 +141,13 @@ the link (~2 s for a small program, ~15 s for `examples/tasks`). The test suite 
 every allocation (`PHPN_GC_STRESS=1`) for the benchmark programs and with `PHPN_GC_STRESS=25` for the whole suite,
 in both modes; a build with the spilling switched off fails those stress runs.
 
-Programs without ASYNCIFY also use WebAssembly exception handling for `setjmp`/`longjmp` (PHP exceptions,
-`-sSUPPORT_LONGJMP=wasm`) instead of emscripten's JavaScript `invoke_*` trampolines (3–10% faster); ASYNCIFY
-cannot be combined with it. A library that defined a generator only for convenience can force ASYNCIFY on every
-program that includes it: `PDOStatement` iteration is therefore an `Iterator`, not a generator.
+All three modes use WebAssembly exception handling for `setjmp`/`longjmp` (PHP exceptions,
+`-sSUPPORT_LONGJMP=wasm`) instead of emscripten's JavaScript `invoke_*` trampolines: 3–10% faster without ASYNCIFY;
+with ASYNCIFY, code that calls through `try` blocks gets about 20% faster (a generator with `try`/`yield` in a
+loop: 22%; every call made inside a `try` used to go out to JavaScript and back) and other code stays the same;
+JSPI cannot suspend through JavaScript frames at all. `PHPN_WEB_LONGJMP=js` at build time brings back the
+trampolines for ASYNCIFY builds (for a browser without WebAssembly exception handling: Safari before 15.2).
+A library that defined a generator only for convenience can force ASYNCIFY on every program that includes it: `PDOStatement` iteration is therefore an `Iterator`, not a generator.
 
 **JSPI** ([JavaScript Promise Integration](https://github.com/WebAssembly/js-promise-integration)) lets the engine
 suspend the wasm stack, so no function is instrumented. With `--jspi` a page gets two builds: `index.jspi.js` /

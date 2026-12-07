@@ -42,6 +42,7 @@ produced identical output on all engines.
 | `regex` | `preg_match`, `preg_match_all`, `preg_replace`, `preg_split`, `preg_replace_callback` over a 120k-line log |
 | `json` | `json_encode` / `json_decode` (arrays and objects) of 20k records, five rounds |
 | `sqlite` | PDO + SQLite in memory: 100k prepared inserts in a transaction, aggregates, 50k lookups |
+| `orm` | ORM-like workload with a large live heap (~200 MB): 20k customer and 80k order objects with line arrays in identity maps, queries with closures (`array_filter`, `usort`, `array_map`), updates over 6 rounds |
 
 ## Engines
 
@@ -269,6 +270,95 @@ ASYNCIFY because `PDOStatement` iteration was a generator). Apps that block can 
 
 Binary size: about 400 KB (-O2) / 445 KB (-O3) per program, 590 KB with SQLite; wasm about 780 KB
 with `-O3` (715 KB with `-Oz`; + JS glue), 2.9 MB with SQLite.
+
+### Third performance round: GC pauses, regex, WebAssembly (December 2026)
+
+![Before and after: GC pauses, regex, WebAssembly](../screenshots/perf-round3.png)
+
+Throughput of the benchmark suite is unchanged: speed-up over PHP in CPU time, geometric mean of the 11 programs,
+2.14× before and 2.08× after (interleaved runs, best of 11, on a busy VM where single programs moved by up to
+±20% between rounds; `binary_trees` and `orm`, the two that looked slower, measured the same in longer A/B runs:
+21 runs 227 vs 227 ms and 15 runs 773 vs 823 ms median CPU, and callgrind counts the same instructions).
+
+**GC pauses.** `PHPN_GC_STATS=1` now also prints the median and 99th percentile pause and the marking time. A new
+program, `orm`, keeps a large live heap (about 200 MB of objects and arrays) so the pauses are long enough to
+matter. Changes in `runtime/gc.c`:
+
+- *Parallel marking* (native targets): helper threads mark with their own mark stacks and share work through a
+  pool; big arrays are split into pieces so they spread over the threads (see [Runtime](runtime.md#memory)). Heaps
+  under 8 MB and busy machines stay on one thread.
+- A prefetch queue in the marking loop.
+
+Tried and dropped: transparent huge pages for the 2 MB heap chunks (`madvise(MADV_HUGEPAGE)`). Page faults went
+down 2–5× (`orm` 56.7k → 11.7k), but the run time did not improve, and some runs of `orm` spent 0.2–0.5 s more in
+the kernel zeroing huge pages (`clear_page_erms` under `do_huge_pmd_anonymous_page` in `perf`), so the slow runs
+got slower.
+
+Pause times on the 4-CPU VM while it was otherwise lightly loaded (interleaved runs of the old and new binaries
+with `PHPN_GC_STATS=1`; the ranges cover several rounds of runs):
+
+| Program | max pause before → after | p50 pause before → after |
+|---|---:|---:|
+| orm | 72–100 → **30–41 ms** | 17–27 → **8–11 ms** |
+| json | 13–19 → **6–7 ms** | 12 → **5 ms** |
+| regex | 11–16 → **7 ms** | |
+| arrays | 4–5.5 → **2.7 ms** | |
+| binary_trees | 1.7–3.6 → **1.3–1.5 ms** | |
+| format | 4.5–9 → about the same | |
+
+The CPU time spent in the collector is the same with 1 or 4 threads (±10%, the noise of this VM), and the
+single-threaded marking executes 1.3% fewer instructions than before (callgrind, `orm`).
+
+The gain depends on idle CPUs. With the VM busy (load 4–6 on 4 CPUs from other jobs, median of 7 interleaved runs,
+`PHPN_GC_THREADS=4` forcing the helpers):
+
+| Program | max pause: before / after (default) / after, 4 threads | p50 pause: before / after (default) / after, 4 threads |
+|---|---:|---:|
+| orm | 79.6 / 81.0 / 83.1 ms | 14.7 / 23.4 / 19.7 ms |
+| json | 16.3 / 18.5 / 21.1 ms | 12.8 / 13.8 / 17.2 ms |
+| regex | 15.6 / 11.9 / 18.7 ms | 2.4 / 2.4 / 3.0 ms |
+| binary_trees | 1.7 / 1.7 / 4.2 ms | 1.0 / 1.0 / 1.1 ms |
+
+(the default then still started helpers at that load; it no longer does), and with load 10–15 the helpers made
+the `json` pauses 1.7× longer: a helper that loses its CPU in the middle of
+the marking holds up the whole round. So the collector only uses helpers when the machine is idle enough: it reads
+`/proc/loadavg` at each collection, keeps one CPU spare, and stays on one thread when the one-minute load is at
+least the number of CPUs minus one. On a busy machine the pauses are those of the single-threaded collector.
+Incremental or generational collection would cut the pauses further but needs a write barrier in the generated
+code, which phpn does not have.
+
+**Regex.**
+
+- Patterns without capture groups that are a literal or one character class (`/GET/`, `/\d+/`, `/[a-z_]+/i`,
+  `/\s/u` ...) are matched without PCRE2 (`memchr`/`memcmp`, a 256-bit class table).
+- With `/u` the subject is checked for valid UTF-8 once per call and PCRE2 then runs with `PCRE2_NO_UTF_CHECK`.
+  Before, PCRE2 re-checked the subject from the current offset at every match, so `preg_match_all('/\w+/u')`
+  and `preg_replace` over a 400 KB subject were quadratic: 13 s → 6.6 ms (PHP: 4 ms) and 4.0 s → 1.7 ms.
+- PCRE2's JIT was already on for every native target (Linux, macOS, Windows, Android); WebAssembly and iOS have
+  none.
+- The compiled-pattern cache is 4-way set-associative with 1024 entries and LRU replacement (was 512 entries,
+  one per hash value, so two patterns used in turn whose hashes collided were compiled again on every call).
+- `preg_match('/GET/', $line)` in a loop (3M calls): 0.20 → 0.145 s CPU, the same as PHP. A call without
+  `$matches` no longer builds the match array.
+- Fixed on the way (differences from PHP): `preg_match` with invalid UTF-8 now sets `$matches` to `[]`,
+  `preg_match_all` returns `false` on a matching error, `preg_split` returns `false` and `preg_replace` `null`.
+
+**WebAssembly.**
+
+- ASYNCIFY builds now also use WebAssembly exception handling for `setjmp`/`longjmp` (`-sSUPPORT_LONGJMP=wasm`;
+  the ASYNCIFY pass of the emscripten in use, 7.0, handles it): a generator with `try`/`yield` in a loop runs
+  22% faster (0.206 → 0.160 s CPU), the bench programs built with ASYNCIFY are within noise, and the JS glue
+  loses the `invoke_*` trampolines. `examples/tasks`: `index.wasm` 14,300,528 → 14,243,747 bytes,
+  `index.js` 71,045 → 69,012 bytes (gzip: 4,399,535 → 4,392,728 and 26,610 → 26,045); `WebAssembly.compile`
+  time the same within noise. The app was checked in Chrome (load, add a task).
+- Tried and not adopted: `-flto` (+9% `.wasm`, no measurable speed-up); `-sASYNCIFY_REMOVE=["sqlite3*"]`
+  (ASYNCIFY build of `sqlite` 1.5× faster and 15% smaller, but `examples/tasks`, with its database in a file,
+  then traps at startup). Closure Compiler already minifies the JS of page builds.
+- Size: the programs without ASYNCIFY are unchanged (+0.7%, the new regex code). Most of a large app's `.wasm` is
+  its own compiled PHP: in `examples/tasks`, 9.6 of the 13.1 MB of code are compiled library methods, SQLite is
+  0.9 MB and the runtime builtins 0.44 MB. Dropping methods whose name is never called anywhere would save only
+  ~0.4 MB (a rough estimate), and the builtins are all reachable through the function table used by dynamic
+  calls (`$f()`, `call_user_func`), so neither was done.
 
 ## Performance regression check in CI
 

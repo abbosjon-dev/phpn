@@ -2428,7 +2428,9 @@ final class CodeGen
             return self::wrap($a['pre'], "phpn_br_$name(NULL, {$a['argc']}, {$a['argv']})");
         }
         $p = $this->tmp();
-        $ptr = '(Value[]){PHPN_NULL}'; // when the by-reference argument is omitted (e.g. preg_match($p, $s))
+        // when the by-reference argument is omitted (e.g. preg_match($p, $s)); preg_match*() take NULL and then
+        // skip building the match arrays
+        $ptr = in_array($name, ['preg_match', 'preg_match_all'], true) ? 'NULL' : '(Value[]){PHPN_NULL}';
         if (isset($e->args[$refPos])) {
             $refArg = $e->args[$refPos]->value;
             if (!self::isWritable($refArg) && in_array($name, ['reset', 'end'], true)) {

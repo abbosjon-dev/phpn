@@ -415,61 +415,95 @@ void phpn_gc_init(void) {
 
 typedef struct { char *p; size_t n; } Range; /* n | ENTRIES_FLAG: a PEntry table */
 #define ENTRIES_FLAG ((size_t)1 << (sizeof(size_t) * 8 - 1))
-static Range *mstack;
-static size_t n_mstack, cap_mstack;
+/* a mark stack: the collecting thread's, and one per marking helper thread */
+typedef struct { Range *s; size_t n, cap; } MStack;
+static MStack main_ms;
 
-static inline void push_range(char *p, size_t n) {
-    if (n_mstack == cap_mstack) {
-        cap_mstack = cap_mstack ? cap_mstack * 2 : 4096;
-        mstack = xrealloc(mstack, cap_mstack * sizeof(Range));
-    }
-    mstack[n_mstack++] = (Range){p, n};
+static __attribute__((noinline)) void grow_ms(MStack *ms) {
+    ms->cap = ms->cap ? ms->cap * 2 : 4096;
+    ms->s = xrealloc(ms->s, ms->cap * sizeof(Range));
 }
 
-/* w — a possible pointer: mark it if it is one of our blocks */
-NO_ASAN static inline void mark_word(uintptr_t w) {
+static inline void push_range(MStack *ms, char *p, size_t n) {
+    if (__builtin_expect(ms->n == ms->cap, 0)) grow_ms(ms);
+    ms->s[ms->n++] = (Range){p, n};
+}
+
+/* w — a possible pointer: mark it if it is one of our blocks. par: other threads mark at the same time, so the
+ * mark bit is set with an atomic read-modify-write and only the thread that set it scans the block */
+NO_ASAN static inline __attribute__((always_inline)) void mark_word_x(MStack *ms, uintptr_t w, bool par) {
     if (w < heap_lo || w >= heap_hi) return;
     Page *pg = page_find(w);
     if (pg) {
         size_t idx = block_index(pg, w);
         if (idx >= pg->nblocks) return;
         uint64_t bit = 1ULL << (idx & 63);
-        if (!(pg->alloc_bits[idx >> 6] & bit) || (pg->mark_bits[idx >> 6] & bit)) return;
-        pg->mark_bits[idx >> 6] |= bit;
-        if (pg->kind != K_ATOMIC) push_range(pg->base + idx * pg->size, pg->kind == K_ENTRIES ? pg->size | ENTRIES_FLAG : pg->size);
+        uint64_t *mw = &pg->mark_bits[idx >> 6];
+        if (!(pg->alloc_bits[idx >> 6] & bit)) return;
+        if (par) {
+            if (__atomic_load_n(mw, __ATOMIC_RELAXED) & bit) return;
+            if (__atomic_fetch_or(mw, bit, __ATOMIC_RELAXED) & bit) return;
+        } else {
+            if (*mw & bit) return;
+            *mw |= bit;
+        }
+        if (pg->kind != K_ATOMIC) push_range(ms, pg->base + idx * pg->size, pg->kind == K_ENTRIES ? pg->size | ENTRIES_FLAG : pg->size);
         return;
     }
     Large *l = large_find(w);
-    if (l && !l->marked) {
+    if (!l) return;
+    if (par) {
+        if (__atomic_load_n(&l->marked, __ATOMIC_RELAXED) || __atomic_exchange_n(&l->marked, true, __ATOMIC_RELAXED)) return;
+    } else {
+        if (l->marked) return;
         l->marked = true;
-        if (l->kind != K_ATOMIC) push_range(l->start, l->kind == K_ENTRIES ? l->size | ENTRIES_FLAG : l->size);
     }
+    if (l->kind != K_ATOMIC) push_range(ms, l->start, l->kind == K_ENTRIES ? l->size | ENTRIES_FLAG : l->size);
 }
 
-NO_ASAN static void scan_range(char *p, size_t n) {
+NO_ASAN static inline __attribute__((always_inline)) void scan_range_x(MStack *ms, char *p, size_t n, bool par) {
     uintptr_t a = ((uintptr_t)p + 7) & ~(uintptr_t)7;
     uintptr_t end = (uintptr_t)p + n;
-    for (; a + sizeof(uintptr_t) <= end; a += sizeof(uintptr_t)) mark_word(*(uintptr_t *)a);
+    for (; a + sizeof(uintptr_t) <= end; a += sizeof(uintptr_t)) mark_word_x(ms, *(uintptr_t *)a, par);
 }
 
 /* a PEntry table: only payloads of keys/values whose type holds a pointer (not the type words or the hashes) */
-NO_ASAN static void scan_entries(char *p, size_t n) {
+NO_ASAN static inline __attribute__((always_inline)) void scan_entries_x(MStack *ms, char *p, size_t n, bool par) {
     PEntry *e = (PEntry *)p, *end = e + n / sizeof(PEntry);
     for (; e < end; e++) {
-        if (e->key.t == T_STRING) mark_word((uintptr_t)e->key.s);
-        if (e->val.t >= T_STRING) mark_word((uintptr_t)e->val.p);
+        if (e->key.t == T_STRING) mark_word_x(ms, (uintptr_t)e->key.s, par);
+        if (e->val.t >= T_STRING) mark_word_x(ms, (uintptr_t)e->val.p, par);
     }
 }
+
+NO_ASAN static void mark_word(uintptr_t w) { mark_word_x(&main_ms, w, false); }
+NO_ASAN static void scan_range(char *p, size_t n) { scan_range_x(&main_ms, p, n, false); }
+
+/* big blocks (large arrays) are scanned in pieces, so the rest can go to another marking thread meanwhile;
+ * the pieces of an entry table are whole entries */
+#define SPLIT_WORDS ((size_t)32768)
+#define SPLIT_ENTRIES ((size_t)sizeof(PEntry) * 1024)
+
+static inline void maybe_share(MStack *ms);
 
 /* Blocks taken off the mark stack wait in a small FIFO, prefetched, before they are scanned: by the time a block
  * is scanned its first cache line is usually loaded (marking is bound by memory latency, not by instructions). */
 #define PREFETCH_Q 8
-NO_ASAN static void drain(void) {
+NO_ASAN static inline __attribute__((always_inline)) void drain_x(MStack *ms, bool par) {
     Range q[PREFETCH_Q];
-    unsigned qh = 0, qn = 0;
+    unsigned qh = 0, qn = 0, steps = 0;
     for (;;) {
-        while (qn < PREFETCH_Q && n_mstack) {
-            Range r = mstack[--n_mstack];
+        while (qn < PREFETCH_Q && ms->n) {
+            Range r = ms->s[--ms->n];
+            size_t len = r.n & ~ENTRIES_FLAG, piece = (r.n & ENTRIES_FLAG) ? SPLIT_ENTRIES : SPLIT_WORDS;
+            if (len > piece) { /* up to 64 pieces go on the stack (where other threads can take them), the rest too */
+                size_t fl = r.n & ENTRIES_FLAG;
+                char *p = r.p + piece; /* pieces start at multiples of the piece size: whole entries */
+                size_t rest = len - piece;
+                for (int k = 0; rest > piece && k < 63; k++) { push_range(ms, p, piece | fl); p += piece; rest -= piece; }
+                push_range(ms, p, rest | fl);
+                r.n = piece | fl;
+            }
             __builtin_prefetch(r.p);
             q[(qh + qn++) % PREFETCH_Q] = r;
         }
@@ -477,10 +511,209 @@ NO_ASAN static void drain(void) {
         Range r = q[qh];
         qh = (qh + 1) % PREFETCH_Q;
         qn--;
-        if (r.n & ENTRIES_FLAG) scan_entries(r.p, r.n & ~ENTRIES_FLAG);
-        else scan_range(r.p, r.n);
+        if (r.n & ENTRIES_FLAG) scan_entries_x(ms, r.p, r.n & ~ENTRIES_FLAG, par);
+        else scan_range_x(ms, r.p, r.n, par);
+        if (par && (++steps & 15) == 0) maybe_share(ms);
     }
 }
+
+NO_ASAN static void drain_serial(void) { drain_x(&main_ms, false); }
+
+/* ---------------- parallel marking ----------------
+ * Native builds: when the heap is big, the transitive marking from the roots (the bulk of a pause) is shared with
+ * helper threads. Each thread has its own mark stack; a thread with spare work moves half of it to a shared pool
+ * when another thread is idle, idle threads take work from the pool, and marking ends when every thread is idle
+ * with the pool empty. Mark bits are then set atomically. Nothing else runs meanwhile (the program is stopped in
+ * the collection); the page map, the large-block table and the allocation bits are only read.
+ * PHPN_GC_THREADS=N: N marking threads in all (1: no helpers). WebAssembly marks with one thread. */
+#if !defined(__EMSCRIPTEN__) && !defined(PHPN_GC_SERIAL)
+#define PAR_MARK 1
+#include <pthread.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+#define MAX_HELPERS 7
+#define PAR_MIN_HEAP ((size_t)8 << 20) /* smaller heaps: one thread (waking the helpers would cost more than it saves) */
+static pthread_mutex_t pool_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pool_cv = PTHREAD_COND_INITIALIZER;  /* work in the pool, or the round is done */
+static pthread_cond_t start_cv = PTHREAD_COND_INITIALIZER; /* a new marking round for the helpers */
+static MStack pool;
+static size_t pool_avail; /* pool.n, for reading without the lock */
+static int n_helpers = -1, n_workers, n_idle; /* n_workers: the threads in the current round */
+static int round_cap; /* helpers allowed to join the current round (the CPUs not busy elsewhere) */
+static unsigned round_no;
+static bool round_done, par_this_gc;
+
+static void take_from_pool(MStack *ms) {
+    size_t k = pool.n / (size_t)n_workers;
+    if (k < 1) k = 1;
+    if (k > 256) k = 256;
+    while (ms->cap < ms->n + k) grow_ms(ms);
+    memcpy(ms->s + ms->n, pool.s + pool.n - k, k * sizeof(Range));
+    ms->n += k;
+    pool.n -= k;
+    __atomic_store_n(&pool_avail, pool.n, __ATOMIC_RELAXED);
+}
+
+/* one thread's part of marking round r: returns when every thread is idle and the pool is empty (a thread that
+ * wakes up only after that, even during a later round, leaves) */
+NO_ASAN static void par_work(MStack *ms, unsigned r) {
+    for (;;) {
+        drain_x(ms, true);
+        pthread_mutex_lock(&pool_mu);
+        for (;;) {
+            if (pool.n) { take_from_pool(ms); break; }
+            if (++n_idle == n_workers) {
+                round_done = true;
+                pthread_cond_broadcast(&pool_cv);
+                pthread_mutex_unlock(&pool_mu);
+                return;
+            }
+            do pthread_cond_wait(&pool_cv, &pool_mu); while (round_no == r && !round_done && !pool.n);
+            if (round_no != r || round_done) { pthread_mutex_unlock(&pool_mu); return; }
+            n_idle--;
+        }
+        pthread_mutex_unlock(&pool_mu);
+    }
+}
+
+/* a thread with more than a little work moves half of it (the oldest entries, usually the biggest subgraphs) to
+ * the pool while some thread waits for work */
+static inline void maybe_share(MStack *ms) {
+    if (ms->n < 2 || __atomic_load_n(&n_idle, __ATOMIC_RELAXED) == 0 || __atomic_load_n(&pool_avail, __ATOMIC_RELAXED) != 0) return;
+    pthread_mutex_lock(&pool_mu);
+    size_t k = ms->n / 2;
+    while (pool.cap < pool.n + k) grow_ms(&pool);
+    memcpy(pool.s + pool.n, ms->s, k * sizeof(Range));
+    memmove(ms->s, ms->s + k, (ms->n - k) * sizeof(Range));
+    ms->n -= k;
+    pool.n += k;
+    __atomic_store_n(&pool_avail, pool.n, __ATOMIC_RELAXED);
+    pthread_cond_broadcast(&pool_cv);
+    pthread_mutex_unlock(&pool_mu);
+}
+
+/* A helper joins the current round when it gets to run; one that comes too late (the round is over) waits for the
+ * next one. The collecting thread never waits for a helper: on a busy machine a woken thread may only get a CPU
+ * milliseconds later. */
+static void *helper_main(void *arg) {
+    (void)arg;
+    MStack ms = {0};
+    unsigned seen = 0;
+    pthread_mutex_lock(&pool_mu);
+    for (;;) {
+        while (round_no == seen) pthread_cond_wait(&start_cv, &pool_mu);
+        seen = round_no;
+        if (round_done || n_workers > round_cap) continue;
+        n_workers++;
+        pthread_mutex_unlock(&pool_mu);
+        par_work(&ms, seen);
+        pthread_mutex_lock(&pool_mu);
+    }
+    return NULL;
+}
+
+#ifndef _WIN32
+/* fork(): the child has no helper threads; it starts its own when it needs them */
+static void after_fork_child(void) {
+    pthread_mutex_init(&pool_mu, NULL);
+    pthread_cond_init(&pool_cv, NULL);
+    pthread_cond_init(&start_cv, NULL);
+    n_helpers = -1;
+}
+#endif
+
+static int cpu_count(void) {
+#ifdef _WIN32
+    const char *e = getenv("NUMBER_OF_PROCESSORS"); /* set by Windows itself; no <windows.h> here */
+    int n = e ? atoi(e) : 1;
+    return n > 0 ? n : 1;
+#else
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (int)n : 1;
+#endif
+}
+
+static void start_helpers(void) {
+    n_helpers = 0;
+    const char *e = getenv("PHPN_GC_THREADS");
+    int want = (e && *e ? atoi(e) : cpu_count()) - 1;
+    if (want > MAX_HELPERS) want = MAX_HELPERS;
+    if (want <= 0) return;
+#ifndef _WIN32
+    static bool atfork_set;
+    if (!atfork_set) { atfork_set = true; pthread_atfork(NULL, NULL, after_fork_child); }
+#endif
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 256 * 1024);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    for (int i = 0; i < want; i++) {
+        pthread_t t;
+        if (pthread_create(&t, &attr, helper_main, NULL) != 0) break;
+        n_helpers++;
+    }
+    pthread_attr_destroy(&attr);
+}
+
+static int par_cap; /* from par_decide() */
+
+static void drain(void) {
+    if (!par_this_gc || main_ms.n == 0) { drain_serial(); return; }
+    pthread_mutex_lock(&pool_mu);
+    round_cap = par_cap;
+    n_workers = 1;
+    n_idle = 0;
+    round_done = false;
+    unsigned r = ++round_no;
+    pthread_cond_broadcast(&start_cv);
+    pthread_mutex_unlock(&pool_mu);
+    par_work(&main_ms, r);
+}
+
+/* The CPUs that are idle (Linux, Android: the runnable threads in /proc/loadavg, this one included), or -1
+ * when unknown. On a machine that is already busy (other programs, the other workers of a phpn server) helpers only
+ * slow the collection down: a helper that loses its CPU in the middle of the marking holds up the whole round
+ * (measured with every CPU busy: the json benchmark spent 1.3x as long collecting with 4 threads as with one). */
+static int idle_cpus(void) {
+#if defined(__linux__)
+    FILE *f = fopen("/proc/loadavg", "r");
+    if (!f) return -1;
+    double a, b, c;
+    int running = 0, total = 0;
+    int n = fscanf(f, "%lf %lf %lf %d/%d", &a, &b, &c, &running, &total);
+    fclose(f);
+    if (n != 5 || running < 1) return -1;
+    /* one CPU is left spare, and a machine busy over the last minute (load >= CPUs - 1) counts as having none:
+     * the runnable count is a snapshot, and with 4-6 runnable threads on 4 CPUs the helpers still made the pauses
+     * of orm and json longer */
+    int ncpu = cpu_count();
+    if (a >= ncpu - 1 || running + 1 >= ncpu) return 0;
+    return ncpu - running - 1;
+#else
+    return -1;
+#endif
+}
+
+/* PHPN_GC_THREADS given explicitly (N >= 2): helpers for every collection, even small heaps, busy machines and
+ * PHPN_GC_STRESS (for testing the parallel marking) */
+static void par_decide(void) {
+    const char *e = getenv("PHPN_GC_THREADS"); /* read each time: a program (a test) may set it with putenv() */
+    bool forced = e && atoi(e) >= 2;
+    par_this_gc = false;
+    if (!forced && (live_bytes < PAR_MIN_HEAP || stress_every)) return;
+    int idle = forced ? -1 : idle_cpus();
+    /* no idle CPU: one thread. The helpers are started only once they can help: a program with threads pays for
+     * them elsewhere too (malloc and stdio take locks) */
+    if (idle == 0) return;
+    if (n_helpers < 0) start_helpers();
+    par_cap = idle >= 0 && idle < n_helpers ? idle : n_helpers;
+    par_this_gc = par_cap > 0;
+}
+#else
+static inline void maybe_share(MStack *ms) { (void)ms; }
+static void drain(void) { drain_serial(); }
+#endif
 
 static bool is_marked(void *p) {
     uintptr_t a = (uintptr_t)p;
@@ -621,7 +854,9 @@ static void scan_wasm_locals(void) {
 #endif
 
 static int gc_debug = -1; /* PHPN_GC_DEBUG / PHPN_GC_STATS: statistics at exit (collections, heap, pause times) */
-static double gc_secs, gc_max_pause;
+static double gc_secs, gc_max_pause, gc_mark_secs;
+static double *gc_pauses; /* every pause (PHPN_GC_STATS): for the percentiles printed at exit */
+static size_t n_pauses, cap_pauses;
 static int gc_stats_on(void) { return getenv("PHPN_GC_DEBUG") != NULL || getenv("PHPN_GC_STATS") != NULL; }
 
 static double now_secs(void) {
@@ -651,7 +886,13 @@ void phpn_gc_collect(void) {
 #ifndef __EMSCRIPTEN__
     scan_range((char *)regs, sizeof regs);
 #endif
+#ifdef PAR_MARK
+    par_decide();
     drain();
+    par_this_gc = false; /* what is left (generators, finalizers) is small: one thread */
+#else
+    drain();
+#endif
     scan_suspended_gens();
 
     /* "resurrect" garbage objects that have __destruct and queue them */
@@ -667,6 +908,7 @@ void phpn_gc_collect(void) {
     }
     n_final = j;
 
+    double t_mark = gc_debug ? now_secs() : 0;
     phpn_gc_freed_last = sweep();
     phpn_gc_runs++;
     since_gc = 0;
@@ -675,6 +917,9 @@ void phpn_gc_collect(void) {
         double pause = now_secs() - t0;
         gc_secs += pause;
         if (pause > gc_max_pause) gc_max_pause = pause;
+        gc_mark_secs += t_mark - t0;
+        if (n_pauses == cap_pauses) { cap_pauses = cap_pauses ? cap_pauses * 2 : 64; gc_pauses = xrealloc(gc_pauses, cap_pauses * sizeof(double)); }
+        gc_pauses[n_pauses++] = pause;
     }
     gc_running = false;
 }
@@ -703,11 +948,21 @@ void phpn_run_dtors(void) {
     }
 }
 
+static int cmp_double(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
 void phpn_gc_shutdown(void) {
-    if (gc_stats_on())
-        fprintf(stderr, "[gc] runs=%zu time=%.1fms max_pause=%.2fms avg_pause=%.2fms live=%zuKB peak=%zuKB pages=%zu large=%zu\n",
+    if (gc_stats_on()) {
+        if (n_pauses) qsort(gc_pauses, n_pauses, sizeof(double), cmp_double);
+        /* nearest rank: the smallest pause that at least p% of the pauses do not exceed */
+        double p50 = n_pauses ? gc_pauses[(n_pauses + 1) / 2 - 1] : 0, p99 = n_pauses ? gc_pauses[(n_pauses * 99 + 99) / 100 - 1] : 0;
+        fprintf(stderr, "[gc] runs=%zu time=%.1fms max_pause=%.2fms avg_pause=%.2fms live=%zuKB peak=%zuKB pages=%zu large=%zu"
+                " p50=%.2fms p99=%.2fms mark=%.1fms\n",
                 phpn_gc_runs, gc_secs * 1e3, gc_max_pause * 1e3, phpn_gc_runs ? gc_secs * 1e3 / (double)phpn_gc_runs : 0.0,
-                live_bytes >> 10, peak_bytes >> 10, n_pages, n_large);
+                live_bytes >> 10, peak_bytes >> 10, n_pages, n_large, p50 * 1e3, p99 * 1e3, gc_mark_secs * 1e3);
+    }
     phpn_run_dtors();
     /* objects still alive at program exit — in reverse order like PHP (last created first) */
     while (n_final) {

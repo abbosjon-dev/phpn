@@ -37,10 +37,26 @@ typedef struct {
     pcre2_match_data *md;   /* reused by the functions that run no PHP code while they use it (not preg_replace_callback) */
     pcre2_match_data *cb_md; /* a spare one for preg_replace_callback: taken while in use, so a nested call allocates its own */
     Value *name_keys;       /* the named groups' names as PHP strings (created once) */
+    /* fast path for simple patterns, matched without PCRE2 (see analyze_simple): */
+    uint8_t simple;         /* SIMPLE_LITERAL / SIMPLE_CLASS / 0 */
+    bool plus;              /* SIMPLE_CLASS: one or more (else exactly one) */
+    char *lit;              /* SIMPLE_LITERAL: the bytes */
+    size_t lit_len;
+    uint64_t set[4];        /* SIMPLE_CLASS: the bytes in the class */
 } Regex;
 
-#define CACHE_SIZE 512
+enum { SIMPLE_LITERAL = 1, SIMPLE_CLASS };
+
+/* compiled patterns: 1024 entries in sets of 4 (a pattern can sit in any slot of its set; the least recently used
+ * one is replaced). It used to be one slot per hash value, so two patterns used in turn whose hashes collided
+ * (likely with a hundred patterns in 512 slots) were compiled and JIT-compiled again on every call. A replaced
+ * entry is not freed: a preg_* call further up the stack (a preg_replace_callback whose callback uses other
+ * patterns) may still be using it. */
+#define CACHE_SIZE 1024
+#define CACHE_WAYS 4
 static Regex *cache[CACHE_SIZE];
+static uint32_t cache_used[CACHE_SIZE]; /* "time" of the last use, for the replacement */
+static uint32_t cache_clock;
 
 static uint64_t hashb(const char *s, size_t n) {
     uint64_t h = 1469598103934665603ULL;
@@ -67,13 +83,238 @@ PHPN_BUILTIN(preg_last_error_msg) {
     return phpn_str_cstr(msgs[preg_err >= 0 && preg_err <= 6 ? preg_err : 1]);
 }
 
+/* ---- simple patterns ----
+ * A pattern that is only a literal string ("/, /", "/foo\.php/", a preg_quote()d string) or one character class
+ * with an optional + ("/\s+/", "/[,;]/", "/[\s\/?=]+/") is matched with memchr/memcmp and a byte table instead
+ * of PCRE2: no match setup per call, which is most of the cost for short matches in a loop (preg_split,
+ * preg_match_all, preg_replace). Anything else (other syntax, flags other than m s D n, i on literals, Unicode
+ * classes with /u) goes to PCRE2 as before. Matches never start in the middle of a UTF-8 character: a literal
+ * starts with its own first byte, and a /u class must be ASCII and not negated. */
+static bool is_alnum_c(unsigned char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+static void set_add(uint64_t *set, unsigned c) { set[c >> 6] |= 1ULL << (c & 63); }
+static bool set_has(const uint64_t *set, unsigned c) { return (set[c >> 6] >> (c & 63)) & 1; }
+
+/* \s \d \w and their negations (ASCII: PCRE2's default tables without UCP) into set; false for other escapes */
+static bool add_class_escape(uint64_t *set, char e) {
+    uint64_t t[4] = {0};
+    switch (e | 0x20) {
+    case 's': for (unsigned c = 9; c <= 13; c++) set_add(t, c); set_add(t, ' '); break;
+    case 'd': for (unsigned c = '0'; c <= '9'; c++) set_add(t, c); break;
+    case 'w':
+        for (unsigned c = 0; c < 128; c++) if (is_alnum_c((unsigned char)c) || c == '_') set_add(t, c);
+        break;
+    default: return false;
+    }
+    bool neg = e >= 'A' && e <= 'Z';
+    for (int k = 0; k < 4; k++) set[k] |= neg ? ~t[k] : t[k];
+    return true;
+}
+
+/* one escaped character that stands for itself (or \n \t \r \f); -1 for anything else */
+static int escaped_char(char e) {
+    switch (e) {
+    case 'n': return '\n';
+    case 't': return '\t';
+    case 'r': return '\r';
+    case 'f': return '\f';
+    }
+    unsigned char u = (unsigned char)e;
+    return u < 128 && !is_alnum_c(u) && u > ' ' ? u : -1;
+}
+
+/* /i: without /u PCRE2 folds ASCII letters only; with /u the class is ASCII, but k and s also match non-ASCII
+ * characters (U+212A, U+017F): those stay with PCRE2 */
+static bool fold_case(uint64_t *set, bool icase, bool utf) {
+    if (!icase) return true;
+    for (unsigned x = 'A'; x <= 'Z'; x++) {
+        if (!set_has(set, x) && !set_has(set, x | 0x20)) continue;
+        if (utf && (x == 'K' || x == 'S')) return false;
+        set_add(set, x);
+        set_add(set, x | 0x20);
+    }
+    return true;
+}
+
+static void analyze_simple(Regex *c, const char *p, size_t n, uint32_t opts) {
+    bool utf = opts & PCRE2_UTF, icase = opts & PCRE2_CASELESS;
+    if (opts & ~(uint32_t)(PCRE2_MULTILINE | PCRE2_DOTALL | PCRE2_DOLLAR_ENDONLY | PCRE2_NO_AUTO_CAPTURE | PCRE2_UTF | PCRE2_UCP | PCRE2_CASELESS)) return;
+    if (n == 0 || c->ncap) return;
+    /* a literal: every character stands for itself */
+    if (!icase) {
+        char *buf = malloc(n);
+        size_t k = 0, i = 0;
+        for (; i < n; i++) {
+            unsigned char ch = (unsigned char)p[i];
+            if (ch == '\\') {
+                if (i + 1 >= n) break;
+                int e = escaped_char(p[++i]);
+                if (e < 0) break;
+                buf[k++] = (char)e;
+            } else if (strchr("^$.[]|()?*+{}", ch) || ch == 0) break;
+            else buf[k++] = (char)ch;
+        }
+        if (i == n && k > 0) { c->simple = SIMPLE_LITERAL; c->lit = buf; c->lit_len = k; return; }
+        free(buf);
+    }
+    /* one character class (or escape, or character) with an optional + */
+    uint64_t set[4] = {0};
+    size_t i = 0;
+    bool neg_done = false;
+    if (p[0] == '[') {
+        bool neg = false;
+        i = 1;
+        if (i < n && p[i] == '^') { neg = true; i++; }
+        bool first = true;
+        for (;;) {
+            if (i >= n) return;
+            unsigned char ch = (unsigned char)p[i];
+            if (ch == ']' && !first) { i++; break; }
+            first = false;
+            int lo;
+            if (ch == '\\') {
+                if (i + 1 >= n) return;
+                char e = p[i + 1];
+                i += 2;
+                if ((e | 0x20) == 's' || (e | 0x20) == 'd' || (e | 0x20) == 'w') {
+                    if (utf) return; /* /u: Unicode classes */
+                    add_class_escape(set, e);
+                    continue;
+                }
+                if ((lo = escaped_char(e)) < 0) return;
+            } else {
+                if (ch == '[' && i + 1 < n && (p[i + 1] == ':' || p[i + 1] == '.' || p[i + 1] == '=')) return;
+                lo = ch;
+                i++;
+            }
+            if (i + 1 < n && p[i] == '-' && p[i + 1] != ']') { /* a range */
+                unsigned char hc = (unsigned char)p[i + 1];
+                int hi;
+                if (hc == '\\') {
+                    if (i + 2 >= n || (hi = escaped_char(p[i + 2])) < 0) return;
+                    i += 3;
+                } else if (hc == '[') return;
+                else { hi = hc; i += 2; }
+                if (hi < lo) return;
+                if (utf && hi >= 0x80) return;
+                for (int x = lo; x <= hi; x++) set_add(set, (unsigned)x);
+                continue;
+            }
+            if (utf && lo >= 0x80) return;
+            set_add(set, (unsigned)lo);
+        }
+        if (!fold_case(set, icase, utf)) return; /* before the negation: [^a] with /i excludes A too */
+        neg_done = true;
+        if (neg) {
+            if (utf) return;
+            for (int k = 0; k < 4; k++) set[k] = ~set[k];
+        }
+    } else if (p[0] == '\\') {
+        if (n < 2) return;
+        char e = p[1];
+        i = 2;
+        if ((e | 0x20) == 's' || (e | 0x20) == 'd' || (e | 0x20) == 'w') {
+            if (utf) return;
+            add_class_escape(set, e);
+        } else {
+            int x = escaped_char(e);
+            if (x < 0) return;
+            set_add(set, (unsigned)x);
+        }
+    } else {
+        unsigned char ch = (unsigned char)p[0];
+        if (strchr("^$.[]|()?*+{}", ch) || ch == 0 || (utf && ch >= 0x80)) return;
+        set_add(set, ch);
+        i = 1;
+    }
+    bool plus = false;
+    if (i < n && p[i] == '+') { plus = true; i++; }
+    if (i != n) return;
+    if (!neg_done && !fold_case(set, icase, utf)) return;
+    memcpy(c->set, set, sizeof set);
+    c->plus = plus;
+    c->simple = SIMPLE_CLASS;
+}
+
+/* the fast-path match from off: leftmost, then longest for "+"; fills m->ov like PCRE2 would */
+static int run_simple(Regex *re, const char *s, size_t len, size_t off, PCRE2_SIZE *ov) {
+    if (re->simple == SIMPLE_LITERAL) {
+        size_t ln = re->lit_len;
+        const char *lit = re->lit;
+        if (len - off < ln) return PCRE2_ERROR_NOMATCH;
+        const char *p = s + off, *last = s + len - ln;
+        while (p <= last) {
+            p = memchr(p, lit[0], (size_t)(last - p) + 1);
+            if (!p) return PCRE2_ERROR_NOMATCH;
+            if (memcmp(p + 1, lit + 1, ln - 1) == 0) {
+                ov[0] = (PCRE2_SIZE)(p - s);
+                ov[1] = ov[0] + ln;
+                return 1;
+            }
+            p++;
+        }
+        return PCRE2_ERROR_NOMATCH;
+    }
+    const uint64_t *set = re->set;
+    const unsigned char *u = (const unsigned char *)s;
+    size_t i = off;
+    while (i < len && !set_has(set, u[i])) i++;
+    if (i >= len) return PCRE2_ERROR_NOMATCH;
+    size_t e = i + 1;
+    if (re->plus) while (e < len && set_has(set, u[e])) e++;
+    ov[0] = i;
+    ov[1] = e;
+    return 1;
+}
+
+/* strict UTF-8 as PCRE2 checks it (no overlong forms, surrogates or code points above U+10FFFF) */
+static bool utf8_valid(const unsigned char *s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        if (i + 8 <= n) {
+            uint64_t w;
+            memcpy(&w, s + i, 8);
+            if (!(w & 0x8080808080808080ULL)) { i += 8; continue; }
+        }
+        unsigned c = s[i];
+        if (c < 0x80) { i++; continue; }
+        if (c < 0xC2) return false;
+        if (c < 0xE0) {
+            if (i + 1 >= n || (s[i + 1] & 0xC0) != 0x80) return false;
+            i += 2;
+            continue;
+        }
+        if (c < 0xF0) {
+            if (i + 2 >= n || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80) return false;
+            if ((c == 0xE0 && s[i + 1] < 0xA0) || (c == 0xED && s[i + 1] >= 0xA0)) return false;
+            i += 3;
+            continue;
+        }
+        if (c < 0xF5) {
+            if (i + 3 >= n || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80 || (s[i + 3] & 0xC0) != 0x80) return false;
+            if ((c == 0xF0 && s[i + 1] < 0x90) || (c == 0xF4 && s[i + 1] >= 0x90)) return false;
+            i += 4;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
 static Regex *compile_(Value pat, const char *fn) {
     static Regex *last; /* the same pattern as the previous call (a loop): no hashing */
     pat = S(pat);
     if (last && last->klen == pat.len && memcmp(last->key, pat.s->data, pat.len) == 0) return last;
-    uint64_t h = hashb(pat.s->data, pat.len) % CACHE_SIZE;
-    Regex *c = cache[h];
-    if (c && c->klen == pat.len && memcmp(c->key, pat.s->data, pat.len) == 0) return last = c;
+    size_t set = (size_t)(hashb(pat.s->data, pat.len) % (CACHE_SIZE / CACHE_WAYS)) * CACHE_WAYS, h = set;
+    for (size_t k = set; k < set + CACHE_WAYS; k++) {
+        Regex *c = cache[k];
+        if (c && c->klen == pat.len && memcmp(c->key, pat.s->data, pat.len) == 0) {
+            cache_used[k] = ++cache_clock;
+            return last = c;
+        }
+        if (!c) { h = k; break; }                        /* a free slot (the set fills up from its start) */
+        if (cache_used[k] < cache_used[h]) h = k;         /* else: the least recently used */
+    }
+    Regex *c;
 
     const char *p = pat.s->data;
     size_t n = pat.len, i = 0;
@@ -141,12 +382,17 @@ static Regex *compile_(Value pat, const char *fn) {
         uint32_t idx = (uint32_t)e[0] << 8 | e[1];
         if (idx <= c->ncap) c->names[idx] = strdup((const char *)e + 2);
     }
-    if (cache[h]) { /* replace the old entry (simple cache) */ }
+    analyze_simple(c, p + start, plen, opts);
     cache[h] = c;
+    cache_used[h] = ++cache_clock;
     return last = c;
 }
 
-typedef struct { pcre2_match_data *md; PCRE2_SIZE *ov; int rc; } Match;
+/* utf: the subject's UTF-8 validity, checked once per subject (0 not yet, 1 valid, 2 invalid). PCRE2 checks the
+ * rest of the subject from the start offset on every call, which made preg_match_all/preg_replace/preg_split with
+ * /u quadratic in the subject length; once the subject is known to be valid, later calls skip the check (as PHP
+ * does) and can use the JIT directly. sov: the ovector of a fast-path match. */
+typedef struct { pcre2_match_data *md; PCRE2_SIZE *ov; int rc; int utf; PCRE2_SIZE sov[2]; } Match;
 
 /* one JIT stack for all matches (like PHP: 32 KB growing to 192 KB). Without it pcre2 puts a 32 KB stack on the
  * machine stack for every match, which costs time and fails on patterns that need more */
@@ -180,14 +426,25 @@ static pcre2_match_data *shared_md(Regex *re) {
 }
 
 static int run(Regex *re, Value subj, size_t off, uint32_t opts, Match *m) {
+    /* trusted: no UTF-8 check needed (a /u pattern on a subject already found valid, from a character boundary;
+     * an invalid subject or offset goes through pcre2_match, which reports the error) */
+    bool trusted = true;
+    if (re->utf) {
+        if (!m->utf) m->utf = utf8_valid((const unsigned char *)subj.s->data, subj.len) ? 1 : 2;
+        trusted = m->utf == 1 && (off >= subj.len || ((unsigned char)subj.s->data[off] & 0xC0) != 0x80);
+    }
+    if (re->simple && trusted && !(opts & PCRE2_ANCHORED)) {
+        m->ov = m->sov;
+        return m->rc = run_simple(re, subj.s->data, subj.len, off, m->sov);
+    }
     if (!m->md) m->md = pcre2_match_data_create_from_pattern(re->code, NULL);
-    /* pcre2_jit_match skips pcre2_match's checks; UTF patterns keep pcre2_match for its UTF-8 validation, and
-     * PCRE2_ANCHORED (retry after an empty match) is not a JIT match option */
+    /* pcre2_jit_match skips pcre2_match's checks (so only for trusted subjects); PCRE2_ANCHORED (retry after an
+     * empty match) is not a JIT match option */
     pcre2_match_context *ctx = match_ctx();
-    if (re->jit && !re->utf && !(opts & PCRE2_ANCHORED))
+    if (re->jit && trusted && !(opts & PCRE2_ANCHORED))
         m->rc = pcre2_jit_match(re->code, (PCRE2_SPTR)subj.s->data, subj.len, off, opts, m->md, ctx);
     else
-        m->rc = pcre2_match(re->code, (PCRE2_SPTR)subj.s->data, subj.len, off, opts, m->md, ctx);
+        m->rc = pcre2_match(re->code, (PCRE2_SPTR)subj.s->data, subj.len, off, opts | (trusted && re->utf ? PCRE2_NO_UTF_CHECK : 0), m->md, ctx);
     m->ov = pcre2_get_ovector_pointer(m->md);
     if (m->rc < -1) {
         preg_err = m->rc == PCRE2_ERROR_MATCHLIMIT ? 2 : m->rc == PCRE2_ERROR_DEPTHLIMIT ? 3 : m->rc == PCRE2_ERROR_BADUTFOFFSET ? 5
@@ -243,10 +500,11 @@ PHPN_BUILTIN_REF(preg_match) {
     int64_t flags = argc > 2 ? phpn_to_int(argv[2]) : 0;
     int64_t off = argc > 3 ? phpn_to_int(argv[3]) : 0;
     if (off < 0) { off += subj.len; if (off < 0) off = 0; }
-    if (off > (int64_t)subj.len) { phpn_assign(ref, phpn_arr(1)); return phpn_bool(false); }
+    if (off > (int64_t)subj.len) { if (ref) phpn_assign(ref, phpn_arr(1)); return phpn_bool(false); }
     Match m = {shared_md(re), NULL, 0};
     int rc = run(re, subj, (size_t)off, 0, &m);
-    if (rc == -2) return phpn_bool(false);
+    if (rc == -2) { if (ref) phpn_assign(ref, phpn_arr(1)); return phpn_bool(false); } /* like PHP: $matches = [] */
+    if (!ref) return phpn_int(rc >= 0); /* preg_match($p, $s) without $matches (ref is NULL): no array to build */
     if (rc < 0) { phpn_assign(ref, phpn_arr(1)); return phpn_int(0); }
     phpn_assign(ref, match_array(re, subj, &m, flags));
     return phpn_int(1);
@@ -260,7 +518,8 @@ PHPN_BUILTIN_REF(preg_match_all) {
     bool set_order = flags & PREG_SET_ORDER;
     int64_t off = argc > 3 ? phpn_to_int(argv[3]) : 0;
     Match m = {shared_md(re), NULL, 0};
-    Value result = phpn_arr(8);
+    if (!ref) set_order = true; /* only counting: set order without building the match arrays */
+    Value result = ref ? phpn_arr(8) : PHPN_NULL;
     /* PATTERN_ORDER: an array per group (gnamed/gnum: those arrays, filled directly; nothing else holds them meanwhile) */
     PArr *gsmall[2 * 16], **gnamed = NULL, **gnum = NULL;
     if (!set_order) {
@@ -277,12 +536,14 @@ PHPN_BUILTIN_REF(preg_match_all) {
     size_t pos = (size_t)(off < 0 ? 0 : off);
     int64_t count = 0;
     uint32_t extra = 0;
+    bool failed = false;
     while (pos <= subj.len) {
         int rc = run(re, subj, pos, extra, &m);
         if (rc == PCRE2_ERROR_NOMATCH && extra) { extra = 0; pos = advance(re, subj, pos); continue; }
-        if (rc < 0) break;
+        if (rc < 0) { failed = rc == -2; break; }
         count++;
-        if (set_order) {
+        if (!ref) {
+        } else if (set_order) {
             phpn_arr_push(result.a, match_array(re, subj, &m, flags));
         } else {
             for (uint32_t g = 0; g <= re->ncap; g++) {
@@ -297,8 +558,8 @@ PHPN_BUILTIN_REF(preg_match_all) {
         if (pos >= subj.len && e == s && extra) break;
     }
     if (gnamed && gnamed != gsmall) free(gnamed);
-    phpn_assign(ref, result);
-    return phpn_int(count);
+    if (ref) phpn_assign(ref, result);
+    return failed ? phpn_bool(false) : phpn_int(count);
 }
 
 /* replacement string: $1, ${1}, \1 */
@@ -342,6 +603,7 @@ static Value replace_one(Regex *re, Value subj, Value rep, PCallable *cb, int64_
     size_t pos = 0, last = 0;
     uint32_t extra = 0;
     int64_t done = 0;
+    bool failed = false;
     while (pos <= subj.len && (limit < 0 || done < limit)) {
         int rc = run(re, subj, pos, extra, &m);
         if (rc == PCRE2_ERROR_NOMATCH && extra) {
@@ -349,7 +611,7 @@ static Value replace_one(Regex *re, Value subj, Value rep, PCallable *cb, int64_
             pos = advance(re, subj, pos);
             continue;
         }
-        if (rc < 0) break;
+        if (rc < 0) { failed = rc == -2; break; }
         size_t s = m.ov[0], e = m.ov[1];
         phpn_str_append_own(&out, subj.s->data + last, s - last);
         if (cb) {
@@ -367,6 +629,7 @@ static Value replace_one(Regex *re, Value subj, Value rep, PCallable *cb, int64_
         if (own_cb_md || !re->cb_md) { if (re->cb_md) pcre2_match_data_free(re->cb_md); re->cb_md = m.md; }
         else pcre2_match_data_free(m.md);
     }
+    if (failed) return PHPN_NULL; /* like PHP: null for a matching error (bad UTF-8, backtrack limit) */
     if (count) *count += done;
     if (done == 0) return subj;
     phpn_str_append_own(&out, subj.s->data + last, subj.len - last);
@@ -391,6 +654,7 @@ static Value replace_subject(Value pats, Value reps, PCallable *cb, Value subj, 
             }
             ri++;
             subj = replace_one(re, subj, rep, cb, limit, &preg_count);
+            if (subj.t == T_NULL) return subj;
         }
         return subj;
     }
@@ -407,7 +671,10 @@ PHPN_BUILTIN(preg_replace) {
     int64_t limit = argc > 3 && argv[3].t != T_NULL ? phpn_to_int(argv[3]) : -1;
     if (argv[2].t == T_ARRAY) {
         Value r = phpn_arr(argv[2].a->count);
-        FOREACH(argv[2].a, e) phpn_arr_set(r.a, e->key, replace_subject(argv[0], argv[1], NULL, e->val, limit, "preg_replace"));
+        FOREACH(argv[2].a, e) {
+            Value v = replace_subject(argv[0], argv[1], NULL, e->val, limit, "preg_replace");
+            if (v.t != T_NULL) phpn_arr_set(r.a, e->key, v); /* PHP leaves out subjects that failed */
+        }
         return r;
     }
     return replace_subject(argv[0], argv[1], NULL, argv[2], limit, "preg_replace");
@@ -421,7 +688,10 @@ PHPN_BUILTIN(preg_replace_callback) {
     int64_t limit = argc > 3 && argv[3].t != T_NULL ? phpn_to_int(argv[3]) : -1;
     if (argv[2].t == T_ARRAY) {
         Value r = phpn_arr(argv[2].a->count);
-        FOREACH(argv[2].a, e) phpn_arr_set(r.a, e->key, replace_subject(argv[0], PHPN_NULL, &cb, e->val, limit, "preg_replace_callback"));
+        FOREACH(argv[2].a, e) {
+            Value v = replace_subject(argv[0], PHPN_NULL, &cb, e->val, limit, "preg_replace_callback");
+            if (v.t != T_NULL) phpn_arr_set(r.a, e->key, v);
+        }
         return r;
     }
     return replace_subject(argv[0], PHPN_NULL, &cb, argv[2], limit, "preg_replace_callback");
@@ -450,6 +720,7 @@ PHPN_BUILTIN(preg_split) {
     while (pos <= subj.len) {
         if (limit > 0 && (int64_t)r.a->count >= limit - 1) break;
         int rc = run(re, subj, pos, 0, &m);
+        if (rc == -2) return phpn_bool(false); /* a matching error (bad UTF-8, backtrack limit), like PHP */
         if (rc < 0) break;
         size_t s = m.ov[0], e = m.ov[1];
         if (e == s) {
@@ -495,7 +766,9 @@ PHPN_BUILTIN(preg_grep) {
     Value r = phpn_arr(8);
     Match m = {shared_md(re), NULL, 0};
     FOREACH(argv[1].a, e) {
+        m.utf = 0; /* a new subject */
         int rc = run(re, S(e->val), 0, 0, &m);
+        if (rc == -2) break; /* a matching error: PHP stops there */
         if ((rc >= 0) != invert) phpn_arr_set(r.a, e->key, phpn_copy(e->val));
     }
     return r;
