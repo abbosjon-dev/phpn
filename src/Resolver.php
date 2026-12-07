@@ -310,6 +310,10 @@ final class IncludeExpander
                 $node->$k = $this->expand($v, $dir, $file, $stack);
             }
         }
+        if ($node instanceof A\Call && strtolower($node->fallback ?? $node->name) === 'eval' && count($node->args) === 1
+            && !$node->args[0]->unpack) {
+            return $this->expandEval($node, $file);
+        }
         if (!$node instanceof A\Include_) {
             return $node;
         }
@@ -334,14 +338,8 @@ final class IncludeExpander
         }
         try {
             $rel = $this->evalPath($node->path, $file);
-        } catch (CompileError $e) {
-            if ($this->lenient === null || !($this->lenient)(realpath($file) ?: $file)) {
-                throw $e;
-            }
-            $t = new A\Throw_(new A\New_('Error', [new A\Arg(new A\StrLit("{$node->kind}: the path is computed at run time, which a phpn build does not support"))]));
-            self::setFileIdx($t, $node->fileIdx);
-            $t->line = $node->line;
-            return $t;
+        } catch (CompileError) {
+            return $this->dynamicInclude($node, $dir, $file);
         }
         if (preg_match('#(^|/)vendor/autoload\.php$#', $rel)) {
             // Composer's runtime autoloader: phpn resolves package classes at compile time instead (Packages)
@@ -378,6 +376,261 @@ final class IncludeExpander
         $b->line = $node->line;
         $b->fileIdx = $node->fileIdx;
         return $b;
+    }
+
+    /** @var array<string, true> files a dynamic include may load at run time (real paths), compiled as IncludeUnits */
+    public array $dynFiles = [];
+    /** @var string[] build notes: dynamic includes in the program's own code that matched no file */
+    public array $notes = [];
+    /** directories a search never descends into (besides hidden ones) */
+    private const SKIP_DIRS = ['vendor', 'node_modules'];
+
+    /** parses PHP source text (set by the Driver; used for eval code) */
+    public ?\Closure $parseString = null;
+
+    /** the once-flag number of a file (shared by include_once/require_once sites and the file's IncludeUnit) */
+    public function onceId(string $real): int
+    {
+        return $this->onceIds[$real] ??= count($this->onceIds) + 1;
+    }
+
+    /**
+     * include/require with a path computed at run time. The files it can load are found at compile time: the path
+     * expression becomes a pattern (`__DIR__ . "/lang/$x.php"` → <dir>/lang/*.php, where * may span directories) and
+     * the files matching it are compiled in as IncludeUnits; files listed in phpn.json (extra.phpn.include) are added
+     * by the Driver. At run time the path is looked up among them.
+     */
+    private function dynamicInclude(A\Include_ $node, string $dir, string $file): A\Expr
+    {
+        $parts = $this->pathPattern($node->path);
+        $found = $parts !== null ? $this->patternFiles($parts, $dir) : [];
+        foreach ($found as $f) {
+            $this->dynFiles[$f] = true;
+        }
+        if ($found === [] && ($this->lenient === null || !($this->lenient)(realpath($file) ?: $file))) {
+            $this->notes[] = "$file:{$node->line}: {$node->kind} with a path computed at run time matched no file at build time"
+                . ' (list the files in phpn.json "extra": {"phpn": {"include": [...]}})';
+        }
+        $d = new A\DynInclude($node->path, $node->kind);
+        $d->line = $node->line;
+        $d->fileIdx = $node->fileIdx;
+        return $d;
+    }
+
+    /**
+     * eval($code): a string known at compile time is compiled in place (like an include of that code, sharing the
+     * variables); any other code is looked up at run time among the eval units the build compiled in (DynEval).
+     */
+    private function expandEval(A\Call $node, string $file): A\Expr
+    {
+        try {
+            $code = $this->evalPath($node->args[0]->value, $file);
+        } catch (CompileError) {
+            $d = new A\DynEval($node->args[0]->value);
+            $d->line = $node->line;
+            $d->fileIdx = $node->fileIdx;
+            return $d;
+        }
+        try {
+            $stmts = $this->parseEvalCode($code);
+            self::setFileIdx($stmts, $node->fileIdx);
+            self::setLine($stmts, $node->line);
+            $stmts = $this->expand($stmts, dirname(realpath($file) ?: $file), $file, []);
+            $b = new A\IncludeBlock($stmts, null, $file, false, true);
+        } catch (CompileError $e) {
+            // PHP throws ParseError when the eval runs
+            $b = new A\Throw_(new A\New_('ParseError', [new A\Arg(new A\StrLit($e->getMessage()))]));
+            self::setFileIdx($b, $node->fileIdx);
+        }
+        $b->line = $node->line;
+        $b->fileIdx = $node->fileIdx;
+        return $b;
+    }
+
+    /** parses PHP code given to eval() (it starts in PHP mode) and resolves its names (the global namespace) */
+    public function parseEvalCode(string $code): array
+    {
+        if ($this->parseString === null) {
+            throw new CompileError('eval(): the code cannot be parsed here');
+        }
+        return (new NameResolver("eval()'d code"))->resolve(($this->parseString)('<?php ' . $code));
+    }
+
+    private static function setLine(mixed $node, int $line): void
+    {
+        if (is_array($node)) {
+            foreach ($node as $n) {
+                self::setLine($n, $line);
+            }
+            return;
+        }
+        if ($node instanceof A\Node) {
+            // eval()'d code counts its own lines; inside the program the line of the eval() call is the useful one
+            $node->line = $line;
+            foreach (get_object_vars($node) as $v) {
+                if (is_array($v) || $v instanceof A\Node) {
+                    self::setLine($v, $line);
+                }
+            }
+        }
+    }
+
+    /**
+     * the include path as a pattern: literal strings, null for a part computed at run time
+     * @return ?list<?string> null when nothing is known
+     */
+    private function pathPattern(A\Expr $e): ?array
+    {
+        if ($e instanceof A\StrLit) {
+            return [$e->value];
+        }
+        if ($e instanceof A\Binary && $e->op === '.') {
+            return array_merge($this->pathPattern($e->left) ?? [null], $this->pathPattern($e->right) ?? [null]);
+        }
+        if ($e instanceof A\Interp) {
+            $out = [];
+            foreach ($e->parts as $p) {
+                $out = array_merge($out, $this->pathPattern($p) ?? [null]);
+            }
+            return $out;
+        }
+        if ($e instanceof A\Call && $e->args && in_array(strtolower($e->fallback ?? $e->name), ['dirname', 'sprintf'], true)) {
+            try {
+                return [$this->evalPath($e, '')];
+            } catch (CompileError) {
+            }
+            if (strtolower($e->fallback ?? $e->name) === 'sprintf' && $e->args[0]->value instanceof A\StrLit) {
+                // sprintf('%s/lang/%s.php', ...): the literal parts of the format
+                $out = [];
+                foreach (preg_split('/%(?:\d+\$)?[-+ 0\'#]*\d*(?:\.\d+)?[bcdeEfFgGosuxX]/', $e->args[0]->value->value) as $i => $lit) {
+                    if ($i > 0) {
+                        $out[] = null;
+                    }
+                    $out[] = str_replace('%%', '%', $lit);
+                }
+                return $out;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * files matching a path pattern: the literal text up to the first unknown part names the directory to search
+     * (relative to the including file's directory); an unknown part matches any text, "/" included
+     * @param list<?string> $parts
+     * @return string[] real paths
+     */
+    private function patternFiles(array $parts, string $dir): array
+    {
+        $prefix = '';
+        foreach ($parts as $p) {
+            if ($p === null) {
+                break;
+            }
+            $prefix .= $p;
+        }
+        if (!in_array(null, $parts, true) || !str_contains($prefix, '/')) {
+            return []; // nothing known about the directory
+        }
+        if ($prefix[0] !== '/' && !preg_match('#^[A-Za-z]:[\\\\/]#', $prefix)) {
+            $prefix = $dir . '/' . $prefix;
+            $parts = array_merge([$dir . '/'], $parts);
+        }
+        $base = substr($prefix, 0, (int)strrpos($prefix, '/'));
+        $real = realpath($base);
+        if ($real === false || !is_dir($real) || substr_count(trim($real, '/'), '/') < 1) {
+            return []; // a missing directory, or the file system root
+        }
+        $re = '';
+        foreach ($parts as $p) {
+            $re .= $p === null ? '.*' : preg_quote($p, '#');
+        }
+        $last = end($parts);
+        $anyExt = $last === null || !preg_match('/\.\w+$/', $last);
+        $out = [];
+        foreach (self::walk($real, $base) as [$path, $shown]) {
+            if (preg_match("#^$re\$#s", $shown) && (!$anyExt || preg_match('/\.(php|inc|phtml)$/', $path))) {
+                $out[] = $path;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * files under $dir, recursively (hidden, vendor/ and node_modules/ directories skipped; at most 5000)
+     * @return list<array{0: string, 1: string}> [real path, the path with $shownBase in place of $dir]
+     */
+    public static function walk(string $dir, ?string $shownBase = null, int $depth = 0, int &$count = 0): array
+    {
+        $entries = $depth > 12 ? false : @scandir($dir);
+        if ($entries === false) {
+            return [];
+        }
+        $out = [];
+        foreach ($entries as $e) {
+            if ($e[0] === '.' || $count >= 5000) {
+                continue;
+            }
+            $path = "$dir/$e";
+            $shown = ($shownBase ?? $dir) . "/$e";
+            if (is_dir($path)) {
+                if (!in_array($e, self::SKIP_DIRS, true)) {
+                    array_push($out, ...self::walk($path, $shown, $depth + 1, $count));
+                }
+            } elseif (is_file($path)) {
+                $count++;
+                $out[] = [realpath($path) ?: $path, $shown];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * files matching an absolute glob: * and ? stay within a directory, a "**" directory spans any depth,
+     * {a,b} are alternatives
+     * @return string[] real paths
+     */
+    public static function globFiles(string $pattern): array
+    {
+        $first = strcspn($pattern, '*?{');
+        if ($first === strlen($pattern)) {
+            return is_file($pattern) ? [realpath($pattern) ?: $pattern] : [];
+        }
+        $base = substr($pattern, 0, (int)strrpos(substr($pattern, 0, $first), '/'));
+        if (!is_dir($base)) {
+            return [];
+        }
+        $re = '';
+        $depth = 0;
+        $n = strlen($pattern);
+        for ($i = 0; $i < $n; $i++) {
+            $c = $pattern[$i];
+            if (substr($pattern, $i, 3) === '**/') {
+                $re .= '(?:.*/)?';
+                $i += 2;
+            } elseif ($c === '*') {
+                $re .= '[^/]*';
+            } elseif ($c === '?') {
+                $re .= '[^/]';
+            } elseif ($c === '{') {
+                $re .= '(?:';
+                $depth++;
+            } elseif ($c === '}' && $depth > 0) {
+                $re .= ')';
+                $depth--;
+            } elseif ($c === ',' && $depth > 0) {
+                $re .= '|';
+            } else {
+                $re .= preg_quote($c, '#');
+            }
+        }
+        $out = [];
+        foreach (self::walk($base) as [$path, $shown]) {
+            if (preg_match("#^$re\$#", $shown)) {
+                $out[] = $path;
+            }
+        }
+        return $out;
     }
 
     /** the include path must be computable at compile time */

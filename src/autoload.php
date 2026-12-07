@@ -22,6 +22,7 @@ require_once __DIR__ . '/Dialect/Bootstrap.php';
 require_once __DIR__ . '/Dialect/Tpl.php';
 require_once __DIR__ . '/Dialect/Styles.php';
 require_once __DIR__ . '/Packages.php';
+require_once __DIR__ . '/BuildHooks.php';
 require_once __DIR__ . '/Pkg/Semver.php';
 require_once __DIR__ . '/Pkg/Repository.php';
 require_once __DIR__ . '/Pkg/Solver.php';

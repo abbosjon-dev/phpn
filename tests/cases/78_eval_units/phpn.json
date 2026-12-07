@@ -1,0 +1,8 @@
+{
+    "name": "test/eval-units",
+    "extra": {
+        "phpn": {
+            "eval": "eval_codes.php"
+        }
+    }
+}

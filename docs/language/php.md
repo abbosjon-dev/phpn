@@ -22,7 +22,7 @@ and the outputs are compared byte for byte.
 | Traits | `use A, B { A::f insteadof B; B::f as g; }`, abstract/static methods |
 | Enums | pure and backed, `cases()`, `from()`, `tryFrom()`, methods, interfaces |
 | Generators | `yield`, `yield k => v`, `yield from`, `send()`, `throw()`, `getReturn()` |
-| Files | `include/require(_once)` are resolved at compile time; the `return` value works |
+| Files | `include/require(_once)` are resolved at compile time; the `return` value works; computed paths and `eval()` work for code compiled in at build time ([eval() and dynamic include](eval-include.md)) |
 
 ## Type checks
 

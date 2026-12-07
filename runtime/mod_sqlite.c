@@ -14,6 +14,20 @@ static size_t n_dbs, cap_dbs;
 static sqlite3_stmt **stmts;
 static size_t n_stmts, cap_stmts;
 
+/* statements a destructor finalized while their connection held an error: sqlite3_finalize() would reset that
+ * error before PDO reads it (a GC can run a destructor between the failing call and the error read) */
+static sqlite3_stmt **pending;
+static size_t n_pending, cap_pending;
+
+static void flush_pending(sqlite3 *db) {
+    size_t k = 0;
+    for (size_t i = 0; i < n_pending; i++) {
+        if (!db || sqlite3_db_handle(pending[i]) == db) sqlite3_finalize(pending[i]);
+        else pending[k++] = pending[i];
+    }
+    n_pending = k;
+}
+
 static size_t add_ptr(void ***arr, size_t *n, size_t *cap, void *p) {
     for (size_t i = 0; i < *n; i++) if (!(*arr)[i]) { (*arr)[i] = p; return i + 1; }
     if (*n == *cap) { *cap = *cap ? *cap * 2 : 16; *arr = realloc(*arr, *cap * sizeof(void *)); }
@@ -65,6 +79,7 @@ PHPN_BUILTIN(__sqlite_close) {
     (void)self_; (void)argc;
     int64_t i = phpn_to_int(ARG(0));
     if (i >= 1 && (size_t)i <= n_dbs && dbs[i - 1]) {
+        flush_pending(dbs[i - 1]);
         sqlite3_close_v2(dbs[i - 1]);
         dbs[i - 1] = NULL;
     }
@@ -75,6 +90,7 @@ PHPN_BUILTIN(__sqlite_close) {
 PHPN_BUILTIN(__sqlite_exec) {
     (void)self_; (void)argc;
     sqlite3 *db = db_arg(ARG(0));
+    flush_pending(db);
     int before = sqlite3_total_changes(db);
     if (sqlite3_exec(db, cstr(ARG(1)), NULL, NULL, NULL) != SQLITE_OK) return phpn_bool(false);
     (void)before;
@@ -84,6 +100,7 @@ PHPN_BUILTIN(__sqlite_exec) {
 PHPN_BUILTIN(__sqlite_prepare) {
     (void)self_; (void)argc;
     sqlite3 *db = db_arg(ARG(0));
+    flush_pending(db);
     Value sql = S(ARG(1));
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db, sql.s->data, (int)sql.len, &st, NULL) != SQLITE_OK) return phpn_bool(false);
@@ -172,8 +189,17 @@ PHPN_BUILTIN(__sqlite_finalize) {
     (void)self_; (void)argc;
     int64_t i = phpn_to_int(ARG(0));
     if (i >= 1 && (size_t)i <= n_stmts && stmts[i - 1]) {
-        sqlite3_finalize(stmts[i - 1]);
+        sqlite3_stmt *st = stmts[i - 1];
         stmts[i - 1] = NULL;
+        if (sqlite3_errcode(sqlite3_db_handle(st)) != SQLITE_OK) {
+            if (n_pending == cap_pending) {
+                cap_pending = cap_pending ? cap_pending * 2 : 8;
+                pending = realloc(pending, cap_pending * sizeof *pending);
+            }
+            pending[n_pending++] = st;
+        } else {
+            sqlite3_finalize(st);
+        }
     }
     return PHPN_NULL;
 }

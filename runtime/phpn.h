@@ -428,6 +428,24 @@ Value phpn_closure_from_callable(Value callable);
 /* variadic by-reference parameter (&...$vars): written back to the caller's variables when the function returns */
 typedef struct { Value *arr; int argc; Value *argv; int from; } PhpnVarRefs;
 Value *phpn_varvar(Value name, int n, const char *const *names, Value **ptrs, bool write);
+/* the variables of a scope, for code that runs in it: a file loaded by a dynamic include, eval() code */
+typedef struct PhpnScope { int n; const char *const *names; Value **ptrs; Value self; } PhpnScope;
+typedef Value (*PUnitFn)(PhpnScope *sc);
+/* generated: files compiled in for dynamic includes (by real path) and eval() code compiled in at build time */
+typedef struct { const char *path; PUnitFn fn; bool *once; } PIncEntry;
+typedef struct { const char *code; uint32_t len; PUnitFn fn; const char *skel; uint32_t skel_len; const char *const *classes; int n_classes; } PEvalEntry;
+extern const PIncEntry phpn_inc_table[];
+extern const int phpn_inc_table_len;
+extern const PEvalEntry phpn_eval_table[];
+extern const int phpn_eval_table_len;
+Value *phpn_scope_var(PhpnScope *sc, const char *name);
+Value phpn_scope_this(PhpnScope *sc);
+Value phpn_include_dyn(Value path, int kind, const char *from, PhpnScope *sc);
+Value phpn_eval_dyn(Value code, PhpnScope *sc);
+Value phpn_extract(Value arr, Value flags, Value prefix, PhpnScope *sc);
+Value phpn_const_blob(const char *p, size_t n);
+bool phpn_inc_compiled(const char *path, size_t len);
+void phpn_class_alias_add(const char *name, size_t len, PClass *cls);
 Value phpn_closure_rebind(Value cl, Value newThis, Value newScope, bool hasScope);
 Value phpn_closure_this(PClosure *self);
 void phpn_varrefs_writeback(PhpnVarRefs *r);

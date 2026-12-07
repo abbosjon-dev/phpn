@@ -810,7 +810,22 @@ Value phpn_dim_assign_slow(Value *base, Value key, Value v, bool append) {
     return phpn_assign(append ? phpn_dim_append_w(base) : phpn_dim_w(base, key), v);
 }
 
+/* $weakMap[$obj][] = v, $weakMap[$obj]['k'] = v: PHP's WeakMap hands out the slot of the value (lib/weak.php keeps
+   the values in its private $values array, by object id) */
+static Value *weakmap_slot(Value *base, Value key) {
+    if (base->t != T_OBJECT || strcmp(base->o->cls->name, "WeakMap") != 0 || key.t != T_OBJECT) return NULL;
+    Value *vals = phpn_prop_w(*base, "values", 6, NULL, base->o->cls);
+    if (vals->t != T_ARRAY || !phpn_arr_lookup(vals->a, phpn_int(key.o->id))) {
+        aa_call(*base, "offsetGet", 1, &key); /* throws "Object ... not contained in WeakMap", as PHP does */
+        return NULL;
+    }
+    phpn_sep(vals);
+    return phpn_arr_slot(vals->a, phpn_int(key.o->id));
+}
+
 Value *phpn_dim_w_slow(Value *base, Value key) {
+    Value *wm = weakmap_slot(base, key);
+    if (wm) return wm;
     make_writable_array(base);
     return phpn_arr_slot(base->a, phpn_key_norm(key));
 }

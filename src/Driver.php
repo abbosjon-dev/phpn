@@ -525,10 +525,12 @@ final class Driver
             throw new CompileError("$file: .tpl is a template, not an entry file. App: main.php (new Phpn\\App), server: server.php (new Phpn\\Server)");
         }
         $exp = new IncludeExpander(fn (string $f) => $this->parseFile($f));
+        $exp->parseString = fn (string $src) => (new Parser((new Lexer($src, "eval()'d code"))->tokenize(), "eval()'d code"))->parseProgram();
         $boot = $this->bootstrap($exp, $file);
         $ast = array_merge($boot, $exp->load($file));
         $prelude = $exp->load($this->root . '/src/prelude.php');
         $ast = $this->autoload($exp, $file, $ast, $prelude);
+        $ast = $this->includeUnits($exp, $file, $ast, $prelude);
         // Modules: if used in the source, the PHP library is added and the C part/libraries are linked
         $this->modules = [];
         $text = '';
@@ -636,6 +638,120 @@ final class Driver
             }
         }
         return $c;
+    }
+
+    /**
+     * Files that dynamic includes may load and code that eval() may run, compiled in as IncludeUnits (separate
+     * functions that share the caller's variables; looked up by path / by code at run time):
+     *  - files matching the pattern of a dynamic include path (IncludeExpander::dynamicInclude)
+     *  - globs from phpn.json / composer.json "extra": {"phpn": {"include": [...]}} and the built-in package hints
+     *  - eval code from the build hooks (twig templates compiled at build time, "extra": {"phpn": {"eval": "file.php"}})
+     * Loading a unit can autoload more classes and find more dynamic includes, so this repeats until nothing is new.
+     */
+    private function includeUnits(IncludeExpander $exp, string $file, array $ast, array $prelude): array
+    {
+        $pk = Packages::forFile($file);
+        foreach ($pk->includeGlobs() as $g) {
+            foreach (IncludeExpander::globFiles($g) as $f) {
+                $exp->dynFiles[$f] = true;
+            }
+        }
+        $declared = [];
+        $collect = function (mixed $node) use (&$collect, &$declared): void {
+            if (is_array($node)) {
+                array_walk($node, $collect);
+                return;
+            }
+            if ($node instanceof A\ClassDecl) {
+                $declared[strtolower($node->name)][spl_object_id($node)] = true;
+            }
+            if ($node instanceof A\Node) {
+                foreach (get_object_vars($node) as $v) {
+                    if (is_array($v) || $v instanceof A\Node) {
+                        $collect($v);
+                    }
+                }
+            }
+        };
+        $collect($prelude);
+        $collect($ast);
+        // a unit that declares a class the program already declares elsewhere cannot be loaded: it throws instead
+        $conflict = function (array $stmts) use (&$declared): ?string {
+            $mine = Packages::classDecls($stmts);
+            foreach ($mine as $lc => $_) {
+                $ids = $declared[$lc] ?? [];
+                $own = [];
+                $walk = function (mixed $n) use (&$walk, &$own, $lc): void {
+                    if (is_array($n)) {
+                        array_walk($n, $walk);
+                    } elseif ($n instanceof A\ClassDecl && strtolower($n->name) === $lc) {
+                        $own[spl_object_id($n)] = true;
+                    } elseif ($n instanceof A\Node) {
+                        foreach (get_object_vars($n) as $v) {
+                            if (is_array($v) || $v instanceof A\Node) {
+                                $walk($v);
+                            }
+                        }
+                    }
+                };
+                $walk($stmts);
+                if (array_diff_key($ids, $own)) {
+                    return "it declares class $lc, which the program already declares";
+                }
+            }
+            return null;
+        };
+        $units = [];
+        foreach (BuildHooks::evalSources($pk, $this->verbose) as $i => [$label, $code]) {
+            $idx = $exp->fileIndex($label);
+            $this->packageFiles[$label] = true; // generated code: what phpn cannot compile throws Error when run
+            try {
+                $stmts = $exp->parseEvalCode($code);
+                IncludeExpander::setFileIdx($stmts, $idx);
+                $err = $conflict($stmts);
+            } catch (CompileError $e) {
+                $stmts = [];
+                $err = $e->getMessage();
+            }
+            $u = new A\IncludeUnit($label, $err === null ? $stmts : [], null, $code, $err);
+            $u->fileIdx = $idx;
+            $units[] = $u;
+            $collect($u->stmts);
+        }
+        $entry = realpath($file) ?: $file;
+        $done = [$entry => true];
+        while (true) {
+            $new = [];
+            foreach (array_keys(array_diff_key($exp->dynFiles, $done)) as $f) {
+                $done[$f] = true;
+                try {
+                    $stmts = Packages::prune($exp->load($f));
+                    $err = $conflict($stmts);
+                } catch (CompileError $e) {
+                    $stmts = [];
+                    $err = $e->getMessage();
+                }
+                $u = new A\IncludeUnit($f, $err === null ? $stmts : [], $exp->onceId($f), null, $err);
+                $u->fileIdx = $exp->fileIndex($f);
+                $new[] = $u;
+                $collect($u->stmts);
+            }
+            if (!$new && !$units) {
+                break;
+            }
+            $ast = $this->autoload($exp, $file, array_merge($ast, $units, $new), $prelude);
+            $units = [];
+            if (!$new) {
+                break;
+            }
+        }
+        // a site whose own pattern matched nothing can still load files other sites or phpn.json listed
+        if ($exp->notes && ($this->verbose || count($done) === 1)) {
+            foreach (array_unique($exp->notes) as $n) {
+                fwrite(STDERR, "note: $n\n");
+            }
+        }
+        return $ast;
     }
 
     /**

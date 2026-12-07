@@ -438,6 +438,18 @@ class DateInterval
         }
         return $iv;
     }
+
+    public function __serialize(): array
+    {
+        return get_object_vars($this);
+    }
+
+    public function __unserialize(array $data): void
+    {
+        foreach ($data as $k => $v) {
+            $this->$k = $v;
+        }
+    }
 }
 
 class DatePeriod implements IteratorAggregate
