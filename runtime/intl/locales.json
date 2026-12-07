@@ -1,0 +1,127 @@
+{
+    "icu": "74.2",
+    "default": [
+        "en",
+        "en_GB",
+        "en_US_POSIX",
+        "uz",
+        "uz_Cyrl",
+        "ru",
+        "de",
+        "fr",
+        "es",
+        "tr",
+        "ar",
+        "ja",
+        "zh",
+        "en_US",
+        "uz_UZ",
+        "uz_Cyrl_UZ",
+        "ru_RU",
+        "de_DE",
+        "fr_FR",
+        "es_ES",
+        "tr_TR",
+        "ar_EG",
+        "ja_JP",
+        "zh_CN"
+    ],
+    "locales": {
+        "ar": {
+            "base": null,
+            "bytes": 40741
+        },
+        "ar_EG": {
+            "base": "ar",
+            "bytes": 241
+        },
+        "de": {
+            "base": null,
+            "bytes": 24031
+        },
+        "de_DE": {
+            "base": "de",
+            "bytes": 156
+        },
+        "en": {
+            "base": null,
+            "bytes": 22626
+        },
+        "en_GB": {
+            "base": "en",
+            "bytes": 6461
+        },
+        "en_US": {
+            "base": "en",
+            "bytes": 152
+        },
+        "en_US_POSIX": {
+            "base": "en_US",
+            "bytes": 231
+        },
+        "es": {
+            "base": null,
+            "bytes": 26460
+        },
+        "es_ES": {
+            "base": "es",
+            "bytes": 154
+        },
+        "fr": {
+            "base": null,
+            "bytes": 27245
+        },
+        "fr_FR": {
+            "base": "fr",
+            "bytes": 160
+        },
+        "ja": {
+            "base": null,
+            "bytes": 25384
+        },
+        "ja_JP": {
+            "base": "ja",
+            "bytes": 206
+        },
+        "ru": {
+            "base": null,
+            "bytes": 51447
+        },
+        "ru_RU": {
+            "base": "ru",
+            "bytes": 171
+        },
+        "tr": {
+            "base": null,
+            "bytes": 21847
+        },
+        "tr_TR": {
+            "base": "tr",
+            "bytes": 181
+        },
+        "uz": {
+            "base": null,
+            "bytes": 23009
+        },
+        "uz_Cyrl": {
+            "base": "uz",
+            "bytes": 27230
+        },
+        "uz_Cyrl_UZ": {
+            "base": "uz_Cyrl",
+            "bytes": 193
+        },
+        "uz_UZ": {
+            "base": "uz",
+            "bytes": 164
+        },
+        "zh": {
+            "base": null,
+            "bytes": 23821
+        },
+        "zh_CN": {
+            "base": "zh",
+            "bytes": 153
+        }
+    }
+}

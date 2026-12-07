@@ -172,6 +172,7 @@ final class Builtins
         'fetch_thread' => ['__fetch_thread_start' => [5, 5], '__fetch_thread_poll' => [1, 1], '__fetch_thread_cancel' => [1, 1]],
         'sign' => ['__phpn_sign' => [3, 3], '__phpn_verify' => [4, 4], '__phpn_p256' => [0, 1], '__phpn_ecdh' => [2, 2], '__phpn_aes_gcm' => [4, 4]],
         'notify' => ['notify' => [1, 3]],
+        'intl' => ['__intl_loc' => [1, 1], '__intl_locs' => [0, 0], '__intl_global' => [0, 0]],
         'push_client' => ['push_subscribe' => [0, 1], 'push_token' => [0, 0], 'push_platform' => [0, 0], '__push_poll' => [0, 0]],
         'tls' => ['__tls_connect' => [3, 4], '__tls_write' => [2, 2], '__tls_read' => [2, 2], '__tls_close' => [1, 1]],
         'pdo_sqlite' => [
