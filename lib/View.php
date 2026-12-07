@@ -6061,7 +6061,7 @@ final class Scaffold extends Node
 
 /**
  * {webview}, {video}, {map}: widgets backed by a native platform view where the backend has one (runtime/ui_pview.c:
- * the web: DOM elements over the canvas, Android: WebView / VideoView, iOS and macOS: WKWebView / AVPlayer), else
+ * the web: DOM elements over the canvas, Android: WebView / VideoView, iOS and macOS: WKWebView / AVPlayer / MKMapView), else
  * drawn by the renderer: a card with an "Open in browser" action (Linux, Windows), a poster with a play button.
  * The native view follows the widget's box every frame (layout, scrolling, the clip of scroll areas); under an open
  * dialog or sheet it is hidden, and it is destroyed when the widget is no longer drawn.
@@ -6376,8 +6376,8 @@ final class Video extends PlatformNode
 }
 
 /**
- * {map lat=41.31 lng=69.28 zoom=12 markers=$pins}: a slippy map drawn by the renderer on every platform (a platform
- * view too, so its box is recorded and a backend may show a native map). Tiles come from tiles= (a URL template,
+ * {map lat=41.31 lng=69.28 zoom=12 markers=$pins}: a slippy map drawn by the renderer (on iOS and macOS a
+ * native MapKit map: ui_mapkit.m, unless tiles= is given). Tiles come from tiles= (a URL template,
  * default the OpenStreetMap tile server) through Map::$tiles, the loader the app sets
  * (fn (string $url, \Closure $done) => ..., $done(?string $png)); a local template ("assets/tiles/{z}/{x}/{y}.png")
  * is read directly. Without tiles the map shows its grid, the markers and the coordinates.

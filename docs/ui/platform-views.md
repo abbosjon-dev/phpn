@@ -1,7 +1,7 @@
 # Platform views
 
 Most of a phpn app is drawn by phpn itself. A few things are better done by the operating system: a web page, a
-video. **Platform views** put a real OS view (a browser view, a video player) on top of the drawn surface, at
+video, a map. **Platform views** put a real OS view (a browser view, a video player) on top of the drawn surface, at
 the place and size the layout gives the widget. Where the platform has no such view, the widget draws a
 **fallback**: a placeholder with an action that opens the page or the file in the system browser or player.
 
@@ -56,7 +56,11 @@ something else (the view reloads).
 
 ### Map
 
-The map is drawn by phpn on every platform (Web Mercator, 256-pixel tiles): drag pans, the + / − buttons and a
+On iOS and macOS the map is a native MapKit map (`MKMapView`, Apple Maps data): the system's gestures, the markers
+as `MKMarkerAnnotationView`s (`label` as their title, `color` as their tint), and `on_move` / `on_marker` as below. A
+map with its own `tiles=` stays drawn by phpn there too.
+
+Everywhere else the map is drawn by phpn (Web Mercator, 256-pixel tiles): drag pans, the + / − buttons and a
 pinch zoom, a tap on a marker fires `on_marker`. Tiles are images from a URL template
 (`tiles="https://tile.example.com/{z}/{x}/{y}.png"`, the OpenStreetMap tile server by default):
 
@@ -78,8 +82,11 @@ Map::$tiles = function (string $url, \Closure $done): void {
 
 Without a loader (and for tiles that fail) the map shows its grid, the markers and the coordinates, as in the
 screenshot above. With OpenStreetMap tiles the map draws the attribution "© OpenStreetMap" in its corner; keep it when you
-use OpenStreetMap data. A native map (MapKit, Google Maps) is not used: the map is also recorded as a platform view
-of kind `map`, so a backend could show one later without changing apps.
+use OpenStreetMap data. On Android the map is drawn by phpn: Google Maps needs Play services and an API key.
+
+The `zoom` of a native map means the same as for the drawn one (a 256-point tile at zoom 0 shows the world), so the
+same attributes show the same area. A pan or a zoom by the user is reported with `on_move` and kept until the
+attributes change.
 
 ## Platforms
 
@@ -112,9 +119,10 @@ false, a row of a virtual list scrolled out of view.
 - **Overlays**: a native view is always above everything phpn draws. While a dialog, sheet, menu or date picker is
   open, the views below it are hidden (the widget draws a backdrop in its place); views inside the overlay stay
   visible.
-- **Input**: touches and clicks on a native view go to it (a web page scrolls itself). On Android the views are
-  not focusable, so the app keeps the keyboard and the back button: typing into a web page's form does not work
-  there yet.
+- **Input**: touches and clicks on a native view go to it (a web page scrolls itself). On Android a tap on a web
+  view gives it the keyboard focus (a text field in the page gets the soft keyboard and the typed keys); a tap on the
+  app's own UI or Back gives the focus back to the app (the first Back hides the keyboard, as usual). On iOS and
+  macOS the system moves the focus between the views.
 - **Events** from the views (`load`, `message`, `ended` …) are queued and handed to the app's event loop as
   `{type: "pview", id, event, data}`, which calls the widget's `on_*` callback.
 
@@ -133,15 +141,16 @@ pview 2 message {"hi":1}
 pview #1 webview @16,76 328x200 visible @16,76 328x200 {"url":"https://example.com/docs"}
 pview #2 webview @16,-22 328x120 visible @16,60 328x38 {"html":"<h1>Hello</h1><p>From PHP</p>"}
 pview #3 video @16,108 328x150 visible @16,108 328x150 hidden {"src":"https://example.com/media/intro.mp4",…}
-pview #4 map @16,268 328x200 clipped hidden {"lat":41.3111,"lng":69.2797,"zoom":12,"markers":2}
+pview #4 map @16,268 328x200 clipped hidden {"lat":41.3111,"lng":69.2797,"zoom":12,"markers":[{"lat":41.3111,"lng":69.2797,"label":"Tashkent"}]}
 ```
 
 Each line: the id, the kind, the box (`@x,y wxh`, logical pixels), the visible part (`clipped` when none is
 visible), `hidden` (under an overlay or clipped away), `native` (the backend shows it natively) and the attributes
 passed to the native view. Views are numbered in the order they were first drawn.
 
-`PHPN_UI_PVIEW_NATIVE=webview,video` makes the headless backend claim native views of those kinds (nothing is
-shown; the widget draws its backdrop instead of the fallback), to test an app's native path. `__ui_pviews()`
+`PHPN_UI_PVIEW_NATIVE=webview,video,map` makes the headless backend claim native views of those kinds (nothing is
+shown; the widget draws its backdrop instead of the fallback), to test an app's native path; `pview ID move
+{"lat":…,"lng":…,"zoom":…}` and `pview ID marker INDEX` are what a native map reports. `__ui_pviews()`
 returns the same records as arrays, and *Open in browser* prints `[ui] open url: …` instead of opening anything.
 `tests/cases/78_platform_views` covers layout, scrolling, clipping inside a `{scroll}`, overlays, events and the map.
 

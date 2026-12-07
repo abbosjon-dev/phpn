@@ -166,7 +166,10 @@ shot 23-pview-typed.png
 check "uiautomator dump: android.webkit.WebView in the focused window" ui_dump_has_webview 24-ui-focused.xml
 "$ADB" shell input keyevent KEYCODE_BACK
 check "Back: the keyboard hidden" wait_for 10 ime_hidden
-"$ADB" shell input keyevent KEYCODE_BACK
+sleep 1
+# (a second Back with the app focused would leave its root page: the app would close)
+check "Back: the web view still has the focus once the keyboard is down" popup_focused
+popup_focused && "$ADB" shell input keyevent KEYCODE_BACK
 check "Back again: the web view gave the focus back to the app ($(focus))" wait_for 10 app_focused
 check "Back again: the app is still running" running
 check "Back again: the web view is still shown" test "$("$ADB" shell dumpsys window windows 2>/dev/null | grep -c 'Window{[^}]*PopupWindow')" -ge 2

@@ -186,6 +186,11 @@ PHPN_BUILTIN(__ui_pviews) {
     return r;
 }
 
+void ui_pview_refresh(void) {
+    for (int i = 0; i < n_views; i++)
+        if (views[i].native && ui_pview_hooks.update) ui_pview_hooks.update(&views[i], UI_PV_RECT);
+}
+
 void ui_pview_close_all(void) {
     while (n_views > 0) drop(n_views - 1);
 }
