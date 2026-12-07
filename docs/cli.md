@@ -37,7 +37,7 @@
 | `phpn dev [-O1] [file.php]` | Rebuild on file change and restart while keeping state (`-O0` by default) → [Hot reload](tools/hot-reload.md) |
 | `phpn dev --target android [file.php] [--port 8100] [--lan] [--reinstall]` | Android: install a dev APK (adb), swap new builds into the running app while keeping state → [Hot reload](tools/hot-reload.md#android-phpn-dev-target-android) |
 | `phpn serve-web [dir] [--port 8000] [-o dist]` | Build for the browser, serve on localhost, rebuild and reload the page on change → [Hot reload](tools/hot-reload.md#browser-phpn-serve-web) |
-| `phpn playground [--port 8090] [--rate N] [--origin URL]` | Compile service for the browser playground: PHP source in, `.js` + `.wasm` out (sandboxed, rate-limited) → [Playground service](tools/playground.md) |
+| `phpn playground [--port 8090] [--rate N] [--origin URL] [--run]` | Playground service: PHP source in, `.js` + `.wasm` out; share links; with `--run` console programs run on the server (sandboxed, rate-limited, cached) → [Playground service](tools/playground.md) |
 | `phpn test [filter]` | Compile and run the project's `tests/*Test.php` → [Testing](tools/testing.md#project-tests-phpn-test) |
 | `phpn apk <file> -o app.apk` | Signed Android APK |
 | `phpn aab <file> -o app.aab [--release]` | App Bundle for Google Play (`--release`: upload key and versions from `phpn.json` required) → [App stores](deploy/stores.md#google-play-android-app-bundle) |
@@ -47,6 +47,7 @@
 | `phpn deploy:docker [server.php]` | `Dockerfile` (static scratch or distroless image) and `.dockerignore` → [Server deploy](deploy/server.md#docker) |
 | `phpn deploy:systemd [server.php]` | systemd service and socket units, env file, `install.sh` → [systemd](deploy/server.md#systemd-your-own-server) |
 | `phpn deploy:fly [server.php]` | `fly.toml` (and a `Dockerfile`) → [Fly.io](deploy/server.md#flyio) |
+| `phpn deploy:playground [-o DIR] [--domain D] [--origin URL] [--run]` | the playground service for a server: `docker-compose.yml` + `Caddyfile` (TLS), `.env`, `fly.toml` → [Deploying the playground](deploy/playground.md) |
 | `phpn deploy user@host [server.php] [--dry-run]` | Build, upload over SSH to `releases/<time>`, migrate, switch `current`, reload, health check with rollback → [phpn deploy](deploy/server.md#phpn-deploy-userhost) |
 | `phpn release:keygen` | Ed25519 key pair for update feeds → [Updates](deploy/updates.md) |
 | `phpn push:vapid` | VAPID key pair for Web Push (`Push::vapid()`, `push_subscribe()`) → [Push](server/push.md#web-push) |

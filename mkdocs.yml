@@ -127,6 +127,7 @@ nav:
       - Screenshots (every platform): platform-screenshots.md
   - Deploy:
       - Servers (Docker, systemd, SSH): deploy/server.md
+      - The playground service: deploy/playground.md
       - App stores and desktop packages: deploy/stores.md
       - Automatic updates: deploy/updates.md
   - Tools:

@@ -4,9 +4,14 @@ declare(strict_types=1);
 
 /**
  * phpn playground (src/Tools/Playground.php): compiles real and hostile programs through the sandbox and the HTTP
- * API, runs the results with node, and checks the limits. Needs emscripten (skipped without it) and node.
+ * API, runs the results with node (and through POST /api/run), and checks the limits (time, output, memory, source
+ * size, rate, queue, concurrency), the compile cache, shared snippets and the structured logs.
+ * Needs emscripten (skipped without it) and node.
  *
- *   php tests/playground.php
+ *   php tests/playground.php                       # everything, against services this test starts
+ *   php tests/playground.php --ui                  # + the browser checks (Playwright: tools/playground/screens.js)
+ *   php tests/playground.php --url http://127.0.0.1:8090   # the HTTP checks against a running service (Docker:
+ *                                                  #   started with --run; its rate limit should allow ~10/min)
  */
 
 require __DIR__ . '/../src/Tools/Playground.php';
@@ -14,13 +19,210 @@ require __DIR__ . '/../src/Tools/Playground.php';
 use Phpn\Tools\Playground;
 
 $root = dirname(__DIR__);
-$tmp = sys_get_temp_dir() . '/phpn-playground-test-' . getmypid();
+$tmp = sys_get_temp_dir() . '/phpn-playground-test-' . getmypid() . '-' . bin2hex(random_bytes(3));
 $failures = 0;
+$passed = 0;
+$args = array_slice($argv, 1);
+$ui = in_array('--ui', $args, true);
+$external = null;
+if (($i = array_search('--url', $args, true)) !== false) {
+    $external = rtrim((string)($args[$i + 1] ?? ''), '/');
+}
+
 function check(string $what, bool $ok, string $detail = ''): void
 {
-    global $failures;
+    global $failures, $passed;
     echo ($ok ? 'ok   ' : 'FAIL ') . $what . ($ok || $detail === '' ? '' : "\n  " . str_replace("\n", "\n  ", $detail)) . "\n";
-    $failures += $ok ? 0 : 1;
+    $ok ? $passed++ : $failures++;
+}
+
+/** one request: [status, body, headers] */
+function http(string $method, string $url, ?string $body = null, array $extra = []): array
+{
+    $ctx = stream_context_create(['http' => ['method' => $method, 'ignore_errors' => true, 'timeout' => 180,
+        'header' => "Content-Type: application/json\r\nOrigin: https://example.github.io\r\n" . implode('', array_map(fn ($h) => "$h\r\n", $extra)),
+        'content' => $body ?? '']]);
+    $res = @file_get_contents($url, false, $ctx);
+    $status = 0;
+    $headers = $http_response_header ?? [];
+    if ($headers && preg_match('#HTTP/\S+ (\d+)#', $headers[0], $m)) {
+        $status = (int)$m[1];
+    }
+    return [$status, (string)$res, implode("\n", $headers)];
+}
+
+/**
+ * POST many JSON bodies concurrently (curl_multi), each $stagger ms after the previous one (php -S: two
+ * connections arriving in the same instant can land on one worker); list of [status, decoded body, ms] in order
+ */
+function parallel(string $url, array $bodies, int $stagger = 250): array
+{
+    $mh = curl_multi_init();
+    $hs = [];
+    $t0 = microtime(true);
+    foreach ($bodies as $i => $b) {
+        $h = curl_init($url);
+        curl_setopt_array($h, [CURLOPT_POST => true, CURLOPT_POSTFIELDS => json_encode($b), CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER => ['Content-Type: application/json'], CURLOPT_TIMEOUT => 240, CURLOPT_PROXY => '',
+            CURLOPT_FORBID_REUSE => true, CURLOPT_FRESH_CONNECT => true]);
+        $hs[$i] = $h;
+    }
+    $next = 0;
+    do {
+        if ($next < count($hs) && microtime(true) >= $t0 + $next * $stagger / 1000) {
+            curl_multi_add_handle($mh, $hs[$next++]);
+        }
+        $st = curl_multi_exec($mh, $running);
+        curl_multi_select($mh, 0.05);
+    } while (($running || $next < count($hs)) && $st === CURLM_OK);
+    $out = [];
+    foreach ($hs as $i => $h) {
+        $out[$i] = [(int)curl_getinfo($h, CURLINFO_RESPONSE_CODE), json_decode((string)curl_multi_getcontent($h), true),
+            (int)(curl_getinfo($h, CURLINFO_TOTAL_TIME) * 1000)];
+        curl_multi_remove_handle($mh, $h);
+    }
+    curl_multi_close($mh);
+    return $out;
+}
+
+/** php -S with the router and this configuration; returns [process, base URL] once /api/health answers */
+function startService(Playground $p, string $log, array $env = []): array
+{
+    global $root;
+    static $n = 0;
+    $port = 18000 + (getmypid() * 7 + $n++ * 131) % 2000;
+    $p->prepareCache();
+    $env = array_merge(getenv(), $p->env(), ['PHP_CLI_SERVER_WORKERS' => '8'], $env);
+    $server = proc_open([PHP_BINARY, '-q', '-S', "127.0.0.1:$port", "$root/tools/playground/router.php"], [['file', '/dev/null', 'r'],
+        ['file', '/dev/null', 'w'], ['file', $log, 'w']], $pipes, null, $env);
+    $base = "http://127.0.0.1:$port";
+    for ($i = 0; $i < 50 && @file_get_contents("$base/api/health") === false; $i++) {
+        usleep(100000);
+    }
+    return [$server, $base];
+}
+
+function stopService($server): void
+{
+    $st = proc_get_status($server);
+    if ($st['running']) {
+        posix_kill($st['pid'], SIGTERM);
+    }
+    proc_close($server);
+}
+
+/** the HTTP API checks that also work against a service started elsewhere (--url: Docker) */
+function apiChecks(string $base, bool $ownService): void
+{
+    [$s, $b, $h] = http('GET', "$base/api/health");
+    $health = json_decode($b, true) ?: [];
+    check('http: GET /api/health (limits, features, busy, request id)', $s === 200 && ($health['ok'] ?? false)
+        && isset($health['limits']['max_source'], $health['features']['share'], $health['busy']) && stripos($h, 'X-Request-Id:') !== false, $b);
+    $max = (int)($health['limits']['max_source'] ?? 65536);
+
+    $src = "<?php\n// " . bin2hex(random_bytes(6)) . "\necho 6 * 7, \"\\n\";\n";
+    [$s, $b] = http('POST', "$base/api/compile", json_encode(['source' => $src]));
+    $j = json_decode($b, true);
+    check('http: POST /api/compile', $s === 200 && ($j['ok'] ?? false) && ($j['cached'] ?? null) === false
+        && base64_decode($j['wasm'] ?? '', true) !== false, substr($b, 0, 300));
+    if ($j['ok'] ?? false) {
+        [$out] = runNode(['js' => $j['js'], 'wasm' => base64_decode($j['wasm'])], sys_get_temp_dir() . '/phpn-playground-run-' . getmypid());
+        check('http: the returned program prints 42', trim($out) === '42', $out);
+    }
+    $t = microtime(true);
+    [$s, $b] = http('POST', "$base/api/compile", json_encode(['source' => $src]));
+    $j = json_decode($b, true);
+    check('http: the same source again comes from the compile cache (' . round((microtime(true) - $t) * 1000) . ' ms)',
+        $s === 200 && ($j['ok'] ?? false) && ($j['cached'] ?? false) === true, substr($b, 0, 200));
+
+    [$s, $b] = http('POST', "$base/api/compile", json_encode(['source' => "<?php\nrequire '/etc/shadow';\n"]));
+    check('http: hostile source gives a compile error, no server paths', $s === 200 && !(json_decode($b, true)['ok'] ?? true)
+        && !str_contains($b, '/tmp/') && !str_contains($b, '/opt/phpn'), $b);
+    [$s, $b] = http('POST', "$base/api/compile", json_encode(['source' => "<?php\n" . str_repeat('// padding', (int)($max / 10) + 10)]));
+    check('http: a source over max_source is refused (413)', $s === 413 && str_contains($b, 'too large'), "$s $b");
+    [$s] = http('POST', "$base/api/compile", str_repeat('x', $max * 2 + 4096));
+    check('http: an oversized body is refused (413)', $s === 413, (string)$s);
+    [$s] = http('POST', "$base/api/compile", '{"code": 1}');
+    check('http: malformed request (400)', $s === 400, (string)$s);
+    [$s] = http('GET', "$base/api/compile");
+    check('http: GET /api/compile (405)', $s === 405, (string)$s);
+    [$s, $b, $h] = http('OPTIONS', "$base/api/compile");
+    check('http: CORS preflight (204)', $s === 204 && str_contains($h, 'Access-Control-Allow-Methods'), $h);
+    [$s, $b] = http('GET', "$base/api/nothing");
+    check('http: unknown API path: JSON 404', $s === 404 && (json_decode($b, true)['ok'] ?? null) === false, "$s $b");
+
+    // shared snippets
+    if ($health['features']['share'] ?? false) {
+        $snip = "<?php\necho 'shared " . bin2hex(random_bytes(4)) . " ✓';\n";
+        [$s, $b] = http('POST', "$base/api/share", json_encode(['source' => $snip]));
+        $id = json_decode($b, true)['id'] ?? '';
+        check('share: POST /api/share gives a 10-character id', $s === 200 && preg_match('/^[A-Za-z0-9_-]{10}$/', $id) === 1, $b);
+        [$s2, $b2] = http('POST', "$base/api/share", json_encode(['source' => $snip]));
+        check('share: the same source gets the same id', (json_decode($b2, true)['id'] ?? '') === $id, $b2);
+        [$s, $b, $h] = http('GET', "$base/api/share/$id");
+        check('share: GET /api/share/ID returns the source (immutable cache)', $s === 200 && (json_decode($b, true)['source'] ?? '') === $snip
+            && str_contains($h, 'immutable'), $b);
+        [$s] = http('GET', "$base/api/share/AAAAAAAAAA");
+        check('share: unknown id (404)', $s === 404, (string)$s);
+        [$s] = http('GET', "$base/api/share/..%2F..%2Fetc%2Fpasswd");
+        check('share: no path traversal in ids', $s === 404, (string)$s);
+        [$s] = http('POST', "$base/api/share", json_encode(['source' => str_repeat('a', $max + 1)]));
+        check('share: a source over max_source is refused (413)', $s === 413, (string)$s);
+    }
+
+    // running on the server
+    if ($health['features']['run'] ?? false) {
+        [$s, $b] = http('POST', "$base/api/run", json_encode(['source' => "<?php\n\$n = trim((string)fgets(STDIN));\necho \"hello \$n\\n\";\nexit(3);\n", 'stdin' => "docker\n"]));
+        $j = json_decode($b, true);
+        check('run: output, STDIN and the exit code', ($j['ok'] ?? false) && $j['output'] === "hello docker\n" && $j['exit_code'] === 3 && $j['reason'] === 'exit', $b);
+        $t = microtime(true);
+        [$s, $b] = http('POST', "$base/api/run", json_encode(['source' => "<?php\n\$i = 0;\nwhile (true) { \$i++; }\n"]));
+        $j = json_decode($b, true);
+        $lim = (int)($health['limits']['run_timeout'] ?? 10);
+        check('run: an endless loop is killed at the time limit (' . round(microtime(true) - $t, 1) . ' s)', ($j['reason'] ?? '') === 'timeout'
+            && microtime(true) - $t < $lim + 30, $b);
+        [$s, $b] = http('POST', "$base/api/run", json_encode(['source' => "<?php\nwhile (true) { echo str_repeat('x', 1000), \"\\n\"; }\n"]));
+        $j = json_decode($b, true);
+        check('run: endless output is truncated at the output limit', ($j['reason'] ?? '') === 'output' && ($j['truncated'] ?? false)
+            && strlen($j['output']) === (int)$health['limits']['run_output'], substr($b, 0, 200) . ' ' . strlen($j['output'] ?? ''));
+        [$s, $b] = http('POST', "$base/api/run", json_encode(['source' => "<?php\n\$a = [];\nwhile (true) { \$a[] = str_repeat('y', 1 << 20); }\n"]));
+        $j = json_decode($b, true);
+        check('run: memory is capped', ($j['reason'] ?? '') === 'memory' && $j['exit_code'] !== 0, substr($b, 0, 300));
+        [$s, $b] = http('POST', "$base/api/run", json_encode(['source' => "<?php\nvar_dump(@file_get_contents('/etc/passwd'));\n"
+            . "var_dump(@fsockopen('1.1.1.1', 80, \$e, \$m, 2));\nvar_dump(@file_get_contents('http://example.com/'));\n"]));
+        $j = json_decode($b, true);
+        check('run: no host files, no network', ($j['ok'] ?? false) && substr_count($j['output'], 'bool(false)') === 3
+            && !str_contains($j['output'], 'root:'), $b);
+        [$s, $b] = http('POST', "$base/api/run", json_encode(['source' => "<?php\nuse Phpn\\Ui\\{App, Label};\n(new App('x', 100, 100))->run(new Label('x'));\n"]));
+        check('run: UI programs are sent to the browser', !(json_decode($b, true)['ok'] ?? true) && str_contains($b, 'browser'), $b);
+    } elseif (!$ownService) {
+        echo "note: this service runs without --run: the /api/run checks were skipped\n";
+    }
+
+    [$s, $b] = http('GET', "$base/");
+    check('http: the playground page (CSP allows the run frame by hash)', $s === 200 && str_contains($b, 'phpn-playground'), substr($b, 0, 200));
+    [$s] = http('GET', "$base/assets/playground/../../../../../etc/passwd");
+    check('http: no path traversal in static files', $s === 404, (string)$s);
+    [$s] = http('GET', "$base/assets/playground/phpn-run.js");
+    check('http: static playground files', $s === 200, (string)$s);
+}
+
+/** runs a compiled console program with node (MEMFS, as in the browser); returns [stdout+stderr, exit code] */
+function runNode(array $r, string $dir, int $timeout = 10): array
+{
+    @mkdir($dir, 0777, true);
+    file_put_contents("$dir/main.js", $r['js']);
+    file_put_contents("$dir/main.wasm", $r['wasm']);
+    exec('cd ' . escapeshellarg($dir) . " && timeout $timeout node main.js 2>&1", $out, $code);
+    Playground::rmrf($dir);
+    return [implode("\n", $out), $code];
+}
+
+if ($external !== null) {
+    echo "against $external\n";
+    apiChecks($external, false);
+    echo $failures ? "$failures FAILED ($passed passed)\n" : "all $passed passed\n";
+    exit($failures ? 1 : 0);
 }
 
 $emcc = getenv('EMCC') ?: trim((string)shell_exec('command -v emcc 2>/dev/null'));
@@ -33,19 +235,13 @@ if ($emcc === '') {
     echo "skipped: emscripten (emcc) not found\n";
     exit(0);
 }
+register_shutdown_function(fn () => Playground::rmrf($tmp));
 
-$p = new Playground($root, ['state' => $tmp, 'rate' => 3, 'concurrency' => 1, 'max_source' => 4096]);
+$p = new Playground($root, ['state' => $tmp, 'rate' => 3, 'concurrency' => 1, 'max_source' => 4096, 'run' => true,
+    'run_timeout' => 3, 'run_output' => 4096, 'run_memory' => 64]);
 $p->prepareCache();
 
-/** runs a compiled console program with node (MEMFS, as in the browser); returns [stdout+stderr, exit code] */
-function runNode(array $r, string $dir, int $timeout = 10): array
-{
-    @mkdir($dir, 0777, true);
-    file_put_contents("$dir/main.js", $r['js']);
-    file_put_contents("$dir/main.wasm", $r['wasm']);
-    exec('cd ' . escapeshellarg($dir) . " && timeout $timeout node main.js 2>&1", $out, $code);
-    return [implode("\n", $out), $code];
-}
+// ---------------------------------------------------------------- the compiler sandbox
 
 $t = microtime(true);
 $ok = $p->compile("<?php\n\$n = 'World';\necho \"Hello, \$n!\\n\";\nprintf(\"%05.1f\\n\", 3.14159);\n");
@@ -57,7 +253,7 @@ if ($ok['ok']) {
 
 $r = $p->compile("<?php\necho 'a'\necho 'b';\n");
 check('compile error: reported with the line, no server paths', !$r['ok'] && str_contains($r['error'], 'main.php:') && !str_contains($r['error'], $tmp)
-    && !str_contains($r['error'], $root), $r['error']);
+    && !str_contains($r['error'], $root) && $r['cacheable'], $r['error']);
 
 $r = $p->compile("<?php\nrequire '/etc/passwd';\n");
 check('hostile: require /etc/passwd is not readable at compile time', !$r['ok'] && !str_contains($r['error'], 'root:'), $r['error']);
@@ -71,22 +267,50 @@ check("hostile: the user's phpn cache is not readable", !$r['ok'] && !str_contai
 
 $r = $p->compile("<?php\n\$f = @file_get_contents('/etc/passwd');\nvar_dump(\$f);\nvar_dump(@scandir('/root'));\n"
     . "var_dump(@file_put_contents('/tmp/pwned', 'x'));\nvar_dump(@fsockopen('example.com', 80));\n");
-check('hostile: file and socket access compiles (it runs in the browser sandbox)', $r['ok'], $r['error']);
+check('hostile: file and socket access compiles (it runs in a sandbox)', $r['ok'], $r['error']);
 if ($r['ok']) {
     [$out, $code] = runNode($r, "$tmp/run-files");
     check('run: no host file system (MEMFS): reads fail, writes stay in memory', str_contains($out, 'bool(false)') && !str_contains($out, 'root:x:0')
         && !is_file('/tmp/pwned'), $out);
+    $s = $p->run($r);
+    check('server run: the same program under the node sandbox', $s['reason'] === 'exit' && $s['exit_code'] === 0
+        && str_contains($s['output'], 'bool(false)') && !str_contains($s['output'], 'root:x:0'), json_encode($s));
 }
 
-$r = $p->compile("<?php\nwhile (true) { }\n");
-check('hostile: an endless loop compiles (the browser stops it: phpn-run.js timeout)', $r['ok'], $r['error']);
+$r = $p->compileCached("<?php\nwhile (true) { }\n");
+check('hostile: an endless loop compiles', $r['ok'], $r['error']);
 if ($r['ok']) {
     [, $code] = runNode($r, "$tmp/run-loop", 2);
-    check('run: the endless loop is killed by its time limit', $code === 124);
+    check('run: the endless loop is killed by its time limit (browser: phpn-run.js; here: timeout)', $code === 124);
+    $t = microtime(true);
+    $s = $p->run($r);
+    check('limit: server run: an endless loop is killed after run_timeout (' . round(microtime(true) - $t, 1) . ' s)',
+        $s['reason'] === 'timeout' && $s['exit_code'] === 137 && microtime(true) - $t < 6, json_encode($s));
 }
 
-$r = $p->compile("<?php\nwhile (true) { echo str_repeat('x', 1000), \"\\n\"; }\n");
-check('hostile: endless output compiles (the browser caps it at 1 MB)', $r['ok'], $r['error']);
+$r = $p->compileCached("<?php\nwhile (true) { echo str_repeat('x', 1000), \"\\n\"; }\n");
+check('hostile: endless output compiles', $r['ok'], $r['error']);
+if ($r['ok']) {
+    $s = $p->run($r);
+    check('limit: server run: huge output is truncated at run_output and the program stopped', $s['reason'] === 'output'
+        && $s['truncated'] && strlen($s['output']) === 4096, json_encode(['reason' => $s['reason'], 'len' => strlen($s['output'])]));
+}
+
+$r = $p->compileCached("<?php\n\$a = [];\nfor (\$i = 0; ; \$i++) { \$a[] = str_repeat('m', 1 << 20); }\n");
+if ($r['ok']) {
+    $s = $p->run($r);
+    check('limit: server run: WebAssembly memory is capped at run_memory', $s['reason'] === 'memory' && $s['exit_code'] !== 0, json_encode($s));
+}
+
+$r = $p->compileCached("<?php\n\$x = trim((string)fgets(STDIN));\necho strrev(\$x), \"\\n\";\nexit(7);\n");
+if ($r['ok']) {
+    $s = $p->run($r, "abc\n");
+    check('server run: STDIN in, exit code out', $s['output'] === "cba\n" && $s['exit_code'] === 7 && $s['reason'] === 'exit', json_encode($s));
+}
+$cmd = implode(' ', $p->runCommand("$tmp/jobs/x"));
+check('sandbox: the run command (prlimit, timeout' . ($p->isolatedNetwork() ? ', no network' : '') . ($p->nodePermissionFlag() ? ', node permissions' : '') . ')',
+    str_contains($cmd, 'timeout -s KILL') && str_contains($cmd, 'prlimit') && (!$p->isolatedNetwork() || str_contains($cmd, 'unshare --user --map-root-user --net'))
+    && (!$p->nodePermissionFlag() || str_contains($cmd, '--allow-fs-read=' . "$tmp/jobs/x/")), $cmd);
 
 $r = $p->compile("<?php\n" . str_repeat('// padding padding padding padding padding padding padding padding' . "\n", 100));
 check('limit: source larger than max_source is refused', !$r['ok'] && str_contains($r['error'], 'too large'), $r['error']);
@@ -101,78 +325,127 @@ $r = $p2->compile($deep);
 check('hostile: 20000 nested parentheses end quickly (' . round(microtime(true) - $t, 1) . ' s)', microtime(true) - $t < 25, $r['error']);
 
 $slow = new Playground($root, ['state' => $tmp, 'timeout' => 1]);
-$r = $slow->compile("<?php\necho 1;\n");
-check('limit: wall-clock timeout kills the compiler', !$r['ok'] && str_contains($r['error'], 'time limit'), $r['error']);
+$r = $slow->compileCached("<?php\necho 1;\n");
+check('limit: wall-clock timeout kills the compiler (and is not cached)', !$r['ok'] && str_contains($r['error'], 'time limit')
+    && !$r['cacheable'] && $slow->cached("<?php\necho 1;\n") === null, $r['error']);
+
+// ---------------------------------------------------------------- the compile cache
+
+$src = "<?php\necho 'cache " . getmypid() . "';\n";
+$t = microtime(true);
+$a = $p->compileCached($src);
+$ta = microtime(true) - $t;
+$t = microtime(true);
+$b = $p->compileCached($src);
+$tb = microtime(true) - $t;
+check(sprintf('cache: second compile of a source is a hit (%.1f s -> %d ms)', $ta, $tb * 1000), $a['ok'] && !$a['cached'] && $b['cached']
+    && $b['wasm'] === $a['wasm'] && $b['js'] === $a['js'] && $tb < 0.5);
+$e1 = $p->compileCached("<?php\necho 'x'\necho 2;\n");
+$e2 = $p->compileCached("<?php\necho 'x'\necho 2;\n");
+check('cache: compile errors are cached too', !$e1['ok'] && !$e1['cached'] && $e2['cached'] && $e2['error'] === $e1['error'], $e2['error']);
+$other = new Playground($root, ['state' => $tmp, 'build_id' => 'another-compiler']);
+check('cache: the key includes the compiler build', $other->cacheKey($src) !== $p->cacheKey($src) && $other->cached($src) === null);
+$tiny = new Playground($root, ['state' => $tmp, 'compiled_mb' => 1]);
+$tiny->compileCached("<?php\necho 'evict me';\n");
+$size = 0;
+foreach (glob("$tmp/compiled/*") ?: [] as $f) {
+    $size += filesize($f);
+}
+check('cache: trimmed to compiled_mb (least recently used first)', $size <= 1 << 20, (string)$size);
+
+// ---------------------------------------------------------------- snippets
+
+$id = $p->share("<?php\necho 'hi';\n");
+check('share: content-addressed id', $id !== null && strlen($id) === 10 && $p->share("<?php\necho 'hi';\n") === $id
+    && $p->snippet($id) === "<?php\necho 'hi';\n");
+check('share: bad ids are refused', $p->snippet('../../etc/passwd') === null && $p->snippet('short') === null && $p->snippet('ZZZZZZZZZZ') === null);
+$full = new Playground($root, ['state' => "$tmp/full", 'share_mb' => 0]);
+check('share: storage limit (share_mb)', $full->share("<?php\necho 1;\n") === null);
+
+// ---------------------------------------------------------------- limits
 
 $waits = [];
 for ($i = 0; $i < 4; $i++) {
     $waits[] = $p->rateLimit('203.0.113.9');
 }
-check('limit: rate limit (3 per minute)', $waits[0] === 0 && $waits[2] === 0 && $waits[3] > 0 && $p->rateLimit('203.0.113.10') === 0, json_encode($waits));
+check('limit: rate limit (3 per minute, per client and bucket)', $waits[0] === 0 && $waits[2] === 0 && $waits[3] > 0
+    && $p->rateLimit('203.0.113.10') === 0 && $p->rateLimit('203.0.113.9', 'share', 30) === 0, json_encode($waits));
 
 $slot = $p->acquireSlot();
 $busy = new Playground($root, ['state' => $tmp, 'concurrency' => 1, 'queue_wait' => 1]);
-check('limit: concurrency slots (the second request waits, then gives up)', $slot !== null && $busy->acquireSlot() === null);
-flock($slot, LOCK_UN);
-fclose($slot);
+check('limit: concurrency slots (the second request waits, then gives up)', $slot !== null && $busy->acquireSlot() === null && $busy->busySlots() === 1);
+Playground::releaseSlot($slot);
 
 check('isolation: network namespace ' . ($p->isolatedNetwork() ? 'in use' : 'not available here (unshare -rn failed)'), true);
 $cmd = implode(' ', $p->command("$tmp/jobs/x"));
 check('sandbox command: timeout, open_basedir, no url fopen', str_contains($cmd, 'timeout -s KILL') && str_contains($cmd, 'open_basedir=')
     && str_contains($cmd, 'allow_url_fopen=0'), $cmd);
+@mkdir("$tmp/jobs/stale", 0700, true);
+touch("$tmp/jobs/stale", time() - 7200);
+$p->sweep(3600);
+check('cleanup: stale job directories are swept', !is_dir("$tmp/jobs/stale"));
 
-// the HTTP API through php -S and the router
-$port = 18000 + getmypid() % 1000;
-$env = array_merge(getenv(), $p->env(), ['PHPN_PLAY_RATE' => '2']);
-$server = proc_open([PHP_BINARY, '-S', "127.0.0.1:$port", "$root/tools/playground/router.php"], [['file', '/dev/null', 'r'],
-    ['file', '/dev/null', 'w'], ['file', "$tmp/server.log", 'w']], $pipes, null, $env);
-$base = "http://127.0.0.1:$port";
-for ($i = 0; $i < 50 && @file_get_contents("$base/api/health") === false; $i++) {
-    usleep(100000);
-}
-function http(string $method, string $url, ?string $body = null): array
-{
-    $ctx = stream_context_create(['http' => ['method' => $method, 'ignore_errors' => true, 'timeout' => 120,
-        'header' => "Content-Type: application/json\r\nOrigin: https://example.github.io\r\n", 'content' => $body ?? '']]);
-    $res = @file_get_contents($url, false, $ctx);
-    $status = 0;
-    $headers = $http_response_header ?? [];
-    if ($headers && preg_match('#HTTP/\S+ (\d+)#', $headers[0], $m)) {
-        $status = (int)$m[1];
-    }
-    return [$status, (string)$res, implode("\n", $headers)];
-}
-[$s, $b, $h] = http('GET', "$base/api/health");
-check('http: GET /api/health', $s === 200 && (json_decode($b, true)['ok'] ?? false) && str_contains($h, 'Access-Control-Allow-Origin: *'), $b);
-[$s, $b] = http('POST', "$base/api/compile", json_encode(['source' => "<?php\necho 6 * 7, \"\\n\";\n"]));
-$j = json_decode($b, true);
-check('http: POST /api/compile', $s === 200 && ($j['ok'] ?? false) && base64_decode($j['wasm'] ?? '', true) !== false, substr($b, 0, 300));
-if ($j['ok'] ?? false) {
-    [$out] = runNode(['js' => $j['js'], 'wasm' => base64_decode($j['wasm'])], "$tmp/run-http");
-    check('http: the returned program prints 42', trim($out) === '42', $out);
-}
-[$s, $b] = http('POST', "$base/api/compile", json_encode(['source' => "<?php\nrequire '/etc/shadow';\n"]));
-check('http: hostile source gives a compile error', $s === 200 && !(json_decode($b, true)['ok'] ?? true) && !str_contains($b, $tmp), $b);
+// ---------------------------------------------------------------- the HTTP API (php -S + the router)
+
+$svc = new Playground($root, ['state' => "$tmp/svc", 'rate' => 0, 'concurrency' => 2, 'max_source' => 4096, 'run' => true,
+    'run_timeout' => 3, 'run_output' => 4096, 'run_memory' => 64]);
+[$server, $base] = startService($svc, "$tmp/server.log");
+apiChecks($base, true);
+[$s, , $h] = http('GET', "$base/api/health", null, ['X-Request-Id: test-request-0001']);
+check('http: X-Request-Id is passed through', str_contains($h, 'X-Request-Id: test-request-0001'), $h);
+
+// concurrency: four different programs at once, two slots: all are compiled, two at a time
+$res = parallel("$base/api/run", array_map(fn ($i) => ['source' => "<?php\necho 'job $i ', array_sum(range(1, $i * 1000)), \"\\n\";\n"], range(1, 4)));
+check('concurrency: 4 parallel requests on 2 slots all succeed (queued)', count(array_filter($res, fn ($r) => $r[0] === 200
+    && ($r[1]['ok'] ?? false) && str_starts_with($r[1]['output'], 'job '))) === 4, json_encode(array_map(fn ($r) => [$r[0], $r[1]['output'] ?? $r[1]['error'] ?? null], $res)));
+stopService($server);
+$lines = array_values(array_filter(array_map(fn ($l) => json_decode($l, true), file("$tmp/server.log") ?: [])));
+$reqs = array_filter($lines, fn ($l) => ($l['event'] ?? '') === 'request');
+$first = reset($reqs) ?: [];
+check('logs: one JSON line per API request (time, status, ms, client hash, request id)', count($reqs) >= 20
+    && isset($first['time'], $first['status'], $first['ms'], $first['client'], $first['request']) && !str_contains((string)file_get_contents("$tmp/server.log"), '127.0.0.1"'),
+    json_encode($first));
+check('logs: run requests log reason and exit code', (bool)array_filter($reqs, fn ($l) => ($l['path'] ?? '') === '/api/run' && ($l['reason'] ?? '') === 'timeout'));
+
+// the rate limit and the queue through HTTP
+$lim = new Playground($root, ['state' => "$tmp/lim", 'rate' => 2, 'concurrency' => 1, 'queue_wait' => 1, 'run' => true, 'run_timeout' => 3]);
+[$server, $base] = startService($lim, "$tmp/lim.log");
+$res = parallel("$base/api/run", [['source' => "<?php\nwhile (true) {}\n"], ['source' => "<?php\nwhile (true) { usleep(1); }\n"]]);
+$codes = array_map(fn ($r) => $r[0], $res);
+sort($codes);
+check('queue: with 1 slot and queue_wait 1 s, a second parallel request gets 503', $codes === [200, 503], json_encode($res));
 [$s, $b, $h] = http('POST', "$base/api/compile", json_encode(['source' => "<?php\necho 1;\n"]));
-check('http: third compile within a minute is rate limited (429, Retry-After)', $s === 429 && stripos($h, 'Retry-After:') !== false, "$s $b");
-[$s] = http('POST', "$base/api/compile", str_repeat('x', 20000));
-check('http: oversized body is refused (413)', $s === 413, (string)$s);
-[$s] = http('POST', "$base/api/compile", '{"code": 1}');
-check('http: malformed request (400)', $s === 400, (string)$s);
-[$s] = http('GET', "$base/api/compile");
-check('http: GET /api/compile (405)', $s === 405, (string)$s);
-[$s, $b, $h] = http('OPTIONS', "$base/api/compile");
-check('http: CORS preflight (204)', $s === 204 && str_contains($h, 'Access-Control-Allow-Methods'), $h);
-[$s, $b] = http('GET', "$base/");
-check('http: the playground page', $s === 200 && str_contains($b, 'phpn-playground'), substr($b, 0, 200));
-[$s] = http('GET', "$base/assets/playground/../../../../../etc/passwd");
-check('http: no path traversal in static files', $s === 404, (string)$s);
-[$s] = http('GET', "$base/assets/playground/phpn-run.js");
-check('http: static playground files', $s === 200, (string)$s);
-proc_terminate($server);
-proc_close($server);
+check('rate limit: the third job within a minute gets 429 + Retry-After', $s === 429 && stripos($h, 'Retry-After:') !== false, "$s $b");
+[$s] = http('POST', "$base/api/share", json_encode(['source' => "<?php\necho 1;\n"]));
+check('rate limit: sharing has its own budget', $s === 200, (string)$s);
+stopService($server);
 
-check('cleanup: no job directories left', count(glob("$tmp/jobs/*") ?: []) === 0, implode("\n", glob("$tmp/jobs/*") ?: []));
-Playground::rmrf($tmp);
-echo $failures ? "$failures FAILED\n" : "all passed\n";
+check('cleanup: no job directories left', count(array_merge(glob("$tmp/jobs/*") ?: [], glob("$tmp/svc/jobs/*") ?: [], glob("$tmp/lim/jobs/*") ?: [])) === 0,
+    implode("\n", glob("$tmp/*/jobs/*") ?: []));
+
+// ---------------------------------------------------------------- the browser (Playwright)
+
+if ($ui) {
+    $svc = new Playground($root, ['state' => "$tmp/ui", 'rate' => 0, 'run' => true, 'run_timeout' => 3]);
+    [$server, $base] = startService($svc, "$tmp/ui.log");
+    // the static docs mode: the same page without a service (data-server removed)
+    @mkdir("$tmp/static/assets/playground", 0777, true);
+    foreach (glob("$root/docs/assets/playground/*") as $f) {
+        copy($f, "$tmp/static/assets/playground/" . basename($f));
+    }
+    file_put_contents("$tmp/static/index.html", str_replace(' data-server="."', '', http('GET', "$base/")[1]));
+    $sport = 19000 + getmypid() % 900;
+    $static = proc_open([PHP_BINARY, '-q', '-S', "127.0.0.1:$sport", '-t', "$tmp/static"], [['file', '/dev/null', 'r'], ['file', '/dev/null', 'w'],
+        ['file', '/dev/null', 'w']], $pipes);
+    usleep(300000);
+    $shots = getenv('PHPN_SCREENSHOTS') ?: "$tmp/shots";
+    @mkdir($shots, 0777, true);
+    passthru('NODE_PATH=' . escapeshellarg(getenv('NODE_PATH') ?: '/opt/node-tools/node_modules') . ' node ' . escapeshellarg("$root/tools/playground/screens.js")
+        . " $base http://127.0.0.1:$sport " . escapeshellarg($shots), $code);
+    check('browser: tools/playground/screens.js', $code === 0);
+    stopService($static);
+    stopService($server);
+}
+
+echo $failures ? "$failures FAILED ($passed passed)\n" : "all $passed passed\n";
 exit($failures ? 1 : 0);
