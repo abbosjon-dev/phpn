@@ -61,4 +61,5 @@ Found by sweeping the repository and a list of about 500 common functions; every
 | `opcache_*` | no php.ini; `ini_get`/`ini_set` know a small table (`display_errors`, `error_reporting`, `date.timezone`, `precision`, `memory_limit`, ...) and return `false` for other names |
 | `spl_autoload_register`, `each` | not implemented (`spl_autoload_register` is unnecessary: classes are resolved at compile time) |
 | `image*` (GD), `bc*`, `gmp_*`, `sodium_*`, `mail`, `pcntl_signal`, `disk_free_space`, `link` | extensions not available |
+| `IntlBreakIterator`, `Spoofchecker`, `UConverter`, `ResourceBundle` | not implemented; the rest of intl works without ICU, with generated tables and a few documented differences → [intl](intl.md#differences-from-icu) |
 | `get_class_methods` | returns public methods only (the calling scope is not taken into account) |

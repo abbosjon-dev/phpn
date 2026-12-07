@@ -1286,8 +1286,18 @@ final class Driver
             $sources[] = $this->root . '/runtime/android/jni_glue.c';
         }
         sort($sources);
+        // generated data headers (runtime/intl/*.h) are part of the object they are included in
+        $headers = [];
+        foreach ($sources as $src) {
+            if (str_contains($src, '/mod_intl') && preg_match_all('/#include "(intl\/\w+\.h)"/', (string)file_get_contents($src), $hm)) {
+                foreach ($hm[1] as $h) {
+                    $headers[] = md5_file($this->root . '/runtime/' . $h);
+                }
+            }
+        }
         $hash = md5(implode('|', array_merge(
             array_map('md5_file', $sources),
+            $headers,
             [md5_file($this->root . '/runtime/phpn.h'), $this->cc, $this->target, isset($this->modules['sign']) ? $this->signMode() : ''],
             $this->baseFlags(),
         )));

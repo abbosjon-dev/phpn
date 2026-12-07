@@ -20,6 +20,7 @@ About 520 functions, written in C (`runtime/builtins.c`) or in PHP (`src/prelude
 | Processes | `pcntl_fork`, `posix_kill`, `getenv`, `putenv`, `usleep`, `exec/system/passthru`, `shell_exec`, `popen`, `escapeshellarg` |
 | Network | `stream_socket_*`, `fsockopen`, `stream_select`, `curl_*` |
 | HTML | `htmlspecialchars`, `htmlentities`, `html_entity_decode`, `htmlspecialchars_decode` — all `ENT_*` flags (`ENT_HTML401/XML1/XHTML/HTML5`, `ENT_SUBSTITUTE`, `ENT_IGNORE`, `ENT_DISALLOWED`), full HTML 4.01 and HTML5 entity tables |
+| intl | `NumberFormatter`, `IntlDateFormatter`, `MessageFormatter`, `Collator`, `Normalizer`, `Transliterator`, `Locale`, `IntlChar`, `grapheme_*`, `idn_*` — without ICU → [intl](intl.md) |
 | Other | `ctype_*`, `trigger_error`, `var_dump`, `print_r`, `var_export`, `settype`, `is_scalar/is_countable/is_iterable`, `get_class_methods`, `get_class_vars`, `class_implements`, `iterator_to_array/count/apply`, `php_uname`, `json_validate` |
 
 Modules (network, PDO, UI) are linked automatically depending on what the source uses → [Modules](../internals/modules.md).

@@ -78,6 +78,7 @@ nav:
   - Language:
       - PHP support: language/php.md
       - Standard library: language/stdlib.md
+      - intl (without ICU): language/intl.md
       - Limitations: language/limitations.md
   - UI:
       - Templates (.tpl): ui/templates.md

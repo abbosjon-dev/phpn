@@ -185,6 +185,7 @@ static int32_t compose_pair(uint32_t a, uint32_t b) {
 static void normalize(CpBuf *in, int mode, CpBuf *out) {
     bool compat = mode & 1;
     for (size_t i = 0; i < in->n; i++) decompose(in->a[i], compat, out);
+    if (mode == 6) return; /* Collator: each character decomposed, no reordering (ICU without normalization) */
     /* canonical ordering */
     for (size_t i = 1; i < out->n; i++) {
         int c = uni_ccc_of(out->a[i]);

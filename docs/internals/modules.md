@@ -7,6 +7,7 @@ A module is linked automatically depending on what the source uses (`Driver::MOD
 | `ui` | `Phpn\Ui` | widgets, backends | `ui_*.c` |
 | `view` | `.tpl`, `extends Store` | declarative UI | — |
 | `tpl` | template modifiers | `ago`, `money`, … | — |
+| `intl`, `intl_text`, `intl_coll`, `intl_translit`, `intl_base` | `NumberFormatter`, `Collator`, `Normalizer`, `Transliterator`, `grapheme_*`, … | PHP intl without ICU → [intl](../language/intl.md) | `mod_intl*.c`, `runtime/intl/*.h` |
 | `i18n` | `t('…')`, `\|t`, `\|date` | translations, formats | — |
 | `kit` | `filter()`, `group_by()` | helpers | loop |
 | `loop` | `PhpnLoop` (required by `ui`, `kit`) | `PhpnLoop`: background tasks (WebSocket, async `http()`) | — |

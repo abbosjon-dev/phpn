@@ -175,6 +175,8 @@ final class Builtins
         'intl' => ['__intl_loc' => [1, 1], '__intl_locs' => [0, 0], '__intl_global' => [0, 0]],
         'intl_uni' => ['__uni_norm' => [2, 2], '__uni_rawdec' => [2, 2], '__uni_prop' => [1, 1], '__uni_map' => [2, 2],
             '__uni_case' => [2, 2], '__uni_breaks' => [1, 1]],
+        'intl_coll' => ['__coll_key' => [3, 3], '__coll_tailoring' => [1, 1]],
+        'intl_translit' => ['__tr_data' => [1, 1], '__tr_han' => [1, 1]],
         'push_client' => ['push_subscribe' => [0, 1], 'push_token' => [0, 0], 'push_platform' => [0, 0], '__push_poll' => [0, 0]],
         'tls' => ['__tls_connect' => [3, 4], '__tls_write' => [2, 2], '__tls_read' => [2, 2], '__tls_close' => [1, 1]],
         'pdo_sqlite' => [
