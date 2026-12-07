@@ -612,7 +612,11 @@ void phpn_iter_begin(PIter *it, Value v, PClass *scope) {
         if (v.t == T_OBJECT) {
             PClass *c = v.o->cls;
             const PMethodInfo *gi = phpn_find_method(c, "getIterator", 11);
-            if (gi && phpn_find_method(c, "current", 7) == NULL) {
+            /* an IteratorAggregate (even with methods named current() / next(), as IntlBreakIterator) */
+            bool isIterator = false;
+            for (int k = 0; k < c->n_ifaces; k++)
+                if (strcmp(c->ifaces[k]->name, "Iterator") == 0) isIterator = true;
+            if (gi && (phpn_find_method(c, "current", 7) == NULL || !isIterator)) {
                 v = gi->fn(v, c, 0, NULL);
                 continue;
             }

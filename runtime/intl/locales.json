@@ -83,6 +83,14 @@
             "base": "ja",
             "bytes": 206
         },
+        "ko": {
+            "base": null,
+            "bytes": 23367
+        },
+        "ko_KR": {
+            "base": "ko",
+            "bytes": 204
+        },
         "ru": {
             "base": null,
             "bytes": 51447

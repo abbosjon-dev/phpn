@@ -9,10 +9,11 @@
  * character is checked to give the host key back.
  *
  * Stored: the root elements of the characters of COLL_BLOCKS; the code points of other scripts get ICU's implicit
- * weights (Han: in code point order, which is close to ICU's radical-stroke order; the rest after all scripts).
+ * weights (Han: radical-stroke ranks, tools/gen-intl/coll_cjk.php; the rest after all scripts).
  * Each tailored locale stores its lead byte reordering (ru: Cyrillic first, ...), the characters whose elements
  * differ from the root and its contractions (uz "ch", "oʻ"; es traditional "ll"), found by comparing the keys of
- * letter pairs with the concatenation of their elements. Han tailorings (zh pinyin, ja) are not stored.
+ * letter pairs with the concatenation of their elements. The Han tailorings of zh (pinyin), ja and ko are in
+ * separate files linked with those locales (coll_cjk.php).
  */
 
 declare(strict_types=1);
@@ -21,7 +22,7 @@ const COLL_BLOCKS = [[0x0000, 0x1CFF], [0x1D00, 0x1FFF], [0x2000, 0x2BFF], [0x2C
     [0x3000, 0x33FF], [0xA000, 0xA4FF], [0xA640, 0xA6FF], [0xA700, 0xA7FF], [0xA800, 0xABFF], [0xF900, 0xFAFF],
     [0xFB00, 0xFFFD], [0x1D400, 0x1D7FF], [0x1F000, 0x1FBFF]];
 /** tailorings: [name, ICU locale] */
-const COLL_TAILORINGS = [['ru', 'ru'], ['uz', 'uz'], ['tr', 'tr'], ['es', 'es'], ['ar', 'ar'], ['ja', 'ja'], ['zh', 'zh'],
+const COLL_TAILORINGS = [['ru', 'ru'], ['uz', 'uz'], ['tr', 'tr'], ['es', 'es'], ['ar', 'ar'], ['ja', 'ja'], ['zh', 'zh'], ['ko', 'ko'],
     ['de@collation=phonebook', 'de@collation=phonebook'], ['en_US_POSIX', 'en_US_POSIX'], ['es@collation=traditional', 'es@collation=traditional']];
 
 function collIsHan(int $cp): bool
@@ -341,9 +342,6 @@ function genCollation(string $out, string $stamp): void
             $vt = max($vt, $d[0][0]);
         }
     }
-    // Han: the first primary of U+4E00 and the step
-    $han = collKeyDecode(collKeyOf($root, "\u{4E00}"), collKeyOf($lower, "\u{4E00}"), [collPBytes(0) => true] + [explode("\x01", collKeyOf($root, "\u{4E00}"))[0] => true], $compressible);
-    $hanBase = $han[0][0];
     // root contractions, tailorings
     $rootContr = collTailoring('root', $ces, $known, $compressible)['contr'];
     $tail = [];
@@ -357,7 +355,8 @@ function genCollation(string $out, string $stamp): void
             $zeros[] = $cp;
         }
     }
-    file_put_contents("$out/coll.h", collEmit($stamp, $ces, $compressible, $vt, $hanBase, $tail, $zeros, $rootContr));
+    file_put_contents("$out/coll.h", collEmit($stamp, $ces, $compressible, $vt, $tail, $zeros, $rootContr));
+    genCollCjk($out, $stamp, $ces, $tail, $compressible);
 }
 
 /** a tailoring: reorder map, changed characters, contractions */
@@ -381,6 +380,10 @@ function collTailoring(string $id, array $rootCes, array $known, array $compress
         if (substr($rk[0], 1) === substr($tk[0], 1) && $rk[1] === $tk[1] && $rk[2] === $tk[2]) {
             $map[$lead] = ord($tk[0][0]);
         }
+    }
+    // the Han lead bytes
+    if ($id !== 'root') {
+        $map = collHanLeadMap($c) + $map;
     }
     $reorder = null;
     foreach ($map as $a => $b) {
@@ -538,7 +541,7 @@ function collCArray(string $name, string $bytes): string
     return $o . "};\n";
 }
 
-function collEmit(string $stamp, array $ces, array $compressible, int $vt, int $hanBase, array $tail, array $zeros, array $rootContr): string
+function collEmit(string $stamp, array $ces, array $compressible, int $vt, array $tail, array $zeros, array $rootContr): string
 {
     // root: code point deltas (varint) + elements
     $blob = '';
@@ -554,7 +557,8 @@ function collEmit(string $stamp, array $ces, array $compressible, int $vt, int $
     }
     $o = "$stamp\n/* collation elements for runtime/mod_intl_coll.c (see tools/gen-intl/coll.php) */\n";
     $o .= '#define COLL_ROOT_N ' . count($ces) . "\n";
-    $o .= sprintf("#define COLL_VARIABLE_TOP 0x%08xu\n#define COLL_HAN_BASE 0x%08xu\n", $vt, $hanBase);
+    $o .= sprintf("#define COLL_VARIABLE_TOP 0x%08xu\n", $vt);
+    $o .= collHanEmit();
     $comp = array_fill(0, 256, 0);
     foreach ($compressible as $l => $_) {
         $comp[$l] = 1;

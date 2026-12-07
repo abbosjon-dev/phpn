@@ -179,6 +179,9 @@ final class Builtins
             '__uni_case' => [2, 2], '__uni_breaks' => [1, 1]],
         'intl_coll' => ['__coll_key' => [3, 3], '__coll_tailoring' => [1, 1]],
         'intl_translit' => ['__tr_data' => [1, 1], '__tr_han' => [1, 1]],
+        'intl_brk' => ['__brk_run' => [2, 2], '__brk_rules' => [2, 2]],
+        'intl_spoof' => ['__spoof_rss' => [2, 2], '__spoof_script' => [1, 1], '__spoof_map' => [1, 1], '__spoof_fix' => [1, 1],
+            '__spoof_dotlead' => [1, 1], '__spoof_zero' => [1, 1], '__spoof_locale_scripts' => [1, 1]],
         'push_client' => ['push_subscribe' => [0, 1], 'push_token' => [0, 0], 'push_platform' => [0, 0], '__push_poll' => [0, 0]],
         'tls' => ['__tls_connect' => [3, 4], '__tls_write' => [2, 2], '__tls_read' => [2, 2], '__tls_close' => [1, 1]],
         'pdo_sqlite' => [

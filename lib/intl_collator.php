@@ -30,7 +30,7 @@ class Collator
     public const SORT_NUMERIC = 2;
 
     /** languages with a stored tailoring (the rest use the root collation) */
-    private const TAILORED = ['ru', 'uz', 'tr', 'es', 'ar', 'ja', 'zh'];
+    private const TAILORED = ['ru', 'uz', 'tr', 'es', 'ar', 'ja', 'zh', 'ko'];
     /** the collation locales of ICU (the VALID locale is the longest one that the requested id starts with) */
     private const VALID = [
         'af', 'am', 'ar', 'ar_SA', 'as', 'az', 'be', 'bg', 'bn', 'bo', 'br', 'bs', 'bs_Cyrl', 'ca', 'ceb', 'chr',
@@ -222,14 +222,213 @@ class Collator
 
     public function sort(array &$array, int $flags = self::SORT_REGULAR): bool
     {
-        usort($array, $this->sorter($flags));
+        $vals = array_values($array);
+        self::zsort($vals, $this->sorter($flags));
+        $array = $vals;
         return true;
     }
 
     public function asort(array &$array, int $flags = self::SORT_REGULAR): bool
     {
-        uasort($array, $this->sorter($flags));
+        $cmp = $this->sorter($flags);
+        $pairs = [];
+        foreach ($array as $k => $v) {
+            $pairs[] = [$k, $v];
+        }
+        self::zsort($pairs, fn ($x, $y) => $cmp($x[1], $y[1]));
+        $array = [];
+        foreach ($pairs as [$k, $v]) {
+            $array[$k] = $v;
+        }
         return true;
+    }
+
+    /**
+     * @internal PHP's zend_sort (Zend/zend_sort.c: insertion sort up to 16 elements, else a quicksort), which
+     * Collator's sorts use: elements that compare equal end up in the order it leaves them (it is not stable)
+     */
+    public static function zsort(array &$a, Closure $cmp, int $lo = 0, ?int $n = null): void
+    {
+        $n ??= count($a);
+        while (true) {
+            if ($n <= 16) {
+                self::zinsert($a, $cmp, $lo, $n);
+                return;
+            }
+            $start = $lo;
+            $end = $lo + $n;
+            $offset = $n >> 1;
+            $pivot = $start + $offset;
+            if ($n >> 10) {
+                $delta = $offset >> 1;
+                self::z5($a, $cmp, $start, $start + $delta, $pivot, $pivot + $delta, $end - 1);
+            } else {
+                self::z3($a, $cmp, $start, $pivot, $end - 1);
+            }
+            [$a[$start + 1], $a[$pivot]] = [$a[$pivot], $a[$start + 1]];
+            $pivot = $start + 1;
+            $i = $pivot + 1;
+            $j = $end - 1;
+            while (true) {
+                while ($cmp($a[$pivot], $a[$i]) > 0) {
+                    $i++;
+                    if ($i === $j) {
+                        break 2;
+                    }
+                }
+                $j--;
+                if ($j === $i) {
+                    break;
+                }
+                while ($cmp($a[$j], $a[$pivot]) > 0) {
+                    $j--;
+                    if ($j === $i) {
+                        break 2;
+                    }
+                }
+                [$a[$i], $a[$j]] = [$a[$j], $a[$i]];
+                $i++;
+                if ($i === $j) {
+                    break;
+                }
+            }
+            [$a[$pivot], $a[$i - 1]] = [$a[$i - 1], $a[$pivot]];
+            if (($i - 1) - $start < $end - $i) {
+                self::zsort($a, $cmp, $start, $i - $start - 1);
+                $lo = $i;
+                $n = $end - $i;
+            } else {
+                self::zsort($a, $cmp, $i, $end - $i);
+                $lo = $start;
+                $n = $i - $start - 1;
+            }
+        }
+    }
+
+    private static function z2(array &$a, Closure $cmp, int $x, int $y): void
+    {
+        if ($cmp($a[$x], $a[$y]) > 0) {
+            [$a[$x], $a[$y]] = [$a[$y], $a[$x]];
+        }
+    }
+
+    private static function z3(array &$a, Closure $cmp, int $x, int $y, int $z): void
+    {
+        if (!($cmp($a[$x], $a[$y]) > 0)) {
+            if (!($cmp($a[$y], $a[$z]) > 0)) {
+                return;
+            }
+            [$a[$y], $a[$z]] = [$a[$z], $a[$y]];
+            self::z2($a, $cmp, $x, $y);
+            return;
+        }
+        if (!($cmp($a[$z], $a[$y]) > 0)) {
+            [$a[$x], $a[$z]] = [$a[$z], $a[$x]];
+            return;
+        }
+        [$a[$x], $a[$y]] = [$a[$y], $a[$x]];
+        self::z2($a, $cmp, $y, $z);
+    }
+
+    private static function z4(array &$a, Closure $cmp, int $x, int $y, int $z, int $w): void
+    {
+        self::z3($a, $cmp, $x, $y, $z);
+        if ($cmp($a[$z], $a[$w]) > 0) {
+            [$a[$z], $a[$w]] = [$a[$w], $a[$z]];
+            if ($cmp($a[$y], $a[$z]) > 0) {
+                [$a[$y], $a[$z]] = [$a[$z], $a[$y]];
+                self::z2($a, $cmp, $x, $y);
+            }
+        }
+    }
+
+    private static function z5(array &$a, Closure $cmp, int $x, int $y, int $z, int $w, int $v): void
+    {
+        self::z4($a, $cmp, $x, $y, $z, $w);
+        if ($cmp($a[$w], $a[$v]) > 0) {
+            [$a[$w], $a[$v]] = [$a[$v], $a[$w]];
+            if ($cmp($a[$z], $a[$w]) > 0) {
+                [$a[$z], $a[$w]] = [$a[$w], $a[$z]];
+                if ($cmp($a[$y], $a[$z]) > 0) {
+                    [$a[$y], $a[$z]] = [$a[$z], $a[$y]];
+                    self::z2($a, $cmp, $x, $y);
+                }
+            }
+        }
+    }
+
+    private static function zinsert(array &$a, Closure $cmp, int $s, int $n): void
+    {
+        switch ($n) {
+            case 0:
+            case 1:
+                return;
+            case 2:
+                self::z2($a, $cmp, $s, $s + 1);
+                return;
+            case 3:
+                self::z3($a, $cmp, $s, $s + 1, $s + 2);
+                return;
+            case 4:
+                self::z4($a, $cmp, $s, $s + 1, $s + 2, $s + 3);
+                return;
+            case 5:
+                self::z5($a, $cmp, $s, $s + 1, $s + 2, $s + 3, $s + 4);
+                return;
+        }
+        $end = $s + $n;
+        $sentry = $s + 6;
+        for ($i = $s + 1; $i < $sentry; $i++) {
+            $j = $i - 1;
+            if (!($cmp($a[$j], $a[$i]) > 0)) {
+                continue;
+            }
+            while ($j !== $s) {
+                $j--;
+                if (!($cmp($a[$j], $a[$i]) > 0)) {
+                    $j++;
+                    break;
+                }
+            }
+            self::zmove($a, $i, $j);
+        }
+        for ($i = $sentry; $i < $end; $i++) {
+            $j = $i - 1;
+            if (!($cmp($a[$j], $a[$i]) > 0)) {
+                continue;
+            }
+            while (true) {
+                $j -= 2;
+                if (!($cmp($a[$j], $a[$i]) > 0)) {
+                    $j++;
+                    if (!($cmp($a[$j], $a[$i]) > 0)) {
+                        $j++;
+                    }
+                    break;
+                }
+                if ($j === $s) {
+                    break;
+                }
+                if ($j === $s + 1) {
+                    $j--;
+                    if ($cmp($a[$i], $a[$j]) > 0) {
+                        $j++;
+                    }
+                    break;
+                }
+            }
+            self::zmove($a, $i, $j);
+        }
+    }
+
+    /** moves element $i down to $j (the swaps of zend_insert_sort) */
+    private static function zmove(array &$a, int $i, int $j): void
+    {
+        $x = $a[$i];
+        for ($k = $i; $k > $j; $k--) {
+            $a[$k] = $a[$k - 1];
+        }
+        $a[$j] = $x;
     }
 
     public function sortWithSortKeys(array &$array): bool
@@ -242,7 +441,7 @@ class Collator
         $vals = array_values($array);
         $order = array_keys($vals);
         $kv = array_values($keys);
-        usort($order, fn ($x, $y) => $kv[$x] <=> $kv[$y]);
+        self::zsort($order, fn ($x, $y) => strcmp($kv[$x], $kv[$y]));
         $array = [];
         foreach ($order as $i) {
             $array[] = $vals[$i];

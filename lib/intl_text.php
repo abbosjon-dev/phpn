@@ -344,6 +344,30 @@ function grapheme_extract(string $haystack, int $size, int $type = GRAPHEME_EXTR
     return substr($rest, 0, $end);
 }
 
+/** PHP 8.4: the string in chunks of $length grapheme clusters */
+function grapheme_str_split(string $string, int $length = 1): array|false
+{
+    if ($length <= 0 || $length > 1073741823) {
+        throw new ValueError('grapheme_str_split(): Argument #2 ($length) must be greater than 0 and less than or equal to 1073741823');
+    }
+    if ($string === '') {
+        return [];
+    }
+    $b = __IntlText::breaks($string);
+    if ($b === null) {
+        __Intl::error(1, 'grapheme_str_split: unable to open UTF-8 text');
+        return false;
+    }
+    $out = [];
+    $n = count($b) - 1;
+    for ($i = 0; $i < $n; $i += $length) {
+        $from = $b[$i];
+        $to = $b[min($n, $i + $length)];
+        $out[] = substr($string, $from, $to - $from);
+    }
+    return $out;
+}
+
 class IntlChar
 {
     public const UNICODE_VERSION = '15.1';
