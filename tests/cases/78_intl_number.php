@@ -49,7 +49,7 @@ foreach (['en', 'en_GB', 'ru', 'uz', 'uz_Cyrl', 'de', 'fr', 'es', 'tr', 'ar', 'j
         foreach ($vals as $v) {
             $o[] = $f->format($v);
         }
-        echo "$l/$st: ", implode(' | ', $o), "\n";
+        echo "$l/$st: ", implode(' | ', $o), " ;\n"; // end marker: macOS exec() strips a trailing 0xA0 byte
     }
     $f = new NumberFormatter($l, NumberFormatter::SPELLOUT);
     echo "$l rulesets: ", $f->getTextAttribute(NumberFormatter::DEFAULT_RULESET), "\n";
