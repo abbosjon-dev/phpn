@@ -102,13 +102,13 @@ attributes change.
 ### What is verified
 
 The CI runs `examples/pview` (a web view with HTML from PHP whose script calls `phpn.postMessage`, a video, a map) on
-each platform that has native views:
+Android, iOS and macOS (`.github/workflows/ci.yml`):
 
 | Platform | Status | Checked by the CI |
 |---|---|---|
-| Web | runs | headless Chromium: positions, clipping while scrolling, `on_load`, `on_message` from the `html` bridge and from a page, `on_error` of a video |
+| Web | runs | checked in headless Chromium while it was written (not a CI job): positions, clipping while scrolling, `on_load`, `on_message` from the `html` bridge and from a page, `on_error` of a video |
 | Android | runs (emulator, API 30, x86_64) | `tools/ci-android-pview.sh`: a `WebView` and a `VideoView` are shown, the page loads (`on_load`), its script reaches PHP (`on_message`), the page's color is in a screenshot where the web view is; a tap on the page's text field focuses the web view (the soft keyboard shows, typed text comes back through `on_message`, `uiautomator dump` lists `android.webkit.WebView`), Back and a tap on the app give the focus back |
-| iOS | STATUS_IOS | STATUS_IOS_DETAIL |
+| iOS | runs (simulator, iPhone Pro) | the `ios` job: the Xcode project builds, the app runs in the simulator; a `WKWebView`, an `AVPlayerViewController`'s view and an `MKMapView` are placed, the page loads (`on_load`), its script reaches PHP (`on_message`), the video loads; a simulator screenshot |
 | macOS | runs (GitHub macOS runner) | `tools/ci-macos-pview.sh`: a `WKWebView`, an `AVPlayerView` and an `MKMapView` are created and placed at the widgets' boxes, the page loads (`on_load`), its script reaches PHP (`on_message`), the video loads; a screenshot of the window (`screencapture -l`) |
 | Linux, Windows | fallback | the fallbacks and the recorded rectangles: `tests/cases/78_platform_views` (headless) |
 
@@ -117,7 +117,9 @@ physical device. Windows has no lightweight system web view that is always there
 so it keeps the fallback.
 
 <div class="phpn-shots" markdown>
-SHOTS
+![Android emulator: the web view focused, text typed in the page came back to PHP](../screenshots/android-platform-views.png)
+![iOS simulator: WKWebView, AVPlayerViewController, MKMapView](../screenshots/ios-platform-views.png)
+![macOS: WKWebView, AVPlayerView, MKMapView in a Cocoa window](../screenshots/macos-platform-views.png)
 </div>
 
 ## How it works

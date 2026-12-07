@@ -125,7 +125,6 @@ check "adb install" "$ADB" install -r "$APK"
 "$ADB" logcat -b crash -c 2>/dev/null || true
 "$ADB" shell am start -W -n "$PKG/android.app.NativeActivity"
 check "app started (UI line in logcat)" wait_for 60 ui_ready
-geometry
 check "logcat: a WebView is shown (PlatformViews)" wait_for 30 in_log 'android.webkit.WebView shown'
 check "logcat: a VideoView is shown (PlatformViews)" wait_for 15 in_log 'android.widget.VideoView shown'
 check "logcat: the page loaded (on_load)" wait_for 30 in_log 'pview: webview load'
@@ -134,6 +133,8 @@ popups=$("$ADB" shell dumpsys window windows 2>/dev/null | grep -c 'Window{[^}]*
 check "dumpsys window: two popup windows ($popups)" test "$popups" -ge 2
 wait_for 15 in_tree 'group "Web page"' || warn "no accessibility tree in logcat"
 web_box
+geometry
+UI_H=$(phpn_log | grep -Eo 'UI: [0-9]+x[0-9]+ pixels' | tail -1 | sed -E 's/UI: [0-9]+x([0-9]+).*/\1/')
 in_log 'pview: video load' || wait_for 20 in_log 'pview: video load' || warn "the video did not load (network?)"
 sleep 2
 shot 20-pview.png
@@ -158,7 +159,16 @@ tap "$(awk -v x="$WX" -v w="$WW" 'BEGIN { print x + w / 2 }')" "$(awk -v y="$WY"
 check "logcat: the web view took the focus" wait_for 10 in_log 'platform views: web view focused'
 check "the focused window is the web view's popup ($(focus))" wait_for 10 popup_focused
 check "soft keyboard shown (dumpsys input_method)" wait_for 15 ime_shown
-shot 22-pview-keyboard.png
+# the keyboard is drawn: the bottom third of the screen differs from the screenshot before the tap
+kb_drawn() {
+  shot 22-pview-keyboard.png > /dev/null && php -r '[, $f1, $f2] = $argv; $i = imagecreatefrompng($f1); $j = imagecreatefrompng($f2); $n = 0;
+    $h = min(imagesy($i), imagesy($j)); $w = min(imagesx($i), imagesx($j));
+    for ($y = (int)($h * 0.7); $y < $h - 200; $y += 4) for ($x = 0; $x < $w; $x += 4) $n += imagecolorat($i, $x, $y) !== imagecolorat($j, $x, $y);
+    echo "keyboard area: $n pixels differ\n"; exit($n > 2000 ? 0 : 1);' "$OUT/20-pview.png" "$OUT/22-pview-keyboard.png"
+}
+check "the soft keyboard is drawn (screenshot)" wait_for 10 kb_drawn
+ui_shrunk() { phpn_log | grep -Eo 'UI: [0-9]+x[0-9]+ pixels' | tail -1 | awk -F'[ x]' -v h="$UI_H" '{ exit !($3 < h) }'; }
+wait_for 5 ui_shrunk && echo "the UI shrank above the keyboard: $(geometry)" || warn "the UI did not shrink above the keyboard"
 "$ADB" shell input text 'hello%sweb'
 check "typed text reached the page and came back (on_message: typed:hello web)" wait_for 15 in_log 'pview: message typed:hello web'
 check "accessibility tree: the app shows the typed text" wait_for 10 in_tree 'Typed in the page: hello web'
