@@ -419,13 +419,10 @@ final class Server
                 continue; // the parser already reports this line
             }
             if ($tok->id === T_EVAL) {
-                $out[] = $this->diag($line, $col, 4, 'eval() is not supported: phpn compiles the program ahead of time', 2, $path, 'unsupported');
-            } elseif (in_array($tok->id, [T_INCLUDE, T_INCLUDE_ONCE, T_REQUIRE, T_REQUIRE_ONCE], true)) {
-                for ($j = $i + 1; isset($t[$j]) && $t[$j]->text !== ';'; $j++) {
-                    if ($t[$j]->id === T_VARIABLE) {
-                        $out[] = $this->diag($line, $col, strlen($tok->text), 'dynamic include: phpn needs a path known at compile time (e.g. __DIR__ . \'/file.php\')', 2, $path, 'unsupported');
-                        break;
-                    }
+                // eval('constant code') is compiled in place; code built at run time must have been compiled in at build time
+                $constant = ($t[$i + 1]->text ?? '') === '(' && ($t[$i + 2]->id ?? 0) === T_CONSTANT_ENCAPSED_STRING && ($t[$i + 3]->text ?? '') === ')';
+                if (!$constant) {
+                    $out[] = $this->diag($line, $col, 4, 'eval() of code built at run time: it runs only code compiled in at build time (docs/language/eval-include.md)', 3, $path, 'eval');
                 }
             } elseif ($tok->id === T_STRING && $next !== null && $next->text === '(' && ($prev === null || !in_array($prev->id, [T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION, T_NEW, T_CONST], true))) {
                 $lc = strtolower($tok->text);

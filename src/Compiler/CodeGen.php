@@ -18,6 +18,8 @@ final class Scope
     public ?string $thisC = null;
     /** C expression for static:: (PClass*) */
     public ?string $calledC = null;
+    /** C expression for the class scope of member access when it is not fixed (a closure, rebound by Closure::bind) */
+    public ?string $scopeExprC = null;
     /** name for __FUNCTION__ */
     public string $display;
     /** return type (PType C expression) and other info */
@@ -146,8 +148,15 @@ final class CodeGen
      */
     public function generate(array $program, array $prelude = []): string
     {
+        // files a dynamic include may load / code eval() may run: separate functions (their declarations are hoisted
+        // like conditional ones; they never belong to the main scope)
+        $this->units = array_values(array_filter($program, fn ($s) => $s instanceof A\IncludeUnit));
+        $program = array_values(array_filter($program, fn ($s) => !$s instanceof A\IncludeUnit));
         $this->hoist($prelude);
         $this->hoist($program);
+        foreach ($this->units as $u) {
+            $this->hoist([new A\If_(new A\BoolLit(true), $u->stmts, [], null)]);
+        }
         $this->buildAllClasses();
 
         $this->prepassRefs($program);
@@ -194,6 +203,9 @@ final class CodeGen
             } catch (CompileError $e) {
                 $this->genFunctionStub($lc, $fn, $e->getMessage(), $np, $nd);
             }
+        }
+        foreach ($this->units as $i => $u) {
+            $this->genIncludeUnit($i, $u);
         }
         $this->genAllClasses();
 
@@ -1181,6 +1193,12 @@ final class CodeGen
                     if ($t instanceof A\Variable) {
                         $this->emit('phpn_assign(' . $this->var($t->name, 'ptr') . ', PHPN_NULL);');
                     } elseif ($t instanceof A\Index && $t->key !== null) {
+                        $b = $t->base;
+                        if ($b instanceof A\Index && $b->key !== null && $this->pureLval($b)) {
+                            // unset($a['x']['y']) must not create $a['x'] when it is missing
+                            $this->emit('if (' . $this->issetCond(new A\Isset_([$b])) . ') phpn_unset_dim(' . $this->lvalPtr($b) . ', ' . $this->expr($t->key) . ');');
+                            continue;
+                        }
                         $this->emit('phpn_unset_dim(' . $this->lvalPtr($t->base) . ', ' . $this->expr($t->key) . ');');
                     } elseif ($t instanceof A\PropFetch && !$t->nullsafe) {
                         [$pre, $n, $len] = $this->propName($t->name);
@@ -1433,6 +1451,10 @@ final class CodeGen
             $sp = $this->var($src->name, 'ptr');
         } elseif ($src instanceof A\PropFetch || $src instanceof A\StaticPropFetch) {
             $sp = $this->lvalPtr($src); // object properties and statics do not move
+        } elseif ($src instanceof A\Index && $src->key !== null && isset($this->lenientFiles[$e->fileIdx])) {
+            // package code: $x = &$arr['k'] points at the element (created when missing), as foreach by reference
+            // does; it stays linked while the array is not reallocated (libraries use it to fill one slot in place)
+            $sp = $this->lvalPtr($src);
         } else {
             $this->error('References to array elements and expressions are not supported yet (use a variable or property)', $e);
         }
@@ -1544,7 +1566,7 @@ final class CodeGen
             $this->staticDecls[$flag] = "static bool $flag;";
             $body = "    if ($flag) $r = phpn_bool(true); else { $flag = true;\n$body\n    }";
         }
-        return "({ Value $r = phpn_int(1);\n$body\n    $end:; $r; })";
+        return "({ Value $r = " . ($b->isEval ? 'PHPN_NULL' : 'phpn_int(1)') . ";\n$body\n    $end:; $r; })";
     }
 
     private function genReturn(A\Return_ $s): void
@@ -1708,6 +1730,12 @@ final class CodeGen
                 return $this->firstClassCallable($e);
             case $e instanceof A\DefaultArg:
                 return '((Value){.t = T_UNDEF})';
+            case $e instanceof A\DynInclude:
+                $kind = ['include' => 0, 'include_once' => 1, 'require' => 2, 'require_once' => 3][$e->kind] ?? 0;
+                return 'phpn_include_dyn(' . $this->expr($e->path) . ", $kind, " . $this->cStr($this->files[$e->fileIdx] ?? $this->file)
+                    . ', ' . $this->scopeDesc() . ')';
+            case $e instanceof A\DynEval:
+                return 'phpn_eval_dyn(' . $this->expr($e->code) . ', ' . $this->scopeDesc() . ')';
             case $e instanceof A\Include_:
                 $this->error('include/require could not be resolved at compile time', $e);
         }
@@ -1880,6 +1908,18 @@ final class CodeGen
         return $this->expr($e);
     }
 
+    /** An lvalue whose evaluation has no side effects, so evaluating it twice is safe */
+    private function pureLval(A\Expr $e): bool
+    {
+        return match (true) {
+            $e instanceof A\Variable, $e instanceof A\StrLit, $e instanceof A\IntLit,
+            $e instanceof A\ConstFetch, $e instanceof A\ClassConstFetch => true,
+            $e instanceof A\Index => $e->key !== null && $this->pureLval($e->base) && $this->pureLval($e->key),
+            $e instanceof A\PropFetch => !$e->nullsafe && is_string($e->name) && $this->pureLval($e->obj),
+            default => false,
+        };
+    }
+
     private function issetCond(A\Isset_ $e): string
     {
         $parts = [];
@@ -1903,11 +1943,140 @@ final class CodeGen
         return count($parts) === 1 ? $parts[0] : '(' . implode(' && ', $parts) . ')';
     }
 
+    /** The value of a scalar literal (true in $ok), for constant arrays */
+    private static function scalarConst(A\Expr $v, ?bool &$ok): mixed
+    {
+        $ok = true;
+        if ($v instanceof A\StrLit || $v instanceof A\IntLit || $v instanceof A\BoolLit) {
+            return $v->value;
+        }
+        if ($v instanceof A\FloatLit && is_finite($v->value)) {
+            return $v->value;
+        }
+        if ($v instanceof A\NullLit) {
+            return null;
+        }
+        if ($v instanceof A\Unary && $v->op === '-' && ($v->expr instanceof A\IntLit || $v->expr instanceof A\FloatLit) && is_finite((float)$v->expr->value)) {
+            return -$v->expr->value;
+        }
+        $ok = false;
+        return null;
+    }
+
+    /**
+     * The value of an array literal made only of scalar literals (nested arrays included), or null. $leaves counts
+     * its scalar elements.
+     */
+    private static function constArray(A\ArrayLit $e, int &$leaves): ?array
+    {
+        $out = [];
+        foreach ($e->items as $item) {
+            if ($item === null || $item->unpack) {
+                return null;
+            }
+            $k = $item->key;
+            if ($k !== null && !$k instanceof A\StrLit && !$k instanceof A\IntLit) {
+                return null;
+            }
+            $v = $item->value;
+            if ($v instanceof A\ArrayLit) {
+                $val = self::constArray($v, $leaves);
+                if ($val === null) {
+                    return null;
+                }
+            } else {
+                $val = self::scalarConst($v, $ok);
+                if (!$ok) {
+                    return null;
+                }
+            }
+            $leaves++;
+            if ($k === null) {
+                $out[] = $val;
+            } else {
+                $out[$k->value] = $val;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * An array literal with constant keys whose values are mostly constant: [value with null in place of the other
+     * values, [[key, value expression], ...] in source order, number of constant scalars], or null. A key that
+     * appears twice (the later one would decide the value) makes it null.
+     */
+    private static function blobPlan(A\ArrayLit $e): ?array
+    {
+        $out = [];
+        $patches = [];
+        $leaves = 0;
+        $seen = [];
+        $patched = [];
+        foreach ($e->items as $item) {
+            if ($item === null || $item->unpack) {
+                return null;
+            }
+            $k = $item->key;
+            if ($k !== null && !$k instanceof A\StrLit && !$k instanceof A\IntLit) {
+                return null;
+            }
+            $v = $item->value;
+            $val = null;
+            $const = false;
+            if ($v instanceof A\ArrayLit) {
+                $sub = 0;
+                $val = self::constArray($v, $sub);
+                $const = $val !== null;
+                $leaves += $const ? $sub : 0;
+            } else {
+                $val = self::scalarConst($v, $ok);
+                $const = $ok;
+                $leaves += (int)$ok;
+            }
+            if ($k === null) {
+                $out[] = $const ? $val : null;
+                $key = array_key_last($out);
+            } else {
+                $out[$k->value] = $const ? $val : null;
+                $key = array_key_first([$k->value => true]); // "12" is the key 12, as in PHP
+            }
+            if (isset($seen[$key]) && isset($patched[$key])) {
+                return null; // a later item would replace a value set by a patch
+            }
+            $seen[$key] = true;
+            if (!$const) {
+                $patches[] = [$key, $v];
+                $patched[$key] = true;
+            }
+        }
+        return [$out, $patches, $leaves];
+    }
+
     private function arrayLit(A\ArrayLit $e): string
     {
         $n = count($e->items);
         if ($n === 0) {
             return 'phpn_arr(8)';
+        }
+        // a large constant array (locale and config files): its serialized form is far less C to compile than one
+        // call per element; small literals and those in the program's own code keep the direct form (faster to build at run time)
+        // values that are not constant (closures, calls) are set after it, in source order
+        if ($n >= 4 && ($plan = self::blobPlan($e)) !== null) {
+            [$v, $patches, $leaves] = $plan;
+            if (($leaves >= 256 || ($leaves >= 16 && isset($this->lenientFiles[$e->fileIdx]))) && count($patches) * 4 <= $leaves) {
+                $s = serialize($v);
+                $blob = 'phpn_const_blob(' . $this->cStr($s) . ', ' . strlen($s) . ')';
+                if ($patches === []) {
+                    return $blob;
+                }
+                $t = $this->tmp();
+                $code = "({ Value $t = $blob; ";
+                foreach ($patches as [$key, $val]) {
+                    $kc = is_int($key) ? "phpn_int($key)" : $this->strConst($key);
+                    $code .= "phpn_lit_set(&$t, $kc, " . $this->copyExpr($val) . '); ';
+                }
+                return $code . "$t; })";
+            }
         }
         $t = $this->tmp();
         $code = "({ Value $t = phpn_arr($n); ";
@@ -1959,6 +2128,92 @@ final class CodeGen
             return $this->varVarPtr($e, true);
         }
         $this->error('Cannot use temporary expression in write context', $e);
+    }
+
+    /** @var A\IncludeUnit[] */
+    private array $units = [];
+
+    /**
+     * The variables of the current scope for code that runs in it by name (a dynamic include, eval()): a C expression
+     * for a PhpnScope* (names and pointers of every variable, and $this).
+     */
+    private function scopeDesc(): string
+    {
+        $names = [];
+        $ptrs = [];
+        foreach ($this->scope->vars as $name => $_) {
+            if (isset($this->scope->kinds[$name])) {
+                throw new TypedEscape($this->scope->typeKey, (string)$name);
+            }
+            $names[] = $this->cStr((string)$name);
+            $ptrs[] = $this->scope->vars[$name]['ptr'];
+        }
+        $n = count($names);
+        $namesC = $n ? '(const char *const[]){' . implode(', ', $names) . '}' : 'NULL';
+        $ptrsC = $n ? '(Value *[]){' . implode(', ', $ptrs) . '}' : 'NULL';
+        $this_ = $this->scope->thisC !== null && !$this->scope->dynScope ? $this->scope->thisC : '((Value){.t = T_UNDEF})';
+        return "&(PhpnScope){{$n}, $namesC, $ptrsC, $this_}";
+    }
+
+    /**
+     * An IncludeUnit as `static Value iu_N(PhpnScope *sc)`: every variable of the file is a pointer to the caller's
+     * variable of the same name (or to a new one), so the code reads and writes the caller's variables as include and
+     * eval() do in PHP. A unit that cannot be compiled throws Error when it runs.
+     */
+    private function genIncludeUnit(int $i, A\IncludeUnit $u): void
+    {
+        $cname = "iu_$i";
+        $this->protos[] = "static Value $cname(PhpnScope *sc);";
+        if ($u->onceId !== null) {
+            $flag = "inc_once_{$u->onceId}";
+            $this->staticDecls[$flag] = "static bool $flag;";
+        }
+        $np = count($this->protos);
+        $nd = count($this->defs);
+        $what = $u->evalCode !== null ? 'eval()' : "include of '{$u->path}'";
+        $err = $u->error;
+        if ($err === null) {
+            try {
+                $this->scope = new Scope('func', $u->evalCode !== null ? 'eval' : 'include');
+                $this->tryStack = [];
+                $this->includeStack = [];
+                $this->loops = [];
+                $info = $this->collectScope($u->stmts);
+                foreach ($info['globals'] as $name => $_) {
+                    $this->bindGlobal((string)$name);
+                }
+                foreach ($info['statics'] as $name => $_) {
+                    $this->bindStatic((string)$name, $cname);
+                }
+                $decls = [];
+                foreach ($info['vars'] as $name => $_) {
+                    $name = (string)$name;
+                    if (isset($info['globals'][$name]) || isset($info['statics'][$name])) {
+                        continue;
+                    }
+                    $c = 'v_' . self::mangle($name);
+                    $this->scope->vars[$name] = ['lv' => "(*$c)", 'ptr' => $c, 'local' => false, 'boxed' => true];
+                    $decls[] = "Value *$c = phpn_scope_var(sc, " . $this->cStr($name) . ');';
+                }
+                $this->scope->thisC = 'phpn_scope_this(sc)';
+                $this->out = [];
+                $this->indent = 1;
+                foreach ($decls as $d) {
+                    $this->emit($d);
+                }
+                $body = $this->includeBlock(new A\IncludeBlock($u->stmts, null, $u->path, false, $u->evalCode !== null));
+                $this->emit("return $body;");
+                $this->defs[] = "static Value $cname(PhpnScope *sc) {\n    (void)sc;\n" . implode("\n", $this->out) . "\n}\n";
+                return;
+            } catch (CompileError $e) {
+                $err = $e->getMessage();
+                array_splice($this->protos, $np);
+                array_splice($this->defs, $nd);
+            }
+        }
+        $this->stubbed[] = "$what: $err";
+        $this->defs[] = "static Value $cname(PhpnScope *sc) {\n    (void)sc;\n    phpn_throwf(&cls_Error, \"%s\", "
+            . $this->cStr("$what cannot run: $err") . ");\n}\n";
     }
 
     /**
@@ -2264,6 +2519,13 @@ final class CodeGen
         }
         if (in_array($lc, ['func_get_args', 'func_num_args', 'func_get_arg'], true) && !isset($this->functions[$lc])) {
             return $this->funcArgsCall($lc, $e);
+        }
+        if ($lc === 'extract' && !isset($this->functions[$lc]) && count($e->args) >= 1 && count($e->args) <= 3
+            && !array_filter($e->args, fn ($a) => $a->unpack || $a->name !== null)) {
+            // the variables are all known at compile time: extract() assigns those of the scope the array names
+            $flags = isset($e->args[1]) ? $this->expr($e->args[1]->value) : 'phpn_int(0)';
+            $prefix = isset($e->args[2]) ? $this->expr($e->args[2]->value) : 'PHPN_NULL';
+            return 'phpn_extract(' . $this->expr($e->args[0]->value) . ", $flags, $prefix, " . $this->scopeDesc() . ')';
         }
         if (in_array($lc, ['compact', 'extract', 'get_defined_vars', 'eval'], true)) {
             $this->error("$name() is not supported by the compiler", $e);
@@ -2577,7 +2839,7 @@ final class CodeGen
         $outer = $this->scope;
         $bindThis = $outer->thisC !== null && !$c->isStatic;
         if ($outer->cls !== null) {
-            $create = "phpn_closure_bound($cname, " . ($bindThis ? $outer->thisC : 'PHPN_NULL') . ", &{$outer->cls->cname}, "
+            $create = "phpn_closure_bound($cname, " . ($bindThis ? $outer->thisC : 'PHPN_NULL') . ', ' . ($outer->scopeExprC ?? "&{$outer->cls->cname}") . ', '
                 . ($outer->calledC ?? 'NULL') . ', ' . count($captures) . ', ' . $this->valueArray($capC) . ')';
         } else {
             $create = "phpn_closure_new($cname, \"{closure}\", " . count($captures) . ', ' . $this->valueArray($capC) . ')';
@@ -2589,6 +2851,9 @@ final class CodeGen
         $this->scope->cls = $outer->cls;
         $this->scope->thisC = $bindThis ? 'self_->this_' : null;
         $this->scope->calledC = $outer->calledC !== null ? 'self_->called' : null;
+        if ($outer->cls !== null) {
+            $this->scope->scopeExprC = 'self_->scope'; // Closure::bind($fn, $obj, Other::class) changes it
+        }
         if ($outer->cls === null && !$c->isStatic && !$c->isArrow) {
             // outside a class: $this and the class scope are those it gets from bindTo() / Closure::bind() / call()
             $this->scope->thisC = 'phpn_closure_this(self_)';
@@ -2824,6 +3089,27 @@ final class CodeGen
         }
         $src[] = '};';
         $src[] = "const int phpn_func_table_len = $count;";
+        $src[] = '';
+        // dynamic include / eval(): the units by path and by code (runtime/stdlib.c)
+        $inc = $ev = [];
+        foreach ($this->units as $i => $u) {
+            if ($u->evalCode === null) {
+                $inc[] = '    {' . $this->cStr($u->path) . ", iu_$i, " . ($u->onceId !== null ? "&inc_once_{$u->onceId}" : 'NULL') . '},';
+                continue;
+            }
+            [$skel, $names] = \Phpn\BuildHooks::evalSkeleton($u->evalCode);
+            $namesC = $names ? '(const char *const[]){' . implode(', ', array_map(fn ($n) => $this->cStr($n), $names)) . '}' : 'NULL';
+            $ev[] = '    {' . $this->cStr($u->evalCode) . ', ' . strlen($u->evalCode) . ", iu_$i, " . $this->cStr($skel) . ', '
+                . strlen($skel) . ", $namesC, " . count($names) . '},';
+        }
+        $src[] = 'const PIncEntry phpn_inc_table[] = {';
+        array_push($src, ...($inc ?: ['    {NULL, NULL, NULL},']));
+        $src[] = '};';
+        $src[] = 'const int phpn_inc_table_len = ' . count($inc) . ';';
+        $src[] = 'const PEvalEntry phpn_eval_table[] = {';
+        array_push($src, ...($ev ?: ['    {NULL, 0, NULL, NULL, 0, NULL, 0},']));
+        $src[] = '};';
+        $src[] = 'const int phpn_eval_table_len = ' . count($ev) . ';';
         $src[] = '';
         $src[] = 'static void phpn_register_roots(void) {';
         $src[] = '    phpn_gc_add_root(K, sizeof K);';

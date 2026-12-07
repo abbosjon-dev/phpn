@@ -78,6 +78,7 @@ nav:
   - Language:
       - PHP support: language/php.md
       - Standard library: language/stdlib.md
+      - eval() and dynamic include: language/eval-include.md
       - Limitations: language/limitations.md
   - UI:
       - Templates (.tpl): ui/templates.md

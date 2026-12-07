@@ -249,6 +249,9 @@ trait ClassGen
         if ($this->scope->dynScope) {
             return 'self_->scope'; // a closure created outside a class: its scope once bound (Closure::bind)
         }
+        if ($this->scope->scopeExprC !== null) {
+            return $this->scope->scopeExprC;
+        }
         return $this->scope->cls ? '&' . $this->scope->cls->cname : 'NULL';
     }
 

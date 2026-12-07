@@ -389,10 +389,12 @@ PHPN_BUILTIN(file) {
 
 static bool stat_of(Value p, struct stat *st) { char *path = cstr(p); return stat(path, st) == 0; }
 
-PHPN_BUILTIN(file_exists) { (void)self_; (void)argc; struct stat st; return phpn_bool(stat_of(ARG(0), &st)); }
-PHPN_BUILTIN(is_file) { (void)self_; (void)argc; struct stat st; return phpn_bool(stat_of(ARG(0), &st) && S_ISREG(st.st_mode)); }
+/* a file compiled into the program for dynamic includes exists even where the original is not on disk (another machine) */
+static bool compiled_in(Value p) { Value s = phpn_to_str(p); return phpn_inc_table_len > 0 && phpn_inc_compiled(s.s->data, s.len); }
+PHPN_BUILTIN(file_exists) { (void)self_; (void)argc; struct stat st; return phpn_bool(stat_of(ARG(0), &st) || compiled_in(ARG(0))); }
+PHPN_BUILTIN(is_file) { (void)self_; (void)argc; struct stat st; return phpn_bool(stat_of(ARG(0), &st) ? S_ISREG(st.st_mode) : compiled_in(ARG(0))); }
 PHPN_BUILTIN(is_dir) { (void)self_; (void)argc; struct stat st; return phpn_bool(stat_of(ARG(0), &st) && S_ISDIR(st.st_mode)); }
-PHPN_BUILTIN(is_readable) { (void)self_; (void)argc; return phpn_bool(access(cstr(ARG(0)), R_OK) == 0); }
+PHPN_BUILTIN(is_readable) { (void)self_; (void)argc; return phpn_bool(access(cstr(ARG(0)), R_OK) == 0 || compiled_in(ARG(0))); }
 PHPN_BUILTIN(is_writable) { (void)self_; (void)argc; return phpn_bool(access(cstr(ARG(0)), W_OK) == 0); }
 PHPN_BUILTIN(filesize) {
     (void)self_; (void)argc;
@@ -1270,6 +1272,142 @@ static Value hexout(const unsigned char *d, size_t n, bool raw) {
     return r;
 }
 
+/* XXH3 128-bit (seed 0, default secret): hash('xxh128') — twig names compiled template classes with it */
+static const unsigned char xxh3_secret[192] = {
+    0xb8, 0xfe, 0x6c, 0x39, 0x23, 0xa4, 0x4b, 0xbe, 0x7c, 0x01, 0x81, 0x2c, 0xf7, 0x21, 0xad, 0x1c,
+    0xde, 0xd4, 0x6d, 0xe9, 0x83, 0x90, 0x97, 0xdb, 0x72, 0x40, 0xa4, 0xa4, 0xb7, 0xb3, 0x67, 0x1f,
+    0xcb, 0x79, 0xe6, 0x4e, 0xcc, 0xc0, 0xe5, 0x78, 0x82, 0x5a, 0xd0, 0x7d, 0xcc, 0xff, 0x72, 0x21,
+    0xb8, 0x08, 0x46, 0x74, 0xf7, 0x43, 0x24, 0x8e, 0xe0, 0x35, 0x90, 0xe6, 0x81, 0x3a, 0x26, 0x4c,
+    0x3c, 0x28, 0x52, 0xbb, 0x91, 0xc3, 0x00, 0xcb, 0x88, 0xd0, 0x65, 0x8b, 0x1b, 0x53, 0x2e, 0xa3,
+    0x71, 0x64, 0x48, 0x97, 0xa2, 0x0d, 0xf9, 0x4e, 0x38, 0x19, 0xef, 0x46, 0xa9, 0xde, 0xac, 0xd8,
+    0xa8, 0xfa, 0x76, 0x3f, 0xe3, 0x9c, 0x34, 0x3f, 0xf9, 0xdc, 0xbb, 0xc7, 0xc7, 0x0b, 0x4f, 0x1d,
+    0x8a, 0x51, 0xe0, 0x4b, 0xcd, 0xb4, 0x59, 0x31, 0xc8, 0x9f, 0x7e, 0xc9, 0xd9, 0x78, 0x73, 0x64,
+    0xea, 0xc5, 0xac, 0x83, 0x34, 0xd3, 0xeb, 0xc3, 0xc5, 0x81, 0xa0, 0xff, 0xfa, 0x13, 0x63, 0xeb,
+    0x17, 0x0d, 0xdd, 0x51, 0xb7, 0xf0, 0xda, 0x49, 0xd3, 0x16, 0x55, 0x26, 0x29, 0xd4, 0x68, 0x9e,
+    0x2b, 0x16, 0xbe, 0x58, 0x7d, 0x47, 0xa1, 0xfc, 0x8f, 0xf8, 0xb8, 0xd1, 0x7a, 0xd0, 0x31, 0xce,
+    0x45, 0xcb, 0x3a, 0x8f, 0x95, 0x16, 0x04, 0x28, 0xaf, 0xd7, 0xfb, 0xca, 0xbb, 0x4b, 0x40, 0x7e,
+};
+#define XP32_1 0x9E3779B1U
+#define XP32_2 0x85EBCA77U
+#define XP32_3 0xC2B2AE3DU
+#define XP64_1 0x9E3779B185EBCA87ULL
+#define XP64_2 0xC2B2AE3D27D4EB4FULL
+#define XP64_3 0x165667B19E3779F9ULL
+#define XP64_4 0x85EBCA77C2B2AE63ULL
+#define XP64_5 0x27D4EB2F165667C5ULL
+#define XPMX1 0x165667919E3779F9ULL
+#define XPMX2 0x9FB21C651E98DF25ULL
+typedef struct { uint64_t lo, hi; } X128;
+static uint64_t xr64(const unsigned char *p) { uint64_t v = 0; for (int i = 7; i >= 0; i--) v = (v << 8) | p[i]; return v; }
+static uint32_t xr32(const unsigned char *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static X128 xmul(uint64_t a, uint64_t b) { /* portable 64x64 -> 128 (no __int128 on 32-bit targets) */
+    uint64_t lo_lo = (a & 0xFFFFFFFF) * (b & 0xFFFFFFFF), hi_lo = (a >> 32) * (b & 0xFFFFFFFF);
+    uint64_t lo_hi = (a & 0xFFFFFFFF) * (b >> 32), hi_hi = (a >> 32) * (b >> 32);
+    uint64_t cross = (lo_lo >> 32) + (hi_lo & 0xFFFFFFFF) + lo_hi;
+    return (X128){(cross << 32) | (lo_lo & 0xFFFFFFFF), (hi_lo >> 32) + (cross >> 32) + hi_hi};
+}
+static uint64_t xfold(uint64_t a, uint64_t b) { X128 r = xmul(a, b); return r.lo ^ r.hi; }
+static uint32_t xrotl32(uint32_t v, int r) { return (v << r) | (v >> (32 - r)); }
+static uint64_t x64aval(uint64_t h) { h ^= h >> 33; h *= XP64_2; h ^= h >> 29; h *= XP64_3; h ^= h >> 32; return h; }
+static uint64_t x3aval(uint64_t h) { h ^= h >> 37; h *= XPMX1; h ^= h >> 32; return h; }
+static uint64_t xmix16(const unsigned char *in, const unsigned char *s) { return xfold(xr64(in) ^ xr64(s), xr64(in + 8) ^ xr64(s + 8)); }
+static X128 xmix32(X128 acc, const unsigned char *a, const unsigned char *b, const unsigned char *s) {
+    acc.lo += xmix16(a, s);
+    acc.lo ^= xr64(b) + xr64(b + 8);
+    acc.hi += xmix16(b, s + 16);
+    acc.hi ^= xr64(a) + xr64(a + 8);
+    return acc;
+}
+static void xacc512(uint64_t *acc, const unsigned char *in, const unsigned char *s) {
+    for (int i = 0; i < 8; i++) {
+        uint64_t dv = xr64(in + i * 8), dk = dv ^ xr64(s + i * 8);
+        acc[i ^ 1] += dv;
+        acc[i] += (uint64_t)(uint32_t)dk * (uint64_t)(uint32_t)(dk >> 32);
+    }
+}
+static uint64_t xmerge(const uint64_t *acc, const unsigned char *s, uint64_t start) {
+    for (int i = 0; i < 4; i++) start += xfold(acc[2 * i] ^ xr64(s + 16 * i), acc[2 * i + 1] ^ xr64(s + 16 * i + 8));
+    return x3aval(start);
+}
+static X128 xxh128(const unsigned char *in, size_t len) {
+    const unsigned char *s = xxh3_secret;
+    X128 h;
+    if (len == 0) {
+        h.lo = x64aval(xr64(s + 64) ^ xr64(s + 72));
+        h.hi = x64aval(xr64(s + 80) ^ xr64(s + 88));
+        return h;
+    }
+    if (len <= 3) {
+        uint32_t cl = ((uint32_t)in[0] << 16) | ((uint32_t)in[len >> 1] << 24) | (uint32_t)in[len - 1] | ((uint32_t)len << 8);
+        uint32_t ch = xrotl32(__builtin_bswap32(cl), 13);
+        h.lo = x64aval((uint64_t)cl ^ (uint64_t)(xr32(s) ^ xr32(s + 4)));
+        h.hi = x64aval((uint64_t)ch ^ (uint64_t)(xr32(s + 8) ^ xr32(s + 12)));
+        return h;
+    }
+    if (len <= 8) {
+        uint64_t in64 = xr32(in) + ((uint64_t)xr32(in + len - 4) << 32);
+        uint64_t keyed = in64 ^ (xr64(s + 16) ^ xr64(s + 24));
+        X128 m = xmul(keyed, XP64_1 + ((uint64_t)len << 2));
+        m.hi += m.lo << 1;
+        m.lo ^= m.hi >> 3;
+        m.lo ^= m.lo >> 35; m.lo *= XPMX2; m.lo ^= m.lo >> 28;
+        m.hi = x3aval(m.hi);
+        return m;
+    }
+    if (len <= 16) {
+        uint64_t fl = xr64(s + 32) ^ xr64(s + 40), fh = xr64(s + 48) ^ xr64(s + 56);
+        uint64_t lo = xr64(in), hi = xr64(in + len - 8);
+        X128 m = xmul(lo ^ hi ^ fl, XP64_1);
+        m.lo += (uint64_t)(len - 1) << 54;
+        hi ^= fh;
+        m.hi += hi + (uint64_t)(uint32_t)hi * (uint64_t)(XP32_2 - 1);
+        m.lo ^= __builtin_bswap64(m.hi);
+        h = xmul(m.lo, XP64_2);
+        h.hi += m.hi * XP64_2;
+        h.lo = x3aval(h.lo);
+        h.hi = x3aval(h.hi);
+        return h;
+    }
+    if (len <= 240) {
+        X128 acc = {len * XP64_1, 0};
+        if (len <= 128) {
+            if (len > 32) {
+                if (len > 64) {
+                    if (len > 96) acc = xmix32(acc, in + 48, in + len - 64, s + 96);
+                    acc = xmix32(acc, in + 32, in + len - 48, s + 64);
+                }
+                acc = xmix32(acc, in + 16, in + len - 32, s + 32);
+            }
+            acc = xmix32(acc, in, in + len - 16, s);
+        } else {
+            for (unsigned i = 32; i < 160; i += 32) acc = xmix32(acc, in + i - 32, in + i - 16, s + i - 32);
+            acc.lo = x3aval(acc.lo);
+            acc.hi = x3aval(acc.hi);
+            for (unsigned i = 160; i <= len; i += 32) acc = xmix32(acc, in + i - 32, in + i - 16, s + 3 + i - 160);
+            acc = xmix32(acc, in + len - 16, in + len - 32, s + 136 - 17 - 16);
+        }
+        h.lo = x3aval(acc.lo + acc.hi);
+        h.hi = (uint64_t)0 - x3aval(acc.lo * XP64_1 + acc.hi * XP64_4 + len * XP64_2);
+        return h;
+    }
+    uint64_t acc[8] = {XP32_3, XP64_1, XP64_2, XP64_3, XP64_4, XP32_2, XP64_5, XP32_1};
+    size_t stripes = (sizeof xxh3_secret - 64) / 8, block = 64 * stripes, nb = (len - 1) / block;
+    for (size_t n = 0; n < nb; n++) {
+        for (size_t k = 0; k < stripes; k++) xacc512(acc, in + n * block + k * 64, s + k * 8);
+        for (int i = 0; i < 8; i++) { uint64_t a = acc[i]; a ^= a >> 47; a ^= xr64(s + sizeof xxh3_secret - 64 + i * 8); a *= XP32_1; acc[i] = a; }
+    }
+    size_t last = ((len - 1) - block * nb) / 64;
+    for (size_t k = 0; k < last; k++) xacc512(acc, in + nb * block + k * 64, s + k * 8);
+    xacc512(acc, in + len - 64, s + sizeof xxh3_secret - 64 - 7);
+    h.lo = xmerge(acc, s + 11, (uint64_t)len * XP64_1);
+    h.hi = xmerge(acc, s + sizeof xxh3_secret - 64 - 11, ~((uint64_t)len * XP64_2));
+    return h;
+}
+static void xxh128_digest(const unsigned char *p, size_t n, unsigned char out[16]) {
+    X128 h = xxh128(p, n);
+    for (int i = 0; i < 8; i++) { out[i] = (unsigned char)(h.hi >> (56 - 8 * i)); out[8 + i] = (unsigned char)(h.lo >> (56 - 8 * i)); }
+}
+
 PHPN_BUILTIN(md5) { (void)self_; Value s = S(ARG(0)); unsigned char d[16]; md5((const unsigned char *)s.s->data, s.len, d); return hexout(d, 16, HAS(1) && phpn_truthy(ARG(1))); }
 PHPN_BUILTIN(sha1) { (void)self_; Value s = S(ARG(0)); unsigned char d[20]; sha1((const unsigned char *)s.s->data, s.len, d); return hexout(d, 20, HAS(1) && phpn_truthy(ARG(1))); }
 PHPN_BUILTIN(crc32) { (void)self_; (void)argc; Value s = S(ARG(0)); return phpn_int(crc32_calc((const unsigned char *)s.s->data, s.len)); }
@@ -1282,6 +1420,7 @@ PHPN_BUILTIN(hash) {
     if (strcasecmp(algo.s->data, "md5") == 0) { md5(p, s.len, d); return hexout(d, 16, raw); }
     if (strcasecmp(algo.s->data, "sha1") == 0) { sha1(p, s.len, d); return hexout(d, 20, raw); }
     if (strcasecmp(algo.s->data, "sha256") == 0) { sha256(p, s.len, d); return hexout(d, 32, raw); }
+    if (strcasecmp(algo.s->data, "xxh128") == 0) { xxh128_digest(p, s.len, d); return hexout(d, 16, raw); }
     if (strcasecmp(algo.s->data, "crc32b") == 0) {
         uint32_t c = crc32_calc(p, s.len);
         unsigned char b[4] = {(unsigned char)(c >> 24), (unsigned char)(c >> 16), (unsigned char)(c >> 8), (unsigned char)c};
@@ -3185,6 +3324,7 @@ PHPN_BUILTIN(hash_algos) {
     phpn_arr_push(r.a, phpn_str_cstr("sha1"));
     phpn_arr_push(r.a, phpn_str_cstr("sha256"));
     phpn_arr_push(r.a, phpn_str_cstr("crc32b"));
+    phpn_arr_push(r.a, phpn_str_cstr("xxh128"));
     return r;
 }
 
@@ -3542,3 +3682,275 @@ PHPN_BUILTIN(error_log) {
 /* error_reporting(): runtime/ob.c */
 
 /* json_validate(): runtime/json.c */
+
+/* ===================== dynamic include / eval() =====================
+ * The compiler turns every file a dynamic include may load, and every eval() code known at build time, into a
+ * function that takes the caller's variables (PhpnScope) and lists them in phpn_inc_table / phpn_eval_table. */
+
+Value *phpn_scope_var(PhpnScope *sc, const char *name) {
+    for (int i = 0; i < sc->n; i++) if (strcmp(sc->names[i], name) == 0) return sc->ptrs[i];
+    return phpn_box();
+}
+
+Value phpn_scope_this(PhpnScope *sc) {
+    if (sc->self.t != T_OBJECT) phpn_throwf(&cls_Error, "Using $this when not in object context");
+    return sc->self;
+}
+
+/* "/a/./b//c/../d" -> "/a/b/d"; backslashes count as slashes (Windows paths) */
+static size_t inc_norm(const char *in, size_t n, char *out, size_t cap) {
+    size_t o = 0;
+    for (size_t i = 0; i < n && o + 1 < cap; i++) {
+        char c = in[i] == '\\' ? '/' : in[i];
+        if (c == '/' && o > 0 && out[o - 1] == '/') continue;
+        out[o++] = c;
+        if (c == '/' || i + 1 == n) {
+            /* the segment that just ended: "." is dropped, ".." drops the one before it */
+            size_t end = c == '/' ? o - 1 : o, st = end;
+            while (st > 0 && out[st - 1] != '/') st--;
+            if (end - st == 1 && out[st] == '.') o = st;
+            else if (end - st == 2 && out[st] == '.' && out[st + 1] == '.' && st > 1) {
+                size_t prev = st - 1;
+                while (prev > 0 && out[prev - 1] != '/') prev--;
+                o = prev;
+            }
+        }
+    }
+    if (o > 1 && out[o - 1] == '/') o--;
+    out[o] = 0;
+    return o;
+}
+
+static int inc_lookup(const char *norm) {
+    char b[PATH_MAX];
+    for (int i = 0; i < phpn_inc_table_len; i++) {
+        const char *p = phpn_inc_table[i].path;
+        inc_norm(p, strlen(p), b, sizeof b);
+        if (strcmp(norm, b) == 0) return i;
+    }
+    return -1;
+}
+
+static int inc_find(const char *path, size_t len) {
+    char a[PATH_MAX], r[PATH_MAX];
+    inc_norm(path, len, a, sizeof a);
+    int i = inc_lookup(a);
+    if (i < 0 && realpath(a, r)) {   /* through symbolic links */
+        inc_norm(r, strlen(r), a, sizeof a);
+        i = inc_lookup(a);
+    }
+    return i;
+}
+
+static bool inc_absolute(const char *p, size_t n) {
+    return (n > 0 && (p[0] == '/' || p[0] == '\\')) || (n > 2 && p[1] == ':' && (p[2] == '/' || p[2] == '\\'));
+}
+
+/* the unit for a path as include resolves it: absolute, else against the working directory, then the including file's directory */
+static int inc_resolve(const char *p, size_t n, const char *from) {
+    if (n == 0 || n >= PATH_MAX - 1) return -1;
+    if (inc_absolute(p, n)) return inc_find(p, n);
+    char buf[PATH_MAX * 2];
+    char cwd[PATH_MAX];
+    if (getcwd(cwd, sizeof cwd)) {
+        int k = snprintf(buf, sizeof buf, "%s/%.*s", cwd, (int)n, p);
+        int i = k > 0 && k < PATH_MAX ? inc_find(buf, (size_t)k) : -1;
+        if (i >= 0) return i;
+    }
+    const char *slash = from ? strrchr(from, '/') : NULL;
+    if (slash) {
+        int k = snprintf(buf, sizeof buf, "%.*s/%.*s", (int)(slash - from), from, (int)n, p);
+        if (k > 0 && k < PATH_MAX) return inc_find(buf, (size_t)k);
+    }
+    return -1;
+}
+
+bool phpn_inc_compiled(const char *path, size_t len) {
+    return len > 0 && len < PATH_MAX - 1 && inc_absolute(path, len) && inc_find(path, len) >= 0;
+}
+
+Value phpn_include_dyn(Value path, int kind, const char *from, PhpnScope *sc) {
+    static const char *const names[] = {"include", "include_once", "require", "require_once"};
+    Value p = phpn_to_str(path);
+    const char *fn = names[kind & 3];
+    if (memchr(p.s->data, 0, p.len)) phpn_throwf(&cls_ValueError, "%s(): Argument #1 ($filename) must not contain any null bytes", fn);
+    int i = inc_resolve(p.s->data, p.len, from);
+    if (i >= 0) {
+        const PIncEntry *e = &phpn_inc_table[i];
+        if ((kind & 1) && e->once && *e->once) return phpn_bool(true);
+        if (e->once) *e->once = true;
+        return e->fn(sc);
+    }
+    struct stat st;
+    bool exists = p.len > 0 && stat(p.s->data, &st) == 0 && S_ISREG(st.st_mode);
+    if (exists) {
+        /* on disk, but phpn compiles the files an include can load at build time */
+        const char *why = "the file was not compiled into the program: phpn compiles the files a dynamic include can load at "
+                          "build time; list it in phpn.json \"extra\": {\"phpn\": {\"include\": [...]}}";
+        if (kind >= 2) phpn_throwf(&cls_Error, "Failed opening required '%.*s' (%s)", (int)p.len, p.s->data, why);
+        phpn_warn("%s(): Failed opening '%.*s' for inclusion (%s)", fn, (int)p.len, p.s->data, why);
+        return phpn_bool(false);
+    }
+    if (p.len == 0) phpn_warn("%s(): Filename cannot be empty", fn);
+    else phpn_warn("%s(%.*s): Failed to open stream: No such file or directory", fn, (int)p.len, p.s->data);
+    if (kind >= 2) phpn_throwf(&cls_Error, "Failed opening required '%.*s' (include_path='.:/usr/share/php')", (int)p.len, p.s->data);
+    phpn_warn("%s(): Failed opening '%.*s' for inclusion (include_path='.:/usr/share/php')", fn, (int)p.len, p.s->data);
+    return phpn_bool(false);
+}
+
+/* ---- eval(): code compiled in at build time, matched exactly or up to the names of the classes it declares ---- */
+
+static bool ev_ident(unsigned char c) { return isalnum(c) || c == '_' || c >= 0x80; }
+
+/* names declared by `class|interface|trait Name` in PHP code, outside strings and comments, in order of appearance
+ * (BuildHooks::evalSkeleton is the same at build time) */
+static int ev_decls(const char *s, size_t n, const char **name, size_t *nlen, int max) {
+    int k = 0;
+    size_t i = 0;
+    bool php = true;
+    while (i < n) {
+        if (!php) {
+            size_t j = i;
+            while (j + 1 < n && !(s[j] == '<' && s[j + 1] == '?')) j++;
+            if (j + 1 >= n) break;
+            i = j + 2;
+            if (i + 3 <= n && strncasecmp(s + i, "php", 3) == 0) i += 3;
+            else if (i < n && s[i] == '=') i++;
+            php = true;
+            continue;
+        }
+        char c = s[i];
+        if (c == '\'' || c == '"' || c == '`') {
+            for (i++; i < n && s[i] != c; i++) if (s[i] == '\\') i++;
+            i++;
+        } else if (c == '?' && i + 1 < n && s[i + 1] == '>') {
+            php = false;
+            i += 2;
+        } else if ((c == '#' && !(i + 1 < n && s[i + 1] == '[')) || (c == '/' && i + 1 < n && s[i + 1] == '/')) {
+            while (i < n && s[i] != '\n' && !(s[i] == '?' && i + 1 < n && s[i + 1] == '>')) i++;
+        } else if (c == '/' && i + 1 < n && s[i + 1] == '*') {
+            for (i += 2; i + 1 < n && !(s[i] == '*' && s[i + 1] == '/'); i++);
+            i += 2;
+        } else if (ev_ident((unsigned char)c)) {
+            size_t st = i;
+            while (i < n && ev_ident((unsigned char)s[i])) i++;
+            size_t len = i - st;
+            bool kw = (len == 5 && strncasecmp(s + st, "class", 5) == 0) || (len == 9 && strncasecmp(s + st, "interface", 9) == 0)
+                || (len == 5 && strncasecmp(s + st, "trait", 5) == 0);
+            size_t b = st;
+            while (b > 0 && isspace((unsigned char)s[b - 1])) b--;
+            bool member = b > 0 && (s[b - 1] == ':' || s[b - 1] == '>' || s[b - 1] == '$');
+            if (kw && !member && i < n && isspace((unsigned char)s[i])) {
+                size_t j = i;
+                while (j < n && isspace((unsigned char)s[j])) j++;
+                size_t ns = j;
+                while (j < n && ev_ident((unsigned char)s[j])) j++;
+                size_t nl = j - ns;
+                bool reserved = (nl == 7 && strncasecmp(s + ns, "extends", 7) == 0) || (nl == 10 && strncasecmp(s + ns, "implements", 10) == 0);
+                if (nl > 0 && !isdigit((unsigned char)s[ns]) && !reserved && k < max) {
+                    bool dup = false;
+                    for (int q = 0; q < k; q++) dup = dup || (nlen[q] == nl && memcmp(name[q], s + ns, nl) == 0);
+                    if (!dup) { name[k] = s + ns; nlen[k] = nl; k++; }
+                }
+                i = j;
+            }
+        } else {
+            i++;
+        }
+    }
+    return k;
+}
+
+/* the code with each declared name (as a whole identifier) replaced by "\1<index>\1" */
+static Value ev_skeleton(const char *s, size_t n, const char **name, const size_t *nlen, int k) {
+    Value out = phpn_str("", 0);
+    size_t i = 0, run = 0;
+    while (i < n) {
+        if (!ev_ident((unsigned char)s[i])) { i++; continue; }
+        size_t st = i;
+        while (i < n && ev_ident((unsigned char)s[i])) i++;
+        int hit = -1;
+        if (!isdigit((unsigned char)s[st]))
+            for (int q = 0; q < k && hit < 0; q++) if (nlen[q] == i - st && memcmp(name[q], s + st, nlen[q]) == 0) hit = q;
+        if (hit < 0) continue;
+        if (st > run) phpn_str_append_own(&out, s + run, st - run);
+        char tag[16];
+        int tl = snprintf(tag, sizeof tag, "\001%d\001", hit);
+        phpn_str_append_own(&out, tag, (size_t)tl);
+        run = i;
+    }
+    if (n > run) phpn_str_append_own(&out, s + run, n - run);
+    return out;
+}
+
+Value phpn_eval_dyn(Value code, PhpnScope *sc) {
+    Value c = phpn_to_str(code);
+    for (int i = 0; i < phpn_eval_table_len; i++) {
+        const PEvalEntry *e = &phpn_eval_table[i];
+        if (e->len == c.len && memcmp(e->code, c.s->data, c.len) == 0) return e->fn(sc);
+    }
+    const char *name[32];
+    size_t nlen[32];
+    int k = phpn_eval_table_len ? ev_decls(c.s->data, c.len, name, nlen, 32) : 0;
+    if (k > 0) {
+        Value sk = ev_skeleton(c.s->data, c.len, name, nlen, k);
+        for (int i = 0; i < phpn_eval_table_len; i++) {
+            const PEvalEntry *e = &phpn_eval_table[i];
+            if (e->n_classes != k || e->skel_len != sk.len || memcmp(e->skel, sk.s->data, sk.len) != 0) continue;
+            /* the same code declaring other class names: those names become aliases of the compiled classes */
+            for (int q = 0; q < k; q++) {
+                PClass *cls = phpn_class_lookup(e->classes[q], strlen(e->classes[q]), false);
+                if (cls && !phpn_class_lookup(name[q], nlen[q], false)) phpn_class_alias_add(name[q], nlen[q], cls);
+            }
+            return e->fn(sc);
+        }
+    }
+    phpn_throwf(&cls_Error, "eval(): this code was not compiled into the program. phpn compiles ahead of time, so eval() runs "
+                            "only code known at build time: a constant string, or code a build hook produced (such as twig "
+                            "templates); see docs/language/eval-include.md");
+}
+
+/* extract($array, $flags, $prefix): the compiler passes every variable of the scope (they are all known at compile
+ * time); a key naming none of them would create a variable the code never reads, so it only counts */
+static bool ex_valid(const char *s, size_t n) {
+    if (n == 0 || isdigit((unsigned char)s[0])) return false;
+    for (size_t i = 0; i < n; i++) if (!ev_ident((unsigned char)s[i])) return false;
+    return !(n == 4 && memcmp(s, "this", 4) == 0);
+}
+
+Value phpn_extract(Value arr, Value flagsV, Value prefix, PhpnScope *sc) {
+    if (arr.t != T_ARRAY) phpn_throwf(&cls_TypeError, "extract(): Argument #1 ($array) must be of type array, %s given", phpn_type_name(arr));
+    int64_t flags = phpn_to_int(flagsV);
+    if (flags & 256) phpn_throwf(&cls_Error, "extract(): EXTR_REFS is not supported by phpn");
+    if (flags < 0 || flags > 6) phpn_throwf(&cls_ValueError, "extract(): Argument #2 ($flags) must be a valid extract type");
+    Value pre = prefix.t == T_NULL ? phpn_str("", 0) : phpn_to_str(prefix);
+    if (flags >= 2 && flags <= 5 && prefix.t == T_NULL)
+        phpn_throwf(&cls_ValueError, "extract(): Argument #3 ($prefix) is required when using this extract type");
+    int64_t count = 0;
+    char name[256];
+    FOREACH(arr.a, e) {
+        Value k = e->key.t == T_STRING ? e->key : phpn_to_str(e->key);
+        bool numeric = e->key.t != T_STRING;
+        if (k.len >= sizeof name - pre.len - 2) continue;
+        Value *slot = NULL;
+        for (int i = 0; i < sc->n && !numeric; i++)
+            if (strlen(sc->names[i]) == k.len && memcmp(sc->names[i], k.s->data, k.len) == 0) slot = sc->ptrs[i];
+        bool exists = slot && slot->t != T_NULL && slot->t != T_UNDEF;
+        bool prefixed = flags == 3 || (flags == 2 && exists) || (flags == 5 && exists) || (flags == 4 && (numeric || !ex_valid(k.s->data, k.len)));
+        if ((flags == 6 || flags == 5) && !exists) continue;
+        if (flags == 1 && exists) continue;
+        size_t n;
+        if (prefixed) n = (size_t)snprintf(name, sizeof name, "%.*s_%.*s", (int)pre.len, pre.s->data, (int)k.len, k.s->data);
+        else if (numeric) continue;
+        else { memcpy(name, k.s->data, k.len); n = k.len; name[n] = 0; }
+        if (!ex_valid(name, n)) continue;
+        if (prefixed) {
+            slot = NULL;
+            for (int i = 0; i < sc->n; i++)
+                if (strlen(sc->names[i]) == n && memcmp(sc->names[i], name, n) == 0) slot = sc->ptrs[i];
+        }
+        if (slot) phpn_assign(slot, phpn_copy(e->val));
+        count++;
+    }
+    return phpn_int(count);
+}

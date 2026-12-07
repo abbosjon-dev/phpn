@@ -171,17 +171,18 @@ try {
     $d = diagnostics($main, fn ($ds) => true);
     check('main.php: no diagnostics', $d === [], $d);
     $bad = openDoc('bad.php');
-    $d = diagnostics($bad, fn ($ds) => count($ds) >= 2);
+    $d = diagnostics($bad, fn ($ds) => count($ds) >= 1);
     $msgs = array_column((array)$d, 'message');
     $warn = array_values(array_filter((array)$d, fn ($x) => $x['severity'] === 2));
-    check('bad.php: unsupported warning (eval)', (bool)array_filter($msgs, fn ($m) => str_contains($m, 'eval()')), $d);
+    check('bad.php: eval() of run-time code is a hint, not a warning', (bool)array_filter((array)$d, fn ($x) => str_contains($x['message'], 'eval()') && $x['severity'] === 3), $d);
+    check('bad.php: no unsupported warning for eval or dynamic include', !array_filter((array)$d, fn ($x) => ($x['code'] ?? '') === 'unsupported'), $d);
     check('bad.php: $$name is supported now (no warning)', !array_filter($msgs, fn ($m) => stripos($m, 'variable variables') !== false), $d);
     $ev = array_values(array_filter((array)$d, fn ($x) => str_contains($x['message'], 'eval()')))[0] ?? null;
     check('bad.php: range of eval', $ev !== null && $ev['range']['start'] === ['line' => 4, 'character' => 5], $ev);
     $first = $d;
     $hasErr = fn ($ds) => (bool)array_filter((array)$ds, fn ($x) => $x['severity'] === 1);
     $d = $hasErr($first) ? $first : diagnostics($bad, $hasErr); // the full check may already be in the first publish
-    check('bad.php: compile error from phpn check', (bool)array_filter((array)$d, fn ($x) => $x['severity'] === 1 && str_contains($x['message'], 'not supported')), $d);
+    check('bad.php: compile error from phpn check', (bool)array_filter((array)$d, fn ($x) => $x['severity'] === 1 && str_contains($x['message'], 'undefined function')), $d);
     // an unsaved edit with a syntax error, then fixed
     note('textDocument/didChange', ['textDocument' => ['uri' => $main, 'version' => 2], 'contentChanges' => [['text' => "<?php\n\$x = ;\n"]]]);
     $d = diagnostics($main, fn ($ds) => count($ds) > 0);

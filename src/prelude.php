@@ -118,6 +118,8 @@ class DivisionByZeroError extends ArithmeticError {}
 class ArgumentCountError extends TypeError {}
 class AssertionError extends Error {}
 class UnhandledMatchError extends Error {}
+class CompileError extends Error {}
+class ParseError extends CompileError {}
 
 /** Generator — its methods work via __phpn_gen() in runtime/gen.c */
 final class Generator implements Iterator

@@ -61,12 +61,30 @@ static bool can_access(int vis, PClass *decl, PClass *scope) {
 
 static const char *vis_name(int vis) { return vis == VIS_PRIVATE ? "private" : vis == VIS_PROTECTED ? "protected" : "public"; }
 
+/* names given to compiled classes at run time (eval() of a precompiled class declared under another name) */
+static struct { char *name; size_t len; PClass *cls; } *class_aliases;
+static int n_class_aliases;
+
+void phpn_class_alias_add(const char *name, size_t len, PClass *cls) {
+    if (len && name[0] == '\\') { name++; len--; }
+    class_aliases = realloc(class_aliases, sizeof *class_aliases * (size_t)(n_class_aliases + 1));
+    char *copy = malloc(len + 1);
+    memcpy(copy, name, len);
+    copy[len] = 0;
+    class_aliases[n_class_aliases].name = copy;
+    class_aliases[n_class_aliases].len = len;
+    class_aliases[n_class_aliases].cls = cls;
+    n_class_aliases++;
+}
+
 PClass *phpn_class_lookup(const char *name, size_t len, bool fatal) {
     if (len && name[0] == '\\') { name++; len--; }
     for (int i = 0; i < phpn_class_table_len; i++) {
         const char *n = phpn_class_table[i].name;
         if (strlen(n) == len && strncasecmp(n, name, len) == 0) return phpn_class_table[i].cls;
     }
+    for (int i = 0; i < n_class_aliases; i++)
+        if (class_aliases[i].len == len && strncasecmp(class_aliases[i].name, name, len) == 0) return class_aliases[i].cls;
     if (fatal) phpn_throwf(&cls_Error, "Class \"%.*s\" not found", (int)len, name);
     return NULL;
 }

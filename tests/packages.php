@@ -8,8 +8,12 @@ declare(strict_types=1);
  * a p2 metadata repository, "package" and "path" repositories), then an AOT build of a program that uses packages
  * (psr-4, psr-0, classmap, files) compared with PHP running the same code through the generated vendor/autoload.php.
  *
- *   php tests/packages.php            # all (one small build at the end)
- *   php tests/packages.php --quick    # without the build
+ * Then twig and carbon from Packagist (through the user's package cache; skipped when they cannot be installed) are
+ * built and compared with PHP: templates compiled by the eval build hook, locale files of a dynamic include.
+ *
+ *   php tests/packages.php            # all
+ *   php tests/packages.php --no-real  # without twig and carbon (no network, a few minutes faster)
+ *   php tests/packages.php --quick    # without any build
  */
 
 $root = dirname(__DIR__);
@@ -381,6 +385,140 @@ PHP);
     $got = $code === 0 ? run(escapeshellarg("$proj/app")) : $out;
     check('AOT build matches PHP (psr-4, psr-0, classmap, files, path package, vendor/autoload.php)', $code === 0 && $got === $expected,
         "expected:\n$expected\ngot:\n$got");
+}
+
+/* ============ real packages: twig (eval) and carbon (dynamic include) — needs Packagist or the package cache ============ */
+
+if (!$quick && !in_array('--no-real', $argv, true)) {
+    $realCache = getenv('PHPN_REAL_PACKAGES_CACHE') ?: ((getenv('XDG_CACHE_HOME') ?: getenv('HOME') . '/.cache') . '/phpn/packages');
+    $env = 'PHPN_NO_PACKAGIST= PHPN_PACKAGES_CACHE=' . escapeshellarg($realCache) . ' ';
+    $real = function (string $name, array $manifest, array $files, string $label, ?callable $adjust = null) use ($tmp, $phpn, $env) {
+        $dir = "$tmp/real-$name";
+        foreach ($files as $f => $src) {
+            @mkdir(dirname("$dir/$f"), 0777, true);
+            file_put_contents("$dir/$f", $src);
+        }
+        $manifest['config']['platform']['php'] = '8.3';
+        file_put_contents("$dir/phpn.json", json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+        $out = run('cd ' . escapeshellarg($dir) . " && $env$phpn install", $code);
+        if ($code !== 0) {
+            echo "skip $label (packages not available offline)\n";
+            return;
+        }
+        $expected = run('cd ' . escapeshellarg($dir) . ' && ' . PHP_BINARY . ' main.php');
+        $out = run('cd ' . escapeshellarg($dir) . " && $phpn build main.php -o app", $code);
+        $got = $code === 0 ? run('cd ' . escapeshellarg($dir) . ' && ./app') : $out;
+        if ($adjust !== null) {
+            [$expected, $got] = $adjust($expected, $got);
+        }
+        check($label, $code === 0 && $got === $expected, "expected:\n$expected\ngot:\n$got");
+    };
+
+    $real('twig', ['require' => ['twig/twig' => '^3.20'], 'extra' => ['phpn' => ['twig' => ['environment' => 'twig.php']]]], [
+        'templates/base.html.twig' => <<<'TWIG'
+<!doctype html>
+<html><head><title>{% block title %}Default{% endblock %}</title></head>
+<body>
+{% block nav %}<nav>home</nav>{% endblock %}
+{% block body %}{% endblock %}
+<footer>{{ footer|default('(c) phpn') }}</footer>
+</body></html>
+
+TWIG,
+        'templates/page.html.twig' => <<<'TWIG'
+{% extends 'base.html.twig' %}
+{% import 'partials/macros.html.twig' as m %}
+{% block title %}{{ title|upper }} - {{ parent() }}{% endblock %}
+{% block body %}
+<ul>
+{% for u in users %}
+  <li class="{{ loop.index is odd ? 'odd' : 'even' }}">{{ loop.index }}/{{ loop.length }}. {{ u.name|title }} ({{ u.age }}) {{ u.bio }}{% if loop.last %} [last]{% endif %}</li>
+{% else %}
+  <li>none</li>
+{% endfor %}
+</ul>
+{% set total = users|map(u => u.age)|reduce((a, b) => a + b, 0) %}
+total age: {{ total }}, avg {{ (total / users|length)|round(1) }}
+{{ items|join(', ') }} | {{ items|length }} | {{ items|reverse|first }} | {{ items|slice(1, 2)|join('+') }}
+{{ raw|raw }} {{ raw }} {{ price|number_format(2, '.', ',') }} {{ 'a & b'|e }} {{ name|lower|capitalize }}
+{{ "%s has %d items"|format(name, items|length) }} {{ text|striptags|trim }} {{ text|length > 5 ? 'long' : 'short' }}
+{% for k, v in map %}{{ k }}={{ v }}{{ not loop.last ? ';' }}{% endfor %}
+{% for i in 1..3 %}{{ i }}{% endfor %} {{ range(0, 10, 5)|join(',') }} {{ users|column('name')|sort|join(',') }}
+{{ m.badge('new', 'green') }}
+{% include 'partials/card.html.twig' with {heading: 'Card <1>', body: 'B&B'} %}
+{% autoescape false %}{{ raw }}{% endautoescape %}
+{{ data|json_encode|raw }} {{ 'hello world'|split(' ')|last }} {{ max(3, 9, 2) }} {{ 'x'|repeat_it }}
+{% endblock %}
+
+TWIG,
+        'templates/partials/macros.html.twig' => "{% macro badge(label, color = 'grey') %}<span class=\"badge badge-{{ color }}\">{{ label|upper }}</span>{% endmacro %}\n",
+        'templates/partials/card.html.twig' => "<div class=\"card\"><h2>{{ heading }}</h2><p>{{ body }}</p></div>\n",
+        'twig.php' => <<<'PHP'
+<?php
+require_once __DIR__ . '/vendor/autoload.php';
+
+$twig = new \Twig\Environment(new \Twig\Loader\FilesystemLoader(__DIR__ . '/templates'), ['autoescape' => 'html']);
+$twig->addFilter(new \Twig\TwigFilter('repeat_it', fn (string $s) => str_repeat($s, 3)));
+return $twig;
+PHP,
+        'main.php' => <<<'PHP'
+<?php
+require __DIR__ . '/vendor/autoload.php';
+
+$twig = require __DIR__ . '/twig.php';
+echo $twig->render('page.html.twig', [
+    'title' => 'users list',
+    'users' => [['name' => 'ann lee', 'age' => 31, 'bio' => '<b>hi</b>'], ['name' => 'bob', 'age' => 42, 'bio' => 'a & b']],
+    'items' => ['x', 'y', 'z'],
+    'raw' => '<i>raw</i>',
+    'price' => 1234.5,
+    'name' => 'WORLD',
+    'text' => '  <p>Hello</p> ',
+    'map' => ['a' => 1, 'b' => 2],
+    'data' => ['k' => [1, 2]],
+]);
+echo $twig->render('partials/card.html.twig', ['heading' => 'Solo', 'body' => '<x>']);
+try {
+    echo $twig->createTemplate('Hello {{ name }}!')->render(['name' => 'World']), "\n";
+} catch (\Error $e) {
+    echo get_class($e), ': ', $e->getMessage(), "\n";
+}
+PHP,
+    ], 'twig: templates compiled at build time render as in PHP (extends, blocks, macros, include, loops, filters, autoescape); a template made at run time throws a clear Error',
+        function (string $expected, string $got): array {
+            // createTemplate() compiles a template at run time: PHP renders it, phpn throws the eval() error
+            $e = explode("\n", $expected);
+            $g = explode("\n", $got);
+            $okE = array_pop($e) === 'Hello World!';
+            $okG = str_starts_with((string)array_pop($g), 'Error: eval(): this code was not compiled into the program');
+            return [implode("\n", $e) . ($okE ? '' : ' [php: unexpected last line]'), implode("\n", $g) . ($okG ? '' : ' [phpn: no eval() error]')];
+        });
+
+    $real('carbon', [
+        'require' => ['nesbot/carbon' => '^3.8'],
+        'extra' => ['phpn' => ['include' => ['vendor/nesbot/carbon/src/Carbon/Lang/{en,uz,ru,de}.php']]],
+    ], ['main.php' => <<<'PHP'
+<?php
+require __DIR__ . '/vendor/autoload.php';
+
+use Carbon\Carbon;
+use Carbon\CarbonInterval;
+
+$now = Carbon::create(2024, 3, 15, 12, 0, 0, 'UTC');
+Carbon::setTestNow($now);
+$past = $now->copy()->subDays(3);
+$future = $now->copy()->addHours(5);
+foreach (['en', 'uz', 'ru', 'de'] as $loc) {
+    $d = $past->copy()->locale($loc);
+    echo "$loc: ", $d->diffForHumans(), ' | ', $d->isoFormat('dddd, D MMMM YYYY'), ' | ',
+        $future->copy()->locale($loc)->diffForHumans(), ' | ',
+        $now->copy()->locale($loc)->subMonths(2)->diffForHumans(['parts' => 2]), ' | ',
+        $d->translatedFormat('l j F'), ' | ', $d->isoFormat('LLLL'), ' | ',
+        CarbonInterval::create(0, 0, 0, 1, 2, 30)->locale($loc)->forHumans(), ' | ',
+        $d->locale($loc)->minDayName, "\n";
+}
+echo Carbon::parse('2024-02-29 10:00', 'UTC')->addYear()->toDateTimeString(), "\n";
+PHP], 'carbon: translated diffForHumans / isoFormat / translatedFormat / forHumans (en, uz, ru, de) as in PHP');
 }
 
 echo "\n$pass passed, $fail failed\n";

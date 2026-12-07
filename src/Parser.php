@@ -1189,6 +1189,13 @@ final class Parser
         $tok = $this->peek();
         if ($tok->type === 'var') {
             $this->p++;
+            if ($this->isOp('(')) {
+                // Foo::$name(...): a static method whose name is in $name, called as the callable [Foo::class, $name]
+                $cls = is_string($class) ? $this->at(new A\ClassConstFetch($class, 'class'), $line) : $class;
+                $name = $this->at(new A\Variable($tok->value), $line);
+                $callable = $this->at(new A\ArrayLit([new A\ArrayItem(null, $cls), new A\ArrayItem(null, $name)]), $line);
+                return $this->fcc($this->at(new A\CallValue($callable, $this->parseArgs()), $line));
+            }
             $e = $this->at(new A\StaticPropFetch($class, $tok->value), $line);
             return $e;
         }

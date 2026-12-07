@@ -96,6 +96,17 @@ class ReflectionClass implements Stringable
         return new ReflectionMethod($this->name, $name);
     }
 
+    public function getConstructor(): ?ReflectionMethod
+    {
+        return method_exists($this->name, '__construct') ? new ReflectionMethod($this->name, '__construct') : null;
+    }
+
+    /** attributes are not kept in a phpn program: always an empty list */
+    public function getAttributes(?string $name = null, int $flags = 0): array
+    {
+        return [];
+    }
+
     public function hasProperty(string $name): bool
     {
         return property_exists($this->name, $name);
@@ -176,13 +187,16 @@ class ReflectionProperty implements Stringable
     {
         $o = $object ?? $this->object;
         $n = $this->name;
-        return $o->$n;
+        // in the scope of the declaring class, so private and protected properties are readable as in PHP
+        return \Closure::bind(fn () => $this->$n, $o, $this->class)();
     }
 
     public function setValue(mixed $objectOrValue, mixed $value = null): void
     {
         $n = $this->name;
-        $objectOrValue->$n = $value;
+        \Closure::bind(function () use ($n, $value) {
+            $this->$n = $value;
+        }, $objectOrValue, $this->class)();
     }
 
     public function setAccessible(bool $accessible): void
@@ -219,11 +233,21 @@ final class ReflectionReference
     }
 }
 
+/** the common parent of ReflectionFunction and ReflectionMethod (for type declarations; the methods are in each) */
+abstract class ReflectionFunctionAbstract implements Stringable
+{
+    /** attributes are not kept in a phpn program: always an empty list */
+    public function getAttributes(?string $name = null, int $flags = 0): array
+    {
+        return [];
+    }
+}
+
 /**
  * ReflectionFunction for user functions and closures: name and parameters (names, optional, variadic, by-reference;
  * types and default values are not recorded). Built-in functions throw ReflectionException.
  */
-class ReflectionFunction implements Stringable
+class ReflectionFunction extends ReflectionFunctionAbstract
 {
     public string $name;
     private Closure|string $fn;
@@ -392,7 +416,7 @@ class ReflectionParameter implements Stringable
 }
 
 /** ReflectionMethod: name, modifiers, parameters (names and kinds) and the declared return type */
-class ReflectionMethod implements Stringable
+class ReflectionMethod extends ReflectionFunctionAbstract
 {
     public const IS_STATIC = 16;
     public const IS_PUBLIC = 1;

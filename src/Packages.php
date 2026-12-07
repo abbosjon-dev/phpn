@@ -40,6 +40,18 @@ final class Packages
     public ?string $root = null;
     /** @var string[] real paths of installed package directories */
     public array $packageDirs = [];
+    /** @var array<string, array{0: string, 1: array}> package name => [directory, composer.json] */
+    public array $packages = [];
+    /** the project's phpn.json / composer.json */
+    public array $manifest = [];
+
+    /**
+     * Files a package loads with an include whose path is computed at run time, for packages that do not list them
+     * in their composer.json ("extra": {"phpn": {"include": [...]}}): globs relative to the package directory
+     */
+    public const INCLUDE_HINTS = [
+        'nesbot/carbon' => ['src/Carbon/Lang/*.php'],   // translations: AbstractTranslator::loadFile(include $file)
+    ];
 
     public static function forFile(string $file): self
     {
@@ -82,6 +94,7 @@ final class Packages
             }
             [$dir, $m] = $pkgs[$name];
             $p->packageDirs[] = realpath($dir) ?: $dir;
+            $p->packages[$name] = [realpath($dir) ?: $dir, $m];
             $p->loadAutoload($dir, $m);
         };
         foreach (array_keys($pkgs) as $name) {
@@ -106,9 +119,46 @@ final class Packages
         foreach ($load("$vendor/autoload_files.php") as $f) {
             $p->files[] = realpath($f) ?: $f;
         }
-        $p->loadAutoload($p->root, self::readManifest($p->root));
+        $p->manifest = self::readManifest($p->root);
+        $p->loadAutoload($p->root, $p->manifest);
         $p->files = array_values(array_unique($p->files));
         return $p;
+    }
+
+    /**
+     * Globs (absolute) of the files that dynamic includes may load: "extra": {"phpn": {"include": [...]}} of the
+     * project (relative to the project root) and of each package (relative to the package), and the built-in hints
+     * (INCLUDE_HINTS) for a package the project lists no glob of its own for
+     * @return string[]
+     */
+    public function includeGlobs(): array
+    {
+        if ($this->root === null) {
+            return [];
+        }
+        $abs = fn (string $base, string $g): string => $g !== '' && $g[0] === '/' ? $g : rtrim($base, '/') . '/' . ltrim($g, './');
+        $out = [];
+        foreach ((array)($this->manifest['extra']['phpn']['include'] ?? []) as $g) {
+            $out[] = $abs($this->root, (string)$g);
+        }
+        $root = realpath($this->root) ?: $this->root;
+        foreach ($this->packages as $name => [$dir, $m]) {
+            foreach ((array)($m['extra']['phpn']['include'] ?? []) as $g) {
+                $out[] = $abs($dir, (string)$g);
+            }
+            $own = false;
+            foreach ($out as $g) {
+                foreach (array_unique([$dir, "$root/vendor/$name"]) as $d) {
+                    $own = $own || str_starts_with($g, $d . '/');
+                }
+            }
+            if (!$own) {
+                foreach (self::INCLUDE_HINTS[$name] ?? [] as $g) {
+                    $out[] = $abs($dir, $g);
+                }
+            }
+        }
+        return array_values(array_unique($out));
     }
 
     public static function readManifest(string $dir): array

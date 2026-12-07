@@ -299,11 +299,29 @@ final class Use_ extends Stmt { /** @param array<array{0: string, 1: string, 2: 
 /** include/require/include_once/require_once expression (expanded at compile time) */
 final class Include_ extends Expr { public function __construct(public Expr $path, public string $kind) {} }
 
-/** Expanded include: the file's code is inlined (variable scope is shared) */
+/** Expanded include: the file's code is inlined (variable scope is shared); $isEval: eval() of a constant string */
 final class IncludeBlock extends Expr
 {
     /** @param Stmt[] $stmts @param ?int $onceId global flag number for _once */
-    public function __construct(public array $stmts, public ?int $onceId, public string $path, public bool $guardOnly = false) {}
+    public function __construct(public array $stmts, public ?int $onceId, public string $path, public bool $guardOnly = false,
+        public bool $isEval = false) {}
+}
+
+/** include/require whose path is known only at run time: the path is looked up among the files compiled in (IncludeUnit) */
+final class DynInclude extends Expr { public function __construct(public Expr $path, public string $kind) {} }
+
+/** eval() of code known only at run time: the code is looked up among the eval units compiled in at build time */
+final class DynEval extends Expr { public function __construct(public Expr $code) {} }
+
+/**
+ * A file that a DynInclude may load at run time (or code a DynEval may run), compiled as a separate function that shares
+ * the caller's variables. $error: the unit could not be compiled; running it throws Error with this message.
+ */
+final class IncludeUnit extends Stmt
+{
+    /** @param Stmt[] $stmts */
+    public function __construct(public string $path, public array $stmts, public ?int $onceId = null, public ?string $evalCode = null,
+        public ?string $error = null) {}
 }
 
 /* ======================= generators ======================= */

@@ -2,5 +2,5 @@
 
 $name = 'x';
 echo $$name;
-$v = eval('return 1;');
+$v = eval($name);
 echo undefined_thing(1);

@@ -135,7 +135,11 @@ Package code is compiled with a few allowances, because libraries carry code for
 - A method or function that phpn cannot compile — it names a class or function that does not exist, or uses something
   the compiler does not support — is replaced by one that throws `Error` with the reason when called. The build prints
   `note: N package method(s) could not be compiled`; `phpn build -v` lists them.
-- A call to an undefined function or an `include` with a path computed at run time throws `Error` when reached.
+- A call to an undefined function throws `Error` when reached.
+- An `include` with a path computed at run time compiles in the files the path can name, found from the path
+  pattern and from `extra.phpn.include` globs (in the project's `phpn.json` or a package's `composer.json`); `eval()`
+  runs code compiled in at build time, such as twig templates. See
+  [eval() and dynamic include](../language/eval-include.md).
 
 ### Tested packages
 
@@ -143,14 +147,16 @@ These build and print the same as PHP (8.3) for a test program: `brick/math`, `r
 `ramsey/collection`), `ramsey/collection`, `vlucas/phpdotenv` (with `phpoption/phpoption`,
 `graham-campbell/result-type` and `symfony/polyfill-ctype`, `-mbstring`, `-php80`), `league/csv` (reader, writer,
 statements, stream filters), `monolog/monolog` (loggers, handlers, formatters, processors), `nikic/fast-route`,
-`symfony/string` and `symfony/yaml`.
+`symfony/string`, `symfony/yaml`, `nesbot/carbon` (with `symfony/translation`: `diffForHumans`, `isoFormat`,
+`translatedFormat` in other locales; its `Lang/*.php` files are compiled in) and `twig/twig` (templates from
+`templates/` are compiled at build time: inheritance, blocks, macros, includes, loops, filters, autoescape).
 
 Known gaps:
 
-- `nesbot/carbon` works for creating, formatting and arithmetic, but anything that needs a translation (week starts,
-  `diffForHumans`, day names, `locale()`) fails: its translator loads `Lang/*.php` with an `include` whose path is
-  computed at run time. Its `eval`-based macros and the `intl` classes (`Locale`, `MessageFormatter`) are not available.
-- `twig/twig` builds, but rendering does not work: Twig compiles templates to PHP and runs them with `eval`.
+- `nesbot/carbon` compiles in all of its 800+ locale files by default, which adds minutes to the build; list the
+  locales you use in `extra.phpn.include` (`"vendor/nesbot/carbon/src/Carbon/Lang/{en,de}.php"`). Its mixins
+  (`Carbon::mixin()`) are not available.
+- `twig/twig`: templates created at run time (`createTemplate()`, loaders that read a database) cannot be rendered.
 - Not available: attributes through Reflection (`ReflectionAttribute`, `ReflectionEnum`), `Transliterator`,
   `Normalizer`, `Random\Randomizer`; methods using them become stubs that throw `Error`.
 

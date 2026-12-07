@@ -449,6 +449,14 @@ PHPN_BUILTIN(unserialize) {
     return out;
 }
 
+/* a large constant array literal, compiled as its serialized form (scalars and arrays only) */
+Value phpn_const_blob(const char *p, size_t n) {
+    Uns u = {p, p, p + n, NULL, 0, 0, phpn_bool(false), 0, 4096, NULL, 0, 0};
+    Value out;
+    if (!uns(&u, &out) || u.p != u.end) phpn_throwf(&cls_Error, "phpn: invalid constant array");
+    return out;
+}
+
 /* ===================== pack / unpack ===================== */
 
 static void put_uint(Value *out, uint64_t v, int size, bool big) {
