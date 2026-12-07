@@ -10,6 +10,7 @@ if (PHP_VERSION_ID < 80100) {
 require_once __DIR__ . '/Lexer.php';
 require_once __DIR__ . '/Ast.php';
 require_once __DIR__ . '/Parser.php';
+require_once __DIR__ . '/NameResolver.php';
 require_once __DIR__ . '/Resolver.php';
 require_once __DIR__ . '/Compiler/Builtins.php';
 require_once __DIR__ . '/Compiler/ClassInfo.php';

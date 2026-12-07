@@ -50,6 +50,41 @@ class ReflectionClass implements Stringable
         return interface_exists($this->name) && !class_exists($this->name);
     }
 
+    public function isAbstract(): bool
+    {
+        return (__class_flags($this->name) & 3) === 1;
+    }
+
+    public function isFinal(): bool
+    {
+        return (__class_flags($this->name) & 4) !== 0;
+    }
+
+    public function isEnum(): bool
+    {
+        return (__class_flags($this->name) & 8) !== 0;
+    }
+
+    public function isTrait(): bool
+    {
+        return (__class_flags($this->name) & 16) !== 0;
+    }
+
+    /** a class that `new` can create: not abstract, an interface, a trait or an enum, and a public constructor */
+    public function isInstantiable(): bool
+    {
+        if ((__class_flags($this->name) & (1 | 2 | 8 | 16)) !== 0) {
+            return false;
+        }
+        $c = $this->getConstructor();
+        return $c === null || $c->isPublic();
+    }
+
+    public function isCloneable(): bool
+    {
+        return (__class_flags($this->name) & (1 | 2 | 8 | 16)) === 0;
+    }
+
     public function implementsInterface(ReflectionClass|string $interface): bool
     {
         $i = $interface instanceof ReflectionClass ? $interface->name : ltrim($interface, '\\');
@@ -244,8 +279,8 @@ abstract class ReflectionFunctionAbstract implements Stringable
 }
 
 /**
- * ReflectionFunction for user functions and closures: name and parameters (names, optional, variadic, by-reference;
- * types and default values are not recorded). Built-in functions throw ReflectionException.
+ * ReflectionFunction for user functions and closures: name and parameters (names, optional, variadic, by-reference,
+ * declared types and constant default values). Built-in functions throw ReflectionException.
  */
 class ReflectionFunction extends ReflectionFunctionAbstract
 {
@@ -288,6 +323,22 @@ class ReflectionFunction extends ReflectionFunctionAbstract
         return $this->name === '{closure}';
     }
 
+    public function isAnonymous(): bool
+    {
+        return $this->name === '{closure}';
+    }
+
+    /** the class a closure is bound to is not recorded: always null */
+    public function getClosureScopeClass(): ?ReflectionClass
+    {
+        return null;
+    }
+
+    public function getClosureThis(): ?object
+    {
+        return null;
+    }
+
     public function isUserDefined(): bool
     {
         return true;
@@ -326,7 +377,9 @@ class ReflectionFunction extends ReflectionFunctionAbstract
         $out = [];
         $required = $this->getNumberOfRequiredParameters();
         foreach ($this->params as $i => $p) {
-            $out[] = new ReflectionParameter($p[0], $i, $i >= $required, $p[2], $p[3], $p[4]);
+            [$type, $hasDefault, $default] = ReflectionMethod::typeAndDefault($p[4]);
+            $out[] = new ReflectionParameter($p[0], $i, $i >= $required, $p[2], $p[3], $type, $default, $hasDefault,
+                null, $this->name);
         }
         return $out;
     }
@@ -355,8 +408,45 @@ class ReflectionFunction extends ReflectionFunctionAbstract
 class ReflectionParameter implements Stringable
 {
     public function __construct(public string $name, private int $position, private bool $optional,
-        private bool $variadic, private bool $byRef, private ?string $type = null)
+        private bool $variadic, private bool $byRef, private ?string $type = null, private mixed $default = null,
+        private bool $hasDefault = false, private ?string $class = null, private string $function = '')
     {
+    }
+
+    /** the class that declares the function (null for a plain function or closure) */
+    public function getDeclaringClass(): ?ReflectionClass
+    {
+        return $this->class === null ? null : new ReflectionClass($this->class);
+    }
+
+    public function getDeclaringFunction(): ReflectionFunctionAbstract
+    {
+        return $this->class === null ? new ReflectionFunction($this->function) : new ReflectionMethod($this->class, $this->function);
+    }
+
+    /** the default value when it is a constant expression (null, bool, number, string, []); null for any other expression */
+    public function getDefaultValue(): mixed
+    {
+        if (!$this->isDefaultValueAvailable()) {
+            throw new ReflectionException('Internal error: Failed to retrieve the default value');
+        }
+        return $this->default;
+    }
+
+    public function isDefaultValueConstant(): bool
+    {
+        return false;
+    }
+
+    /** attributes are not kept in a phpn program: always an empty list */
+    public function getAttributes(?string $name = null, int $flags = 0): array
+    {
+        return [];
+    }
+
+    public function isPromoted(): bool
+    {
+        return false;
     }
 
     public function hasType(): bool
@@ -364,9 +454,9 @@ class ReflectionParameter implements Stringable
         return $this->type !== null;
     }
 
-    public function getType(): ?ReflectionNamedType
+    public function getType(): ?ReflectionType
     {
-        return $this->type === null ? null : new ReflectionNamedType($this->type);
+        return $this->type === null ? null : ReflectionType::of($this->type);
     }
 
     public function allowsNull(): bool
@@ -391,7 +481,7 @@ class ReflectionParameter implements Stringable
 
     public function isDefaultValueAvailable(): bool
     {
-        return $this->optional && !$this->variadic;
+        return $this->hasDefault || ($this->optional && !$this->variadic);
     }
 
     public function isVariadic(): bool
@@ -548,13 +638,38 @@ class ReflectionMethod extends ReflectionFunctionAbstract
         $out = [];
         $required = $this->getNumberOfRequiredParameters();
         foreach ($this->info['params'] as $i => $p) {
-            $out[] = new ReflectionParameter($p[0], $i, $i >= $required, $p[2], $p[3], $p[4]);
+            [$type, $hasDefault, $default] = self::typeAndDefault($p[4]);
+            $out[] = new ReflectionParameter($p[0], $i, $i >= $required, $p[2], $p[3], $type, $default, $hasDefault,
+                $this->class, $this->name);
         }
         return $out;
     }
 
     public function setAccessible(bool $accessible): void
     {
+    }
+
+    /**
+     * A parameter's type as __method_info / __fn_params give it: "type", or "type\0default" with the default value
+     * encoded (runtime/phpn.h: "n", "b0"/"b1", "i<int>", "f<float>", "s<string>", "a", "u" for an expression).
+     * @return array{0: ?string, 1: bool, 2: mixed} type, has a recorded default, the default
+     */
+    public static function typeAndDefault(?string $t): array
+    {
+        if ($t === null || !str_contains($t, "\0")) {
+            return [$t, false, null];
+        }
+        [$type, $enc] = explode("\0", $t, 2);
+        $v = substr($enc, 1);
+        $default = match ($enc[0]) {
+            'b' => $v === '1',
+            'i' => (int)$v,
+            'f' => (float)$v,
+            's' => $v,
+            'a' => [],
+            default => null,
+        };
+        return [$type === '' ? null : $type, true, $default];
     }
 
     public function invoke(?object $object = null, mixed ...$args): mixed
@@ -579,7 +694,71 @@ class ReflectionMethod extends ReflectionFunctionAbstract
     }
 }
 
-class ReflectionNamedType implements Stringable
+/**
+ * Attributes are not kept in a phpn program, so getAttributes() always returns an empty list; the class exists for
+ * code that names it (getAttributes(X::class, ReflectionAttribute::IS_INSTANCEOF)).
+ */
+final class ReflectionAttribute
+{
+    public const IS_INSTANCEOF = 2;
+
+    private function __construct(private string $name, private array $arguments)
+    {
+    }
+
+    public function getName(): string
+    {
+        return $this->name;
+    }
+
+    public function getArguments(): array
+    {
+        return $this->arguments;
+    }
+
+    public function newInstance(): object
+    {
+        $n = $this->name;
+        return new $n(...$this->arguments);
+    }
+}
+
+abstract class ReflectionType implements Stringable
+{
+    /** a declared type as Reflection reports it: A|B (more than one type besides null) is a ReflectionUnionType */
+    public static function of(string $type): ReflectionType
+    {
+        $parts = array_filter(explode('|', ltrim($type, '?')), fn ($t) => strtolower($t) !== 'null');
+        return count($parts) > 1 && !str_contains($type, '&') ? new ReflectionUnionType($type) : new ReflectionNamedType($type);
+    }
+
+    abstract public function allowsNull(): bool;
+}
+
+class ReflectionUnionType extends ReflectionType
+{
+    public function __construct(private string $type)
+    {
+    }
+
+    /** @return ReflectionNamedType[] */
+    public function getTypes(): array
+    {
+        return array_map(fn ($t) => new ReflectionNamedType($t), explode('|', ltrim($this->type, '\\')));
+    }
+
+    public function allowsNull(): bool
+    {
+        return in_array('null', array_map('strtolower', explode('|', $this->type)), true);
+    }
+
+    public function __toString(): string
+    {
+        return ltrim($this->type, '\\');
+    }
+}
+
+class ReflectionNamedType extends ReflectionType
 {
     public function __construct(private string $type)
     {
@@ -587,7 +766,8 @@ class ReflectionNamedType implements Stringable
 
     public function getName(): string
     {
-        return ltrim($this->type, '?\\');
+        $parts = array_filter(explode('|', ltrim($this->type, '?\\')), fn ($t) => strtolower($t) !== 'null');
+        return count($parts) === 1 ? ltrim(reset($parts), '\\') : ltrim($this->type, '?\\');
     }
 
     public function allowsNull(): bool
@@ -604,6 +784,7 @@ class ReflectionNamedType implements Stringable
 
     public function __toString(): string
     {
-        return ltrim($this->type, '\\');
+        $n = $this->getName();
+        return $this->allowsNull() && !in_array(strtolower($n), ['mixed', 'null'], true) ? "?$n" : $n;
     }
 }

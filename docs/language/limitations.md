@@ -6,11 +6,11 @@
 |---|---|
 | `__destruct` | not immediate: called during GC or at program exit |
 | object `#id` | the numbers in `var_dump` may differ from PHP |
-| `eval` | runs constant code and code compiled in at build time (twig templates, `extra.phpn.eval`); other code throws `Error` ([eval() and dynamic include](eval-include.md)) |
-| dynamic `include` | the files a computed path can name are found at build time (path pattern, `extra.phpn.include`); a file that was not compiled in fails as a missing file ([eval() and dynamic include](eval-include.md)) |
+| `eval` | runs constant code and code compiled in at build time (twig templates, `extra.phpn.eval`); other code runs in the [eval() interpreter](eval-include.md#the-eval-interpreter) when it is linked in, and throws `Error` otherwise |
+| dynamic `include` | the files a computed path can name are found at build time (path pattern, `extra.phpn.include`); a file that was not compiled in is interpreted when the eval() interpreter is linked in, and fails as a missing file otherwise ([eval() and dynamic include](eval-include.md)) |
 | `$$x` / `${expr}` | works only in scopes without typed (inferred `int`/`float`) locals it could reach |
 | `assert()` | compiled as in production PHP (`zend.assertions = -1`): the expression is not evaluated, the result is `true` |
-| Reflection | a subset written in PHP: `ReflectionClass` / `ReflectionObject` (names, class relations, `getMethod`, `getConstructor`, `newInstance(Args)`, `newInstanceWithoutConstructor`), `ReflectionProperty`, `ReflectionMethod`, `ReflectionFunction`, `ReflectionParameter`, `ReflectionNamedType` (names, flags, types as declared), `ReflectionReference`; no attributes (`getAttributes()` returns `[]`), enums or doc comments |
+| Reflection | a subset written in PHP: `ReflectionClass` / `ReflectionObject` (names, class relations, `getMethod`, `getConstructor`, `newInstance(Args)`, `newInstanceWithoutConstructor`), `ReflectionProperty`, `ReflectionMethod`, `ReflectionFunction`, `ReflectionParameter` (with constant default values: `null`, booleans, numbers, strings, `[]` and PHP's core constants; other default expressions read as `null`), `ReflectionNamedType` / `ReflectionUnionType` (types as declared, in declaration order), `ReflectionReference`, `ReflectionClass::isInstantiable/isAbstract/isFinal`; no attributes (`getAttributes()` returns `[]`), `ReflectionEnum`, closure scope (`getClosureScopeClass()` returns `null`) or doc comments |
 | return by reference | `function &f()` compiles only in package code, where it returns a copy |
 | `goto` | no jump out of a `finally` block or into a loop/`try` |
 | `Fiber` | `new Fiber` works, `start()` throws `FiberError`; `WeakMap` / `WeakReference` hold strong references |

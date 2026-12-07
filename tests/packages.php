@@ -478,21 +478,18 @@ echo $twig->render('page.html.twig', [
     'data' => ['k' => [1, 2]],
 ]);
 echo $twig->render('partials/card.html.twig', ['heading' => 'Solo', 'body' => '<x>']);
-try {
-    echo $twig->createTemplate('Hello {{ name }}!')->render(['name' => 'World']), "\n";
-} catch (\Error $e) {
-    echo get_class($e), ': ', $e->getMessage(), "\n";
+// templates made at run time: twig compiles them to PHP, which runs in the eval() interpreter linked into the program
+echo $twig->createTemplate('Hello {{ name }}!')->render(['name' => 'World']), "\n";
+$tpl = $twig->createTemplate(<<<'TWIG'
+{% for u in users %}{{ loop.index }}:{{ u.name|title|repeat_it }}{% if not loop.last %}, {% endif %}{% endfor %}
+{% set total = users|map(u => u.age)|reduce((a, b) => a + b, 0) %}{{ total }} {{ bio }} {{ bio|raw }} {{ 1234.5|number_format(1) }}
+{% macro tag(x) %}<{{ x }}>{% endmacro %}{{ _self.tag('m') }} {% block b %}{{ users|length }}{% endblock %}
+TWIG);
+foreach (['ann', 'bob'] as $who) {
+    echo $tpl->render(['users' => [['name' => $who, 'age' => 30], ['name' => 'eve', 'age' => 12]], 'bio' => '<b>&</b>']), "\n";
 }
 PHP,
-    ], 'twig: templates compiled at build time render as in PHP (extends, blocks, macros, include, loops, filters, autoescape); a template made at run time throws a clear Error',
-        function (string $expected, string $got): array {
-            // createTemplate() compiles a template at run time: PHP renders it, phpn throws the eval() error
-            $e = explode("\n", $expected);
-            $g = explode("\n", $got);
-            $okE = array_pop($e) === 'Hello World!';
-            $okG = str_starts_with((string)array_pop($g), 'Error: eval(): this code was not compiled into the program');
-            return [implode("\n", $e) . ($okE ? '' : ' [php: unexpected last line]'), implode("\n", $g) . ($okG ? '' : ' [phpn: no eval() error]')];
-        });
+    ], 'twig: templates compiled at build time render as in PHP (extends, blocks, macros, include, loops, filters, autoescape); templates made at run time (createTemplate) run in the eval() interpreter');
 
     $real('carbon', [
         'require' => ['nesbot/carbon' => '^3.8'],
@@ -519,6 +516,24 @@ foreach (['en', 'uz', 'ru', 'de'] as $loc) {
 }
 echo Carbon::parse('2024-02-29 10:00', 'UTC')->addYear()->toDateTimeString(), "\n";
 PHP], 'carbon: translated diffForHumans / isoFormat / translatedFormat / forHumans (en, uz, ru, de) as in PHP');
+
+    // Laravel components (docs/language/laravel-compat.md); the program is in tests/packages/laravel. symfony/clock and
+    // symfony/translation are pinned to 7.x because 8.x needs PHP 8.4. Building it takes several minutes.
+    $fixture = __DIR__ . '/packages/laravel';
+    $files = [];
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($fixture, FilesystemIterator::SKIP_DOTS));
+    foreach ($it as $f) {
+        $files[substr($f->getPathname(), strlen($fixture) + 1)] = file_get_contents($f->getPathname());
+    }
+    $real('laravel', [
+        'require' => [
+            'illuminate/collections' => '^11.0', 'illuminate/support' => '^11.0', 'illuminate/container' => '^11.0',
+            'illuminate/events' => '^11.0', 'illuminate/validation' => '^11.0', 'illuminate/translation' => '^11.0',
+            'illuminate/view' => '^11.0', 'symfony/clock' => '^7.0', 'symfony/translation' => '^7.0',
+            'symfony/http-foundation' => '^7.0', 'symfony/mime' => '^7.0', 'symfony/finder' => '^7.0',
+        ],
+        'eval' => 'interpreter',
+    ], $files, 'laravel: collections, Str/Arr/Carbon, container (autowiring, contextual binding), events, validation, Blade views (run time, eval() interpreter) as in PHP');
 }
 
 echo "\n$pass passed, $fail failed\n";

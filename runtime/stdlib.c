@@ -3171,7 +3171,10 @@ PHPN_BUILTIN(mb_detect_encoding) {
                 uint32_t a = st, b = i;
                 while (a < b && l.s->data[a] == ' ') a++;
                 while (b > a && l.s->data[b - 1] == ' ') b--;
-                if (b > a) phpn_arr_push(names.a, phpn_str(l.s->data + a, b - a));
+                if (b - a == 4 && strncasecmp(l.s->data + a, "auto", 4) == 0) {  /* mbstring.language neutral: ASCII, UTF-8 */
+                    phpn_arr_push(names.a, phpn_str("ASCII", 5));
+                    phpn_arr_push(names.a, phpn_str("UTF-8", 5));
+                } else if (b > a) phpn_arr_push(names.a, phpn_str(l.s->data + a, b - a));
                 st = i + 1;
             }
         }
@@ -3250,8 +3253,12 @@ PHPN_BUILTIN(trait_exists) { (void)self_; (void)argc; Value n = S(ARG(0)); PClas
 
 PHPN_BUILTIN(spl_object_hash) {
     (void)self_; (void)argc;
-    if (ARG(0).t != T_OBJECT) phpn_throwf(&cls_TypeError, "spl_object_hash(): Argument #1 ($object) must be of type object, %s given", phpn_type_name(ARG(0)));
     char b[40];
+    if (ARG(0).t == T_CLOSURE) {  /* a Closure is an object in PHP: its address (the GC does not move) */
+        snprintf(b, sizeof b, "%032llx", (unsigned long long)(uintptr_t)ARG(0).c);
+        return phpn_str(b, 32);
+    }
+    if (ARG(0).t != T_OBJECT) phpn_throwf(&cls_TypeError, "spl_object_hash(): Argument #1 ($object) must be of type object, %s given", phpn_type_name(ARG(0)));
     snprintf(b, sizeof b, "%032x", (unsigned)ARG(0).o->id);
     return phpn_str(b, 32);
 }
@@ -3689,7 +3696,8 @@ PHPN_BUILTIN(error_log) {
 
 Value *phpn_scope_var(PhpnScope *sc, const char *name) {
     for (int i = 0; i < sc->n; i++) if (strcmp(sc->names[i], name) == 0) return sc->ptrs[i];
-    return phpn_box();
+    Value *d = phpn_dynvar_hook ? phpn_dynvar_hook(sc, name, strlen(name), true) : NULL;
+    return d ? d : phpn_box();
 }
 
 Value phpn_scope_this(PhpnScope *sc) {
@@ -3783,6 +3791,7 @@ Value phpn_include_dyn(Value path, int kind, const char *from, PhpnScope *sc) {
     }
     struct stat st;
     bool exists = p.len > 0 && stat(p.s->data, &st) == 0 && S_ISREG(st.st_mode);
+    if (exists && phpn_include_file_hook) return phpn_include_file_hook(p, kind, sc);  /* the eval() interpreter */
     if (exists) {
         /* on disk, but phpn compiles the files an include can load at build time */
         const char *why = "the file was not compiled into the program: phpn compiles the files a dynamic include can load at "
@@ -3905,10 +3914,17 @@ Value phpn_eval_dyn(Value code, PhpnScope *sc) {
             return e->fn(sc);
         }
     }
+    if (phpn_eval_hook) return phpn_eval_hook(code, sc);
     phpn_throwf(&cls_Error, "eval(): this code was not compiled into the program. phpn compiles ahead of time, so eval() runs "
                             "only code known at build time: a constant string, or code a build hook produced (such as twig "
                             "templates); see docs/language/eval-include.md");
 }
+
+Value (*phpn_eval_hook)(Value code, PhpnScope *sc);
+Value (*phpn_include_file_hook)(Value path, int kind, PhpnScope *sc);
+Value *(*phpn_dynvar_hook)(PhpnScope *sc, const char *name, size_t len, bool create);
+PClosure *(*phpn_func_hook)(const char *name, size_t len);
+bool (*phpn_class_const_hook)(PClass *cls, const char *name, Value *out);
 
 /* extract($array, $flags, $prefix): the compiler passes every variable of the scope (they are all known at compile
  * time); a key naming none of them would create a variable the code never reads, so it only counts */
@@ -3949,6 +3965,7 @@ Value phpn_extract(Value arr, Value flagsV, Value prefix, PhpnScope *sc) {
             for (int i = 0; i < sc->n; i++)
                 if (strlen(sc->names[i]) == n && memcmp(sc->names[i], name, n) == 0) slot = sc->ptrs[i];
         }
+        if (!slot && phpn_dynvar_hook) slot = phpn_dynvar_hook(sc, name, n, true);
         if (slot) phpn_assign(slot, phpn_copy(e->val));
         count++;
     }

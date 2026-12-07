@@ -1,0 +1,42 @@
+/* compact() in compiled code (module 'compact' in src/Driver.php: linked when the program or a package calls it) */
+#include "phpn.h"
+#include <string.h>
+
+#define FOREACH(A_, E_) for (PEntry *E_ = (A_)->e, *E_##_end = (A_)->e + (A_)->used; E_ < E_##_end; E_++) if ((E_->key.t != T_UNDEF))
+
+/* compact(): the scope's variables named by the arguments (strings or arrays of them, nested) */
+static void compact_add(Value out, Value name, PhpnScope *sc, int depth) {
+    name = phpn_deref(name);
+    if (name.t == T_ARRAY) {
+        if (depth > 64) return;
+        FOREACH(name.a, e) compact_add(out, e->val, sc, depth + 1);
+        return;
+    }
+    Value k = phpn_to_str(name);
+    if (k.len == 4 && memcmp(k.s->data, "this", 4) == 0 && sc->self.t == T_OBJECT) {
+        phpn_arr_set(out.a, k, phpn_copy(sc->self));
+        return;
+    }
+    for (int i = 0; i < sc->n; i++) {
+        if (strlen(sc->names[i]) == k.len && memcmp(sc->names[i], k.s->data, k.len) == 0) {
+            Value v = phpn_deref(*sc->ptrs[i]);
+            if (v.t != T_UNDEF) {
+                phpn_arr_set(out.a, k, phpn_copy(v));
+                return;
+            }
+            break;
+        }
+    }
+    Value *d = phpn_dynvar_hook ? phpn_dynvar_hook(sc, k.s->data, k.len, false) : NULL;
+    if (d && d->t != T_UNDEF) {
+        phpn_arr_set(out.a, k, phpn_copy(phpn_deref(*d)));
+        return;
+    }
+    phpn_warn("compact(): Undefined variable $%.*s", (int)k.len, k.s->data);
+}
+
+Value phpn_compact(int argc, Value *argv, PhpnScope *sc) {
+    Value out = phpn_arr(argc);
+    for (int i = 0; i < argc; i++) compact_add(out, argv[i], sc, 0);
+    return out;
+}

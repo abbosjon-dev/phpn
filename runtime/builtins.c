@@ -76,14 +76,15 @@ PHPN_BUILTIN(lcfirst) {
 }
 
 PHPN_BUILTIN(ucwords) {
-    (void)self_; (void)argc;
+    (void)self_;
     Value s = S(ARG(0));
+    Value delims = argc > 1 ? S(ARG(1)) : phpn_str(" \t\r\n\f\v", 6);
     char *d; Value r = phpn_str_alloc(s.len, &d); memcpy(d, s.s->data, s.len);
     bool start = true;
     for (uint32_t i = 0; i < s.len; i++) {
         char c = d[i];
         if (start && c >= 'a' && c <= 'z') d[i] = c - 32;
-        start = (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v');
+        start = memchr(delims.s->data, c, delims.len) != NULL;
     }
     return r;
 }
@@ -798,21 +799,8 @@ PHPN_BUILTIN(is_array) { (void)self_; (void)argc; return phpn_bool(ARG(0).t == T
 PHPN_BUILTIN(is_null) { (void)self_; (void)argc; return phpn_bool(ARG(0).t == T_NULL); }
 PHPN_BUILTIN(is_callable) {
     (void)self_; (void)argc;
-    Value v = ARG(0);
-    if (v.t == T_CLOSURE) return phpn_bool(true);
-    if (v.t == T_OBJECT) return phpn_bool(phpn_find_method(v.o->cls, "__invoke", 8) != NULL);
-    if (v.t == T_STRING) {
-        for (int i = 0; i < phpn_func_table_len; i++)
-            if (strlen(phpn_func_table[i].name) == v.len && strncasecmp(phpn_func_table[i].name, v.s->data, v.len) == 0) return phpn_bool(true);
-    }
-    if (v.t == T_ARRAY && v.a->count == 2) {
-        Value *a = phpn_arr_lookup(v.a, phpn_int(0)), *b = phpn_arr_lookup(v.a, phpn_int(1));
-        if (a && b && b->t == T_STRING) {
-            PClass *c = a->t == T_OBJECT ? a->o->cls : (a->t == T_STRING ? phpn_class_lookup(a->s->data, a->len, false) : NULL);
-            return phpn_bool(c && phpn_find_method(c, b->s->data, b->len));
-        }
-    }
-    return phpn_bool(false);
+    /* $syntax_only and $callable_name (by reference, not filled) are accepted; the check is the full one */
+    return phpn_bool(phpn_is_callable_value(ARG(0)));
 }
 
 /* ===================== object functions ===================== */
@@ -857,15 +845,7 @@ PHPN_BUILTIN(__method_info) {
     const PMethodInfo *m = phpn_find_method(c, n.s->data, n.len);
     if (!m) return PHPN_NULL;
     Value ps = phpn_arr((uint32_t)m->n_params);
-    for (int k = 0; k < m->n_params; k++) {
-        Value p = phpn_arr(4);
-        phpn_arr_push(p.a, phpn_str_cstr(m->params[k].name));
-        phpn_arr_push(p.a, phpn_bool(m->params[k].flags & PARAM_OPTIONAL));
-        phpn_arr_push(p.a, phpn_bool(m->params[k].flags & PARAM_VARIADIC));
-        phpn_arr_push(p.a, phpn_bool(m->params[k].flags & PARAM_BYREF));
-        phpn_arr_push(p.a, m->params[k].type ? phpn_str_cstr(m->params[k].type) : PHPN_NULL);
-        phpn_arr_push(ps.a, p);
-    }
+    for (int k = 0; k < m->n_params; k++) phpn_arr_push(ps.a, phpn_param_row(&m->params[k]));
     Value r = phpn_arr(8);
     phpn_arr_set(r.a, phpn_str_cstr("name"), phpn_str_cstr(m->name));
     phpn_arr_set(r.a, phpn_str_cstr("class"), phpn_str_cstr(m->decl->name));
@@ -875,6 +855,14 @@ PHPN_BUILTIN(__method_info) {
     phpn_arr_set(r.a, phpn_str_cstr("params"), ps);
     phpn_arr_set(r.a, phpn_str_cstr("returnType"), m->ret_type ? phpn_str_cstr(m->ret_type) : PHPN_NULL);
     return r;
+}
+
+/* __class_flags($class): the CLS_* flags of a class (lib/reflection.php), -1 when there is no such class */
+PHPN_BUILTIN(__class_flags) {
+    (void)self_; (void)argc;
+    Value n = S(ARG(0));
+    PClass *c = phpn_class_lookup(n.s->data, n.len, false);
+    return phpn_int(c ? c->flags & 0xffff : -1);
 }
 
 PHPN_BUILTIN(property_exists) {
@@ -910,7 +898,12 @@ PHPN_BUILTIN(is_subclass_of) {
     return phpn_bool(c && target && c != target && phpn_instanceof_cls(c, target));
 }
 
-PHPN_BUILTIN(spl_object_id) { (void)self_; (void)argc; return phpn_int(ARG(0).t == T_OBJECT ? ARG(0).o->id : 0); }
+PHPN_BUILTIN(spl_object_id) {
+    (void)self_; (void)argc;
+    /* a Closure has no object id: a number from its address, above the ids of objects */
+    if (ARG(0).t == T_CLOSURE) return phpn_int((int64_t)(((uintptr_t)ARG(0).c >> 3) | ((uint64_t)1 << 40)));
+    return phpn_int(ARG(0).t == T_OBJECT ? ARG(0).o->id : 0);
+}
 
 static void gov_cb(void *ctx, Value key, Value val, int vis, PClass *decl) {
     (void)vis; (void)decl;
@@ -1517,7 +1510,7 @@ PHPN_BUILTIN(function_exists) {
         const char *name = phpn_func_table[i].name;
         if (strlen(name) == s.len && strncasecmp(name, s.s->data, s.len) == 0) return phpn_bool(true);
     }
-    return phpn_bool(false);
+    return phpn_bool(phpn_func_hook && phpn_func_hook(s.s->data, s.len));
 }
 
 /* JSON: runtime/json.c */
