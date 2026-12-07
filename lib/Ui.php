@@ -1696,6 +1696,83 @@ final class A11y
     }
 }
 
+/** a widget that owns a platform view: receives what its native view reports (load, message, ended ...) */
+interface PlatformViewOwner
+{
+    /** an event from the native view ($data: a URL, a message, an error text); true — redraw */
+    public function platformEvent(string $event, string $data): bool;
+}
+
+/**
+ * Platform views: native child views (a web view, a video player) shown over the rendered surface where a backend
+ * has them (runtime/ui_pview.c). A widget reports its box every frame it is drawn (place()); App::render ends the
+ * frame (end()), and the views that were not drawn are destroyed. The visible part follows the clip in force
+ * (scroll areas), views under an open overlay are hidden ($covered). Where the backend has no native view the
+ * widget draws a fallback instead, and the view is still recorded: "dump pviews" prints the table (tests).
+ */
+final class PlatformViews
+{
+    private static int $next = 0;
+    /** @var array<int, PlatformViewOwner> owners of the views drawn in the current / last frame, by view id */
+    private static array $owners = [];
+    /** @var array<int, PlatformViewOwner> */
+    private static array $frame = [];
+    /** @var array<string, bool> kind => the backend shows it natively */
+    private static array $native = [];
+    /** set while drawing below an open overlay: views placed now are hidden (a native view would cover it) */
+    public static bool $covered = false;
+
+    /** a new view id (ids grow in creation order) */
+    public static function id(): int
+    {
+        return ++self::$next;
+    }
+
+    public static function native(string $kind): bool
+    {
+        return self::$native[$kind] ??= (bool)__ui_pview_native($kind);
+    }
+
+    /** reports a view drawn in this frame; true when the backend shows it natively */
+    public static function place(int $id, PlatformViewOwner $owner, string $kind, float $x, float $y, float $w, float $h, array $props): bool
+    {
+        self::$frame[$id] = $owner;
+        return __ui_pview($id, $kind, $x, $y, $w, $h, (string)json_encode($props, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), self::$covered);
+    }
+
+    /** the frame is drawn: views that were not placed in it go away */
+    public static function end(): void
+    {
+        self::$covered = false;
+        if (self::$frame === [] && self::$owners === []) {
+            return;
+        }
+        __ui_pview_end();
+        self::$owners = self::$frame;
+        self::$frame = [];
+    }
+
+    /** a {type: "pview"} event: to the widget that owns the view */
+    public static function event(array $e): bool
+    {
+        $o = self::$owners[(int)($e['id'] ?? 0)] ?? null;
+        return $o !== null && $o->platformEvent((string)($e['event'] ?? ''), (string)($e['data'] ?? ''));
+    }
+
+    /** "dump pviews": the views the platform layer recorded, with their boxes and visible parts */
+    public static function dump(): string
+    {
+        $s = '';
+        foreach (__ui_pviews() as $v) {
+            $r = fn (string $k) => (int)round((float)$v[$k]);
+            $s .= "pview #{$v['id']} {$v['kind']} @{$r('x')},{$r('y')} {$r('w')}x{$r('h')}";
+            $s .= $v['vw'] > 0 ? " visible @{$r('vx')},{$r('vy')} {$r('vw')}x{$r('vh')}" : ' clipped';
+            $s .= ($v['hidden'] ? ' hidden' : '') . ($v['native'] ? ' native' : '') . " {$v['props']}\n";
+        }
+        return $s === '' ? "pviews: none\n" : $s;
+    }
+}
+
 class Checkbox extends Widget
 {
     public function __construct(
@@ -2026,6 +2103,11 @@ final class App
                     $this->dirty = true;
                 } elseif ($type === 'dump') {
                     $this->dump((string)($e['what'] ?? 'a11y'));
+                } elseif ($type === 'pview') {
+                    // a native platform view reported something (web view loaded, message from JavaScript ...)
+                    if (PlatformViews::event($e)) {
+                        $this->dirty = true;
+                    }
                 } elseif ($type === 'a11y') {
                     // a screen reader (web mirror) or a script activated a node of the accessibility tree
                     if (A11y::act($this, $e)) {
@@ -2068,6 +2150,7 @@ final class App
         $this->root->layout(0, 0, $this->width, $this->height);
         $this->root->draw();
         __ui_present();
+        PlatformViews::end(); // native views that were not drawn in this frame are removed
         $this->dirty = false;
         if ($this->a11yPlatform || $this->a11yPrint) {
             $this->publishA11y();
@@ -2117,6 +2200,10 @@ final class App
         }
         if (isset(self::$dumpers[$what])) { // e.g. "dump styles" (Phpn\View\Style)
             echo (self::$dumpers[$what])($this->root);
+            return;
+        }
+        if ($what === 'pviews') { // platform views: kind, box, visible part, attributes
+            echo PlatformViews::dump();
             return;
         }
         if ($what === 'a11y-json') { // what a platform accessibility bridge receives (__ui_a11y)

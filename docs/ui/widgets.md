@@ -37,6 +37,17 @@ properties, with `:hover`/`:pressed` states, `@dark`, `@md` breakpoints and Tail
 | `empty_state` | `icon`, `title`, `text` (or `subtitle`) |
 | `progress` (`value` 0..1), `spinner` (`size`) | status |
 
+## Web, video and maps
+
+| Widget | Attributes |
+|---|---|
+| `webview` | `url` or `html`, `height`, `on_load`, `on_message` (JavaScript `phpn.postMessage(text)`), `on_error` — a native web view where there is one |
+| `video` | `src`, `controls`, `autoplay`, `loop`, `muted`, `poster`, `on_play`, `on_pause`, `on_ended`, `on_error` — a native player |
+| `map` | `lat`, `lng`, `zoom`, `markers`, `tiles`, `on_marker`, `on_move` — drawn by phpn (OpenStreetMap-style tiles) |
+
+Elsewhere these draw a placeholder that opens the page or file in the system browser or player:
+[Platform views](platform-views.md).
+
 ## Controls
 
 | Widget | Attributes |

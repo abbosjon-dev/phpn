@@ -144,6 +144,8 @@ key Enter         key press: Enter, Tab, Escape, Backspace, Delete, Left, Right,
 clipboard TEXT    put TEXT on the clipboard (as if copied in another app)
 mark NAME         print "[ui] mark NAME" (and to the file PHPN_UI_MARKS) — screenshot drivers wait for it
 back              Android back
+pview 1 load URL  a platform view (webview, video) reports an event: on_load($value = URL) of view #1
+dump pviews       print the platform views and their rectangles (docs/ui/platform-views.md)
 shot screen.png   screenshot
 close             exit
 ```

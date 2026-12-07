@@ -6,7 +6,10 @@
  * velocity — __ui_now) sees time move only with "wait MS" and swipe steps, so a run does the same thing on a fast
  * machine, a busy CI runner or under qemu. The clipboard is in memory (__ui_clipboard_get/set).
  * When the script ends — "close". If PHPN_UI_SHOT=file.png, the last frame is saved on close.
- * PHPN_UI_SCALE=2 — high density (like a phone screen). */
+ * PHPN_UI_SCALE=2 — high density (like a phone screen).
+ * Platform views (ui_pview.c) are recorded with their rectangles ("dump pviews"), none is native: the app draws
+ * its fallbacks — unless PHPN_UI_PVIEW_NATIVE lists kinds ("webview,video") to test the native code path, where
+ * the app draws only the backdrop under the (imaginary) native view. __ui_open_url opens nothing. */
 #include "ui_platform.h"
 #include "ui_image.h"
 #include "ui_script.h"
@@ -30,8 +33,24 @@ static bool resize(int w, int h) {
     return true;
 }
 
+static bool pv_supports(const char *kind) {
+    const char *list = getenv("PHPN_UI_PVIEW_NATIVE");
+    if (!list || !*list) return false;
+    size_t n = strlen(kind);
+    for (const char *p = list; (p = strstr(p, kind)); p += n)
+        if ((p == list || p[-1] == ',') && (p[n] == 0 || p[n] == ',')) return true;
+    return false;
+}
+
+static bool open_url(const char *url) {
+    fprintf(stderr, "[ui] open url: %s\n", url);
+    return true;
+}
+
 bool ui_plat_open(const char *title, int w, int h) {
     (void)title;
+    ui_pview_hooks.supports = pv_supports;
+    ui_open_url_hook = open_url;
     const char *s = getenv("PHPN_UI_SCALE");
     if (s && atof(s) > 0) ui_scale = atof(s);
     ui_resize((int)(w * ui_scale + 0.5), (int)(h * ui_scale + 0.5));

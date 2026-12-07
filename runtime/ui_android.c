@@ -1,4 +1,4 @@
-/* phpn UI: Android platform (NativeActivity, no Java code).
+/* phpn UI: Android platform (NativeActivity; Java code only for platform views).
  *
  * Architecture (our own, without android_native_app_glue):
  *   - main (UI) thread: ANativeActivity callbacks — window/input queue created/destroyed, pause, destroy;
@@ -19,8 +19,12 @@
  * thread. IME composition: the EditText's composing span (BaseInputConnection.getComposingSpanStart/End) is left
  * out of that difference and sent as "compose" events instead (the app draws it underlined at its caret); the text
  * is typed when the IME commits it. Key events the IME sends (Enter/the action key, Backspace in an empty field) still come through the input
- * queue; the text typed before them is flushed first, so the order is kept. */
+ * queue; the text typed before them is flushed first, so the order is kept.
+ * Platform views ({webview}, {video}: ui_pview.c): runtime/android/pview/PlatformViews.java (in classes.dex when the
+ * app uses them) shows each one in a PopupWindow over the activity; the app thread queues create/move/remove requests,
+ * the main thread runs them, the Java side reports events back through a JNI native. Without the class: fallback. */
 #include "ui_platform.h"
+#include "ui_image.h"
 
 #include <android/configuration.h>
 #include <android/input.h>
@@ -32,6 +36,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
+#include <math.h>
 #include <pthread.h>
 #include <setjmp.h>
 #include <stdarg.h>
@@ -51,7 +56,7 @@ extern int phpn_app_main(int argc, char **argv);
 extern jmp_buf *phpn_exit_jmp;
 
 enum { ID_CMD = 1, ID_INPUT = 2 };
-enum { CMD_WINDOW = 1, CMD_RESIZE, CMD_REDRAW, CMD_DESTROY, CMD_PAUSE, CMD_RESUME, CMD_TEXT };
+enum { CMD_WINDOW = 1, CMD_RESIZE, CMD_REDRAW, CMD_DESTROY, CMD_PAUSE, CMD_RESUME, CMD_TEXT, CMD_PVIEW };
 
 static ANativeActivity *g_act;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -618,6 +623,136 @@ static void notes_post(JNIEnv *env) {
     }
 }
 
+/* ---------- platform views (ui_pview.c): {webview} / {video} as a WebView / VideoView in a PopupWindow ----------
+ * runtime/android/pview/PlatformViews.java (in classes.dex when the app uses them) does the Android side on the
+ * main thread; the app thread queues the changes (rects in window pixels) and wakes it. Without the class (an APK
+ * built before, or a hot reload) supports() is false and the app draws its fallbacks. */
+typedef struct { bool remove; int id; char kind[16]; char *props; int r[8]; bool hidden; } PvReq;
+#define PVQ_CAP 64
+static pthread_mutex_t pv_mu = PTHREAD_MUTEX_INITIALIZER;
+static PvReq pvq[PVQ_CAP]; /* under pv_mu */
+static int pvq_n;          /* under pv_mu */
+static jclass pv_cls;      /* global ref, set on the app thread before the first request */
+static jmethodID pv_update_m, pv_remove_m;
+static bool pv_missing;
+
+/* PlatformViews.report(id, event, data): any thread */
+static void JNICALL pv_report(JNIEnv *env, jclass c, jint id, jstring ev, jstring data) {
+    (void)c;
+    char *s[2] = {NULL, NULL};
+    jstring js[2] = {ev, data};
+    for (int i = 0; i < 2; i++) {
+        if (!js[i]) continue;
+        size_t n = (size_t)(*env)->GetStringLength(env, js[i]);
+        const jchar *u = (*env)->GetStringChars(env, js[i], NULL);
+        s[i] = malloc(n * 4 + 1);
+        if (u && s[i]) s[i][utf16_to_utf8(u, n, s[i])] = 0;
+        else if (s[i]) s[i][0] = 0;
+        if (u) (*env)->ReleaseStringChars(env, js[i], u);
+    }
+    ui_pview_emit(id, s[0] ? s[0] : "", s[1] ? s[1] : "");
+    free(s[0]);
+    free(s[1]);
+}
+
+static void pv_wake(void) { send_cmd(CMD_PVIEW); }
+
+/* app thread: is phpn.pview.PlatformViews in the APK? (FindClass on a native thread only sees system classes) */
+static bool pv_supports(const char *kind) {
+    if (strcmp(kind, "webview") != 0 && strcmp(kind, "video") != 0) return false;
+    if (pv_cls || pv_missing) return pv_cls != NULL;
+    JNIEnv *env = app_env;
+    if (!env || (*env)->PushLocalFrame(env, 16) != 0) return false;
+    jobject loader = call_obj(env, g_act->clazz, "getClassLoader", "()Ljava/lang/ClassLoader;");
+    jobject c = loader ? call_obj(env, loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", (*env)->NewStringUTF(env, "phpn.pview.PlatformViews")) : NULL;
+    if (c) {
+        JNINativeMethod m = {"report", "(ILjava/lang/String;Ljava/lang/String;)V", (void *)pv_report};
+        pv_update_m = (*env)->GetStaticMethodID(env, c, "update", "(Landroid/app/Activity;ILjava/lang/String;Ljava/lang/String;IIIIIIIIZ)V");
+        pv_remove_m = jok(env) ? (*env)->GetStaticMethodID(env, c, "remove", "(I)V") : NULL;
+        if (jok(env) && pv_update_m && pv_remove_m && (*env)->RegisterNatives(env, c, &m, 1) == 0 && jok(env)) {
+            pv_cls = (*env)->NewGlobalRef(env, c);
+            ui_pview_wake = pv_wake;
+        }
+    }
+    if (!pv_cls) {
+        pv_missing = true;
+        LOGI("platform views: phpn.pview.PlatformViews is not in this APK, drawing fallbacks");
+    }
+    (*env)->PopLocalFrame(env, NULL);
+    return pv_cls != NULL;
+}
+
+static void pv_queue(UiPView *v, bool remove) {
+    pthread_mutex_lock(&pv_mu);
+    PvReq *q = NULL;
+    if (!remove) /* a newer state of a view still waiting replaces the old one */
+        for (int i = 0; i < pvq_n; i++)
+            if (pvq[i].id == (int)v->id && !pvq[i].remove) { q = &pvq[i]; free(q->props); break; }
+    if (!q && pvq_n < PVQ_CAP) q = &pvq[pvq_n++];
+    if (q) {
+        q->remove = remove;
+        q->id = (int)v->id;
+        snprintf(q->kind, sizeof q->kind, "%s", v->kind);
+        q->props = remove ? NULL : strdup(v->props ? v->props : "{}");
+        double s = ui_scale;
+        double d[8] = {v->x, v->y, v->w, v->h, v->vx, v->vy, v->vw, v->vh};
+        for (int i = 0; i < 8; i++) q->r[i] = (int)lround(d[i] * s) + (i == 0 || i == 4 ? ui_ox : i == 1 || i == 5 ? ui_oy : 0);
+        q->hidden = v->hidden;
+    }
+    pthread_mutex_unlock(&pv_mu);
+    main_request();
+}
+
+static void pv_create(UiPView *v) { pv_queue(v, false); }
+static void pv_update(UiPView *v, int changed) { (void)changed; pv_queue(v, false); }
+static void pv_destroy(UiPView *v) { pv_queue(v, true); }
+
+/* main thread: apply the queued changes */
+static void pv_run(JNIEnv *env) {
+    PvReq batch[PVQ_CAP];
+    pthread_mutex_lock(&pv_mu);
+    int n = pvq_n;
+    memcpy(batch, pvq, sizeof(PvReq) * (size_t)n);
+    pvq_n = 0;
+    pthread_mutex_unlock(&pv_mu);
+    for (int i = 0; i < n; i++) {
+        PvReq *q = &batch[i];
+        if (pv_cls && (*env)->PushLocalFrame(env, 8) == 0) {
+            if (q->remove) {
+                (*env)->CallStaticVoidMethod(env, pv_cls, pv_remove_m, q->id);
+            } else {
+                (*env)->CallStaticVoidMethod(env, pv_cls, pv_update_m, g_act->clazz, q->id, jstr_utf8(env, q->kind), jstr_utf8(env, q->props),
+                                             q->r[0], q->r[1], q->r[2], q->r[3], q->r[4], q->r[5], q->r[6], q->r[7], (jboolean)q->hidden);
+            }
+            jok(env);
+            (*env)->PopLocalFrame(env, NULL);
+        }
+        free(q->props);
+    }
+}
+
+/* __ui_open_url: an ACTION_VIEW intent (the browser, a video player ...) — from the app thread, Context.startActivity
+ * with FLAG_ACTIVITY_NEW_TASK is safe off the main thread */
+static bool open_url(const char *url) {
+    JNIEnv *env = app_env;
+    if (!env || destroyed || (*env)->PushLocalFrame(env, 16) != 0) return false;
+    bool ok = false;
+    jclass uc = (*env)->FindClass(env, "android/net/Uri");
+    jclass ic = jok(env) ? (*env)->FindClass(env, "android/content/Intent") : NULL;
+    if (jok(env) && uc && ic) {
+        jmethodID parse = (*env)->GetStaticMethodID(env, uc, "parse", "(Ljava/lang/String;)Landroid/net/Uri;");
+        jmethodID ctor = jok(env) ? (*env)->GetMethodID(env, ic, "<init>", "(Ljava/lang/String;Landroid/net/Uri;)V") : NULL;
+        jobject uri = jok(env) && parse ? (*env)->CallStaticObjectMethod(env, uc, parse, jstr_utf8(env, url)) : NULL;
+        jobject in = jok(env) && uri && ctor ? (*env)->NewObject(env, ic, ctor, (*env)->NewStringUTF(env, "android.intent.action.VIEW"), uri) : NULL;
+        if (jok(env) && in) {
+            call_obj(env, in, "addFlags", "(I)Landroid/content/Intent;", 0x10000000); /* FLAG_ACTIVITY_NEW_TASK */
+            ok = call_void(env, g_act->clazz, "startActivity", "(Landroid/content/Intent;)V", in);
+        }
+    }
+    (*env)->PopLocalFrame(env, NULL);
+    return ok;
+}
+
 static int on_main_wake(int fd, int events, void *data) {
     (void)events; (void)data;
     char c;
@@ -631,6 +766,7 @@ static int on_main_wake(int fd, int events, void *data) {
         int bars = __atomic_exchange_n(&req_bars, -1, __ATOMIC_ACQ_REL);
         if (bars >= 0) apply_bars(env, bars);
         notes_post(env);
+        pv_run(env);
     } else if (env) {
         jok(env);
     }
@@ -804,6 +940,8 @@ bool ui_plat_open(const char *title, int w, int h) {
     ui_scale = s && atof(s) > 0 ? atof(s) : (dpi > 0 && dpi != ACONFIGURATION_DENSITY_ANY ? dpi / 160.0 : 1.0);
     (*g_act->vm)->AttachCurrentThread(g_act->vm, &app_env, NULL);
     phpn_gc_add_root(pq, sizeof pq);
+    ui_pview_hooks = (UiPViewHooks){.supports = pv_supports, .create = pv_create, .update = pv_update, .destroy = pv_destroy};
+    ui_open_url_hook = open_url;
 
     /* ALLOW_NON_CALLBACKS: the command pipe and the input queue are polled by identifier (no callbacks) */
     ALooper *lp = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
@@ -1096,6 +1234,11 @@ Value ui_plat_poll(int timeout_ms) {
             case CMD_REDRAW:
             case CMD_RESUME: return ui_event("expose");
             case CMD_DESTROY: return ui_event("close");
+            case CMD_PVIEW: { /* a platform view reported something (ui_pview_emit) */
+                Value pe = ui_pview_next_event();
+                if (pe.t != T_NULL) return pe;
+                continue;
+            }
             default: continue;
             }
         }

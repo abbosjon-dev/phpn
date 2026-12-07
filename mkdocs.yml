@@ -90,6 +90,7 @@ nav:
       - Gestures: ui/gestures.md
       - Internationalization (i18n): ui/i18n.md
       - Notifications: ui/notifications.md
+      - Platform views (web view, video, map): ui/platform-views.md
       - Text input and IME: ui/text-input.md
       - Accessibility: ui/accessibility.md
       - Right to left: ui/rtl.md

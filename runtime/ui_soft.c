@@ -957,7 +957,9 @@ PHPN_BUILTIN(__ui_size) {
 
 PHPN_BUILTIN(__ui_poll) {
     (void)self_; (void)argc;
-    Value e = ui_plat_poll((int)phpn_to_int(argv[0]));
+    Value e = ui_pview_next_event(); /* platform views (web view loaded, message, video ended) come first */
+    if (e.t != T_NULL) return e;
+    e = ui_plat_poll((int)phpn_to_int(argv[0]));
     if (e.t == T_ARRAY) {
         /* the window lost its contents (Android resume, uncovered X window) or got a new size: draw it all */
         Value *t = phpn_arr_lookup(e.a, phpn_str_cstr("type"));
@@ -970,6 +972,7 @@ PHPN_BUILTIN(__ui_poll) {
 PHPN_BUILTIN(__ui_close) {
     (void)self_; (void)argc; (void)argv;
     flush(false);
+    ui_pview_close_all();
     ui_plat_close();
     return PHPN_NULL;
 }
@@ -1003,6 +1006,7 @@ PHPN_BUILTIN(__ui_clip) {
         clip_stack[clip_n][2] = clip_x1; clip_stack[clip_n][3] = clip_y1;
         clip_n++;
     }
+    ui_pview_clip_push(phpn_to_float(argv[0]), phpn_to_float(argv[1]), phpn_to_float(argv[2]), phpn_to_float(argv[3]));
     int x0 = (int)floor(phpn_to_float(argv[0]) * ui_scale), y0 = (int)floor(phpn_to_float(argv[1]) * ui_scale);
     int x1 = (int)ceil((phpn_to_float(argv[0]) + phpn_to_float(argv[2])) * ui_scale);
     int y1 = (int)ceil((phpn_to_float(argv[1]) + phpn_to_float(argv[3])) * ui_scale);
@@ -1015,6 +1019,7 @@ PHPN_BUILTIN(__ui_clip) {
 
 PHPN_BUILTIN(__ui_unclip) {
     (void)self_; (void)argc; (void)argv;
+    ui_pview_clip_pop();
     if (clip_n > 0) {
         clip_n--;
         clip_x0 = clip_stack[clip_n][0]; clip_y0 = clip_stack[clip_n][1];

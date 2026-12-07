@@ -162,5 +162,21 @@
     "banner": "O'z ranglaringiz",
     "banner_text": "brand va brand_soft styles.php dagi tokenlar; matn rangini bannerdan meros oladi.",
     "inline": "Teg atributlari doim uslubdan ustun: {text size=12} har doim 12 bo'lib qoladi."
+  },
+  "native": {
+    "open": "Veb-sahifa, video, xarita",
+    "title": "Platforma ko'rinishlari",
+    "web": "Veb-sahifa",
+    "web_help": "PHP dan HTML; tugma phpn.postMessage() bilan xabar qaytaradi.",
+    "got": "Xabar: {text}",
+    "video": "Video",
+    "map": "Xarita",
+    "map_help": "Surish uchun torting, + va − bilan kattalashtiring, belgiga bosing."
+  },
+  "pview": {
+    "open_browser": "Brauzerda ochish",
+    "web_content": "Veb-kontent",
+    "video": "Video",
+    "map": "Xarita"
   }
 }

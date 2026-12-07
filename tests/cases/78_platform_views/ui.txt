@@ -1,0 +1,53 @@
+# Platform views on the headless backend: boxes, visible parts, overlays, native reports, fallback actions.
+wait 50
+dump pviews
+# what the native views would report (an unknown id is ignored)
+pview 1 load https://example.com/docs
+pview 2 message {"hi":1}
+pview 3 ended
+pview 9 load nowhere
+wait 50
+# the fallbacks: "Open in browser" (web view), the play button (video)
+tap 180 236
+tap 180 360
+tap 180 490
+wait 50
+# scrolling moves the boxes; the first web view is scrolled away, the second one half visible
+swipe 180 500 180 100 400
+wait 800
+dump pviews
+dump a11y
+# the map: zoom in, tap the marker, drag it
+tap 317 295
+wait 50
+tap 180 352
+swipe 100 400 60 380 200
+wait 100
+# a sheet covers the page: the page's views are hidden, the sheet's own one is shown
+tap 180 499
+wait 500
+dump pviews
+back
+wait 500
+# a new URL: the same view gets new attributes
+tap 180 551
+wait 50
+dump pviews
+# the next page: native web views and videos (only backdrops are drawn); the old page's views are removed
+tap 180 603
+wait 300
+dump pviews
+pview 6 load https://example.com/native
+pview 6 message ping
+pview 7 ended
+wait 50
+# a dialog hides the native views below it
+tap 180 600
+wait 400
+dump pviews
+back
+wait 400
+dump pviews
+back
+wait 300
+dump pviews

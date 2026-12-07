@@ -162,5 +162,21 @@
     "banner": "Custom colors",
     "banner_text": "brand and brand_soft are tokens from styles.php; the text inherits the banner's color.",
     "inline": "Inline attributes always win over styles: {text size=12} keeps 12 whatever the stylesheet says."
+  },
+  "native": {
+    "open": "Web view, video, map",
+    "title": "Platform views",
+    "web": "Web view",
+    "web_help": "HTML from PHP; the button sends a message back with phpn.postMessage().",
+    "got": "Message: {text}",
+    "video": "Video",
+    "map": "Map",
+    "map_help": "Drag to pan, + and − to zoom, tap a marker."
+  },
+  "pview": {
+    "open_browser": "Open in browser",
+    "web_content": "Web content",
+    "video": "Video",
+    "map": "Map"
   }
 }

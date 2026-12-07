@@ -971,6 +971,7 @@ final class Root extends Widget
 
     public function draw(): void
     {
+        \Phpn\Ui\PlatformViews::$covered = self::top() !== null;
         if ($this->old !== null) {
             // page on top: forward — the new one, back — the old one
             [$below, $above, $k] = $this->dir > 0 ? [$this->old, $this->page, $this->t] : [$this->page, $this->old, 1 - $this->t];
@@ -991,9 +992,17 @@ final class Root extends Widget
         } else {
             $this->page?->draw();
         }
+        // platform views (web view, video) under an open overlay are hidden: a native view would cover it
+        $top = self::top();
+        $above = $top === null;
         foreach (self::$overlays as $o) {
+            if ($o === $top) {
+                $above = true; // the top overlay and those closing above it are not covered
+            }
+            \Phpn\Ui\PlatformViews::$covered = !$above;
             $o->odraw();
         }
+        \Phpn\Ui\PlatformViews::$covered = false;
         Drag::draw();
         if (($f = self::$focus) !== null) {
             if (in_array($f, $this->focusables(), true)) {
@@ -2391,6 +2400,45 @@ final class Icons
                     $l(12 - 7.8 + $i * 0.97, 10.5 + $i * 0.4, 12, 19, 2.2);
                     $l(12 + 7.8 - $i * 0.97, 10.5 + $i * 0.4, 12, 19, 2.2);
                 }
+                break;
+            case 'minus':
+            case 'remove':
+                $l(5, 12, 19, 12);
+                break;
+            case 'globe':
+                __ui_rect($cx - 9 * $u, $cy - 9 * $u, 18 * $u, 18 * $u, -1, 9 * $u, $c, 1.8 * $u);
+                __ui_rect($cx - 4 * $u, $cy - 9 * $u, 8 * $u, 18 * $u, -1, 4 * $u, $c, 1.6 * $u);
+                $l(3, 12, 21, 12, 1.6);
+                $l(5, 7.5, 19, 7.5, 1.4);
+                $l(5, 16.5, 19, 16.5, 1.4);
+                break;
+            case 'play': // a filled triangle pointing right
+                for ($i = 0; $i <= 12; $i++) {
+                    $l(8, 5.5 + $i, 18.5, 12, 1.6);
+                }
+                break;
+            case 'external': // open in a new window: a box and an arrow out of its corner
+                $l(10, 5, 5, 5);
+                $l(5, 5, 5, 19);
+                $l(5, 19, 19, 19);
+                $l(19, 19, 19, 14);
+                $l(11, 13, 19.5, 4.5);
+                $l(13.5, 4.5, 19.5, 4.5);
+                $l(19.5, 4.5, 19.5, 10.5);
+                break;
+            case 'video':
+                __ui_rect($cx - 9 * $u, $cy - 6 * $u, 13 * $u, 12 * $u, -1, 2 * $u, $c, 2 * $u);
+                $l(16, 10, 21, 7);
+                $l(21, 7, 21, 17);
+                $l(21, 17, 16, 14);
+                break;
+            case 'map':
+            case 'pin':
+                __ui_circle($cx, $cy - 3 * $u, 6.5 * $u, $c);
+                for ($i = 0; $i <= 6; $i++) {
+                    $l(6.8 + $i * 1.73, 11.5, 12, 21, 1.6);
+                }
+                __ui_circle($cx, $cy - 3 * $u, 2.4 * $u, Theme::SURFACE);
                 break;
             case 'more':
                 foreach ([-6, 0, 6] as $d) {
@@ -6006,5 +6054,613 @@ final class Scaffold extends Node
             }
         }
         return $changed || $e['type'] === 'move';
+    }
+}
+
+// ------------------------------------------------------------------ platform views
+
+/**
+ * {webview}, {video}, {map}: widgets backed by a native platform view where the backend has one (runtime/ui_pview.c:
+ * the web: DOM elements over the canvas, Android: WebView / VideoView, iOS and macOS: WKWebView / AVPlayer), else
+ * drawn by the renderer: a card with an "Open in browser" action (Linux, Windows), a poster with a play button.
+ * The native view follows the widget's box every frame (layout, scrolling, the clip of scroll areas); under an open
+ * dialog or sheet it is hidden, and it is destroyed when the widget is no longer drawn.
+ */
+abstract class PlatformNode extends Node implements \Phpn\Ui\PlatformViewOwner
+{
+    /** the platform view id (0: not drawn yet) */
+    public int $pvId = 0;
+    /** the backend showed it natively in the last frame */
+    public bool $native = false;
+    /** the fallback's action area [x, y, w, h], null: none */
+    protected ?array $action = null;
+    protected bool $pressed = false;
+
+    abstract public function kind(): string;
+
+    /** the attributes the native view gets (JSON) */
+    abstract public function nativeProps(): array;
+
+    abstract protected function defaultHeight(float $w): float;
+
+    /** drawn where there is no native view */
+    abstract protected function drawFallback(): void;
+
+    abstract protected function a11yLabel(): string;
+
+    /** the fallback's action (open in the browser / the system player) */
+    protected function act(): void {}
+
+    /** the native view's report: load, message, ended ... -> the on_* callback */
+    public function platformEvent(string $event, string $data): bool
+    {
+        return $this->fire('on_' . $event, $data);
+    }
+
+    protected static function tr(string $key, string $en): string
+    {
+        return \Phpn\I18n::has($key) ? \Phpn\I18n::get($key) : $en;
+    }
+
+    public function measure(float $maxW): array
+    {
+        $w = isset($this->p['width']) ? min($maxW, (float)$this->p['width']) : $maxW;
+        return [$w, (float)($this->p['height'] ?? $this->defaultHeight($w))];
+    }
+
+    public function draw(): void
+    {
+        if ($this->pvId === 0) {
+            $this->pvId = \Phpn\Ui\PlatformViews::id();
+        }
+        $this->native = \Phpn\Ui\PlatformViews::place($this->pvId, $this, $this->kind(), $this->x, $this->y, $this->w, $this->h, $this->nativeProps());
+        $this->action = null;
+        if ($this->native) {
+            // the backdrop under the native view (seen while it loads and while an overlay hides it)
+            __ui_rect($this->x, $this->y, $this->w, $this->h, $this->kind() === 'video' ? 0x000000 : Theme::SURFACE, $this->radius());
+            return;
+        }
+        $this->drawFallback();
+    }
+
+    protected function radius(): float
+    {
+        return (float)$this->pv('radius', 12);
+    }
+
+    public function cursor(): string
+    {
+        return $this->action !== null ? 'pointer' : '';
+    }
+
+    public function a11y(): ?array
+    {
+        return ['role' => 'group', 'label' => (string)($this->p['label'] ?? $this->a11yLabel()), 'leaf' => true,
+            'states' => $this->native ? [] : ['fallback'], 'actions' => !$this->native && $this->action !== null ? ['tap'] : []];
+    }
+
+    public function a11yAction(string $action, mixed $value, App $app): bool
+    {
+        if ($action === 'tap' && !$this->native) {
+            $this->act();
+            return true;
+        }
+        return false;
+    }
+
+    public function event(array $e, App $app): bool
+    {
+        if ($this->native || $this->action === null || !isset($e['x'])) {
+            return false;
+        }
+        [$ax, $ay, $aw, $ah] = $this->action;
+        $in = $e['x'] >= $ax && $e['x'] < $ax + $aw && $e['y'] >= $ay && $e['y'] < $ay + $ah;
+        if ($e['type'] === 'down') {
+            $this->pressed = $in;
+            return $in;
+        }
+        if ($e['type'] === 'up' && $this->pressed) {
+            $this->pressed = false;
+            if ($in) {
+                $this->act();
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /** a pill button with an icon (the fallback's action), remembered for event() */
+    protected function actionButton(float $cx, float $y, string $icon, string $label, int $bg, int $fg): void
+    {
+        $tw = Bidi::width($label, 13, true);
+        $w = $tw + 26 + 28;
+        $x = $cx - $w / 2;
+        $h = 34;
+        $this->action = [$x, $y, $w, $h];
+        __ui_rect($x, $y, $w, $h, $this->pressed ? Theme::mix($bg, 0x000000, 0.15) : $bg, $h / 2);
+        Icons::draw($icon, $x + 14 + 8, $y + $h / 2, 16, $fg);
+        Bidi::text($x + 14 + 22, $y + ($h - 13 * 1.25) / 2, $label, 13, $fg, true);
+    }
+}
+
+/**
+ * {webview url="https://..."} or {webview html=$page}: a web page. on_load ($value: the URL), on_message ($value: the
+ * text the page's JavaScript sent with phpn.postMessage(text)), on_error ($value: the reason), on_open (the fallback
+ * opened the page in the browser).
+ */
+final class WebView extends PlatformNode
+{
+    public function kind(): string { return 'webview'; }
+
+    public function nativeProps(): array
+    {
+        $p = [];
+        foreach (['url', 'html'] as $k) {
+            if (isset($this->p[$k]) && (string)$this->p[$k] !== '') {
+                $p[$k] = (string)$this->p[$k];
+            }
+        }
+        return $p;
+    }
+
+    protected function defaultHeight(float $w): float { return 320; }
+
+    protected function a11yLabel(): string
+    {
+        $url = (string)($this->p['url'] ?? '');
+        return $url !== '' ? $url : self::tr('pview.web_content', 'Web content');
+    }
+
+    protected function act(): void
+    {
+        $url = (string)($this->p['url'] ?? '');
+        if ($url === '' && isset($this->p['html'])) {
+            // inline HTML: a temporary file the browser can open
+            $f = sys_get_temp_dir() . '/phpn-webview-' . getmypid() . '-' . $this->pvId . '.html';
+            file_put_contents($f, (string)$this->p['html']);
+            $url = 'file://' . $f;
+        }
+        if ($url !== '') {
+            __ui_open_url($url);
+            $this->fire('on_open', $url);
+        }
+    }
+
+    protected function drawFallback(): void
+    {
+        $x = $this->x;
+        $y = $this->y;
+        $w = $this->w;
+        $h = $this->h;
+        $r = $this->radius();
+        __ui_clip($x, $y, $w, $h);
+        __ui_rect($x, $y, $w, $h, Theme::SURFACE, $r, Theme::BORDER, 1);
+        $url = (string)($this->p['url'] ?? '');
+        if ($url !== '') {
+            $title = (string)(parse_url($url, PHP_URL_HOST) ?: $url);
+            $sub = $url;
+        } else {
+            $title = self::tr('pview.web_content', 'Web content');
+            $text = trim((string)preg_replace('/\s+/', ' ', strip_tags((string)preg_replace('/<[^>]*>/', ' $0 ', (string)($this->p['html'] ?? '')))));
+            $sub = mb_strlen($text) > 60 ? mb_substr($text, 0, 60) . '…' : $text;
+        }
+        // a browser-like address bar on top
+        $bar = min(40.0, $h / 4);
+        __ui_rect($x + 1, $y + 1, $w - 2, $bar, Theme::HOVER, max(0.0, $r - 1));
+        __ui_rect($x + 1, $y + $bar - $r, $w - 2, $r, Theme::HOVER);
+        __ui_line($x + 1, $y + $bar, $x + $w - 1, $y + $bar, Theme::BORDER, 1);
+        foreach ([0xEF4444, 0xF59E0B, 0x22C55E] as $i => $dot) {
+            __ui_circle($x + 16 + $i * 14, $y + $bar / 2, 4.5, $dot);
+        }
+        $ax = $x + 64;
+        $aw = max(0.0, $w - 76);
+        __ui_rect($ax, $y + 7, $aw, $bar - 14, Theme::SURFACE, ($bar - 14) / 2);
+        Bidi::text($ax + 10, $y + ($bar - 12 * 1.25) / 2, Node::clip($url !== '' ? $url : $title, 12, max(0.0, $aw - 20)), 12, Theme::MUTED);
+        $cx = $x + $w / 2;
+        $cy = $y + $bar + ($h - $bar) / 2;
+        $room = $h - $bar;
+        $open = self::tr('pview.open_browser', 'Open in browser');
+        if ($room >= 150) {
+            Icons::draw('globe', $cx, $cy - 50, 36, Theme::PRIMARY);
+            $t = Node::clip($title, 16, $w - 32, true);
+            Bidi::text($cx - Bidi::width($t, 16, true) / 2, $cy - 24, $t, 16, Theme::TEXT, true);
+            if ($sub !== '') {
+                $s = Node::clip($sub, 12, $w - 32);
+                Bidi::text($cx - Bidi::width($s, 12) / 2, $cy - 1, $s, 12, Theme::MUTED);
+            }
+            $this->actionButton($cx, $cy + 24, 'external', $open, Theme::PRIMARY, Theme::ON_PRIMARY);
+        } elseif ($room >= 100 && ($line = $url !== '' ? $title : $sub) !== '') {
+            $s = Node::clip($line, 13, $w - 32);
+            Bidi::text($cx - Bidi::width($s, 13) / 2, $cy - 32, $s, 13, Theme::TEXT);
+            $this->actionButton($cx, $cy - 4, 'external', $open, Theme::PRIMARY, Theme::ON_PRIMARY);
+        } elseif ($room >= 50) {
+            $this->actionButton($cx, $cy - 17, 'external', $open, Theme::PRIMARY, Theme::ON_PRIMARY);
+        }
+        __ui_unclip();
+    }
+}
+
+/** {video src="https://.../clip.mp4" controls autoplay loop muted poster="assets/poster.jpg"}: on_play, on_pause,
+ * on_ended, on_error, on_open (the fallback handed the file to the system player) */
+final class Video extends PlatformNode
+{
+    private ?\Phpn\Ui\Image $poster = null;
+    private string $posterSrc = '';
+
+    public function kind(): string { return 'video'; }
+
+    public function set(array $p, array $kids): void
+    {
+        parent::set($p, $kids);
+        $src = (string)($p['poster'] ?? '');
+        if ($src !== $this->posterSrc) {
+            $this->posterSrc = $src;
+            $this->poster = $src !== '' ? Assets::image($src) : null;
+        }
+    }
+
+    public function restyle(array $p): void { $this->set($p, $this->kids); }
+
+    public function nativeProps(): array
+    {
+        $p = ['src' => (string)($this->p['src'] ?? '')];
+        foreach (['controls', 'autoplay', 'loop', 'muted'] as $f) {
+            $p[$f] = $this->flag($f);
+        }
+        if ($this->posterSrc !== '' && preg_match('#^https?://#', $this->posterSrc)) {
+            $p['poster'] = $this->posterSrc;
+        }
+        return $p;
+    }
+
+    protected function defaultHeight(float $w): float { return round($w * 9 / 16); }
+
+    private function name(): string
+    {
+        $src = (string)($this->p['src'] ?? '');
+        return $src !== '' ? basename((string)(parse_url($src, PHP_URL_PATH) ?: $src)) : '';
+    }
+
+    protected function a11yLabel(): string
+    {
+        $n = $this->name();
+        return self::tr('pview.video', 'Video') . ($n !== '' ? ": $n" : '');
+    }
+
+    protected function act(): void
+    {
+        $src = (string)($this->p['src'] ?? '');
+        if ($src === '') {
+            return;
+        }
+        if (!preg_match('#^[a-z][a-z0-9+.-]*:#i', $src)) {
+            $real = realpath($src);
+            $src = 'file://' . ($real !== false ? $real : $src);
+        }
+        __ui_open_url($src);
+        $this->fire('on_open', $src);
+    }
+
+    protected function drawFallback(): void
+    {
+        $x = $this->x;
+        $y = $this->y;
+        $w = $this->w;
+        $h = $this->h;
+        $r = $this->radius();
+        __ui_rect($x, $y, $w, $h, 0x0B0F19, $r);
+        if ($this->poster !== null && $this->poster->loaded()) {
+            $this->poster->radius = $r;
+            $this->poster->fit = 'cover';
+            $this->poster->alpha = 0.7;
+            $this->poster->layout($x, $y, $w, $h);
+            $this->poster->draw();
+        }
+        $cx = $x + $w / 2;
+        $cy = $y + $h / 2;
+        $pr = max(8.0, min(30.0, $h / 4));
+        $this->action = [$cx - $pr, $cy - $pr, 2 * $pr, 2 * $pr];
+        __ui_circle($cx, $cy, $pr, Root::argb(0xFFFFFF, $this->pressed ? 1.0 : 0.88));
+        Icons::draw('play', $cx + $pr * 0.08, $cy, $pr * 1.1, 0x111827);
+        // the file name at the bottom
+        $name = $this->name();
+        if ($name !== '' && $h >= 90) {
+            __ui_clip($x, $y, $w, $h);
+            __ui_rect($x, $y + $h - 34, $w, 34, Root::argb(0x000000, 0.5), min($r, 17));
+            __ui_rect($x, $y + $h - 34, $w, 17, Root::argb(0x000000, 0.5));
+            __ui_unclip();
+            Icons::draw('video', $x + 22, $y + $h - 17, 16, 0xFFFFFF);
+            Bidi::text($x + 38, $y + $h - 17 - 13 * 1.25 / 2, Node::clip($name, 13, $w - 52), 13, 0xFFFFFF);
+        }
+    }
+}
+
+/**
+ * {map lat=41.31 lng=69.28 zoom=12 markers=$pins}: a slippy map drawn by the renderer on every platform (a platform
+ * view too, so its box is recorded and a backend may show a native map). Tiles come from tiles= (a URL template,
+ * default the OpenStreetMap tile server) through Map::$tiles, the loader the app sets
+ * (fn (string $url, \Closure $done) => ..., $done(?string $png)); a local template ("assets/tiles/{z}/{x}/{y}.png")
+ * is read directly. Without tiles the map shows its grid, the markers and the coordinates.
+ * Drag pans, the + / − buttons and a pinch zoom; markers: [['lat' =>, 'lng' =>, 'label' =>, 'color' =>], ...].
+ * on_marker ($value: the tapped marker), on_move ($value: ['lat' =>, 'lng' =>, 'zoom' =>]) after a pan or a zoom.
+ */
+final class Map extends PlatformNode
+{
+    /** tile loader: fn (string $url, \Closure $done): void — calls $done(PNG bytes) or $done(null) */
+    public static ?\Closure $tiles = null;
+    public const OSM = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+    /** @var array<string, \Phpn\Ui\Image|false|null> url => tile (false: loading, null: none) */
+    private static array $cache = [];
+
+    private float $lat = 0;
+    private float $lng = 0;
+    private float $zoom = 2;
+    private string $applied = '';
+    private ?array $drag = null;
+
+    public function kind(): string { return 'map'; }
+
+    public function set(array $p, array $kids): void
+    {
+        parent::set($p, $kids);
+        // the attributes set the view; a pan or a zoom by the user holds until they change
+        $want = [(float)($p['lat'] ?? 0), (float)($p['lng'] ?? 0), (float)($p['zoom'] ?? 2)];
+        $key = implode(',', $want);
+        if ($key !== $this->applied) {
+            $this->applied = $key;
+            $this->lat = $want[0];
+            $this->lng = $want[1];
+            $this->zoom = max(0.0, min(19.0, $want[2]));
+        }
+    }
+
+    public function restyle(array $p): void
+    {
+        $this->p = $p;
+    }
+
+    public function nativeProps(): array
+    {
+        return ['lat' => round($this->lat, 6), 'lng' => round($this->lng, 6), 'zoom' => round($this->zoom, 2),
+            'markers' => count($this->markers())];
+    }
+
+    protected function defaultHeight(float $w): float { return 260; }
+
+    protected function a11yLabel(): string { return self::tr('pview.map', 'Map'); }
+
+    public function a11y(): ?array
+    {
+        return ['role' => 'group', 'label' => (string)($this->p['label'] ?? $this->a11yLabel()), 'leaf' => true,
+            'value' => sprintf('%.4f, %.4f, zoom %s', $this->lat, $this->lng, (string)round($this->zoom, 1)), 'actions' => []];
+    }
+
+    private function markers(): array
+    {
+        $m = $this->p['markers'] ?? [];
+        return is_array($m) ? array_values($m) : [];
+    }
+
+    /** latitude, longitude -> world pixels at zoom $z (Web Mercator, 256 px tiles) */
+    public static function project(float $lat, float $lng, float $z): array
+    {
+        $n = 256 * pow(2, $z);
+        $lat = max(-85.05112878, min(85.05112878, $lat));
+        $s = sin($lat * M_PI / 180);
+        return [($lng + 180) / 360 * $n, (0.5 - log((1 + $s) / (1 - $s)) / (4 * M_PI)) * $n];
+    }
+
+    /** world pixels at zoom $z -> [latitude, longitude] */
+    public static function unproject(float $x, float $y, float $z): array
+    {
+        $n = 256 * pow(2, $z);
+        $lng = $x / $n * 360 - 180;
+        $lat = atan(sinh(M_PI * (1 - 2 * $y / $n))) * 180 / M_PI;
+        return [$lat, $lng];
+    }
+
+    /** the tile image at $url (loaded once; a remote one through Map::$tiles), null while there is none */
+    private function tile(string $url): ?\Phpn\Ui\Image
+    {
+        if (array_key_exists($url, self::$cache)) {
+            $t = self::$cache[$url];
+            return $t instanceof \Phpn\Ui\Image ? $t : null;
+        }
+        if (!preg_match('#^https?://#', $url)) {
+            $img = Assets::image($url);
+            $ok = $img->loaded() ? $img : null;
+            self::$cache[$url] = $ok;
+            return $ok;
+        }
+        if (self::$tiles === null) {
+            self::$cache[$url] = null;
+            return null;
+        }
+        self::$cache[$url] = false;
+        (self::$tiles)($url, function (?string $png = null) use ($url): void {
+            $img = $png !== null && $png !== '' ? \Phpn\Ui\Image::fromBytes($png) : null;
+            self::$cache[$url] = $img !== null && $img->loaded() ? $img : null;
+            \Phpn\Ui\App::$current?->invalidate();
+        });
+        return null;
+    }
+
+    /** zoom level of the tiles, screen px per world px, the world px of the box's top left corner */
+    private function view(): array
+    {
+        $zi = (int)floor($this->zoom + 1e-9);
+        $k = pow(2, $this->zoom - $zi);
+        [$cxw, $cyw] = self::project($this->lat, $this->lng, $zi);
+        return [$zi, $k, $cxw - $this->w / 2 / $k, $cyw - $this->h / 2 / $k];
+    }
+
+    protected function drawFallback(): void
+    {
+        $x = $this->x;
+        $y = $this->y;
+        $w = $this->w;
+        $h = $this->h;
+        $dark = Theme::isDarkColor();
+        $r = $this->radius();
+        __ui_rect($x, $y, $w, $h, $dark ? 0x1A2130 : 0xE8EDE4, $r);
+        __ui_clip($x, $y, $w, $h);
+        [$zi, $k, $left, $top] = $this->view();
+        $n = 1 << $zi;
+        $ts = 256 * $k;
+        $tpl = (string)($this->p['tiles'] ?? self::OSM);
+        $line = $dark ? 0x2B354B : 0xCDD5C8;
+        $minor = $dark ? 0x222B3D : 0xDCE3D6;
+        $any = false;
+        for ($ty = (int)floor($top / 256); $ty * 256 < $top + $h / $k; $ty++) {
+            for ($tx = (int)floor($left / 256); $tx * 256 < $left + $w / $k; $tx++) {
+                $sx = $x + ($tx * 256 - $left) * $k;
+                $sy = $y + ($ty * 256 - $top) * $k;
+                if ($ty < 0 || $ty >= $n) {
+                    __ui_rect($sx, $sy, $ts, $ts, $dark ? 0x141A26 : 0xDCE3EA);
+                    continue;
+                }
+                $wx = (($tx % $n) + $n) % $n;
+                $img = $tpl !== '' ? $this->tile(str_replace(['{z}', '{x}', '{y}'], [(string)$zi, (string)$wx, (string)$ty], $tpl)) : null;
+                if ($img !== null) {
+                    $img->radius = 0;
+                    $img->fit = 'fill';
+                    $img->alpha = 1.0;
+                    $img->layout($sx, $sy, $ts, $ts);
+                    $img->draw();
+                    $any = true;
+                    continue;
+                }
+                // no tile (yet): the tile grid, with quarter lines between
+                for ($i = 1; $i < 4; $i++) {
+                    __ui_line($sx + $ts * $i / 4, $sy, $sx + $ts * $i / 4, $sy + $ts, $minor, 1);
+                    __ui_line($sx, $sy + $ts * $i / 4, $sx + $ts, $sy + $ts * $i / 4, $minor, 1);
+                }
+                __ui_rect($sx, $sy, $ts, $ts, -1, 0, $line, 1.2);
+            }
+        }
+        // markers: a pin with its tip on the point, the label beside it
+        foreach ($this->markers() as $m) {
+            if (!is_array($m) || !isset($m['lat'], $m['lng'])) {
+                continue;
+            }
+            [$mx, $my] = self::project((float)$m['lat'], (float)$m['lng'], $zi);
+            $px = $x + ($mx - $left) * $k;
+            $py = $y + ($my - $top) * $k;
+            $c = isset($m['color']) ? color($m['color']) : Theme::DANGER;
+            for ($i = 0; $i <= 6; $i++) {
+                __ui_line($px - 6.3 + $i * 2.1, $py - 15 + abs($i - 3) * 0.6, $px, $py, $c, 2.2);
+            }
+            __ui_circle($px, $py - 17, 8.5, $c);
+            __ui_circle($px, $py - 17, 3.2, 0xFFFFFF);
+            $label = (string)($m['label'] ?? '');
+            if ($label !== '') {
+                $lw = Bidi::width($label, 12, true) + 16;
+                __ui_rect($px + 12, $py - 28, $lw, 22, Root::argb($dark ? 0x111827 : 0xFFFFFF, 0.94), 11, Theme::BORDER, 1);
+                Bidi::text($px + 20, $py - 28 + (22 - 12 * 1.25) / 2, $label, 12, Theme::TEXT, true);
+            }
+        }
+        // zoom buttons (top right), the attribution or the coordinates (bottom right)
+        $bx = $x + $w - 44;
+        foreach ([['plus', $y + 10], ['minus', $y + 46]] as [$icon, $by]) {
+            __ui_rect($bx, $by, 34, 34, Theme::SURFACE, 8, Theme::BORDER, 1);
+            Icons::draw($icon, $bx + 17, $by + 17, 18, Theme::TEXT);
+        }
+        $note = $any && str_contains($tpl, 'openstreetmap')
+            ? '© OpenStreetMap contributors'
+            : sprintf('%.4f, %.4f · z%s', $this->lat, $this->lng, (string)round($this->zoom, 1));
+        $nw = Bidi::width($note, 11) + 14;
+        __ui_rect($x + $w - $nw, $y + $h - 20, $nw, 20, Root::argb($dark ? 0x111827 : 0xFFFFFF, 0.8), 0);
+        Bidi::text($x + $w - $nw + 7, $y + $h - 20 + (20 - 11 * 1.25) / 2, $note, 11, Theme::MUTED);
+        __ui_unclip();
+        __ui_rect($x, $y, $w, $h, -1, $r, Theme::BORDER, 1);
+    }
+
+    private function zoomBy(float $d): void
+    {
+        $this->zoom = max(0.0, min(19.0, round($this->zoom + $d, 3)));
+        $this->moved();
+    }
+
+    private function moved(): void
+    {
+        $this->fire('on_move', ['lat' => round($this->lat, 6), 'lng' => round($this->lng, 6), 'zoom' => round($this->zoom, 2)]);
+    }
+
+    public function cursor(): string { return 'pointer'; }
+
+    public function event(array $e, App $app): bool
+    {
+        $t = $e['type'];
+        if (!isset($e['x'])) {
+            return false;
+        }
+        if ($t === 'pinch' && $this->contains($e['x'], $e['y'])) {
+            $s = (float)($e['scale'] ?? 1);
+            if ($s > 0) {
+                $this->zoomBy(log($s) / log(2));
+            }
+            return true;
+        }
+        if ($t === 'down' && $this->contains($e['x'], $e['y'])) {
+            $this->drag = [$e['x'], $e['y'], $this->lat, $this->lng, false];
+            return true;
+        }
+        if ($this->drag === null) {
+            return false;
+        }
+        [$x0, $y0, $lat0, $lng0, $moving] = $this->drag;
+        if ($t === 'move') {
+            $dx = $e['x'] - $x0;
+            $dy = $e['y'] - $y0;
+            if (!$moving && $dx * $dx + $dy * $dy > 16) {
+                $moving = true;
+                $this->drag[4] = true;
+                \Phpn\Ui\Gesture::$owner = $this; // a scrolling parent leaves the drag to the map
+            }
+            if ($moving) {
+                [$wx, $wy] = self::project($lat0, $lng0, $this->zoom);
+                [$lat, $lng] = self::unproject($wx - $dx, $wy - $dy, $this->zoom);
+                $this->lat = $lat;
+                $this->lng = fmod(fmod($lng + 180, 360) + 360, 360) - 180;
+            }
+            return $moving;
+        }
+        if ($t !== 'up') {
+            return false;
+        }
+        $this->drag = null;
+        if (\Phpn\Ui\Gesture::$owner === $this) {
+            \Phpn\Ui\Gesture::$owner = null;
+        }
+        if ($moving) {
+            $this->moved();
+            return true;
+        }
+        $bx = $this->x + $this->w - 44;
+        if ($e['x'] >= $bx && $e['x'] < $bx + 34 && $e['y'] >= $this->y + 10 && $e['y'] < $this->y + 80) {
+            $this->zoomBy($e['y'] < $this->y + 44 ? 1 : -1);
+            return true;
+        }
+        // a marker: the nearest pin head within reach
+        [$zi, $k, $left, $top] = $this->view();
+        $best = null;
+        $bestD = 22.0 * 22.0;
+        foreach ($this->markers() as $m) {
+            if (!is_array($m) || !isset($m['lat'], $m['lng'])) {
+                continue;
+            }
+            [$mx, $my] = self::project((float)$m['lat'], (float)$m['lng'], $zi);
+            $px = $this->x + ($mx - $left) * $k;
+            $py = $this->y + ($my - $top) * $k - 15;
+            $d = ($px - $e['x']) * ($px - $e['x']) + ($py - $e['y']) * ($py - $e['y']);
+            if ($d < $bestD) {
+                $bestD = $d;
+                $best = $m;
+            }
+        }
+        if ($best !== null) {
+            $this->fire('on_marker', $best);
+        }
+        return true;
     }
 }

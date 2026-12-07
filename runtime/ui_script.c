@@ -24,6 +24,9 @@
  *                                               ime (the caret rect reported to the input method)
  *   a11y ACTION LABEL|#ID                       an assistive technology action on a node: tap, focus, set=VALUE,
  *                                               increment, decrement, dismiss
+ *   pview ID EVENT [DATA]                       a platform view (web view, video) reports EVENT (load, message, ended,
+ *                                               error ...) with DATA, as its native view would; "dump pviews" prints
+ *                                               the recorded views and their rectangles
  * Headless: the UI (animations, timers, toasts, long press, fling velocity — __ui_now) sees time move only with
  * "wait MS" (stepped frame by frame, as the event loop asks) and swipe steps, so a run does the same thing on a fast
  * machine, a busy CI runner or under qemu; "wait" also sleeps the same real time, so real I/O keeps going.
@@ -283,6 +286,13 @@ Value ui_script_poll(int timeout_ms, int *wait_ms) {
             if (t[0] == '#') ui_script_set(e, "id", phpn_int(atoll(t + 1)));
             else ui_script_set(e, "label", phpn_str_cstr(t));
             return e;
+        }
+        if (!strcmp(cmd, "pview")) { /* pview ID EVENT [DATA] — queued like a native view's report */
+            char ev[64] = "";
+            long long id = 0;
+            int n = 0;
+            if (sscanf(rest, "%lld %63s %n", &id, ev, &n) >= 2) ui_pview_emit(id, ev, rest + n);
+            continue;
         }
         if (!strcmp(cmd, "pinch")) { /* pinch X Y SCALE — two-finger zoom (touch screens) */
             double scale = 1;

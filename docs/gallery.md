@@ -170,7 +170,8 @@ Complete projects (`main.php`, `views/*.tpl`, stores, translations) built with
 
 ### Widget gallery
 
-<span class="phpn-kind">app</span> Every widget of the UI library on four tabs, light and dark, plus text editing, reordering and right-to-left layout.
+<span class="phpn-kind">app</span> Every widget of the UI library on four tabs, light and dark, plus text editing, reordering, right-to-left layout and
+[platform views](ui/platform-views.md) (a web view, a video, a map).
 
 <div class="phpn-demo" data-base="../demos/" data-id="gallery" data-height="780"></div>
 
@@ -182,6 +183,9 @@ Complete projects (`main.php`, `views/*.tpl`, stores, translations) built with
     ![Text editing](screenshots/gallery-text.png)
     ![Drag to reorder](screenshots/gallery-reorder.png)
     ![Right to left](screenshots/gallery-rtl.png)
+    ![Platform views: web views and a video](screenshots/gallery-platform-views.png)
+    ![Platform views: a map with markers](screenshots/gallery-platform-views-map.png)
+    ![Platform views in the browser: a real iframe and video](screenshots/gallery-platform-views-web.png)
     </div>
 
     The same screens on Android, iOS, the web and Linux: [Screenshots (every platform)](platform-screenshots.md).
@@ -196,6 +200,12 @@ Complete projects (`main.php`, `views/*.tpl`, stores, translations) built with
 
     ```smarty title="examples/gallery/views/pages/Basics.tpl"
     --8<-- "examples/gallery/views/pages/Basics.tpl"
+    ```
+
+=== "views/pages/Native.tpl"
+
+    ```smarty title="examples/gallery/views/pages/Native.tpl"
+    --8<-- "examples/gallery/views/pages/Native.tpl"
     ```
 
 ### Tasks
