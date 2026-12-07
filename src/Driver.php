@@ -910,10 +910,12 @@ final class Driver
         } elseif ($this->target === 'web') {
             $pcre = $this->pcreDir();
             $f = array_merge($f, $pcre ? ['-I', "$pcre/include", '-DPCRE2_STATIC'] : ['-DPHPN_NO_PCRE']);
-            if ($this->webAsync === 'none' || $this->webAsync === 'jspi') {
+            if (getenv('PHPN_WEB_LONGJMP') !== 'js') {
                 // setjmp/longjmp (PHP exceptions) with WebAssembly exception handling instead of emscripten's
-                // JavaScript invoke_* trampolines (ASYNCIFY cannot use it): 3-10% faster, and JSPI cannot
-                // suspend through JavaScript frames
+                // JavaScript invoke_* trampolines: 3-10% faster without ASYNCIFY, ~20% with it in code that calls
+                // through try blocks (every such call went through JavaScript), and JSPI cannot suspend through
+                // JavaScript frames. PHPN_WEB_LONGJMP=js: the former trampolines for ASYNCIFY builds (browsers
+                // without WebAssembly exception handling)
                 $f[] = '-sSUPPORT_LONGJMP=wasm';
             }
             if ($this->webAsync === 'jspi') {
@@ -975,7 +977,11 @@ final class Driver
     private function webLinkFlags(): array
     {
         $async = match ($this->webAsync ?? 'asyncify') {
-            'asyncify' => ['-sASYNCIFY', '-sASYNCIFY_STACK_SIZE=65536'],
+            // (-sASYNCIFY_REMOVE=["sqlite3*"] would make SQLite 1.5x faster in ASYNCIFY builds, but an app with its
+            // database in a file (examples/tasks) then traps at startup with "unreachable"; the bench's in-memory
+            // database works)
+            'asyncify' => array_merge(['-sASYNCIFY', '-sASYNCIFY_STACK_SIZE=65536'],
+                getenv('PHPN_WEB_LONGJMP') === 'js' ? [] : ['-sSUPPORT_LONGJMP=wasm']),
             'jspi' => ['-sJSPI', '-sJSPI_EXPORTS=phpn_gen_jspi_start', '-sSUPPORT_LONGJMP=wasm'],
             default => ['-sSUPPORT_LONGJMP=wasm'],
         };
