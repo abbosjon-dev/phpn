@@ -2,8 +2,10 @@
 # examples/pview as a macOS app (Cocoa backend; CI: .github/workflows/ci.yml, job macos-ui): platform views as real
 # AppKit views — {webview} a WKWebView, {video} an AVPlayerView, {map} an MKMapView (runtime/ui_cocoa.m, ui_mapkit.m).
 # Checks (stdout/stderr of the app, PHPN_UI_TRACE): the three native views are created and placed, the page loads
-# (on_load) and its JavaScript reaches PHP through the bridge (on_message "ready"); takes screenshots of the window
-# (screencapture -l: with the native views, unlike the app's own "shot") and of the screen.
+# (on_load) and its JavaScript reaches PHP through the bridge (on_message "ready"), eval= runs (on_result 42); takes
+# screenshots of the window (screencapture -l: with the native views, unlike the app's own "shot") and of the screen.
+# Then text input: a second run with tools/pview-input.txt clicks into the page's text field and types (AppKit mouse
+# and key events through the window: pview-tap / pview-type), and the page posts the text back (on_message).
 # Usage: tools/ci-macos-pview.sh [out-dir]
 set -uo pipefail
 
@@ -42,6 +44,7 @@ check "an AVPlayerView is placed" wait_for 10 in_out 'native AVPlayerView at'
 check "an MKMapView is placed" wait_for 10 in_out 'native MKMapView at'
 check "the page loaded (on_load)" wait_for 30 in_out 'pview: webview load'
 check "the page's JavaScript reached PHP (on_message: ready)" wait_for 20 in_out 'pview: message ready'
+check "eval= ran in the page (on_result: 42)" wait_for 20 in_out 'pview: webview result 42'
 wait_for 20 in_out 'pview: video load' || echo "::warning::the video did not load (network?)"
 sleep 5 # map tiles, the video's first frame
 win=$(grep -Eo 'window number [0-9]+' "$OUT/stderr.txt" | head -1 | grep -Eo '[0-9]+$')
@@ -58,6 +61,19 @@ echo "--- stdout"
 cat "$OUT/stdout.txt"
 echo "--- stderr (pview lines)"
 grep -E 'pview|Cocoa' "$OUT/stderr.txt" | head -60
+
+# text input into the WKWebView (a scripted run: it closes when the script ends)
+in_typed() { grep -qF -- "$1" "$OUT/typed-stdout.txt" "$OUT/typed-stderr.txt" 2> /dev/null; }
+PHPN_UI_TRACE=1 PHPN_UI_SCRIPT="$ROOT/tools/pview-input.txt" "$OUT/pview" > "$OUT/typed-stdout.txt" 2> "$OUT/typed-stderr.txt" &
+pid=$!
+check "scripted run: the page loaded" wait_for 40 in_typed 'pview: webview load'
+check "scripted run: the click and the text were sent" wait_for 40 in_typed '[ui] mark typed'
+win=$(grep -Eo 'window number [0-9]+' "$OUT/typed-stderr.txt" | head -1 | grep -Eo '[0-9]+$')
+[ -z "$win" ] || screencapture -x -o -l "$win" "$OUT/macos-pview-typed.png" || echo "::warning::screencapture failed"
+grep -E 'pview-(tap|type)' "$OUT/typed-stderr.txt" || true
+check "typed text reached the page and came back (on_message: typed:hello web)" wait_for 10 in_typed 'pview: message typed:hello web'
+wait_for 30 bash -c "! kill -0 $pid 2> /dev/null" || kill "$pid" 2> /dev/null
+wait "$pid" 2> /dev/null
 echo
 if [ "$failures" -gt 0 ]; then
   echo "macOS pview: $failures check(s) failed"

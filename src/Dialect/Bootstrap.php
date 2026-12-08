@@ -74,6 +74,7 @@ final class Bootstrap
         if ($kind === 'app') {
             // styles.php, styles/*.php: checked and compiled now, loaded before main.php runs (custom theme colors)
             $code .= Styles::bootstrap($base);
+            $code .= self::mapConfig($base);
             foreach ($proj->tpl as $key => $info) {
                 if (!str_starts_with($key, 'web/')) {
                     $code .= 'require_once ' . var_export($info['path'], true) . ";\n";
@@ -126,6 +127,42 @@ final class Bootstrap
         // queued jobs: server side only (an app does not run workers; job classes may use server-only modules)
         return $code . self::migrations($base) . self::factories($base) . self::langs($base)
             . ($kind === 'app' ? self::assets($base) : self::jobs($proj, $entry));
+    }
+
+    /**
+     * phpn.json "map": {"tiles": "https://tiles.example.com/{z}/{x}/{y}.png", "attribution": "© Example",
+     * "user_agent": "MyApp/1.0 (+https://example.com)", "cache": "dir" | false} — the {map} widget's tile server,
+     * the attribution it draws over the tiles, the User-Agent of its requests and its disk cache (lib/View.php Map)
+     */
+    public static function mapConfig(string $base): string
+    {
+        $json = is_file("$base/phpn.json") ? json_decode((string)file_get_contents("$base/phpn.json"), true) : null;
+        $map = is_array($json) ? ($json['map'] ?? null) : null;
+        if ($map === null) {
+            return '';
+        }
+        if (!is_array($map)) {
+            throw new CompileError("phpn.json: \"map\" must be an object: {\"tiles\": \"https://…/{z}/{x}/{y}.png\", \"attribution\": \"…\"}");
+        }
+        $cfg = [];
+        foreach (['tiles', 'attribution', 'user_agent'] as $k) {
+            if (isset($map[$k])) {
+                if (!is_string($map[$k])) {
+                    throw new CompileError("phpn.json: \"map\": \"$k\" must be a string");
+                }
+                $cfg[$k] = $map[$k];
+            }
+        }
+        if (isset($cfg['tiles']) && !str_contains($cfg['tiles'], '{z}')) {
+            throw new CompileError("phpn.json: \"map\": \"tiles\" must be a URL template with {z}, {x} and {y}, got \"{$cfg['tiles']}\"");
+        }
+        if (array_key_exists('cache', $map)) {
+            if (!is_string($map['cache']) && $map['cache'] !== false) {
+                throw new CompileError('phpn.json: "map": "cache" must be a directory or false');
+            }
+            $cfg['cache'] = $map['cache'];
+        }
+        return '\\Phpn\\View\\Map::$config = ' . var_export($cfg, true) . ";\n";
     }
 
     /**

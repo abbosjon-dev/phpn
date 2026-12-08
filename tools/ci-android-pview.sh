@@ -136,6 +136,9 @@ web_box
 geometry
 UI_H=$(phpn_log | grep -Eo 'UI: [0-9]+x[0-9]+ pixels' | tail -1 | sed -E 's/UI: [0-9]+x([0-9]+).*/\1/')
 in_log 'pview: video load' || wait_for 20 in_log 'pview: video load' || warn "the video did not load (network?)"
+check "logcat: the eval attribute ran in the page (on_result: 42)" wait_for 20 in_log 'pview: webview result 42'
+# the map draws OSM raster tiles fetched by PlatformViews.fetch (HttpURLConnection); a fetch needs the network
+in_log 'pview: map load' || wait_for 30 in_log 'pview: map load' || warn "no OSM map tiles loaded (network?)"
 sleep 2
 shot 20-pview.png
 check "screenshot: the page's color where the web view is" page_color 20-pview.png 3000

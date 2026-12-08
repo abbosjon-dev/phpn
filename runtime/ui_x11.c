@@ -36,6 +36,7 @@ static XIC xic;
 static int W, H;        /* logical size */
 static int PW, PH;      /* physical (window) size */
 static double S = 1.0;  /* logical -> physical */
+double ui_scale = 1.0;  /* the same, for the shared parts (ui_tiles.c: __ui_density) */
 static Atom a_clipboard, a_utf8, a_targets, a_prop, a_incr, a_state, a_fullscreen;
 static char *own_clip;  /* our clipboard contents (we answer SelectionRequest while we own CLIPBOARD) */
 static size_t own_len;
@@ -484,7 +485,8 @@ PHPN_BUILTIN(__ui_open) {
     dpy = XOpenDisplay(NULL);
     if (!dpy) phpn_throwf(&cls_Error, "UI: failed to open X11 display (is DISPLAY set?)");
     int scr = DefaultScreen(dpy);
-    S = screen_scale();
+    S = ui_scale = screen_scale();
+    ui_image_cache_free = (void (*)(void *))cairo_surface_destroy;
     PW = (int)lround(W * S);
     PH = (int)lround(H * S);
     win = XCreateSimpleWindow(dpy, RootWindow(dpy, scr), 0, 0, (unsigned)PW, (unsigned)PH, 0, 0, 0xFFFFFF);

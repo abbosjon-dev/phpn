@@ -140,7 +140,12 @@ static void push_key(const char *key, const char *text, bool ctrl) {
  *   drag (= swipe) · wheel X Y DX DY (trackpad pixels, vertical part) · clipboard TEXT (in-memory clipboard)
  *   pinch X Y SCALE · text ... · key NAME | key ctrl+LETTER · wait MS · back · mark NAME (prints "[ui] mark NAME" to stderr, so a
  *   driver such as CI can take a screenshot at that point; "shot" is ignored here — use simctl io screenshot).
+ *   pview-tap ID X Y · pview-type ID TEXT: into a native web view (pv_script_input: a touch cannot be synthesized
+ *   with public API, so the tap focuses and clicks the page's element at X Y; the text goes to the web view's own
+ *   text input — the UIKeyInput the software keyboard types into — when it has the focus, else into the page with
+ *   document.execCommand("insertText"), which fires the same input events).
  * Events go into the same queue as real touches and keys. */
+static void pv_script_input(int64_t id, const char *what, double x, double y, const char *text);
 
 static const char *script_key(const char *name) {
     static const char *names[] = {"Enter", "Backspace", "Tab", "Escape", "Left", "Right", "Up", "Down", "Delete", "Home", "End"};
@@ -213,6 +218,14 @@ static void *script_thread(void *arg) {
             continue;
         } else if (!strcmp(cmd, "back")) {
             push_simple("back");
+        } else if (!strcmp(cmd, "pview-tap")) {
+            long long id = 0;
+            double x = 0, y = 0;
+            if (sscanf(rest, "%lld %lf %lf", &id, &x, &y) == 3) pv_script_input(id, "tap", x, y, NULL);
+        } else if (!strcmp(cmd, "pview-type")) {
+            long long id = 0;
+            int n = 0;
+            if (sscanf(rest, "%lld %n", &id, &n) >= 1) pv_script_input(id, "type", 0, 0, rest + n);
         } else {
             fprintf(stderr, "[ui] unknown script command: %s\n", line);
         }
@@ -571,7 +584,9 @@ static NSString *const pv_bridge = @"window.phpn=window.phpn||{postMessage:funct
 @property (nonatomic) void *map; /* MKMapView, retained by ui_mapkit_create */
 @property (nonatomic, strong) NSString *src;
 @property (nonatomic, strong) NSString *props;
-@property (nonatomic) BOOL loop, observing;
+@property (nonatomic, strong) NSString *html;   /* the loaded inline page (nil: none) */
+@property (nonatomic, strong) NSString *evalJs; /* eval=: run after each load and when it changes */
+@property (nonatomic) BOOL loop, observing, loaded;
 @property (nonatomic, strong) id endObserver;
 - (void)stopObserving;
 @end
@@ -583,10 +598,27 @@ static void pv_emit_ns(int64_t id, const char *event, NSString *data) {
     ui_pview_emit(id, event, s ? s : "");
 }
 
+/* eval=: the script in the page, its result as JSON -> "result" */
+static void pv_eval(PhpnPView *p) {
+    if (!p.web || !p.evalJs.length) return;
+    int64_t id = p.pid;
+    [p.web evaluateJavaScript:p.evalJs
+            completionHandler:^(id r, NSError *e) {
+                if (e) {
+                    pv_emit_ns(id, "error", e.localizedDescription);
+                    return;
+                }
+                NSData *d = r ? [NSJSONSerialization dataWithJSONObject:r options:NSJSONWritingFragmentsAllowed error:NULL] : nil;
+                pv_emit_ns(id, "result", d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"null");
+            }];
+}
+
 @implementation PhpnPView
 - (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n {
     (void)n;
     pv_emit_ns(self.pid, "load", w.URL.absoluteString);
+    self.loaded = YES;
+    pv_eval(self);
 }
 - (void)webView:(WKWebView *)w didFailNavigation:(WKNavigation *)n withError:(NSError *)e {
     (void)w; (void)n;
@@ -641,12 +673,24 @@ static void pv_apply(PhpnPView *p, NSString *js) {
         if (url.length) {
             if (![url isEqualToString:p.src ?: @""]) {
                 p.src = url;
+                p.html = nil;
+                p.loaded = NO;
                 NSURL *u = [NSURL URLWithString:url];
                 if (u) [p.web loadRequest:[NSURLRequest requestWithURL:u]];
             }
         } else {
-            p.src = nil;
-            [p.web loadHTMLString:[o[@"html"] isKindOfClass:[NSString class]] ? o[@"html"] : @"" baseURL:nil];
+            NSString *html = [o[@"html"] isKindOfClass:[NSString class]] ? o[@"html"] : @"";
+            if (!p.html || p.src || ![html isEqualToString:p.html]) {
+                p.src = nil;
+                p.html = html;
+                p.loaded = NO;
+                [p.web loadHTMLString:html baseURL:nil];
+            }
+        }
+        NSString *ev = [o[@"eval"] isKindOfClass:[NSString class]] ? o[@"eval"] : @"";
+        if (![ev isEqualToString:p.evalJs ?: @""]) {
+            p.evalJs = ev;
+            if (p.loaded) pv_eval(p);
         }
         return;
     }
@@ -767,6 +811,58 @@ static void pv_destroy(UiPView *v) {
         p.map = NULL;
         [p.clip removeFromSuperview];
         [pv_views removeObjectForKey:@(id)];
+    });
+}
+
+/* the first responder inside a view (the web view's content view while a field of the page has the focus) */
+static UIResponder *pv_responder(UIView *v) {
+    if (v.isFirstResponder) return v;
+    for (UIView *s in v.subviews) {
+        UIResponder *r = pv_responder(s);
+        if (r) return r;
+    }
+    return nil;
+}
+
+/* scripted input into a web view (from the script thread; runs on the main thread) */
+static void pv_script_input(int64_t id, const char *what, double x, double y, const char *text) {
+    bool tap = !strcmp(what, "tap");
+    NSString *t = text ? [NSString stringWithUTF8String:text] : @"";
+    dispatch_async(dispatch_get_main_queue(), ^{
+        PhpnPView *p = pv_views[@(id)];
+        if (!p.web) {
+            fprintf(stderr, "[ui] pview-%s: view #%lld is not a native web view\n", tap ? "tap" : "type", (long long)id);
+            return;
+        }
+        if (tap) {
+            NSString *js = [NSString stringWithFormat:@"(function(){var e=document.elementFromPoint(%f,%f);if(!e)return '';"
+                                                      @"e.focus();if(e.click)e.click();return e.tagName;})()", x, y];
+            [p.web evaluateJavaScript:js
+                    completionHandler:^(id r, NSError *e) {
+                        (void)e;
+                        fprintf(stderr, "[ui] pview-tap #%lld at %.0f,%.0f: %s\n", (long long)id, x, y,
+                                [r isKindOfClass:[NSString class]] ? [(NSString *)r UTF8String] : "nothing there");
+                    }];
+            return;
+        }
+        UIResponder *r = pv_responder(p.web);
+        if ([r conformsToProtocol:@protocol(UIKeyInput)]) {
+            for (NSUInteger i = 0; i < t.length; i++) [(id<UIKeyInput>)r insertText:[t substringWithRange:NSMakeRange(i, 1)]];
+            fprintf(stderr, "[ui] pview-type #%lld: %lu characters typed into %s\n", (long long)id, (unsigned long)t.length,
+                    NSStringFromClass([r class]).UTF8String);
+            return;
+        }
+        NSData *d = [NSJSONSerialization dataWithJSONObject:@[ t ] options:0 error:NULL];
+        NSString *arg = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"[\"\"]";
+        NSString *js = [NSString stringWithFormat:@"(function(a){var e=document.activeElement;if(!e||e===document.body)"
+                                                  @"e=document.querySelector('input,textarea');if(!e)return false;e.focus();"
+                                                  @"return document.execCommand('insertText',false,a[0]);})(%@)", arg];
+        [p.web evaluateJavaScript:js
+                completionHandler:^(id res, NSError *e) {
+                    (void)e;
+                    fprintf(stderr, "[ui] pview-type #%lld: %lu characters inserted into the page (insertText: %s)\n", (long long)id,
+                            (unsigned long)t.length, [res boolValue] ? "ok" : "failed");
+                }];
     });
 }
 

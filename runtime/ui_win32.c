@@ -9,8 +9,11 @@
  * F11 fullscreen, clipboard (CF_UNICODETEXT), cursors (arrow, I-beam, hand), scripted input (PHPN_UI_SCRIPT),
  * right / middle buttons (button 3 / 2: context menus), files dropped from Explorer (WM_DROPFILES -> "drop"), input
  * methods (WM_IME_COMPOSITION -> "compose" events drawn by the app; the candidate window at the reported caret).
- * Platform views (ui_pview.c): none is native here (WebView2 cannot be assumed to be installed and needs COM glue);
- * web views and videos are drawn as the app's fallback, whose "Open in browser" goes through ShellExecuteW. */
+ * Platform views (ui_pview.c): {webview} is a Microsoft Edge WebView2 when WebView2Loader.dll and the WebView2 Runtime
+ * are there (ui_webview2.c, loaded at run time); otherwise, and for videos, the app draws its fallback, whose
+ * "Open in browser" goes through ShellExecuteW. The web views are child windows: the window clips its children
+ * (WS_CLIPCHILDREN), so the blits never paint over them; a click on the app's own surface takes the keyboard focus
+ * back from a web view. */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -58,7 +61,7 @@ static HCURSOR cursor = NULL;
 static int min_w = 320, min_h = 240; /* logical */
 static bool fullscreen = false;
 static WINDOWPLACEMENT placement = {sizeof(WINDOWPLACEMENT)};
-static DWORD style = WS_OVERLAPPEDWINDOW;
+static DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 static UINT(WINAPI *dpi_for_window)(HWND) = NULL;
 
 static void push(WinEv e) {
@@ -241,6 +244,8 @@ static void blit(HDC dc) { blit_rect(dc, 0, 0, ui_pw, ui_ph); }
 
 static uint32_t hi_surrogate = 0;
 
+void ui_webview2_install(HWND window); /* ui_webview2.c */
+
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CLOSE: push_simple("close"); return 0;
@@ -303,7 +308,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         push_pointer("move", GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
         return 0;
-    case WM_LBUTTONDOWN: SetCapture(h); push_pointer("down", GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
+    case WM_LBUTTONDOWN:
+        if (GetFocus() != h) SetFocus(h); /* from a web view (a child window) back to the app */
+        SetCapture(h);
+        push_pointer("down", GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
     case WM_LBUTTONUP: ReleaseCapture(); push_pointer("up", GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
     case WM_RBUTTONDOWN: push_button("down", GET_X_LPARAM(lp), GET_Y_LPARAM(lp), 3); return 0;
     case WM_RBUTTONUP: push_button("up", GET_X_LPARAM(lp), GET_Y_LPARAM(lp), 3); return 0;
@@ -505,6 +513,7 @@ bool ui_plat_open(const char *title, int w, int h) {
     ui_cursor_hook = set_cursor;
     ui_ime_hook = ime_rect;
     ui_open_url_hook = open_url;
+    ui_webview2_install(hwnd);
     DragAcceptFiles(hwnd, TRUE);
     scripted = ui_script_start(&(UiScriptHost){.virtual_clock = false, .resize = script_resize, .shot = ui_write_png});
     return true;
@@ -551,7 +560,7 @@ Value ui_plat_poll(int timeout_ms) {
         MsgWaitForMultipleObjects(0, NULL, FALSE, timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms, QS_ALLINPUT);
         pump();
     }
-    if (q_len == 0) return PHPN_NULL;
+    if (q_len == 0) return ui_pview_next_event(); /* a web view reported something while the messages were pumped */
     WinEv e = queue[q_head];
     q_head = (q_head + 1) % QMAX;
     q_len--;
@@ -619,6 +628,8 @@ void ui_plat_close(void) {
     ui_clipboard_get_hook = NULL;
     ui_cursor_hook = NULL;
     ui_ime_hook = NULL;
+    ui_pview_close_all();
+    ui_pview_hooks = (UiPViewHooks){0};
     if (hwnd) DestroyWindow(hwnd);
     hwnd = NULL;
 }

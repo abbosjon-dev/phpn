@@ -238,6 +238,28 @@ jobs:
         run: |
           curl -sSL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.2/mbedtls-3.6.2.tar.bz2 | tar xj
           bash tools/build-mbedtls.sh mbedtls-3.6.2
+      # examples/pview for the windows-webview2 job (a real Windows runner): WebView2Loader.dll goes next to the .exe
+      - name: Build examples/pview (WebView2)
+        run: |
+          bash tools/fetch-webview2.sh
+          php bin/phpn build examples/pview --target windows-x64 -o pview-windows/pview.exe
+          test -f pview-windows/WebView2Loader.dll
+          ls -l pview-windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pview-windows
+          path: pview-windows/
+      # the same .exe under wine: no WebView2 Runtime there, so the web view must fall back to the drawn card
+      - name: WebView2 fallback under wine
+        env: { WINEDEBUG: -all, PHPN_UI_TRACE: '1', PHPN_WEBVIEW2: '1' }
+        run: |
+          sudo apt-get install -y xvfb
+          wineboot -i || true
+          printf 'wait 3000\nshot fallback.png\nwait 100\n' > fallback.txt
+          (cd pview-windows && PHPN_UI_SCRIPT=../fallback.txt timeout 120 xvfb-run -a wine ./pview.exe) > wine-out.txt 2>&1 || true
+          grep -E 'WebView2|pview #' wine-out.txt | head -20
+          grep -q 'WebView2: no WebView2 Runtime installed' wine-out.txt
+          test -s pview-windows/fallback.png
       - name: Tests
         env: { WINEDEBUG: -all }
         run: |
@@ -245,6 +267,30 @@ jobs:
           php tests/run.php --target windows-x64
       - name: Compile UI (Win32)
         run: php bin/phpn build examples/contacts.php --target windows-x64 -o contacts.exe
+
+  windows-webview2:
+    name: Windows (WebView2, OpenStreetMap tiles)
+    needs: windows
+    runs-on: windows-latest
+    continue-on-error: true # new: the WebView2 backend has not run on a real Windows before
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pview-windows
+          path: pview-windows
+      # tools/ci-windows-pview.ps1: WebView2 placed, page loaded, the JavaScript bridge and eval=, the map's tiles,
+      # a click and typed text into the page (SendInput), screenshots of the window
+      - name: Platform views (examples/pview)
+        shell: pwsh
+        run: ./tools/ci-windows-pview.ps1 pview-windows windows-pview
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-pview
+          path: windows-pview/
+          if-no-files-found: ignore
 
   macos:
     name: Tests (macOS)
@@ -463,7 +509,7 @@ jobs:
           seen() { grep -qF -- "$1" app-stdout.txt app-stderr.txt 2>/dev/null; }
           wait_seen() { for i in $(seq 1 "$2"); do seen "$1" && return 0; sleep 1; done; return 1; }
           fails=0
-          for want in 'native WKWebView at' 'native MKMapView at' 'pview: webview load' 'pview: message ready'; do
+          for want in 'native WKWebView at' 'native MKMapView at' 'pview: webview load' 'pview: message ready' 'pview: webview result 42'; do
             if wait_seen "$want" 60; then echo "ok   $want"; else echo "FAIL $want"; fails=$((fails + 1)); fi
           done
           # the player controller's view (AVPlayerViewController) and the video (needs the network: a warning)
@@ -475,6 +521,20 @@ jobs:
           echo "--- stderr (pview lines)"; grep -E 'pview' app-stderr.txt | head -40 || true
           cp app-stdout.txt ../../ios-pview-stdout.txt || true
           cp app-stderr.txt ../../ios-pview-stderr.txt || true
+          xcrun simctl terminate "$udid" com.example.pview || true
+          # text input into the WKWebView (tools/pview-input.txt: pview-tap focuses the page's field, pview-type
+          # types into the web view's own text input, or inserts into the page when it has no focus)
+          SIMCTL_CHILD_PHPN_UI_TRACE=1 SIMCTL_CHILD_PHPN_UI_SCRIPT="$GITHUB_WORKSPACE/tools/pview-input.txt" \
+            xcrun simctl launch --stdout="$PWD/input-stdout.txt" --stderr="$PWD/input-stderr.txt" "$udid" com.example.pview
+          for i in $(seq 1 60); do grep -q 'mark typed' input-stderr.txt 2>/dev/null && break; sleep 1; done
+          xcrun simctl io "$udid" screenshot ../../ios-pview-typed.png || true
+          grep -E 'pview-(tap|type)|typed' input-stderr.txt || true
+          cp input-stderr.txt ../../ios-pview-input-stderr.txt || true
+          if grep -qF 'pview: message typed:hello web' input-stderr.txt input-stdout.txt; then
+            echo "ok   typed text reached the page and came back (on_message: typed:hello web)"
+          else
+            echo "FAIL typed text did not come back from the page"; fails=$((fails + 1))
+          fi
           xcrun simctl terminate "$udid" com.example.pview || true
           test "$fails" -eq 0
       - uses: actions/upload-artifact@v4

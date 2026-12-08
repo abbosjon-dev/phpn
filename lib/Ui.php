@@ -2582,6 +2582,15 @@ class Image extends Widget
         return $this->id > 0;
     }
 
+    /** releases the pixels (the image draws nothing afterwards) */
+    public function free(): void
+    {
+        if ($this->id > 0) {
+            __ui_image_free($this->id);
+            $this->id = 0;
+        }
+    }
+
     public function measure(float $maxW): array
     {
         $w = $this->width ?: min($maxW, (float)$this->iw);

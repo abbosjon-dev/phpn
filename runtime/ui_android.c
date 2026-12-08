@@ -22,7 +22,10 @@
  * queue; the text typed before them is flushed first, so the order is kept.
  * Platform views ({webview}, {video}: ui_pview.c): runtime/android/pview/PlatformViews.java (in classes.dex when the
  * app uses them) shows each one in a PopupWindow over the activity; the app thread queues create/move/remove requests,
- * the main thread runs them, the Java side reports events back through a JNI native. Without the class: fallback. */
+ * the main thread runs them, the Java side reports events back through a JNI native. Without the class: fallback.
+ * Map tiles ({map}: lib/View.php draws OSM raster tiles itself): ui_tiles.c's worker threads fetch them through
+ * http_prepare/http_get below, which call the static PlatformViews.fetch (HttpURLConnection, the system's TLS) — no
+ * HTTP library in the APK. Without the class the map shows its offline fallback. */
 #include "ui_platform.h"
 #include "ui_image.h"
 
@@ -662,9 +665,57 @@ static void JNICALL pv_report(JNIEnv *env, jclass c, jint id, jstring ev, jstrin
 
 static void pv_wake(void) { send_cmd(CMD_PVIEW); }
 
-/* app thread: is phpn.pview.PlatformViews in the APK? (FindClass on a native thread only sees system classes) */
+static bool pv_load(void);
+
+/* app thread: can a web view / video be native? */
 static bool pv_supports(const char *kind) {
     if (strcmp(kind, "webview") != 0 && strcmp(kind, "video") != 0) return false;
+    return pv_load();
+}
+
+/* ---------- map tiles over HTTP (ui_tiles.c): PlatformViews.fetch (HttpURLConnection) on the worker thread ---------- */
+static jmethodID pv_fetch_m;
+
+static bool http_prepare(void) { return pv_load() && pv_fetch_m != NULL; }
+
+static bool http_get(const char *url, const char *ua, UiHttpResult *r) {
+    JNIEnv *env = NULL;
+    JavaVM *vm = g_act->vm;
+    if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK || !env) {
+        snprintf(r->err, sizeof r->err, "no JVM thread");
+        return false;
+    }
+    bool ok = false;
+    if ((*env)->PushLocalFrame(env, 16) == 0) {
+        jlongArray meta = (*env)->NewLongArray(env, 2);
+        jbyteArray body = meta ? (*env)->CallStaticObjectMethod(env, pv_cls, pv_fetch_m, jstr_utf8(env, url), jstr_utf8(env, ua), meta) : NULL;
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            body = NULL;
+        }
+        jlong m[2] = {0, -1};
+        if (meta) (*env)->GetLongArrayRegion(env, meta, 0, 2, m);
+        r->status = (int)m[0];
+        r->max_age = (long)m[1];
+        if (body) {
+            jsize n = (*env)->GetArrayLength(env, body);
+            jbyte *b = (*env)->GetByteArrayElements(env, body, NULL);
+            if (b) {
+                ui_http_append(r, b, (size_t)n);
+                (*env)->ReleaseByteArrayElements(env, body, b, JNI_ABORT);
+            }
+            ok = true;
+        } else {
+            snprintf(r->err, sizeof r->err, "no answer (see logcat)");
+        }
+        (*env)->PopLocalFrame(env, NULL);
+    }
+    (*vm)->DetachCurrentThread(vm);
+    return ok;
+}
+
+/* app thread: is phpn.pview.PlatformViews in the APK? (FindClass on a native thread only sees system classes) */
+static bool pv_load(void) {
     if (pv_cls || pv_missing) return pv_cls != NULL;
     JNIEnv *env = app_env;
     if (!env || (*env)->PushLocalFrame(env, 16) != 0) return false;
@@ -674,6 +725,8 @@ static bool pv_supports(const char *kind) {
         JNINativeMethod m = {"report", "(ILjava/lang/String;Ljava/lang/String;)V", (void *)pv_report};
         pv_update_m = (*env)->GetStaticMethodID(env, c, "update", "(Landroid/app/Activity;ILjava/lang/String;Ljava/lang/String;IIIIIIIIZ)V");
         pv_remove_m = jok(env) ? (*env)->GetStaticMethodID(env, c, "remove", "(I)V") : NULL;
+        pv_fetch_m = jok(env) ? (*env)->GetStaticMethodID(env, c, "fetch", "(Ljava/lang/String;Ljava/lang/String;[J)[B") : NULL;
+        if (!jok(env)) pv_fetch_m = NULL; /* an older PlatformViews: no tiles */
         if (jok(env) && pv_update_m && pv_remove_m && (*env)->RegisterNatives(env, c, &m, 1) == 0 && jok(env)) {
             pv_cls = (*env)->NewGlobalRef(env, c);
             ui_pview_wake = pv_wake;
@@ -951,6 +1004,8 @@ bool ui_plat_open(const char *title, int w, int h) {
     (*g_act->vm)->AttachCurrentThread(g_act->vm, &app_env, NULL);
     phpn_gc_add_root(pq, sizeof pq);
     ui_pview_hooks = (UiPViewHooks){.supports = pv_supports, .create = pv_create, .update = pv_update, .destroy = pv_destroy};
+    ui_http_prepare_hook = http_prepare; /* map tiles: through PlatformViews.fetch */
+    ui_http_get_hook = http_get;
     ui_open_url_hook = open_url;
 
     /* ALLOW_NON_CALLBACKS: the command pipe and the input queue are polled by identifier (no callbacks) */

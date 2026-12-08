@@ -28,9 +28,9 @@ The gallery has a page with all three: Overlays tab → Tabs → More → *Web v
 
 | Widget | Attributes | Events (`$value`) |
 |---|---|---|
-| `webview` | `url` (or the first bare value: `{webview "https://…"}`), `html` (a page from a string), `width`, `height` (320), `radius`, `label` | `on_load` (the URL), `on_message` (the text the page sent), `on_error` (the reason), `on_open` (the fallback opened the page) |
+| `webview` | `url` (or the first bare value: `{webview "https://…"}`), `html` (a page from a string), `eval` (a script run in the page after each load and whenever it changes), `width`, `height` (320), `radius`, `label` | `on_load` (the URL), `on_message` (the text the page sent), `on_result` (the `eval` script's value as JSON), `on_error` (the reason), `on_open` (the fallback opened the page) |
 | `video` | `src` (a URL or a file path), `controls`, `autoplay`, `loop`, `muted`, `poster` (shown by the fallback; an `http(s)` poster is also passed to the native player), `width`, `height` (16:9 of the width), `radius`, `label` | `on_load`, `on_play`, `on_pause`, `on_ended`, `on_error` (the reason), `on_open` (the fallback handed the file to the system player) |
-| `map` | `lat`, `lng`, `zoom` (0–19), `markers` (`[['lat' =>, 'lng' =>, 'label' =>, 'color' =>], …]`), `tiles` (URL template), `width`, `height` (260), `label` | `on_marker` (the tapped marker's array), `on_move` (`['lat' =>, 'lng' =>, 'zoom' =>]` after a pan or a zoom) |
+| `map` | `lat`, `lng`, `zoom` (0–19), `markers` (`[['lat' =>, 'lng' =>, 'label' =>, 'color' =>], …]`), `tiles` (URL template), `width`, `height` (260), `label` | `on_marker` (the tapped marker's array), `on_move` (`['lat' =>, 'lng' =>, 'zoom' =>]` after a pan or a zoom), `on_load` (the number of tiles, once all the visible tiles are drawn; the drawn map only) |
 
 A platform view fills the width it gets; set `height` (or `width`) like for an `image`.
 
@@ -51,8 +51,19 @@ function page(): string
 
 On the web a page from another origin cannot see `window.phpn`; it can call
 `parent.postMessage(text, '*')` instead, which arrives the same way. Send JSON for structured data and
-`json_decode($value, true)` it in PHP. Nothing goes the other way yet: change `url` or `html` to show
-something else (the view reloads).
+`json_decode($value, true)` it in PHP.
+
+### PHP → JavaScript
+
+`eval` runs a script in the page once it has loaded, and again whenever its text changes (changing only `eval`
+does not reload the page). The script's value comes back as JSON in `on_result`; an exception, as `on_error`:
+
+```smarty
+{webview html=page() height=150 eval="document.title = 'phpn'; 6 * 7" on_result={$answer = json_decode($value)}}
+```
+
+The page reloads only when `url` or `html` changes. On the web `eval` needs a page of the app's own origin (an
+`html` page or a same-origin `url`).
 
 ### Map
 
@@ -60,14 +71,57 @@ On iOS and macOS the map is a native MapKit map (`MKMapView`, Apple Maps data): 
 as `MKMarkerAnnotationView`s (`label` as their title, `color` as their tint), and `on_move` / `on_marker` as below. A
 map with its own `tiles=` stays drawn by phpn there too.
 
-Everywhere else the map is drawn by phpn (Web Mercator, 256-pixel tiles): drag pans, the + / − buttons and a
-pinch zoom, a tap on a marker fires `on_marker`. Tiles are images from a URL template
-(`tiles="https://tile.example.com/{z}/{x}/{y}.png"`, the OpenStreetMap tile server by default):
+Everywhere else (Android, Linux, Windows, the web) the map is drawn by phpn from OpenStreetMap raster tiles (Web
+Mercator, 256-pixel tiles): drag pans, the + / − buttons and a pinch zoom, a tap on a marker fires `on_marker`.
+
+![The map drawn by phpn with OpenStreetMap tiles, at a phone's density (2.625; rendered on Linux)](../screenshots/android-osm-map.png){ width=320 }
+
+Tiles come from a URL template: `tiles=` on the widget, else `"tiles"` in phpn.json's `"map"`, else
+`https://tile.openstreetmap.org/{z}/{x}/{y}.png`.
+
+- **Fetching**: the runtime fetches remote tiles on worker threads (`runtime/ui_tiles.c`), at most four at a time,
+  with the platform's own HTTP client, so nothing is added to the app: libcurl loaded at run time on Linux (no
+  libcurl: no tiles), WinHTTP on Windows, `HttpURLConnection` on Android (`PlatformViews.fetch`, the system's TLS),
+  `NSURLSession` on iOS and macOS, `fetch()` on the web. A tile that is no longer drawn (the map moved on) is not
+  requested.
+- **Caching**: decoded tiles stay in memory (the 192 drawn last); fetched ones are stored on disk (`phpn-tiles/` in
+  the user's cache directory — `$XDG_CACHE_HOME` or `~/.cache`, `%LOCALAPPDATA%`, `~/Library/Caches`, the app's
+  temporary directory on Android and iOS; the browser's HTTP cache on the web) until the server's `Cache-Control`
+  / `Expires` time (at least an hour; a week when it sends neither); an expired tile is shown and fetched again.
+  The cache keeps at most about 4000 tiles. A tile that got no answer is retried after 15 seconds; a 404 (any 4xx
+  but 429) is not.
+- **While a tile loads** the map scales up the tile one level up when it has it, so zooming never shows an empty grid.
+  At a density of 1.5 or more the map draws the tiles of the next zoom level (four per tile), so text stays sharp.
+- **Tile usage policy**: requests identify themselves with `User-Agent: phpn-map/1.0 (+https://github.com/abbosjon-dev/phpn)`
+  (an app can put its own name in front of it; on the web the browser sends its own), tiles are cached as above, and the map draws
+  "© OpenStreetMap contributors" in its corner whenever it shows OpenStreetMap tiles. The public OpenStreetMap
+  servers are for light use: an app with many users should use its own tile server or a commercial provider.
+- **Tests and scripted runs** (`PHPN_UI_SCRIPT`, the headless backend) fetch nothing, so screenshots do not
+  depend on the network; `PHPN_UI_TILES=1` turns fetching on there, `PHPN_UI_TILES=0` turns it off everywhere.
+  Tiles already in the disk cache are drawn either way.
+
+phpn.json:
+
+```json
+{
+    "map": {
+        "tiles": "https://tiles.example.com/{z}/{x}/{y}.png",
+        "attribution": "© Example Maps, © OpenStreetMap contributors",
+        "user_agent": "my-app/2.1",
+        "cache": false
+    }
+}
+```
+
+`tiles` must contain `{z}`, `{x}` and `{y}`; `attribution` is drawn over the tiles of that template; `user_agent` is
+put before phpn's; `cache` is a directory, or `false` for no disk cache. The build checks these.
+
+Other sources:
 
 - a template without `http(s)://` is read from the app's assets, e.g. `tiles="assets/tiles/{z}/{x}/{y}.png"` —
   pre-rendered tiles bundled with the app work offline;
-- remote tiles are fetched by a loader the app sets once, so it decides about caching, headers and the tile
-  server's usage policy:
+- an app that wants its own fetching (headers, a key, a proxy) sets a loader once; the runtime's fetcher and the
+  disk cache are then not used:
 
 ```php
 use Phpn\View\Map;
@@ -80,9 +134,9 @@ Map::$tiles = function (string $url, \Closure $done): void {
 };
 ```
 
-Without a loader (and for tiles that fail) the map shows its grid, the markers and the coordinates, as in the
-screenshot above. With OpenStreetMap tiles the map draws the attribution "© OpenStreetMap" in its corner; keep it when you
-use OpenStreetMap data. On Android the map is drawn by phpn: Google Maps needs Play services and an API key.
+Offline, before the first tile arrives and for tiles that fail, the map shows its grid, the markers and the
+coordinates, as in the gallery screenshot at the top. On Android the map is drawn by phpn: Google Maps needs Play
+services and an API key, and the tile fetcher adds nothing to the APK (Java's `HttpURLConnection`).
 
 The `zoom` of a native map means the same as for the drawn one (a 256-point tile at zoom 0 shows the world), so the
 same attributes show the same area. A pan or a zoom by the user is reported with `on_move` and kept until the
@@ -96,25 +150,45 @@ attributes change.
 | Android | `android.webkit.WebView` (JavaScript and DOM storage on; the bridge through `addJavascriptInterface`) | `VideoView`, `MediaController` for `controls` | drawn by phpn |
 | iOS | `WKWebView` (the bridge through a script message handler) | `AVPlayerViewController` | `MKMapView` |
 | macOS | `WKWebView` | `AVPlayerView` | `MKMapView` |
-| Linux (X11), Windows | fallback: an address bar, the host and *Open in browser* (`xdg-open`, `ShellExecute`) | fallback: the poster, a play button and the file name; play opens the file in the system player | drawn by phpn |
+| Windows | Microsoft Edge WebView2 when its runtime is installed (see below); else the fallback | fallback (as on Linux) | drawn by phpn |
+| Linux (X11) | fallback: an address bar, the host and *Open in browser* (`xdg-open`, `ShellExecute` on Windows) | fallback: the poster, a play button and the file name; play opens the file in the system player | drawn by phpn |
 | headless (tests) | fallback, rectangles recorded (see [Testing](#testing)) | the same | drawn by phpn, recorded |
+
+### Windows: WebView2
+
+On Windows a `webview` is a Microsoft Edge WebView2 view (Chromium) when the WebView2 Runtime is installed — it comes
+with Windows 11 and current Windows 10. The app does not link against WebView2: `runtime/ui_webview2.c` loads
+`WebView2Loader.dll` at run time and talks to the runtime's COM interfaces from C. `phpn build --target windows-x64`
+copies the loader (about 160 KB) next to the `.exe` of an app that uses `{webview}`, from `PHPN_WEBVIEW2_LOADER_DLL`
+or from phpn's cache, where `tools/fetch-webview2.sh` puts it (it downloads the `Microsoft.Web.WebView2` NuGet
+package; ship its `LICENSE.txt` with the app).
+
+- `url`, `html`, `eval`, `on_load`, `on_message` (the page's `phpn.postMessage`, built on `chrome.webview.postMessage`),
+  `on_result` and `on_error` work as on the other platforms; the view follows the layout, clipping and overlays.
+- The view lives in a child window of the app's window; a click on it gives it the keyboard focus, a click on the
+  app's own UI takes it back.
+- Browser data (cookies, local storage) goes to `%LOCALAPPDATA%\phpn\<app>.WebView2`.
+- **Fallback**: without the loader DLL, without the runtime, or when creating a view fails, the web view is drawn
+  as the fallback above (`PHPN_UI_TRACE=1` prints why: `WebView2: WebView2Loader.dll not found`, `WebView2: no
+  WebView2 Runtime installed`). `PHPN_WEBVIEW2=0` forces the fallback; scripted runs (`PHPN_UI_SCRIPT`) use the
+  fallback unless `PHPN_WEBVIEW2=1`, so test screenshots stay the same on every machine.
 
 ### What is verified
 
-The CI runs `examples/pview` (a web view with HTML from PHP whose script calls `phpn.postMessage`, a video, a map) on
-Android, iOS and macOS (`.github/workflows/ci.yml`):
+The CI runs `examples/pview` (a web view with HTML from PHP whose script calls `phpn.postMessage` and whose `eval`
+returns 42, a video, a map) on Android, iOS, macOS and Windows (`.github/workflows/ci.yml`):
 
 | Platform | Status | Checked by the CI |
 |---|---|---|
-| Web | runs | checked in headless Chromium while it was written (not a CI job): positions, clipping while scrolling, `on_load`, `on_message` from the `html` bridge and from a page, `on_error` of a video |
-| Android | runs (emulator, API 30, x86_64) | `tools/ci-android-pview.sh`: a `WebView` and a `VideoView` are shown, the page loads (`on_load`), its script reaches PHP (`on_message`), the page's color is in a screenshot where the web view is; a tap on the page's text field focuses the web view (the soft keyboard shows and is drawn, the UI shrinks above it, typed text comes back through `on_message`, `uiautomator dump` lists `android.webkit.WebView`), Back and a tap on the app give the focus back |
-| iOS | runs (simulator, iPhone Pro) | the `ios` job: the Xcode project builds, the app runs in the simulator; a `WKWebView`, an `AVPlayerViewController`'s view and an `MKMapView` are placed, the page loads (`on_load`), its script reaches PHP (`on_message`), the video loads; a simulator screenshot |
-| macOS | runs (GitHub macOS runner) | `tools/ci-macos-pview.sh`: a `WKWebView`, an `AVPlayerView` and an `MKMapView` are created and placed at the widgets' boxes, the page loads (`on_load`), its script reaches PHP (`on_message`), the video loads; a screenshot of the window (`screencapture -l`) |
-| Linux, Windows | fallback | the fallbacks and the recorded rectangles: `tests/cases/78_platform_views` (headless) |
+| Web | runs | checked in headless Chromium while it was written (not a CI job): positions, clipping while scrolling, `on_load`, `on_message` from the `html` bridge and from a page, `eval` (`on_result` 42), the map's tiles through `fetch()` (`on_load`), `on_error` of a video |
+| Android | runs (emulator, API 30, x86_64) | `tools/ci-android-pview.sh`: a `WebView` and a `VideoView` are shown, the page loads (`on_load`), its script reaches PHP (`on_message`), `eval` returns 42 (`on_result`), the map's OpenStreetMap tiles load (`on_load`; a warning without the network), the page's color is in a screenshot where the web view is; a tap on the page's text field focuses the web view (the soft keyboard shows and is drawn, the UI shrinks above it, typed text comes back through `on_message`, `uiautomator dump` lists `android.webkit.WebView`), Back and a tap on the app give the focus back |
+| iOS | runs (simulator, iPhone Pro) | the `ios` job: the Xcode project builds, the app runs in the simulator; a `WKWebView`, an `AVPlayerViewController`'s view and an `MKMapView` are placed, the page loads (`on_load`), its script reaches PHP (`on_message`), `eval` returns 42, the video loads; text typed into the page's `<input>` by the UI script (`pview-tap`, `pview-type`) comes back through `on_message`; simulator screenshots |
+| macOS | runs (GitHub macOS runner) | `tools/ci-macos-pview.sh`: a `WKWebView`, an `AVPlayerView` and an `MKMapView` are created and placed at the widgets' boxes, the page loads (`on_load`), its script reaches PHP (`on_message`), `eval` returns 42, the video loads; a click and typed keys (AppKit events) put text into the page's `<input>`, which comes back through `on_message`; screenshots of the window (`screencapture -l`) |
+| Windows | WebView2 (new: the CI job may fail without failing the run) | the `windows` job (Linux, mingw) builds `examples/pview` with `WebView2Loader.dll` and runs it under wine, where there is no WebView2 Runtime: the web view falls back; the `windows-webview2` job runs that `.exe` on `windows-latest` (`tools/ci-windows-pview.ps1`): WebView2 is placed, the page loads, its script reaches PHP, `eval` returns 42, the map's tiles load (WinHTTP), a click and typed keys (`SendInput`) reach the page (a warning only); screenshots in the `windows-pview` artifact |
+| Linux | fallback; the map with tiles | the fallbacks and the recorded rectangles: `tests/cases/78_platform_views` (headless); the map's tiles fetched through libcurl under Xvfb while it was written (the screenshot above) |
 
 Not covered by the CI: the native map's gestures (a pan, a marker tap) on a device, playing a video to its end, a
-physical device. Windows has no lightweight system web view that is always there (WebView2 is an optional runtime),
-so it keeps the fallback.
+physical device, the drawn map's pinch zoom on a touch screen.
 
 <div class="phpn-shots" markdown>
 ![Android emulator: text typed in the page came back to PHP](../screenshots/android-platform-views.png)
@@ -122,6 +196,9 @@ so it keeps the fallback.
 ![iOS simulator: WKWebView, AVPlayerViewController, MKMapView](../screenshots/ios-platform-views.png)
 ![macOS: WKWebView, AVPlayerView, MKMapView in a Cocoa window](../screenshots/macos-platform-views.png)
 </div>
+
+A Windows screenshot (`docs/screenshots/windows-webview2.png`) is pending: it comes from the `windows-pview` artifact
+of the first `windows-webview2` run.
 
 ## How it works
 
@@ -170,6 +247,11 @@ shown; the widget draws its backdrop instead of the fallback), to test an app's 
 {"lat":…,"lng":…,"zoom":…}` and `pview ID marker INDEX` are what a native map reports. `__ui_pviews()`
 returns the same records as arrays, and *Open in browser* prints `[ui] open url: …` instead of opening anything.
 `tests/cases/78_platform_views` covers layout, scrolling, clipping inside a `{scroll}`, overlays, events and the map.
+
+Two script commands drive a real native view (macOS, iOS, Windows; nothing elsewhere): `pview-tap ID X Y` taps
+view `ID` at a point of its box (logical pixels), `pview-type ID TEXT` types the text into it (macOS: AppKit mouse
+and key events; Windows: `SendInput`; iOS: the page's focused element gets the text through the web view's text
+input). `tools/pview-input.txt` taps the field of `examples/pview`'s page and types "hello web".
 
 ## Limitations
 

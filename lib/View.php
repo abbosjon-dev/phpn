@@ -6186,7 +6186,8 @@ abstract class PlatformNode extends Node implements \Phpn\Ui\PlatformViewOwner
 /**
  * {webview url="https://..."} or {webview html=$page}: a web page. on_load ($value: the URL), on_message ($value: the
  * text the page's JavaScript sent with phpn.postMessage(text)), on_error ($value: the reason), on_open (the fallback
- * opened the page in the browser).
+ * opened the page in the browser). eval="js": a script run in the page after each load and whenever the value
+ * changes; on_result ($value: its result as JSON) — a native web view only (the fallback has no page).
  */
 final class WebView extends PlatformNode
 {
@@ -6195,7 +6196,7 @@ final class WebView extends PlatformNode
     public function nativeProps(): array
     {
         $p = [];
-        foreach (['url', 'html'] as $k) {
+        foreach (['url', 'html', 'eval'] as $k) {
             if (isset($this->p[$k]) && (string)$this->p[$k] !== '') {
                 $p[$k] = (string)$this->p[$k];
             }
@@ -6377,20 +6378,51 @@ final class Video extends PlatformNode
 
 /**
  * {map lat=41.31 lng=69.28 zoom=12 markers=$pins}: a slippy map drawn by the renderer (on iOS and macOS a
- * native MapKit map: ui_mapkit.m, unless tiles= is given). Tiles come from tiles= (a URL template,
- * default the OpenStreetMap tile server) through Map::$tiles, the loader the app sets
- * (fn (string $url, \Closure $done) => ..., $done(?string $png)); a local template ("assets/tiles/{z}/{x}/{y}.png")
- * is read directly. Without tiles the map shows its grid, the markers and the coordinates.
+ * native MapKit map: ui_mapkit.m, unless tiles= is given). Tiles come from tiles= (a URL template; default: phpn.json
+ * "map": {"tiles": ...}, else the OpenStreetMap tile server). Remote tiles are fetched in the background by the
+ * runtime (runtime/ui_tiles.c: libcurl, WinHTTP, HttpURLConnection, NSURLSession, fetch()), at most 4 at a time,
+ * with a User-Agent naming phpn (after the app's own, phpn.json "map": {"user_agent": ...}), kept in memory and on
+ * disk for as long as the server's Cache-Control / Expires allow (at least an hour; 7 days without them); a tile
+ * still loading is drawn from a lower zoom level in memory, and dense screens get the next zoom level's tiles.
+ * Map::$tiles, a loader the app sets (fn (string $url, \Closure $done) => ..., $done(?string $png)), replaces the
+ * runtime's; a local template ("assets/tiles/{z}/{x}/{y}.png") is read directly. Without tiles the map shows its
+ * grid, the markers and the coordinates. The attribution (phpn.json "map": {"attribution": ...}; OpenStreetMap's for
+ * its tiles) is drawn in the corner while tiles are shown.
  * Drag pans, the + / − buttons and a pinch zoom; markers: [['lat' =>, 'lng' =>, 'label' =>, 'color' =>], ...].
- * on_marker ($value: the tapped marker), on_move ($value: ['lat' =>, 'lng' =>, 'zoom' =>]) after a pan or a zoom.
+ * on_marker ($value: the tapped marker), on_move ($value: ['lat' =>, 'lng' =>, 'zoom' =>]) after a pan or a zoom,
+ * on_load ($value: the number of tiles) the first time every tile of the view is shown.
  */
 final class Map extends PlatformNode
 {
     /** tile loader: fn (string $url, \Closure $done): void — calls $done(PNG bytes) or $done(null) */
     public static ?\Closure $tiles = null;
     public const OSM = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-    /** @var array<string, \Phpn\Ui\Image|false|null> url => tile (false: loading, null: none) */
+    public const OSM_ATTRIBUTION = '© OpenStreetMap contributors';
+    /** how the tile requests identify themselves (OpenStreetMap's tile usage policy asks for it) */
+    public const USER_AGENT = 'phpn-map/1.0 (+https://github.com/abbosjon-dev/phpn)';
+    /** phpn.json "map": tiles (URL template), attribution, user_agent (the app's, put before phpn's), cache (a directory; false: none) */
+    public static array $config = [];
+    /** most fetched tiles kept decoded in memory; most requests at a time */
+    private const MEMORY = 192;
+    private const PARALLEL = 4;
+    /** @var array<string, \Phpn\Ui\Image|false|null> url => tile of a local template or the app's loader (false: loading, null: none) */
     private static array $cache = [];
+    /** @var array<string, \Phpn\Ui\Image> url => fetched tile, the least recently drawn first */
+    private static array $mem = [];
+    /** @var array<string, int> url => the loop pass it was last wanted in (waiting for a free request slot) */
+    private static array $want = [];
+    /** @var array<int, string> request id => url */
+    private static array $flying = [];
+    /** @var array<string, float> url => no new request before this time (no answer: later; 404: never) */
+    private static array $failed = [];
+    /** @var array<string, true> url => expired on disk: shown, and fetched again */
+    private static array $stale = [];
+    private static int $pass = 0;
+    private static bool $busy = false;
+    private static ?bool $online = null;
+    private static ?string $dir = null;
+
+    private bool $loaded = false;
 
     private float $lat = 0;
     private float $lng = 0;
@@ -6498,9 +6530,33 @@ final class Map extends PlatformNode
         return [$lat, $lng];
     }
 
-    /** the tile image at $url (loaded once; a remote one through Map::$tiles), null while there is none */
+    /** the tile template in use: tiles=, phpn.json "map": {"tiles"}, OpenStreetMap */
+    private function template(): string
+    {
+        return (string)($this->p['tiles'] ?? self::$config['tiles'] ?? self::OSM);
+    }
+
+    /** the attribution drawn over the tiles of $tpl ('' none) */
+    private static function attribution(string $tpl): string
+    {
+        if (isset(self::$config['attribution']) && (!isset(self::$config['tiles']) || $tpl === self::$config['tiles'])) {
+            return (string)self::$config['attribution'];
+        }
+        return str_contains($tpl, 'openstreetmap.org') ? self::OSM_ATTRIBUTION : '';
+    }
+
+    /** the tile image at $url, null while there is none (a remote one is requested: pump()) */
     private function tile(string $url): ?\Phpn\Ui\Image
     {
+        if (isset(self::$mem[$url])) {
+            $img = self::$mem[$url];
+            unset(self::$mem[$url]); // the most recently drawn: to the end
+            self::$mem[$url] = $img;
+            if (isset(self::$stale[$url])) {
+                self::request($url);
+            }
+            return $img;
+        }
         if (array_key_exists($url, self::$cache)) {
             $t = self::$cache[$url];
             return $t instanceof \Phpn\Ui\Image ? $t : null;
@@ -6511,17 +6567,185 @@ final class Map extends PlatformNode
             self::$cache[$url] = $ok;
             return $ok;
         }
-        if (self::$tiles === null) {
-            self::$cache[$url] = null;
+        if (self::$tiles !== null) { // the app's own loader
+            self::$cache[$url] = false;
+            (self::$tiles)($url, function (?string $png = null) use ($url): void {
+                $img = $png !== null && $png !== '' ? \Phpn\Ui\Image::fromBytes($png) : null;
+                self::$cache[$url] = $img !== null && $img->loaded() ? $img : null;
+                \Phpn\Ui\App::$current?->invalidate();
+            });
             return null;
         }
-        self::$cache[$url] = false;
-        (self::$tiles)($url, function (?string $png = null) use ($url): void {
-            $img = $png !== null && $png !== '' ? \Phpn\Ui\Image::fromBytes($png) : null;
-            self::$cache[$url] = $img !== null && $img->loaded() ? $img : null;
-            \Phpn\Ui\App::$current?->invalidate();
-        });
+        // the disk cache (a file's mtime is when it expires), then the network
+        $file = self::cacheFile($url);
+        if ($file !== null && is_file($file)) {
+            $img = \Phpn\Ui\Image::fromBytes((string)@file_get_contents($file));
+            if ($img->loaded()) {
+                self::keep($url, $img);
+                if ((int)@filemtime($file) < time()) {
+                    self::$stale[$url] = true;
+                    self::request($url);
+                }
+                return $img;
+            }
+            @unlink($file);
+        }
+        self::request($url);
         return null;
+    }
+
+    /** a tile already in memory (no request): the lower zoom levels drawn while a tile loads */
+    private static function cached(string $url): ?\Phpn\Ui\Image
+    {
+        $t = self::$mem[$url] ?? self::$cache[$url] ?? null;
+        return $t instanceof \Phpn\Ui\Image ? $t : null;
+    }
+
+    /** a decoded tile into the memory cache; the least recently drawn ones beyond MEMORY are freed */
+    private static function keep(string $url, \Phpn\Ui\Image $img): void
+    {
+        self::$mem[$url] = $img;
+        while (count(self::$mem) > self::MEMORY) {
+            $old = (string)array_key_first(self::$mem);
+            self::$mem[$old]->free();
+            unset(self::$mem[$old]);
+        }
+    }
+
+    /** the tile is wanted now: it waits for a request slot (a wanted tile that is not drawn again is dropped) */
+    private static function request(string $url): void
+    {
+        if (self::$online === false || in_array($url, self::$flying, true) || (self::$failed[$url] ?? 0.0) > microtime(true)) {
+            return;
+        }
+        self::$want[$url] = self::$pass;
+        self::wake();
+    }
+
+    /** the User-Agent of the tile requests */
+    public static function userAgent(): string
+    {
+        $app = trim((string)(self::$config['user_agent'] ?? ''));
+        return $app !== '' ? "$app " . self::USER_AGENT : self::USER_AGENT;
+    }
+
+    /** the directory of the disk cache: phpn.json "map": {"cache"}, else the user's cache directory; null: none */
+    public static function cacheDir(): ?string
+    {
+        if (self::$dir !== null) {
+            return self::$dir !== '' ? self::$dir : null;
+        }
+        self::$dir = '';
+        $c = self::$config['cache'] ?? null;
+        $p = __phpn_platform();
+        if ($c === false || $c === '' || ($c === null && str_starts_with($p, 'web'))) {
+            return null; // none (the web: the browser's HTTP cache keeps them)
+        }
+        if (is_string($c)) {
+            $dir = $c;
+        } else {
+            $home = (string)getenv('HOME');
+            $base = match (true) {
+                str_starts_with($p, 'windows') => (string)getenv('LOCALAPPDATA'),
+                str_starts_with($p, 'android'), str_starts_with($p, 'ios') => '', // the app's own temporary directory
+                str_starts_with($p, 'macos') => $home !== '' ? "$home/Library/Caches" : '',
+                default => (string)getenv('XDG_CACHE_HOME') ?: ($home !== '' ? "$home/.cache" : ''),
+            };
+            $dir = ($base !== '' ? $base : sys_get_temp_dir()) . '/phpn-tiles';
+        }
+        if (!is_dir($dir) && !@mkdir($dir, 0777, true)) {
+            return null;
+        }
+        self::$dir = $dir;
+        self::prune($dir);
+        return $dir;
+    }
+
+    /** a full cache (more than 4000 tiles, some 60 MB of OpenStreetMap's) loses the half that expires first */
+    private static function prune(string $dir): void
+    {
+        $files = glob("$dir/*.tile") ?: [];
+        if (count($files) <= 4000) {
+            return;
+        }
+        $age = [];
+        foreach ($files as $f) {
+            $age[$f] = (int)@filemtime($f);
+        }
+        asort($age);
+        foreach (array_slice(array_keys($age), 0, intdiv(count($age), 2)) as $f) {
+            @unlink($f);
+        }
+    }
+
+    private static function cacheFile(string $url): ?string
+    {
+        $dir = self::cacheDir();
+        return $dir !== null ? "$dir/" . sha1($url) . '.tile' : null;
+    }
+
+    /** the loop task: finished requests are decoded and stored, waiting tiles get the free request slots */
+    private static function pump(): bool
+    {
+        $changed = false;
+        foreach (self::$loads as [$map, $count]) {
+            $map->fire('on_load', $count);
+            $changed = true;
+        }
+        self::$loads = [];
+        foreach (__ui_tile_done() as [$id, $status, $body, $maxAge, $err]) {
+            $url = self::$flying[$id] ?? null;
+            unset(self::$flying[$id]);
+            if ($url === null) {
+                continue;
+            }
+            $img = $status === 200 && $body !== '' ? \Phpn\Ui\Image::fromBytes($body) : null;
+            if ($img !== null && $img->loaded()) {
+                if (isset(self::$mem[$url])) {
+                    self::$mem[$url]->free();
+                    unset(self::$mem[$url]);
+                }
+                self::keep($url, $img);
+                unset(self::$stale[$url], self::$failed[$url]);
+                $file = self::cacheFile($url);
+                if ($file !== null && @file_put_contents("$file.part", $body) !== false && @rename("$file.part", $file)) {
+                    @touch($file, time() + ($maxAge >= 0 ? max(3600, $maxAge) : 7 * 86400));
+                }
+                $changed = true;
+            } else {
+                // not a tile (404, an error page): never again; no answer or busy: again in 15 s
+                self::$failed[$url] = $status >= 400 && $status < 500 && $status !== 429 ? INF : microtime(true) + 15;
+                unset(self::$stale[$url]);
+                if (getenv('PHPN_UI_TRACE')) {
+                    fwrite(STDERR, "[ui] map tile $url: " . ($status > 0 ? "HTTP $status" : $err) . "\n");
+                }
+            }
+        }
+        // a tile not drawn in the last pass is no longer on the screen (panned or zoomed away)
+        $pass = self::$pass++;
+        foreach (self::$want as $url => $p) {
+            if ($p < $pass - 1) {
+                unset(self::$want[$url]);
+            }
+        }
+        // the newest wishes first
+        while (count(self::$flying) < self::PARALLEL && self::$want !== []) {
+            $url = (string)array_key_last(self::$want);
+            unset(self::$want[$url]);
+            $id = __ui_tile_fetch($url, self::userAgent());
+            if ($id <= 0) { // no HTTP client (headless tests, PHPN_UI_TILES=0, no libcurl)
+                self::$online = false;
+                self::$want = [];
+                break;
+            }
+            self::$online = true;
+            self::$flying[$id] = $url;
+        }
+        if (self::$busy && self::$flying === [] && self::$want === [] && self::$loads === []) {
+            self::$busy = false;
+            \PhpnLoop::$busy--;
+        }
+        return $changed;
     }
 
     /** zoom level of the tiles, screen px per world px, the world px of the box's top left corner */
@@ -6544,39 +6768,58 @@ final class Map extends PlatformNode
         __ui_rect($x, $y, $w, $h, $dark ? 0x1A2130 : 0xE8EDE4, $r);
         __ui_clip($x, $y, $w, $h);
         [$zi, $k, $left, $top] = $this->view();
-        $n = 1 << $zi;
-        $ts = 256 * $k;
-        $tpl = (string)($this->p['tiles'] ?? self::OSM);
+        $tpl = $this->template();
+        $remote = (bool)preg_match('#^https?://#', $tpl);
+        // tiles of the next zoom level (half the world px each) on a dense screen: sharp, not upscaled
+        $tz = $remote && $zi < 19 && __ui_density() >= 1.5 ? $zi + 1 : $zi;
+        $f = 1 << ($tz - $zi);
+        $tw = 256 / $f; // a tile in world px of level $zi
+        $ts = $tw * $k; // ... in screen px
+        $n = 1 << $tz;
         $line = $dark ? 0x2B354B : 0xCDD5C8;
         $minor = $dark ? 0x222B3D : 0xDCE3D6;
-        $any = false;
-        for ($ty = (int)floor($top / 256); $ty * 256 < $top + $h / $k; $ty++) {
-            for ($tx = (int)floor($left / 256); $tx * 256 < $left + $w / $k; $tx++) {
-                $sx = $x + ($tx * 256 - $left) * $k;
-                $sy = $y + ($ty * 256 - $top) * $k;
+        $shown = $total = 0;
+        for ($ty = (int)floor($top / $tw); $ty * $tw < $top + $h / $k; $ty++) {
+            for ($tx = (int)floor($left / $tw); $tx * $tw < $left + $w / $k; $tx++) {
+                $sx = $x + ($tx * $tw - $left) * $k;
+                $sy = $y + ($ty * $tw - $top) * $k;
                 if ($ty < 0 || $ty >= $n) {
                     __ui_rect($sx, $sy, $ts, $ts, $dark ? 0x141A26 : 0xDCE3EA);
                     continue;
                 }
                 $wx = (($tx % $n) + $n) % $n;
-                $img = $tpl !== '' ? $this->tile(str_replace(['{z}', '{x}', '{y}'], [(string)$zi, (string)$wx, (string)$ty], $tpl)) : null;
+                $total++;
+                $img = $tpl !== '' ? $this->tile(str_replace(['{z}', '{x}', '{y}'], [(string)$tz, (string)$wx, (string)$ty], $tpl)) : null;
                 if ($img !== null) {
-                    $img->radius = 0;
-                    $img->fit = 'fill';
-                    $img->alpha = 1.0;
-                    $img->layout($sx, $sy, $ts, $ts);
-                    $img->draw();
-                    $any = true;
+                    $this->drawTile($img, $sx, $sy, $ts, $ts);
+                    $shown++;
                     continue;
                 }
-                // no tile (yet): the tile grid, with quarter lines between
-                for ($i = 1; $i < 4; $i++) {
-                    __ui_line($sx + $ts * $i / 4, $sy, $sx + $ts * $i / 4, $sy + $ts, $minor, 1);
-                    __ui_line($sx, $sy + $ts * $i / 4, $sx + $ts, $sy + $ts * $i / 4, $minor, 1);
+                // still loading: a lower zoom level's tile from memory, enlarged (its part is clipped to this tile)
+                for ($d = 1; $d <= 5 && $tz - $d >= 0 && $tpl !== ''; $d++) {
+                    $up = self::cached(str_replace(['{z}', '{x}', '{y}'], [(string)($tz - $d), (string)($wx >> $d), (string)($ty >> $d)], $tpl));
+                    if ($up !== null) {
+                        $m = (1 << $d) - 1;
+                        __ui_clip($sx, $sy, $ts, $ts);
+                        $this->drawTile($up, $sx - ($wx & $m) * $ts, $sy - ($ty & $m) * $ts, $ts * ($m + 1), $ts * ($m + 1));
+                        __ui_unclip();
+                        continue 2;
+                    }
+                }
+                // no tile: the tile grid, with lines every quarter of a level-$zi tile
+                for ($i = 1; $i < 4 / $f; $i++) {
+                    __ui_line($sx + 64 * $k * $i, $sy, $sx + 64 * $k * $i, $sy + $ts, $minor, 1);
+                    __ui_line($sx, $sy + 64 * $k * $i, $sx + $ts, $sy + 64 * $k * $i, $minor, 1);
                 }
                 __ui_rect($sx, $sy, $ts, $ts, -1, 0, $line, 1.2);
             }
         }
+        if (!$this->loaded && $total > 0 && $shown === $total) {
+            $this->loaded = true; // on_load, from the loop (not while drawing)
+            self::$loads[] = [$this, $total];
+            self::wake();
+        }
+        $any = $shown > 0;
         // markers: a pin with its tip on the point, the label beside it
         foreach ($this->markers() as $m) {
             if (!is_array($m) || !isset($m['lat'], $m['lng'])) {
@@ -6604,14 +6847,35 @@ final class Map extends PlatformNode
             __ui_rect($bx, $by, 34, 34, Theme::SURFACE, 8, Theme::BORDER, 1);
             Icons::draw($icon, $bx + 17, $by + 17, 18, Theme::TEXT);
         }
-        $note = $any && str_contains($tpl, 'openstreetmap')
-            ? '© OpenStreetMap contributors'
-            : sprintf('%.4f, %.4f · z%s', $this->lat, $this->lng, (string)round($this->zoom, 1));
-        $nw = Bidi::width($note, 11) + 14;
+        $credit = $any ? self::attribution($tpl) : '';
+        $note = $credit !== '' ? $credit : sprintf('%.4f, %.4f · z%s', $this->lat, $this->lng, (string)round($this->zoom, 1));
+        $nw = min($w, Bidi::width($note, 11) + 14);
         __ui_rect($x + $w - $nw, $y + $h - 20, $nw, 20, Root::argb($dark ? 0x111827 : 0xFFFFFF, 0.8), 0);
-        Bidi::text($x + $w - $nw + 7, $y + $h - 20 + (20 - 11 * 1.25) / 2, $note, 11, Theme::MUTED);
+        Bidi::text($x + $w - $nw + 7, $y + $h - 20 + (20 - 11 * 1.25) / 2, Node::clip($note, 11, $nw - 14), 11, Theme::MUTED);
         __ui_unclip();
         __ui_rect($x, $y, $w, $h, -1, $r, Theme::BORDER, 1);
+    }
+
+    private function drawTile(\Phpn\Ui\Image $img, float $x, float $y, float $w, float $h): void
+    {
+        $img->radius = 0;
+        $img->fit = 'fill';
+        $img->alpha = 1.0;
+        $img->layout($x, $y, $w, $h);
+        $img->draw();
+    }
+
+    /** @var list<array{0: Map, 1: int}> maps whose view is complete: on_load, fired by pump() */
+    private static array $loads = [];
+
+    /** the loop task runs (and the UI loop polls) until the requests and the on_load calls are done */
+    private static function wake(): void
+    {
+        if (!self::$busy) {
+            self::$busy = true;
+            \PhpnLoop::$busy++;
+            \PhpnLoop::$tasks['phpn.map'] ??= fn (): bool => self::pump();
+        }
     }
 
     private function zoomBy(float $d): void

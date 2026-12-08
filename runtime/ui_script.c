@@ -27,6 +27,8 @@
  *   pview ID EVENT [DATA]                       a platform view (web view, video) reports EVENT (load, message, ended,
  *                                               error ...) with DATA, as its native view would; "dump pviews" prints
  *                                               the recorded views and their rectangles
+ *   pview-tap ID X Y | pview-type ID TEXT       input into a native view (X Y inside its box): a click, typed text
+ *                                               (macOS: AppKit events; Windows: SendInput) — a text field in a web page
  * Headless: the UI (animations, timers, toasts, long press, fling velocity — __ui_now) sees time move only with
  * "wait MS" (stepped frame by frame, as the event loop asks) and swipe steps, so a run does the same thing on a fast
  * machine, a busy CI runner or under qemu; "wait" also sleeps the same real time, so real I/O keeps going.
@@ -292,6 +294,17 @@ Value ui_script_poll(int timeout_ms, int *wait_ms) {
             long long id = 0;
             int n = 0;
             if (sscanf(rest, "%lld %63s %n", &id, ev, &n) >= 2) ui_pview_emit(id, ev, rest + n);
+            continue;
+        }
+        if (!strcmp(cmd, "pview-tap") || !strcmp(cmd, "pview-type")) { /* input into a native view */
+            long long id = 0;
+            double px = 0, py = 0;
+            int n = 0;
+            bool tap = !strcmp(cmd, "pview-tap");
+            if (tap ? sscanf(rest, "%lld %lf %lf", &id, &px, &py) == 3 : sscanf(rest, "%lld %n", &id, &n) >= 1) {
+                if (ui_pview_input_hook) ui_pview_input_hook(id, tap ? "tap" : "type", px, py, tap ? NULL : rest + n);
+                else fprintf(stderr, "[ui] %s: no native views here\n", cmd);
+            }
             continue;
         }
         if (!strcmp(cmd, "pinch")) { /* pinch X Y SCALE — two-finger zoom (touch screens) */

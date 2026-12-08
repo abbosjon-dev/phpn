@@ -38,6 +38,8 @@ final class Driver
     public ?string $webAsync = null;
     /** web: --jspi (or PHPN_WEB_ASYNC=jspi) — see webAsync */
     public bool $webJspi = false;
+    /** the program draws {webview} (Windows: WebView2Loader.dll goes next to the .exe) */
+    private bool $usesWebView = false;
     /** @var array<string, true> enabled modules */
     public array $modules = [];
 
@@ -124,9 +126,10 @@ final class Driver
         // UnifiedPush receiver runtime/android/push/, iOS APNs in runtime/ios/main.m) + lib/kit_push.php
         'push_client' => ['title' => 'push notifications (app)', 'detect' => '/(?<![\\w$>:\\\\])(?<!function )(push_subscribe|push_token|push_platform|on_push)\\s*\\(/',
             'c' => ['mod_push.c'], 'lib' => ['lib/kit_push.php'], 'requires' => ['loop']],
-        // {webview} / {video} (lib/View.php): no extra C or PHP (ui_pview.c is part of every UI backend); on Android the
-        // helper runtime/android/pview/PlatformViews.java goes into classes.dex
-        'pview' => ['title' => 'native platform views', 'detect' => '/Phpn\\\\View\\\\(WebView|Video)\\b/'],
+        // {webview} / {video} / {map} (lib/View.php): no extra C or PHP (ui_pview.c, ui_tiles.c are part of every UI
+        // backend); on Android the helper runtime/android/pview/PlatformViews.java goes into classes.dex (the map's tiles
+        // come through its HttpURLConnection)
+        'pview' => ['title' => 'native platform views', 'detect' => '/Phpn\\\\View\\\\(WebView|Video|Map)\\b/'],
         // eval() of code made at run time: phpn's own parser compiled into the program and an AST interpreter
         // (lib/interp.php, runtime/mod_interp.c; docs/language/eval-include.md). Enabled by phpn.json "eval": "interpreter",
         // or automatically (with a warning) when the program's own code needs it: Driver::evalInterpreter()
@@ -191,14 +194,14 @@ final class Driver
     private function uiParts(): array
     {
         return match ($this->uiBackendName()) {
-            'x11' => [['ui_x11.c', 'ui_image.c', 'ui_pview.c', 'ui_script.c'], ['-lX11', '-lcairo']],
-            'headless' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_script.c', 'ui_headless.c'], []],
-            'android' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_android.c'], ['-landroid']],
-            'win32' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_script.c', 'ui_win32.c'], ['-lgdi32', '-luser32', '-limm32', '-lshell32', '-mwindows', '-mconsole']],
-            'cocoa' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_script.c', 'ui_cocoa.m', 'ui_mapkit.m'],
+            'x11' => [['ui_x11.c', 'ui_image.c', 'ui_pview.c', 'ui_tiles.c', 'ui_script.c'], ['-lX11', '-lcairo', '-ldl', '-lpthread']],
+            'headless' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_tiles.c', 'ui_script.c', 'ui_headless.c'], $this->target === 'native' && PHP_OS_FAMILY !== 'Darwin' ? ['-ldl', '-lpthread'] : []],
+            'android' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_tiles.c', 'ui_android.c'], ['-landroid']],
+            'win32' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_tiles.c', 'ui_script.c', 'ui_win32.c', 'ui_webview2.c'], ['-lgdi32', '-luser32', '-limm32', '-lshell32', '-lole32', '-mwindows', '-mconsole']],
+            'cocoa' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_tiles.c', 'ui_script.c', 'ui_cocoa.m', 'ui_mapkit.m'],
                 ['-framework', 'Cocoa', '-framework', 'WebKit', '-framework', 'AVKit', '-framework', 'AVFoundation', '-framework', 'CoreMedia', '-framework', 'MapKit', '-framework', 'CoreLocation']],
-            'web' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_web.c'], []],
-            'ios' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_ios.m', 'ui_mapkit.m'],
+            'web' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_tiles.c', 'ui_web.c'], []],
+            'ios' => [['ui_soft.c', 'ui_image.c', 'ui_pview.c', 'ui_tiles.c', 'ui_ios.m', 'ui_mapkit.m'],
                 ['-framework', 'UIKit', '-framework', 'QuartzCore', '-framework', 'UserNotifications', '-framework', 'WebKit', '-framework', 'AVKit', '-framework', 'AVFoundation', '-framework', 'CoreMedia', '-framework', 'MapKit', '-framework', 'CoreLocation']],
             default => throw new CompileError("unknown UI backend: {$this->uiBackend} (x11, headless, android, win32, cocoa, web, ios)"),
         };
@@ -705,6 +708,7 @@ final class Driver
             $this->enableModule('pdo_sqlite'); // keeps the old behavior even when the DSN is in a variable
         }
         $this->useUi = isset($this->modules['ui']);
+        $this->usesWebView = $this->useUi && (bool)preg_match('/Phpn\\\\View\\\\WebView\\b/', $text);
         if (isset($this->modules['fetch'])) {
             // https:// transport: native — libcurl; web — the browser's fetch()/WebSocket (mod_web_net.c);
             // other targets (or PHPN_TLS=mbedtls) — mbedTLS; otherwise http:// only
@@ -1007,6 +1011,7 @@ final class Driver
             if ($app !== null && $this->useUi) {
                 $this->writeWebApp($output, $app);
             }
+            $this->copyWebView2Loader($output);
         } finally {
             if ($this->webShell !== null) {
                 @unlink($this->webShell);
@@ -1021,6 +1026,24 @@ final class Driver
             }
         }
         return $output;
+    }
+
+    /**
+     * Windows: a UI app with {webview} gets WebView2Loader.dll next to its .exe when there is one to copy
+     * (PHPN_WEBVIEW2_LOADER_DLL, else <cache>/windows-x64/webview2/WebView2Loader.dll from tools/fetch-webview2.sh).
+     * The app loads it at run time (runtime/ui_webview2.c); without it, web views are drawn as fallbacks.
+     */
+    private function copyWebView2Loader(string $output): void
+    {
+        if ($this->target !== 'windows-x64' || !$this->usesWebView) {
+            return;
+        }
+        $dll = getenv('PHPN_WEBVIEW2_LOADER_DLL') ?: $this->cacheDir() . '/windows-x64/webview2/WebView2Loader.dll';
+        if (is_file($dll)) {
+            @copy($dll, dirname($output) . '/WebView2Loader.dll');
+        } elseif (getenv('PHPN_VERBOSE')) {
+            fwrite(STDERR, "phpn: no WebView2Loader.dll ($dll): {webview} is drawn as a fallback (tools/fetch-webview2.sh)\n");
+        }
     }
 
     private function pcreDir(): ?string

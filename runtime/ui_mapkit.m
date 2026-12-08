@@ -14,6 +14,8 @@
 #include "ui_image.h"
 
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
 
 #if TARGET_OS_IPHONE
 #define PvColor UIColor
@@ -167,3 +169,45 @@ void ui_mapkit_destroy(void *map) {
     m.delegate = nil;
     [m removeFromSuperview];
 }
+
+/* ---------- map tiles over HTTP (ui_tiles.c) for the maps phpn draws (tiles=): NSURLSession, on the worker thread ---------- */
+static bool ns_http_get(const char *url, const char *ua, UiHttpResult *r) {
+    @autoreleasepool {
+        NSString *us = [NSString stringWithUTF8String:url];
+        NSURL *u = us ? [NSURL URLWithString:us] : nil;
+        if (!u) {
+            snprintf(r->err, sizeof r->err, "bad URL");
+            return false;
+        }
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:20];
+        [req setValue:([NSString stringWithUTF8String:ua] ?: @"phpn") forHTTPHeaderField:@"User-Agent"];
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        __block NSData *body = nil;
+        __block NSHTTPURLResponse *resp = nil;
+        __block NSString *err = nil;
+        NSURLSessionDataTask *t = [[NSURLSession sharedSession] dataTaskWithRequest:req
+                                                                  completionHandler:^(NSData *d, NSURLResponse *res, NSError *e) {
+                                                                      body = d;
+                                                                      resp = [res isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)res : nil;
+                                                                      err = e.localizedDescription;
+                                                                      dispatch_semaphore_signal(done);
+                                                                  }];
+        [t resume];
+        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+        if (!resp) {
+            snprintf(r->err, sizeof r->err, "%s", err ? err.UTF8String : "no answer");
+            return false;
+        }
+        r->status = (int)resp.statusCode;
+        [resp.allHeaderFields enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
+            (void)stop;
+            const char *c = [NSString stringWithFormat:@"%@: %@", k, v].UTF8String;
+            if (c) ui_http_header(r, c, strlen(c));
+        }];
+        if (body.length) ui_http_append(r, body.bytes, body.length);
+        return true;
+    }
+}
+
+/* before main(): the platform's HTTP client replaces ui_tiles.c's libcurl default (iOS has no libcurl) */
+__attribute__((constructor)) static void ns_http_install(void) { ui_http_get_hook = ns_http_get; }

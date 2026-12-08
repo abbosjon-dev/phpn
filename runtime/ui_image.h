@@ -4,6 +4,8 @@
 /* RGBA (not premultiplied), backend cache: cache (e.g. a cairo surface) */
 typedef struct { unsigned char *rgba; int w, h; void *cache; } UiImage;
 UiImage *ui_image_get(int64_t id);
+/* __ui_image_free(id): the backend's cached copy of an image (x11: a cairo surface) is released through this */
+extern void (*ui_image_cache_free)(void *cache);
 /* color: >= 0 — 0xRRGGBB, -1 — none, <= -100 — theme token (Theme::TEXT etc., set via __ui_palette) */
 #include "phpn.h"
 int64_t ui_color(Value v);
@@ -65,6 +67,9 @@ void ui_pview_clip_push(double x, double y, double w, double h);
 void ui_pview_clip_pop(void);
 void ui_pview_close_all(void); /* the window closes: destroy every native view */
 void ui_pview_refresh(void);   /* the backend's own offset of the UI changed: every native view gets its rect again */
+/* scripted input into a native view (ui_script.c "pview-tap ID X Y" — X Y in the view's box, logical px — and
+ * "pview-type ID TEXT"): the backend delivers it the way a user's input would arrive (NULL: not supported) */
+extern void (*ui_pview_input_hook)(int64_t id, const char *what, double x, double y, const char *text);
 /* {map} as a MapKit map (ui_mapkit.m: iOS and macOS). ui_mapkit_create returns a retained MKMapView (a UIView /
  * NSView) that reports "move" ({lat, lng, zoom} after the user panned or zoomed it) and "marker" (the index of a
  * tapped marker) for view id; ui_mapkit_apply sets the props JSON ({lat, lng, zoom, markers}) for a box of w x h
@@ -72,4 +77,14 @@ void ui_pview_refresh(void);   /* the backend's own offset of the UI changed: ev
 void *ui_mapkit_create(int64_t id);
 void ui_mapkit_apply(void *map, const char *props, double w, double h);
 void ui_mapkit_destroy(void *map);
+/* Map tiles over HTTP (ui_tiles.c): ui_http_get_hook makes one GET on a worker thread (status 0: no response, err
+ * says why); ui_http_header / ui_http_append fill the result. A backend may install its own client (Android: Java,
+ * iOS/macOS: NSURLSession) and a prepare hook that runs on the app thread before the first request.
+ * ui_tiles_offline (headless): no requests unless PHPN_UI_TILES=1. */
+typedef struct { int status; char *body; size_t len, cap; long max_age; char err[160]; } UiHttpResult;
+extern bool (*ui_http_get_hook)(const char *url, const char *ua, UiHttpResult *r);
+extern bool (*ui_http_prepare_hook)(void);
+extern int ui_tiles_offline;
+void ui_http_header(UiHttpResult *r, const char *line, size_t n);
+void ui_http_append(UiHttpResult *r, const void *p, size_t n);
 #endif

@@ -1,17 +1,19 @@
 {state $typed = '', $where = ''}
 
 {* The web page fills its view with one color (#E11D48: the CI looks for it in screenshots), has a text field (a tap
-   gives it the keyboard) and reports what is typed with phpn.postMessage(). *}
+   gives it the keyboard) and reports what is typed with phpn.postMessage(); eval= runs a script in it after it loads
+   (its result: on_result). The map draws OpenStreetMap tiles (on_load once they are all shown; MapKit on iOS/macOS). *}
 {scaffold}
     {appbar title="Platform views"}
     {body gap=10}
-        {webview html=page() height=200 label="Web page"
-            on_load={say('webview load')} on_message={$typed = message($value, $typed)} on_error={say("webview error $value")}}
+        {webview html=page() height=200 label="Web page" eval="document.title = 'phpn'; 6 * 7"
+            on_load={say('webview load')} on_message={$typed = message($value, $typed)} on_error={say("webview error $value")}
+            on_result={say("webview result $value")}}
         {text size=13 muted wrap}{$typed !== '' ? "Typed in the page: $typed" : 'Tap the field in the page and type.'}{/text}
         {video src="https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4" controls muted autoplay loop height=150
             on_load={say('video load')} on_play={say('video play')} on_error={say("video error $value")}}
         {map lat=41.3111 lng=69.2797 zoom=11 height=200 markers=pins()
-            on_marker={$where = marker($value)} on_move={$where = moved($value)}}
+            on_load={say("map load $value")} on_marker={$where = marker($value)} on_move={$where = moved($value)}}
         {text size=13 muted}{$where !== '' ? $where : 'Drag the map, tap a marker.'}{/text}
     {/body}
 {/scaffold}

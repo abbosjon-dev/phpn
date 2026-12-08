@@ -53,6 +53,9 @@ public final class PlatformViews {
         View box; /* placed at the widget's box: the web view, or a black box with the video centered in it */
         String props = "";
         String url = "";
+        String html = null; /* the loaded inline page (null: none) */
+        String eval = "";   /* the eval= script: run after each load and when it changes */
+        boolean loaded;
         int[] at = new int[4];
     }
 
@@ -240,6 +243,11 @@ public final class PlatformViews {
                 public void onPageFinished(WebView view, String url) {
                     view.evaluateJavascript(BRIDGE, null);
                     report(id, "load", url == null ? "" : url);
+                    Entry cur = views.get(id);
+                    if (cur != null) {
+                        cur.loaded = true;
+                        runEval(cur, id);
+                    }
                 }
 
                 @Override
@@ -285,6 +293,69 @@ public final class PlatformViews {
         return e;
     }
 
+    /** the eval= script in the page; its result (JSON) -> "result" */
+    private static void runEval(Entry e, final int id) {
+        if (e.eval.isEmpty() || !(e.view instanceof WebView)) return;
+        ((WebView) e.view).evaluateJavascript(e.eval, new EvalResult(id));
+    }
+
+    /** the eval= script's value (JSON) */
+    @SuppressWarnings("rawtypes") // (d8 34.0.0 fails on ValueCallback<String>, as for ShowIme)
+    static final class EvalResult implements ValueCallback {
+        private final int id;
+
+        EvalResult(int id) {
+            this.id = id;
+        }
+
+        @Override
+        public void onReceiveValue(Object value) {
+            report(id, "result", value == null ? "null" : value.toString());
+        }
+    }
+
+    private static int idOf(Entry e) {
+        for (java.util.Map.Entry<Integer, Entry> x : views.entrySet())
+            if (x.getValue() == e) return x.getKey();
+        return 0;
+    }
+
+    /**
+     * A map tile (or any small GET) for runtime/ui_tiles.c, on its worker thread: the body, or null; meta[0] gets the
+     * HTTP status (0: no answer), meta[1] the seconds the response may be cached (-1: not said).
+     */
+    public static byte[] fetch(String url, String userAgent, long[] meta) {
+        java.net.HttpURLConnection c = null;
+        meta[0] = 0;
+        meta[1] = -1;
+        try {
+            c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(20000);
+            c.setRequestProperty("User-Agent", userAgent);
+            c.setInstanceFollowRedirects(true);
+            int status = c.getResponseCode();
+            meta[0] = status;
+            String cc = c.getHeaderField("Cache-Control");
+            java.util.regex.Matcher m = cc == null ? null : java.util.regex.Pattern.compile("max-age=(\\d+)").matcher(cc);
+            if (m != null && m.find()) meta[1] = Long.parseLong(m.group(1));
+            else if (c.getExpiration() > 0) meta[1] = Math.max(0, (c.getExpiration() - System.currentTimeMillis()) / 1000);
+            if (cc != null && (cc.contains("no-store") || cc.contains("no-cache"))) meta[1] = 0;
+            java.io.InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
+            if (in == null) return new byte[0];
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(32768);
+            byte[] buf = new byte[16384];
+            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            in.close();
+            return out.toByteArray();
+        } catch (Exception ex) {
+            Log.i(TAG, "map tile " + url + ": " + ex);
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
     private static void apply(Entry e, String props) {
         JSONObject o;
         try {
@@ -298,11 +369,23 @@ public final class PlatformViews {
             if (!url.isEmpty()) {
                 if (!url.equals(e.url)) {
                     e.url = url;
+                    e.html = null;
+                    e.loaded = false;
                     w.loadUrl(url);
                 }
             } else {
-                e.url = "";
-                w.loadDataWithBaseURL(null, "<script>" + BRIDGE + "</script>" + o.optString("html", ""), "text/html", "utf-8", null);
+                String html = o.optString("html", "");
+                if (!html.equals(e.html)) {
+                    e.url = "";
+                    e.html = html;
+                    e.loaded = false;
+                    w.loadDataWithBaseURL(null, "<script>" + BRIDGE + "</script>" + html, "text/html", "utf-8", null);
+                }
+            }
+            String ev = o.optString("eval", "");
+            if (!ev.equals(e.eval)) {
+                e.eval = ev;
+                if (e.loaded) runEval(e, idOf(e));
             }
             return;
         }

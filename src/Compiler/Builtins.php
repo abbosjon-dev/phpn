@@ -156,11 +156,13 @@ final class Builtins
         '__ui_open' => [3, 3], '__ui_clear' => [1, 1], '__ui_opacity' => [1, 1], '__ui_rect' => [5, 8], '__ui_line' => [5, 6], '__ui_circle' => [4, 4],
         '__ui_text' => [5, 6], '__ui_text_width' => [2, 3], '__ui_present' => [0, 0], '__ui_save_png' => [1, 1],
         '__ui_size' => [0, 0], '__ui_poll' => [1, 1], '__ui_close' => [0, 0], '__ui_keyboard' => [1, 1],
-        '__ui_clip' => [4, 4], '__ui_unclip' => [0, 0], '__ui_image' => [5, 8], '__ui_image_load' => [1, 1], '__ui_image_from' => [1, 1], '__ui_palette' => [1, 1],
+        '__ui_clip' => [4, 4], '__ui_unclip' => [0, 0], '__ui_image' => [5, 8], '__ui_image_load' => [1, 1], '__ui_image_from' => [1, 1], '__ui_image_free' => [1, 1], '__ui_palette' => [1, 1],
         '__ui_now' => [0, 0], '__ui_clipboard_get' => [0, 0], '__ui_clipboard_set' => [1, 1], '__ui_cursor' => [1, 1], '__ui_live' => [1, 1],
         '__ui_ime' => [4, 4], '__ui_a11y' => [1, 1],
         // platform views (runtime/ui_pview.c)
         '__ui_pview' => [8, 8], '__ui_pview_end' => [0, 0], '__ui_pview_native' => [1, 1], '__ui_pviews' => [0, 0], '__ui_open_url' => [1, 1],
+        // map tiles over HTTP (runtime/ui_tiles.c)
+        '__ui_tile_fetch' => [2, 2], '__ui_tile_done' => [0, 0], '__ui_density' => [0, 0],
     ];
 
     /** Functions whose first argument is passed by reference (&) */

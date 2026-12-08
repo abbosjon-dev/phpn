@@ -1,0 +1,12 @@
+# examples/pview with scripted input into the native web view (view #1): a click on the page's text field, then
+# typed text, which the page posts back (on_message "typed:hello web"). pview-tap / pview-type: runtime/ui_script.c
+# (macOS: AppKit events, Windows: SendInput), runtime/ui_ios.m (iOS). Used by tools/ci-macos-pview.sh,
+# tools/ci-windows-pview.ps1 and the ios job (.github/workflows/ci.yml); a driver takes screenshots at the marks.
+wait 10000
+mark ready
+pview-tap 1 120 70
+wait 1500
+pview-type 1 hello web
+wait 3000
+mark typed
+wait 4000

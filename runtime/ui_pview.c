@@ -38,6 +38,7 @@ static pthread_mutex_t ev_mu = PTHREAD_MUTEX_INITIALIZER;
 UiPViewHooks ui_pview_hooks = {0};
 bool (*ui_open_url_hook)(const char *url) = NULL;
 void (*ui_pview_wake)(void) = NULL;
+void (*ui_pview_input_hook)(int64_t id, const char *what, double x, double y, const char *text) = NULL;
 
 /* ---------- the table of views ---------- */
 #define PV_MAX 64

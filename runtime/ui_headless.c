@@ -24,6 +24,7 @@ static int frames = 0;
 __attribute__((constructor)) static void clock_init(void) {
     ui_clock_virtual = true;
     ui_clock = 1000000.0;
+    ui_tiles_offline = 1; /* map tiles: no network in tests (PHPN_UI_TILES=1 turns it on) */
 }
 
 static Value pointer(const char *type, double x, double y) { return ui_pointer_event(type, x * ui_scale, y * ui_scale); }

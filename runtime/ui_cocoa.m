@@ -464,7 +464,9 @@ static NSString *const pv_bridge = @"window.phpn=window.phpn||{postMessage:funct
     AVPlayer *player;
     NSString *src;   /* the loaded url / src (retained) */
     NSString *props; /* the applied props JSON (retained) */
-    BOOL loop, autoplay, observing;
+    NSString *html;  /* the loaded inline page (retained; nil: none) */
+    NSString *evalJs; /* eval=: run after each load and when it changes (retained) */
+    BOOL loop, autoplay, observing, loaded;
     id endObserver;
 }
 - (void)stopObserving;
@@ -477,10 +479,28 @@ static void pv_emit_ns(int64_t id, const char *event, NSString *data) {
     ui_pview_emit(id, event, s ? s : "");
 }
 
+/* eval=: the script in the page, its result as JSON -> "result" */
+static void pv_eval(PhpnPView *p) {
+    if (!p->web || !p->evalJs.length) return;
+    int64_t id = p->pid;
+    [p->web evaluateJavaScript:p->evalJs
+             completionHandler:^(id r, NSError *e) {
+                 if (e) {
+                     pv_emit_ns(id, "error", e.localizedDescription);
+                     return;
+                 }
+                 NSData *d = r ? [NSJSONSerialization dataWithJSONObject:r options:NSJSONWritingFragmentsAllowed error:NULL] : nil;
+                 NSString *j = d ? [[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] autorelease] : @"null";
+                 pv_emit_ns(id, "result", j);
+             }];
+}
+
 @implementation PhpnPView
 - (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n {
     (void)n;
     pv_emit_ns(pid, "load", w.URL.absoluteString);
+    loaded = YES;
+    pv_eval(self);
 }
 - (void)webView:(WKWebView *)w didFailNavigation:(WKNavigation *)n withError:(NSError *)e {
     (void)w; (void)n;
@@ -537,14 +557,28 @@ static void pv_apply(PhpnPView *p, const char *json) {
             if (![url isEqualToString:p->src ? p->src : @""]) {
                 [p->src release];
                 p->src = [url retain];
+                [p->html release];
+                p->html = nil;
+                p->loaded = NO;
                 NSURL *u = [NSURL URLWithString:url];
                 if (u) [p->web loadRequest:[NSURLRequest requestWithURL:u]];
             }
         } else {
-            [p->src release];
-            p->src = nil;
             NSString *html = [o[@"html"] isKindOfClass:[NSString class]] ? o[@"html"] : @"";
-            [p->web loadHTMLString:html baseURL:nil];
+            if (!p->html || p->src || ![html isEqualToString:p->html]) {
+                [p->src release];
+                p->src = nil;
+                [p->html release];
+                p->html = [html retain];
+                p->loaded = NO;
+                [p->web loadHTMLString:html baseURL:nil];
+            }
+        }
+        NSString *ev = [o[@"eval"] isKindOfClass:[NSString class]] ? o[@"eval"] : @"";
+        if (![ev isEqualToString:p->evalJs ? p->evalJs : @""]) {
+            [p->evalJs release];
+            p->evalJs = [ev retain];
+            if (p->loaded) pv_eval(p);
         }
         return;
     }
@@ -661,12 +695,58 @@ static void pv_destroy(UiPView *v) {
     [p->clip release];
     [p->src release];
     [p->props release];
+    [p->html release];
+    [p->evalJs release];
+    p->html = nil;
+    p->evalJs = nil;
     p->pview = nil;
     p->player = nil;
     p->clip = nil;
     p->src = nil;
     p->props = nil;
     [pv_views removeObjectForKey:@(v->id)];
+}
+
+/* scripted input into a native web view (ui_script.c "pview-tap ID X Y", "pview-type ID TEXT"): real AppKit mouse
+ * and key events sent through the window, so they take the same path as a user's (hit-testing, first responder,
+ * WebKit's text input) */
+static void pv_input(int64_t id, const char *what, double x, double y, const char *text) {
+    PhpnPView *p = pv_views[@(id)];
+    if (!p || !p->web || !window) {
+        fprintf(stderr, "[ui] %s: view #%lld is not a native web view\n", what, (long long)id);
+        return;
+    }
+    NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
+    if (!strcmp(what, "tap")) {
+        double f = window.backingScaleFactor > 0 ? ui_scale / window.backingScaleFactor : 1;
+        NSPoint in = NSMakePoint(x * f, p->web.isFlipped ? y * f : p->web.bounds.size.height - y * f);
+        NSPoint at = [p->web convertPoint:in toView:nil];
+        for (int i = 0; i < 2; i++) {
+            NSEvent *e = [NSEvent mouseEventWithType:i ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown location:at modifierFlags:0
+                                           timestamp:now + i * 0.05 windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1
+                                            pressure:i ? 0 : 1];
+            [window sendEvent:e];
+        }
+        fprintf(stderr, "[ui] pview-tap #%lld at %.0f,%.0f (window %.0f,%.0f), first responder: %s\n", (long long)id, x, y, at.x, at.y,
+                window.firstResponder.className.UTF8String);
+        return;
+    }
+    /* type: one key down / up per character (the characters carry the text; key codes do not matter to WebKit's
+     * insertText path) */
+    if (![window.firstResponder isKindOfClass:[NSView class]] || ![(NSView *)window.firstResponder isDescendantOf:p->web])
+        [window makeFirstResponder:p->web];
+    NSString *t = [NSString stringWithUTF8String:text ? text : ""];
+    for (NSUInteger i = 0; i < t.length; i++) {
+        NSString *c = [t substringWithRange:NSMakeRange(i, 1)];
+        for (int up = 0; up < 2; up++) {
+            NSEvent *e = [NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+                                         timestamp:now windowNumber:window.windowNumber context:nil characters:c
+                       charactersIgnoringModifiers:c isARepeat:NO keyCode:0];
+            [window sendEvent:e];
+        }
+    }
+    fprintf(stderr, "[ui] pview-type #%lld: %lu characters, first responder: %s\n", (long long)id, (unsigned long)t.length,
+            window.firstResponder.className.UTF8String);
 }
 
 /* a view reported something: wake the run loop that ui_plat_poll waits in */
@@ -741,6 +821,7 @@ bool ui_plat_open(const char *title, int w, int h) {
     ui_cursor_hook = set_cursor;
     ui_ime_hook = ime_rect;
     ui_pview_hooks = (UiPViewHooks){.supports = pv_supports, .create = pv_create, .update = pv_update, .destroy = pv_destroy};
+    ui_pview_input_hook = pv_input;
     ui_pview_wake = pv_wake;
     ui_open_url_hook = open_url;
     scripted = ui_script_start(&(UiScriptHost){.virtual_clock = false, .resize = script_resize, .shot = ui_write_png});

@@ -54,6 +54,20 @@ PHPN_BUILTIN(__ui_image_load) {
     return add(d, w, h);
 }
 
+void (*ui_image_cache_free)(void *cache) = NULL;
+
+/* __ui_image_free(id): the pixels are released (map tiles that scrolled away); the id is not reused */
+PHPN_BUILTIN(__ui_image_free) {
+    (void)self_; (void)argc;
+    int64_t id = phpn_to_int(argv[0]);
+    if (id < 1 || id > n_imgs) return PHPN_NULL;
+    UiImage *im = &imgs[id - 1];
+    if (im->cache && ui_image_cache_free) ui_image_cache_free(im->cache);
+    stbi_image_free(im->rgba);
+    *im = (UiImage){NULL, 0, 0, NULL};
+    return PHPN_NULL;
+}
+
 /* __ui_image_from(bytes) -> [id, width, height] | false — PNG/JPEG in memory (e.g. from an HTTP response) */
 PHPN_BUILTIN(__ui_image_from) {
     (void)self_; (void)argc;

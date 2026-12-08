@@ -233,7 +233,9 @@ Module['phpnA11y'] = function (json) {
 // html= as srcdoc with the phpn.postMessage bridge), a <video> for {video}. op: 1 create, 2 update, 3 destroy.
 // Box (x, y, w, h) and visible part (vx, vy, vw, vh) are in CSS pixels relative to the canvas; the element is
 // clipped to the visible part with clip-path. Reports go to the queue as [15, "event\ndata", id]:
-// load (the URL), message (what the page posted), play, pause, ended, error.
+// load (the URL), message (what the page posted), result (eval=: its value as JSON), play, pause, ended, error.
+// eval= runs in the page after each load and when it changes (a same-origin page only: html=, or a url= of the app's
+// own origin; another origin's page reports an error).
 Module['phpnPview'] = function (op, id, kind, props, x, y, w, h, vx, vy, vw, vh, hidden) {
   var canvas = Module['canvas'];
   var q = Module.phpnEvents;
@@ -266,6 +268,17 @@ Module['phpnPview'] = function (op, id, kind, props, x, y, w, h, vx, vy, vw, vh,
   var p = {};
   try { p = JSON.parse(props) || {}; } catch (err) { p = {}; }
   var report = function (ev, data) { q.push([15, ev + '\n' + (data == null ? '' : data), id]); };
+  var runEval = function (frame) {
+    var js = frame.dataset.eval;
+    if (!js) return;
+    try {
+      var v = frame.contentWindow.eval(js);
+      var j = JSON.stringify(v);
+      report('result', j === undefined ? 'null' : j);
+    } catch (err) {
+      report('error', 'eval: ' + (err && err.message || err));
+    }
+  };
   if (!el) {
     if (kind === 'video') {
       el = document.createElement('video');
@@ -279,7 +292,12 @@ Module['phpnPview'] = function (op, id, kind, props, x, y, w, h, vx, vy, vw, vh,
       el = document.createElement('iframe');
       el.setAttribute('allow', 'fullscreen; autoplay; clipboard-write');
       // the blank page an iframe loads before it has a source is not reported
-      el.addEventListener('load', function () { if (el.dataset.url) report('load', el.dataset.url); });
+      el.addEventListener('load', function () {
+        if (!el.dataset.url) return;
+        report('load', el.dataset.url);
+        el.dataset.loaded = '1';
+        runEval(el);
+      });
     }
     el.style.cssText = 'position:absolute;border:0;margin:0;padding:0;box-sizing:border-box';
     st.fresh = el; // appended once it has its source (below)
@@ -296,14 +314,22 @@ Module['phpnPview'] = function (op, id, kind, props, x, y, w, h, vx, vy, vw, vh,
       if (el.getAttribute('src') !== (p['src'] || '')) el.setAttribute('src', p['src'] || '');
       el.style.background = '#000';
     } else if (p['url']) {
-      if (el.dataset.url !== p['url']) { el.dataset.url = p['url']; el.removeAttribute('srcdoc'); el.src = p['url']; }
+      if (el.dataset.url !== p['url']) { el.dataset.url = p['url']; el.dataset.loaded = ''; el.removeAttribute('srcdoc'); el.src = p['url']; }
       el.style.background = '#fff';
     } else {
       // inline HTML: phpn.postMessage(text) reaches the app as on_message
       var bridge = '<script>window.phpn={postMessage:function(m){parent.postMessage({__phpn:String(m)},"*");}};<\/script>';
-      el.dataset.url = 'about:srcdoc';
-      el.style.background = '#fff';
-      el.srcdoc = bridge + (p['html'] || '');
+      if (el.dataset.url !== 'about:srcdoc' || el.dataset.html !== (p['html'] || '')) {
+        el.dataset.url = 'about:srcdoc';
+        el.dataset.html = p['html'] || '';
+        el.dataset.loaded = '';
+        el.style.background = '#fff';
+        el.srcdoc = bridge + (p['html'] || '');
+      }
+    }
+    if (kind !== 'video' && (el.dataset.eval || '') !== (p['eval'] || '')) {
+      el.dataset.eval = p['eval'] || '';
+      if (el.dataset.loaded) runEval(el);
     }
   }
   if (st.fresh === el) {
