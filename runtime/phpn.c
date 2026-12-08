@@ -1951,6 +1951,31 @@ static void outf(Value *out, const char *s, size_t n) {
 static void outs(Value *out, const char *s) { outf(out, s, strlen(s)); }
 static void outsp(Value *out, int n) { for (int i = 0; i < n; i++) outf(out, " ", 1); }
 
+/* __debugInfo(): what var_dump() and print_r() show of an object (enums too, PHP 8.6) */
+static bool debug_info(PObj *o, PArr **out) {
+    const PMethodInfo *m = phpn_find_method(o->cls, "__debugInfo", 11);
+    if (!m || m->is_static) return false;
+    Value r = m->fn(phpn_obj_value(o), o->cls, 0, NULL);
+    if (r.t == T_NULL) r = phpn_arr(0);
+    if (r.t != T_ARRAY) phpn_fatal("__debuginfo() must return an array");
+    *out = r.a;
+    return true;
+}
+
+static void dump_entries(PArr *a, int level) {
+    char b[64];
+    for (uint32_t i = 0; i < a->used; i++) {
+        PEntry *e = &a->e[i];
+        if ((e->key.t == T_UNDEF)) continue;
+        for (int k = 0; k < level + 1; k++) phpn_write(" ", 1);
+        if (e->key.t == T_INT) phpn_write(b, (size_t)snprintf(b, sizeof b, "[%lld]=>\n", (long long)e->key.i));
+        else { phpn_write("[\"", 2); phpn_write(e->key.s->data, e->key.len); phpn_write("\"]=>\n", 5); }
+        phpn_var_dump(e->val, level + 2);
+    }
+    if (level > 1) for (int i = 0; i < level - 1; i++) phpn_write(" ", 1);
+    phpn_write("}\n", 2);
+}
+
 void phpn_var_dump(Value v, int level) {
     char b[64];
     if (level > 1) for (int i = 0; i < level - 1; i++) phpn_write(" ", 1);
@@ -1991,10 +2016,21 @@ void phpn_var_dump(Value v, int level) {
     case T_OBJECT: {
         PObj *o = v.o;
         PClass *c = o->cls;
+        PArr *dbg;
+        bool has_dbg = debug_info(o, &dbg);
         if (c->flags & CLS_ENUM) {
             Value nm = o->props[0];
             phpn_write("enum(", 5); phpn_write(c->name, strlen(c->name)); phpn_write("::", 2);
-            phpn_write(nm.s->data, nm.len); phpn_write(")\n", 2);
+            phpn_write(nm.s->data, nm.len);
+            if (!has_dbg) { phpn_write(")\n", 2); break; }
+            phpn_write(b, (size_t)snprintf(b, sizeof b, ") (%u) {\n", dbg->count));
+            dump_entries(dbg, level);
+            break;
+        }
+        if (has_dbg) {
+            int n = snprintf(b, sizeof b, ")#%u (%u) {\n", o->id, dbg->count);
+            phpn_write("object(", 7); phpn_write(c->name, strlen(c->name)); phpn_write(b, (size_t)n);
+            dump_entries(dbg, level);
             break;
         }
         if (c == &cls_Generator) {
@@ -2011,7 +2047,7 @@ void phpn_var_dump(Value v, int level) {
         phpn_write("object(", 7); phpn_write(c->name, strlen(c->name)); phpn_write(b, (size_t)n);
         for (int i = 0; i < c->n_props; i++) {
             const PPropInfo *p = &c->props[i];
-            if (o->props[i].t == T_UNDEF && !p->type) continue; /* unset() untyped property: not shown, like PHP */
+            if (o->props[i].t == T_UNDEF && (!p->type || (p->pflags & PF_VIRTUAL))) continue; /* unset() untyped property: not shown, like PHP */
             for (int k = 0; k < level + 1; k++) phpn_write(" ", 1);
             phpn_write("[\"", 2); phpn_write(p->name, p->len); phpn_write("\"", 1);
             if (p->vis == VIS_PROTECTED) phpn_write(":protected", 10);
@@ -2078,6 +2114,23 @@ void phpn_print_r(Value v, int indent, Value *out) {
         } else outs(out, " Object\n");
         outsp(out, indent);
         outs(out, "(\n");
+        PArr *dbg;
+        if (debug_info(o, &dbg)) {
+            for (uint32_t i = 0; i < dbg->used; i++) {
+                PEntry *e = &dbg->e[i];
+                if ((e->key.t == T_UNDEF)) continue;
+                outsp(out, indent + 4);
+                outs(out, "[");
+                Value ks = phpn_to_str(e->key);
+                outf(out, ks.s->data, ks.len);
+                outs(out, "] => ");
+                phpn_print_r(e->val, indent + 8, out);
+                outs(out, "\n");
+            }
+            outsp(out, indent);
+            outs(out, ")\n");
+            return;
+        }
         for (int i = 0; i < c->n_props; i++) {
             const PPropInfo *p = &c->props[i];
             if (o->props[i].t == T_UNDEF) continue;

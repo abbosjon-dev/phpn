@@ -14,6 +14,8 @@ trait ClassGen
 {
     /** @var array<string, ClassInfo> lowercase name => info */
     private array $classes = [];
+    /** names of properties with hooks in some class: no compile-time slot access for $this->name */
+    private array $hookedProps = [];
     /** @var string[] class structures and tables */
     private array $classDefs = [];
     /** @var string[] global inline-cache declarations */
@@ -124,6 +126,10 @@ trait ClassGen
                 $this->error("Cannot redefine class constant {$d->name}::{$k->name}", $k);
             }
             $own['c:' . $k->name] = true;
+            $exC = $c->consts[$k->name] ?? null;
+            if (isset($k->attrs['override']) && ($exC === null || $exC['decl'] === $c || $exC['vis'] === A\Vis::PRIVATE)) {
+                $this->error("{$d->name}::{$k->name} has #[\\Override] attribute, but no matching parent constant exists", $k);
+            }
             $c->consts[$k->name] = ['decl' => $c, 'node' => $k, 'vis' => $k->vis,
                 'getter' => 'cc_' . self::mangle($d->name) . '_' . self::mangle($k->name)];
         }
@@ -138,14 +144,29 @@ trait ClassGen
                         }
                         $pd = new A\PropDecl($p->name, null, $p->promote, false, $p->promoteReadonly, $p->type);
                         $pd->line = $p->line;
+                        $pd->setVis = $p->promoteSetVis;
+                        $pd->final = $p->promoteFinal;
+                        $pd->hooks = $p->hooks;
+                        $pd->virtual = $p->virtual;
                         $props[] = $pd;
+                        $promoted = true;
                     }
                 }
             }
         }
+        if (isset($promoted)) {
+            // promoted properties are declared where the constructor is (the order var_dump() & co. show)
+            usort($props, fn ($a, $b) => $a->line <=> $b->line);
+        }
         foreach ($props as $p) {
             if ($c->isInterface()) {
-                $this->error('Interfaces may not include properties', $p);
+                if (!$p->hooks) {
+                    $this->error('Interfaces may only include hooked properties', $p);
+                }
+                if ($p->vis !== A\Vis::PUBLIC) {
+                    $this->error('Property in interface cannot be protected or private', $p);
+                }
+                continue; // its hooks are abstract methods of the interface
             }
             if (isset($own['p:' . $p->name])) {
                 $this->error("Cannot redeclare {$d->name}::\${$p->name}", $p);
@@ -154,22 +175,51 @@ trait ClassGen
             if ($p->readonly && $p->type === null) {
                 $this->error("Readonly property {$d->name}::\${$p->name} must have type", $p);
             }
+            if ($p->setVis !== 0 && $p->type === null) {
+                $this->error("Property with asymmetric visibility {$d->name}::\${$p->name} must have type", $p);
+            }
+            if ($p->final && $p->vis === A\Vis::PRIVATE && !$p->hooks) {
+                $this->error('Property cannot be both final and private', $p);
+            }
+            if ($p->hooks) {
+                $this->hookedProps[$p->name] = true;
+            }
             if ($p->static) {
                 $c->statics[$p->name] = ['name' => $p->name, 'vis' => $p->vis, 'decl' => $c, 'default' => $p->default,
-                    'cvar' => 'sp_' . self::mangle($d->name) . '_' . self::mangle($p->name)];
+                    'cvar' => 'sp_' . self::mangle($d->name) . '_' . self::mangle($p->name), 'setVis' => $p->setVis];
                 continue;
             }
             $info = ['name' => $p->name, 'vis' => $p->vis, 'decl' => $c, 'default' => $p->default,
-                'type' => $p->type, 'readonly' => $p->readonly];
+                'type' => $p->type, 'readonly' => $p->readonly, 'setVis' => $p->setVis, 'hooks' => $p->hooks,
+                'virtual' => $p->virtual, 'final' => $p->final || $p->setVis === A\Vis::PRIVATE, 'abstract' => $p->abstract];
             $slot = null;
             foreach ($c->props as $i => $ex) {
                 if ($ex['name'] === $p->name && $ex['vis'] !== A\Vis::PRIVATE) {
+                    if (!empty($ex['final'])) {
+                        $this->error("Cannot override final property {$ex['decl']->name()}::\${$p->name}", $p);
+                    }
                     if ($p->vis > $ex['vis']) {
                         $this->error("Access level to {$d->name}::\${$p->name} must be " . A\Vis::name($ex['vis'])
                             . " (as in class {$ex['decl']->name()})" . ($ex['vis'] === A\Vis::PROTECTED ? ' or weaker' : ''), $p);
                     }
+                    $exSet = self::setVisOf($ex);
+                    if (self::setVisOf($info) > $exSet && !$ex['virtual']) {
+                        $this->error("Set access level of {$d->name}::\${$p->name} must be " . A\Vis::name($exSet) . '(set)'
+                            . " (as in class {$ex['decl']->name()})" . ($exSet === A\Vis::PROTECTED ? ' or weaker' : ''), $p);
+                    }
+                    if (!$p->hooks && !empty($ex['hooks'])) {
+                        // a plain redeclaration keeps the parent's hooks
+                        $info['hooks'] = $ex['hooks'];
+                        $info['virtual'] = $ex['virtual'];
+                    } elseif ($p->virtual && empty($ex['virtual']) && empty($ex['abstract'])) {
+                        $info['virtual'] = false; // hooks on a parent's backed property: still backed
+                    }
                     $slot = $i;
                 }
+            }
+            if (!empty($info['virtual']) && $p->default !== null) {
+                // checked after inheritance: hooks added to a parent's backed property keep it backed
+                $this->error("Cannot specify default value for virtual hooked property {$d->name}::\${$p->name}", $p);
             }
             if ($slot === null) {
                 $c->props[] = $info;
@@ -185,6 +235,10 @@ trait ClassGen
             }
             $own['m:' . $lc] = true;
             $ex = $c->methods[$lc] ?? null;
+            if (isset($m->attrs['override'])
+                && ($ex === null || $ex['decl'] === $c || ($ex['vis'] === A\Vis::PRIVATE && !$ex['decl']->isInterface()))) {
+                $this->error("{$d->name}::{$m->name}() has #[\\Override] attribute, but no matching parent method exists", $m);
+            }
             if ($ex !== null && $ex['decl'] !== $c && !($ex['vis'] === A\Vis::PRIVATE && !$ex['decl']->isInterface())) {
                 if ($ex['final']) {
                     $this->error("Cannot override final method {$ex['decl']->name()}::{$ex['name']}()", $m);
@@ -227,16 +281,36 @@ trait ClassGen
             $missing = [];
             foreach ($c->methods as $m) {
                 if ($m['abstract']) {
+                    $hp = $m['node']->hookProp;
+                    if ($hp !== null) {
+                        // an abstract hook (interface or abstract property) is satisfied by a property with a backing value
+                        $f = $c->findProp($hp, $c);
+                        if ($f !== null && empty($f[1]["virtual"]) && empty($f[1]["abstract"]) && $f[1]["vis"] <= $m["vis"]) {
+                            continue;
+                        }
+                    }
                     $missing[] = $m['decl']->name() . '::' . $m['name'];
                 }
             }
             if ($missing) {
                 $n = count($missing);
                 $this->error("Class {$d->name} contains $n abstract method" . ($n > 1 ? 's' : '') .
-                    ' and must therefore be declared abstract or implement the remaining methods (' . implode(', ', $missing) . ')', $d);
+                    ' and must therefore be declared abstract or implement the remaining method' . ($n > 1 ? 's' : '') . ' (' . implode(', ', $missing) . ')', $d);
             }
         }
         $c->built = true;
+    }
+
+    /** the set visibility of a property: private(set) etc., or a public readonly property's implicit protected(set) */
+    private static function setVisOf(array $p): int
+    {
+        if (!empty($p['setVis'])) {
+            return $p['setVis'];
+        }
+        if (!empty($p['readonly']) && $p['vis'] === A\Vis::PUBLIC) {
+            return A\Vis::PROTECTED;
+        }
+        return $p['vis'];
     }
 
     /** resolve self/static/parent or a name to a class (static -> null: runtime) */
@@ -375,9 +449,31 @@ trait ClassGen
             $type = $p['type'] !== null ? $this->cStr($p['type']) : 'NULL';
             $tyC = $p['type'] !== null ? $this->withClassScope($p['decl'], fn () => $this->typeC($p['type'])) : 'NULL';
             $strictP = isset($this->strictFiles[$p['decl']->decl->fileIdx]) ? 'true' : 'false';
+            $setVis = self::setVisOf($p);
+            $setVis = $setVis !== $p['vis'] ? $setVis : 0;
+            $hookFn = function (string $kind) use ($c, $p): string {
+                // a parent's private property: its own class's hooks, not those of a same-named property here
+                $mi = ($p['vis'] === A\Vis::PRIVATE ? $p['decl'] : $c)->methods[strtolower('$' . $p['name'] . '::' . $kind)] ?? null;
+                return $mi && !$mi['abstract'] ? $mi['cfn'] : 'NULL';
+            };
+            $get = $p['hooks'] ? $hookFn('get') : 'NULL';
+            $set = $p['hooks'] ? $hookFn('set') : 'NULL';
+            $flags = [];
+            if ($get !== 'NULL') {
+                $flags[] = 'PF_GET';
+            }
+            if ($set !== 'NULL') {
+                $flags[] = 'PF_SET';
+            }
+            if (!empty($p['virtual'])) {
+                $flags[] = 'PF_VIRTUAL';
+            }
             $propRows[] = '{' . $this->cStr($p['name']) . ', ' . strlen($p['name']) . ", {$p['vis']}, &{$p['decl']->cname}, "
-                . ($p['readonly'] ? 'true' : 'false') . ", $type, $tyC, $strictP}";
-            if ($p['default'] !== null) {
+                . ($p['readonly'] ? 'true' : 'false') . ", $type, $tyC, $strictP, $setVis, "
+                . ($flags ? implode(' | ', $flags) : '0') . ", $get, $set}";
+            if (!empty($p['virtual'])) {
+                $val = '(Value){.t = T_UNDEF}';
+            } elseif ($p['default'] !== null) {
                 $decl = $p['decl'];
                 $val = $this->withClassScope($decl, fn () => $this->constExpr($p['default']));
             } else {
@@ -401,7 +497,8 @@ trait ClassGen
         }
         $staticRows = [];
         foreach ($c->statics as $name => $s) {
-            $staticRows[] = '{' . $this->cStr((string)$name) . ", &{$s['cvar']}, {$s['vis']}, &{$s['decl']->cname}}";
+            $sv = !empty($s['setVis']) && $s['setVis'] !== $s['vis'] ? $s['setVis'] : 0;
+            $staticRows[] = '{' . $this->cStr((string)$name) . ", &{$s['cvar']}, {$s['vis']}, &{$s['decl']->cname}, $sv}";
         }
         $constRows = [];
         foreach ($c->consts as $name => $k) {
@@ -527,6 +624,7 @@ trait ClassGen
         $this->indent = 1;
         $this->emit('(void)this_; (void)called_;');
         $this->emitFrame($m->name, $c->name(), $m->static ? '::' : '->');
+        $this->emitDeprecated($m->attrs, 'Method ' . $c->name() . '::' . $m->name . '()');
         [$checks, $args] = $this->dynamicParams($c->name() . '::' . $m->name, $m->params, false);
         foreach (explode("\n", rtrim($checks)) as $line) {
             $this->out[] = $line;
@@ -563,8 +661,13 @@ trait ClassGen
         // constructor property promotion
         foreach ($m->params as $p) {
             if ($p->promote) {
-                [$slot] = $c->findProp($p->name, $c);
-                $this->emit("this_.o->props[$slot] = phpn_copy(" . $this->var($p->name) . ');');
+                [$slot, $pi] = $c->findProp($p->name, $c);
+                if (!empty($pi['hooks'])) {
+                    $this->emit('phpn_prop_assign(this_, ' . $this->cStr($p->name) . ', ' . strlen($p->name) . ", NULL, &{$c->cname}, phpn_copy("
+                        . $this->var($p->name) . '));');
+                } else {
+                    $this->emit("this_.o->props[$slot] = phpn_copy(" . $this->var($p->name) . ');');
+                }
             }
         }
         $locals = $this->bindFunctionScope($m->body, $c->name() . '::' . $m->name, $names);
@@ -887,7 +990,12 @@ trait ClassGen
         if (!ClassInfo::canAccess($p['vis'], $p['decl'], $this->scope->cls)) {
             return null;
         }
-        if ($forWrite && $p['readonly']) {
+        // hooks (in this class or any subclass) run through the runtime, which also knows when a hook reads its own
+        // backing value
+        if (isset($this->hookedProps[$e->name])) {
+            return null;
+        }
+        if ($forWrite && ($p['readonly'] || !ClassInfo::canAccess(self::setVisOf($p), $p['decl'], $this->scope->cls))) {
             return null;
         }
         return $slot;
@@ -920,7 +1028,8 @@ trait ClassGen
         return "({ Value $o = $obj; $pre$call; })";
     }
 
-    private function propPtr(A\PropFetch $e): string
+    /** $rw: a compound assignment or ++/-- (the property is read, then written directly) */
+    private function propPtr(A\PropFetch $e, bool $rw = false): string
     {
         if ($e->nullsafe) {
             $this->error("Can't use nullsafe operator in write context", $e);
@@ -932,7 +1041,32 @@ trait ClassGen
         [$pre, $n, $len] = $this->propName($e->name);
         $cache = is_string($e->name) ? $this->newCache('PPropCache') : 'NULL';
         $o = $this->tmp();
-        return "({ Value $o = " . $this->expr($e->obj) . "; {$pre}phpn_prop_w($o, $n, $len, $cache, " . $this->scopeC() . '); })';
+        $fn = $rw ? 'phpn_prop_rw' : 'phpn_prop_w';
+        return "({ Value $o = " . $this->expr($e->obj) . "; {$pre}$fn($o, $n, $len, $cache, " . $this->scopeC() . '); })';
+    }
+
+    /** a property that has hooks in some class: a compound assignment calls get, then set */
+    private function isHookedFetch(A\Expr $e): bool
+    {
+        return $e instanceof A\PropFetch && is_string($e->name) && isset($this->hookedProps[$e->name]);
+    }
+
+    /** read-modify-write of a hooked property: $combine(current C value) gives the new value; the result is the new
+     * value, or the old one with $returnOld (post-increment) */
+    private function hookedRmw(A\PropFetch $e, callable $combine, bool $returnOld = false): string
+    {
+        if ($e->nullsafe) {
+            $this->error("Can't use nullsafe operator in write context", $e);
+        }
+        $o = $this->tmp();
+        $cur = $this->tmp();
+        $nv = $this->tmp();
+        $n = $this->cStr($e->name);
+        $len = strlen($e->name);
+        $scope = $this->scopeC();
+        return "({ Value $o = " . $this->expr($e->obj) . "; Value $cur = phpn_prop_get_slow($o, $n, $len, NULL, $scope); "
+            . "Value $nv = " . $combine($cur) . "; phpn_prop_assign($o, $n, $len, NULL, $scope, $nv); "
+            . ($returnOld ? $cur : $nv) . '; })';
     }
 
     /** $obj->x = v (__set is supported) */
@@ -1243,6 +1377,20 @@ trait ClassGen
             return "({ {$a['pre']}Value *$t = {$a['argv']}; phpn_closure_rebind({$t}[0], {$t}[1], "
                 . (count($e->args) === 3 ? "{$t}[2], true" : 'PHPN_NULL, false') . '); })';
         }
+        // parent::$prop::get() / parent::$prop::set($v) when the parent has no such hook: its plain property (the
+        // runtime gives the backing value while this property's hook runs)
+        if (is_string($e->class) && is_string($e->name) && str_starts_with($e->name, '$')
+            && ($pi = $this->resolveClassName($e->class, $e)) !== null && !isset($pi->methods[strtolower($e->name)])) {
+            [$prop, $kind] = explode('::', substr($e->name, 1), 2);
+            if ($pi->findProp($prop, $this->scope->cls) === null) {
+                $this->error("Undefined property {$pi->name()}::\$$prop", $e);
+            }
+            $n = $this->cStr($prop) . ', ' . strlen($prop);
+            if ($kind === 'get') {
+                return "phpn_prop_get_slow(this_, $n, NULL, " . $this->scopeC() . ')';
+            }
+            return "phpn_prop_assign(this_, $n, NULL, " . $this->scopeC() . ', ' . $this->copyExpr($e->args[0]->value) . ')';
+        }
         $args = $e->args;
         $refPos = $this->methodRefPos(strtolower($e->name));
         $rm = null;
@@ -1322,8 +1470,11 @@ trait ClassGen
     }
 
     /** Pointer to a static property (Value*) */
-    private function staticPropPtr(A\StaticPropFetch $e): string
+    /** $write: 0 read, 1 assignment, 2 other writes (++, [] =, by reference: "indirect" for set visibility) */
+    private function staticPropPtr(A\StaticPropFetch $e, int $write = 0): string
     {
+        $tail = $write ? ', ' . ($write === 1 ? 'true' : 'false') : '';
+        $fn = $write ? 'phpn_static_prop_w' : 'phpn_static_prop';
         if (is_string($e->class)) {
             $info = $this->resolveClassName($e->class, $e);
             if ($info !== null) {
@@ -1331,13 +1482,16 @@ trait ClassGen
                 if (!ClassInfo::canAccess($s['vis'], $s['decl'], $this->scope->cls)) {
                     $this->error('Cannot access ' . A\Vis::name($s['vis']) . " property {$info->name()}::\${$e->name}", $e);
                 }
+                if ($write && !empty($s['setVis']) && !ClassInfo::canAccess($s['setVis'], $s['decl'], $this->scope->cls)) {
+                    return "phpn_static_prop_w(&{$info->cname}, " . $this->cStr($e->name) . ', ' . $this->scopeC() . "$tail)";
+                }
                 return '&' . $s['cvar'];
             }
             $cls = $this->calledC($e);
         } else {
             $cls = 'phpn_class_of_value(' . $this->expr($e->class) . ')';
         }
-        return "phpn_static_prop($cls, " . $this->cStr($e->name) . ', ' . $this->scopeC() . ')';
+        return "$fn($cls, " . $this->cStr($e->name) . ', ' . $this->scopeC() . "$tail)";
     }
 
     private function classConstFetch(A\ClassConstFetch $e): string
@@ -1359,6 +1513,10 @@ trait ClassGen
             $k = $info->consts[$e->name] ?? $this->error("Undefined constant {$info->name()}::{$e->name}", $e);
             if (!ClassInfo::canAccess($k['vis'], $k['decl'], $this->scope->cls)) {
                 $this->error('Cannot access ' . A\Vis::name($k['vis']) . " constant {$info->name()}::{$e->name}", $e);
+            }
+            $node = $k['node'] ?? null;
+            if ($node instanceof A\ClassConst && ($msg = $this->deprecatedMsg($node->attrs, "Constant {$k['decl']->name()}::{$e->name}")) !== null) {
+                return '({ phpn_user_deprecated(' . $this->cStr($msg) . "); {$k['getter']}(); })";
             }
             return $k['getter'] . '()';
         }

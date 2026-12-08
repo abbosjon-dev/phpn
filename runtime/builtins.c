@@ -825,7 +825,7 @@ PHPN_BUILTIN(method_exists) {
     PClass *c = ARG(0).t == T_OBJECT ? ARG(0).o->cls : (ARG(0).t == T_STRING ? phpn_class_lookup(ARG(0).s->data, ARG(0).len, false) : NULL);
     if (!c) return phpn_bool(false);
     Value n = S(ARG(1));
-    return phpn_bool(phpn_find_method(c, n.s->data, n.len) != NULL);
+    return phpn_bool(n.len && n.s->data[0] != '$' && phpn_find_method(c, n.s->data, n.len) != NULL); /* not property hooks */
 }
 
 /* __new_without_ctor($class): an instance whose constructor is not called (DateTime::createFromFormat(),
@@ -1023,6 +1023,33 @@ PHPN_BUILTIN(array_key_last) {
     PArr *a = ARR(0, "array_key_last");
     for (int64_t i = (int64_t)a->used - 1; i >= 0; i--) if ((a->e[i].key.t != T_UNDEF)) return a->e[i].key;
     return PHPN_NULL;
+}
+
+/* PHP 8.5 */
+PHPN_BUILTIN(array_first) {
+    (void)self_; (void)argc;
+    PArr *a = ARR(0, "array_first");
+    FOREACH(a, e) return phpn_copy(e->val);
+    return PHPN_NULL;
+}
+
+PHPN_BUILTIN(array_last) {
+    (void)self_; (void)argc;
+    PArr *a = ARR(0, "array_last");
+    for (int64_t i = (int64_t)a->used - 1; i >= 0; i--) if ((a->e[i].key.t != T_UNDEF)) return phpn_copy(a->e[i].val);
+    return PHPN_NULL;
+}
+
+/* PHP 8.6: clamp($value, $min, $max) with PHP's comparison rules */
+PHPN_BUILTIN(clamp) {
+    (void)self_; (void)argc;
+    Value v = ARG(0), lo = ARG(1), hi = ARG(2);
+    if (lo.t == T_FLOAT && isnan(lo.f)) phpn_throwf(&cls_ValueError, "clamp(): Argument #2 ($min) must not be NAN");
+    if (hi.t == T_FLOAT && isnan(hi.f)) phpn_throwf(&cls_ValueError, "clamp(): Argument #3 ($max) must not be NAN");
+    if (phpn_cmp(hi, lo) == -1) phpn_throwf(&cls_ValueError, "clamp(): Argument #2 ($min) must be smaller than or equal to argument #3 ($max)");
+    if (phpn_cmp(hi, v) == -1) return phpn_copy(hi);
+    if (phpn_cmp(v, lo) == -1) return phpn_copy(lo);
+    return phpn_copy(v);
 }
 
 PHPN_BUILTIN(array_is_list) {
@@ -1579,11 +1606,12 @@ static void vx(Value *out, Value v, int level) {
             phpn_concat_assign(out, phpn_str("::__set_state(array(\n", 21));
         }
         for (int i = 0; i < c->n_props; i++) {
-            if (o->props[i].t == T_UNDEF) continue;
+            Value pv;
+            if (!phpn_prop_value(o, i, &pv)) continue;
             vx_spaces(out, level + 2);
             vx_str(out, phpn_str(c->props[i].name, c->props[i].len));
             phpn_concat_assign(out, phpn_str(" => ", 4));
-            vx(out, o->props[i], level + 2);
+            vx(out, pv, level + 2);
             phpn_concat_assign(out, phpn_str(",\n", 2));
         }
         if (o->dyn) FOREACH(o->dyn, e) {

@@ -20,6 +20,12 @@
 | `strtotime` | the rarely used `back of` / `front of` forms are not parsed (`false`) |
 | error handler | warnings, `trigger_error` and runtime warnings (`phpn_warn`) reach `set_error_handler`; deprecation notices that the compiler or runtime prints directly do not |
 | `DateTimeZone::getLocation` | returns `false` (no zone.tab coordinates) |
+| lazy objects | PHP 8.4's `ReflectionClass::newLazyGhost()` / `newLazyProxy()` are not implemented |
+| `#[\NoDiscard]` | the warning is given for calls of functions, static methods and methods on a receiver whose class is known at compile time (`$this`, a typed parameter, `new C`); a call through a variable or an untyped receiver gives none |
+| partial application | the closure's parameters are named `$__pfa_p0`, ... for positional placeholders (Reflection shows these names, and the closure cannot be called with named arguments for them) |
+| attributes | only `#[\Deprecated]`, `#[\NoDiscard]` and `#[\Override]` (on methods and constants) have an effect; `#[\Deprecated]` takes literal strings; `#[\Override]` on properties is not checked |
+| `eval()` interpreter | runs property hooks, asymmetric visibility of instance properties, clone with, pipes and partial application; `parent::$x::get()`, static asymmetric visibility, `#[\Deprecated]` and `#[\NoDiscard]` are not checked in interpreted code |
+| `__debugInfo()` | used by `var_dump()` and `print_r()` (objects and, as in PHP 8.6, enums) |
 | named arguments | supported for functions, methods (mapped by the signature of the method actually called, also on untyped receivers) and static calls; built-in functions; `new $cls(...)` with a dynamic class name is mapped at run time; not for closures called through a variable |
 
 ## Platform and library

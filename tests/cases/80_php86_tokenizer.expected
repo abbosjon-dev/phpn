@@ -1,0 +1,67 @@
+T_OPEN_TAG "<?php\n" @1
+T_CLASS "class" @2
+T_STRING "A" @2
+"{"
+T_PUBLIC "public" @3
+T_PRIVATE_SET "private(set)" @3
+T_STRING "int" @3
+T_VARIABLE "$x" @3
+"{"
+T_STRING "get" @3
+T_DOUBLE_ARROW "=>" @3
+T_PROPERTY_C "__PROPERTY__" @3
+";"
+"}"
+T_PROTECTED_SET "protected(set)" @4
+T_STRING "string" @4
+T_VARIABLE "$y" @4
+";"
+"}"
+T_VARIABLE "$v" @6
+"="
+T_LNUMBER "1" @6
+T_PIPE "|>" @6
+T_STRING "f" @6
+"("
+T_ELLIPSIS "..." @6
+")"
+";"
+T_VOID_CAST "(void)" @7
+T_STRING "g" @7
+"("
+")"
+";"
+T_INT_CAST "(int)" @8
+T_VARIABLE "$z" @8
+";"
+T_VARIABLE "$o" @9
+T_NULLSAFE_OBJECT_OPERATOR "?->" @9
+T_STRING "p" @9
+";"
+T_STRING "A" @10
+T_DOUBLE_COLON "::" @10
+T_STRING "B" @10
+";"
+T_ATTRIBUTE "#[" @11
+T_STRING "Deprecated" @11
+"]"
+T_FUNCTION "function" @11
+T_STRING "h" @11
+"("
+"?"
+T_STRING "string" @11
+T_VARIABLE "$s" @11
+"="
+T_STRING "null" @11
+")"
+"{"
+"}"
+int(408)
+int(388)
+int(329)
+int(328)
+int(327)
+int(353)
+bool(true)
+string(8) "T_STRING"
+string(6) "T_PIPE"

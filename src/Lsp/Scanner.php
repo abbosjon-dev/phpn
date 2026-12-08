@@ -318,8 +318,14 @@ final class Scanner
                 $type = [];
                 for ($j = $i - 1; $j >= 0; $j--) {
                     $p = $t[$j];
-                    if (in_array($p->id, [T_PUBLIC, T_PROTECTED, T_PRIVATE, T_STATIC, T_READONLY, T_VAR], true)) {
+                    if (in_array($p->id, [T_PUBLIC, T_PROTECTED, T_PRIVATE, T_STATIC, T_READONLY, T_VAR, T_FINAL, T_ABSTRACT], true)) {
                         $mods[] = strtolower($p->text);
+                    } elseif (preg_match('/^(public|protected|private)\s*\(\s*set\s*\)$/i', $p->text)) {
+                        $mods[] = 'set:' . strtolower($p->text); // PHP 8.4 asymmetric visibility (one token on PHP >= 8.4)
+                    } elseif ($p->text === ')' && strtolower($t[$j - 1]->text ?? '') === 'set' && ($t[$j - 2]->text ?? '') === '('
+                        && in_array($t[$j - 3]->id ?? 0, [T_PUBLIC, T_PROTECTED, T_PRIVATE], true)) {
+                        $mods[] = 'set:' . strtolower($t[$j - 3]->text) . '(set)'; // the same, tokenized by an older PHP
+                        $j -= 3;
                     } elseif (self::isName($p) || in_array($p->text, ['?', '|', '&', '(', ')'], true) || $p->id === T_ARRAY || $p->id === T_CALLABLE) {
                         array_unshift($type, $p->text);
                     } else {

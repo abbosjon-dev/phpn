@@ -46,7 +46,8 @@ foreach ($errors as $i => $f) {
     catch (Error $e) { echo "$i: ", get_class($e), ": ", $e->getMessage(), "\n"; }
 }
 try { (new class_test)->setRo(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
-try { $t = new class_test; $t->ro = 5; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+// the message changed in PHP 8.4 (readonly implies protected(set)): tested in 80_php84_asymmetric_visibility
+try { $t = new class_test; $t->ro = 5; } catch (Error $e) { echo get_class($e), "\n"; }
 try { (new Base)->inner(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
 try { $c = "Child"; $c::missing(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
 try { $s = 'Shape2'; abstract class Shape2 {} new $s; } catch (Error $e) { echo $e->getMessage(), "\n"; }

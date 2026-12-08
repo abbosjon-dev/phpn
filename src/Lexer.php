@@ -14,6 +14,9 @@ final class Token
     ) {
     }
 
+    /** source text of the attribute groups (#[...]) right before this token, without the #[ ] (PHP 8.4+ uses some) */
+    public array $attrs = [];
+
     public function describe(): string
     {
         return match ($this->type) {
@@ -109,7 +112,7 @@ final class Lexer
 {
     private const OPS3 = ['<<=', '>>=', '**=', '...', '<=>', '===', '!==', '??=', '?->'];
     private const OPS2 = ['==', '!=', '<>', '<=', '>=', '&&', '||', '++', '--', '+=', '-=', '*=', '/=', '.=', '%=',
-        '&=', '|=', '^=', '->', '=>', '::', '??', '**', '<<', '>>'];
+        '&=', '|=', '^=', '->', '=>', '::', '??', '**', '<<', '>>', '|>'];
     private const OPS1 = '+-*/%.=<>!()[]{},;?:&|^~@';
 
     private int $pos = 0;
@@ -154,9 +157,17 @@ final class Lexer
         return $nl === false ? $pos + 1 : $pos - $nl;
     }
 
+    /** @var string[] attribute groups waiting for the next token */
+    private array $pendingAttrs = [];
+
     private function push(string $type, mixed $value, ?int $line = null): void
     {
-        $this->tokens[] = new Token($type, $value, $line ?? $this->line, $line === null || $line === $this->line ? $this->colOf($this->tokStart) : 0);
+        $tok = new Token($type, $value, $line ?? $this->line, $line === null || $line === $this->line ? $this->colOf($this->tokStart) : 0);
+        if ($this->pendingAttrs) {
+            $tok->attrs = $this->pendingAttrs;
+            $this->pendingAttrs = [];
+        }
+        $this->tokens[] = $tok;
     }
 
     /** HTML mode: text up to <?php becomes inline_html */
@@ -317,19 +328,32 @@ final class Lexer
         $this->error(sprintf('Unexpected character "%s"', ctype_print($c) ? $c : '\\x' . bin2hex($c)));
     }
 
+    /** #[...]: skipped, its text is kept for the next token (Token::$attrs); strings inside may contain brackets */
     private function skipAttribute(): void
     {
         $depth = 0;
+        $start = $this->pos + 2;
         while ($this->pos < $this->len) {
             $ch = $this->src[$this->pos++];
             if ($ch === '[') {
                 $depth++;
             } elseif ($ch === ']') {
                 if (--$depth === 0) {
+                    $this->pendingAttrs[] = substr($this->src, $start, $this->pos - 1 - $start);
                     return;
                 }
             } elseif ($ch === "\n") {
                 $this->line++;
+            } elseif ($ch === "'" || $ch === '"') {
+                while ($this->pos < $this->len && $this->src[$this->pos] !== $ch) {
+                    if ($this->src[$this->pos] === '\\') {
+                        $this->pos++;
+                    } elseif ($this->src[$this->pos] === "\n") {
+                        $this->line++;
+                    }
+                    $this->pos++;
+                }
+                $this->pos++;
             }
         }
     }

@@ -1,61 +1,66 @@
 <?php
-// token_get_all() and token_name() (module 'tokenizer' in src/Driver.php): PHP 8.3's tokens, ids and texts, for
-// code that splits PHP source (Blade's compiler, code generators). The tables are PHP 8.3's (generated with its
+// token_get_all() and token_name() (module 'tokenizer' in src/Driver.php): PHP 8.6's tokens, ids and texts, for
+// code that splits PHP source (Blade's compiler, code generators). The tables are PHP 8.6's (generated with its
 // tokenizer extension).
 
 final class __PhpnTokenizer
 {
-    public const NAMES = [260 => 'T_LNUMBER', 261 => 'T_DNUMBER', 262 => 'T_STRING', 263 => 'T_NAME_FULLY_QUALIFIED', 264 =>
-        'T_NAME_RELATIVE', 265 => 'T_NAME_QUALIFIED', 266 => 'T_VARIABLE', 267 => 'T_INLINE_HTML', 268 =>
-        'T_ENCAPSED_AND_WHITESPACE', 269 => 'T_CONSTANT_ENCAPSED_STRING', 270 => 'T_STRING_VARNAME', 271 =>
-        'T_NUM_STRING', 272 => 'T_INCLUDE', 273 => 'T_INCLUDE_ONCE', 274 => 'T_EVAL', 275 => 'T_REQUIRE', 276 =>
-        'T_REQUIRE_ONCE', 277 => 'T_LOGICAL_OR', 278 => 'T_LOGICAL_XOR', 279 => 'T_LOGICAL_AND', 280 => 'T_PRINT', 281
-        => 'T_YIELD', 282 => 'T_YIELD_FROM', 283 => 'T_INSTANCEOF', 284 => 'T_NEW', 285 => 'T_CLONE', 286 => 'T_EXIT',
-        287 => 'T_IF', 288 => 'T_ELSEIF', 289 => 'T_ELSE', 290 => 'T_ENDIF', 291 => 'T_ECHO', 292 => 'T_DO', 293 =>
-        'T_WHILE', 294 => 'T_ENDWHILE', 295 => 'T_FOR', 296 => 'T_ENDFOR', 297 => 'T_FOREACH', 298 => 'T_ENDFOREACH',
-        299 => 'T_DECLARE', 300 => 'T_ENDDECLARE', 301 => 'T_AS', 302 => 'T_SWITCH', 303 => 'T_ENDSWITCH', 304 =>
-        'T_CASE', 305 => 'T_DEFAULT', 306 => 'T_MATCH', 307 => 'T_BREAK', 308 => 'T_CONTINUE', 309 => 'T_GOTO', 310 =>
-        'T_FUNCTION', 311 => 'T_FN', 312 => 'T_CONST', 313 => 'T_RETURN', 314 => 'T_TRY', 315 => 'T_CATCH', 316 =>
-        'T_FINALLY', 317 => 'T_THROW', 318 => 'T_USE', 319 => 'T_INSTEADOF', 320 => 'T_GLOBAL', 321 => 'T_STATIC', 322
-        => 'T_ABSTRACT', 323 => 'T_FINAL', 324 => 'T_PRIVATE', 325 => 'T_PROTECTED', 326 => 'T_PUBLIC', 327 =>
-        'T_READONLY', 328 => 'T_VAR', 329 => 'T_UNSET', 330 => 'T_ISSET', 331 => 'T_EMPTY', 332 => 'T_HALT_COMPILER',
-        333 => 'T_CLASS', 334 => 'T_TRAIT', 335 => 'T_INTERFACE', 336 => 'T_ENUM', 337 => 'T_EXTENDS', 338 =>
-        'T_IMPLEMENTS', 339 => 'T_NAMESPACE', 340 => 'T_LIST', 341 => 'T_ARRAY', 342 => 'T_CALLABLE', 343 => 'T_LINE',
-        344 => 'T_FILE', 345 => 'T_DIR', 346 => 'T_CLASS_C', 347 => 'T_TRAIT_C', 348 => 'T_METHOD_C', 349 =>
-        'T_FUNC_C', 350 => 'T_NS_C', 351 => 'T_ATTRIBUTE', 352 => 'T_PLUS_EQUAL', 353 => 'T_MINUS_EQUAL', 354 =>
-        'T_MUL_EQUAL', 355 => 'T_DIV_EQUAL', 356 => 'T_CONCAT_EQUAL', 357 => 'T_MOD_EQUAL', 358 => 'T_AND_EQUAL', 359
-        => 'T_OR_EQUAL', 360 => 'T_XOR_EQUAL', 361 => 'T_SL_EQUAL', 362 => 'T_SR_EQUAL', 363 => 'T_COALESCE_EQUAL',
-        364 => 'T_BOOLEAN_OR', 365 => 'T_BOOLEAN_AND', 366 => 'T_IS_EQUAL', 367 => 'T_IS_NOT_EQUAL', 368 =>
-        'T_IS_IDENTICAL', 369 => 'T_IS_NOT_IDENTICAL', 370 => 'T_IS_SMALLER_OR_EQUAL', 371 => 'T_IS_GREATER_OR_EQUAL',
-        372 => 'T_SPACESHIP', 373 => 'T_SL', 374 => 'T_SR', 375 => 'T_INC', 376 => 'T_DEC', 377 => 'T_INT_CAST', 378
-        => 'T_DOUBLE_CAST', 379 => 'T_STRING_CAST', 380 => 'T_ARRAY_CAST', 381 => 'T_OBJECT_CAST', 382 =>
-        'T_BOOL_CAST', 383 => 'T_UNSET_CAST', 384 => 'T_OBJECT_OPERATOR', 385 => 'T_NULLSAFE_OBJECT_OPERATOR', 386 =>
-        'T_DOUBLE_ARROW', 387 => 'T_COMMENT', 388 => 'T_DOC_COMMENT', 389 => 'T_OPEN_TAG', 390 =>
-        'T_OPEN_TAG_WITH_ECHO', 391 => 'T_CLOSE_TAG', 392 => 'T_WHITESPACE', 393 => 'T_START_HEREDOC', 394 =>
-        'T_END_HEREDOC', 395 => 'T_DOLLAR_OPEN_CURLY_BRACES', 396 => 'T_CURLY_OPEN', 397 => 'T_PAAMAYIM_NEKUDOTAYIM',
-        398 => 'T_NS_SEPARATOR', 399 => 'T_ELLIPSIS', 400 => 'T_COALESCE', 401 => 'T_POW', 402 => 'T_POW_EQUAL', 403
-        => 'T_AMPERSAND_FOLLOWED_BY_VAR_OR_VARARG', 404 => 'T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG', 405 =>
-        'T_BAD_CHARACTER'];
-    public const KEYWORDS = ['abstract' => 322, 'and' => 279, 'array' => 341, 'as' => 301, 'break' => 307, 'callable' => 342, 'case' =>
-        304, 'catch' => 315, 'class' => 333, 'clone' => 285, 'const' => 312, 'continue' => 308, 'declare' => 299,
-        'default' => 305, 'do' => 292, 'echo' => 291, 'else' => 289, 'elseif' => 288, 'empty' => 331, 'enddeclare' =>
-        300, 'endfor' => 296, 'endforeach' => 298, 'endif' => 290, 'endswitch' => 303, 'endwhile' => 294, 'eval' =>
-        274, 'exit' => 286, 'die' => 286, 'extends' => 337, 'final' => 323, 'finally' => 316, 'fn' => 311, 'for' =>
-        295, 'foreach' => 297, 'function' => 310, 'global' => 320, 'goto' => 309, 'if' => 287, 'implements' => 338,
-        'include' => 272, 'include_once' => 273, 'instanceof' => 283, 'insteadof' => 319, 'interface' => 335, 'isset'
-        => 330, 'list' => 340, 'match' => 306, 'namespace' => 339, 'new' => 284, 'or' => 277, 'print' => 280,
-        'private' => 324, 'protected' => 325, 'public' => 326, 'readonly' => 327, 'require' => 275, 'require_once' =>
-        276, 'return' => 313, 'static' => 321, 'switch' => 302, 'throw' => 317, 'trait' => 334, 'try' => 314, 'unset'
-        => 329, 'use' => 318, 'var' => 328, 'while' => 293, 'xor' => 278, 'yield' => 281, '__class__' => 346,
-        '__dir__' => 345, '__file__' => 344, '__function__' => 349, '__line__' => 343, '__method__' => 348,
-        '__namespace__' => 350, '__trait__' => 347, '__halt_compiler' => 332];
-    public const OPS = ['+=' => 352, '-=' => 353, '*=' => 354, '/=' => 355, '.=' => 356, '%=' => 357, '&=' => 358, '|=' => 359, '^='
-        => 360, '<<=' => 361, '>>=' => 362, '??=' => 363, '||' => 364, '&&' => 365, '==' => 366, '!=' => 367, '<>' =>
-        367, '===' => 368, '!==' => 369, '<=' => 370, '>=' => 371, '<=>' => 372, '<<' => 373, '>>' => 374, '++' =>
-        375, '--' => 376, '->' => 384, '?->' => 385, '=>' => 386, '::' => 397, '\\' => 398, '...' => 399, '??' => 400,
-        '**' => 401, '**=' => 402, '#[' => 351];
-    public const CASTS = ['int' => 377, 'integer' => 377, 'float' => 378, 'double' => 378, 'real' => 378, 'string' => 379, 'binary' =>
-        379, 'array' => 380, 'object' => 381, 'bool' => 382, 'boolean' => 382, 'unset' => 383];
+    public const NAMES = [260 => 'T_LNUMBER', 261 => 'T_DNUMBER', 262 => 'T_STRING', 263 => 'T_NAME_FULLY_QUALIFIED',
+        264 => 'T_NAME_RELATIVE', 265 => 'T_NAME_QUALIFIED', 266 => 'T_VARIABLE', 267 => 'T_INLINE_HTML',
+        268 => 'T_ENCAPSED_AND_WHITESPACE', 269 => 'T_CONSTANT_ENCAPSED_STRING', 270 => 'T_STRING_VARNAME',
+        271 => 'T_NUM_STRING', 272 => 'T_INCLUDE', 273 => 'T_INCLUDE_ONCE', 274 => 'T_EVAL', 275 => 'T_REQUIRE',
+        276 => 'T_REQUIRE_ONCE', 277 => 'T_LOGICAL_OR', 278 => 'T_LOGICAL_XOR', 279 => 'T_LOGICAL_AND',
+        280 => 'T_PRINT', 281 => 'T_YIELD', 282 => 'T_YIELD_FROM', 283 => 'T_INSTANCEOF', 284 => 'T_NEW',
+        285 => 'T_CLONE', 286 => 'T_EXIT', 287 => 'T_IF', 288 => 'T_ELSEIF', 289 => 'T_ELSE', 290 => 'T_ENDIF',
+        291 => 'T_ECHO', 292 => 'T_DO', 293 => 'T_WHILE', 294 => 'T_ENDWHILE', 295 => 'T_FOR', 296 => 'T_ENDFOR',
+        297 => 'T_FOREACH', 298 => 'T_ENDFOREACH', 299 => 'T_DECLARE', 300 => 'T_ENDDECLARE', 301 => 'T_AS',
+        302 => 'T_SWITCH', 303 => 'T_ENDSWITCH', 304 => 'T_CASE', 305 => 'T_DEFAULT', 306 => 'T_MATCH',
+        307 => 'T_BREAK', 308 => 'T_CONTINUE', 309 => 'T_GOTO', 310 => 'T_FUNCTION', 311 => 'T_FN', 312 => 'T_CONST',
+        313 => 'T_RETURN', 314 => 'T_TRY', 315 => 'T_CATCH', 316 => 'T_FINALLY', 317 => 'T_THROW', 318 => 'T_USE',
+        319 => 'T_INSTEADOF', 320 => 'T_GLOBAL', 321 => 'T_STATIC', 322 => 'T_ABSTRACT', 323 => 'T_FINAL',
+        324 => 'T_PRIVATE', 325 => 'T_PROTECTED', 326 => 'T_PUBLIC', 327 => 'T_PRIVATE_SET', 328 => 'T_PROTECTED_SET',
+        329 => 'T_PUBLIC_SET', 330 => 'T_READONLY', 331 => 'T_VAR', 332 => 'T_UNSET', 333 => 'T_ISSET',
+        334 => 'T_EMPTY', 335 => 'T_HALT_COMPILER', 336 => 'T_CLASS', 337 => 'T_TRAIT', 338 => 'T_INTERFACE',
+        339 => 'T_ENUM', 340 => 'T_EXTENDS', 341 => 'T_IMPLEMENTS', 342 => 'T_NAMESPACE', 343 => 'T_LIST',
+        344 => 'T_ARRAY', 345 => 'T_CALLABLE', 346 => 'T_LINE', 347 => 'T_FILE', 348 => 'T_DIR', 349 => 'T_CLASS_C',
+        350 => 'T_TRAIT_C', 351 => 'T_METHOD_C', 352 => 'T_FUNC_C', 353 => 'T_PROPERTY_C', 354 => 'T_NS_C',
+        355 => 'T_ATTRIBUTE', 356 => 'T_PLUS_EQUAL', 357 => 'T_MINUS_EQUAL', 358 => 'T_MUL_EQUAL',
+        359 => 'T_DIV_EQUAL', 360 => 'T_CONCAT_EQUAL', 361 => 'T_MOD_EQUAL', 362 => 'T_AND_EQUAL', 363 => 'T_OR_EQUAL',
+        364 => 'T_XOR_EQUAL', 365 => 'T_SL_EQUAL', 366 => 'T_SR_EQUAL', 367 => 'T_COALESCE_EQUAL',
+        368 => 'T_BOOLEAN_OR', 369 => 'T_BOOLEAN_AND', 370 => 'T_IS_EQUAL', 371 => 'T_IS_NOT_EQUAL',
+        372 => 'T_IS_IDENTICAL', 373 => 'T_IS_NOT_IDENTICAL', 374 => 'T_IS_SMALLER_OR_EQUAL',
+        375 => 'T_IS_GREATER_OR_EQUAL', 376 => 'T_SPACESHIP', 377 => 'T_SL', 378 => 'T_SR', 379 => 'T_INC',
+        380 => 'T_DEC', 381 => 'T_INT_CAST', 382 => 'T_DOUBLE_CAST', 383 => 'T_STRING_CAST', 384 => 'T_ARRAY_CAST',
+        385 => 'T_OBJECT_CAST', 386 => 'T_BOOL_CAST', 387 => 'T_UNSET_CAST', 388 => 'T_VOID_CAST',
+        389 => 'T_OBJECT_OPERATOR', 390 => 'T_NULLSAFE_OBJECT_OPERATOR', 391 => 'T_DOUBLE_ARROW', 392 => 'T_COMMENT',
+        393 => 'T_DOC_COMMENT', 394 => 'T_OPEN_TAG', 395 => 'T_OPEN_TAG_WITH_ECHO', 396 => 'T_CLOSE_TAG',
+        397 => 'T_WHITESPACE', 398 => 'T_START_HEREDOC', 399 => 'T_END_HEREDOC', 400 => 'T_DOLLAR_OPEN_CURLY_BRACES',
+        401 => 'T_CURLY_OPEN', 402 => 'T_DOUBLE_COLON', 403 => 'T_NS_SEPARATOR', 404 => 'T_ELLIPSIS',
+        405 => 'T_COALESCE', 406 => 'T_POW', 407 => 'T_POW_EQUAL', 408 => 'T_PIPE',
+        409 => 'T_AMPERSAND_FOLLOWED_BY_VAR_OR_VARARG', 410 => 'T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG',
+        411 => 'T_BAD_CHARACTER'];
+    public const KEYWORDS = ['abstract' => 322, 'and' => 279, 'array' => 344, 'as' => 301, 'break' => 307,
+        'callable' => 345, 'case' => 304, 'catch' => 315, 'class' => 336, 'clone' => 285, 'const' => 312,
+        'continue' => 308, 'declare' => 299, 'default' => 305, 'do' => 292, 'echo' => 291, 'else' => 289,
+        'elseif' => 288, 'empty' => 334, 'enddeclare' => 300, 'endfor' => 296, 'endforeach' => 298, 'endif' => 290,
+        'endswitch' => 303, 'endwhile' => 294, 'eval' => 274, 'exit' => 286, 'die' => 286, 'extends' => 340,
+        'final' => 323, 'finally' => 316, 'fn' => 311, 'for' => 295, 'foreach' => 297, 'function' => 310,
+        'global' => 320, 'goto' => 309, 'if' => 287, 'implements' => 341, 'include' => 272, 'include_once' => 273,
+        'instanceof' => 283, 'insteadof' => 319, 'interface' => 338, 'isset' => 333, 'list' => 343, 'match' => 306,
+        'namespace' => 342, 'new' => 284, 'or' => 277, 'print' => 280, 'private' => 324, 'protected' => 325,
+        'public' => 326, 'readonly' => 330, 'require' => 275, 'require_once' => 276, 'return' => 313, 'static' => 321,
+        'switch' => 302, 'throw' => 317, 'trait' => 337, 'try' => 314, 'unset' => 332, 'use' => 318, 'var' => 331,
+        'while' => 293, 'xor' => 278, 'yield' => 281, '__class__' => 349, '__dir__' => 348, '__file__' => 347,
+        '__function__' => 352, '__line__' => 346, '__method__' => 351, '__namespace__' => 354, '__trait__' => 350,
+        '__property__' => 353, '__halt_compiler' => 335];
+    public const OPS = ['+=' => 356, '-=' => 357, '*=' => 358, '/=' => 359, '.=' => 360, '%=' => 361, '&=' => 362,
+        '|=' => 363, '^=' => 364, '<<=' => 365, '>>=' => 366, '??=' => 367, '||' => 368, '&&' => 369, '==' => 370,
+        '!=' => 371, '<>' => 371, '===' => 372, '!==' => 373, '<=' => 374, '>=' => 375, '<=>' => 376, '<<' => 377,
+        '>>' => 378, '++' => 379, '--' => 380, '->' => 389, '?->' => 390, '=>' => 391, '::' => 402, '\\' => 403,
+        '...' => 404, '??' => 405, '**' => 406, '**=' => 407, '#[' => 355, '|>' => 408];
+    public const CASTS = ['int' => 381, 'integer' => 381, 'float' => 382, 'double' => 382, 'real' => 382,
+        'string' => 383, 'binary' => 383, 'array' => 384, 'object' => 385, 'bool' => 386, 'boolean' => 386,
+        'unset' => 387, 'void' => 388];
     private string $s;
     private int $n;
     private int $i = 0;
@@ -347,6 +352,13 @@ final class __PhpnTokenizer
         }
         if ($member || !isset(self::KEYWORDS[$lc])) {
             $this->emit(T_STRING, $text);
+            return;
+        }
+        // PHP 8.4 asymmetric visibility: public(set), protected(set), private(set)
+        if (($lc === 'public' || $lc === 'protected' || $lc === 'private')
+            && preg_match('/\G[ \t]*\([ \t]*set[ \t]*\)/i', $s, $m2, 0, $this->i)) {
+            $this->emit(['public' => T_PUBLIC_SET, 'protected' => T_PROTECTED_SET, 'private' => T_PRIVATE_SET][$lc], $text . $m2[0]);
+            $this->i += strlen($m2[0]);
             return;
         }
         if ($lc === 'yield' && preg_match('/\G([ \t\r\n]+)from\b/i', $s, $m2, 0, $this->i)) {

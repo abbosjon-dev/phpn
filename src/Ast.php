@@ -73,7 +73,17 @@ final class Call extends Expr
 }
 
 /** call through a value: $f(1, 2) */
-final class CallValue extends Expr { /** @param Arg[] $args */ public function __construct(public Expr $callee, public array $args) {} }
+final class CallValue extends Expr
+{
+    /** a partial application (PHP 8.6) compiled as this call of a closure: the original call, with Placeholder arguments */
+    public ?Expr $pfa = null;
+
+    /** @param Arg[] $args */
+    public function __construct(public Expr $callee, public array $args) {}
+}
+
+/** `?` / `...` argument of a partial function application; replaced by the parser (Parser::partial()) */
+final class Placeholder extends Expr { public function __construct(public bool $variadic = false) {} }
 
 final class ConstFetch extends Expr { public function __construct(public string $name, public ?string $fallback = null) {} }
 final class Isset_ extends Expr { /** @param Expr[] $vars */ public function __construct(public array $vars) {} }
@@ -92,6 +102,12 @@ final class Param extends Node
         public int $promote = 0,          // constructor property promotion: VIS_* (0 = none)
         public bool $promoteReadonly = false,
     ) {}
+
+    /** promoted property: set visibility (VIS_*, 0 = same as $promote), `final`, property hooks ('get'/'set' => true) */
+    public int $promoteSetVis = 0;
+    public bool $promoteFinal = false;
+    public array $hooks = [];
+    public bool $virtual = false;
 }
 
 final class ClosureUse extends Node { public function __construct(public string $name, public bool $byRef = false) {} }
@@ -103,6 +119,8 @@ final class Closure extends Expr
     public bool $byRefReturn = false;
     /** for stack traces: the declaring namespace */
     public string $ns = '';
+    /** a partial application (PHP 8.6) compiled as this closure: the original call, with Placeholder arguments */
+    public ?Expr $pfa = null;
 
     /**
      * @param Param[] $params
@@ -125,7 +143,13 @@ final class Match_ extends Expr { /** @param MatchArm[] $arms */ public function
 /* ======================= statements ======================= */
 
 final class Echo_ extends Stmt { /** @param Expr[] $exprs */ public function __construct(public array $exprs) {} }
-final class ExprStmt extends Stmt { public function __construct(public Expr $expr) {} }
+final class ExprStmt extends Stmt
+{
+    /** (void) $expr; — the result is discarded on purpose (no #[\NoDiscard] warning) */
+    public bool $voidCast = false;
+
+    public function __construct(public Expr $expr) {}
+}
 final class InlineHtml extends Stmt { public function __construct(public string $text) {} }
 final class Block extends Stmt { /** @param Stmt[] $stmts */ public function __construct(public array $stmts) {} }
 final class Nop extends Stmt {}
@@ -166,6 +190,8 @@ final class Return_ extends Stmt { public function __construct(public ?Expr $exp
 final class FunctionDecl extends Stmt
 {
     public ?string $returnType = null;
+    /** attributes phpn acts on: lowercase short name ('deprecated', 'nodiscard') => Arg[] */
+    public array $attrs = [];
 
     /** @param Param[] $params @param Stmt[] $body */
     public function __construct(public string $name, public array $params, public array $body, public bool $byRefReturn = false) {}
@@ -174,7 +200,14 @@ final class FunctionDecl extends Stmt
 final class Unset_ extends Stmt { /** @param Expr[] $targets */ public function __construct(public array $targets) {} }
 final class Global_ extends Stmt { /** @param string[] $names */ public function __construct(public array $names) {} }
 final class StaticVar extends Stmt { /** @param array<array{0: string, 1: ?Expr}> $vars */ public function __construct(public array $vars) {} }
-final class ConstDecl extends Stmt { /** @param array<array{0: string, 1: Expr}> $consts */ public function __construct(public array $consts) {} }
+final class ConstDecl extends Stmt
+{
+    /** attributes phpn acts on (#[\Deprecated]): name => Arg[] */
+    public array $attrs = [];
+
+    /** @param array<array{0: string, 1: Expr}> $consts */
+    public function __construct(public array $consts) {}
+}
 
 /* ======================= classes ======================= */
 
@@ -190,7 +223,13 @@ final class Vis
     }
 }
 
-final class ClassConst extends Node { public function __construct(public string $name, public Expr $value, public int $vis = Vis::PUBLIC) {} }
+final class ClassConst extends Node
+{
+    /** attributes phpn acts on (#[\Deprecated]): name => Arg[] */
+    public array $attrs = [];
+
+    public function __construct(public string $name, public Expr $value, public int $vis = Vis::PUBLIC) {}
+}
 
 final class PropDecl extends Node
 {
@@ -202,11 +241,24 @@ final class PropDecl extends Node
         public bool $readonly,
         public ?string $type,
     ) {}
+
+    /** asymmetric visibility: VIS_* of writes (0 = same as $vis) */
+    public int $setVis = 0;
+    public bool $final = false;
+    public bool $abstract = false;
+    /** property hooks: 'get'/'set' => true (their code is a MethodDecl named "$name::get" / "$name::set" in the class) */
+    public array $hooks = [];
+    /** hooked property without a backing value (no hook uses $this->name) */
+    public bool $virtual = false;
 }
 
 final class MethodDecl extends Node
 {
     public ?string $returnType = null;
+    /** a property hook: the property name (the method is named "$prop::get" or "$prop::set") */
+    public ?string $hookProp = null;
+    /** attributes phpn acts on: lowercase short name ('deprecated', 'nodiscard') => Arg[] */
+    public array $attrs = [];
     /** function &name() — compiled as a by-value return in package code, an error elsewhere */
     public bool $byRefReturn = false;
 
@@ -238,6 +290,8 @@ final class ClassDecl extends Stmt
     /** @var array<array{0: string, 1: ?Expr, 2: int}> enum cases */
     public array $cases = [];
     public ?string $enumType = null;
+    /** attributes phpn acts on (#[\Deprecated] on traits): name => Arg[] */
+    public array $attrs = [];
 
     /**
      * @param string[] $interfaces
@@ -276,7 +330,8 @@ final class ClassConstFetch extends Expr { public function __construct(public st
 final class Instanceof_ extends Expr { public function __construct(public Expr $expr, public string|Expr $class) {} }
 /** @expr — suppress warnings */
 final class Silence extends Expr { public function __construct(public Expr $expr) {} }
-final class Clone_ extends Expr { public function __construct(public Expr $expr) {} }
+/** clone $x, clone($x, ['prop' => $value]) (PHP 8.5 clone with) */
+final class Clone_ extends Expr { public function __construct(public Expr $expr, public ?Expr $with = null) {} }
 final class Throw_ extends Expr { public function __construct(public Expr $expr) {} }
 /** __CLASS__, __FUNCTION__, __METHOD__ — resolved from the compiler context */
 final class MagicConst extends Expr { public function __construct(public string $name, public ?string $resolved = null) {} }

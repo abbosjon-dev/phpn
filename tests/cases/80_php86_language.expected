@@ -1,0 +1,60 @@
+Parser Cannot modify readonly property RuleB::$className
+Lexer
+1 2 7
+Cannot modify readonly property Counter::$value
+Cannot unset readonly property Counter::$value
+int(2)
+int(1)
+enum(Suit::Hearts) (2) {
+  ["name"]=>
+  string(6) "Hearts"
+  ["red"]=>
+  bool(true)
+}
+enum(Plain::One)
+Suit Enum:string
+(
+    [name] => Spades
+    [red] =>
+)
+
+array(1) {
+  [0]=>
+  enum(Suit::Spades) (2) {
+    ["name"]=>
+    string(6) "Spades"
+    ["red"]=>
+    bool(false)
+  }
+}
+22
+int(123)
+int(1)
+string(11) "hello world"
+array(1) {
+  [0]=>
+  int(42)
+}
+int(999)
+bool(false)
+bool(false)
+int(42)
+312
+float(2.5)
+float(1.3)
+string(1) "c"
+string(1) "d"
+float(3.141592653589793)
+bool(true)
+clamp(): Argument #2 ($min) must be smaller than or equal to argument #3 ($max)
+clamp(): Argument #2 ($min) must not be NAN
+clamp(): Argument #3 ($max) must not be NAN
+3,2,1
+enum(SortDirection::Ascending)
+array(2) {
+  [0]=>
+  enum(SortDirection::Ascending)
+  [1]=>
+  enum(SortDirection::Descending)
+}
+bool(true)
