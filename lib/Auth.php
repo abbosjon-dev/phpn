@@ -690,8 +690,8 @@ final class Auth
         $user = class_exists($cls) ? $cls::where(self::$username, $login)->first() : throw new \RuntimeException("Auth::\$model: class $cls not found (app/Models/User.php)");
         $col = self::$password;
         $hash = $user === null ? '' : (string)$user->$col;
-        // a dummy hash for unknown users: the answer takes as long as for a wrong password
-        $ok = password_verify($password, $hash !== '' ? $hash : '$2y$10$LPiZzePKmwq2pON6kDZiFe7sm8GGl/22gTccI/6CLdfHHIDhnntjW');
+        // a dummy hash for unknown users: the answer takes as long as for a wrong password (PHP 8.4+ default cost 12)
+        $ok = password_verify($password, $hash !== '' ? $hash : '$2y$12$1GibrbKQjE/vSZO7ZMf/XuGErI30aYnk4ae9e2NmVJCl735eNejIO');
         if (!$ok || $user === null || $hash === '') {
             return null;
         }

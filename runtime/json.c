@@ -29,6 +29,8 @@ enum {
 };
 
 static int json_error; /* json_last_error() */
+/* PHP 8.6: where the last decoding error is (1-based line and column in characters; 0: no location) */
+static uint64_t json_err_line, json_err_col;
 
 static const char *json_msg(int code) {
     switch (code) {
@@ -46,6 +48,21 @@ static const char *json_msg(int code) {
     case JE_NON_BACKED_ENUM: return "Non-backed enums have no default serialization";
     default: return "Unknown error";
     }
+}
+
+/* the error message, with " near location L:C" after a decoding error (PHP 8.6) */
+static Value json_msg_loc(int code, uint64_t line, uint64_t col) {
+    if (!code || !line || !col) return phpn_str_cstr(json_msg(code));
+    char buf[160];
+    int n = snprintf(buf, sizeof buf, "%s near location %llu:%llu", json_msg(code), (unsigned long long)line, (unsigned long long)col);
+    return phpn_str(buf, (size_t)n);
+}
+
+__attribute__((noreturn)) static void json_throw_at(int code, uint64_t line, uint64_t col) {
+    Value args[2] = {json_msg_loc(code, line, col), phpn_int(code)};
+    Value ex = phpn_new(&cls_JsonException);
+    if (cls_JsonException.ctor) cls_JsonException.ctor(ex, &cls_JsonException, 2, args);
+    phpn_throw(ex);
 }
 
 __attribute__((noreturn)) static void json_throw(int code) {
@@ -506,6 +523,7 @@ PHPN_BUILTIN(json_encode) {
     je_value(&e, argv[0]);
     if (!(e.flags & J_THROW_ON_ERROR) || (e.flags & J_PARTIAL_OUTPUT_ON_ERROR)) {
         json_error = e.err;
+        json_err_line = json_err_col = 0;
         if (e.err && !(e.flags & J_PARTIAL_OUTPUT_ON_ERROR)) { phpn_free(e.o.b); return phpn_bool(false); }
     } else if (e.err) {
         phpn_free(e.o.b);
@@ -527,6 +545,7 @@ typedef struct { Value key, val; uint64_t h; } JMember;
 
 typedef struct {
     const unsigned char *p, *end;
+    const unsigned char *tok, *start; /* the start of the last token (where an error is reported) / of the input */
     int depth, max_depth;
     int64_t flags;
     bool assoc;
@@ -592,7 +611,7 @@ static __attribute__((noinline)) int jd_string(JD *j) {
             p += 8;
         }
         while (p < end && *p >= 0x20 && *p != '"' && *p != '\\' && *p < 0x80) p++;
-        if (p >= end) return jd_fail(j, JE_CTRL_CHAR); /* unterminated: the scanner sees the terminating NUL */
+        if (p >= end) return jd_fail(j, JE_SYNTAX); /* unterminated (PHP 8.6; a control character error before) */
     special:;
         unsigned c = *p;
         if (c == '"') break;
@@ -760,6 +779,7 @@ static int jd_lex(JD *j) {
     const unsigned char *p = j->p, *end = j->end;
     while (p < end && jd_ws(*p)) p++;
     j->p = p;
+    j->tok = p;
     if (p >= end) return TK_EOI;
     switch (*p) {
     case '{': j->p++; return TK_LBRACE;
@@ -774,8 +794,9 @@ static int jd_lex(JD *j) {
     case 't': if (end - p >= 4 && memcmp(p, "true", 4) == 0) { j->p += 4; j->tv = phpn_bool(true); return TK_VAL; } break;
     case 'f': if (end - p >= 5 && memcmp(p, "false", 5) == 0) { j->p += 5; j->tv = phpn_bool(false); return TK_VAL; } break;
     case 'n': if (end - p >= 4 && memcmp(p, "null", 4) == 0) { j->p += 4; j->tv = PHPN_NULL; return TK_VAL; } break;
-    case 0: return jd_fail(j, JE_CTRL_CHAR); /* a NUL byte before the end */
     }
+    if (*p < 0x20) return jd_fail(j, JE_CTRL_CHAR); /* e.g. a NUL byte before the end */
+    if (*p >= 0x80) return jd_fail(j, utf8_valid(p, end) ? JE_SYNTAX : JE_UTF8); /* outside a string */
     return jd_fail(j, JE_SYNTAX);
 }
 
@@ -792,6 +813,7 @@ static inline int jd_punct(JD *j, unsigned char c, int tk) {
     const unsigned char *p = j->p;
     while (p < j->end && jd_ws(*p)) p++;
     j->p = p;
+    j->tok = p;
     if (p < j->end && *p == c) { j->p = p + 1; return tk; }
     return jd_lex(j);
 }
@@ -802,6 +824,7 @@ static int jd_lex_key(JD *j, int *prev) {
     const unsigned char *p = j->p, *end = j->end;
     while (p < end && jd_ws(*p)) p++;
     j->p = p;
+    j->tok = p;
     j->th = 0;
     if (p >= end || *p != '"') { *prev = -1; return jd_lex(j); }
     const unsigned char *b = p + 1;
@@ -975,10 +998,26 @@ static Value jd_value(JD *j, int tk) {
     }
 }
 
+/* line and column (in characters, UTF-8 continuation bytes folded) of p, both 1-based, as PHP's scanner counts them:
+ * only "\n" ends a line ("\r" is plain whitespace; raw newlines can only be whitespace between tokens before p) */
+static void json_locate(const unsigned char *start, const unsigned char *p) {
+    uint64_t line = 1;
+    const unsigned char *ls = start;
+    for (const unsigned char *q = start; q < p; q++) {
+        if (*q == '\n') { line++; ls = q + 1; }
+    }
+    uint64_t col = 1;
+    for (const unsigned char *q = ls; q < p; q++)
+        if ((*q & 0xC0) != 0x80) col++;
+    json_err_line = line;
+    json_err_col = col;
+}
+
 /* parses s (not empty); *err is the error code (0: none) */
 static Value json_parse(Value s, int64_t flags, int depth, int *err) {
     JD *j = phpn_alloc(sizeof(JD)); /* scanned by the GC: holds the interned keys and the member stack */
     j->p = (const unsigned char *)s.s->data;
+    j->start = j->tok = j->p;
     j->end = j->p + s.len;
     j->max_depth = depth;
     j->flags = flags;
@@ -986,6 +1025,8 @@ static Value json_parse(Value s, int64_t flags, int depth, int *err) {
     Value v = jd_value(j, jd_lex(j));
     if (!j->err && jd_lex(j) != TK_EOI) jd_fail(j, JE_SYNTAX);
     *err = j->err;
+    if (*err) json_locate(j->start, j->tok);
+    else json_err_line = json_err_col = 0;
     if (j->st) phpn_free(j->st);
     phpn_free(j);
     return *err ? PHPN_NULL : v;
@@ -996,7 +1037,7 @@ PHPN_BUILTIN(json_decode) {
     Value s = argv[0].t == T_STRING ? argv[0] : phpn_to_str(argv[0]);
     int64_t flags = argc > 3 ? phpn_to_int(argv[3]) : 0;
     int64_t depth = argc > 2 ? phpn_to_int(argv[2]) : 512;
-    if (!(flags & J_THROW_ON_ERROR)) json_error = JE_NONE;
+    if (!(flags & J_THROW_ON_ERROR)) json_error = JE_NONE, json_err_line = json_err_col = 0;
     if (s.len == 0) {
         if (flags & J_THROW_ON_ERROR) json_throw(JE_SYNTAX);
         json_error = JE_SYNTAX;
@@ -1009,9 +1050,14 @@ PHPN_BUILTIN(json_decode) {
         else flags &= ~(int64_t)J_OBJECT_AS_ARRAY;
     }
     int err;
+    uint64_t line0 = json_err_line, col0 = json_err_col;
     Value v = json_parse(s, flags, (int)depth, &err);
-    if (err) {
-        if (flags & J_THROW_ON_ERROR) json_throw(err);
+    if (flags & J_THROW_ON_ERROR) { /* json_last_error() keeps describing the previous call */
+        uint64_t line = json_err_line, col = json_err_col;
+        json_err_line = line0;
+        json_err_col = col0;
+        if (err) json_throw_at(err, line, col);
+    } else if (err) {
         json_error = err;
     }
     return v;
@@ -1024,7 +1070,7 @@ PHPN_BUILTIN(json_validate) {
     int64_t flags = argc > 2 ? phpn_to_int(argv[2]) : 0;
     if (flags != 0 && flags != J_INVALID_UTF8_IGNORE)
         phpn_throwf(&cls_ValueError, "json_validate(): Argument #3 ($flags) must be a valid flag (allowed flags: JSON_INVALID_UTF8_IGNORE)");
-    if (s.len == 0) { json_error = JE_SYNTAX; return phpn_bool(false); }
+    if (s.len == 0) { json_error = JE_SYNTAX; json_err_line = json_err_col = 0; return phpn_bool(false); }
     json_error = JE_NONE;
     if (depth <= 0) phpn_throwf(&cls_ValueError, "json_validate(): Argument #2 ($depth) must be greater than 0");
     if (depth > 0x7FFFFFFF) phpn_throwf(&cls_ValueError, "json_validate(): Argument #2 ($depth) must be less than %d", 0x7FFFFFFF);
@@ -1035,4 +1081,4 @@ PHPN_BUILTIN(json_validate) {
 }
 
 PHPN_BUILTIN(json_last_error) { (void)self_; (void)argc; (void)argv; return phpn_int(json_error); }
-PHPN_BUILTIN(json_last_error_msg) { (void)self_; (void)argc; (void)argv; return phpn_str_cstr(json_msg(json_error)); }
+PHPN_BUILTIN(json_last_error_msg) { (void)self_; (void)argc; (void)argv; return json_msg_loc(json_error, json_err_line, json_err_col); }

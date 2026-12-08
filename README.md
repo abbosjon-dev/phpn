@@ -193,19 +193,20 @@ On Android/Windows, 4 tests are native-only (PostgreSQL/MySQL, servers with `for
 
 ## Performance
 
-Median wall time vs `php` 8.3 CLI on the same machine ([`bench/`](bench/run.php), 9 runs; >1× is faster than PHP).
+Median wall time vs `php` 8.6 CLI on the same machine ([`bench/`](bench/run.php), 7 runs; >1× is faster than PHP).
 Details, memory use and caveats: [Performance](docs/internals/performance.md).
 
 | Program | PHP + JIT | phpn (native, -O2) | phpn (wasm, node) |
 |---|---:|---:|---:|
-| fib (calls) | 2.6× | **4.7×** | 0.44× |
-| mandelbrot (float loops) | 2.2× | **4.6×** | 1.0× |
-| binary_trees (objects) | 1.5× | **2.5×** | 0.56× |
-| arrays | 1.1× | **1.8×** | 0.60× |
-| sqlite (PDO) | 1.1× | **1.2×** | 0.20× |
-| strings | 1.2× | **1.1×** | 0.51× |
-| regex | 0.96× | **0.97×** | 0.20× |
-| json | 1.0× | **1.3×** | 0.44× |
+| fib (calls) | 2.6× | **4.6×** | 1.4× |
+| mandelbrot (float loops) | 1.4× | **4.9×** | 2.4× |
+| binary_trees (objects) | 1.4× | **3.1×** | 1.4× |
+| orm (objects, large heap) | 1.0× | **2.0×** | 1.0× |
+| arrays | 1.1× | **1.7×** | 0.76× |
+| json | 1.0× | **1.7×** | 0.97× |
+| strings | 1.2× | **1.4×** | 0.81× |
+| regex | 1.1× | **1.1×** | 0.28× |
+| sqlite (PDO) | 0.92× | **0.83×** | 0.39× |
 
 ## Documentation
 

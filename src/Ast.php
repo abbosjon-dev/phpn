@@ -259,6 +259,8 @@ final class MethodDecl extends Node
     public ?string $hookProp = null;
     /** attributes phpn acts on: lowercase short name ('deprecated', 'nodiscard') => Arg[] */
     public array $attrs = [];
+    /** the trait that declares the method (copied into a class): closures in it are named after the trait */
+    public ?string $traitName = null;
     /** function &name() — compiled as a by-value return in package code, an error elsewhere */
     public bool $byRefReturn = false;
 

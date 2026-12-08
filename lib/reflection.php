@@ -298,6 +298,12 @@ class ReflectionProperty implements Stringable
         return $this->vis === self::IS_PROTECTED;
     }
 
+    /** PHP 8.4: a property the object has but its class does not declare */
+    public function isDynamic(): bool
+    {
+        return !property_exists($this->class, $this->name);
+    }
+
     public function getValue(?object $object = null): mixed
     {
         $o = $object ?? $this->object;
@@ -400,12 +406,12 @@ class ReflectionFunction extends ReflectionFunctionAbstract
 
     public function isClosure(): bool
     {
-        return $this->name === '{closure}';
+        return str_starts_with($this->name, '{closure');
     }
 
     public function isAnonymous(): bool
     {
-        return $this->name === '{closure}';
+        return str_starts_with($this->name, '{closure');
     }
 
     /** the class a closure is bound to is not recorded: always null */

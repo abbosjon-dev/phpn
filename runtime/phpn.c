@@ -43,12 +43,8 @@ Value phpn_argv_value(void) {
     return r;
 }
 
+/* PHP 8.6 names only the type of the unmatched value (earlier versions printed scalars) */
 void phpn_match_error(Value v) {
-    if (v.t == T_STRING) phpn_throwf(&cls_UnhandledMatchError, "Unhandled match case \"%.*s\"", (int)v.len, v.s->data);
-    if (v.t == T_INT || v.t == T_FLOAT || v.t == T_BOOL || v.t == T_NULL) {
-        Value s = v.t == T_BOOL ? phpn_str_cstr(v.i ? "true" : "false") : v.t == T_NULL ? phpn_str_cstr("NULL") : phpn_to_str(v);
-        phpn_throwf(&cls_UnhandledMatchError, "Unhandled match case %.*s", (int)s.len, s.s->data);
-    }
     phpn_throwf(&cls_UnhandledMatchError, "Unhandled match case of type %s", phpn_type_name(v));
 }
 
@@ -855,13 +851,14 @@ Value phpn_dim_assign_slow(Value *base, Value key, Value v, bool append) {
 }
 
 /* $weakMap[$obj][] = v, $weakMap[$obj]['k'] = v: PHP's WeakMap hands out the slot of the value (lib/weak.php keeps
-   the values in its private $values array, by object id) */
+   the values in its private $values array, by object id). PHP 8.6: a missing key is added first (null), as in an array */
 static Value *weakmap_slot(Value *base, Value key) {
     if (base->t != T_OBJECT || strcmp(base->o->cls->name, "WeakMap") != 0 || key.t != T_OBJECT) return NULL;
     Value *vals = phpn_prop_w(*base, "values", 6, NULL, base->o->cls);
     if (vals->t != T_ARRAY || !phpn_arr_lookup(vals->a, phpn_int(key.o->id))) {
-        aa_call(*base, "offsetGet", 1, &key); /* throws "Object ... not contained in WeakMap", as PHP does */
-        return NULL;
+        Value args[2] = {key, PHPN_NULL};
+        aa_call(*base, "offsetSet", 2, args);
+        vals = phpn_prop_w(*base, "values", 6, NULL, base->o->cls);
     }
     phpn_sep(vals);
     return phpn_arr_slot(vals->a, phpn_int(key.o->id));

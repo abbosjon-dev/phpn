@@ -1637,3 +1637,67 @@ function idn_to_utf8(string $domain, int $flags = IDNA_DEFAULT, int $variant = I
     }
     return __IntlIdn::process($domain, $flags, false, $idna_info);
 }
+
+/**
+ * PHP 8.5: Levenshtein distance counted in graphemes. Two graphemes are equal when they are canonically equivalent
+ * (PHP compares them with a root-locale collator at tertiary strength; $locale is accepted and ignored).
+ */
+function grapheme_levenshtein(string $string1, string $string2, int $insertion_cost = 1, int $replacement_cost = 1, int $deletion_cost = 1, string $locale = ''): int|false
+{
+    $names = [3 => 'insertion_cost', 4 => 'replacement_cost', 5 => 'deletion_cost'];
+    foreach ([3 => $insertion_cost, 4 => $replacement_cost, 5 => $deletion_cost] as $n => $c) {
+        if ($c <= 0 || $c > 1073741823) {
+            throw new ValueError("grapheme_levenshtein(): Argument #$n (\${$names[$n]}) must be greater than 0 and less than or equal to 1073741823");
+        }
+    }
+    if (strlen($string1) < strlen($string2) && $insertion_cost === $replacement_cost && $replacement_cost === $deletion_cost) {
+        [$string1, $string2] = [$string2, $string1];
+    }
+    $g1 = $string1 === '' ? [] : __IntlText::graphemes($string1);
+    $g2 = $string2 === '' ? [] : __IntlText::graphemes($string2);
+    if ($g1 === null || $g2 === null) {
+        __Intl::error(1, 'Error converting input string to UTF-16');
+        return false;
+    }
+    $n2 = count($g2);
+    if ($g1 === []) {
+        return $n2 * $insertion_cost;
+    }
+    if ($n2 === 0) {
+        return count($g1) * $deletion_cost;
+    }
+    $g2n = [];
+    foreach ($g2 as $g) {
+        $g2n[] = __IntlText::ascii($g) ? $g : (string)normalizer_normalize($g, Normalizer::FORM_D);
+    }
+    $p1 = [];
+    for ($i = 0; $i <= $n2; $i++) {
+        $p1[$i] = $i * $insertion_cost;
+    }
+    foreach ($g1 as $a) {
+        $a = __IntlText::ascii($a) ? $a : (string)normalizer_normalize($a, Normalizer::FORM_D);
+        $p2 = [$p1[0] + $deletion_cost];
+        for ($i = 0; $i < $n2; $i++) {
+            $c0 = $p1[$i] + ($a === $g2n[$i] ? 0 : $replacement_cost);
+            $c1 = $p1[$i + 1] + $deletion_cost;
+            $c2 = $p2[$i] + $insertion_cost;
+            $p2[$i + 1] = min($c0, $c1, $c2);
+        }
+        $p1 = $p2;
+    }
+    return $p1[$n2];
+}
+
+/** PHP 8.6: the string with its graphemes in reverse order (combining marks and emoji sequences stay intact) */
+function grapheme_strrev(string $string): string|false
+{
+    if ($string === '' || __IntlText::ascii($string)) {
+        return strrev($string);
+    }
+    $g = __IntlText::graphemes($string);
+    if ($g === null) {
+        __Intl::error(1, 'Error opening UTF-8 text');
+        return false;
+    }
+    return implode('', array_reverse($g));
+}

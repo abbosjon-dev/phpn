@@ -43,6 +43,11 @@ final class Scope
     public array $labels = [];
     public array $pendingGotos = [];
 
+    /** what a closure created here is named after (PHP 8.4: {closure:<where>:<line>}): "f()", "C::m()"; null: the file */
+    public ?string $where = null;
+    /** a closure's own name, {closure:<where>:<line>} (closures inside it are named after it) */
+    public ?string $closureName = null;
+
     public function __construct(public readonly string $kind, public readonly string $fnName)
     {
         $this->display = $fnName;
@@ -170,7 +175,7 @@ final class CodeGen
             $this->scope = new Scope('main', 'main');
             $info = $this->collectScope($program);
             foreach ($info['vars'] as $name => $_) {
-                $this->bindGlobal($name);
+                $this->bindGlobal($name, true);
             }
             foreach ($info['statics'] as $name => $_) {
                 $this->bindStatic($name, 'main');
@@ -351,10 +356,13 @@ final class CodeGen
                     return;
                 }
                 $prev = $this->classes[strtolower($node->name)] ?? null;
-                if ($prev && !str_contains($node->name, '\\')
+                $libDir = dirname(__DIR__, 2) . '/lib/';
+                if ($prev && (!str_contains($node->name, '\\') || str_starts_with($this->files[$prev->decl->fileIdx] ?? '', $libDir)
+                        || str_starts_with($this->files[$node->fileIdx] ?? '', $libDir))
                     && isset($this->lenientFiles[$node->fileIdx]) !== isset($this->lenientFiles[$prev->decl->fileIdx])) {
-                    // a package polyfill of a global class phpn provides itself (symfony/polyfill-intl-normalizer's
-                    // Normalizer stub): phpn's class is kept, as PHP with the extension loaded never loads the stub
+                    // a package polyfill of a class phpn provides itself (symfony/polyfill-intl-normalizer's Normalizer,
+                    // symfony/polyfill-time's Time\Duration stub): phpn's class is kept, as PHP that has it never loads
+                    // the stub
                     if (isset($this->lenientFiles[$node->fileIdx])) {
                         return;
                     }
@@ -622,12 +630,13 @@ final class CodeGen
     /** @var array<string, true> global variables used by reference (&) — boxed on the heap */
     private array $boxedGlobals = [];
 
-    private function bindGlobal(string $name): void
+    /** $rebind: the global scope itself (unset($x) there detaches $x from its references, see Unset_) */
+    private function bindGlobal(string $name, bool $rebind = false): void
     {
         $c = 'g_' . self::mangle($name);
         $this->globals[$name] = true;
         if (isset($this->boxedGlobals[$name])) {
-            $this->scope->vars[$name] = ['lv' => "(*$c)", 'ptr' => $c, 'local' => false, 'boxed' => true];
+            $this->scope->vars[$name] = ['lv' => "(*$c)", 'ptr' => $c, 'local' => false, 'boxed' => true, 'rebind' => $rebind];
             return;
         }
         $this->scope->vars[$name] = ['lv' => $c, 'ptr' => "&$c", 'local' => false];
@@ -637,7 +646,7 @@ final class CodeGen
     private function bindBoxed(string $name): string
     {
         $c = 'v_' . self::mangle($name);
-        $this->scope->vars[$name] = ['lv' => "(*$c)", 'ptr' => $c, 'local' => false, 'boxed' => true];
+        $this->scope->vars[$name] = ['lv' => "(*$c)", 'ptr' => $c, 'local' => false, 'boxed' => true, 'rebind' => true];
         return $c;
     }
 
@@ -724,7 +733,7 @@ final class CodeGen
     {
         $c = 'v_' . self::mangle($name);
         // a pointer to the caller's variable; `$x = &$other` re-points it, like a boxed variable
-        $this->scope->vars[$name] = ['lv' => "(*$c)", 'ptr' => $c, 'local' => false, 'boxed' => true];
+        $this->scope->vars[$name] = ['lv' => "(*$c)", 'ptr' => $c, 'local' => false, 'boxed' => true, 'rebind' => true];
         return $c;
     }
 
@@ -739,6 +748,7 @@ final class CodeGen
     {
         $cname = $this->fnCName($lc);
         $this->scope = new Scope('func', $fn->name);
+        $this->scope->where = $fn->name . '()';
         $this->tryStack = [];
         $this->includeStack = [];
         $this->loops = [];
@@ -788,7 +798,7 @@ final class CodeGen
             $this->out = array_values(array_filter($this->out, fn ($l) => !preg_match('/^\s*Value v_\w+ = PHPN_NULL;$/', $l)));
             $this->emit("return phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', PHPN_NULL, NULL, NULL);');
             $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
-            $this->genGeneratorBody($gb, $fn->params, $fn->body, null, false, false, [], $fn->name);
+            $this->genGeneratorBody($gb, $fn->params, $fn->body, null, false, false, [], $fn->name, $fn->name . '()');
             $this->genFunctionWrapper($lc, $fn, $cname);
             return;
         }
@@ -1376,7 +1386,11 @@ final class CodeGen
                 return;
             case $s instanceof A\Unset_:
                 foreach ($s->targets as $t) {
-                    if ($t instanceof A\Variable) {
+                    if ($t instanceof A\Variable && ($this->scope->vars[$t->name]['rebind'] ?? false) && !isset($this->scope->kinds[$t->name])) {
+                        // a reference variable: unset() breaks the link — the referenced value (another variable,
+                        // a property, an array element) keeps its value and $x gets a fresh slot
+                        $this->emit($this->var($t->name, 'ptr') . ' = phpn_box();');
+                    } elseif ($t instanceof A\Variable) {
                         $this->emit('phpn_assign(' . $this->var($t->name, 'ptr') . ', PHPN_NULL);');
                     } elseif ($t instanceof A\Index && $t->key !== null) {
                         $b = $t->base;
@@ -3121,7 +3135,10 @@ final class CodeGen
         }
         $id = ++$this->closureN;
         $cname = "cl_$id";
-        $this->fnParams[$cname] = ['{closure}', $c->params];
+        // PHP 8.4: {closure:<enclosing closure | function() | Class::method() | file>:<line>}
+        $where = $this->scope->closureName ?? $this->scope->where ?? ($this->files[$c->fileIdx] ?? $this->file);
+        $clName = '{closure:' . $where . ':' . $c->line . '}';
+        $this->fnParams[$cname] = [$clName, $c->params];
         $captures = $this->closureCaptures($c);
         $paramNames = array_map(fn (A\Param $p) => $p->name, $c->params);
         if ($c->isArrow) {
@@ -3150,12 +3167,13 @@ final class CodeGen
             $create = "phpn_closure_bound($cname, " . ($bindThis ? $outer->thisC : 'PHPN_NULL') . ', ' . ($outer->scopeExprC ?? "&{$outer->cls->cname}") . ', '
                 . ($outer->calledC ?? 'NULL') . ', ' . count($captures) . ', ' . $this->valueArray($capC) . ')';
         } else {
-            $create = "phpn_closure_new($cname, \"{closure}\", " . count($captures) . ', ' . $this->valueArray($capC) . ')';
+            $create = "phpn_closure_new($cname, " . $this->cStr($clName) . ', ' . count($captures) . ', ' . $this->valueArray($capC) . ')';
         }
 
         // generate the closure body as a separate C function
         $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack];
         $this->scope = new Scope('closure', "closure$id");
+        $this->scope->closureName = $clName;
         $this->scope->cls = $outer->cls;
         $this->scope->thisC = $bindThis ? 'self_->this_' : null;
         $this->scope->calledC = $outer->calledC !== null ? 'self_->called' : null;
@@ -3173,8 +3191,9 @@ final class CodeGen
         $this->out = [];
         $this->indent = 1;
         $this->emit('(void)self_;');
-        $this->emitFrame($c->ns !== '' ? $c->ns . '\\{closure}' : '{closure}', $outer->cls?->name(), $bindThis ? '->' : '::');
-        [$checks, $args] = $this->dynamicParams('{closure}', $c->params, false);
+        $this->emitFrame($clName, $outer->cls?->name(), $bindThis ? '->' : '::');
+        $errName = $outer->cls !== null ? $outer->cls->name() . '::' . $clName : $clName; // "C::{closure:...}(): Argument #1 ..."
+        [$checks, $args] = $this->dynamicParams($errName, $c->params, false);
         foreach (explode("\n", rtrim($checks)) as $line) {
             $this->out[] = $line;
         }
@@ -3187,8 +3206,8 @@ final class CodeGen
         }
         $this->emitVariadicRefWriteback($c->params);
         $this->scope->argvParams = $c->params;
-        $this->emitParamChecks($c->params, '{closure}', $c);
-        $this->setReturnType($c->returnType, '{closure}', $c);
+        $this->emitParamChecks($c->params, $errName, $c);
+        $this->setReturnType($c->returnType, $errName, $c);
         $closureBody = $c->isArrow ? [new A\Return_($c->arrowExpr)] : $c->body;
         if (self::containsYield($closureBody)) {
             $gb = "gbc_$id";
@@ -3199,7 +3218,7 @@ final class CodeGen
             $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
             $cls = $outer->cls;
             [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack] = $saved;
-            $this->genGeneratorBody($gb, $c->params, $closureBody, $cls, $bindThis, $outer->calledC !== null, $captures, '{closure}');
+            $this->genGeneratorBody($gb, $c->params, $closureBody, $cls, $bindThis, $outer->calledC !== null, $captures, $clName, null, $clName);
             return $create;
         }
         foreach ($captures as $i => $name) {

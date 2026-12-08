@@ -18,7 +18,7 @@ read-only token lists -> 200 [{"id":1,"user_id":1,"text":"ann secret"}]
 read-only token writes -> 403 {"error":"Forbidden","missing":"notes.write"}
 stored: name=phone hash=64 plain stored=no last_used=set
 tokens of ann: 3
-password hashes: $2y$10$+ $2y$10$-
+password hashes: $2y$12$+ $2y$12$-
 logout (ann) -> 204
 me after logout -> 401 {"error":"Unauthenticated"}
 read-only still works -> 200 {"user":{"id":1,"name":"Ann","email":"ann@example.com","is_admin":false},"via":"token","id":1}

@@ -1,12 +1,12 @@
 # Performance
 
 How fast is a phpn binary compared with running the same file with `php`? The suite in
-[`bench/`](https://github.com/abbosjon-dev/phpn/tree/main/bench) answers this with ten small programs.
-Short version: phpn is **4–5× faster on function calls and numeric loops**, **3–4× faster on objects and method
-calls**, about **1.4–1.8× faster on arrays and formatting**, and **about as fast as PHP (1.0–1.3×) on code that is
-mostly string, regex, JSON and SQLite work done by builtins and libraries**. Overall (geometric mean) phpn -O2 is
-**2.0× faster than PHP 8.3** and 1.5× faster than PHP with the tracing JIT. The WebAssembly build is slower than
-native PHP.
+[`bench/`](https://github.com/abbosjon-dev/phpn/tree/main/bench) answers this with eleven small programs.
+Short version: phpn is **4.5–5× faster on function calls and numeric loops**, **about 3× faster on objects and
+method calls**, about **1.4–2× faster on arrays, formatting, JSON and an ORM-like workload**, and **about as fast as
+PHP (0.8–1.4×) on code that is mostly string, regex and SQLite work done by builtins and libraries**. Overall
+(geometric mean) phpn -O2 is **2.0× faster than PHP 8.6** and 1.6× faster than PHP 8.6 with the tracing JIT. The
+WebAssembly build is slower than native PHP.
 
 ![Benchmark chart](../screenshots/bench.png)
 
@@ -71,16 +71,57 @@ produced identical output on all engines.
 
 | | |
 |---|---|
-| CPU | Intel Xeon @ 2.30 GHz, 4 vCPUs (KVM virtual machine, shared with other builds) |
+| CPU | Intel Xeon @ 2.10 GHz, 4 vCPUs (KVM virtual machine, shared with other builds) |
 | Memory | 15 GB |
 | OS | Linux 6.18 x86_64 (Ubuntu 24.04 userland) |
-| PHP | 8.3.6 NTS CLI, Zend OPcache 8.3.6 |
+| PHP | 8.6.0 NTS CLI built from source (`-O2`, default flags), OPcache with the tracing JIT |
 | C compiler | GCC 13.3.0 |
 | node / emscripten | node 22.23, emcc 7.0.1 |
 
 ## Results
 
-`php bench/run.php --runs 7 --chart` (December 2026, after the second performance round). Wall time, median of 7
+`php bench/run.php --runs 7 --chart` with PHP 8.6.0 as the reference (December 2026). Wall time, median of 7 runs
+(ratio vs PHP without JIT; >1 is faster than PHP). The VM was shared with other builds during this run, so the
+milliseconds are higher than in the PHP 8.3 run below; the ratios come from interleaved runs and are what to
+compare:
+
+| Program | PHP 8.6.0 | PHP + JIT | phpn -O2 | phpn -O3 | phpn wasm (node) |
+|---|---:|---:|---:|---:|---:|
+| fib | 716 ms | 272 ms (2.6×) | 154 ms (**4.6×**) | 133 ms (5.4×) | 502 ms (1.4×) |
+| mandelbrot | 489 ms | 344 ms (1.4×) | 99 ms (**4.9×**) | 108 ms (4.5×) | 205 ms (2.4×) |
+| oop | 528 ms | 247 ms (2.1×) | 170 ms (**3.1×**) | 160 ms (3.3×) | 657 ms (0.80×) |
+| binary_trees | 989 ms | 721 ms (1.4×) | 324 ms (**3.1×**) | 335 ms (3.0×) | 730 ms (1.4×) |
+| orm | 1758 ms | 1726 ms (1.0×) | 892 ms (**2.0×**) | 924 ms (1.9×) | 1715 ms (1.0×) |
+| arrays | 575 ms | 528 ms (1.1×) | 344 ms (**1.7×**) | 329 ms (1.7×) | 759 ms (0.76×) |
+| json | 583 ms | 580 ms (1.0×) | 351 ms (**1.7×**) | 300 ms (1.9×) | 600 ms (0.97×) |
+| format | 374 ms | 356 ms (1.1×) | 262 ms (**1.4×**) | 266 ms (1.4×) | 485 ms (0.77×) |
+| strings | 324 ms | 268 ms (1.2×) | 238 ms (**1.4×**) | 246 ms (1.3×) | 400 ms (0.81×) |
+| regex | 358 ms | 322 ms (1.1×) | 317 ms (**1.1×**) | 302 ms (1.2×) | 1291 ms (0.28×) |
+| sqlite | 458 ms | 500 ms (0.92×) | 555 ms (**0.83×**) | 476 ms (0.96×) | 1164 ms (0.39×) |
+| **geometric mean** | 1.0× | **1.29×** | **2.01×** | **2.09×** | **0.86×** |
+
+Peak RSS:
+
+| Program | PHP 8.6.0 | PHP + JIT | phpn -O2 | phpn -O3 | phpn wasm (node) |
+|---|---:|---:|---:|---:|---:|
+| fib | 31.4 MB | 35.0 MB | 3.1 MB | 3.1 MB | 46.3 MB |
+| mandelbrot | 31.1 MB | 35.0 MB | 3.1 MB | 3.2 MB | 47.5 MB |
+| binary_trees | 42.2 MB | 46.7 MB | 42.8 MB | 42.9 MB | 101.6 MB |
+| oop | 31.3 MB | 35.7 MB | 3.6 MB | 3.6 MB | 50.6 MB |
+| orm | 194.5 MB | 198.9 MB | 213.1 MB | 211.1 MB | 285.3 MB |
+| arrays | 67.0 MB | 71.3 MB | 83.9 MB | 84.2 MB | 172.9 MB |
+| format | 70.6 MB | 74.8 MB | 77.2 MB | 77.4 MB | 141.0 MB |
+| json | 146.6 MB | 150.8 MB | 197.7 MB | 197.1 MB | 215.7 MB |
+| strings | 148.0 MB | 152.1 MB | 102.6 MB | 102.8 MB | 151.5 MB |
+| regex | 167.2 MB | 171.4 MB | 216.8 MB | 216.9 MB | 335.8 MB |
+| sqlite | 34.8 MB | 39.0 MB | 50.2 MB | 50.4 MB | 180.1 MB |
+
+`sqlite` is the one program near or below 1× in this run; it was 1.3× in the PHP 8.3 run below and moves the most
+between runs (most of its time is in SQLite itself, the same C code for every engine).
+
+### Previous run: PHP 8.3.6
+
+`php bench/run.php --runs 7 --chart` with PHP 8.3.6 (December 2026, after the second performance round). Wall time, median of 7
 runs (ratio vs PHP without JIT; >1 is faster than PHP):
 
 | Program | PHP 8.3.6 | PHP + JIT | phpn -O2 | phpn -O3 | phpn wasm (node) |

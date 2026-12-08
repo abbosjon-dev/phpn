@@ -134,6 +134,27 @@ trait __DateTimeCommon
         return $d;
     }
 
+    /** PHP 8.4: a date in UTC (+00:00) from a Unix timestamp; a float keeps microseconds */
+    public static function createFromTimestamp(int|float $timestamp): static
+    {
+        if (is_float($timestamp) && (!is_finite($timestamp) || $timestamp >= 9.2233720368547758E18 || $timestamp < -9.2233720368547758E18)) {
+            throw new DateRangeError(static::class . '::createFromTimestamp(): Argument #1 ($timestamp) must be a finite number between '
+                . PHP_INT_MIN . ' and ' . PHP_INT_MAX . '.999999, ' . var_export($timestamp, true) . ' given');
+        }
+        $sec = is_int($timestamp) ? $timestamp : (int)floor($timestamp);
+        $usec = is_int($timestamp) ? 0 : (int)round(($timestamp - floor($timestamp)) * 1000000);
+        if ($usec >= 1000000) {
+            $sec++;
+            $usec -= 1000000;
+        }
+        $d = __new_without_ctor(static::class);
+        __dt_init($d, '@' . $sec, null);
+        if ($usec !== 0) {
+            __dt_set_ts($d, $sec, $usec);
+        }
+        return $d;
+    }
+
     public static function getLastErrors(): array|false
     {
         return __dt_last_errors();

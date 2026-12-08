@@ -14,6 +14,7 @@ declare(strict_types=1);
  *   php tests/run.php --skip 26_pdo_pg_mysql        # comma-separated list
  *   php tests/run.php --modes 'PHPN_GC=stw;PHPN_GC=generational PHPN_GC_STRESS=5'
  *                                                   # every test built once, run once per mode (environment assignments)
+ *   php tests/run.php --shard 2/4                   # every 4th test starting at the 2nd (to split long runs)
  *   php tests/run.php --db pgsql                    # the ORM tests ("phpn-test: db") on PostgreSQL
  *   php tests/run.php --db mysql                    # ... on MySQL / MariaDB
  *   php tests/run.php --db 'pgsql:host=…;dbname=…;user=…;password=…'   # another server (the database is emptied!)
@@ -23,8 +24,10 @@ declare(strict_types=1);
  * With --db, every test marked "phpn-test: db" runs with PHPN_TEST_DB set to the DSN on an emptied database and is
  * compared against <name>.<driver>.expected when that file exists, otherwise against <name>.expected
  * (on a macOS host, native target: <name>.macos.expected first when it exists).
+ * The reference PHP: $PHPN_PHP, else the newest /opt/php*\/bin/php, else php from PATH (tests/refphp.php).
  */
 
+require __DIR__ . '/refphp.php';
 $root = dirname(__DIR__);
 $args = array_slice($argv, 1);
 $target = 'native';
@@ -40,6 +43,11 @@ if (($i = array_search('--modes', $args, true)) !== false) {
 $skipList = [];
 if (($i = array_search('--skip', $args, true)) !== false) {
     $skipList = explode(',', $args[$i + 1]);
+    array_splice($args, $i, 2);
+}
+$shard = null; // --shard i/n: run every n-th test starting at the i-th (1-based), to split long runs
+if (($i = array_search('--shard', $args, true)) !== false) {
+    $shard = array_map('intval', explode('/', $args[$i + 1]));
     array_splice($args, $i, 2);
 }
 $testDb = null;
@@ -74,6 +82,43 @@ $targetFlag = $target === 'native' ? '' : ' --target ' . escapeshellarg($target)
 // tests: *.php (compared against PHP) and project folders (test.php or main.php + ui.txt) — compared against .expected
 $files = array_merge(glob(__DIR__ . '/cases/*.php'), glob(__DIR__ . '/cases/*/test.php'), glob(__DIR__ . '/cases/*/main.php'));
 usort($files, fn ($a, $b) => strcmp(testName($a), testName($b)));
+
+/**
+ * Lint: a test whose output depends on unseeded randomness is flaky. rand(), mt_rand(), shuffle(), str_shuffle() and
+ * array_rand() need mt_srand()/srand() in the same file; random_int(), lcg_value() and a Random\Randomizer without a
+ * seeded engine cannot be seeded at all. A line whose output does not depend on the values (a range check, say)
+ * opts out with a "random-ok" comment. Returns "file:line: message" for each finding.
+ */
+function lintRandomness(string $dir): array
+{
+    $found = [];
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS));
+    foreach ($it as $f) {
+        if ($f->getExtension() !== 'php') {
+            continue;
+        }
+        $src = file_get_contents($f->getPathname());
+        $seeded = (bool)preg_match('/\b(mt_)?srand\s*\(/', $src);
+        foreach (explode("\n", $src) as $n => $line) {
+            if (str_contains($line, 'random-ok') || preg_match('~^\s*(//|\*|#)~', $line)) {
+                continue;
+            }
+            $why = null;
+            if (!$seeded && preg_match('/(?<![\w>:$\\\\])(rand|mt_rand|shuffle|str_shuffle|array_rand)\s*\(/', $line, $m)) {
+                $why = "$m[1]() without mt_srand() in the file";
+            } elseif (preg_match('/(?<![\w>:$\\\\])(random_int|lcg_value)\s*\(/', $line, $m)) {
+                $why = "$m[1]() cannot be seeded";
+            } elseif (preg_match('/new\s+\\\\?(Random\\\\)?Randomizer\s*\(\s*(\)|new\s+\\\\?(Random\\\\)?(Engine\\\\)?(Secure|Mt19937\s*\(\s*\)|PcgOneseq128XslRr64\s*\(\s*\)|Xoshiro256StarStar\s*\(\s*\)))/', $line)) {
+                $why = 'a Randomizer without a seeded engine';
+            }
+            if ($why !== null) {
+                $found[] = substr($f->getPathname(), strlen(dirname($dir, 2)) + 1) . ':' . ($n + 1) . ": $why (seed it, or mark the line random-ok when the output does not depend on it)";
+            }
+        }
+    }
+    sort($found);
+    return $found;
+}
 
 /** --db: drops everything in the test database (real PHP's PDO), so every test starts from an empty one */
 function resetTestDb(string $dsn): void
@@ -122,7 +167,7 @@ function startServer(string $router, string $prefix, ?string $bin = null, array 
         $env['PHPN_TEST_SERVER_RUNNER'] = json_encode($runner);
         $env['WINEDEBUG'] = '-all';
     }
-    $proc = proc_open([PHP_BINARY, __DIR__ . '/serve.php', (string)$port, $router, $flag, (string)$cport],
+    $proc = proc_open([phpnRefPhp(), __DIR__ . '/serve.php', (string)$port, $router, $flag, (string)$cport],
         [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, dirname($router), $env);
     foreach ([$port, $cport] as $p) {
         for ($i = 0; $i < ($bin !== null ? 600 : 100); $i++) { // a compiled server under wine / qemu starts slowly
@@ -147,6 +192,15 @@ $tmp = sys_get_temp_dir() . '/phpn-tests-' . getmypid();
 @mkdir($tmp);
 
 $pass = $fail = $skip = 0;
+if ($filter === '' && ($shard === null || $shard[0] === 1)) { // a full run, or the first shard of one
+    foreach (lintRandomness(__DIR__ . '/cases') as $msg) {
+        echo "FAIL lint: $msg\n";
+        $fail++;
+    }
+}
+if ($shard !== null) {
+    $files = array_values(array_filter($files, fn ($k) => $k % $shard[1] === $shard[0] - 1, ARRAY_FILTER_USE_KEY));
+}
 foreach ($files as $file) {
     $name = testName($file);
     $uiScript = basename($file) === 'main.php' && is_file(dirname($file) . '/ui.txt') ? dirname($file) . '/ui.txt' : null;
@@ -184,7 +238,7 @@ foreach ($files as $file) {
         $expected = file(__DIR__ . "/cases/$name.expected", FILE_IGNORE_NEW_LINES);
         $expCode = 0;
     } else {
-        exec('php -d xdebug.mode=off -d display_errors=stderr '. escapeshellarg($file) . ' 2>/dev/null', $expected, $expCode);
+        exec(escapeshellarg(phpnRefPhp()) . ' -d xdebug.mode=off -d display_errors=stderr '. escapeshellarg($file) . ' 2>/dev/null', $expected, $expCode);
     }
     $bin = "$tmp/$name$exe";
     $uiFlag = $uiScript !== null ? ' --ui headless' : '';

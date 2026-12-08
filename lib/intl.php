@@ -2628,3 +2628,9 @@ function locale_accept_from_http(string $header): string|false
 {
     return Locale::acceptFromHttp($header);
 }
+
+/** PHP 8.5 */
+function locale_is_right_to_left(string $locale): bool
+{
+    return Locale::isRightToLeft($locale);
+}

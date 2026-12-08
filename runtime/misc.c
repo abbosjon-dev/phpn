@@ -326,7 +326,7 @@ PHPN_BUILTIN(get_class_vars) {
     (void)self_; (void)argc;
     Value n = S(ARG(0));
     PClass *c = phpn_class_lookup(n.s->data, n.len, false);
-    if (!c) phpn_throwf(&cls_TypeError, "get_class_vars(): Argument #1 ($class) must be a valid class name, %.*s given", (int)n.len, n.s->data);
+    if (!c) phpn_throwf(&cls_TypeError, "get_class_vars(): Argument #1 ($class) must be a valid class name, \"%.*s\" given", (int)n.len, n.s->data);
     Value r = phpn_arr(8);
     /* a scratch object: init_props may find the class from the property array (interpreted classes) */
     PObj *tmp = phpn_alloc(sizeof(PObj) + sizeof(Value) * (size_t)(c->n_props ? c->n_props : 1));
@@ -363,7 +363,7 @@ PHPN_BUILTIN(opendir) {
     DIR *d = opendir(path);
     if (!d) {
         char b[512];
-        snprintf(b, sizeof b, "opendir(%s): Failed to open directory: No such file or directory", path);
+        snprintf(b, sizeof b, "opendir(): Failed to open directory: No such file or directory");
         warn_caller(b);
         return FALSE_V;
     }

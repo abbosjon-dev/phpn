@@ -143,7 +143,7 @@ PHPN_BUILTIN(fopen) {
         fp = fopen(path, mode);
     }
     if (!fp) {
-        phpn_warn("fopen(%s): Failed to open stream: %s", path, strerror(errno));
+        phpn_warn("fopen(): Failed to open stream: %s", strerror(errno));
         return FALSE_V;
     }
     Value r = phpn_res_new(fp, false);
@@ -337,7 +337,7 @@ PHPN_BUILTIN(file_get_contents) {
     char *path = cstr(ARG(0));
     FILE *fp = strcmp(path, "php://stdin") == 0 ? stdin : fopen(path, "rb");
     if (!fp) {
-        phpn_warn("file_get_contents(%s): Failed to open stream: %s", path, strerror(errno));
+        phpn_warn("file_get_contents(): Failed to open stream: %s", strerror(errno));
         return FALSE_V;
     }
     Value out = phpn_str("", 0);
@@ -354,7 +354,7 @@ PHPN_BUILTIN(file_put_contents) {
     int64_t flags = HAS(2) ? phpn_to_int(ARG(2)) : 0;
     FILE *fp = fopen(path, (flags & 8) ? "ab" : "wb");
     if (!fp) {
-        phpn_warn("file_put_contents(%s): Failed to open stream: %s", path, strerror(errno));
+        phpn_warn("file_put_contents(): Failed to open stream: %s", strerror(errno));
         return FALSE_V;
     }
     Value data = ARG(1);
@@ -434,7 +434,7 @@ PHPN_BUILTIN(unlink) {
         rc = unlink(p);
     }
 #endif
-    if (rc != 0) { phpn_warn("unlink(%s): %s", p, strerror(errno)); return FALSE_V; }
+    if (rc != 0) { phpn_warn("unlink(): %s", strerror(errno)); return FALSE_V; }
     return phpn_bool(true);
 }
 PHPN_BUILTIN(rename) { (void)self_; (void)argc; return phpn_bool(rename(cstr(ARG(0)), cstr(ARG(1))) == 0); }
@@ -457,9 +457,11 @@ static int cmpstr(const void *a, const void *b) { return strcmp(*(char *const *)
 
 PHPN_BUILTIN(scandir) {
     (void)self_;
+    if (HAS(1) && (uint64_t)phpn_to_int(ARG(1)) > 2)
+        phpn_throwf(&cls_ValueError, "scandir(): Argument #2 ($sorting_order) must be one of the SCANDIR_SORT_ASCENDING, SCANDIR_SORT_DESCENDING, or SCANDIR_SORT_NONE constants");
     char *path = cstr(ARG(0));
     DIR *d = opendir(path);
-    if (!d) { phpn_warn("scandir(%s): Failed to open directory: %s", path, strerror(errno)); return FALSE_V; }
+    if (!d) { int en = errno; phpn_warn("scandir(): Failed to open directory: %s", strerror(en)); phpn_warn("scandir(): (errno %d): %s", en, strerror(en)); return FALSE_V; }
     char **names = NULL;
     size_t n = 0, cap = 0;
     struct dirent *de;
@@ -561,8 +563,11 @@ PHPN_BUILTIN(tempnam) {
 }
 
 PHPN_BUILTIN(pathinfo) {
-    (void)self_; (void)argc;
+    (void)self_;
     Value p = S(ARG(0));
+    int64_t opt = HAS(1) ? phpn_to_int(ARG(1)) : 15;
+    if (opt < 1 || opt > 15) phpn_throwf(&cls_ValueError, "pathinfo(): Argument #2 ($flags) must be one of the PATHINFO_* constants");
+    if (opt < 15 && (opt & (opt - 1))) phpn_throwf(&cls_ValueError, "pathinfo(): Argument #2 ($flags) must be only one of the PATHINFO_* constants");
     const char *d = p.s->data;
     int64_t n = p.len;
     Value r = phpn_arr(4);
@@ -572,11 +577,15 @@ PHPN_BUILTIN(pathinfo) {
     else phpn_arr_set(r.a, phpn_str_cstr("dirname"), phpn_str(".", 1));
     Value base = phpn_str(d + slash + 1, (size_t)(n - slash - 1));
     phpn_arr_set(r.a, phpn_str_cstr("basename"), base);
-    int64_t dot = base.len - 1;
+    int64_t dot = (int64_t)base.len - 1;
     while (dot >= 0 && base.s->data[dot] != '.') dot--;
     if (dot >= 0) phpn_arr_set(r.a, phpn_str_cstr("extension"), phpn_str(base.s->data + dot + 1, base.len - (size_t)dot - 1));
     phpn_arr_set(r.a, phpn_str_cstr("filename"), dot >= 0 ? phpn_str(base.s->data, (size_t)dot) : base);
-    return r;
+    if (opt == 15) return r;
+    /* one part: that string, "" when the path has none */
+    static const char *const part[] = {"dirname", "basename", "extension", "filename"};
+    Value *v = phpn_arr_lookup(r.a, phpn_str_cstr(part[opt == 1 ? 0 : opt == 2 ? 1 : opt == 4 ? 2 : 3]));
+    return v ? *v : phpn_str("", 0);
 }
 
 PHPN_BUILTIN(getenv) {
@@ -1697,7 +1706,7 @@ static Value str_to_base(Value s, int base) {
         else if (c >= 'a' && c <= 'z') d = c - 'a' + 10;
         else continue;
         if (d >= base) continue;
-        if (!overflow && (__builtin_mul_overflow(iacc, base, &iacc) || __builtin_add_overflow(iacc, d, &iacc))) overflow = true;
+        if (!overflow && (__builtin_mul_overflow(iacc, base, &iacc) || __builtin_add_overflow(iacc, d, &iacc))) { overflow = true; phpn_error(8, "Input number is larger than PHP_INT_MAX, precision has been lost in conversion"); }
         acc = acc * base + d;
     }
     return overflow ? phpn_float(acc) : phpn_int(iacc);
@@ -2748,7 +2757,9 @@ PHPN_BUILTIN(array_merge_recursive) {
 PHPN_BUILTIN(array_change_key_case) {
     (void)self_;
     PArr *a = arr_arg(ARG(0), "array_change_key_case", 1).a;
-    bool upper = argc > 1 && phpn_to_int(ARG(1)) == 1;
+    int64_t mode = argc > 1 ? phpn_to_int(ARG(1)) : 0;
+    if (mode != 0 && mode != 1) phpn_throwf(&cls_ValueError, "array_change_key_case(): Argument #2 ($case) must be either CASE_LOWER or CASE_UPPER");
+    bool upper = mode == 1;
     Value r = phpn_arr(a->count);
     FOREACH(a, e) {
         Value k = e->key;
@@ -2838,6 +2849,21 @@ PHPN_BUILTIN(array_find) { (void)self_; return find_impl(argc, argv, 0, "array_f
 PHPN_BUILTIN(array_find_key) { (void)self_; return find_impl(argc, argv, 1, "array_find_key"); }
 PHPN_BUILTIN(array_any) { (void)self_; return find_impl(argc, argv, 2, "array_any"); }
 PHPN_BUILTIN(array_all) { (void)self_; return find_impl(argc, argv, 3, "array_all"); }
+
+/* array_first() / array_last() (PHP 8.5): the first / last value, null for an empty array */
+PHPN_BUILTIN(array_first) {
+    (void)self_; (void)argc;
+    if (ARG(0).t != T_ARRAY) phpn_throwf(&cls_TypeError, "array_first(): Argument #1 ($array) must be of type array, %s given", phpn_type_name(ARG(0)));
+    FOREACH(ARG(0).a, e) return phpn_copy(e->val);
+    return PHPN_NULL;
+}
+PHPN_BUILTIN(array_last) {
+    (void)self_; (void)argc;
+    if (ARG(0).t != T_ARRAY) phpn_throwf(&cls_TypeError, "array_last(): Argument #1 ($array) must be of type array, %s given", phpn_type_name(ARG(0)));
+    PArr *a = ARG(0).a;
+    for (int64_t i = (int64_t)a->used - 1; i >= 0; i--) if (a->e[i].key.t != T_UNDEF) return phpn_copy(a->e[i].val);
+    return PHPN_NULL;
+}
 
 /* natsort / natcasesort: keys are kept */
 static int nat_ci;
@@ -2957,6 +2983,19 @@ PHPN_BUILTIN(atanh) { (void)self_; (void)argc; return phpn_float(atanh(phpn_to_f
 PHPN_BUILTIN(log1p) { (void)self_; (void)argc; return phpn_float(log1p(phpn_to_float(ARG(0)))); }
 PHPN_BUILTIN(expm1) { (void)self_; (void)argc; return phpn_float(expm1(phpn_to_float(ARG(0)))); }
 PHPN_BUILTIN(fdiv) { (void)self_; (void)argc; return phpn_float(phpn_to_float(ARG(0)) / phpn_to_float(ARG(1))); }
+/* clamp() (PHP 8.6): $value limited to [$min, $max] with PHP's comparison (any types) */
+PHPN_BUILTIN(clamp) {
+    (void)self_; (void)argc;
+    Value v = ARG(0), lo = ARG(1), hi = ARG(2);
+    if (lo.t == T_FLOAT && isnan(lo.f)) phpn_throwf(&cls_ValueError, "clamp(): Argument #2 ($min) must not be NAN");
+    if (hi.t == T_FLOAT && isnan(hi.f)) phpn_throwf(&cls_ValueError, "clamp(): Argument #3 ($max) must not be NAN");
+    if (phpn_cmp(hi, lo) < 0) phpn_throwf(&cls_ValueError, "clamp(): Argument #2 ($min) must be smaller than or equal to argument #3 ($max)");
+    if (phpn_cmp(hi, v) < 0) return phpn_copy(hi);
+    if (phpn_cmp(v, lo) < 0) return phpn_copy(lo);
+    return phpn_copy(v);
+}
+/* fpow() (PHP 8.4): IEEE 754 power, always a float (pow(0, -1) is INF, no DivisionByZeroError) */
+PHPN_BUILTIN(fpow) { (void)self_; (void)argc; return phpn_float(pow(phpn_to_float(ARG(0)), phpn_to_float(ARG(1)))); }
 PHPN_BUILTIN(lcg_value) { (void)self_; (void)argc; (void)argv; uint64_t r; phpn_os_random(&r, sizeof r); return phpn_float((double)(r >> 11) / 9007199254740992.0); }
 
 /* ===================== more UTF-8 (mb_*) ===================== */
@@ -3824,7 +3863,7 @@ Value phpn_include_dyn(Value path, int kind, const char *from, PhpnScope *sc) {
         return phpn_bool(false);
     }
     if (p.len == 0) phpn_warn("%s(): Filename cannot be empty", fn);
-    else phpn_warn("%s(%.*s): Failed to open stream: No such file or directory", fn, (int)p.len, p.s->data);
+    else phpn_warn("%s(): Failed to open stream: No such file or directory", fn);
     if (kind >= 2) phpn_throwf(&cls_Error, "Failed opening required '%.*s' (include_path='.:/usr/share/php')", (int)p.len, p.s->data);
     phpn_warn("%s(): Failed opening '%.*s' for inclusion (include_path='.:/usr/share/php')", fn, (int)p.len, p.s->data);
     return phpn_bool(false);

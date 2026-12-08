@@ -19,10 +19,15 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2 # runs the phpn compiler
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl
+          coverage: none
+          ini-values: memory_limit=-1
       - name: Dependencies
         run: |
-          brew install php@8.3 xcodegen
-          echo "$(brew --prefix php@8.3)/bin" >> "$GITHUB_PATH"
+          brew install xcodegen
       - name: Export the Xcode project (--release)
         run: |
           curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz

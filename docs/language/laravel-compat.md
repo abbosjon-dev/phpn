@@ -7,7 +7,8 @@ how it was checked, and what does not work yet. It is not support for `laravel/f
 `Illuminate\Foundation\Application`, service providers, Artisan, queues and sessions are not built).
 
 Every row marked as working is checked by `php tests/packages.php`, which installs the components, builds the programs
-in `tests/packages/laravel/` and `tests/packages/laravel-app/` with phpn and compares their output with PHP 8.3's.
+in `tests/packages/laravel/` and `tests/packages/laravel-app/` with phpn and compares their output with the reference
+PHP's (PHP 8.6 in CI).
 
 ## Support matrix
 

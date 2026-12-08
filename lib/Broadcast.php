@@ -342,6 +342,11 @@ final class PusherServer
         if ($first) {
             self::addMember($ch, $uid, $info, Hub::$node, $sid);
         }
+        // the other workers hear of the member before the client does: whatever the client (or someone it tells)
+        // does next reaches a worker that already has the datagram queued (unsubscribe() reads it first)
+        if ($first) {
+            Hub::publish(['t' => 'join', 'n' => Hub::$node, 'ch' => $ch, 'u' => $uid, 'i' => $info]);
+        }
         $ids = [];
         $hash = [];
         foreach (self::$members[$ch] ?? [] as $k => $m) {
@@ -350,9 +355,6 @@ final class PusherServer
         }
         self::frame($ws, 'pusher_internal:subscription_succeeded', $ch,
             json_encode(['presence' => ['ids' => $ids, 'hash' => (object)$hash, 'count' => count($ids)]], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
-        if ($first) {
-            Hub::publish(['t' => 'join', 'n' => Hub::$node, 'ch' => $ch, 'u' => $uid, 'i' => $info]);
-        }
     }
 
     private static function unsubscribe(string $sid, string $ch): void
@@ -371,6 +373,9 @@ final class PusherServer
                 unset(self::$local[$ch]);
             }
             if (!self::hasLocalUser($ch, $uid)) {
+                // the user's last socket here: first take in the joins other workers sent meanwhile (the same user in
+                // another tab, on another worker), or member_removed would go out for a user who is still there
+                self::receive();
                 self::removeMember($ch, $uid, Hub::$node);
                 Hub::publish(['t' => 'leave', 'n' => Hub::$node, 'ch' => $ch, 'u' => $uid]);
             }

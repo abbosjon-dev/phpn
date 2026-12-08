@@ -172,7 +172,7 @@ foreach (['sinh', 'cosh', 'tanh', 'asinh', 'atanh', 'log1p', 'expm1'] as $fn) {
 }
 printf("acosh %.10f\n", acosh(1.5));
 var_dump(fdiv(1, 0), fdiv(-1, 0), is_nan(fdiv(0, 0)), fdiv(10, 4), getrandmax(), doubleval("1.5"), M_PI_2, M_SQRT1_2, M_LN2, PHP_VERSION_ID >= 80000);
-$r = lcg_value();
+$r = lcg_value(); // random-ok: range check below
 var_dump($r >= 0 && $r < 1);
 
 echo "-- mb_*\n";
