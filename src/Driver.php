@@ -165,6 +165,8 @@ final class Driver
             'lib' => ['lib/spl_file.php'], 'requires' => ['spl_ds']],
         'stream_filter' => ['title' => 'stream filters', 'detect' => '/\\b(stream_filter_\\w+|stream_bucket_\\w+|php_user_filter|stream_get_filters)\\b/',
             'lib' => ['lib/stream_filter.php']],
+        // PHP 8.6 standard enum SortDirection (lib/enums.php)
+        'enums' => ['title' => 'standard enums (SortDirection)', 'detect' => '/\\bSortDirection\\b/', 'lib' => ['lib/enums.php']],
         'weak' => ['title' => 'WeakMap / WeakReference', 'detect' => '/\\bWeak(Map|Reference)\\b/', 'lib' => ['lib/weak.php']],
         'fiber' => ['title' => 'Fiber (getCurrent() only)', 'detect' => '/\\bFiber(Error)?\\b/', 'lib' => ['lib/fiber.php']],
         'reflection' => ['title' => 'Reflection (subset)', 'detect' => '/\\bReflection(Class|Object|Property|Exception|Reference|Function|Parameter|Method|NamedType|UnionType|Type|Attribute)\\b/', 'lib' => ['lib/reflection.php']],

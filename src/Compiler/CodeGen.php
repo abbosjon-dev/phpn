@@ -68,6 +68,8 @@ final class CodeGen
     private array $functions = [];
     /** @var array<string, string> constant name => C global */
     private array $userConsts = [];
+    /** @var array<string, string> constant name => #[\Deprecated] message */
+    private array $deprecatedConsts = [];
     /** the program looks constants up by a name computed at run time (define()/defined()/constant() with an expression) */
     private bool $dynConsts = false;
     /** @var array<string, int> */
@@ -368,6 +370,9 @@ final class CodeGen
             if ($node instanceof A\ConstDecl) {
                 foreach ($node->consts as [$name, $_]) {
                     $this->declareConst($name, $node);
+                    if (($msg = $this->deprecatedMsg($node->attrs, "Constant $name")) !== null) {
+                        $this->deprecatedConsts[$name] = $msg;
+                    }
                 }
             }
             if ($node instanceof A\Call && (strtolower(ltrim($node->name, '\\')) === 'define' || $node->fallback === 'define')
@@ -396,6 +401,113 @@ final class CodeGen
             }
         };
         $walk($program);
+    }
+
+    /** a partial application (PHP 8.6) whose argument count cannot fit the function: PHP's ArgumentCountError message */
+    private function pfaArgError(A\Expr $call): ?string
+    {
+        if (!$call instanceof A\Call || !is_string($call->name)) {
+            return null;
+        }
+        $given = 0;
+        $rest = false;
+        foreach ($call->args as $a) {
+            if ($a->value instanceof A\Placeholder && $a->value->variadic) {
+                $rest = true;
+            } elseif ($a->name === null && !$a->unpack) {
+                $given++;
+            } else {
+                return null; // named arguments: checked when called
+            }
+        }
+        $lc = strtolower(ltrim($call->name, '\\'));
+        $fn = $this->functions[$lc] ?? ($call->fallback !== null ? $this->functions[strtolower($call->fallback)] ?? null : null);
+        if ($fn !== null) {
+            $name = ltrim($fn->name, '\\');
+            $min = 0;
+            $max = 0;
+            foreach ($fn->params as $p) {
+                if ($p->variadic) {
+                    $max = -1;
+                    break;
+                }
+                $max++;
+                if ($p->default === null) {
+                    $min = $max;
+                }
+            }
+        } else {
+            $b = Builtins::FUNCS[$lc] ?? (($call->fallback !== null) ? Builtins::FUNCS[strtolower($call->fallback)] ?? null : null);
+            if ($b === null) {
+                return null;
+            }
+            $name = $call->fallback !== null && !isset(Builtins::FUNCS[$lc]) ? $call->fallback : ltrim($call->name, '\\');
+            [$min, $max] = $b;
+        }
+        $what = null;
+        if ($max >= 0 && $given > $max) {
+            $what = ($min === $max ? 'exactly' : 'at most') . " $max";
+        } elseif (!$rest && $given < $min) {
+            $what = ($min === $max ? 'exactly' : 'at least') . " $min";
+        }
+        return $what === null ? null
+            : "Partial application of $name() expects $what argument" . (str_ends_with($what, ' 1') ? '' : 's') . ", $given given";
+    }
+
+    /** literal string argument of an attribute: by name, or at a position */
+    private static function attrArg(array $args, string $name, int $pos): ?string
+    {
+        foreach ($args as $i => $a) {
+            if ($a->name === $name || ($a->name === null && $i === $pos)) {
+                return $a->value instanceof A\StrLit ? $a->value->value : null;
+            }
+        }
+        return null;
+    }
+
+    /** E_USER_DEPRECATED message of a #[\Deprecated] declaration ($what: "Function foo()", "Constant X", ...) */
+    private function deprecatedMsg(array $attrs, string $what): ?string
+    {
+        if (!isset($attrs['deprecated'])) {
+            return null;
+        }
+        $args = $attrs['deprecated'];
+        $since = self::attrArg($args, 'since', 1);
+        $msg = self::attrArg($args, 'message', 0);
+        return "$what is deprecated" . ($since !== null && $since !== '' ? " since $since" : '')
+            . ($msg !== null && $msg !== '' ? ", $msg" : '');
+    }
+
+    /** the #[\NoDiscard] warning for a call whose result a statement throws away (null: none) */
+    private function noDiscardMsg(A\Expr $e): ?string
+    {
+        $attrs = null;
+        if ($e instanceof A\Call && is_string($e->name)) {
+            $fn = $this->functions[strtolower(ltrim($e->name, '\\'))]
+                ?? ($e->fallback !== null ? $this->functions[strtolower($e->fallback)] ?? null : null);
+            if ($fn !== null) {
+                $attrs = $fn->attrs;
+                $what = 'function ' . ltrim($fn->name, '\\') . '()';
+            }
+        } elseif (($e instanceof A\MethodCall || $e instanceof A\StaticCall) && is_string($e->name)) {
+            $cls = null;
+            if ($e instanceof A\MethodCall) {
+                $cls = $this->receiverClass($e->obj);
+            } elseif (is_string($e->class)) {
+                $cls = $this->resolveClassName($e->class, $e);
+            }
+            $mi = $cls?->methods[strtolower($e->name)] ?? null;
+            if ($mi !== null) {
+                $attrs = $mi['node']->attrs;
+                $what = 'method ' . $mi['decl']->name() . '::' . $mi['node']->name . '()';
+            }
+        }
+        if (!isset($attrs['nodiscard'])) {
+            return null;
+        }
+        $msg = self::attrArg($attrs['nodiscard'], 'message', 0);
+        return "The return value of $what should either be used or intentionally ignored by casting it as (void)"
+            . ($msg !== null && $msg !== '' ? ", $msg" : '');
     }
 
     private function declareConst(string $name, A\Node $node, bool $define = false): void
@@ -661,6 +773,7 @@ final class CodeGen
             $this->emit($this->declLine($c));
         }
         $this->emitFrame($fn->name);
+        $this->emitDeprecated($fn->attrs, 'Function ' . ltrim($fn->name, '\\') . '()');
         $this->emitParamChecks($fn->params, $fn->name, $fn);
         $this->typedParamsEnd($typedParams);
         $this->setReturnType($fn->returnType, $fn->name, $fn);
@@ -734,6 +847,7 @@ final class CodeGen
         $this->out = [];
         $this->indent = 1;
         $this->emitFrame($fn->name);
+        $this->emitDeprecated($fn->attrs, 'Function ' . ltrim($fn->name, '\\') . '()');
         [$checks, $args] = $this->dynamicParams($fn->name, $fn->params, true);
         foreach (explode("\n", rtrim($checks)) as $line) {
             $this->out[] = $line;
@@ -935,6 +1049,20 @@ final class CodeGen
         $walk = function (mixed $n) use (&$walk, &$bad): void {
             if (is_array($n)) {
                 array_walk($n, $walk);
+                return;
+            }
+            // PHP 8.5: static closures and first-class callables of named functions/methods
+            if ($n instanceof A\Closure && !$n->isArrow && $n->pfa === null) {
+                if (!$n->isStatic) {
+                    $this->error('Closures in constant expressions must be static', $n);
+                }
+                if ($n->uses) {
+                    $this->error('Cannot use(...) variables in constant expression', $n);
+                }
+                return;
+            }
+            if ($n instanceof A\FirstClassCallable && ($n->call instanceof A\Call || $n->call instanceof A\StaticCall)
+                && is_string($n->call->name) && ($n->call instanceof A\Call || is_string($n->call->class))) {
                 return;
             }
             if ($n instanceof A\Variable || $n instanceof A\Call || $n instanceof A\CallValue || $n instanceof A\Assign
@@ -1179,6 +1307,9 @@ final class CodeGen
                 $this->emit('phpn_write(' . $this->cStr($s->text) . ', ' . strlen($s->text) . ');');
                 return;
             case $s instanceof A\ExprStmt:
+                if (!$s->voidCast && ($w = $this->noDiscardMsg($s->expr)) !== null) {
+                    $this->emit('phpn_user_nodiscard(' . $this->cStr($w) . ');');
+                }
                 $this->emit($this->exprStmt($s->expr) . ';');
                 return;
             case $s instanceof A\Block:
@@ -1739,6 +1870,9 @@ final class CodeGen
             case $e instanceof A\Call:
                 return $this->call($e);
             case $e instanceof A\CallValue:
+                if ($e->pfa !== null && ($msg = $this->pfaArgError($e->pfa)) !== null) {
+                    return '({ phpn_throwf(&cls_ArgumentCountError, "%s", ' . $this->cStr($msg) . '); PHPN_NULL; })';
+                }
                 return $this->callValue($e);
             case $e instanceof A\ConstFetch:
                 return $this->constFetch($e);
@@ -1751,6 +1885,9 @@ final class CodeGen
             case $e instanceof A\Print_:
                 return '({ phpn_echo(' . $this->expr($e->expr) . '); phpn_int(1); })';
             case $e instanceof A\Closure:
+                if ($e->pfa !== null && ($msg = $this->pfaArgError($e->pfa)) !== null) {
+                    return '({ phpn_throwf(&cls_ArgumentCountError, "%s", ' . $this->cStr($msg) . '); PHPN_NULL; })';
+                }
                 return $this->closure($e);
             case $e instanceof A\Match_:
                 return $this->match($e);
@@ -1769,6 +1906,9 @@ final class CodeGen
             case $e instanceof A\Instanceof_:
                 return $this->unknownClassLenient($e, fn () => 'phpn_bool(' . $this->instanceofCond($e) . ')', 'phpn_bool(false)');
             case $e instanceof A\Clone_:
+                if ($e->with !== null) {
+                    return 'phpn_clone_with(' . $this->expr($e->expr) . ', ' . $this->expr($e->with) . ', ' . $this->scopeC() . ')';
+                }
                 return 'phpn_clone(' . $this->expr($e->expr) . ')';
             case $e instanceof A\Silence:
                 $sv = $this->tmp();
@@ -2181,7 +2321,7 @@ final class CodeGen
             return $this->propPtr($e);
         }
         if ($e instanceof A\StaticPropFetch) {
-            return $this->staticPropPtr($e);
+            return $this->staticPropPtr($e, 2);
         }
         if ($e instanceof A\VarVar) {
             return $this->varVarPtr($e, true);
@@ -2330,7 +2470,11 @@ final class CodeGen
             }
             return "({ Value $t = $cval; phpn_dim_assign($base, " . $this->expr($target->key) . ", $t); })";
         }
-        if ($target instanceof A\PropFetch || $target instanceof A\StaticPropFetch || $target instanceof A\VarVar) {
+        if ($target instanceof A\StaticPropFetch) {
+            $t = $this->tmp();
+            return "({ Value $t = $cval; phpn_assign(" . $this->staticPropPtr($target, 1) . ", $t); })";
+        }
+        if ($target instanceof A\PropFetch || $target instanceof A\VarVar) {
             $t = $this->tmp();
             return "({ Value $t = $cval; phpn_assign(" . $this->lvalPtr($target) . ", $t); })";
         }
@@ -2385,18 +2529,22 @@ final class CodeGen
             }
         }
         $rhs = $this->expr($a->value);
+        $fn = $a->op === '.' ? 'phpn_concat' : self::ARITH[$a->op];
+        if ($this->isHookedFetch($a->target)) {
+            return "({ Value $r = $rhs; " . $this->hookedRmw($a->target, fn ($cur) => "$fn($cur, $r)") . '; })';
+        }
+        $ptr = fn () => $a->target instanceof A\PropFetch ? $this->propPtr($a->target, true) : $this->lvalPtr($a->target);
         if ($a->op === '.') {
             if ($a->target instanceof A\Variable) {
                 return 'phpn_concat_assign(' . $this->var($a->target->name, 'ptr') . ", $rhs)";
             }
-            return "({ Value $r = $rhs; phpn_concat_assign(" . $this->lvalPtr($a->target) . ", $r); })";
+            return "({ Value $r = $rhs; phpn_concat_assign(" . $ptr() . ", $r); })";
         }
-        $fn = self::ARITH[$a->op];
         if ($a->target instanceof A\Variable) {
             $lv = $this->var($a->target->name);
             return "({ Value $r = $rhs; $lv = $fn($lv, $r); })";
         }
-        return "({ Value $r = $rhs; Value *$p = " . $this->lvalPtr($a->target) . "; *$p = $fn(*$p, $r); })";
+        return "({ Value $r = $rhs; Value *$p = " . $ptr() . "; *$p = $fn(*$p, $r); })";
     }
 
     private function incDec(A\IncDec $e): string
@@ -2410,8 +2558,11 @@ final class CodeGen
             $t = $this->tmp();
             return "({ Value $t = $lv; $lv = $fn($t); $t; })";
         }
+        if ($this->isHookedFetch($e->target)) {
+            return $this->hookedRmw($e->target, fn ($cur) => "$fn($cur)", !$e->prefix);
+        }
         $p = $this->tmp();
-        $ptr = $this->lvalPtr($e->target);
+        $ptr = $e->target instanceof A\PropFetch ? $this->propPtr($e->target, true) : $this->lvalPtr($e->target);
         if ($e->prefix) {
             return "({ Value *$p = $ptr; *$p = $fn(*$p); })";
         }
@@ -2427,7 +2578,11 @@ final class CodeGen
         }
         if (isset($this->userConsts[$name])) {
             $c = $this->userConsts[$name];
-            return "($c.t != T_UNDEF ? $c : phpn_const_dyn_get(" . $this->strConst($name) . '))';
+            $r = "($c.t != T_UNDEF ? $c : phpn_const_dyn_get(" . $this->strConst($name) . '))';
+            if (isset($this->deprecatedConsts[$name])) {
+                $r = '({ phpn_user_deprecated(' . $this->cStr($this->deprecatedConsts[$name]) . "); $r; })";
+            }
+            return $r;
         }
         $c = Builtins::CONSTANTS[$name] ?? Builtins::CONSTANTS[strtoupper($name)] ?? null;
         if ($c === null) {
@@ -2639,7 +2794,7 @@ final class CodeGen
             return $args;
         }
         try {
-            $params = (new \ReflectionFunction($name))->getParameters();
+            $params = (new \ReflectionFunction(function_exists($name) ? $name : (self::newerBuiltinStub($name) ?? $name)))->getParameters();
         } catch (\ReflectionException) {
             $this->error("Named arguments are not supported for built-in function $name()", $node);
         }
@@ -2692,6 +2847,16 @@ final class CodeGen
         }
         ksort($out);
         return array_values($out);
+    }
+
+    /** the signature of a built-in function newer than the PHP that runs the compiler (for named arguments) */
+    private static function newerBuiltinStub(string $name): ?\Closure
+    {
+        return match ($name) {
+            'clamp' => static fn (mixed $value, mixed $min, mixed $max) => null,
+            'array_first', 'array_last' => static fn (array $array) => null,
+            default => null,
+        };
     }
 
     private function builtinCall(string $name, A\Call $e): string

@@ -156,8 +156,11 @@ Value phpn_new(PClass *c) {
     return v;
 }
 
+static PObj *reinit_obj; /* clone with / __clone(): readonly properties of this object may be set again */
+
 Value phpn_clone(Value v) {
-    if (v.t != T_OBJECT) phpn_throwf(&cls_Error, "__clone method called on non-object");
+    if (v.t != T_OBJECT)
+        phpn_throwf(&cls_TypeError, "clone(): Argument #1 ($object) must be of type object, %s given", phpn_type_name(v));
     PObj *src = v.o;
     PClass *c = src->cls;
     if (c->flags & CLS_ENUM || c == &cls_Generator) phpn_throwf(&cls_Error, "Trying to clone an uncloneable object of class %s", c->name);
@@ -168,7 +171,12 @@ Value phpn_clone(Value v) {
     for (int i = 0; i < c->n_props; i++) o->props[i] = phpn_copy(src->props[i]);
     if (c->dtor) phpn_gc_register_finalizer(o);
     Value r = phpn_obj_value(o);
-    if (c->clone_hook) c->clone_hook(r, c, 0, NULL);
+    if (c->clone_hook) {
+        PObj *saved = reinit_obj;
+        reinit_obj = o;
+        c->clone_hook(r, c, 0, NULL);
+        reinit_obj = saved;
+    }
     return r;
 }
 
@@ -231,12 +239,37 @@ static int lookup_slot(PObj *o, const char *name, uint32_t len, PPropCache *cach
     int denied;
     int slot = find_prop(o->cls, name, len, scope, &denied);
     if (slot == -2) deny_prop(o->cls, denied);
-    if (slot >= 0) phpn_pc_set(cache, o->cls, slot);
+    if (slot >= 0 && !(o->cls->props[slot].pflags & PF_HOOKED)) phpn_pc_set(cache, o->cls, slot);
     return slot;
 }
 
 static Value non_object_read(Value obj, const char *name, uint32_t len, bool quiet) {
     if (!quiet) phpn_warn("Attempt to read property \"%.*s\" on %s", (int)len, name, phpn_type_name(obj));
+    return PHPN_NULL;
+}
+
+/* inside a property's own hook, $this->prop is the backing value: (object, name) with guard kind 4 */
+static bool hook_active(PObj *o, const PPropInfo *p) { return guard_active(o, p->name, p->len, 4); }
+
+static Value call_hook(PMethodFn fn, Value obj, const PPropInfo *p, int argc, Value *argv) {
+    if (n_magic_guards >= 64) return fn(obj, obj.o->cls, argc, argv);
+    MagicGuard *g = &magic_guards[n_magic_guards++];
+    g->o = obj.o; g->name = p->name; g->len = p->len; g->kind = 4;
+    Value r = fn(obj, obj.o->cls, argc, argv);
+    n_magic_guards--;
+    return r;
+}
+
+/* a hooked property read: its get hook, or the backing value (*raw) */
+static Value hooked_get(Value obj, int slot, bool *raw) {
+    PObj *o = obj.o;
+    const PPropInfo *p = &o->cls->props[slot];
+    *raw = false;
+    if (hook_active(o, p)) { *raw = true; return PHPN_NULL; }
+    if (p->get) return call_hook(p->get, obj, p, 0, NULL);
+    if (p->pflags & PF_VIRTUAL)
+        phpn_throwf(&cls_Error, "Cannot read from set-only virtual property %s::$%s", o->cls->name, p->name);
+    *raw = true;
     return PHPN_NULL;
 }
 
@@ -252,9 +285,14 @@ static Value prop_get(Value obj, const char *name, uint32_t len, PPropCache *cac
             if (call_magic(o, "__get", 0, name, len, 1, NULL, &r)) return r;
             deny_prop(o->cls, denied);
         }
-        if (slot >= 0) phpn_pc_set(cache, o->cls, slot);
+        if (slot >= 0 && !(o->cls->props[slot].pflags & PF_HOOKED)) phpn_pc_set(cache, o->cls, slot);
     }
     if (slot >= 0) {
+        if (o->cls->props[slot].pflags & PF_HOOKED) {
+            bool raw;
+            Value r = hooked_get(obj, slot, &raw);
+            if (!raw) return r;
+        }
         Value v = o->props[slot];
         if (v.t == T_UNDEF) {
             if (quiet) return PHPN_NULL;
@@ -281,18 +319,57 @@ Value phpn_prop_get_quiet_slow(Value obj, const char *name, uint32_t len, PPropC
     return prop_get(obj, name, len, cache, scope, true);
 }
 
-Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
+/* asymmetric visibility: may this scope write the property? */
+static bool can_set(const PPropInfo *p, PClass *scope) {
+    return !p->set_vis || can_access(p->set_vis, p->decl, scope);
+}
+
+__attribute__((noreturn)) static void aviz_error(const PPropInfo *p, const char *op, PClass *scope) {
+    const char *v = p->set_vis == VIS_PRIVATE ? "private(set)" : p->readonly ? "protected(set) readonly" : "protected(set)";
+    phpn_throwf(&cls_Error, "Cannot %s %s property %s::$%s from %s%s", op, v, p->decl->name, p->name,
+                scope ? "scope " : "global scope", scope ? scope->name : "");
+}
+
+/* checks a write to a declared property: set visibility, readonly. Returns false for an indirect write to an object
+ * value the property may not change (the caller then works on a copy of the handle, like PHP) */
+static bool check_write(PObj *o, int slot, PClass *scope, bool direct) {
+    const PPropInfo *p = &o->cls->props[slot];
+    Value cur = o->props[slot];
+    if (!direct) {
+        /* $o->p[] = 1, &$o->p: an object value is changed through its handle (the caller gets a copy) */
+        if ((p->readonly || !can_set(p, scope)) && cur.t == T_OBJECT) return false;
+        if (p->readonly && o != reinit_obj)
+            phpn_throwf(&cls_Error, "Cannot indirectly modify readonly property %s::$%s", p->decl->name, p->name);
+        if (!can_set(p, scope)) aviz_error(p, "indirectly modify", scope);
+        return true;
+    }
+    if (p->readonly && cur.t != T_UNDEF && o != reinit_obj)
+        phpn_throwf(&cls_Error, "Cannot modify readonly property %s::$%s", p->decl->name, p->name);
+    if (!can_set(p, scope)) aviz_error(p, "modify", scope);
+    return true;
+}
+
+static Value *prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, bool direct) {
     if (obj.t != T_OBJECT) phpn_throwf(&cls_Error, "Attempt to assign property \"%.*s\" on %s", (int)len, name, phpn_type_name(obj));
     PObj *o = obj.o;
     int slot = lookup_slot(o, name, len, cache, scope);
     if (slot >= 0) {
         const PPropInfo *p = &o->cls->props[slot];
-        if (p->readonly) {
-            if (o->props[slot].t != T_UNDEF)
-                phpn_throwf(&cls_Error, "Cannot modify readonly property %s::$%s", o->cls->name, p->name);
-            if (scope != p->decl)
-                phpn_throwf(&cls_Error, "Cannot initialize readonly property %s::$%s from %s", o->cls->name, p->name,
-                            scope ? "scope " : "global scope");
+        if (!direct && (p->pflags & PF_HOOKED) && !hook_active(o, p)) {
+            /* $o->hooked[] = 1, &$o->hooked: only an object value can be changed through a hooked property */
+            if (!can_set(p, scope)) aviz_error(p, "indirectly modify", scope);
+            bool raw;
+            Value v = hooked_get(obj, slot, &raw);
+            if (raw) v = o->props[slot];
+            if (v.t != T_OBJECT) phpn_throwf(&cls_Error, "Indirect modification of %s::$%s is not allowed", o->cls->name, p->name);
+            Value *tmp = phpn_alloc(sizeof(Value));
+            *tmp = v;
+            return tmp;
+        }
+        if (!check_write(o, slot, scope, direct)) {
+            Value *tmp = phpn_alloc(sizeof(Value));
+            *tmp = o->props[slot];
+            return tmp;
         }
         if (o->props[slot].t == T_UNDEF) o->props[slot] = PHPN_NULL;
         return &o->props[slot];
@@ -305,13 +382,40 @@ Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache,
     return phpn_arr_slot(o->dyn, phpn_key_norm(phpn_str(name, len)));
 }
 
+Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
+    return prop_w(obj, name, len, cache, scope, false);
+}
+
+/* $o->p += 1, $o->p++, $o->p .= 's': a read, then a direct write (hooked properties are compiled as get + assign) */
+Value *phpn_prop_rw(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
+    if (obj.t == T_OBJECT) {
+        int denied, slot;
+        if (!phpn_pc_get(cache, obj.o->cls, &slot)) slot = find_prop(obj.o->cls, name, len, scope, &denied);
+        if (slot >= 0 && obj.o->props[slot].t == T_UNDEF && obj.o->cls->props[slot].type && !(obj.o->cls->props[slot].pflags & PF_HOOKED))
+            phpn_throwf(&cls_Error, "Typed property %s::$%s must not be accessed before initialization",
+                        obj.o->cls->props[slot].decl->name, obj.o->cls->props[slot].name);
+    }
+    return prop_w(obj, name, len, cache, scope, true);
+}
+
 Value phpn_prop_assign(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, Value v) {
     if (obj.t == T_OBJECT) {
         int denied, slot;
         if (!phpn_pc_get(cache, obj.o->cls, &slot)) slot = find_prop(obj.o->cls, name, len, scope, &denied);
-        if (slot >= 0 && obj.o->cls->props[slot].ty) {
+        if (slot >= 0) {
             const PPropInfo *p = &obj.o->cls->props[slot];
-            v = phpn_prop_check(v, p->ty, p->strict, p->decl->name, p->name);
+            if ((p->pflags & PF_HOOKED) && !hook_active(obj.o, p)) {
+                if (!can_set(p, scope)) aviz_error(p, "modify", scope);
+                if (p->set) {
+                    call_hook(p->set, obj, p, 1, &v);
+                    return v;
+                }
+                if (p->pflags & PF_VIRTUAL)
+                    phpn_throwf(&cls_Error, "Cannot write to get-only virtual property %s::$%s", obj.o->cls->name, p->name);
+            } else {
+                check_write(obj.o, slot, scope, true);
+            }
+            if (p->ty) v = phpn_prop_check(v, p->ty, p->strict, p->decl->name, p->name);
         }
     }
     int cached_slot;
@@ -322,7 +426,7 @@ Value phpn_prop_assign(Value obj, const char *name, uint32_t len, PPropCache *ca
         bool dyn_exists = slot == -1 && o->dyn && phpn_arr_lookup(o->dyn, phpn_key_norm(phpn_str(name, len)));
         if ((slot == -2 || (slot == -1 && !dyn_exists)) && call_magic(o, "__set", 1, name, len, 2, &v, NULL)) return v;
     }
-    Value *slot = phpn_prop_w(obj, name, len, cache, scope);
+    Value *slot = prop_w(obj, name, len, cache, scope, true);
     return phpn_assign(slot, v);
 }
 
@@ -332,6 +436,11 @@ bool phpn_prop_isset(Value obj, const char *name, uint32_t len, PPropCache *cach
     int denied;
     int slot = find_prop(o->cls, name, len, scope, &denied);
     (void)cache;
+    if (slot >= 0 && (o->cls->props[slot].pflags & PF_HOOKED)) {
+        bool raw;
+        Value v = hooked_get(obj, slot, &raw);
+        if (!raw) return v.t != T_NULL;
+    }
     if (slot >= 0) return o->props[slot].t != T_UNDEF && o->props[slot].t != T_NULL;
     if (slot == -1 && o->dyn) {
         Value *v = phpn_arr_lookup(o->dyn, phpn_key_norm(phpn_str(name, len)));
@@ -356,25 +465,34 @@ void phpn_prop_unset(Value obj, const char *name, uint32_t len, PClass *scope) {
         return;
     }
     if (slot >= 0) {
-        if (o->cls->props[slot].readonly) phpn_throwf(&cls_Error, "Cannot unset readonly property %s::$%s", o->cls->name, name);
+        const PPropInfo *p = &o->cls->props[slot];
+        if ((p->pflags & PF_HOOKED) && !hook_active(o, p)) phpn_throwf(&cls_Error, "Cannot unset hooked property %s::$%s", o->cls->name, p->name);
+        if (p->readonly && o->props[slot].t != T_UNDEF) phpn_throwf(&cls_Error, "Cannot unset readonly property %s::$%s", p->decl->name, name);
+        if (!can_set(p, scope)) aviz_error(p, "unset", scope);
         o->props[slot].t = T_UNDEF;
         return;
     }
     if (o->dyn) phpn_arr_del(o->dyn, phpn_key_norm(phpn_str(name, len)));
 }
 
-/* Iterate over all visible properties (for var_dump, foreach, get_object_vars) */
+/* Iterate over the properties visible from scope (foreach, get_object_vars: get hooks are called, virtual properties
+ * without one are skipped), or over all of them (raw values; virtual properties have none) */
 void phpn_obj_props_each(Value obj, PClass *scope, bool all, void (*cb)(void *ctx, Value key, Value val, int vis, PClass *decl), void *ctx) {
     PObj *o = obj.o;
     PClass *c = o->cls;
     for (int i = 0; i < c->n_props; i++) {
         const PPropInfo *p = &c->props[i];
+        Value v = o->props[i];
         if (!all) {
             if (!can_access(p->vis, p->decl, scope)) continue;
             if (p->vis == VIS_PRIVATE && p->decl != scope) continue;
-            if (o->props[i].t == T_UNDEF) continue;
+            if (p->get && !hook_active(o, p)) v = call_hook(p->get, obj, p, 0, NULL);
+            else if (p->pflags & PF_VIRTUAL) continue;
+            if (v.t == T_UNDEF) continue;
+        } else if (p->pflags & PF_VIRTUAL) {
+            continue;
         }
-        cb(ctx, phpn_str(p->name, p->len), o->props[i], p->vis, p->decl);
+        cb(ctx, phpn_str(p->name, p->len), v, p->vis, p->decl);
     }
     if (o->dyn) {
         for (uint32_t i = 0; i < o->dyn->used; i++) {
@@ -382,6 +500,47 @@ void phpn_obj_props_each(Value obj, PClass *scope, bool all, void (*cb)(void *ct
             if ((e->key.t != T_UNDEF)) cb(ctx, e->key, e->val, VIS_PUBLIC, c);
         }
     }
+}
+
+/* the value of declared property i as var_export()/json_encode() see it: through its get hook. false: none */
+bool phpn_prop_value(PObj *o, int i, Value *out) {
+    const PPropInfo *p = &o->cls->props[i];
+    if ((p->pflags & PF_VIRTUAL) && !p->get) return false;
+    if (p->pflags & PF_HOOKED) {
+        bool raw;
+        Value v = hooked_get(phpn_obj_value(o), i, &raw);
+        if (!raw) { *out = v; return true; }
+    }
+    *out = o->props[i];
+    return out->t != T_UNDEF;
+}
+
+Value phpn_clone_with(Value v, Value with, PClass *scope) {
+    if (v.t != T_OBJECT)
+        phpn_throwf(&cls_TypeError, "clone(): Argument #1 ($object) must be of type object, %s given", phpn_type_name(v));
+    if (with.t != T_ARRAY)
+        phpn_throwf(&cls_TypeError, "clone(): Argument #2 ($withProperties) must be of type array, %s given", phpn_type_name(with));
+    Value r = phpn_clone(v);
+    PObj *saved = reinit_obj;
+    reinit_obj = r.o;
+    PArr *a = with.a;
+    for (uint32_t i = 0; i < a->used; i++) {
+        PEntry *e = &a->e[i];
+        if (e->key.t == T_UNDEF) continue;
+        Value k = e->key.t == T_STRING ? e->key : phpn_to_str(e->key);
+        PTry tr;
+        PHPN_TRY(tr);
+        if (PHPN_SETJMP(tr.jb) == 0) {
+            phpn_prop_assign(r, k.s->data, k.len, NULL, scope, phpn_copy(e->val));
+            phpn_try_top = tr.prev;
+        } else {
+            phpn_try_top = tr.prev;
+            reinit_obj = saved;
+            phpn_throw(phpn_exception);
+        }
+    }
+    reinit_obj = saved;
+    return r;
 }
 
 /* ===================== methods ===================== */
@@ -567,6 +726,23 @@ Value *phpn_static_prop(PClass *cls, const char *name, PClass *scope) {
     }
     phpn_throwf(&cls_Error, "Access to undeclared static property %s::$%s", cls->name, name);
 }
+
+/* a write to a static property: also checks its set visibility (PHP 8.5 static asymmetric visibility) */
+Value *phpn_static_prop_w(PClass *cls, const char *name, PClass *scope, bool direct) {
+    Value *slot = phpn_static_prop(cls, name, scope);
+    for (int i = 0; i < cls->n_statics; i++) {
+        const PStaticInfo *s = &cls->statics[i];
+        if (strcmp(s->name, name) != 0) continue;
+        if (s->set_vis && !can_access(s->set_vis, s->decl, scope))
+            phpn_throwf(&cls_Error, "Cannot %s %s(set) property %s::$%s from %s%s", direct ? "modify" : "indirectly modify",
+                        vis_name(s->set_vis), s->decl->name, name, scope ? "scope " : "global scope", scope ? scope->name : "");
+        break;
+    }
+    return slot;
+}
+
+void phpn_user_deprecated(const char *msg) { phpn_error(16384, msg); }
+void phpn_user_nodiscard(const char *msg) { phpn_error(512, msg); }
 
 Value phpn_class_const(PClass *cls, const char *name) {
     for (int i = 0; i < cls->n_consts; i++)

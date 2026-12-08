@@ -70,7 +70,8 @@ static const char *const kind_names[] = {
     X(AssignRef, target) X(AssignRef, source) X(FirstClassCallable, call) X(Call, name) X(Call, args)                  \
     X(Call, fallback) X(CallValue, callee) X(CallValue, args) X(ConstFetch, name) X(ConstFetch, fallback)              \
     X(Isset_, vars) X(Empty_, expr) X(Exit_, expr) X(Print_, expr) X(Param, name) X(Param, default) X(Param, byRef)     \
-    X(Param, variadic) X(Param, type) X(Param, promote) X(Param, promoteReadonly) X(ClosureUse, name)                   \
+    X(Param, variadic) X(Param, type) X(Param, promote) X(Param, promoteReadonly) X(Param, promoteSetVis)               \
+    X(Param, virtual) X(ClosureUse, name)                                                                              \
     X(ClosureUse, byRef) X(Closure, params) X(Closure, uses) X(Closure, body) X(Closure, arrowExpr)                    \
     X(Closure, isArrow) X(Closure, isStatic) X(MatchArm, conds) X(MatchArm, body) X(Match_, subject)                   \
     X(Match_, arms) X(Echo_, exprs) X(ExprStmt, expr) X(InlineHtml, text) X(Block, stmts) X(If_, cond) X(If_, then)    \
@@ -81,6 +82,7 @@ static const char *const kind_names[] = {
     X(FunctionDecl, params) X(FunctionDecl, body) X(Unset_, targets) X(Global_, names) X(StaticVar, vars)              \
     X(ConstDecl, consts) X(ClassConst, name) X(ClassConst, value) X(ClassConst, vis) X(PropDecl, name)                \
     X(PropDecl, default) X(PropDecl, vis) X(PropDecl, static) X(PropDecl, readonly) X(PropDecl, type)                  \
+    X(PropDecl, setVis) X(PropDecl, virtual) X(PropDecl, hooks)                                                        \
     X(MethodDecl, name) X(MethodDecl, params) X(MethodDecl, body) X(MethodDecl, vis) X(MethodDecl, static)             \
     X(MethodDecl, abstract) X(MethodDecl, returnType) X(ClassDecl, traits) X(ClassDecl, name) X(ClassDecl, parent)    \
     X(ClassDecl, interfaces) X(ClassDecl, flags) X(ClassDecl, consts) X(ClassDecl, props) X(ClassDecl, methods)        \
@@ -88,7 +90,7 @@ static const char *const kind_names[] = {
     X(MethodCall, obj) X(MethodCall, name) X(MethodCall, args) X(MethodCall, nullsafe) X(StaticCall, class)           \
     X(StaticCall, name) X(StaticCall, args) X(StaticPropFetch, class) X(StaticPropFetch, name)                        \
     X(ClassConstFetch, class) X(ClassConstFetch, name) X(Instanceof_, expr) X(Instanceof_, class) X(Silence, expr)     \
-    X(Clone_, expr) X(Throw_, expr) X(MagicConst, name) X(MagicConst, resolved) X(CatchClause, types)                 \
+    X(Clone_, expr) X(Clone_, with) X(Throw_, expr) X(MagicConst, name) X(MagicConst, resolved) X(CatchClause, types)                 \
     X(CatchClause, var) X(CatchClause, body) X(Try_, body) X(Try_, catches) X(Try_, finally) X(Include_, path)        \
     X(Include_, kind) X(Yield_, key) X(Yield_, value) X(YieldFrom, expr)
 
@@ -1984,7 +1986,11 @@ static Value ev(Frame *f, Value n) {
     case K_StaticPropFetch: return *static_prop_ptr(f, n);
     case K_ClassConstFetch: return class_const_fetch(f, n);
     case K_Instanceof_: return phpn_bool(instance_of(f, ev(f, FLD(n, Instanceof_, expr)), FLD(n, Instanceof_, class)));
-    case K_Clone_: return phpn_clone(ev(f, FLD(n, Clone_, expr)));
+    case K_Clone_: {
+        Value obj = ev(f, FLD(n, Clone_, expr));
+        if (FLD(n, Clone_, with).t == T_NULL) return phpn_clone(obj);
+        return phpn_clone_with(obj, ev(f, FLD(n, Clone_, with)), f->cls); /* clone($o, [...]) (PHP 8.5) */
+    }
     case K_Silence: {
         int sv = phpn_silence++;
         Value r = ev(f, FLD(n, Silence, expr));
@@ -2547,10 +2553,17 @@ static PClass *declare_class(Frame *f, Value decl) {
             props[slot].type = type.t == T_STRING ? cstr(type) : NULL;
             props[slot].ty = NULL;
             props[slot].strict = false;
+            /* PHP 8.4: set visibility (a public readonly property is protected(set)); hooks are wired below */
+            Value sv = pass == 0 ? FLD(pd, PropDecl, setVis) : FLD(pd, Param, promoteSetVis);
+            int set_vis = sv.t == T_INT && sv.i ? (int)sv.i : (ro && props[slot].vis == VIS_PUBLIC ? VIS_PROTECTED : 0);
+            props[slot].set_vis = set_vis != props[slot].vis ? set_vis : 0;
+            bool virt = flag(pass == 0 ? FLD(pd, PropDecl, virtual) : FLD(pd, Param, virtual));
+            props[slot].pflags = virt ? PF_VIRTUAL : 0;
+            props[slot].get = props[slot].set = NULL;
             int k = ic->n_own++;
             ic->own_slots[k] = slot;
             ic->own_defaults[k] = pass == 0 ? FLD(pd, PropDecl, default) : PHPN_NULL;
-            ic->own_typed[k] = type.t == T_STRING;
+            ic->own_typed[k] = type.t == T_STRING || virt;
             if (pass == 1) ic->own_typed[k] = true; /* set by the constructor */
         }
     }
@@ -2593,6 +2606,19 @@ static PClass *declare_class(Frame *f, Value decl) {
     }
     c->methods = methods;
     c->n_methods = nm;
+    /* property hooks: the methods "$name::get" / "$name::set" of the class that declares the property */
+    for (int i = 0; i < np; i++) {
+        PPropInfo *pp = &props[i];
+        if (pp->decl != c) continue;
+        char hn[256];
+        for (int g = 0; g < 2; g++) {
+            int hl = snprintf(hn, sizeof hn, "$%s::%s", pp->name, g ? "set" : "get");
+            const PMethodInfo *hm = hl < (int)sizeof hn ? phpn_find_method(c, hn, (size_t)hl) : NULL;
+            if (!hm || hm->is_abstract) continue;
+            if (g) { pp->set = hm->fn; pp->pflags |= PF_SET; }
+            else { pp->get = hm->fn; pp->pflags |= PF_GET; }
+        }
+    }
     const PMethodInfo *m;
     c->ctor = (m = phpn_find_method(c, "__construct", 11)) && !m->is_abstract ? m->fn : NULL;
     c->tostring = (m = phpn_find_method(c, "__tostring", 10)) && !m->is_abstract ? m->fn : NULL;

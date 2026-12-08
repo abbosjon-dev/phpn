@@ -1,0 +1,11 @@
+ANN virtual 1
+Cannot modify private(set) property EvT2::$c from global scope
+EvT2 Object
+(
+    [name] => ann
+    [c] => 1
+)
+
+BOB
+CBA
+bonono

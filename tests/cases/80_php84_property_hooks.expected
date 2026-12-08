@@ -1,0 +1,147 @@
+Square 9
+bool(true)
+Bob
+Bob smith
+object(User)#5 (2) {
+  ["name"]=>
+  string(3) "bob"
+  ["last"]=>
+  string(5) "smith"
+}
+Array
+(
+    [name] => Bob
+    [full] => Bob smith
+    [last] => smith
+)
+{"name":"Bob","full":"Bob smith","last":"smith"}
+Cannot write to get-only virtual property User::$full
+bool(true)
+bool(false)
+Cannot unset hooked property User::$name
+Child set
+Base set 6
+Child get
+Base get
+60
+Child get
+Base get
+Child set
+Base set 63
+Child get
+Base get
+630
+4 $id::set:3,$id::set:4
+100 212
+Error: Indirect modification of Temp::$list is not allowed
+object(Temp)#1 (2) {
+  ["c"]=>
+  float(100)
+  ["f"]=>
+  float(100)
+}
+c=100
+f=212
+list=[1,2,3]
+\Temp::__set_state(array(
+   'c' => 100.0,
+   'f' => 212.0,
+   'list' =>
+  array (
+    0 => 1,
+    1 => 2,
+    2 => 3,
+  ),
+))
+Array
+(
+    [c] => 100
+    [f] => 100
+)
+O:4:"Temp":2:{s:1:"c";d:100;s:1:"f";d:100;}
+bool(true)
+bool(true)
+bool(false)
+Array
+(
+)
+bool(false)
+COMPUTED
+set a
+Cannot read from set-only virtual property SetOnly::$w
+2
+object(Test)#2 (4) {
+  ["addedHooks"]=>
+  string(10) "addedHooks"
+  ["backed"]=>
+  string(6) "backed"
+  ["private":"Test":private]=>
+  string(7) "private"
+  ["changed":"Test":private]=>
+  string(12) "changed Test"
+}
+array(3) {
+  ["addedHooks"]=>
+  string(10) "addedHooks"
+  ["virtual"]=>
+  string(7) "VIRTUAL"
+  ["backed"]=>
+  string(6) "BACKED"
+}
+\Test::__set_state(array(
+   'addedHooks' => 'addedHooks',
+   'virtual' => 'VIRTUAL',
+   'backed' => 'BACKED',
+   'private' => 'PRIVATE',
+   'changed' => 'CHANGED TEST',
+))
+{"addedHooks":"addedHooks","virtual":"VIRTUAL","backed":"BACKED"}
+object(TestChild)#3 (5) {
+  ["addedHooks"]=>
+  string(10) "addedHooks"
+  ["backed"]=>
+  string(6) "backed"
+  ["private":"Test":private]=>
+  string(7) "private"
+  ["changed":"Test":private]=>
+  string(12) "changed Test"
+  ["changed":"TestChild":private]=>
+  string(13) "changed Child"
+}
+array(3) {
+  ["addedHooks"]=>
+  string(10) "ADDEDHOOKS"
+  ["virtual"]=>
+  string(7) "VIRTUAL"
+  ["backed"]=>
+  string(6) "BACKED"
+}
+\TestChild::__set_state(array(
+   'addedHooks' => 'ADDEDHOOKS',
+   'virtual' => 'VIRTUAL',
+   'backed' => 'BACKED',
+   'private' => 'PRIVATE',
+   'changed' => 'CHANGED TEST',
+   'changed' => 'CHANGED CHILD',
+))
+{"addedHooks":"ADDEDHOOKS","virtual":"VIRTUAL","backed":"BACKED"}
+array(5) {
+  ["addedHooks"]=>
+  string(10) "ADDEDHOOKS"
+  ["virtual"]=>
+  string(7) "VIRTUAL"
+  ["backed"]=>
+  string(6) "BACKED"
+  ["private"]=>
+  string(7) "PRIVATE"
+  ["changed"]=>
+  string(12) "CHANGED TEST"
+}
+\TestChild::__set_state(array(
+   'addedHooks' => 'ADDEDHOOKS',
+   'virtual' => 'VIRTUAL',
+   'backed' => 'BACKED',
+   'private' => 'PRIVATE',
+   'changed' => 'CHANGED TEST',
+   'changed' => 'CHANGED CHILD',
+))

@@ -1,0 +1,27 @@
+10 25 EUR
+bool(false)
+Cannot modify protected(set) readonly property Money::$amount from global scope
+set hook: a
+__clone
+set hook: b
+5 -1 B
+__clone
+7
+__clone
+0
+__clone
+Cannot access private property Pt::$secret
+__clone
+Cannot assign string to property Pt::$x of type int
+stdClass Object
+(
+    [a] => 1
+    [b] => 2
+    [0] => zero
+)
+{"a":1,"b":2,"0":"zero"}
+Money
+10,25
+clone(): Argument #1 ($object) must be of type object, null given
+clone(): Argument #2 ($withProperties) must be of type array, int given
+10

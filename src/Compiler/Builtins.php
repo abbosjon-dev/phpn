@@ -109,6 +109,7 @@ final class Builtins
         'array_replace' => [1, -1], 'array_replace_recursive' => [1, -1], 'array_merge_recursive' => [0, -1],
         'array_change_key_case' => [1, 2], 'array_diff_assoc' => [1, -1], 'array_intersect_assoc' => [1, -1],
         'array_udiff' => [3, -1], 'array_uintersect' => [3, -1], 'array_diff_ukey' => [3, -1], 'array_intersect_ukey' => [3, -1],
+        'array_first' => [1, 1], 'array_last' => [1, 1], 'clamp' => [3, 3],
         'array_find' => [2, 2], 'array_find_key' => [2, 2], 'array_any' => [2, 2], 'array_all' => [2, 2],
         'current' => [1, 1], 'key' => [1, 1], 'is_countable' => [1, 1], 'is_iterable' => [1, 1], 'is_scalar' => [1, 1],
         'sinh' => [1, 1], 'cosh' => [1, 1], 'tanh' => [1, 1], 'asinh' => [1, 1], 'acosh' => [1, 1], 'atanh' => [1, 1],
@@ -427,51 +428,60 @@ final class Builtins
         => 'phpn_int(1048576)', 'FILTER_FLAG_EMAIL_UNICODE' => 'phpn_int(1048576)',
         // tokenizer
         'T_LNUMBER' => 'phpn_int(260)', 'T_DNUMBER' => 'phpn_int(261)', 'T_STRING' => 'phpn_int(262)',
-        'T_NAME_FULLY_QUALIFIED' => 'phpn_int(263)', 'T_NAME_RELATIVE' => 'phpn_int(264)', 'T_NAME_QUALIFIED' =>
-        'phpn_int(265)', 'T_VARIABLE' => 'phpn_int(266)', 'T_INLINE_HTML' => 'phpn_int(267)', 'T_ENCAPSED_AND_WHITESPACE' =>
-        'phpn_int(268)', 'T_CONSTANT_ENCAPSED_STRING' => 'phpn_int(269)', 'T_STRING_VARNAME' => 'phpn_int(270)',
-        'T_NUM_STRING' => 'phpn_int(271)', 'T_INCLUDE' => 'phpn_int(272)', 'T_INCLUDE_ONCE' => 'phpn_int(273)', 'T_EVAL' =>
-        'phpn_int(274)', 'T_REQUIRE' => 'phpn_int(275)', 'T_REQUIRE_ONCE' => 'phpn_int(276)', 'T_LOGICAL_OR' =>
-        'phpn_int(277)', 'T_LOGICAL_XOR' => 'phpn_int(278)', 'T_LOGICAL_AND' => 'phpn_int(279)', 'T_PRINT' => 'phpn_int(280)',
-        'T_YIELD' => 'phpn_int(281)', 'T_YIELD_FROM' => 'phpn_int(282)', 'T_INSTANCEOF' => 'phpn_int(283)', 'T_NEW' =>
-        'phpn_int(284)', 'T_CLONE' => 'phpn_int(285)', 'T_EXIT' => 'phpn_int(286)', 'T_IF' => 'phpn_int(287)', 'T_ELSEIF' =>
-        'phpn_int(288)', 'T_ELSE' => 'phpn_int(289)', 'T_ENDIF' => 'phpn_int(290)', 'T_ECHO' => 'phpn_int(291)', 'T_DO' =>
-        'phpn_int(292)', 'T_WHILE' => 'phpn_int(293)', 'T_ENDWHILE' => 'phpn_int(294)', 'T_FOR' => 'phpn_int(295)', 'T_ENDFOR'
-        => 'phpn_int(296)', 'T_FOREACH' => 'phpn_int(297)', 'T_ENDFOREACH' => 'phpn_int(298)', 'T_DECLARE' => 'phpn_int(299)',
-        'T_ENDDECLARE' => 'phpn_int(300)', 'T_AS' => 'phpn_int(301)', 'T_SWITCH' => 'phpn_int(302)', 'T_ENDSWITCH' =>
-        'phpn_int(303)', 'T_CASE' => 'phpn_int(304)', 'T_DEFAULT' => 'phpn_int(305)', 'T_MATCH' => 'phpn_int(306)', 'T_BREAK'
-        => 'phpn_int(307)', 'T_CONTINUE' => 'phpn_int(308)', 'T_GOTO' => 'phpn_int(309)', 'T_FUNCTION' => 'phpn_int(310)',
-        'T_FN' => 'phpn_int(311)', 'T_CONST' => 'phpn_int(312)', 'T_RETURN' => 'phpn_int(313)', 'T_TRY' => 'phpn_int(314)',
-        'T_CATCH' => 'phpn_int(315)', 'T_FINALLY' => 'phpn_int(316)', 'T_THROW' => 'phpn_int(317)', 'T_USE' =>
-        'phpn_int(318)', 'T_INSTEADOF' => 'phpn_int(319)', 'T_GLOBAL' => 'phpn_int(320)', 'T_STATIC' => 'phpn_int(321)',
-        'T_ABSTRACT' => 'phpn_int(322)', 'T_FINAL' => 'phpn_int(323)', 'T_PRIVATE' => 'phpn_int(324)', 'T_PROTECTED' =>
-        'phpn_int(325)', 'T_PUBLIC' => 'phpn_int(326)', 'T_READONLY' => 'phpn_int(327)', 'T_VAR' => 'phpn_int(328)', 'T_UNSET'
-        => 'phpn_int(329)', 'T_ISSET' => 'phpn_int(330)', 'T_EMPTY' => 'phpn_int(331)', 'T_HALT_COMPILER' => 'phpn_int(332)',
-        'T_CLASS' => 'phpn_int(333)', 'T_TRAIT' => 'phpn_int(334)', 'T_INTERFACE' => 'phpn_int(335)', 'T_ENUM' =>
-        'phpn_int(336)', 'T_EXTENDS' => 'phpn_int(337)', 'T_IMPLEMENTS' => 'phpn_int(338)', 'T_NAMESPACE' => 'phpn_int(339)',
-        'T_LIST' => 'phpn_int(340)', 'T_ARRAY' => 'phpn_int(341)', 'T_CALLABLE' => 'phpn_int(342)', 'T_LINE' =>
-        'phpn_int(343)', 'T_FILE' => 'phpn_int(344)', 'T_DIR' => 'phpn_int(345)', 'T_CLASS_C' => 'phpn_int(346)', 'T_TRAIT_C'
-        => 'phpn_int(347)', 'T_METHOD_C' => 'phpn_int(348)', 'T_FUNC_C' => 'phpn_int(349)', 'T_NS_C' => 'phpn_int(350)',
-        'T_ATTRIBUTE' => 'phpn_int(351)', 'T_PLUS_EQUAL' => 'phpn_int(352)', 'T_MINUS_EQUAL' => 'phpn_int(353)', 'T_MUL_EQUAL'
-        => 'phpn_int(354)', 'T_DIV_EQUAL' => 'phpn_int(355)', 'T_CONCAT_EQUAL' => 'phpn_int(356)', 'T_MOD_EQUAL' =>
-        'phpn_int(357)', 'T_AND_EQUAL' => 'phpn_int(358)', 'T_OR_EQUAL' => 'phpn_int(359)', 'T_XOR_EQUAL' => 'phpn_int(360)',
-        'T_SL_EQUAL' => 'phpn_int(361)', 'T_SR_EQUAL' => 'phpn_int(362)', 'T_COALESCE_EQUAL' => 'phpn_int(363)',
-        'T_BOOLEAN_OR' => 'phpn_int(364)', 'T_BOOLEAN_AND' => 'phpn_int(365)', 'T_IS_EQUAL' => 'phpn_int(366)',
-        'T_IS_NOT_EQUAL' => 'phpn_int(367)', 'T_IS_IDENTICAL' => 'phpn_int(368)', 'T_IS_NOT_IDENTICAL' => 'phpn_int(369)',
-        'T_IS_SMALLER_OR_EQUAL' => 'phpn_int(370)', 'T_IS_GREATER_OR_EQUAL' => 'phpn_int(371)', 'T_SPACESHIP' =>
-        'phpn_int(372)', 'T_SL' => 'phpn_int(373)', 'T_SR' => 'phpn_int(374)', 'T_INC' => 'phpn_int(375)', 'T_DEC' =>
-        'phpn_int(376)', 'T_INT_CAST' => 'phpn_int(377)', 'T_DOUBLE_CAST' => 'phpn_int(378)', 'T_STRING_CAST' =>
-        'phpn_int(379)', 'T_ARRAY_CAST' => 'phpn_int(380)', 'T_OBJECT_CAST' => 'phpn_int(381)', 'T_BOOL_CAST' =>
-        'phpn_int(382)', 'T_UNSET_CAST' => 'phpn_int(383)', 'T_OBJECT_OPERATOR' => 'phpn_int(384)',
-        'T_NULLSAFE_OBJECT_OPERATOR' => 'phpn_int(385)', 'T_DOUBLE_ARROW' => 'phpn_int(386)', 'T_COMMENT' => 'phpn_int(387)',
-        'T_DOC_COMMENT' => 'phpn_int(388)', 'T_OPEN_TAG' => 'phpn_int(389)', 'T_OPEN_TAG_WITH_ECHO' => 'phpn_int(390)',
-        'T_CLOSE_TAG' => 'phpn_int(391)', 'T_WHITESPACE' => 'phpn_int(392)', 'T_START_HEREDOC' => 'phpn_int(393)',
-        'T_END_HEREDOC' => 'phpn_int(394)', 'T_DOLLAR_OPEN_CURLY_BRACES' => 'phpn_int(395)', 'T_CURLY_OPEN' =>
-        'phpn_int(396)', 'T_PAAMAYIM_NEKUDOTAYIM' => 'phpn_int(397)', 'T_NS_SEPARATOR' => 'phpn_int(398)', 'T_ELLIPSIS' =>
-        'phpn_int(399)', 'T_COALESCE' => 'phpn_int(400)', 'T_POW' => 'phpn_int(401)', 'T_POW_EQUAL' => 'phpn_int(402)',
-        'T_AMPERSAND_FOLLOWED_BY_VAR_OR_VARARG' => 'phpn_int(403)', 'T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG' =>
-        'phpn_int(404)', 'T_BAD_CHARACTER' => 'phpn_int(405)', 'T_DOUBLE_COLON' => 'phpn_int(397)', 'TOKEN_PARSE' =>
-        'phpn_int(1)',
+        'T_NAME_FULLY_QUALIFIED' => 'phpn_int(263)', 'T_NAME_RELATIVE' => 'phpn_int(264)',
+        'T_NAME_QUALIFIED' => 'phpn_int(265)', 'T_VARIABLE' => 'phpn_int(266)', 'T_INLINE_HTML' => 'phpn_int(267)',
+        'T_ENCAPSED_AND_WHITESPACE' => 'phpn_int(268)', 'T_CONSTANT_ENCAPSED_STRING' => 'phpn_int(269)',
+        'T_STRING_VARNAME' => 'phpn_int(270)', 'T_NUM_STRING' => 'phpn_int(271)', 'T_INCLUDE' => 'phpn_int(272)',
+        'T_INCLUDE_ONCE' => 'phpn_int(273)', 'T_EVAL' => 'phpn_int(274)', 'T_REQUIRE' => 'phpn_int(275)',
+        'T_REQUIRE_ONCE' => 'phpn_int(276)', 'T_LOGICAL_OR' => 'phpn_int(277)', 'T_LOGICAL_XOR' => 'phpn_int(278)',
+        'T_LOGICAL_AND' => 'phpn_int(279)', 'T_PRINT' => 'phpn_int(280)', 'T_YIELD' => 'phpn_int(281)',
+        'T_YIELD_FROM' => 'phpn_int(282)', 'T_INSTANCEOF' => 'phpn_int(283)', 'T_NEW' => 'phpn_int(284)',
+        'T_CLONE' => 'phpn_int(285)', 'T_EXIT' => 'phpn_int(286)', 'T_IF' => 'phpn_int(287)',
+        'T_ELSEIF' => 'phpn_int(288)', 'T_ELSE' => 'phpn_int(289)', 'T_ENDIF' => 'phpn_int(290)',
+        'T_ECHO' => 'phpn_int(291)', 'T_DO' => 'phpn_int(292)', 'T_WHILE' => 'phpn_int(293)',
+        'T_ENDWHILE' => 'phpn_int(294)', 'T_FOR' => 'phpn_int(295)', 'T_ENDFOR' => 'phpn_int(296)',
+        'T_FOREACH' => 'phpn_int(297)', 'T_ENDFOREACH' => 'phpn_int(298)', 'T_DECLARE' => 'phpn_int(299)',
+        'T_ENDDECLARE' => 'phpn_int(300)', 'T_AS' => 'phpn_int(301)', 'T_SWITCH' => 'phpn_int(302)',
+        'T_ENDSWITCH' => 'phpn_int(303)', 'T_CASE' => 'phpn_int(304)', 'T_DEFAULT' => 'phpn_int(305)',
+        'T_MATCH' => 'phpn_int(306)', 'T_BREAK' => 'phpn_int(307)', 'T_CONTINUE' => 'phpn_int(308)',
+        'T_GOTO' => 'phpn_int(309)', 'T_FUNCTION' => 'phpn_int(310)', 'T_FN' => 'phpn_int(311)',
+        'T_CONST' => 'phpn_int(312)', 'T_RETURN' => 'phpn_int(313)', 'T_TRY' => 'phpn_int(314)',
+        'T_CATCH' => 'phpn_int(315)', 'T_FINALLY' => 'phpn_int(316)', 'T_THROW' => 'phpn_int(317)',
+        'T_USE' => 'phpn_int(318)', 'T_INSTEADOF' => 'phpn_int(319)', 'T_GLOBAL' => 'phpn_int(320)',
+        'T_STATIC' => 'phpn_int(321)', 'T_ABSTRACT' => 'phpn_int(322)', 'T_FINAL' => 'phpn_int(323)',
+        'T_PRIVATE' => 'phpn_int(324)', 'T_PROTECTED' => 'phpn_int(325)', 'T_PUBLIC' => 'phpn_int(326)',
+        'T_PRIVATE_SET' => 'phpn_int(327)', 'T_PROTECTED_SET' => 'phpn_int(328)', 'T_PUBLIC_SET' => 'phpn_int(329)',
+        'T_READONLY' => 'phpn_int(330)', 'T_VAR' => 'phpn_int(331)', 'T_UNSET' => 'phpn_int(332)',
+        'T_ISSET' => 'phpn_int(333)', 'T_EMPTY' => 'phpn_int(334)', 'T_HALT_COMPILER' => 'phpn_int(335)',
+        'T_CLASS' => 'phpn_int(336)', 'T_TRAIT' => 'phpn_int(337)', 'T_INTERFACE' => 'phpn_int(338)',
+        'T_ENUM' => 'phpn_int(339)', 'T_EXTENDS' => 'phpn_int(340)', 'T_IMPLEMENTS' => 'phpn_int(341)',
+        'T_NAMESPACE' => 'phpn_int(342)', 'T_LIST' => 'phpn_int(343)', 'T_ARRAY' => 'phpn_int(344)',
+        'T_CALLABLE' => 'phpn_int(345)', 'T_LINE' => 'phpn_int(346)', 'T_FILE' => 'phpn_int(347)',
+        'T_DIR' => 'phpn_int(348)', 'T_CLASS_C' => 'phpn_int(349)', 'T_TRAIT_C' => 'phpn_int(350)',
+        'T_METHOD_C' => 'phpn_int(351)', 'T_FUNC_C' => 'phpn_int(352)', 'T_PROPERTY_C' => 'phpn_int(353)',
+        'T_NS_C' => 'phpn_int(354)', 'T_ATTRIBUTE' => 'phpn_int(355)', 'T_PLUS_EQUAL' => 'phpn_int(356)',
+        'T_MINUS_EQUAL' => 'phpn_int(357)', 'T_MUL_EQUAL' => 'phpn_int(358)', 'T_DIV_EQUAL' => 'phpn_int(359)',
+        'T_CONCAT_EQUAL' => 'phpn_int(360)', 'T_MOD_EQUAL' => 'phpn_int(361)', 'T_AND_EQUAL' => 'phpn_int(362)',
+        'T_OR_EQUAL' => 'phpn_int(363)', 'T_XOR_EQUAL' => 'phpn_int(364)', 'T_SL_EQUAL' => 'phpn_int(365)',
+        'T_SR_EQUAL' => 'phpn_int(366)', 'T_COALESCE_EQUAL' => 'phpn_int(367)', 'T_BOOLEAN_OR' => 'phpn_int(368)',
+        'T_BOOLEAN_AND' => 'phpn_int(369)', 'T_IS_EQUAL' => 'phpn_int(370)', 'T_IS_NOT_EQUAL' => 'phpn_int(371)',
+        'T_IS_IDENTICAL' => 'phpn_int(372)', 'T_IS_NOT_IDENTICAL' => 'phpn_int(373)',
+        'T_IS_SMALLER_OR_EQUAL' => 'phpn_int(374)', 'T_IS_GREATER_OR_EQUAL' => 'phpn_int(375)',
+        'T_SPACESHIP' => 'phpn_int(376)', 'T_SL' => 'phpn_int(377)', 'T_SR' => 'phpn_int(378)',
+        'T_INC' => 'phpn_int(379)', 'T_DEC' => 'phpn_int(380)', 'T_INT_CAST' => 'phpn_int(381)',
+        'T_DOUBLE_CAST' => 'phpn_int(382)', 'T_STRING_CAST' => 'phpn_int(383)', 'T_ARRAY_CAST' => 'phpn_int(384)',
+        'T_OBJECT_CAST' => 'phpn_int(385)', 'T_BOOL_CAST' => 'phpn_int(386)', 'T_UNSET_CAST' => 'phpn_int(387)',
+        'T_VOID_CAST' => 'phpn_int(388)', 'T_OBJECT_OPERATOR' => 'phpn_int(389)',
+        'T_NULLSAFE_OBJECT_OPERATOR' => 'phpn_int(390)', 'T_DOUBLE_ARROW' => 'phpn_int(391)',
+        'T_COMMENT' => 'phpn_int(392)', 'T_DOC_COMMENT' => 'phpn_int(393)', 'T_OPEN_TAG' => 'phpn_int(394)',
+        'T_OPEN_TAG_WITH_ECHO' => 'phpn_int(395)', 'T_CLOSE_TAG' => 'phpn_int(396)', 'T_WHITESPACE' => 'phpn_int(397)',
+        'T_START_HEREDOC' => 'phpn_int(398)', 'T_END_HEREDOC' => 'phpn_int(399)',
+        'T_DOLLAR_OPEN_CURLY_BRACES' => 'phpn_int(400)', 'T_CURLY_OPEN' => 'phpn_int(401)',
+        'T_DOUBLE_COLON' => 'phpn_int(402)', 'T_NS_SEPARATOR' => 'phpn_int(403)', 'T_ELLIPSIS' => 'phpn_int(404)',
+        'T_COALESCE' => 'phpn_int(405)', 'T_POW' => 'phpn_int(406)', 'T_POW_EQUAL' => 'phpn_int(407)',
+        'T_PIPE' => 'phpn_int(408)', 'T_AMPERSAND_FOLLOWED_BY_VAR_OR_VARARG' => 'phpn_int(409)',
+        'T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG' => 'phpn_int(410)', 'T_BAD_CHARACTER' => 'phpn_int(411)',
+        'T_PAAMAYIM_NEKUDOTAYIM' => 'phpn_int(402)', 'TOKEN_PARSE' => 'phpn_int(1)',
         // standard
         'EXTR_OVERWRITE' => 'phpn_int(0)', 'EXTR_SKIP' => 'phpn_int(1)', 'EXTR_PREFIX_SAME' => 'phpn_int(2)', 'EXTR_PREFIX_ALL' => 'phpn_int(3)',
         'EXTR_PREFIX_INVALID' => 'phpn_int(4)', 'EXTR_PREFIX_IF_EXISTS' => 'phpn_int(5)', 'EXTR_IF_EXISTS' => 'phpn_int(6)',

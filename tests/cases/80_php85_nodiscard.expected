@@ -1,0 +1,11 @@
+[512] The return value of function c() should either be used or intentionally ignored by casting it as (void)
+c runs
+[512] The return value of function d() should either be used or intentionally ignored by casting it as (void), the result matters
+c runs
+c runs
+7
+[512] The return value of method K::s() should either be used or intentionally ignored by casting it as (void)
+[512] The return value of method K::with() should either be used or intentionally ignored by casting it as (void), use the new instance
+c runs
+used
+done

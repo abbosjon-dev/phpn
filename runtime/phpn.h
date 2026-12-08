@@ -108,7 +108,12 @@ enum { TY_NULL = 1u << T_NULL, TY_BOOL = 1u << T_BOOL, TY_INT = 1u << T_INT, TY_
        TY_FALSE = 1u << 16, TY_TRUE = 1u << 17, TY_CALLABLE = 1u << 18, TY_MIXED = 1u << 20 };
 typedef struct PType { uint32_t mask; int ncls; PClass *const *cls; const char *name; } PType;
 
-typedef struct { const char *name; uint32_t len; int vis; PClass *decl; bool readonly; const char *type; const PType *ty; bool strict; } PPropInfo;
+/* set_vis: visibility of writes when it differs (asymmetric visibility, PHP 8.4; a public readonly property is implicitly
+ * protected(set)); get/set: property hooks (methods "$name::get" / "$name::set"); pflags: PF_* */
+typedef struct { const char *name; uint32_t len; int vis; PClass *decl; bool readonly; const char *type; const PType *ty; bool strict;
+                 int set_vis; int pflags; PMethodFn get; PMethodFn set; } PPropInfo;
+enum { PF_GET = 1, PF_SET = 2, PF_VIRTUAL = 4 /* hooked property without a backing value */ };
+#define PF_HOOKED (PF_GET | PF_SET | PF_VIRTUAL)
 /* parameter of a method, for named arguments resolved at run time (flags: PARAM_OPTIONAL, PARAM_VARIADIC) */
 /* with PARAM_DEFAULT, the default value follows the type's NUL (type "" when none is declared), encoded: "n" null,
  * "b0"/"b1", "i<int>", "f<float>", "s<string>", "a" empty array, "u" not a constant — recorded for Reflection and the
@@ -123,7 +128,7 @@ static inline const char *phpn_param_def(const PParamInfo *p) {
 }
 typedef struct { const char *name; PMethodFn fn; int vis; PClass *decl; bool is_static; bool is_abstract;
                  const PParamInfo *params; int n_params; const char *ret_type; /* declared return type or NULL */ } PMethodInfo;
-typedef struct { const char *name; Value *slot; int vis; PClass *decl; } PStaticInfo;
+typedef struct { const char *name; Value *slot; int vis; PClass *decl; int set_vis; } PStaticInfo;
 typedef struct { const char *name; Value (*get)(void); int vis; PClass *decl; } PConstInfo;
 
 struct PClass {
@@ -227,6 +232,15 @@ static inline bool phpn_instanceof(Value v, PClass *target) { return v.t == T_OB
 PClass *phpn_class_lookup(const char *name, size_t len, bool fatal);
 PClass *phpn_class_of_value(Value v);
 Value phpn_clone(Value v);
+/* clone($obj, ['prop' => $value]) (PHP 8.5): the properties are assigned in the caller's scope after __clone() */
+Value phpn_clone_with(Value v, Value with, PClass *scope);
+bool phpn_prop_value(PObj *o, int i, Value *out);
+Value *phpn_prop_rw(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope);
+/* a static property for writing: checks its set visibility (asymmetric visibility) */
+Value *phpn_static_prop_w(PClass *cls, const char *name, PClass *scope, bool direct);
+/* #[\Deprecated] (E_USER_DEPRECATED) and #[\NoDiscard] (E_USER_WARNING) messages */
+void phpn_user_deprecated(const char *msg);
+void phpn_user_nodiscard(const char *msg);
 Value phpn_obj_to_str(Value v);
 Value phpn_class_name(PClass *c);
 

@@ -20,12 +20,13 @@ final class Parser
         '|' => [10, false], '^' => [11, false], '&' => [12, false],
         '==' => [13, false], '!=' => [13, false], '<>' => [13, false], '===' => [13, false], '!==' => [13, false], '<=>' => [13, false],
         '<' => [14, false], '<=' => [14, false], '>' => [14, false], '>=' => [14, false],
-        '.' => [15, false],
-        '<<' => [16, false], '>>' => [16, false],
-        '+' => [17, false], '-' => [17, false],
-        '*' => [18, false], '/' => [18, false], '%' => [18, false],
-        // 19: '!' operand, 20: unary - + ~ cast, 21: **
-        '**' => [21, true],
+        '|>' => [15, false], // pipe (PHP 8.5): between comparison and concatenation
+        '.' => [16, false],
+        '<<' => [17, false], '>>' => [17, false],
+        '+' => [18, false], '-' => [18, false],
+        '*' => [19, false], '/' => [19, false], '%' => [19, false],
+        // 20: '!' operand, 21: unary - + ~ cast, 22: **
+        '**' => [22, true],
     ];
     private const TERNARY_BP = 6;
     private const ASSIGN_RHS_BP = 4;
@@ -43,15 +44,186 @@ final class Parser
     public bool $strictTypes = false;
     /** the last parseArgs() saw `(...)` */
     private bool $fccPending = false;
+    /** the last parseArgs() saw a `?` / `...` placeholder among other arguments (partial application, PHP 8.6) */
+    private bool $pfaPending = false;
     private int $anonCount = 0;
+    /** inside a property hook: the property's name (__PROPERTY__) */
+    private ?string $hookProp = null;
+    /** a namespace statement was seen (attribute names are then only recognized fully qualified) */
+    private bool $inNamespace = false;
+    /** name of the class being parsed (messages) and hooks of promoted constructor properties seen in it */
+    private string $curClass = '';
+    private array $promotedHooks = [];
 
     private function fcc(A\Expr $call): A\Expr
     {
+        if ($this->pfaPending) {
+            $this->pfaPending = false;
+            return $this->partial($call);
+        }
         if (!$this->fccPending) {
             return $call;
         }
         $this->fccPending = false;
         return $this->at(new A\FirstClassCallable($call), $call->line);
+    }
+
+    /**
+     * Partial function application (PHP 8.6): `f(1, ?, x: ?, ...)` becomes a closure that calls f with the arguments
+     * given now (evaluated now) and the ones passed to it later. The values given now are passed through an immediately
+     * called closure, so they are evaluated once, when the partial is created:
+     *   (function ($b0) { return function ($p1, $x, ...$rest) use ($b0) { return f($b0, $p1, x: $x, ...$rest); }; })(g())
+     * The compiler names the closure's parameters after the callee's when it knows the signature (CodeGen).
+     */
+    private function partial(A\Expr $call): A\Expr
+    {
+        $line = $call->line;
+        $mk = fn (A\Node $n) => $this->at($n, $line);
+        $bParams = $bArgs = $uses = $params = $pos = $named = [];
+        $variadic = false;
+        $bind = function (A\Expr $e) use (&$bParams, &$bArgs, &$uses, $mk): A\Expr {
+            if ($e instanceof A\IntLit || $e instanceof A\FloatLit || $e instanceof A\StrLit || $e instanceof A\BoolLit
+                || $e instanceof A\NullLit || ($e instanceof A\ClassConstFetch && is_string($e->class))) {
+                return $e;
+            }
+            $n = '__pfa_b' . count($bParams);
+            $bParams[] = $mk(new A\Param($n));
+            $bArgs[] = $mk(new A\Arg($e));
+            $uses[] = $mk(new A\ClosureUse($n));
+            return $mk(new A\Variable($n));
+        };
+        $seenNamed = false;
+        foreach ($call->args as $i => $a) {
+            if ($a->unpack) {
+                $this->error('Cannot combine partial application and unpacking');
+            }
+            if ($a->value instanceof A\Placeholder && $a->value->variadic) {
+                $variadic = true;
+                continue;
+            }
+            if ($a->name === null && $seenNamed) {
+                $this->error('Cannot use positional argument after named argument');
+            }
+            if ($a->value instanceof A\Placeholder) {
+                $pn = $a->name ?? '__pfa_p' . $i;
+                $params[] = $mk(new A\Param($pn));
+                $v = $mk(new A\Variable($pn));
+            } else {
+                $v = $bind($a->value);
+            }
+            if ($a->name !== null) {
+                $seenNamed = true;
+                $named[] = [$a->name, $v];
+            } else {
+                $pos[] = $mk(new A\Arg($v));
+            }
+        }
+        $args = $pos;
+        if ($variadic) {
+            $params[] = $mk(new A\Param('__pfa_rest', null, false, true));
+            $rest = $mk(new A\Variable('__pfa_rest'));
+            if ($named) {
+                $items = [];
+                foreach ($named as [$n, $v]) {
+                    $items[] = $mk(new A\ArrayItem($mk(new A\StrLit($n)), $v));
+                }
+                $rest = $mk(new A\Call('array_merge', [$mk(new A\Arg($rest)), $mk(new A\Arg($mk(new A\ArrayLit($items))))]));
+            }
+            $args[] = $mk(new A\Arg($rest, true));
+        } else {
+            foreach ($named as [$n, $v]) {
+                $args[] = $mk(new A\Arg($v, false, $n));
+            }
+        }
+        $static = true;
+        $target = clone $call;
+        $target->args = $args;
+        if ($target instanceof A\CallValue) {
+            $target->callee = $bind($target->callee);
+        } elseif ($target instanceof A\MethodCall) {
+            $static = false;
+            if (!($target->obj instanceof A\Variable && $target->obj->name === 'this')) {
+                $target->obj = $bind($target->obj);
+            }
+            if ($target->name instanceof A\Expr) {
+                $target->name = $bind($target->name);
+            }
+        } elseif ($target instanceof A\StaticCall) {
+            $static = false;
+            if ($target->class instanceof A\Expr) {
+                $target->class = $bind($target->class);
+            }
+        } elseif (!$target instanceof A\Call) {
+            $this->error('Cannot create Closure for this expression');
+        }
+        $inner = $mk(new A\Closure($params, $uses, [$mk(new A\Return_($target))], null, false, $static && !$bParams));
+        $inner->pfa = $call;
+        if (!$bParams) {
+            return $inner;
+        }
+        $outer = $mk(new A\Closure($bParams, [], [$mk(new A\Return_($inner))], null, false, $static));
+        $res = $mk(new A\CallValue($outer, $bArgs));
+        $res->pfa = $call;
+        return $res;
+    }
+
+    /** `$x |> f(...)` (PHP 8.5): a first-class callable or a partial application with one `?` becomes a direct call */
+    private function pipe(A\Expr $lhs, A\Expr $rhs, int $line): A\Expr
+    {
+        if ($rhs instanceof A\FirstClassCallable) {
+            $call = clone $rhs->call;
+            $call->args = [$this->at(new A\Arg($lhs), $line)];
+            return $call;
+        }
+        $pfa = ($rhs instanceof A\Closure || $rhs instanceof A\CallValue) ? $rhs->pfa : null;
+        if ($pfa !== null) {
+            $holes = 0;
+            $direct = true;
+            foreach ($pfa->args as $a) {
+                if ($a->value instanceof A\Placeholder) {
+                    $holes++;
+                    $direct = $direct && !$a->value->variadic;
+                }
+            }
+            if ($holes === 1 && $direct) {
+                $call = clone $pfa;
+                $call->args = array_map(fn (A\Arg $a) => $a->value instanceof A\Placeholder
+                    ? $this->at(new A\Arg($lhs, false, $a->name), $a->line) : $a, $pfa->args);
+                return $call;
+            }
+        }
+        return $this->at(new A\CallValue($rhs, [$this->at(new A\Arg($lhs), $line)]), $line);
+    }
+
+    /**
+     * The attributes phpn acts on (#[\Deprecated], #[\NoDiscard], #[\Override]) written before a declaration's first
+     * token: lowercase short name => A\Arg[]
+     */
+    private function attrsOf(Token $tok): array
+    {
+        $out = [];
+        foreach ($tok->attrs as $src) {
+            try {
+                $e = (new Parser((new Lexer('<?php [' . $src . '];', $this->file))->tokenize(), $this->file))->parseExpr();
+            } catch (CompileError) {
+                continue;
+            }
+            if (!$e instanceof A\ArrayLit) {
+                continue;
+            }
+            foreach ($e->items as $it) {
+                $v = $it?->value;
+                $name = $v instanceof A\Call ? $v->name : ($v instanceof A\ConstFetch ? $v->name : null);
+                if ($name === null || ($this->inNamespace && $name[0] !== '\\')) {
+                    continue;
+                }
+                $short = strtolower(ltrim($name, '\\'));
+                if (in_array($short, ['deprecated', 'nodiscard', 'override'], true)) {
+                    $out[$short] = $v instanceof A\Call ? $v->args : [];
+                }
+            }
+        }
+        return $out;
     }
 
     public function __construct(array $tokens, private readonly string $file)
@@ -204,6 +376,14 @@ final class Parser
         if ($this->acceptOp(';')) {
             return $this->at(new A\Nop(), $line);
         }
+        if ($this->isOp('(') && $this->isKw('void', 1) && $this->isOp(')', 2)) {
+            // (void) $expr; (PHP 8.5): the result is discarded on purpose
+            $this->p += 3;
+            $st = $this->at(new A\ExprStmt($this->parseExpr()), $line);
+            $st->voidCast = true;
+            $this->endStatement();
+            return $st;
+        }
 
         if ($tok->type === 'ident') {
             $kw = strtolower($tok->value);
@@ -271,7 +451,9 @@ final class Parser
                     return $this->at(new A\Return_($expr), $line);
                 case 'function':
                     if ($this->peek(1)->type === 'ident' || ($this->isOp('&', 1) && $this->peek(2)->type === 'ident')) {
-                        return $this->parseFunctionDecl();
+                        $fn = $this->parseFunctionDecl();
+                        $fn->attrs = $this->attrsOf($tok);
+                        return $fn;
                     }
                     break;
                 case 'global':
@@ -319,7 +501,9 @@ final class Parser
                         $consts[] = [$name, $this->parseExpr()];
                     } while ($this->acceptOp(','));
                     $this->endStatement();
-                    return $this->at(new A\ConstDecl($consts), $line);
+                    $cd = $this->at(new A\ConstDecl($consts), $line);
+                    $cd->attrs = $this->attrsOf($tok);
+                    return $cd;
                 case 'abstract':
                 case 'final':
                 case 'readonly':
@@ -584,15 +768,24 @@ final class Parser
             $line = $this->peek()->line;
             $promote = 0;
             $promoteRo = false;
-            while (true) {
-                if ($this->acceptKw('public')) {
-                    $promote = A\Vis::PUBLIC;
-                } elseif ($this->acceptKw('protected')) {
-                    $promote = A\Vis::PROTECTED;
-                } elseif ($this->acceptKw('private')) {
-                    $promote = A\Vis::PRIVATE;
-                } elseif ($this->acceptKw('readonly')) {
-                    $promoteRo = true;
+            $promoteFinal = false;
+            $setVis = 0;
+            while ($this->peek()->type === 'ident') {
+                $kw = strtolower($this->peek()->value);
+                if (in_array($kw, ['public', 'protected', 'private'], true) && $this->isOp('(', 1) && $this->isKw('set', 2) && $this->isOp(')', 3)) {
+                    $this->p += 4; // asymmetric visibility: private(set)
+                    $setVis = ['public' => A\Vis::PUBLIC, 'protected' => A\Vis::PROTECTED, 'private' => A\Vis::PRIVATE][$kw];
+                    $promote = $promote ?: A\Vis::PUBLIC;
+                } elseif ($kw === 'public' || $kw === 'protected' || $kw === 'private') {
+                    $this->p++;
+                    $promote = ['public' => A\Vis::PUBLIC, 'protected' => A\Vis::PROTECTED, 'private' => A\Vis::PRIVATE][$kw];
+                } elseif ($kw === 'readonly' || $kw === 'final') {
+                    $this->p++;
+                    if ($kw === 'readonly') {
+                        $promoteRo = true;
+                    } else {
+                        $promoteFinal = true;
+                    }
                     $promote = $promote ?: A\Vis::PUBLIC;
                 } else {
                     break;
@@ -603,7 +796,21 @@ final class Parser
             $variadic = $this->acceptOp('...');
             $name = $this->expectVar();
             $default = $this->acceptOp('=') ? $this->parseExpr() : null;
-            $params[] = $this->at(new A\Param($name, $default, $byRef, $variadic, $type, $promote, $promoteRo), $line);
+            $param = $this->at(new A\Param($name, $default, $byRef, $variadic, $type, $promote, $promoteRo), $line);
+            $param->promoteSetVis = $setVis;
+            $param->promoteFinal = $promoteFinal;
+            if ($promote && $this->isOp('{')) {
+                // hooks on a promoted property (PHP 8.4): methods of the class, collected by parseClass()
+                $hooks = $this->parseHooks($this->curClass, $name, $type, $promote, false);
+                if ($promoteRo) {
+                    $this->error('Hooked properties cannot be readonly');
+                }
+                $this->applyHooks($param, $hooks, $this->curClass);
+                foreach ($hooks as $hm) {
+                    $this->promotedHooks[] = $hm;
+                }
+            }
+            $params[] = $param;
             if (!$this->acceptOp(',')) {
                 break;
             }
@@ -661,7 +868,7 @@ final class Parser
             } elseif ($tok->type === 'ident' && in_array(strtolower($tok->value), ['and', 'or', 'xor'], true)) {
                 $op = strtolower($tok->value);
             } elseif ($tok->type === 'ident' && strtolower($tok->value) === 'instanceof') {
-                if (19 < $minBp) {
+                if (20 < $minBp) {
                     break;
                 }
                 $this->p++;
@@ -697,6 +904,15 @@ final class Parser
                 break;
             }
             $this->p++;
+            if ($op === '|>') {
+                $arrow = $this->isKw('fn') || ($this->isKw('static') && $this->isKw('fn', 1));
+                $right = $this->parseExpr($bp + 1);
+                if ($arrow) {
+                    $this->error('Arrow functions on the right hand side of |> must be parenthesized');
+                }
+                $left = $this->pipe($left, $right, $line);
+                continue;
+            }
             $right = $this->parseExpr($rightAssoc ? $bp : $bp + 1);
             $left = $this->at(new A\Binary($op, $left, $right), $line);
         }
@@ -711,12 +927,12 @@ final class Parser
             switch ($tok->value) {
                 case '!':
                     $this->p++;
-                    return $this->at(new A\Unary('!', $this->parseExpr(19)), $line);
+                    return $this->at(new A\Unary('!', $this->parseExpr(20)), $line);
                 case '-':
                 case '+':
                 case '~':
                     $this->p++;
-                    $operand = $this->parseExpr(20);
+                    $operand = $this->parseExpr(21);
                     // fold negative literals right away
                     if ($tok->value === '-' && $operand instanceof A\IntLit) {
                         return $this->at(new A\IntLit(-$operand->value), $line);
@@ -727,7 +943,7 @@ final class Parser
                     return $this->at(new A\Unary($tok->value, $operand), $line);
                 case '@':
                     $this->p++;
-                    return $this->at(new A\Silence($this->parseExpr(20)), $line);
+                    return $this->at(new A\Silence($this->parseExpr(21)), $line);
                 case '++':
                 case '--':
                     $this->p++;
@@ -740,7 +956,7 @@ final class Parser
                     $t1 = $this->peek(1);
                     if ($t1->type === 'ident' && isset(self::CASTS[strtolower($t1->value)]) && $this->isOp(')', 2)) {
                         $this->p += 3;
-                        return $this->at(new A\Cast(self::CASTS[strtolower($t1->value)], $this->parseExpr(20)), $line);
+                        return $this->at(new A\Cast(self::CASTS[strtolower($t1->value)], $this->parseExpr(21)), $line);
                     }
                     if ($t1->type === 'ident' && strtolower($t1->value) === 'unset' && $this->isOp(')', 2)) {
                         $this->error('The (unset) cast is no longer supported');
@@ -782,10 +998,65 @@ final class Parser
             }
             if ($kw === 'clone') {
                 $this->p++;
+                if ($this->isOp('(')) {
+                    $clone = $this->parseCloneCall($line);
+                    if ($clone !== null) {
+                        return $this->parsePostfix($clone);
+                    }
+                }
                 return $this->at(new A\Clone_($this->parseUnary()), $line);
             }
         }
         return $this->parsePostfix($this->parsePrimary());
+    }
+
+    /**
+     * clone(...) with function syntax (PHP 8.5): clone($x, ['prop' => $v]), named arguments, clone(...) and partial
+     * application. A single parenthesized argument returns null: the classic `clone ($x)` form.
+     */
+    private function parseCloneCall(int $line): ?A\Expr
+    {
+        $start = $this->p;
+        $args = $this->parseArgs();
+        if ($this->fccPending || $this->pfaPending) {
+            $this->fccPending = $this->pfaPending = false;
+            $obj = $this->at(new A\Param('object', null, false, false, 'object'), $line);
+            $with = $this->at(new A\Param('withProperties', $this->at(new A\ArrayLit([]), $line), false, false, 'array'), $line);
+            $body = [$this->at(new A\Return_($this->at(new A\Clone_($this->at(new A\Variable('object'), $line),
+                $this->at(new A\Variable('withProperties'), $line)), $line)), $line)];
+            $c = $this->at(new A\Closure([$obj, $with], [], $body, null, false, true), $line);
+            $c->returnType = 'object';
+            if ($args === []) {
+                return $c;
+            }
+            return $this->partial($this->at(new A\CallValue($c, $args), $line));
+        }
+        if (count($args) === 1 && $args[0]->name === null && !$args[0]->unpack) {
+            $this->p = $start;
+            return null;
+        }
+        $obj = $with = null;
+        foreach ($args as $i => $a) {
+            if ($a->unpack) {
+                $this->error('Cannot use argument unpacking with clone()');
+            }
+            $slot = $a->name === null ? $i : match ($a->name) {
+                'object' => 0,
+                'withProperties' => 1,
+                default => $this->error("Unknown named parameter \${$a->name}"),
+            };
+            if ($slot === 0 && $obj === null) {
+                $obj = $a->value;
+            } elseif ($slot === 1 && $with === null) {
+                $with = $a->value;
+            } else {
+                $this->error('clone() expects at most 2 arguments, ' . count($args) . ' given');
+            }
+        }
+        if ($obj === null) {
+            $this->error('clone(): Argument #1 ($object) not passed');
+        }
+        return $this->at(new A\Clone_($obj, $with), $line);
     }
 
     private static function isLvalue(A\Expr $e): bool
@@ -893,6 +1164,7 @@ final class Parser
     {
         $this->expectOp('(');
         $args = [];
+        $pfa = false;
         while (!$this->isOp(')')) {
             $line = $this->peek()->line;
             $argName = null;
@@ -900,14 +1172,36 @@ final class Parser
                 $argName = $this->next()->value; // named argument: name: value
                 $this->p++;
             }
+            $lastVariadic = $args !== [] && end($args)->value instanceof A\Placeholder && end($args)->value->variadic;
             if ($this->acceptOp('...')) {
                 if ($this->isOp(')') && $args === []) {
                     $this->expectOp(')');
                     $this->fccPending = true;
                     return [];
                 }
-                $args[] = $this->at(new A\Arg($this->parseExpr(), true), $line);
+                if ($this->isOp(')') || ($this->isOp(',') && $this->isOp(')', 1))) {
+                    if ($lastVariadic) {
+                        $this->error('Variadic placeholder may only appear once');
+                    }
+                    $args[] = $this->at(new A\Arg($this->at(new A\Placeholder(true), $line)), $line);
+                    $pfa = true;
+                } else {
+                    if ($lastVariadic) {
+                        $this->error('Variadic placeholder must be last');
+                    }
+                    $args[] = $this->at(new A\Arg($this->parseExpr(), true), $line);
+                }
+            } elseif ($this->isOp('?') && ($this->isOp(',', 1) || $this->isOp(')', 1))) {
+                $this->p++;
+                if ($lastVariadic) {
+                    $this->error('Variadic placeholder must be last');
+                }
+                $args[] = $this->at(new A\Arg($this->at(new A\Placeholder(), $line), false, $argName), $line);
+                $pfa = true;
             } else {
+                if ($lastVariadic) {
+                    $this->error('Variadic placeholder must be last');
+                }
                 $args[] = $this->at(new A\Arg($this->parseExpr(), false, $argName), $line);
             }
             if (!$this->acceptOp(',')) {
@@ -915,6 +1209,7 @@ final class Parser
             }
         }
         $this->expectOp(')');
+        $this->pfaPending = $pfa;
         return $args;
     }
 
@@ -1028,6 +1323,11 @@ final class Parser
                 return $this->at(new A\StrLit((string)(realpath($this->file) ?: $this->file)), $line);
             case '__dir__':
                 return $this->at(new A\StrLit(dirname((string)(realpath($this->file) ?: $this->file))), $line);
+            case '__property__':
+                if ($this->hookProp === null) {
+                    $this->error('Cannot use __PROPERTY__ outside a property hook');
+                }
+                return $this->at(new A\StrLit($this->hookProp), $line);
             case '__class__':
             case '__function__':
             case '__method__':
@@ -1056,6 +1356,9 @@ final class Parser
         if ($this->isOp('::')) {
             $this->p++;
             return $this->parseStaticMember($name, $line);
+        }
+        if ($kw === '\\clone' && $this->isOp('(')) {
+            return $this->parseCloneCall($line) ?? $this->at(new A\Clone_($this->parseParenExpr()), $line);
         }
         if ($this->isOp('(')) {
             $args = $this->parseArgs();
@@ -1187,6 +1490,23 @@ final class Parser
     private function parseStaticMember(string|A\Expr $class, int $line): A\Expr
     {
         $tok = $this->peek();
+        if ($tok->type === 'var' && is_string($class) && strtolower($class) === 'parent' && $this->isOp('::', 1)
+            && ($this->isKw('get', 2) || $this->isKw('set', 2)) && $this->isOp('(', 3)) {
+            // parent::$prop::get() / parent::$prop::set($v) in a property hook: the parent's hook (a method "$prop::get")
+            $kind = strtolower($this->peek(2)->value);
+            $this->p += 3;
+            if ($this->hookProp === null) {
+                $this->error("Must not use parent::\${$tok->value}::$kind() outside a property hook");
+            }
+            if ($tok->value !== $this->hookProp) {
+                $this->error("Must not use parent::\${$tok->value}::$kind() in a different property (\${$this->hookProp})");
+            }
+            $args = $this->parseArgs();
+            if ($this->fccPending || $this->pfaPending) {
+                $this->error('Cannot create Closure for parent property hook call');
+            }
+            return $this->at(new A\StaticCall('parent', '$' . $tok->value . '::' . $kind, $args), $line);
+        }
         if ($tok->type === 'var') {
             $this->p++;
             if ($this->isOp('(')) {
@@ -1272,7 +1592,7 @@ final class Parser
         }
         $class = $this->parseClassRef();
         $args = $this->isOp('(') ? $this->parseArgs() : [];
-        if ($this->fccPending) {
+        if ($this->fccPending || $this->pfaPending) {
             $this->error('Cannot create Closure for new expression');
         }
         return $this->at(new A\New_($class, $args), $line);
@@ -1281,6 +1601,7 @@ final class Parser
     private function parseClass(?string $anonName = null): A\ClassDecl
     {
         $line = $this->peek()->line;
+        $firstTok = $this->peek();
         $flags = 0;
         if ($anonName !== null) {
             $isInterface = false;
@@ -1317,6 +1638,9 @@ final class Parser
         }
         $name = $this->expectIdent();
         header_done:
+        $savedClass = [$this->curClass, $this->promotedHooks];
+        $this->curClass = $name;
+        $this->promotedHooks = [];
         if ($isEnum && $this->acceptOp(':')) {
             $enumType = strtolower($this->expectIdent());
             if (!in_array($enumType, ['int', 'string'], true)) {
@@ -1391,11 +1715,8 @@ final class Parser
                 $this->endStatement();
                 continue;
             }
-            $mods = [];
-            while ($this->peek()->type === 'ident' && in_array(strtolower($this->peek()->value), self::MODIFIERS, true)
-                && !($this->isOp('(', 1))) {
-                $mods[] = strtolower($this->next()->value);
-            }
+            $memberTok = $this->peek();
+            [$mods, $setVis] = $this->parseModifiers();
             $vis = in_array('private', $mods, true) ? A\Vis::PRIVATE : (in_array('protected', $mods, true) ? A\Vis::PROTECTED : A\Vis::PUBLIC);
             $isStatic = in_array('static', $mods, true);
             if ($this->acceptKw('const')) {
@@ -1403,10 +1724,13 @@ final class Parser
                 if ($this->peek()->type === 'ident' && $this->peek(1)->type === 'ident') {
                     $this->p++;
                 }
+                $cattrs = $this->attrsOf($memberTok);
                 do {
                     $cname = $this->expectIdent();
                     $this->expectOp('=');
-                    $consts[] = $this->at(new A\ClassConst($cname, $this->parseExpr(), $vis), $mline);
+                    $cc = $this->at(new A\ClassConst($cname, $this->parseExpr(), $vis), $mline);
+                    $cc->attrs = $cattrs;
+                    $consts[] = $cc;
                 } while ($this->acceptOp(','));
                 $this->endStatement();
                 continue;
@@ -1441,7 +1765,13 @@ final class Parser
                     in_array('final', $mods, true)), $mline);
                 $md->returnType = $retType;
                 $md->byRefReturn = $byRefReturn;
+                $md->attrs = $this->attrsOf($memberTok);
                 $methods[] = $md;
+                // hooks of promoted properties: methods of the class
+                foreach ($this->promotedHooks as $hm) {
+                    $methods[] = $hm;
+                }
+                $this->promotedHooks = [];
                 continue;
             }
             // property: [type] $name [= value], ...
@@ -1452,24 +1782,246 @@ final class Parser
                     $this->error("syntax error, unexpected {$this->peek()->describe()} in class body");
                 }
             }
-            if ($mods === []) {
+            if ($mods === [] && $setVis === 0) {
                 $this->error("syntax error, unexpected {$this->peek()->describe()}, expecting \"function\" or \"const\"");
             }
             $readonly = in_array('readonly', $mods, true) || ($flags & A\ClassDecl::READONLY);
+            if ($setVis !== 0 && !in_array('public', $mods, true) && !in_array('protected', $mods, true) && !in_array('private', $mods, true)) {
+                $vis = A\Vis::PUBLIC; // private(set) string $x: public read
+            }
+            if ($setVis !== 0 && $setVis < $vis) {
+                $this->error('Visibility of property ' . $name . '::$' . $this->peek()->value . ' must not be weaker than set visibility');
+            }
+            $first = true;
             do {
                 $pline = $this->peek()->line;
                 $pname = $this->expectVar();
                 $default = $this->acceptOp('=') ? $this->parseExpr() : null;
-                $props[] = $this->at(new A\PropDecl($pname, $default, $vis, $isStatic, $readonly, $type), $pline);
+                $pd = $this->at(new A\PropDecl($pname, $default, $vis, $isStatic, $readonly, $type), $pline);
+                $pd->setVis = $setVis;
+                $pd->final = in_array('final', $mods, true);
+                $pd->abstract = in_array('abstract', $mods, true) || $isInterface;
+                $props[] = $pd;
+                if ($first && $this->isOp('{')) {
+                    // property hooks (PHP 8.4)
+                    if ($isStatic) {
+                        $this->error('Cannot declare hooks for static property');
+                    }
+                    $hooks = $this->parseHooks($name, $pname, $type, $vis, $isInterface);
+                    $this->applyHooks($pd, $hooks, $name);
+                    foreach ($hooks as $hm) {
+                        $methods[] = $hm;
+                    }
+                    if ($readonly) {
+                        $this->error('Hooked properties cannot be readonly');
+                    }
+                    continue 2;
+                }
+                $first = false;
             } while ($this->acceptOp(','));
+            if ($isInterface) {
+                $this->error('Interfaces may only include hooked properties');
+            }
+            if (in_array('abstract', $mods, true)) {
+                $this->error('Only hooked properties may be declared abstract');
+            }
             $this->endStatement();
         }
+        [$this->curClass, $this->promotedHooks] = $savedClass;
         $cd = $this->at(new A\ClassDecl($name, $parent, $interfaces, $flags, $consts, $props, $methods), $line);
+        $cd->attrs = $this->attrsOf($firstTok);
         $cd->traits = $traits;
         $cd->traitRules = $traitRules;
         $cd->cases = $cases;
         $cd->enumType = $enumType;
         return $cd;
+    }
+
+    /**
+     * Member modifiers: public, static, readonly, ... and the set visibility of asymmetric visibility (PHP 8.4):
+     * public private(set), protected(set).
+     * @return array{0: string[], 1: int} [modifiers, set visibility (0 = none)]
+     */
+    private function parseModifiers(): array
+    {
+        $mods = [];
+        $setVis = 0;
+        while ($this->peek()->type === 'ident' && in_array(strtolower($this->peek()->value), self::MODIFIERS, true)) {
+            $m = strtolower($this->peek()->value);
+            if (in_array($m, ['public', 'protected', 'private'], true) && $this->isOp('(', 1) && $this->isKw('set', 2) && $this->isOp(')', 3)) {
+                if ($setVis !== 0) {
+                    $this->error('Multiple access type modifiers are not allowed');
+                }
+                $this->p += 4;
+                $setVis = ['public' => A\Vis::PUBLIC, 'protected' => A\Vis::PROTECTED, 'private' => A\Vis::PRIVATE][$m];
+                continue;
+            }
+            if ($this->isOp('(', 1)) {
+                break;
+            }
+            $this->p++;
+            if (in_array($m, $mods, true) || (in_array($m, ['public', 'protected', 'private'], true)
+                    && array_intersect($mods, ['public', 'protected', 'private']))) {
+                $this->error('Multiple access type modifiers are not allowed');
+            }
+            $mods[] = $m;
+        }
+        return [$mods, $setVis];
+    }
+
+    /**
+     * { get => ...; set(T $v) { ... } } after a property: each hook becomes a method named "$prop::get" / "$prop::set"
+     * (abstract when it has no body). @return A\MethodDecl[] keyed by 'get' / 'set'
+     */
+    private function parseHooks(string $cls, string $prop, ?string $type, int $vis, bool $isInterface): array
+    {
+        $this->expectOp('{');
+        $hooks = [];
+        if ($this->isOp('}')) {
+            $this->error('Property hook list must not be empty');
+        }
+        $savedHook = $this->hookProp;
+        $this->hookProp = $prop;
+        while (!$this->acceptOp('}')) {
+            $hline = $this->peek()->line;
+            $hookTok = $this->peek();
+            $final = $abstract = false;
+            while ($this->peek()->type === 'ident' && in_array(strtolower($this->peek()->value), self::MODIFIERS, true)) {
+                $m = strtolower($this->next()->value);
+                if ($m === 'final') {
+                    $final = true;
+                } elseif ($m === 'abstract') {
+                    $abstract = true;
+                } else {
+                    $this->error("Cannot use the $m modifier on a property hook");
+                }
+            }
+            $byRef = $this->acceptOp('&');
+            $kind = strtolower($this->expectIdent());
+            if ($kind !== 'get' && $kind !== 'set') {
+                $this->error("Unknown hook \"$kind\" for property $cls::\$$prop, expected \"get\" or \"set\"");
+            }
+            if (isset($hooks[$kind])) {
+                $this->error("Cannot redeclare property hook \"$kind\"");
+            }
+            $params = [];
+            if ($this->isOp('(')) {
+                if ($kind === 'get') {
+                    $this->error("get hook of property $cls::\$$prop must not have a parameter list");
+                }
+                $params = $this->parseParams();
+                if (count($params) !== 1) {
+                    $this->error("set hook of property $cls::\$$prop must accept exactly one parameters");
+                }
+                $sp = $params[0];
+                if ($sp->default !== null) {
+                    $this->error("Parameter \${$sp->name} of set hook $cls::\$$prop must not have a default value");
+                }
+                if ($sp->variadic) {
+                    $this->error("Parameter \${$sp->name} of set hook $cls::\$$prop must not be variadic");
+                }
+                if ($sp->byRef) {
+                    $this->error("Parameter \${$sp->name} of set hook $cls::\$$prop must not be pass-by-reference");
+                }
+                if ($sp->type === null && $type !== null) {
+                    $this->error("Type of parameter \${$sp->name} of hook $cls::\$$prop::set must be compatible with property type");
+                }
+            } elseif ($kind === 'set') {
+                $params = [$this->at(new A\Param('value', null, false, false, $type), $hline)];
+            }
+            $body = null;
+            if ($this->acceptOp('=>')) {
+                $e = $this->parseExpr();
+                $this->endStatement();
+                if ($kind === 'get') {
+                    $body = [$this->at(new A\Return_($e), $hline)];
+                } else {
+                    // short set: the value of the expression is stored in the backing value
+                    $target = $this->at(new A\PropFetch($this->at(new A\Variable('this'), $hline), $prop), $hline);
+                    $body = [$this->at(new A\ExprStmt($this->at(new A\Assign($target, $e), $hline)), $hline)];
+                }
+            } elseif ($this->acceptOp('{')) {
+                $body = $this->parseStatementsUntil(['}']);
+                $this->expectOp('}');
+            } else {
+                $this->endStatement();
+            }
+            if ($isInterface && $body !== null) {
+                $this->error('Property hook in interface cannot have a body');
+            }
+            if ($body === null && !$isInterface) {
+                $abstract = true;
+            }
+            if ($abstract && $final) {
+                $this->error('Property hook cannot be both abstract and final');
+            }
+            if ($final && $vis === A\Vis::PRIVATE) {
+                $this->error('Property hook cannot be both final and private');
+            }
+            $md = $this->at(new A\MethodDecl('$' . $prop . '::' . $kind, $params, $body, $vis, false, $abstract || $isInterface, $final), $hline);
+            $md->hookProp = $prop;
+            $md->byRefReturn = false; // &get: compiled as a by-value get (references to hooked properties are not supported)
+            $md->attrs = $this->attrsOf($hookTok);
+            if ($kind === 'get') {
+                $md->returnType = $type;
+            }
+            $hooks[$kind] = $md;
+        }
+        $this->hookProp = $savedHook;
+        return $hooks;
+    }
+
+    /** marks a property as hooked: which hooks, and whether it is virtual (no hook uses $this->prop) */
+    private function applyHooks(A\PropDecl|A\Param $p, array $hooks, string $cls): void
+    {
+        $prop = $p->name;
+        $backed = false;
+        $walk = function (mixed $n) use (&$walk, &$backed, $prop): void {
+            if ($backed) {
+                return;
+            }
+            if (is_array($n)) {
+                array_walk($n, $walk);
+                return;
+            }
+            if (!$n instanceof A\Node || $n instanceof A\Closure && !$n->isArrow) {
+                return;
+            }
+            if ($n instanceof A\PropFetch && $n->obj instanceof A\Variable && $n->obj->name === 'this' && $n->name === $prop) {
+                $backed = true;
+                return;
+            }
+            foreach (get_object_vars($n) as $k => $v) {
+                if ($k !== 'line' && $k !== 'fileIdx' && (is_array($v) || $v instanceof A\Node)) {
+                    $walk($v);
+                }
+            }
+        };
+        $abstract = false;
+        foreach ($hooks as $kind => $m) {
+            $p->hooks[$kind] = true;
+            $abstract = $abstract || $m->abstract;
+            if ($m->body !== null) {
+                $walk($m->body);
+            }
+        }
+        // an abstract hook says nothing about the implementation: the property is not virtual
+        $p->virtual = !$backed && !$abstract;
+        if ($p instanceof A\PropDecl) {
+            if ($p->abstract && !$abstract) {
+                $this->error("Abstract property $cls::\$$prop must specify at least one abstract hook");
+            }
+            if ($abstract && !$p->abstract && $p->vis !== A\Vis::PRIVATE) {
+                // abstract hooks make the property abstract (the class must be abstract)
+                $p->abstract = true;
+            }
+            if ($p->setVis !== 0 && $p->virtual && !isset($hooks['set'])) {
+                $this->error("get-only virtual property $cls::\$$prop must not specify asymmetric visibility");
+            }
+            if ($p->setVis !== 0 && $p->virtual && !isset($hooks['get'])) {
+                $this->error("set-only virtual property $cls::\$$prop must not specify asymmetric visibility");
+            }
+        }
     }
 
     private function parseNamespace(): A\Stmt
@@ -1479,6 +2031,7 @@ final class Parser
         if ($this->peek()->type === 'ident') {
             $name = ltrim($this->next()->value, '\\');
         }
+        $this->inNamespace = true;
         if ($this->acceptOp('{')) {
             $body = $this->parseStatementsUntil(['}']);
             $this->expectOp('}');

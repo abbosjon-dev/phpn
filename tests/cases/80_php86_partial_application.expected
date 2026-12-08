@@ -1,0 +1,19 @@
+6
+103
+130 60
+10
+1 1
+bool(true)
+30
+24
+-7
+001,022
+a-b
+9
+6 6 calls=1
+20
+ArgumentCountError: Partial application of add3() expects at most 3 arguments, 4 given
+Partial application of add3() expects at least 2 arguments, 1 given
+ArgumentCountError
+oLLeh
+2,4,6

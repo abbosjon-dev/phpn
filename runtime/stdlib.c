@@ -3226,7 +3226,7 @@ PHPN_BUILTIN(get_class_methods) {
     PClass *c = ARG(0).t == T_OBJECT ? ARG(0).o->cls : phpn_class_lookup(S(ARG(0)).s->data, S(ARG(0)).len, true);
     Value r = phpn_arr((uint32_t)c->n_methods);
     for (int i = 0; i < c->n_methods; i++)
-        if (c->methods[i].vis == VIS_PUBLIC && strncmp(c->methods[i].name, "__phpn", 6) != 0) phpn_arr_push(r.a, phpn_str_cstr(c->methods[i].name));
+        if (c->methods[i].vis == VIS_PUBLIC && strncmp(c->methods[i].name, "__phpn", 6) != 0 && c->methods[i].name[0] != '$') phpn_arr_push(r.a, phpn_str_cstr(c->methods[i].name));
     return r;
 }
 

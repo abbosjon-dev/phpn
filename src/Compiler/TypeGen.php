@@ -34,6 +34,15 @@ trait TypeGen
         $this->emit("PHPN_FRAME(&fi_$n);");
     }
 
+    /** #[\Deprecated] on a function or method: E_USER_DEPRECATED on each call */
+    private function emitDeprecated(array $attrs, string $what): void
+    {
+        $msg = $this->deprecatedMsg($attrs, $what);
+        if ($msg !== null) {
+            $this->emit('phpn_user_deprecated(' . $this->cStr($msg) . ');');
+        }
+    }
+
     private function isStrict(A\Node $n): bool
     {
         return isset($this->strictFiles[$n->fileIdx]);

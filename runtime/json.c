@@ -415,12 +415,13 @@ static bool je_object_props(JE *e, PObj *o) {
     const bool partial = (e->flags & J_PARTIAL_OUTPUT_ON_ERROR) != 0;
     for (int i = 0; i < o->cls->n_props; i++) {
         const PPropInfo *p = &o->cls->props[i];
-        if (p->vis != VIS_PUBLIC || o->props[i].t == T_UNDEF) continue;
+        Value pv;
+        if (p->vis != VIS_PUBLIC || !phpn_prop_value(o, i, &pv)) continue;
         if (any) jo_c(&e->o, ',');
         any = true;
         je_indent(e);
         je_key_str(e, p->name, p->len);
-        if (!je_value(e, o->props[i]) && !partial) { busy_pop(e, o); return false; }
+        if (!je_value(e, pv) && !partial) { busy_pop(e, o); return false; }
     }
     if (o->dyn) {
         PArr *d = o->dyn;

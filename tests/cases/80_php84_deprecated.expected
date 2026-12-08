@@ -1,0 +1,25 @@
+[16384] Function a() is deprecated
+1
+[16384] Function b() is deprecated since 1.2, use b2()
+2
+[16384] Function c() is deprecated since 2024-01
+3
+[16384] Constant OLD is deprecated, gone soon
+5
+[16384] Constant K::X is deprecated since 2.0
+6
+[16384] Constant K::X is deprecated since 2.0
+6
+[16384] Method K::m() is deprecated
+7
+[16384] Method K::m() is deprecated
+7
+[16384] Method K::s() is deprecated, call n() instead
+8
+[16384] Function a() is deprecated
+1
+[16384] Function b() is deprecated since 1.2, use b2()
+[16384] Function b() is deprecated since 1.2, use b2()
+4
+[16384] Function noisy() is deprecated
+body
