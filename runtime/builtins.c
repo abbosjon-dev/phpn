@@ -857,6 +857,64 @@ PHPN_BUILTIN(__method_info) {
     return r;
 }
 
+PHPN_BUILTIN(debug_backtrace) {
+    (void)self_;
+    return phpn_debug_backtrace(argc > 0 ? (int)phpn_to_int(ARG(0)) : 1, argc > 1 ? (int)phpn_to_int(ARG(1)) : 0);
+}
+
+/* __class_members($classOrObject): the properties and methods for ReflectionClass::getProperties() / getMethods()
+   (lib/reflection.php): [name, visibility, static, declaring class, abstract] rows, those the class declares first,
+   then its parent's and so on, as PHP lists them; a parent's private properties are left out */
+PHPN_BUILTIN(__class_members) {
+    (void)self_; (void)argc;
+    PClass *c = ARG(0).t == T_OBJECT ? ARG(0).o->cls : (ARG(0).t == T_STRING ? phpn_class_lookup(ARG(0).s->data, ARG(0).len, false) : NULL);
+    if (!c) return PHPN_NULL;
+    Value props = phpn_arr(8), methods = phpn_arr(8);
+    char *seen_m = calloc((size_t)c->n_methods + 1, 1);
+    for (PClass *lvl = c; lvl; lvl = lvl->parent) {
+        for (int i = 0; i < c->n_props; i++) {
+            const PPropInfo *p = &c->props[i];
+            if (p->decl != lvl || (p->vis == VIS_PRIVATE && lvl != c)) continue;
+            Value row = phpn_arr(4);
+            phpn_arr_push(row.a, phpn_str(p->name, p->len)); phpn_arr_push(row.a, phpn_int(p->vis));
+            phpn_arr_push(row.a, phpn_bool(false)); phpn_arr_push(row.a, phpn_str_cstr(lvl->name));
+            phpn_arr_push(props.a, row);
+        }
+        for (int i = 0; i < c->n_statics; i++) {
+            const PStaticInfo *p = &c->statics[i];
+            if (p->decl != lvl || (p->vis == VIS_PRIVATE && lvl != c)) continue;
+            Value row = phpn_arr(4);
+            phpn_arr_push(row.a, phpn_str_cstr(p->name)); phpn_arr_push(row.a, phpn_int(p->vis));
+            phpn_arr_push(row.a, phpn_bool(true)); phpn_arr_push(row.a, phpn_str_cstr(lvl->name));
+            phpn_arr_push(props.a, row);
+        }
+        for (int i = 0; i < c->n_methods; i++) {
+            const PMethodInfo *m = &c->methods[i];
+            if (seen_m[i] || m->decl != lvl || strncmp(m->name, "__phpn", 6) == 0) continue;
+            seen_m[i] = 1;
+            Value row = phpn_arr(5);
+            phpn_arr_push(row.a, phpn_str_cstr(m->name)); phpn_arr_push(row.a, phpn_int(m->vis));
+            phpn_arr_push(row.a, phpn_bool(m->is_static)); phpn_arr_push(row.a, phpn_str_cstr(m->decl->name));
+            phpn_arr_push(row.a, phpn_bool(m->is_abstract));
+            phpn_arr_push(methods.a, row);
+        }
+    }
+    for (int i = 0; i < c->n_methods; i++) { /* from interfaces and traits */
+        const PMethodInfo *m = &c->methods[i];
+        if (seen_m[i] || strncmp(m->name, "__phpn", 6) == 0) continue;
+        Value row = phpn_arr(5);
+        phpn_arr_push(row.a, phpn_str_cstr(m->name)); phpn_arr_push(row.a, phpn_int(m->vis));
+        phpn_arr_push(row.a, phpn_bool(m->is_static)); phpn_arr_push(row.a, phpn_str_cstr(m->decl ? m->decl->name : c->name));
+        phpn_arr_push(row.a, phpn_bool(m->is_abstract));
+        phpn_arr_push(methods.a, row);
+    }
+    free(seen_m);
+    Value r = phpn_arr(2);
+    phpn_arr_set(r.a, phpn_str_cstr("props"), props);
+    phpn_arr_set(r.a, phpn_str_cstr("methods"), methods);
+    return r;
+}
+
 /* __class_flags($class): the CLS_* flags of a class (lib/reflection.php), -1 when there is no such class */
 PHPN_BUILTIN(__class_flags) {
     (void)self_; (void)argc;
@@ -1497,9 +1555,24 @@ PHPN_BUILTIN(call_user_func) { (void)self_; return phpn_call_value(ARG(0), argc 
 PHPN_BUILTIN(call_user_func_array) {
     (void)self_; (void)argc;
     PArr *a = ARR(1, "call_user_func_array");
-    Value *args = phpn_alloc(sizeof(Value) * (a->count ? a->count : 1));
+    Value *args = phpn_alloc(sizeof(Value) * (a->count + 1));
     int n = 0;
-    FOREACH(a, e) args[n++] = phpn_copy(e->val);
+    Value bag = PHPN_NULL;
+    FOREACH(a, e) {
+        if (e->key.t == T_STRING) {
+            /* string keys are named arguments */
+            if (bag.t == T_NULL) bag = phpn_arr(4);
+            phpn_arr_set(bag.a, e->key, phpn_copy(e->val));
+        } else {
+            if (bag.t != T_NULL) phpn_throwf(&cls_Error, "Cannot use positional argument after named argument during unpacking");
+            args[n++] = phpn_copy(e->val);
+        }
+    }
+    if (bag.t != T_NULL) {
+        bag.len = PHPN_NAMED_BAG;
+        args[n++] = bag;
+        return phpn_call_value_spread(ARG(0), n, args);
+    }
     return phpn_call_value(ARG(0), n, args);
 }
 

@@ -99,7 +99,9 @@ Value phpn_res_stderr(void);
 enum { VIS_PUBLIC = 1, VIS_PROTECTED = 2, VIS_PRIVATE = 4 };
 enum { CLS_ABSTRACT = 1, CLS_INTERFACE = 2, CLS_FINAL = 4, CLS_ENUM = 8, CLS_TRAIT = 16, CLS_HIDDEN_PROPS = 32,
        /* set by phpn_new() on the first instance: the class can be instantiated; it implements Throwable */
-       CLS_NEW_CHECKED = 1 << 10, CLS_THROWABLE = 1 << 11 };
+       CLS_NEW_CHECKED = 1 << 10, CLS_THROWABLE = 1 << 11,
+       /* __destruct declared by the program (not phpn's lib): phpn_discard() checks for it */
+       CLS_EAGER_DTOR = 1 << 12 };
 
 typedef Value (*PMethodFn)(Value self, PClass *called, int argc, Value *argv);
 /* type descriptor (runtime/types.c) */
@@ -140,9 +142,18 @@ struct PClass {
     PMethodFn clone_hook;
     int flags;
     PMethodFn dtor;
+    const char *const *traits; int n_traits; /* the traits the declaration uses (class_uses()) */
 };
 
 struct PObj { PClass *cls; uint32_t id; PArr *dyn; Value props[]; };
+
+/* the result of an expression statement is dropped (`$fail('msg');`, `Route::resource(...)->only(...);`, `new X;`):
+ * PHP calls the object's __destruct right away when that was its last reference; a collection tells (gc.c) */
+void phpn_discard_slow(PObj *o);
+void phpn_new_discard(PClass *c, int argc, Value *argv); /* `new X(...);` */
+static inline void phpn_discard(Value v) {
+    if (v.t == T_OBJECT && __builtin_expect((v.o->cls->flags & CLS_EAGER_DTOR) != 0, 0)) phpn_discard_slow(v.o);
+}
 
 /* inline caches of property slots and methods, one per access site in the generated code. They are polymorphic:
  * a site that sees objects of a few classes (an interface method called on several implementations) keeps one
@@ -329,7 +340,7 @@ typedef struct PTry { jmp_buf jb; struct PTry *prev; int depth; int silence; int
 extern int phpn_magic_guards_n;
 /* Call stack (for stack traces): every PHP function/method pushes a frame on entry */
 typedef struct PFnInfo_ { const char *fn, *cls, *type; } PFnInfo;
-typedef struct { const PFnInfo *fi; int line; } PFrame;
+typedef struct { const PFnInfo *fi; int line; PObj *obj; /* $this of a method (debug_backtrace()) */ } PFrame;
 #define PHPN_MAX_DEPTH 100000
 extern PFrame phpn_frames[PHPN_MAX_DEPTH];
 extern int phpn_depth;
@@ -339,18 +350,26 @@ static inline int phpn_frame_push(const PFnInfo *fi, int line) {
     if (__builtin_expect(d >= PHPN_MAX_DEPTH, 0)) phpn_depth_overflow();
     phpn_frames[d].fi = fi;
     phpn_frames[d].line = line;
+    phpn_frames[d].obj = NULL;
     phpn_depth = d + 1;
+    return d;
+}
+static inline int phpn_frame_push_obj(const PFnInfo *fi, int line, PObj *obj) {
+    int d = phpn_frame_push(fi, line);
+    phpn_frames[d].obj = obj;
     return d;
 }
 static inline void phpn_frame_pop(int *d) { phpn_depth = *d; phpn_line = phpn_frames[*d].line; }
 #define PHPN_FRAME(fi) int phpn_fr_ __attribute__((cleanup(phpn_frame_pop))) = phpn_frame_push(fi, phpn_line)
+#define PHPN_FRAME_OBJ(fi, o) int phpn_fr_ __attribute__((cleanup(phpn_frame_pop))) = phpn_frame_push_obj(fi, phpn_line, o)
 #define PHPN_TRY(tr) do { (tr).prev = phpn_try_top; (tr).depth = phpn_depth; (tr).silence = phpn_silence; (tr).guards = phpn_magic_guards_n; phpn_try_top = &(tr); } while (0)
 Value phpn_build_trace(void);
+Value phpn_debug_backtrace(int options, int limit);
 extern PTry *phpn_try_top;
 extern Value phpn_exception;
 extern int phpn_line;
 extern const char *phpn_file;
-extern const char *const phpn_files[]; /* generated; phpn_line = file<<24 | line */
+extern const char *const phpn_files[]; /* generated; phpn_line = file << PHPN_LOC_SHIFT | line */
 extern const bool phpn_files_strict[];  /* declare(strict_types=1) */
 __attribute__((noreturn)) void phpn_throw(Value ex);
 __attribute__((noreturn)) void phpn_throwf(PClass *cls, const char *fmt, ...);
@@ -361,7 +380,8 @@ extern const PFuncEntry phpn_func_table[];
 extern const int phpn_func_table_len;
 /* parameters of user functions and closures, for ReflectionFunction (empty unless the program uses it) */
 #define PARAM_BYREF 4
-typedef struct { PCallFn fn; const char *name; const PParamInfo *params; int n_params; } PUserFnInfo;
+/* uses: a closure's captured variables in the order of PClosure.cap, "&name" for use (&$name) */
+typedef struct { PCallFn fn; const char *name; const PParamInfo *params; int n_params; const char *const *uses; int n_uses; } PUserFnInfo;
 extern const PUserFnInfo phpn_fn_infos[];
 extern const int phpn_fn_infos_len;
 
@@ -393,6 +413,10 @@ extern size_t phpn_gc_freed_last;
 extern volatile int phpn_dtor_pending;
 extern void *phpn_gc_stack_bottom_hint;
 extern int phpn_line;
+/* a source location in an int (phpn_line, frames): 14 bits of file index (16384 files), 18 bits of line (Compiler\CodeGen::loc()) */
+#define PHPN_LOC_SHIFT 18
+#define PHPN_LOC_FILE(l) ((unsigned)(l) >> PHPN_LOC_SHIFT)
+#define PHPN_LOC_LINE(l) ((int)((unsigned)(l) & ((1u << PHPN_LOC_SHIFT) - 1)))
 /* at the start of every statement: line number and pending __destruct calls */
 #define PHPN_STMT(l) do { phpn_line = (l); if (__builtin_expect(phpn_dtor_pending, 0)) phpn_run_dtors(); } while (0)
 
@@ -421,6 +445,14 @@ void phpn_lit_push(Value *arr, Value val);
 void phpn_lit_set_k(Value *arr, Value key, uint64_t h, Value val);
 void phpn_lit_spread(Value *arr, Value src);
 void phpn_args_spread(Value *arr, Value src);
+/* f(...$assoc) where the callee is found at run time: string keys are named arguments, kept in a PHPN_NAMED_BAG
+   array after the positional ones; the *_spread calls below bind them by the called method's signature */
+void phpn_args_spread_named(Value *arr, Value src);
+Value phpn_method_call_spread(Value obj, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, int argc, Value *argv);
+Value phpn_static_call_spread(PClass *cls, const char *name, uint32_t len, PClass *scope, Value this_, int argc, Value *argv);
+void phpn_ctor_spread(Value obj, PClass *cls, int argc, Value *argv);
+Value *phpn_spread_bind(PClass *cls, const char *name, int *argc, Value *argv); /* for a direct call */
+Value phpn_call_value_spread(Value callee, int argc, Value *argv);
 /* named arguments to a variadic parameter: passed with this marker in the array's len field */
 #define PHPN_NAMED_BAG 0x4E414D45u
 void phpn_variadic_push(Value *arr, Value v);
@@ -471,6 +503,7 @@ Value phpn_include_dyn(Value path, int kind, const char *from, PhpnScope *sc);
 Value phpn_eval_dyn(Value code, PhpnScope *sc);
 Value phpn_extract(Value arr, Value flags, Value prefix, PhpnScope *sc);
 Value phpn_compact(int argc, Value *argv, PhpnScope *sc);
+Value phpn_get_defined_vars(PhpnScope *sc);
 Value phpn_const_blob(const char *p, size_t n);
 bool phpn_inc_compiled(const char *path, size_t len);
 void phpn_class_alias_add(const char *name, size_t len, PClass *cls);

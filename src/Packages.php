@@ -38,6 +38,8 @@ final class Packages
     /** @var string[] files that are always included (autoload.files), dependencies first */
     public array $files = [];
     public ?string $root = null;
+    /** @var array<string, string> the project's own PSR-4 classes (lowercase name => name), all compiled */
+    public array $projectClasses = [];
     /** @var string[] real paths of installed package directories */
     public array $packageDirs = [];
     /** @var array<string, array{0: string, 1: array}> package name => [directory, composer.json] */
@@ -121,6 +123,22 @@ final class Packages
         }
         $p->manifest = self::readManifest($p->root);
         $p->loadAutoload($p->root, $p->manifest);
+        // with installed packages, the project's own PSR-4 classes are all compiled, also those only named in strings
+        // at run time (frameworks find classes by convention: Blade components, controllers named in route files, ...)
+        foreach ($p->packages ? $p->manifest['autoload']['psr-4'] ?? [] : [] as $prefix => $dirs) {
+            foreach ((array)$dirs as $d) {
+                $path = $p->root . '/' . $d;
+                if ($d === '' || $d === '.' || $d === './' || !is_dir($path) || str_contains($path, '/vendor/')) {
+                    continue;
+                }
+                foreach (self::scanClasses($path) as $lc => $f) {
+                    if (str_starts_with($lc, strtolower((string)$prefix))) {
+                        $p->classmap[$lc] ??= $f;
+                        $p->projectClasses[$lc] = $lc;
+                    }
+                }
+            }
+        }
         $p->files = array_values(array_unique($p->files));
         return $p;
     }

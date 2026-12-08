@@ -272,6 +272,12 @@ class PDO
         }
     }
 
+    /** PHP 8.4's factory (there are no driver subclasses such as Pdo\Sqlite: it returns a PDO) */
+    public static function connect(string $dsn, ?string $username = null, ?string $password = null, ?array $options = null): static
+    {
+        return new static($dsn, $username, $password, $options);
+    }
+
     public function __destruct()
     {
         $this->__drv?->close();

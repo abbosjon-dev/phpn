@@ -321,13 +321,25 @@ trait ClassGen
         }
     }
 
+    /** the names of the traits a declaration uses, for class_uses() (PClass.traits) */
+    private function traitTable(A\ClassDecl $d, string $m): string
+    {
+        if (!$d->traits) {
+            return 'NULL';
+        }
+        $names = array_map(fn ($t) => $this->cStr(($this->classes[strtolower(ltrim($t, '\\'))] ?? null)?->name() ?? ltrim($t, '\\')), $d->traits);
+        $this->classDefs[] = "static const char *const traits_{$m}[] = {" . implode(', ', $names) . '};';
+        return "traits_$m";
+    }
+
     private function genClass(ClassInfo $c): void
     {
         $d = $c->decl;
         $m = self::mangle($d->name);
         if ($d->flags & A\ClassDecl::TRAIT) {
             // no code for the trait itself — its methods are copied into the classes using it
-            $this->classDefs[] = "PClass {$c->cname} = {" . $this->cStr($d->name) . ', NULL, NULL, 0, NULL, 0, NULL, NULL, 0, NULL, 0, NULL, 0, NULL, NULL, NULL, CLS_TRAIT | CLS_ABSTRACT, NULL};';
+            $this->classDefs[] = "PClass {$c->cname} = {" . $this->cStr($d->name) . ', NULL, NULL, 0, NULL, 0, NULL, NULL, 0, NULL, 0, NULL, 0, NULL, NULL, NULL, CLS_TRAIT | CLS_ABSTRACT, NULL, '
+                . $this->traitTable($d, $m) . ', ' . count($d->traits) . '};';
             return;
         }
         if ($d->flags & A\ClassDecl::ENUM) {
@@ -439,11 +451,18 @@ trait ClassGen
         if ($d->flags & A\ClassDecl::ENUM) {
             $flags[] = 'CLS_ENUM';
         }
+        $traits = $this->traitTable($d, $m);
+        $dtor = $c->methods['__destruct'] ?? null;
+        if ($dtor && !$dtor['abstract'] && !str_starts_with((string)($this->files[$dtor['node']->fileIdx] ?? ''), dirname(__DIR__, 2) . '/lib/')) {
+            // the program's (or a package's) __destruct runs when a discarded call result was the last reference
+            // (phpn_discard()); phpn's own classes (PDO...) only free resources in theirs, at the next collection
+            $flags[] = 'CLS_EAGER_DTOR';
+        }
         $this->classDefs[] = "PClass {$c->cname} = {" . $this->cStr($d->name) . ', '
             . ($c->parent ? '&' . $c->parent->cname : 'NULL') . ", $ifaces, " . count($ifaceRows) . ", $props, " . count($propRows)
             . ", $initFn, $methods, " . count($methodRows) . ", $statics, " . count($staticRows) . ", $consts, " . count($constRows)
             . ', ' . $fnOf('__construct') . ', ' . $fnOf('__tostring') . ', ' . $fnOf('__clone') . ', '
-            . ($flags ? implode(' | ', $flags) : '0') . ', ' . $fnOf('__destruct') . '};';
+            . ($flags ? implode(' | ', $flags) : '0') . ', ' . $fnOf('__destruct') . ', ' . $traits . ', ' . count($d->traits) . '};';
     }
 
     /** @var array<string, string> parameter tables already emitted (key: declaring class + method) */
@@ -526,7 +545,7 @@ trait ClassGen
         $this->out = [];
         $this->indent = 1;
         $this->emit('(void)this_; (void)called_;');
-        $this->emitFrame($m->name, $c->name(), $m->static ? '::' : '->');
+        $this->emitFrame($m->name, $c->name(), $m->static ? '::' : '->', $m->static ? null : '(this_.t == T_OBJECT ? this_.o : NULL)');
         [$checks, $args] = $this->dynamicParams($c->name() . '::' . $m->name, $m->params, false);
         foreach (explode("\n", rtrim($checks)) as $line) {
             $this->out[] = $line;
@@ -626,7 +645,7 @@ trait ClassGen
      * @param A\Expr[] $leading expressions evaluated before the arguments (e.g. the object)
      * @return array{pre: string, lead: string[], argc: string, argv: string, n: ?int}
      */
-    private function callArgs(array $args, array $leading = [], array $refPos = []): array
+    private function callArgs(array $args, array $leading = [], array $refPos = [], bool $named = false): array
     {
         $spread = false;
         foreach ($args as $a) {
@@ -664,7 +683,9 @@ trait ClassGen
         $arr = $this->tmp();
         $pre .= "Value $arr = phpn_arr(8); ";
         foreach ($args as $a) {
-            $pre .= ($a->unpack ? "phpn_args_spread(&$arr, " : "phpn_lit_push(&$arr, ") . $this->expr($a->value) . '); ';
+            // $named: the call binds string keys of `...$assoc` as named arguments at run time (phpn_*_spread())
+            $pre .= ($a->unpack ? ($named ? "phpn_args_spread_named(&$arr, " : "phpn_args_spread(&$arr, ") : "phpn_lit_push(&$arr, ")
+                . $this->expr($a->value) . '); ';
         }
         return ['pre' => $pre, 'lead' => $lead, 'argc' => "(int)$arr.a->count", 'argv' => "phpn_args_buf($arr)", 'n' => null];
     }
@@ -810,7 +831,7 @@ trait ClassGen
     private function newExpr(A\New_ $e): string
     {
         $o = $this->tmp();
-        $line = 'phpn_line = ' . (($e->fileIdx << 24) | $e->line) . ';';
+        $line = 'phpn_line = ' . CodeGen::loc($e->fileIdx, $e->line) . ';';
         if (is_string($e->class)) {
             $info = $this->resolveClassName($e->class, $e);
             if ($info !== null) {
@@ -835,11 +856,13 @@ trait ClassGen
                     }
                     $params = $ctor['node']->params;
                     $cargs = $this->bindNamedArgs($e->args, $params, $info->name() . '::__construct', $e, false);
-                    $a = $this->callArgs($cargs, [], self::paramRefPos($params));
+                    $a = $this->callArgs($cargs, [], self::paramRefPos($params), true);
                     if ($a['n'] !== null) {
                         $this->checkMethodArgs($ctor, $a['n'], $e, $info->name() . '::__construct');
+                        $call = "{$a['pre']}{$ctor['cfn']}($o, &{$info->cname}, {$a['argc']}, {$a['argv']}); ";
+                    } else {
+                        $call = "{$a['pre']}phpn_ctor_spread($o, &{$info->cname}, {$a['argc']}, {$a['argv']}); ";
                     }
-                    $call = "{$a['pre']}{$ctor['cfn']}($o, &{$info->cname}, {$a['argc']}, {$a['argv']}); ";
                 }
                 return "({ $line Value $o = phpn_new(&{$info->cname}); $call$o; })";
             }
@@ -863,7 +886,10 @@ trait ClassGen
                     . ", {$r['npos']}, {$r['av']}, {$r['nn']}, {$r['names']}, {$r['av']} + {$r['npos']}); $o; })";
             }
         }
-        $a = $this->callArgs($args, [], $this->methodRefPos('__construct'));
+        $a = $this->callArgs($args, [], $this->methodRefPos('__construct'), true);
+        if ($a['n'] === null) {
+            return "({ $line PClass *$k = $clsExpr; Value $o = phpn_new($k); {$a['pre']}phpn_ctor_spread($o, $k, {$a['argc']}, {$a['argv']}); $o; })";
+        }
         return "({ $line PClass *$k = $clsExpr; Value $o = phpn_new($k); {$a['pre']}"
             . "if ({$k}->ctor) {$k}->ctor($o, $k, {$a['argc']}, {$a['argv']}); $o; })";
     }
@@ -1217,12 +1243,12 @@ trait ClassGen
                 return "({ {$r['pre']}Value $o = {$r['lead'][0]}; $call; })";
             }
         }
-        $a = $this->callArgs($args, [$e->obj], is_string($e->name) ? $this->methodRefPos(strtolower($e->name)) : []);
+        $a = $this->callArgs($args, [$e->obj], is_string($e->name) ? $this->methodRefPos(strtolower($e->name)) : [], true);
         $obj = $a['lead'][0];
         $o = $this->tmp();
         [$npre, $n, $len] = $this->propName($e->name);
         $cache = is_string($e->name) ? $this->newCache('PMethodCache') : 'NULL';
-        $call = "phpn_method_call($o, $n, $len, $cache, " . $this->scopeC() . ", {$a['argc']}, {$a['argv']})";
+        $call = ($a['n'] === null ? 'phpn_method_call_spread(' : 'phpn_method_call(') . "$o, $n, $len, $cache, " . $this->scopeC() . ", {$a['argc']}, {$a['argv']})";
         if ($e->nullsafe) {
             return "({ {$a['pre']}Value $o = $obj; $o.t == T_NULL ? PHPN_NULL : ({ $npre$call; }); })";
         }
@@ -1273,19 +1299,30 @@ trait ClassGen
                     . $this->scopeC() . ', ' . $this->thisOrNull() . ", {$r['npos']}, {$r['av']}, {$r['nn']}, {$r['names']}, {$r['av']} + {$r['npos']}); })";
             }
         }
-        $a = $this->callArgs($args, [], $refPos);
+        $a = $this->callArgs($args, [], $refPos, true);
         $pre = $a['pre'];
         $argc = $a['argc'];
         $argv = $a['argv'];
         $name = $e->name;
+        $rt = $a['n'] === null ? 'phpn_static_call_spread(' : 'phpn_static_call(';
         if (is_string($e->class)) {
             $lc = strtolower($e->class);
             $info = $this->resolveClassName($e->class, $e);
             if ($info !== null) {
                 $mi = $info->methods[strtolower($name)] ?? null;
+                if ($mi !== null && $a['n'] === null) {
+                    // ...$assoc: string keys bound by the method's signature at run time
+                    $ac = $this->tmp();
+                    $pre .= "int {$ac}c = $argc; Value *{$ac}v = phpn_spread_bind(&{$info->cname}, " . $this->cStr($name) . ", &{$ac}c, $argv); ";
+                    $argc = "{$ac}c";
+                    $argv = "{$ac}v";
+                }
+                if ($mi !== null && !ClassInfo::canAccess($mi['vis'], $mi['decl'], $this->scope->cls) && isset($info->methods['__callstatic'])) {
+                    $mi = null; // an inaccessible method goes to __callStatic (at run time)
+                }
                 if ($mi === null) {
                     if (isset($info->methods['__callstatic']) || isset($info->methods['__call'])) {
-                        return self::wrap($pre, "phpn_static_call(&{$info->cname}, " . $this->cStr($name) . ', ' . strlen($name)
+                        return self::wrap($pre, "$rt&{$info->cname}, " . $this->cStr($name) . ', ' . strlen($name)
                             . ', ' . $this->scopeC() . ', ' . $this->thisOrNull() . ", $argc, $argv)");
                     }
                     $this->error("Call to undefined method {$info->name()}::$name()", $e);
@@ -1317,7 +1354,7 @@ trait ClassGen
         } else {
             $cls = 'phpn_class_of_value(' . $this->expr($e->class) . ')';
         }
-        return self::wrap($pre, "phpn_static_call($cls, " . $this->cStr($name) . ', ' . strlen($name) . ', ' . $this->scopeC()
+        return self::wrap($pre, "$rt$cls, " . $this->cStr($name) . ', ' . strlen($name) . ', ' . $this->scopeC()
             . ', ' . $this->thisOrNull() . ", $argc, $argv)");
     }
 

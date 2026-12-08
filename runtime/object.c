@@ -25,8 +25,8 @@ Value phpn_build_trace(void) {
         PFrame *f = &phpn_frames[i];
         PArr *e = phpn_arr_new(5);
         unsigned loc = (unsigned)f->line;
-        phpn_arr_set(e, phpn_str_cstr("file"), phpn_str_cstr(phpn_files[loc >> 24]));
-        phpn_arr_set(e, phpn_str_cstr("line"), phpn_int(loc & 0xFFFFFF));
+        phpn_arr_set(e, phpn_str_cstr("file"), phpn_str_cstr(phpn_files[PHPN_LOC_FILE(loc)]));
+        phpn_arr_set(e, phpn_str_cstr("line"), phpn_int(PHPN_LOC_LINE(loc)));
         phpn_arr_set(e, phpn_str_cstr("function"), phpn_str_cstr(f->fi->fn));
         if (f->fi->cls) {
             phpn_arr_set(e, phpn_str_cstr("class"), phpn_str_cstr(f->fi->cls));
@@ -36,6 +36,28 @@ Value phpn_build_trace(void) {
     }
     return phpn_arr_value(arr);
 }
+/* debug_backtrace(): the frames from the function that calls it outwards; with DEBUG_BACKTRACE_PROVIDE_OBJECT (1)
+ * the $this of methods; the arguments are not kept (an empty "args" unless DEBUG_BACKTRACE_IGNORE_ARGS (2)) */
+Value phpn_debug_backtrace(int options, int limit) {
+    PArr *arr = phpn_arr_new(8);
+    for (int i = phpn_depth - 1, n = 0; i >= 0 && (limit <= 0 || n < limit); i--, n++) {
+        PFrame *f = &phpn_frames[i];
+        PArr *e = phpn_arr_new(8);
+        unsigned loc = (unsigned)f->line;
+        phpn_arr_set(e, phpn_str_cstr("file"), phpn_str_cstr(phpn_files[PHPN_LOC_FILE(loc)]));
+        phpn_arr_set(e, phpn_str_cstr("line"), phpn_int(PHPN_LOC_LINE(loc)));
+        phpn_arr_set(e, phpn_str_cstr("function"), phpn_str_cstr(f->fi->fn));
+        if (f->fi->cls) {
+            phpn_arr_set(e, phpn_str_cstr("class"), phpn_str_cstr(f->fi->cls));
+            if ((options & 1) && f->obj) phpn_arr_set(e, phpn_str_cstr("object"), phpn_obj_value(f->obj));
+            phpn_arr_set(e, phpn_str_cstr("type"), phpn_str_cstr(f->fi->type));
+        }
+        if (!(options & 2)) phpn_arr_set(e, phpn_str_cstr("args"), phpn_arr(0));
+        phpn_arr_push(arr, phpn_arr_value(e));
+    }
+    return phpn_arr_value(arr);
+}
+
 const char *phpn_file = "";
 uint32_t phpn_next_obj_id = 1;
 
@@ -77,11 +99,29 @@ void phpn_class_alias_add(const char *name, size_t len, PClass *cls) {
     n_class_aliases++;
 }
 
+/* lookup caches: direct-mapped, one pointer per slot (written and read whole, so threads see an old or a new entry),
+   verified by name on every hit; only found entries are stored */
+#define LOOKUP_CACHE 4096
+static PClass *class_cache[LOOKUP_CACHE];
+static const PMethodInfo *method_cache[LOOKUP_CACHE];
+
+static inline uint32_t name_hash_ci(const char *s, size_t len, uint32_t h) {
+    for (size_t i = 0; i < len; i++) h = (h ^ (unsigned char)(s[i] | 0x20)) * 16777619u;
+    return h;
+}
+
 PClass *phpn_class_lookup(const char *name, size_t len, bool fatal) {
     if (len && name[0] == '\\') { name++; len--; }
+    uint32_t slot = name_hash_ci(name, len, 2166136261u) & (LOOKUP_CACHE - 1);
+    PClass *hit = __atomic_load_n(&class_cache[slot], __ATOMIC_RELAXED);
+    if (hit && strncasecmp(hit->name, name, len) == 0 && hit->name[len] == 0) return hit;
     for (int i = 0; i < phpn_class_table_len; i++) {
         const char *n = phpn_class_table[i].name;
-        if (strlen(n) == len && strncasecmp(n, name, len) == 0) return phpn_class_table[i].cls;
+        if (strlen(n) == len && strncasecmp(n, name, len) == 0) {
+            PClass *c = phpn_class_table[i].cls;
+            if (c->name == n || strcmp(c->name, n) == 0) __atomic_store_n(&class_cache[slot], c, __ATOMIC_RELAXED);
+            return c;
+        }
     }
     for (int i = 0; i < n_class_aliases; i++)
         if (class_aliases[i].len == len && strncasecmp(class_aliases[i].name, name, len) == 0) return class_aliases[i].cls;
@@ -149,8 +189,8 @@ Value phpn_new(PClass *c) {
     Value v = phpn_obj_value(o);
     if (flags & CLS_THROWABLE) {
         PClass *base = phpn_instanceof_cls(c, &cls_Exception) ? &cls_Exception : &cls_Error;
-        *phpn_prop_w(v, "file", 4, NULL, base) = phpn_str_cstr(phpn_files[(unsigned)phpn_line >> 24]);
-        *phpn_prop_w(v, "line", 4, NULL, base) = phpn_int(phpn_line & 0xFFFFFF);
+        *phpn_prop_w(v, "file", 4, NULL, base) = phpn_str_cstr(phpn_files[PHPN_LOC_FILE(phpn_line)]);
+        *phpn_prop_w(v, "line", 4, NULL, base) = phpn_int(PHPN_LOC_LINE(phpn_line));
         *phpn_prop_w(v, "trace", 5, NULL, base) = phpn_build_trace();
     }
     return v;
@@ -388,11 +428,18 @@ void phpn_obj_props_each(Value obj, PClass *scope, bool all, void (*cb)(void *ct
 
 const PMethodInfo *phpn_find_method(PClass *c, const char *name, size_t len) {
     if (len == 0) return NULL;
+    uint32_t slot = name_hash_ci(name, len, (uint32_t)((uintptr_t)c >> 4) * 2654435761u) & (LOOKUP_CACHE - 1);
+    const PMethodInfo *hit = __atomic_load_n(&method_cache[slot], __ATOMIC_RELAXED);
+    if (hit && hit >= c->methods && hit < c->methods + c->n_methods && strncasecmp(hit->name, name, len) == 0 && hit->name[len] == 0)
+        return hit;
     unsigned char f = (unsigned char)name[0] | 0x20; /* the same transform on both sides: equal names pass, most others not */
     for (int i = 0; i < c->n_methods; i++) {
         const PMethodInfo *m = &c->methods[i];
         if (((unsigned char)m->name[0] | 0x20) != f) continue;
-        if (strlen(m->name) == len && strncasecmp(m->name, name, len) == 0) return m;
+        if (strlen(m->name) == len && strncasecmp(m->name, name, len) == 0) {
+            __atomic_store_n(&method_cache[slot], m, __ATOMIC_RELAXED);
+            return m;
+        }
     }
     return NULL;
 }
@@ -433,8 +480,18 @@ Value phpn_method_call_slow(Value obj, const char *name, uint32_t len, PMethodCa
             }
             phpn_throwf(&cls_Error, "Call to undefined method %s::%.*s()", o->cls->name, (int)len, name);
         }
-        if (denied) phpn_throwf(&cls_Error, "Call to %s method %s::%s() from %s%s", vis_name(m->vis), o->cls->name, m->name,
-                                scope ? "scope " : "global scope", scope ? scope->name : "");
+        if (denied) {
+            /* an inaccessible method goes to __call when there is one (as in PHP) */
+            const PMethodInfo *magic = phpn_find_method(o->cls, "__call", 6);
+            if (magic) {
+                Value args = phpn_arr((uint32_t)argc);
+                for (int i = 0; i < argc; i++) phpn_arr_push(args.a, phpn_copy(argv[i]));
+                Value margs[2] = {phpn_str(name, len), args};
+                return magic->fn(obj, o->cls, 2, margs);
+            }
+            phpn_throwf(&cls_Error, "Call to %s method %s::%s() from %s%s", vis_name(m->vis), o->cls->name, m->name,
+                        scope ? "scope " : "global scope", scope ? scope->name : "");
+        }
         phpn_mc_set(cache, o->cls, m);
     }
     if (m->is_abstract) phpn_throwf(&cls_Error, "Cannot call abstract method %s::%s()", m->decl->name, m->name);
@@ -454,8 +511,17 @@ Value phpn_static_call(PClass *cls, const char *name, uint32_t len, PClass *scop
         }
         phpn_throwf(&cls_Error, "Call to undefined method %s::%.*s()", cls->name, (int)len, name);
     }
-    if (denied) phpn_throwf(&cls_Error, "Call to %s method %s::%s() from %s%s", vis_name(m->vis), cls->name, m->name,
-                            scope ? "scope " : "global scope", scope ? scope->name : "");
+    if (denied) {
+        const PMethodInfo *magic = phpn_find_method(cls, "__callStatic", 12);
+        if (magic) {
+            Value args = phpn_arr((uint32_t)argc);
+            for (int i = 0; i < argc; i++) phpn_arr_push(args.a, phpn_copy(argv[i]));
+            Value margs[2] = {phpn_str(name, len), args};
+            return magic->fn(PHPN_NULL, cls, 2, margs);
+        }
+        phpn_throwf(&cls_Error, "Call to %s method %s::%s() from %s%s", vis_name(m->vis), cls->name, m->name,
+                    scope ? "scope " : "global scope", scope ? scope->name : "");
+    }
     if (m->is_abstract) phpn_throwf(&cls_Error, "Cannot call abstract method %s::%s()", m->decl->name, m->name);
     if (m->is_static) return m->fn(PHPN_NULL, cls, argc, argv);
     if (this_.t == T_OBJECT && phpn_instanceof_cls(this_.o->cls, m->decl)) return m->fn(this_, this_.o->cls, argc, argv);
@@ -466,9 +532,9 @@ Value phpn_static_call(PClass *cls, const char *name, uint32_t len, PClass *scop
 
 /* argv for m: positional arguments, then each named one at its parameter's position; skipped optional parameters
    are T_UNDEF (the method uses the default), unknown names go to a variadic parameter as string keys */
-static Value *bind_named(const PMethodInfo *m, int argc, Value *argv, int nn, const char *const *names, Value *nvals, int *out_argc) {
-    int np = m->n_params;
-    bool variadic = np > 0 && (m->params[np - 1].flags & PARAM_VARIADIC);
+static Value *bind_params(const PParamInfo *params, int np, const char *cname, const char *fname, int argc, Value *argv, int nn,
+                          const char *const *names, Value *nvals, int *out_argc) {
+    bool variadic = np > 0 && (params[np - 1].flags & PARAM_VARIADIC);
     int fixed = variadic ? np - 1 : np;
     int cap = (argc > np ? argc : np) + 1;
     Value *out = phpn_alloc(sizeof(Value) * (size_t)cap);
@@ -479,7 +545,7 @@ static Value *bind_named(const PMethodInfo *m, int argc, Value *argv, int nn, co
     for (int k = 0; k < nn; k++) {
         int idx = -1;
         for (int i = 0; i < fixed; i++)
-            if (strcmp(m->params[i].name, names[k]) == 0) { idx = i; break; }
+            if (strcmp(params[i].name, names[k]) == 0) { idx = i; break; }
         if (idx < 0) {
             if (!variadic) phpn_throwf(&cls_Error, "Unknown named parameter $%s", names[k]);
             if (bag.t == T_NULL) bag = phpn_arr(4);
@@ -495,13 +561,18 @@ static Value *bind_named(const PMethodInfo *m, int argc, Value *argv, int nn, co
     if (bag.t != T_NULL && n < fixed) n = fixed; /* the bag goes to the variadic position */
     for (int i = argc; i < n; i++) {
         if (set[i]) continue;
-        if (!(m->params[i].flags & PARAM_OPTIONAL))
-            phpn_throwf(&cls_ArgumentCountError, "%s::%s(): Argument #%d ($%s) not passed", m->decl->name, m->name, i + 1, m->params[i].name);
+        if (!(params[i].flags & PARAM_OPTIONAL)) {
+            if (cname) phpn_throwf(&cls_ArgumentCountError, "%s::%s(): Argument #%d ($%s) not passed", cname, fname, i + 1, params[i].name);
+            phpn_throwf(&cls_ArgumentCountError, "%s(): Argument #%d ($%s) not passed", fname, i + 1, params[i].name);
+        }
         out[i].t = T_UNDEF; out[i].len = 0; out[i].i = 0;
     }
     if (bag.t != T_NULL) { bag.len = PHPN_NAMED_BAG; out[n++] = bag; }
     *out_argc = n;
     return out;
+}
+static Value *bind_named(const PMethodInfo *m, int argc, Value *argv, int nn, const char *const *names, Value *nvals, int *out_argc) {
+    return bind_params(m->params, m->n_params, m->decl->name, m->name, argc, argv, nn, names, nvals, out_argc);
 }
 
 /* __call / __callStatic: named arguments become string keys of the arguments array (as in PHP) */
@@ -527,6 +598,8 @@ Value phpn_method_call_named(Value obj, const char *name, uint32_t len, PMethodC
             if (magic) return magic_named(magic, obj, o->cls, name, len, argc, argv, nn, names, nvals);
             phpn_throwf(&cls_Error, "Call to undefined method %s::%.*s()", o->cls->name, (int)len, name);
         }
+        const PMethodInfo *dmagic = denied ? phpn_find_method(o->cls, "__call", 6) : NULL;
+        if (dmagic) return magic_named(dmagic, obj, o->cls, name, len, argc, argv, nn, names, nvals);
         if (denied) phpn_throwf(&cls_Error, "Call to %s method %s::%s() from %s%s", vis_name(m->vis), o->cls->name, m->name,
                                 scope ? "scope " : "global scope", scope ? scope->name : "");
         phpn_mc_set(cache, o->cls, m);
@@ -535,6 +608,92 @@ Value phpn_method_call_named(Value obj, const char *name, uint32_t len, PMethodC
     int n;
     Value *args = bind_named(m, argc, argv, nn, names, nvals, &n);
     return m->fn(m->is_static ? PHPN_NULL : obj, o->cls, n, args);
+}
+
+/* the named arguments of a PHPN_NAMED_BAG at the end of argv (phpn_args_spread_named()) */
+static bool split_bag(int *argc, Value *argv, int *nn, const char ***names, Value **nvals) {
+    if (*argc == 0 || argv[*argc - 1].t != T_ARRAY || argv[*argc - 1].len != PHPN_NAMED_BAG) return false;
+    PArr *b = argv[--*argc].a;
+    *names = phpn_alloc(sizeof(char *) * (b->count + 1));
+    *nvals = phpn_alloc(sizeof(Value) * (b->count + 1));
+    *nn = 0;
+    for (uint32_t i = 0; i < b->used; i++) {
+        PEntry *e = &b->e[i];
+        if (e->key.t != T_STRING) continue;
+        char *nm = phpn_alloc_atomic(e->key.len + 1); /* string data is not always NUL-terminated */
+        memcpy(nm, e->key.s->data, e->key.len); nm[e->key.len] = 0;
+        (*names)[*nn] = nm;
+        (*nvals)[(*nn)++] = e->val;
+    }
+    return true;
+}
+
+Value phpn_method_call_spread(Value obj, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, int argc, Value *argv) {
+    int nn; const char **names; Value *nvals;
+    if (split_bag(&argc, argv, &nn, &names, &nvals)) return phpn_method_call_named(obj, name, len, NULL, scope, argc, argv, nn, names, nvals);
+    return phpn_method_call(obj, name, len, cache, scope, argc, argv);
+}
+
+Value phpn_static_call_spread(PClass *cls, const char *name, uint32_t len, PClass *scope, Value this_, int argc, Value *argv) {
+    int nn; const char **names; Value *nvals;
+    if (split_bag(&argc, argv, &nn, &names, &nvals)) return phpn_static_call_named(cls, name, len, scope, this_, argc, argv, nn, names, nvals);
+    return phpn_static_call(cls, name, len, scope, this_, argc, argv);
+}
+
+Value *phpn_spread_bind(PClass *cls, const char *name, int *argc, Value *argv) {
+    int nn; const char **names; Value *nvals;
+    if (!split_bag(argc, argv, &nn, &names, &nvals)) return argv;
+    const PMethodInfo *m = phpn_find_method(cls, name, strlen(name));
+    if (!m) return argv;
+    return bind_named(m, *argc, argv, nn, names, nvals, argc);
+}
+
+/* $callable(...$assoc): string keys bound by the signature of what is called */
+Value phpn_call_value_spread(Value callee, int argc, Value *argv) {
+    int nn; const char **names; Value *nvals;
+    if (!split_bag(&argc, argv, &nn, &names, &nvals)) return phpn_call_value(callee, argc, argv);
+    if (nn == 0) return phpn_call_value(callee, argc, argv);
+    if (callee.t == T_ARRAY && callee.a->count == 2) {
+        Value t = phpn_dim_get(callee, phpn_int(0)), mn = phpn_dim_get(callee, phpn_int(1));
+        if (t.t == T_REF) t = *t.p;
+        if (mn.t == T_REF) mn = *mn.p;
+        if (mn.t == T_STRING) {
+            if (t.t == T_OBJECT) return phpn_method_call_named(t, mn.s->data, mn.len, NULL, NULL, argc, argv, nn, names, nvals);
+            if (t.t == T_STRING) {
+                PClass *c = phpn_class_of_value(t);
+                return phpn_static_call_named(c, mn.s->data, mn.len, NULL, PHPN_NULL, argc, argv, nn, names, nvals);
+            }
+        }
+    }
+    PCallable c = phpn_resolve_callable(callee);
+    if (c.m) {
+        int n; Value *args = bind_named(c.m, argc, argv, nn, names, nvals, &n);
+        return phpn_invoke(c, n, args);
+    }
+    for (int i = 0; i < phpn_fn_infos_len; i++) {
+        const PUserFnInfo *f = &phpn_fn_infos[i];
+        if (f->fn != c.fn) continue;
+        int n; Value *args = bind_params(f->params, f->n_params, NULL, f->name, argc, argv, nn, names, nvals, &n);
+        return phpn_invoke(c, n, args);
+    }
+    phpn_throwf(&cls_Error, "Named arguments are not supported for this callable");
+}
+
+/* new X(...$args) */
+void phpn_ctor_spread(Value obj, PClass *cls, int argc, Value *argv) {
+    int nn; const char **names; Value *nvals;
+    if (!split_bag(&argc, argv, &nn, &names, &nvals)) {
+        if (cls->ctor) cls->ctor(obj, cls, argc, argv);
+        return;
+    }
+    const PMethodInfo *m = phpn_find_method(cls, "__construct", 11);
+    if (!m || !m->fn) {
+        if (nn) phpn_throwf(&cls_Error, "Unknown named parameter $%s", names[0]);
+        return;
+    }
+    int n;
+    Value *args = bind_named(m, argc, argv, nn, names, nvals, &n);
+    m->fn(obj, cls, n, args);
 }
 
 Value phpn_static_call_named(PClass *cls, const char *name, uint32_t len, PClass *scope, Value this_, int argc, Value *argv,
@@ -546,6 +705,8 @@ Value phpn_static_call_named(PClass *cls, const char *name, uint32_t len, PClass
         if (magic) return magic_named(magic, PHPN_NULL, cls, name, len, argc, argv, nn, names, nvals);
         phpn_throwf(&cls_Error, "Call to undefined method %s::%.*s()", cls->name, (int)len, name);
     }
+    const PMethodInfo *dmagic = denied ? phpn_find_method(cls, "__callStatic", 12) : NULL;
+    if (dmagic) return magic_named(dmagic, PHPN_NULL, cls, name, len, argc, argv, nn, names, nvals);
     if (denied) phpn_throwf(&cls_Error, "Call to %s method %s::%s() from %s%s", vis_name(m->vis), cls->name, m->name,
                             scope ? "scope " : "global scope", scope ? scope->name : "");
     if (m->is_abstract) phpn_throwf(&cls_Error, "Cannot call abstract method %s::%s()", m->decl->name, m->name);

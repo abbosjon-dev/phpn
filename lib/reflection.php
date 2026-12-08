@@ -17,7 +17,7 @@ class ReflectionClass implements Stringable
             return;
         }
         $n = ltrim($objectOrClass, '\\');
-        if (!class_exists($n) && !interface_exists($n)) {
+        if (!class_exists($n) && !interface_exists($n) && !trait_exists($n)) {
             throw new ReflectionException("Class \"$n\" does not exist", -1);
         }
         $this->name = $n;
@@ -116,6 +116,21 @@ class ReflectionClass implements Stringable
         return array_values(class_implements($this->name) ?: []);
     }
 
+    public function getTraitNames(): array
+    {
+        return array_values(class_uses($this->name) ?: []);
+    }
+
+    /** @return array<string, ReflectionClass> */
+    public function getTraits(): array
+    {
+        $out = [];
+        foreach (class_uses($this->name) ?: [] as $t) {
+            $out[$t] = new ReflectionClass($t);
+        }
+        return $out;
+    }
+
     public function hasMethod(string $name): bool
     {
         return method_exists($this->name, $name);
@@ -152,6 +167,32 @@ class ReflectionClass implements Stringable
         return new ReflectionProperty($this->name, $name);
     }
 
+    /** @return ReflectionProperty[] declared properties (static ones too); $filter: ReflectionProperty::IS_* bits */
+    public function getProperties(?int $filter = null): array
+    {
+        $out = [];
+        foreach (__class_members($this->name)['props'] ?? [] as [$n, $vis, $static, $decl]) {
+            $mods = $vis | ($static ? ReflectionProperty::IS_STATIC : 0);
+            if ($filter === null || ($mods & $filter)) {
+                $out[] = ReflectionProperty::__fromMember($decl, $n, $vis, $static);
+            }
+        }
+        return $out;
+    }
+
+    /** @return ReflectionMethod[] $filter: ReflectionMethod::IS_* bits */
+    public function getMethods(?int $filter = null): array
+    {
+        $out = [];
+        foreach (__class_members($this->name)['methods'] ?? [] as [$n, $vis, $static, $decl, $abstract]) {
+            $mods = $vis | ($static ? ReflectionMethod::IS_STATIC : 0) | ($abstract ? ReflectionMethod::IS_ABSTRACT : 0);
+            if ($filter === null || ($mods & $filter)) {
+                $out[] = new ReflectionMethod($this->name, $n);
+            }
+        }
+        return $out;
+    }
+
     public function newInstance(mixed ...$args): object
     {
         $c = $this->name;
@@ -180,9 +221,30 @@ class ReflectionObject extends ReflectionClass
 
 class ReflectionProperty implements Stringable
 {
+    public const IS_STATIC = 16;
+    public const IS_READONLY = 128;
+    public const IS_PUBLIC = 1;
+    public const IS_PROTECTED = 2;
+    public const IS_PRIVATE = 4;
+
     public string $name;
     public string $class;
     private ?object $object;
+    /** visibility and static, when known (ReflectionClass::getProperties()) */
+    private ?int $vis = null;
+    private bool $static = false;
+
+    /** @internal */
+    public static function __fromMember(string $class, string $name, int $vis, bool $static): self
+    {
+        $p = (new ReflectionClass(self::class))->newInstanceWithoutConstructor();
+        $p->object = null;
+        $p->class = $class;
+        $p->name = $name;
+        $p->vis = $vis;
+        $p->static = $static;
+        return $p;
+    }
 
     public function __construct(object|string $class, string $property)
     {
@@ -199,9 +261,27 @@ class ReflectionProperty implements Stringable
         return $this->name;
     }
 
+    public function isStatic(): bool
+    {
+        return $this->static;
+    }
+
+    public function getDeclaringClass(): ReflectionClass
+    {
+        return new ReflectionClass($this->class);
+    }
+
+    public function getModifiers(): int
+    {
+        return ($this->vis ?? ($this->isPublic() ? self::IS_PUBLIC : self::IS_PRIVATE)) | ($this->static ? self::IS_STATIC : 0);
+    }
+
     /** public: visible from outside the class (this class is outside every user class) */
     public function isPublic(): bool
     {
+        if ($this->vis !== null) {
+            return $this->vis === self::IS_PUBLIC;
+        }
         if ($this->object !== null && array_key_exists($this->name, get_object_vars($this->object))) {
             return true;
         }
@@ -210,12 +290,12 @@ class ReflectionProperty implements Stringable
 
     public function isPrivate(): bool
     {
-        return !$this->isPublic();
+        return $this->vis !== null ? $this->vis === self::IS_PRIVATE : !$this->isPublic();
     }
 
     public function isProtected(): bool
     {
-        return false;
+        return $this->vis === self::IS_PROTECTED;
     }
 
     public function getValue(?object $object = null): mixed
@@ -337,6 +417,12 @@ class ReflectionFunction extends ReflectionFunctionAbstract
     public function getClosureThis(): ?object
     {
         return null;
+    }
+
+    /** the variables a closure captured (`use (...)`, or those an arrow function reads), name => value */
+    public function getClosureUsedVariables(): array
+    {
+        return $this->fn instanceof Closure ? __closure_uses($this->fn) : [];
     }
 
     public function isUserDefined(): bool

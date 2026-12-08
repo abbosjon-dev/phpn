@@ -40,3 +40,14 @@ Value phpn_compact(int argc, Value *argv, PhpnScope *sc) {
     for (int i = 0; i < argc; i++) compact_add(out, argv[i], sc, 0);
     return out;
 }
+
+/* get_defined_vars(): the scope's variables that hold a value */
+Value phpn_get_defined_vars(PhpnScope *sc) {
+    Value out = phpn_arr(sc->n);
+    for (int i = 0; i < sc->n; i++) {
+        if (strcmp(sc->names[i], "this") == 0) continue;
+        Value v = phpn_deref(*sc->ptrs[i]);
+        if (v.t != T_UNDEF) phpn_arr_set(out.a, phpn_str_cstr(sc->names[i]), phpn_copy(v));
+    }
+    return out;
+}

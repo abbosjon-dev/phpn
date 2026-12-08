@@ -121,12 +121,12 @@ Value phpn_param_slow(Value v, const PType *t, bool strict, const char *fn, int 
     (void)strict;
     unsigned loc = (unsigned)phpn_line;
     Value out;
-    if (check(v, t, phpn_files_strict[loc >> 24], &out)) return out;
+    if (check(v, t, phpn_files_strict[PHPN_LOC_FILE(loc)], &out)) return out;
     if (pname)
         phpn_throwf(&cls_TypeError, "%s(): Argument #%d ($%s) must be of type %s, %s given, called in %s on line %u", fn, argn, pname,
-                    t->name, phpn_type_name(v), phpn_files[loc >> 24], loc & 0xFFFFFF);
+                    t->name, phpn_type_name(v), phpn_files[PHPN_LOC_FILE(loc)], PHPN_LOC_LINE(loc));
     phpn_throwf(&cls_TypeError, "%s(): Argument #%d must be of type %s, %s given, called in %s on line %u", fn, argn,
-                t->name, phpn_type_name(v), phpn_files[loc >> 24], loc & 0xFFFFFF);
+                t->name, phpn_type_name(v), phpn_files[PHPN_LOC_FILE(loc)], PHPN_LOC_LINE(loc));
 }
 
 Value phpn_ret_slow(Value v, const PType *t, bool strict, const char *fn) {

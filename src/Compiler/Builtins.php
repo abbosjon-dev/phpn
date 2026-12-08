@@ -117,14 +117,14 @@ final class Builtins
         'mb_chr' => [1, 2], 'mb_strwidth' => [1, 2], 'mb_strimwidth' => [3, 5], 'mb_ucfirst' => [1, 2], 'mb_lcfirst' => [1, 2],
         'mb_trim' => [1, 3], 'mb_ltrim' => [1, 3], 'mb_rtrim' => [1, 3], 'mb_check_encoding' => [0, 2],
         'mb_detect_encoding' => [1, 3], 'mb_convert_encoding' => [2, 3],
-        'get_class_methods' => [1, 1], 'class_implements' => [1, 2], 'class_parents' => [1, 2], 'enum_exists' => [1, 2],
+        'get_class_methods' => [1, 1], 'class_implements' => [1, 2], 'class_parents' => [1, 2], 'class_uses' => [1, 2], 'enum_exists' => [1, 2],
         'trait_exists' => [1, 2], 'spl_object_hash' => [1, 1],
         'cal_days_in_month' => [3, 3], 'gmmktime' => [0, 6], 'getdate' => [0, 1], 'localtime' => [0, 2], 'idate' => [1, 2],
         'md5_file' => [1, 2], 'sha1_file' => [1, 2], 'hash_file' => [2, 4], 'hash_algos' => [0, 0], 'readfile' => [1, 3],
         'tmpfile' => [0, 0], 'stat' => [1, 1], 'fstat' => [1, 1], 'fileperms' => [1, 1], 'is_link' => [1, 1],
         'clearstatcache' => [0, 2], 'flock' => [2, 3], 'shell_exec' => [1, 1], '__exec' => [2, 2],
         'str_rot13' => [1, 1], 'quoted_printable_encode' => [1, 1], 'quoted_printable_decode' => [1, 1],
-        '__stream_filters' => [3, 3], '__stream_replace' => [2, 2], '__filter_resource' => [0, 0], '__stream_rw' => [1, 1], '__fn_params' => [1, 1], '__method_info' => [2, 2], '__class_flags' => [1, 1], '__new_without_ctor' => [1, 1], 'stream_get_meta_data' => [1, 1], 'stream_set_chunk_size' => [2, 2], 'stream_set_write_buffer' => [2, 2], 'stream_set_read_buffer' => [2, 2], 'stream_is_local' => [1, 1], 'stream_supports_lock' => [1, 1], 'stream_isatty' => [1, 1], 'fsync' => [1, 1], 'stream_copy_to_stream' => [2, 4], 'stream_get_line' => [2, 3],
+        '__stream_filters' => [3, 3], '__stream_replace' => [2, 2], '__filter_resource' => [0, 0], '__stream_rw' => [1, 1], '__fn_params' => [1, 1], '__closure_uses' => [1, 1], '__method_info' => [2, 2], '__class_flags' => [1, 1], '__class_members' => [1, 1], 'debug_backtrace' => [0, 2], '__new_without_ctor' => [1, 1], 'stream_get_meta_data' => [1, 1], 'stream_set_chunk_size' => [2, 2], 'stream_set_write_buffer' => [2, 2], 'stream_set_read_buffer' => [2, 2], 'stream_is_local' => [1, 1], 'stream_supports_lock' => [1, 1], 'stream_isatty' => [1, 1], 'fsync' => [1, 1], 'stream_copy_to_stream' => [2, 4], 'stream_get_line' => [2, 3],
         'fileinode' => [1, 1], 'fileowner' => [1, 1], 'filegroup' => [1, 1], 'fileatime' => [1, 1], 'filectime' => [1, 1],
         'filetype' => [1, 1], 'lstat' => [1, 1], 'readlink' => [1, 1], 'is_executable' => [1, 1], 'ftruncate' => [2, 2], 'fpassthru' => [1, 1],
         'php_sapi_name' => [0, 0], 'phpversion' => [0, 1], 'php_uname' => [0, 1], 'gethostname' => [0, 0],
@@ -213,6 +213,7 @@ final class Builtins
     ];
 
     public const ALIASES = [
+        'forward_static_call' => 'call_user_func', 'forward_static_call_array' => 'call_user_func_array',
         'join' => 'implode', 'is_integer' => 'is_int', 'is_long' => 'is_int', 'is_double' => 'is_float',
         'mt_rand' => 'rand', 'srand' => 'mt_srand', 'sizeof' => 'count', 'key_exists' => 'array_key_exists', 'chop' => 'rtrim',
         'doubleval' => 'floatval', 'is_writeable' => 'is_writable', 'fputs' => 'fwrite', 'pos' => 'current',

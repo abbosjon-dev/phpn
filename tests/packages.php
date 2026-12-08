@@ -392,14 +392,17 @@ PHP);
 if (!$quick && !in_array('--no-real', $argv, true)) {
     $realCache = getenv('PHPN_REAL_PACKAGES_CACHE') ?: ((getenv('XDG_CACHE_HOME') ?: getenv('HOME') . '/.cache') . '/phpn/packages');
     $env = 'PHPN_NO_PACKAGIST= PHPN_PACKAGES_CACHE=' . escapeshellarg($realCache) . ' ';
-    $real = function (string $name, array $manifest, array $files, string $label, ?callable $adjust = null) use ($tmp, $phpn, $env) {
+    // $manifest null: $files has the project's own phpn.json (and phpn.lock)
+    $real = function (string $name, ?array $manifest, array $files, string $label, ?callable $adjust = null) use ($tmp, $phpn, $env) {
         $dir = "$tmp/real-$name";
         foreach ($files as $f => $src) {
             @mkdir(dirname("$dir/$f"), 0777, true);
             file_put_contents("$dir/$f", $src);
         }
-        $manifest['config']['platform']['php'] = '8.3';
-        file_put_contents("$dir/phpn.json", json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+        if ($manifest !== null) {
+            $manifest['config']['platform']['php'] = '8.3';
+            file_put_contents("$dir/phpn.json", json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+        }
         $out = run('cd ' . escapeshellarg($dir) . " && $env$phpn install", $code);
         if ($code !== 0) {
             echo "skip $label (packages not available offline)\n";
@@ -534,6 +537,20 @@ PHP], 'carbon: translated diffForHumans / isoFormat / translatedFormat / forHuma
         ],
         'eval' => 'interpreter',
     ], $files, 'laravel: collections, Str/Arr/Carbon, container (autowiring, contextual binding), events, validation, Blade views (run time, eval() interpreter) as in PHP');
+
+    // A small Laravel application (tests/packages/laravel-app): routing + HTTP kernel with middleware, controllers, route
+    // model binding, JSON responses, Blade layouts and class/anonymous components, validation, Eloquent on in-memory
+    // SQLite. phpn.lock pins every package (resolved for PHP 8.3, so the same versions install on newer PHP too).
+    $fixture = __DIR__ . '/packages/laravel-app';
+    $files = [];
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($fixture, FilesystemIterator::SKIP_DOTS));
+    foreach ($it as $f) {
+        $rel = substr($f->getPathname(), strlen($fixture) + 1);
+        if (!str_starts_with($rel, 'vendor/') && !str_starts_with($rel, 'storage/') && $rel !== 'dbg.php') {
+            $files[$rel] = file_get_contents($f->getPathname());
+        }
+    }
+    $real('laravel-app', null, $files, 'laravel-app: a Laravel application (routes, middleware, controllers, model binding, Blade components, validation, Eloquent/SQLite) answers 27 requests as in PHP');
 }
 
 echo "\n$pass passed, $fail failed\n";

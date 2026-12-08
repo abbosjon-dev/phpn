@@ -3248,6 +3248,15 @@ PHPN_BUILTIN(class_parents) {
     return r;
 }
 
+PHPN_BUILTIN(class_uses) {
+    (void)self_; (void)argc;
+    PClass *c = ARG(0).t == T_OBJECT ? ARG(0).o->cls : (ARG(0).t == T_STRING ? phpn_class_lookup(ARG(0).s->data, ARG(0).len, false) : NULL);
+    if (!c) return FALSE_V;
+    Value r = phpn_arr(4);
+    for (int i = 0; i < c->n_traits; i++) { Value n = phpn_str_cstr(c->traits[i]); phpn_arr_set(r.a, n, n); }
+    return r;
+}
+
 PHPN_BUILTIN(enum_exists) { (void)self_; (void)argc; Value n = S(ARG(0)); PClass *c = phpn_class_lookup(n.s->data, n.len, false); return phpn_bool(c && (c->flags & CLS_ENUM)); }
 PHPN_BUILTIN(trait_exists) { (void)self_; (void)argc; Value n = S(ARG(0)); PClass *c = phpn_class_lookup(n.s->data, n.len, false); return phpn_bool(c && (c->flags & CLS_TRAIT)); }
 
@@ -3729,13 +3738,27 @@ static size_t inc_norm(const char *in, size_t n, char *out, size_t cap) {
     return o;
 }
 
+/* the table's paths, normalized once (a program with packages has thousands; Blade includes a file per view render) */
+static char **inc_norms;
+static size_t *inc_norm_lens;
+
 static int inc_lookup(const char *norm) {
-    char b[PATH_MAX];
-    for (int i = 0; i < phpn_inc_table_len; i++) {
-        const char *p = phpn_inc_table[i].path;
-        inc_norm(p, strlen(p), b, sizeof b);
-        if (strcmp(norm, b) == 0) return i;
+    if (!inc_norms && phpn_inc_table_len > 0) {
+        char **ns = malloc(sizeof(char *) * (size_t)phpn_inc_table_len);
+        size_t *ls = malloc(sizeof(size_t) * (size_t)phpn_inc_table_len);
+        char b[PATH_MAX];
+        for (int i = 0; i < phpn_inc_table_len; i++) {
+            const char *p = phpn_inc_table[i].path;
+            ls[i] = inc_norm(p, strlen(p), b, sizeof b);
+            ns[i] = malloc(ls[i] + 1);
+            memcpy(ns[i], b, ls[i] + 1);
+        }
+        inc_norm_lens = ls;
+        inc_norms = ns;
     }
+    size_t n = strlen(norm);
+    for (int i = 0; i < phpn_inc_table_len; i++)
+        if (inc_norm_lens[i] == n && memcmp(norm, inc_norms[i], n) == 0) return i;
     return -1;
 }
 

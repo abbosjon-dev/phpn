@@ -1007,6 +1007,16 @@ static void record_pause(double t0, double t_mark, int kind) {
         fprintf(stderr, "[gc] pause %s %.3fms heap=%zuKB\n", kind == P_FULL ? "full" : kind == P_STEP ? "step" : "final", pause * 1e3, live_bytes >> 10);
 }
 
+/* phpn_discard(): objects with __destruct that a check found still referenced, kept hidden (not as pointers, so the
+ * stack scan does not see them): a fluent method returning $this does not cost a collection each time */
+#define HIDE(p) ((uintptr_t)(p) ^ (uintptr_t)0x5A5A5A5A5A5A5A5Aull)
+static uintptr_t recent_alive[8];
+static unsigned recent_next;
+static void forget_alive(PObj *o) {
+    for (int k = 0; k < 8; k++)
+        if (recent_alive[k] == HIDE(o)) recent_alive[k] = 0;
+}
+
 /* the roots besides the registers: registered globals, objects queued for __destruct, the stack(s) */
 NO_ASAN static void mark_roots(void) {
     for (size_t i = 0; i < n_roots; i++) scan_range(roots[i].p, roots[i].n);
@@ -1038,6 +1048,7 @@ static void finish_collection(double t0, int kind) {
         if (is_marked(o)) { finalizable[j++] = o; continue; }
         if (n_pending == cap_pending) { cap_pending = cap_pending ? cap_pending * 2 : 64; pending = xrealloc(pending, cap_pending * sizeof(PObj *)); }
         pending[n_pending++] = o;
+        forget_alive(o);
         mark_word((uintptr_t)o);
         drain();
         phpn_dtor_pending = 1;
@@ -1576,6 +1587,48 @@ void phpn_gc_init(void) {
 }
 
 /* ---------------- __destruct ---------------- */
+
+/* zero the dead stack below the caller, where the frames of the calls that made and returned the object were: the
+ * conservative stack scan must not find a stale copy of its address there */
+static __attribute__((noinline)) void clear_dead_stack(void) {
+    volatile char pad[32768];
+    memset((char *)pad, 0, sizeof pad);
+    __asm__ volatile("" ::"r"(pad) : "memory");
+}
+
+/* is the object (hidden) garbage now? A full collection queues it for __destruct when nothing references it */
+static __attribute__((noinline)) bool discard_check(uintptr_t h) {
+    size_t i;
+    for (i = 0; i < n_final && HIDE(finalizable[i]) != h; i++) {}
+    if (i == n_final) return false; /* already destructed */
+    for (int k = 0; k < 8; k++)
+        if (recent_alive[k] == h) return false;
+    clear_dead_stack();
+    phpn_gc_collect();
+    for (i = 0; i < n_pending; i++)
+        if (HIDE(pending[i]) == h) return true;
+    recent_alive[recent_next++ & 7] = h;
+    return false;
+}
+
+static __attribute__((noinline)) uintptr_t new_hidden(PClass *c, int argc, Value *argv) {
+    Value o = phpn_new(c);
+    if (c->ctor) c->ctor(o, c, argc, argv);
+    return HIDE(o.o);
+}
+
+void phpn_new_discard(PClass *c, int argc, Value *argv) {
+    uintptr_t h = new_hidden(c, argc, argv);
+    if (!(c->flags & CLS_EAGER_DTOR) || gc_disabled || gc_running || !stack_bottom) return;
+    if (discard_check(h)) phpn_run_dtors();
+}
+
+void phpn_discard_slow(PObj *o) {
+    if (gc_disabled || gc_running || !stack_bottom) return;
+    uintptr_t h = HIDE(o);
+    o = NULL;
+    if (discard_check(h)) phpn_run_dtors();
+}
 
 void phpn_gc_register_finalizer(PObj *o) {
     if (n_final == cap_final) { cap_final = cap_final ? cap_final * 2 : 64; finalizable = xrealloc(finalizable, cap_final * sizeof(PObj *)); }

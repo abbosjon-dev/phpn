@@ -289,7 +289,7 @@ __attribute__((noreturn)) static void err(PClass *c, const char *fmt, ...) {
 
 static inline void set_line(Value n) {
     int l = line_of(n);
-    if (l) phpn_line = (phpn_interp_file << 24) | l;
+    if (l) phpn_line = (int)((unsigned)phpn_interp_file << PHPN_LOC_SHIFT | (unsigned)l);
 }
 
 /* ---- variables ----
@@ -2598,6 +2598,7 @@ static PClass *declare_class(Frame *f, Value decl) {
     c->tostring = (m = phpn_find_method(c, "__tostring", 10)) && !m->is_abstract ? m->fn : NULL;
     c->clone_hook = (m = phpn_find_method(c, "__clone", 7)) && !m->is_abstract ? m->fn : NULL;
     c->dtor = (m = phpn_find_method(c, "__destruct", 10)) && !m->is_abstract ? m->fn : NULL;
+    if (c->dtor) c->flags |= CLS_EAGER_DTOR;
 
     /* constants: the parent's and the interfaces' compiled tables; the class's own through class_const_hook */
     int ncst = (pc ? pc->n_consts : 0);

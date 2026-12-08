@@ -4,7 +4,10 @@
 
 | Case | Note |
 |---|---|
-| `__destruct` | not immediate: called during GC or at program exit |
+| `__destruct` | not immediate: called during GC or at program exit. Exception: an object of a class with a destructor that is created or returned by an expression statement whose value is discarded (`new Pending(...);`, `$fail('message');`, `Route::resource(...)->only(...);`) is destroyed at the end of that statement when nothing else references it (a garbage collection checks this, only for such classes); this needs an optimized build (`-O1` or more), at `-O0` the temporary stays on the C stack until later |
+| `get_defined_vars()` | in compiled code, a variable of the scope that was never assigned on the path taken is listed with the value `null` (PHP leaves it out) |
+| references in arrays | `[&$x]` / `['k' => &$x]` compile only in package code, where the element is a copy |
+| `debug_backtrace()` | frames have `file`, `line`, `function`, `class`, `type` and `object`; `args` is always empty |
 | object `#id` | the numbers in `var_dump` may differ from PHP |
 | `eval` | runs constant code and code compiled in at build time (twig templates, `extra.phpn.eval`); other code runs in the [eval() interpreter](eval-include.md#the-eval-interpreter) when it is linked in, and throws `Error` otherwise |
 | dynamic `include` | the files a computed path can name are found at build time (path pattern, `extra.phpn.include`); a file that was not compiled in is interpreted when the eval() interpreter is linked in, and fails as a missing file otherwise ([eval() and dynamic include](eval-include.md)) |
@@ -20,7 +23,7 @@
 | `strtotime` | the rarely used `back of` / `front of` forms are not parsed (`false`) |
 | error handler | warnings, `trigger_error` and runtime warnings (`phpn_warn`) reach `set_error_handler`; deprecation notices that the compiler or runtime prints directly do not |
 | `DateTimeZone::getLocation` | returns `false` (no zone.tab coordinates) |
-| named arguments | supported for functions, methods (mapped by the signature of the method actually called, also on untyped receivers) and static calls; built-in functions; `new $cls(...)` with a dynamic class name is mapped at run time; not for closures called through a variable |
+| named arguments | supported for functions, methods (mapped by the signature of the method actually called, also on untyped receivers) and static calls; built-in functions; `new $cls(...)` with a dynamic class name is mapped at run time; string keys spread with `...$args` and `call_user_func_array()` are mapped at run time; not for closures called through a variable with `name: value` syntax |
 
 ## Platform and library
 

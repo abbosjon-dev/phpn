@@ -430,7 +430,7 @@ static void report(int level, Value msg, int loc) {
     if (r == 1) { if (level == 256) phpn_exit(phpn_int(255)); return; }
     fflush(stdout);
     const char *kind = level == 256 ? "Fatal error" : level == 1024 ? "Notice" : level == 16384 ? "Deprecated" : "Warning";
-    fprintf(stderr, "PHP %s:  %.*s in %s on line %d\n", kind, (int)msg.len, msg.s->data, phpn_files[(unsigned)loc >> 24], loc & 0xFFFFFF);
+    fprintf(stderr, "PHP %s:  %.*s in %s on line %d\n", kind, (int)msg.len, msg.s->data, phpn_files[PHPN_LOC_FILE(loc)], PHPN_LOC_LINE(loc));
     if (level == 256) phpn_exit(phpn_int(255));
 }
 

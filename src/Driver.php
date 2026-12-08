@@ -131,7 +131,7 @@ final class Driver
         // (lib/interp.php, runtime/mod_interp.c; docs/language/eval-include.md). Enabled by phpn.json "eval": "interpreter",
         // or automatically (with a warning) when the program's own code needs it: Driver::evalInterpreter()
         'compat' => ['title' => 'less common standard functions', 'detect' => '/\\b(mb_split|filter_var|filter_var_array)\\s*\\(/', 'lib' => ['lib/compat.php'], 'requires' => ['url']],
-        'compact' => ['title' => 'compact()', 'detect' => '/\\bcompact\\s*\\(/', 'c' => ['mod_compact.c']],
+        'compact' => ['title' => 'compact()', 'detect' => '/\\b(?:compact|get_defined_vars)\\s*\\(/', 'c' => ['mod_compact.c']],
         'tokenizer' => ['title' => 'token_get_all()', 'detect' => '/\\b(token_get_all|token_name)\\s*\\(/', 'lib' => ['lib/tokenizer.php']],
         'interp' => ['title' => 'eval() interpreter', 'detect' => '/(?!)/', 'lib' => ['lib/interp.php'], 'c' => ['mod_interp.c']],
         // DateTime, DateTimeImmutable, DateTimeZone, DateInterval, DatePeriod, date_create() ... (lib/DateTime.php; C part: runtime/datetime.c)
@@ -908,7 +908,7 @@ final class Driver
             }
         }
         $declared = Packages::classDecls(array_merge($prelude, $ast, $extra));
-        $pending = Packages::classRefs(array_merge($ast, $extra));
+        $pending = Packages::classRefs(array_merge($ast, $extra)) + $pk->projectClasses;
         $tried = [];
         while ($pending) {
             $next = [];
