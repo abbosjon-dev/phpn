@@ -43,8 +43,8 @@ final class Pool
  * for each package the candidates are tried newest first (the locked version first when there is a lock), and a
  * choice is undone when a later requirement cannot be met. Good enough for application-sized graphs.
  *
- * Platform packages (php, ext-*, lib-*, composer-*) are not resolved; "php" is checked only when
- * config.platform.php is set.
+ * Platform packages (php, ext-*, lib-*, composer-*) are not resolved; "php" is checked against $platformPhp when it
+ * is given (Manager passes config.platform.php, or else the PHP version phpn implements).
  */
 final class Solver
 {
@@ -67,6 +67,7 @@ final class Solver
         private readonly array $preferred = [],
         private readonly array $fixed = [],
         private readonly ?string $platformPhp = null,
+        private readonly string $platformPhpSource = 'config.platform.php is',
     ) {
     }
 
@@ -122,7 +123,7 @@ final class Solver
             [$name, $c, $by] = array_shift($queue);
             if (self::isPlatform($name)) {
                 if ($this->platformPhp !== null && strtolower($name) === 'php' && !Semver::satisfies(Semver::normalize($this->platformPhp), $c)) {
-                    return $this->fail($depth, self::by($by) . " requires php $c, but config.platform.php is {$this->platformPhp}");
+                    return $this->fail($depth, self::by($by) . " requires php $c, but {$this->platformPhpSource} {$this->platformPhp}");
                 }
                 continue;
             }

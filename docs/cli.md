@@ -67,6 +67,7 @@
 | `phpn update [vendor/pkg...] [--no-dev]` | Newest versions the constraints allow — all, or only the named packages (wildcards: `acme/*`) |
 | `phpn install [--no-dev]` | Install exactly what `phpn.lock` says (resolves first when there is no lock or `phpn.json` changed) |
 | `phpn outdated [--direct]` | Locked packages that have newer versions |
+| `phpn --version` | The PHP version built programs report (`PHP_VERSION`: 8.6.0) |
 
 ## `build` / `run` options
 

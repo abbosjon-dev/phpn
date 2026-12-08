@@ -52,7 +52,7 @@ php main.php            # the same program with PHP, through the generated vendo
     { "type": "vcs", "url": "https://github.com/me/fork-of-lib" },
     { "type": "path", "url": "../libs/*" }
   ],
-  "config": { "platform": { "php": "8.3" } }
+  "config": { "platform": { "php": "8.4" } }
 }
 ```
 
@@ -78,8 +78,10 @@ is aliased to `3.x-dev`. `phpn add` without a constraint writes `^major.minor` o
 
 `php`, `ext-*`, `lib-*` and `composer-*` requirements are not installed. When a package needs an extension phpn does
 not implement (for example `ext-gmp`, `ext-intl`, `ext-filter`), `phpn add`/`update` print a warning: the package
-installs, and only the code paths that call into the extension fail. `php` is checked only when you set
-`"config": {"platform": {"php": "8.3"}}` — useful to pick package versions for the PHP language level phpn compiles.
+installs, and only the code paths that call into the extension fail. `php` requirements are checked against the PHP
+version phpn-built programs report, 8.6.0 (`PHP_VERSION`), not against the PHP that runs phpn: a package release that
+needs a newer PHP is skipped for an older one that fits. Set `"config": {"platform": {"php": "8.3"}}` to resolve for
+another version instead, for example to keep package versions that also run on an older PHP (as Composer does).
 
 ## Repositories
 
@@ -130,7 +132,7 @@ dependency order, each like a `require_once`. `require 'vendor/autoload.php'` is
 Package code is compiled with a few allowances, because libraries carry code for other PHP versions and extensions:
 
 - Feature checks are folded at compile time: `function_exists('mb_strlen')` (true for the functions phpn implements),
-  `extension_loaded('gmp')`, `defined('PHP_EOL')`, `PHP_VERSION_ID >= 80000` (phpn reports PHP 8.3). The branches that
+  `extension_loaded('gmp')`, `defined('PHP_EOL')`, `PHP_VERSION_ID >= 80400` (phpn reports PHP 8.6, `PHP_VERSION_ID` 80600). The branches that
   cannot run are dropped, so for example `symfony/polyfill-*` define only the functions phpn lacks.
 - A method or function that phpn cannot compile — it names a class or function that does not exist, or uses something
   the compiler does not support — is replaced by one that throws `Error` with the reason when called. The build prints
@@ -143,7 +145,7 @@ Package code is compiled with a few allowances, because libraries carry code for
 
 ### Tested packages
 
-These build and print the same as PHP (8.3) for a test program: `brick/math`, `ramsey/uuid` (with `brick/math` and
+These build and print the same as PHP (8.6) for a test program: `brick/math`, `ramsey/uuid` (with `brick/math` and
 `ramsey/collection`), `ramsey/collection`, `vlucas/phpdotenv` (with `phpoption/phpoption`,
 `graham-campbell/result-type` and `symfony/polyfill-ctype`, `-mbstring`, `-php80`), `league/csv` (reader, writer,
 statements, stream filters), `monolog/monolog` (loggers, handlers, formatters, processors), `nikic/fast-route`,
