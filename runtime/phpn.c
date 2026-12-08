@@ -374,6 +374,7 @@ PArr *phpn_arr_dup(PArr *a) {
         c->idx = phpn_alloc_atomic(((size_t)a->mask + 1) * sizeof(uint32_t));
         memcpy(c->idx, a->idx, ((size_t)a->mask + 1) * sizeof(uint32_t));
         c->mask = a->mask;
+        if (a->refs) dup_refs(c);
         return c;
     }
     PArr *b = phpn_arr_new(a->count ? a->count : 4);
