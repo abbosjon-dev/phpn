@@ -93,7 +93,7 @@ PHPN_BUILTIN(__pg_close) {
 }
 
 /* PostgreSQL type OIDs (pg_type.h) */
-enum { OID_BOOL = 16, OID_INT8 = 20, OID_INT2 = 21, OID_INT4 = 23, OID_OID = 26 };
+enum { OID_BOOL = 16, OID_INT8 = 20, OID_INT2 = 21, OID_INT4 = 23, OID_OID = 26, OID_FLOAT4 = 700, OID_FLOAT8 = 701 };
 
 static Value cell(PGresult *res, int row, int col) {
     if (PQgetisnull(res, row, col)) return PHPN_NULL;
@@ -109,6 +109,7 @@ static Value cell(PGresult *res, int row, int col) {
         if (errno == 0 && *end == 0) return phpn_int(v);
         return phpn_str(s, (size_t)len);
     }
+    case OID_FLOAT4: case OID_FLOAT8: return phpn_float(strtod(s, NULL)); /* PHP >= 8.4 returns floats */
     default: return phpn_str(s, (size_t)len);
     }
 }

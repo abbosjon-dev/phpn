@@ -1004,6 +1004,9 @@ final class Driver
                 if ($this->debug) {
                     $flags[] = '-g';
                 }
+                if (!is_dir(dirname($out))) {
+                    @mkdir(dirname($out), 0777, true);   // -o dir/app.exe: create dir/ as the linker will not
+                }
                 $cmd = array_merge([$this->cc], $flags, ['-w', '-I', $this->root . '/runtime', $cFile], $objs,
                     ['-o', $out], $this->linkFlags());
                 $this->run($cmd, 'C compilation failed (this is a phpn bug — please report it with the source file)');

@@ -1,6 +1,6 @@
 <?php
 // a protected or private method called from outside goes to __call / __callStatic when the class has one
-// (Laravel: Route::prefix('api') reaches Router::__call although Router has a protected prefix())
+// (e.g. Route::prefix('api') reaches Router::__call although Router has a protected prefix())
 
 class Router
 {

@@ -1,5 +1,5 @@
 <?php
-// debug_backtrace() (Laravel's once() / withoutRecursion() read the caller's file, line, class and object from it),
+// debug_backtrace() (helpers such as once() read the caller's file, line, class and object from it),
 // ReflectionFunction::getClosureUsedVariables(), and the file:line of exceptions and trace frames across files
 
 $check = (require __DIR__ . '/helpers.php')(1);

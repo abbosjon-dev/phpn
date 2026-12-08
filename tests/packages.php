@@ -411,7 +411,7 @@ if (!$quick && !in_array('--no-real', $argv, true)) {
             return;
         }
         $expected = run('cd ' . escapeshellarg($dir) . " && $refPhp main.php");
-        $bin = is_dir("$dir/app") ? 'app-bin' : 'app';   // a Laravel project has an app/ directory
+        $bin = is_dir("$dir/app") ? 'app-bin' : 'app';   // a project with an app/ directory
         $out = run('cd ' . escapeshellarg($dir) . " && $phpn build main.php -o $bin", $code);
         $got = $code === 0 ? run('cd ' . escapeshellarg($dir) . " && ./$bin") : $out;
         if ($adjust !== null) {
@@ -522,24 +522,6 @@ foreach (['en', 'uz', 'ru', 'de'] as $loc) {
 }
 echo Carbon::parse('2024-02-29 10:00', 'UTC')->addYear()->toDateTimeString(), "\n";
 PHP], 'carbon: translated diffForHumans / isoFormat / translatedFormat / forHumans (en, uz, ru, de) as in PHP');
-
-    // Laravel components (docs/language/laravel-compat.md); the program is in tests/packages/laravel. symfony/clock and
-    // symfony/translation are pinned to 7.x because 8.x needs PHP 8.4. Building it takes several minutes.
-    $fixture = __DIR__ . '/packages/laravel';
-    $files = [];
-    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($fixture, FilesystemIterator::SKIP_DOTS));
-    foreach ($it as $f) {
-        $files[substr($f->getPathname(), strlen($fixture) + 1)] = file_get_contents($f->getPathname());
-    }
-    $real('laravel', [
-        'require' => [
-            'illuminate/collections' => '^11.0', 'illuminate/support' => '^11.0', 'illuminate/container' => '^11.0',
-            'illuminate/events' => '^11.0', 'illuminate/validation' => '^11.0', 'illuminate/translation' => '^11.0',
-            'illuminate/view' => '^11.0', 'symfony/clock' => '^7.0', 'symfony/translation' => '^7.0',
-            'symfony/http-foundation' => '^7.0', 'symfony/mime' => '^7.0', 'symfony/finder' => '^7.0',
-        ],
-        'eval' => 'interpreter',
-    ], $files, 'laravel: collections, Str/Arr/Carbon, container (autowiring, contextual binding), events, validation, Blade views (run time, eval() interpreter) as in PHP');
 
 }
 

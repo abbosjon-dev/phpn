@@ -482,16 +482,16 @@ static void pv_emit_ns(int64_t id, const char *event, NSString *data) {
 /* eval=: the script in the page, its result as JSON -> "result" */
 static void pv_eval(PhpnPView *p) {
     if (!p->web || !p->evalJs.length) return;
-    int64_t id = p->pid;
+    int64_t pid = p->pid; /* not `id`: that would hide the Objective-C type */
     [p->web evaluateJavaScript:p->evalJs
              completionHandler:^(id r, NSError *e) {
                  if (e) {
-                     pv_emit_ns(id, "error", e.localizedDescription);
+                     pv_emit_ns(pid, "error", e.localizedDescription);
                      return;
                  }
                  NSData *d = r ? [NSJSONSerialization dataWithJSONObject:r options:NSJSONWritingFragmentsAllowed error:NULL] : nil;
                  NSString *j = d ? [[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] autorelease] : @"null";
-                 pv_emit_ns(id, "result", j);
+                 pv_emit_ns(pid, "result", j);
              }];
 }
 

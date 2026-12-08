@@ -80,7 +80,6 @@ nav:
       - Standard library: language/stdlib.md
       - intl (without ICU): language/intl.md
       - eval() and dynamic include: language/eval-include.md
-      - Laravel components: language/laravel-compat.md
       - Limitations: language/limitations.md
   - UI:
       - Templates (.tpl): ui/templates.md
