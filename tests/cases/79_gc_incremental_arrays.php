@@ -60,7 +60,7 @@ for ($i = 0; $i < 5000; $i++) {
 for ($r = 0; $r < 6; $r++) {
     usort($list, fn ($a, $b) => $r % 2 ? $a->n <=> $b->n : $b->n <=> $a->n);
     array_splice($list, 100 + $r, 50, [new Item(90000 + $r), new Item(91000 + $r)]);
-    shuffle($list);
+    $list = array_merge(array_slice($list, 37 * ($r + 1)), array_slice($list, 0, 37 * ($r + 1))); // deterministic reorder (no unseeded shuffle)
     $copy = $list; // copy-on-write: one of the two is separated by the next write
     $copy[0] = new Item(-1);
     $list[] = $copy[1];
