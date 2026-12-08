@@ -42,9 +42,9 @@ PHP's (PHP 8.6 in CI).
 }
 ```
 
-- **Version pins.** `symfony/clock` and `symfony/translation` 8.x require PHP 8.4, and phpn's package solver resolves
-  against the PHP that runs it; on PHP 8.3 pin them to `^7.0` as above (Composer does the same with
-  `config.platform.php`).
+- **Version pins.** `symfony/clock` and `symfony/translation` 8.x require PHP 8.4. phpn's package solver resolves
+  against the PHP version phpn reports (8.6), so it picks 8.x; pin them to `^7.0` as above, or set
+  `config.platform.php`, to keep versions that also run on PHP 8.3 (Composer resolves against the PHP that runs it).
 - **`"eval": "interpreter"`** is needed only for Blade views (next section). Without Blade, leave it out: the program
   is about 1.5 MB smaller.
 - **Build time and size.** These packages are large: a build of the component test program takes about 6 minutes on
@@ -130,7 +130,7 @@ build time (so that no interpreter is needed) is not implemented.
   (`$container->when(Foo::class)` for a closure defined in `Foo`) do not apply to closures.
 - **Union type order:** `ReflectionUnionType` lists the types in declaration order (PHP normalizes the order).
 - **PHP versions:** the tests run on PHP 8.6. The lock file was resolved with `config.platform.php` 8.3, so the same
-  package versions install on newer PHP (8.4 and later); `symfony/*` 8.x would need PHP 8.4.
+  package versions install on PHP 8.3 and later; `symfony/*` 8.x would need PHP 8.4.
 - **Not attempted:** `laravel/framework` (service providers, `Illuminate\Foundation`), sessions, queues, Artisan,
   routing, Eloquent. phpn's own [database layer](../server/database.md) and
   [HTTP server](../server/http-server.md) cover those needs in a phpn program.

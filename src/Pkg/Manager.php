@@ -217,8 +217,11 @@ final class Manager
         if (!isset(Semver::STABILITIES[$min])) {
             throw new CompileError("minimum-stability: unknown value \"$min\" (stable, RC, beta, alpha, dev)");
         }
+        // "php" requirements are checked against config.platform.php, or else against the PHP version phpn-built
+        // programs report (PHP_VERSION), not the PHP that runs phpn
         $platformPhp = isset($m['config']['platform']['php']) ? (string)$m['config']['platform']['php'] : null;
-        $solver = new Solver($this->pool($m), $min, (bool)($m['prefer-stable'] ?? false), $flags, $preferred, $fixed, $platformPhp);
+        $solver = new Solver($this->pool($m), $min, (bool)($m['prefer-stable'] ?? false), $flags, $preferred, $fixed,
+            $platformPhp ?? Builtins::CONSTANTS['PHP_VERSION'][1], $platformPhp === null ? 'phpn implements PHP' : 'config.platform.php is');
         $all = $solver->solve($requires);
         // runtime packages: reachable from "require"; the rest only from "require-dev"
         $runtime = [];

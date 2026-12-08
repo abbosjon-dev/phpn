@@ -3669,7 +3669,8 @@ PHPN_BUILTIN(__exec) {
 }
 
 PHPN_BUILTIN(php_sapi_name) { (void)self_; (void)argc; (void)argv; return phpn_str("cli", 3); }
-PHPN_BUILTIN(phpversion) { (void)self_; return argc > 0 && argv[0].t != T_NULL ? FALSE_V : phpn_str_cstr("8.3.0-phpn"); }
+/* the version string is PHP_VERSION in src/Compiler/Builtins.php */
+PHPN_BUILTIN(phpversion) { (void)self_; return argc > 0 && argv[0].t != T_NULL ? FALSE_V : phpn_str_cstr("8.6.0"); }
 PHPN_BUILTIN(php_uname) {
     (void)self_;
     char mode = argc > 0 && ARG(0).t == T_STRING && ARG(0).len ? ARG(0).s->data[0] : 'a';

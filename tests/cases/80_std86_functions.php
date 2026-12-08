@@ -103,3 +103,8 @@ foreach ([fn () => pathinfo('a', 0), fn () => pathinfo('a', 3), fn () => pathinf
     }
 }
 var_dump(array_change_key_case(['Ab' => 1], CASE_UPPER));
+
+echo "== the PHP version (8.6.x)\n";
+var_dump(PHP_MAJOR_VERSION, PHP_MINOR_VERSION, intdiv(PHP_VERSION_ID, 100), PHP_VERSION_ID >= 80600, PHP_EXTRA_VERSION);
+var_dump(PHP_VERSION === phpversion(), PHP_VERSION === PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION . '.' . PHP_RELEASE_VERSION . PHP_EXTRA_VERSION);
+var_dump(version_compare(PHP_VERSION, '8.6.0', '>='), version_compare(PHP_VERSION, '8.7', '<'), PHP_VERSION_ID === PHP_MAJOR_VERSION * 10000 + PHP_MINOR_VERSION * 100 + PHP_RELEASE_VERSION);

@@ -547,13 +547,13 @@ final class Packages
         if ($e instanceof A\ConstFetch) {
             $n = ltrim($e->fallback ?? $e->name, '\\');
             if ($n === 'PHP_VERSION_ID' || ltrim($e->name, '\\') === 'PHP_VERSION_ID') {
-                return 80300;
+                return 80600;
             }
             if ($n === 'PHP_MAJOR_VERSION') {
                 return 8;
             }
             if ($n === 'PHP_MINOR_VERSION') {
-                return 3;
+                return 6;
             }
         }
         return null;

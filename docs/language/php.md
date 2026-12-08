@@ -4,6 +4,12 @@ phpn keeps PHP 8 semantics and targets the **PHP 8.6** language level: every `.p
 with real PHP and with phpn, and the outputs are compared byte for byte (the tests of syntax newer than the PHP that
 runs the suite compare with an `.expected` file made by PHP 8.6).
 
+Built programs report themselves as PHP 8.6: `PHP_VERSION` and `phpversion()` are `"8.6.0"`, `PHP_MAJOR_VERSION` /
+`PHP_MINOR_VERSION` / `PHP_RELEASE_VERSION` are 8 / 6 / 0 and `PHP_VERSION_ID` is `80600`, so version checks in
+libraries (`PHP_VERSION_ID >= 80400`, `version_compare(PHP_VERSION, '8.4', '>=')`) take the newest branch. The string
+has no suffix (`PHP_EXTRA_VERSION` is empty), because `version_compare()` orders `"8.6.0-phpn"` before `"8.6.0"`.
+`phpn --version` prints the same version.
+
 ## PHP versions
 
 | Version | Language features | In phpn |

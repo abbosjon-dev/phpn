@@ -146,6 +146,12 @@ try {
 } catch (CompileError $e) {
     check('config.platform.php is enforced', str_contains($e->getMessage(), 'php'), $e->getMessage());
 }
+try {
+    (new Solver($pool, 'stable', false, [], [], [], '8.6.0', 'phpn implements PHP'))->solve(['t/b' => '*', 'php' => '>=8.7']);
+    check('php is checked against the PHP version phpn implements', false);
+} catch (CompileError $e) {
+    check('php is checked against the PHP version phpn implements', str_contains($e->getMessage(), 'phpn implements PHP 8.6.0'), $e->getMessage());
+}
 
 /* ======================= fake repositories ======================= */
 
@@ -184,6 +190,8 @@ addPkg('acme/http', '1.0.0', ['require' => ['acme/log' => '^1.0']], []);
 addPkg('acme/http', '1.2.0', ['require' => ['php' => '>=8.1', 'acme/log' => '^1.1', 'ext-gmp' => '*', 'ext-json' => '*'],
     'autoload' => ['psr-4' => ['Acme\\Http\\' => 'src/']]],
     ['src/Client.php' => "<?php\nnamespace Acme\\Http;\n\nuse Acme\\Log\\Logger;\n\nfinal class Client\n{\n    public function get(string \$url): string\n    {\n        return (new Logger())->log(\"GET \$url\");\n    }\n}\n"]);
+// needs a newer PHP than phpn implements: never chosen (the solver checks "php" against PHP_VERSION by default)
+addPkg('acme/http', '1.3.0', ['require' => ['acme/log' => '^1.1', 'php' => '>=8.7']], []);
 addPkg('acme/util', '1.0.0', [], ['README' => 'util 1']);
 addPkg('acme/util', '2.0.0-beta1', [], ['README' => 'util 2 beta']);
 // all autoload kinds: psr-4, psr-0, classmap, files (with a feature check the compiler folds)
@@ -235,7 +243,7 @@ $in = 'cd ' . escapeshellarg($app) . " && $phpn";
 
 $out = run("$in add acme/http", $code);
 $m = readJson("$app/phpn.json");
-check('add: resolves transitive dependencies (acme/http 1.2.0 + acme/log 1.1.0)',
+check('add: resolves transitive dependencies (acme/http 1.2.0, not 1.3.0 that needs php >=8.7; acme/log 1.1.0)',
     $code === 0 && lockVersions($app) === ['acme/http' => '1.2.0', 'acme/log' => '1.1.0'], $out . "\n" . json_encode(lockVersions($app)));
 check('add: writes the default constraint ^1.2 to phpn.json', ($m['require']['acme/http'] ?? null) === '^1.2', json_encode($m['require'] ?? null));
 check('add: warns about ext-gmp, not about ext-json or php', str_contains($out, 'requires ext-gmp') && !str_contains($out, 'ext-json') && !str_contains($out, ' php '), $out);
@@ -402,6 +410,7 @@ if (!$quick && !in_array('--no-real', $argv, true)) {
             file_put_contents("$dir/$f", $src);
         }
         if ($manifest !== null) {
+            // keeps the package versions the offline cache was filled with (without it phpn resolves against PHP 8.6)
             $manifest['config']['platform']['php'] = '8.3';
             file_put_contents("$dir/phpn.json", json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
         }
