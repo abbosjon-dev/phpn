@@ -4083,7 +4083,7 @@ static Code *compile_top(Value stmts) {
 
 enum { ST_END = 0, ST_RET, ST_LEAVE };
 
-static int g_lnbase;  /* phpn_line = file << 24 | line */
+static int g_lnbase;  /* phpn_line = file << PHPN_LOC_SHIFT | line */
 #define LN() (phpn_line = g_lnbase | pc->line)
 
 __attribute__((noinline)) static Value v_undef(Frame *f, int x, const Ins *pc) {
@@ -5786,7 +5786,7 @@ void phpn_interp_init(void) {
     phpn_gc_add_root(&keep, sizeof keep);
     phpn_gc_add_root(&side, sizeof side);
     phpn_gc_add_root(mslots, sizeof mslots);
-    g_lnbase = phpn_interp_file << 24;
+    g_lnbase = (int)((unsigned)phpn_interp_file << PHPN_LOC_SHIFT);
     phpn_eval_hook = interp_eval;
     phpn_include_file_hook = include_file;
     phpn_dynvar_hook = dynvar;
