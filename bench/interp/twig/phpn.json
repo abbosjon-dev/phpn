@@ -1,0 +1,12 @@
+{
+    "name": "bench/interp-twig",
+    "eval": "interpreter",
+    "require": {
+        "twig/twig": "^3.20"
+    },
+    "config": {
+        "platform": {
+            "php": "8.3"
+        }
+    }
+}

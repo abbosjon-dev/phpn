@@ -2687,10 +2687,29 @@ final class CodeGen
         $this->defs[] = "const PhpnConstSlot phpn_const_slots[] = {\n" . implode("\n", $rows) . ($rows ? "\n" : "    {NULL, NULL}\n") . "};\n"
             . 'const int phpn_const_slots_len = ' . count($rows) . ";\n";
         $body = '';
-        if ($this->dynConsts) {
+        // the eval() interpreter looks every constant up by name (runtime/mod_interp.c const_fetch())
+        if ($this->dynConsts || in_array('interp', $this->modules, true)) {
+            // integer constants are data (names packed in one string, values in an array): smaller than code
+            $names = '';
+            $ints = [];
             foreach (Builtins::CONSTANTS as $name => $c) {
+                if (is_string($c) && preg_match('/^phpn_int\((-?\d+)\)$/', $c, $m)) {
+                    $names .= $name . "\0";
+                    $ints[] = $m[1] . 'LL';
+                    continue;
+                }
                 $body .= '    if (len == ' . strlen($name) . ' && memcmp(name, ' . $this->cStr($name) . ', ' . strlen($name) . ') == 0) return '
                     . (is_array($c) ? $this->strConst($c[1]) : $c) . ";\n";
+            }
+            if ($ints) {
+                $body = '    static const char names[] = ' . $this->cStr($names) . ";\n"
+                    . '    static const int64_t vals[] = {' . implode(',', $ints) . "};\n"
+                    . "    const char *p = names;\n"
+                    . "    for (size_t i = 0; i < sizeof vals / sizeof vals[0]; i++) {\n"
+                    . "        size_t l = strlen(p);\n"
+                    . "        if (l == len && memcmp(p, name, len) == 0) return phpn_int(vals[i]);\n"
+                    . "        p += l + 1;\n"
+                    . "    }\n" . $body;
             }
         }
         $this->defs[] = "static Value phpn_builtin_const(const char *name, size_t len) {\n    (void)name; (void)len;\n$body    Value u = PHPN_NULL; u.t = T_UNDEF; return u;\n}\n";

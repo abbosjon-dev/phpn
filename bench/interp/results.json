@@ -1,0 +1,38 @@
+{
+    "arrays": {
+        "php 8.3": 110.4,
+        "php 8.6": 100.7,
+        "phpn before": 382.5,
+        "phpn": 105.4
+    },
+    "fib": {
+        "php 8.3": 47.8,
+        "php 8.6": 40.5,
+        "phpn before": 180,
+        "phpn": 33.7
+    },
+    "loops": {
+        "php 8.3": 60.7,
+        "php 8.6": 51.5,
+        "phpn before": 308.7,
+        "phpn": 44.9
+    },
+    "objects": {
+        "php 8.3": 104.3,
+        "php 8.6": 145.2,
+        "phpn before": 736,
+        "phpn": 135.4
+    },
+    "strings": {
+        "php 8.3": 71.8,
+        "php 8.6": 66.9,
+        "phpn before": 117.3,
+        "phpn": 35.8
+    },
+    "twig": {
+        "php 8.3": 291.8,
+        "php 8.6": 285.7,
+        "phpn before": 1026.9,
+        "phpn": 452.5
+    }
+}
