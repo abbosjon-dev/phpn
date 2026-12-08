@@ -2,9 +2,10 @@
 // A small Laravel application (illuminate/routing, http, database, view, validation) built with phpn
 // (tests/packages.php, docs/language/laravel-compat.md).
 //
-//   ./app                 boots the app and sends it a list of requests in-process; the output must match PHP's
-//   ./app serve [port]    serves it over HTTP (a small single-process server)
-//   ./app bench [n]       n in-process requests per route, timed
+// phpn build main.php -o blog   (not -o app: app/ is the application's directory)
+//   ./blog                boots the app and sends it a list of requests in-process; the output must match PHP's
+//   ./blog serve [port]   serves it over HTTP (a small single-process server)
+//   ./blog bench [n]      n in-process requests per route, timed
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;

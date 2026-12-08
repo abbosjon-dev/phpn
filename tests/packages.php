@@ -409,8 +409,9 @@ if (!$quick && !in_array('--no-real', $argv, true)) {
             return;
         }
         $expected = run('cd ' . escapeshellarg($dir) . ' && ' . PHP_BINARY . ' main.php');
-        $out = run('cd ' . escapeshellarg($dir) . " && $phpn build main.php -o app", $code);
-        $got = $code === 0 ? run('cd ' . escapeshellarg($dir) . ' && ./app') : $out;
+        $bin = is_dir("$dir/app") ? 'app-bin' : 'app';   // a Laravel project has an app/ directory
+        $out = run('cd ' . escapeshellarg($dir) . " && $phpn build main.php -o $bin", $code);
+        $got = $code === 0 ? run('cd ' . escapeshellarg($dir) . " && ./$bin") : $out;
         if ($adjust !== null) {
             [$expected, $got] = $adjust($expected, $got);
         }

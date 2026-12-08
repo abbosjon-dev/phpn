@@ -96,6 +96,9 @@ directories (`app/`, `routes/`, `resources/views/`, `database/`). `php tests/pac
 `phpn.lock`, builds it, sends it 27 requests in-process (`$kernel->handle(Request::create(...))`) and compares every
 status line, header and body with PHP's.
 
+Built by hand: `phpn install && phpn build main.php -o blog` (not `-o app`, which is the application's `app/`
+directory), then `./blog`, `./blog serve 8080` or `./blog bench`.
+
 What it uses, all compared with PHP:
 
 - **Routing:** `Route` facade, groups with `prefix` / `name` / `middleware`, `whereNumber`, optional parameters,
@@ -134,7 +137,7 @@ Measured on x86-64 Linux (a shared 4-core machine with other builds running, so 
 | boot (autoload, container, SQLite migrations and seed, routes) | 16–33 ms | 44 ms (no opcache), 97 ms (opcache, cold) |
 | test run: boot + 27 requests | 80–115 ms | 150–230 ms |
 
-Requests handled in-process after boot (`./app bench 300` / `php main.php bench 300`, ms per request):
+Requests handled in-process after boot (`./blog bench 300` / `php main.php bench 300`, ms per request):
 
 | route | phpn | PHP 8.3 |
 |---|---|---|
@@ -144,11 +147,11 @@ Requests handled in-process after boot (`./app bench 300` / `php main.php bench 
 | `GET /api/posts` (query builder, `withCount`, casts) | 1.3 | 1.0 |
 | `GET /hello/x` (closure route) | 0.09 | 0.14 |
 
-Over HTTP (`ab -n 300 -c 1`, requests per second), `./app serve` against the same single-process server run by PHP
+Over HTTP (`ab -n 300 -c 1`, requests per second), `./blog serve` against the same single-process server run by PHP
 (`php main.php serve`, opcache on) and against `php -S` with a front controller that boots the application on every
 request, as `artisan serve` and PHP-FPM do (opcache on):
 
-| route | `./app serve` | `php main.php serve` | `php -S` (boot per request) |
+| route | `./blog serve` | `php main.php serve` | `php -S` (boot per request) |
 |---|---|---|---|
 | `GET /` | 286 | 329 | 43 |
 | `GET /api/users/1` | 768 | 889 | 52 |
