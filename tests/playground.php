@@ -336,10 +336,16 @@ $t = microtime(true);
 $r = $p2->compile($deep);
 check('hostile: 20000 nested parentheses end quickly (' . round(microtime(true) - $t, 1) . ' s)', microtime(true) - $t < 25, $r['error']);
 
+// a source that takes the compiler well over a second (hello world compiles in under one)
+$heavy = "<?php\n";
+for ($i = 0; strlen($heavy) < 60000; $i++) {
+    $heavy .= "function f$i(\$a){return \$a*$i+strlen((string)\$a).str_repeat('x',$i%7);}\n";
+}
+$heavy .= "echo f1(2);\n";
 $slow = new Playground($root, ['state' => $tmp, 'timeout' => 1]);
-$r = $slow->compileCached("<?php\necho 1;\n");
+$r = $slow->compileCached($heavy);
 check('limit: wall-clock timeout kills the compiler (and is not cached)', !$r['ok'] && str_contains($r['error'], 'time limit')
-    && !$r['cacheable'] && $slow->cached("<?php\necho 1;\n") === null, $r['error']);
+    && !$r['cacheable'] && $slow->cached($heavy) === null, $r['error']);
 
 // ---------------------------------------------------------------- the compile cache
 
