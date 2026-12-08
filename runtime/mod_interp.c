@@ -5769,20 +5769,22 @@ void phpn_interp_init(void) {
     int pi = func_lookup_compiled("__phpn_interp_parse", 19);
     if (pi < 0 || F_line < 0) phpn_fatal("eval() interpreter: the parser is missing");
     parse_fn = phpn_func_table[pi].fn;
+    /* register the roots before allocating: a collection during the allocations below must see them */
+    g_funcs = g_names = g_this = g_globals = g_code_cache = PHPN_NULL;
+    phpn_gc_add_root(&g_this, sizeof(Value));
+    phpn_gc_add_root(&g_names, sizeof(Value));
+    phpn_gc_add_root(&g_funcs, sizeof(Value));
+    phpn_gc_add_root(&g_globals, sizeof(Value));
+    phpn_gc_add_root(&g_code_cache, sizeof(Value));
     g_funcs = phpn_arr(16);
     g_names = phpn_arr(64);
     g_this = intern(phpn_str("this", 4));
-    phpn_gc_add_root(&g_this, sizeof(Value));
-    phpn_gc_add_root(&g_names, sizeof(Value));
     g_globals = phpn_arr(16);
     for (int i = 0; i < phpn_interp_globals_len; i++)
         if (!phpn_interp_globals[i].name[0])
             g_main_dyn = phpn_interp_globals[i].slot ? phpn_interp_globals[i].slot : *phpn_interp_globals[i].boxed;
     g_code_cache = phpn_arr(16);
     g_magic_empty = PHPN_NULL;
-    phpn_gc_add_root(&g_funcs, sizeof(Value));
-    phpn_gc_add_root(&g_globals, sizeof(Value));
-    phpn_gc_add_root(&g_code_cache, sizeof(Value));
     phpn_gc_add_root(&keep, sizeof keep);
     phpn_gc_add_root(&side, sizeof side);
     phpn_gc_add_root(mslots, sizeof mslots);

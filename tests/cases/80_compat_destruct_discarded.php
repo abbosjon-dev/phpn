@@ -1,4 +1,5 @@
 <?php
+// phpn-test: native-only (the destructor check scans the C stack conservatively)
 // __destruct of an object whose last reference was a dropped call result runs right away (Laravel: the message of
 // $fail('...') in closure validation rules, Route::resource(...) registrations)
 

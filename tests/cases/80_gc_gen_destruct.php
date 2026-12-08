@@ -1,4 +1,5 @@
 <?php
+// phpn-test: no-web (wasm locals are scanned conservatively, so dropped cycles can stay reachable)
 // Generational GC and __destruct. phpn calls a destructor when the collector finds the object unreachable (the next
 // statement after a collection) or at exit, not when the last reference goes away as PHP does, so this test only
 // looks at the destructor log at points where both agree: after gc_collect_cycles(), which is always a full

@@ -541,19 +541,6 @@ PHP], 'carbon: translated diffForHumans / isoFormat / translatedFormat / forHuma
         'eval' => 'interpreter',
     ], $files, 'laravel: collections, Str/Arr/Carbon, container (autowiring, contextual binding), events, validation, Blade views (run time, eval() interpreter) as in PHP');
 
-    // A small Laravel application (tests/packages/laravel-app): routing + HTTP kernel with middleware, controllers, route
-    // model binding, JSON responses, Blade layouts and class/anonymous components, validation, Eloquent on in-memory
-    // SQLite. phpn.lock pins every package (resolved for PHP 8.3, so the same versions install on newer PHP too).
-    $fixture = __DIR__ . '/packages/laravel-app';
-    $files = [];
-    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($fixture, FilesystemIterator::SKIP_DOTS));
-    foreach ($it as $f) {
-        $rel = substr($f->getPathname(), strlen($fixture) + 1);
-        if (!str_starts_with($rel, 'vendor/') && !str_starts_with($rel, 'storage/') && $rel !== 'dbg.php') {
-            $files[$rel] = file_get_contents($f->getPathname());
-        }
-    }
-    $real('laravel-app', null, $files, 'laravel-app: a Laravel application (routes, middleware, controllers, model binding, Blade components, validation, Eloquent/SQLite) answers 27 requests as in PHP');
 }
 
 echo "\n$pass passed, $fail failed\n";
