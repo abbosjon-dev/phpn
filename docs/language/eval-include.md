@@ -206,8 +206,8 @@ eval('foreach ([1, 2, 3] as $v) { $total += $v; } sort($list);');  // the caller
   `eval()'d code`.
 - **Parsing** happens once per distinct code string; the parsed code is kept for the life of the program.
 
-Cost: about 1.5 MB more binary (a hello world grows from 0.97 MB to 2.55 MB on x86-64 Linux; most of it is the
-compiled parser), and a few more seconds of build time. On the web target the interpreter makes the program an
+Cost: about 1.7 MB more binary (a hello world grows from 0.22 MB to 1.9 MB on x86-64 Linux; most of it is the
+compiled parser, and every builtin function stays linked in because interpreted code can call any of them), and a few more seconds of build time. On the web target the interpreter makes the program an
 ASYNCIFY build (interpreted generators run on emscripten fibers), which is larger and somewhat slower than a build
 without it.
 

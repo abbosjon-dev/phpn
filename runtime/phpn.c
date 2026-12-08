@@ -2,6 +2,7 @@
 /* phpn runtime core: memory, strings, arrays, conversion, operations */
 #include "phpn.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <math.h>
 #include <stdarg.h>
@@ -214,7 +215,7 @@ static inline uint64_t key_hash(Value k) {
 static inline bool key_eq(Value a, Value b) {
     if (a.t != b.t) return false;
     if (a.t == T_INT) return a.i == b.i;
-    return a.len == b.len && memcmp(a.s->data, b.s->data, a.len) == 0;
+    return a.len == b.len && (a.s == b.s || memcmp(a.s->data, b.s->data, a.len) == 0);
 }
 
 /* converts canonical integer strings like "123" -> 123 into an int key */
@@ -283,6 +284,18 @@ PArr *phpn_arr_new(uint32_t cap) {
 
 Value phpn_arr(uint32_t cap) { return phpn_arr_value(phpn_arr_new(cap)); }
 
+static void arr_pin(PArr *a) {
+    a->rc = PHPN_RC_PINNED;
+    for (uint32_t i = 0; i < a->used; i++)
+        if (a->e[i].key.t != T_UNDEF && a->e[i].val.t == T_ARRAY) arr_pin(a->e[i].val.a);
+}
+
+Value phpn_const_arr(Value *slot, Value v) {
+    if (v.t == T_ARRAY) arr_pin(v.a);
+    *slot = v;
+    return v;
+}
+
 static void build_index(PArr *a, uint32_t cap);
 /* an array that will get string keys (json_decode objects, ...): in hash mode from the start, so the first string key
  * does not convert a packed array and build the index a second time */
@@ -336,6 +349,20 @@ static void arr_grow(PArr *a, uint32_t newcap) {
 }
 
 PArr *phpn_arr_dup(PArr *a) {
+    if (!a->packed && a->used == a->count && a->idx) {
+        /* no deleted entries: the entries keep their positions, so the index is copied as it is (no rehash) */
+        PArr *c = phpn_arr_new(a->cap);
+        c->packed = false;
+        memcpy(c->e, a->e, sizeof(PEntry) * a->used);
+        for (uint32_t i = 0; i < a->used; i++) phpn_copy(c->e[i].val);
+        c->used = c->count = a->used;
+        c->next_index = a->next_index;
+        c->pos = a->pos;
+        c->idx = phpn_alloc_atomic(((size_t)a->mask + 1) * sizeof(uint32_t));
+        memcpy(c->idx, a->idx, ((size_t)a->mask + 1) * sizeof(uint32_t));
+        c->mask = a->mask;
+        return c;
+    }
     PArr *b = phpn_arr_new(a->count ? a->count : 4);
     if (a->packed) {
         memcpy(b->e, a->e, sizeof(PEntry) * a->used);
@@ -1958,6 +1985,16 @@ PCallable phpn_resolve_callable(Value v) {
         }
         PClosure *ic = phpn_func_hook ? phpn_func_hook(s, n) : NULL;
         if (ic) { r.fn = ic->fn; r.self = ic; return r; }
+        if (phpn_func_pruned && n && n < 64 && !memchr(s, ' ', n)) {
+            char key[68];
+            key[0] = ' ';
+            for (size_t i = 0; i < n; i++) key[i + 1] = (char)tolower((unsigned char)s[i]);
+            key[n + 1] = ' ';
+            key[n + 2] = 0;
+            if (strstr(phpn_func_pruned, key))
+                phpn_throwf(&cls_Error, "Call to undefined function %.*s(): the program calls it by a name made at run time,"
+                    " so it was not linked in; set \"functions\": \"all\" in phpn.json", (int)n, s);
+        }
         phpn_throwf(&cls_Error, "Call to undefined function %.*s()", (int)n, s);
     }
     phpn_throwf(&cls_Error, "Value of type %s is not callable", phpn_type_name(v));

@@ -112,6 +112,8 @@
 | `CC`, `CFLAGS` | C compiler and flags |
 | `PHPN_CACHE` | Runtime cache (default `~/.cache/phpn`) |
 | `PHPN_KEEP_C=1` | Keep the generated `.c` file |
+| `PHPN_STRIP=0` | Keep the symbol table in the binary (`--debug` keeps it too; by default native builds are stripped) → [Binary size](internals/performance.md#binary-size) |
+| `PHPN_ALL_FUNCTIONS=1` | Link every builtin function into the binary, as phpn.json `"functions": "all"` does → [Binary size](internals/performance.md#binary-size) |
 | `PHPN_PACKAGES_CACHE` | Package downloads and metadata (default `~/.cache/phpn/packages`) → [Packages](tools/packages.md#cache-and-offline-use) |
 | `PHPN_OFFLINE=1` | Package commands use only the cache |
 | `GITHUB_TOKEN` | Sent to `api.github.com` for package downloads (higher rate limits) |

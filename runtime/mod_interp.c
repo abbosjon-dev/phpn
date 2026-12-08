@@ -256,6 +256,7 @@ typedef struct VParam {
     Value promote;       /* constructor promotion */
     Value type;          /* declared type (string) or null */
     Value name;
+    const char *cname;   /* the name as a C string (messages) */
 } VParam;
 
 typedef struct Code {
@@ -267,6 +268,7 @@ typedef struct Code {
     int niter;
     int nparams;
     VParam *params;
+    bool plain_params;   /* no by-reference, variadic or promoted parameter: vm_invoke() binds the arguments itself */
     int ncap;
     int *capcv;          /* closures: the CVs of the captured variables, in the order of the closure's captures */
     bool top;            /* top-level code (runs in the eval() caller's scope) */
@@ -2461,10 +2463,16 @@ typedef struct VSite {
     /* method calls: the last interpreted method the site called, entered without its trampoline */
     const PMethodInfo *dm;
     IFunc *difn;
+    /* static calls: class => the method named `name`; new: class => its constructor */
+    PMethodCache smc;
+    /* PREP: the last method found to take none of the writable arguments by reference */
+    const PMethodInfo *noref;
+    /* new: the constructor last entered directly (difn is its method) */
+    PMethodFn ctor;
 } VSite;
 typedef struct KSite { Value node; Value val; PClass *scope; bool ok; } KSite;
 typedef struct TryInfo { int body, fin, end, ncatch; Value *types; int *cvar, *cstart; } TryInfo;
-enum { PK_METHOD = 1, PK_STATIC, PK_NEW, PK_CALLV };
+enum { PK_METHOD = 1, PK_STATIC, PK_NEW, PK_CALLV, PK_FUNC };
 
 typedef struct LoopC { int brk, cont, try_depth, iter, kind, cv; } LoopC;
 enum { LK_LOOP, LK_FE, LK_FE_REF, LK_SWITCH };
@@ -2736,10 +2744,34 @@ static uint32_t writable_mask(Value args) {
 
 static CallSite *resolve_call_soft(Value n);
 
+/* a call of a function not declared yet when the code is compiled (declared by a statement that runs before the
+ * call: inside an if, in a function, by another eval()): resolved when it first runs (PREP, PK_FUNC), then called
+ * like a resolved one; when the function takes a writable argument by reference, or is an intrinsic, or does not
+ * exist, the call runs in the AST walker */
+static int cx_call_late(Comp *c, Value n, int dst) {
+    Value args = FLD(n, Call, args);
+    VSite *s = phpn_alloc(sizeof(VSite));
+    s->node = n;
+    s->wmask = writable_mask(args);
+    int o = dst >= 0 ? dst : tmp(c), after = -1;
+    int i = emit_j(c, I_PREP, 0, 0, &after);
+    c->ins[i].a = o;
+    c->ins[i].n = PK_FUNC;
+    c->ins[i].p = s;
+    int b = c_args(c, args, NULL);
+    c->line = line_of(n) ? line_of(n) : c->line;
+    i = emit(c, I_CALL, o, b, 0, 0);
+    c->ins[i].n = (uint16_t)count_of(args);
+    c->ins[i].p = s;
+    patch(c, after, HERE(c));
+    return o;
+}
+
 static int cx_call(Comp *c, Value n, int dst) {
     Value args = FLD(n, Call, args);
     if (!plain_args(args, 250)) return cx_ast(c, n, false);
     CallSite *cs = resolve_call_soft(n);
+    if (!cs && plain_args(args, 32)) return cx_call_late(c, n, dst);
     if (!cs || cs->kind == CS_INTRINSIC) return cx_ast(c, n, false);
     VSite *s = phpn_alloc(sizeof(VSite));
     s->node = n;
@@ -4056,7 +4088,13 @@ __attribute__((noinline)) static Code *compile_func(IFunc *fn) {
         if (vp->has_default && !vp->const_default) vp->def = d;
         vp->promote = FLD(p, Param, promote);
         vp->type = FLD(p, Param, type);
+        vp->cname = cstr(vp->name);
         i++;
+    }
+    code->plain_params = true;
+    for (int k = 0; k < code->nparams; k++) {
+        VParam *vp = &code->params[k];
+        if (vp->byref || vp->variadic || (vp->promote.t == T_INT && vp->promote.i != 0)) code->plain_params = false;
     }
     code->ncap = ncap;
     code->capcv = ncap ? phpn_alloc(sizeof(int) * (size_t)ncap) : NULL;
@@ -4080,6 +4118,19 @@ static Code *compile_top(Value stmts) {
 }
 
 /* ===================== virtual machine ===================== */
+
+/* The two functions every interpreted call goes through (vm_invoke() sets up the frame, vm_exec() runs it) take no
+ * stack protector: with -fstack-protector-strong (the default of many distributions' compilers) their alloca()'d
+ * registers and local arrays get a canary check on every call, ~10% of a call. Their stack buffers are sized from
+ * the compiled code (registers, iterators), not from data. */
+#if defined(__has_attribute)
+#if __has_attribute(no_stack_protector)
+#define VM_HOT __attribute__((no_stack_protector))
+#endif
+#endif
+#ifndef VM_HOT
+#define VM_HOT
+#endif
 
 enum { ST_END = 0, ST_RET, ST_LEAVE };
 
@@ -4120,6 +4171,15 @@ static PClass *site_class(Frame *f, VSite *s) {
     return cls;
 }
 
+/* the method of a static call site (or the constructor of a `new` site) in class `cls`, through the site's cache */
+static inline const PMethodInfo *site_method(VSite *s, PClass *cls, const char *name, size_t len) {
+    const PMethodInfo *m;
+    if (phpn_mc_get(&s->smc, cls, &m)) return m;
+    m = phpn_find_method(cls, name, len);
+    if (m) phpn_mc_set(&s->smc, cls, m);
+    return m;
+}
+
 static bool params_need_ref(const PParamInfo *ps, int np, uint32_t mask) {
     for (int i = 0; i < 32 && mask >> i; i++) {
         if (!(mask & (1u << i))) continue;
@@ -4148,7 +4208,11 @@ __attribute__((noinline)) static bool vm_prep(Frame *f, const Ins *pc, Value *ou
         if (obj.t == T_OBJECT) {
             const PMethodInfo *m;
             if (!phpn_mc_get(&s->mc, obj.o->cls, &m)) m = phpn_find_method(obj.o->cls, s->name, s->len);
-            if (!m || !m->params || !params_need_ref(m->params, m->n_params, s->wmask)) return false;
+            if (!m || m == s->noref) return false;
+            if (!m->params || !params_need_ref(m->params, m->n_params, s->wmask)) {
+                s->noref = m;
+                return false;
+            }
         } else if (obj.t == T_CLOSURE) {
             IFunc *ifn = ifunc_of_closure(obj.c);
             Sig sg = {ifn, NULL, 0, NULL, NULL};
@@ -4162,18 +4226,43 @@ __attribute__((noinline)) static bool vm_prep(Frame *f, const Ins *pc, Value *ou
     }
     case PK_STATIC: {
         PClass *cls = site_class(f, s);
-        const PMethodInfo *m = phpn_find_method(cls, s->name, s->len);
-        if (!m || !m->params || !params_need_ref(m->params, m->n_params, s->wmask)) return false;
+        const PMethodInfo *m = site_method(s, cls, s->name, s->len);
+        if (!m || m == s->noref) return false;
+        if (!m->params || !params_need_ref(m->params, m->n_params, s->wmask)) {
+            s->noref = m;
+            return false;
+        }
         LN();
         *out = ev_static_call(f, s->node);
         return true;
     }
     case PK_NEW: {
         PClass *cls = site_class(f, s);
-        const PMethodInfo *m = cls->ctor ? phpn_find_method(cls, "__construct", 11) : NULL;
-        if (!m || !m->params || !params_need_ref(m->params, m->n_params, s->wmask)) return false;
+        const PMethodInfo *m = cls->ctor ? site_method(s, cls, "__construct", 11) : NULL;
+        if (!m || m == s->noref) return false;
+        if (!m->params || !params_need_ref(m->params, m->n_params, s->wmask)) {
+            s->noref = m;
+            return false;
+        }
         LN();
         *out = ev_new(f, s->node);
+        return true;
+    }
+    case PK_FUNC: {
+        if (s->kind == 0) {
+            /* first run: resolve (for good: PHP caches the function of a call site the same way) */
+            CallSite *cs = resolve_call_soft(s->node);
+            if (cs && cs->kind != CS_INTRINSIC) {
+                s->ifn = cs->ifn;
+                s->fn = cs->fn;
+                s->kind = sig_need_ref(&cs->sig, s->wmask) ? -1 : cs->kind;
+            } else if (cs) {
+                s->kind = -1;
+            }
+        }
+        if (s->kind > 0) return false;
+        LN();
+        *out = ev(f, s->node);
         return true;
     }
     case PK_CALLV: {
@@ -4193,7 +4282,7 @@ __attribute__((noinline)) static bool vm_prep(Frame *f, const Ins *pc, Value *ou
 
 __attribute__((noinline)) static Value vm_static_call(Frame *f, VSite *s, int argc, Value *argv) {
     PClass *cls = site_class(f, s);
-    const PMethodInfo *m = phpn_find_method(cls, s->name, s->len);
+    const PMethodInfo *m = site_method(s, cls, s->name, s->len);
     if (!m) {
         if (f->this_.t == T_OBJECT && phpn_instanceof_cls(f->this_.o->cls, cls) && phpn_find_method(cls, "__call", 6))
             return phpn_method_call(f->this_, s->name, s->len, NULL, f->cls, argc, argv);
@@ -4407,7 +4496,7 @@ __attribute__((noinline)) static Value vm_call_site(Frame *f, const Ins *pc, Val
     return s->fn(NULL, pc->n, argv);
 }
 
-__attribute__((noinline)) static int vm_exec(Frame *f, int start) {
+__attribute__((noinline)) VM_HOT static int vm_exec(Frame *f, int start) {
     Code *code = f->code;
     Ins *base = code->ins;
     const Ins *pc = base + start;
@@ -4671,6 +4760,18 @@ dispatch:
         LN();
         PropSite *s = pc->p;
         Value obj = G(pc->b);
+        int slot;
+        /* an int in an untyped declared property the cache knows (as SETPROP: no hooks, no __set): in place */
+        if (obj.t == T_OBJECT && phpn_pc_get(&s->pc, obj.o->cls, &slot) && !obj.o->cls->props[slot].readonly
+            && !obj.o->cls->props[slot].ty) {
+            Value *d = &obj.o->props[slot];
+            if (d->t == T_INT && d->i != ((pc->n & 1) ? INT64_MAX : INT64_MIN)) {
+                Value old = *d;
+                d->i += (pc->n & 1) ? 1 : -1;
+                if (pc->a >= 0) PUT(pc->a, (pc->n & 2) ? *d : old);
+                NEXT();
+            }
+        }
         Value old = phpn_prop_get(obj, s->name, s->len, &s->pc, f->cls);
         Value nv = (pc->n & 1) ? phpn_inc(old) : phpn_dec(old);
         phpn_prop_assign(obj, s->name, s->len, &s->pc, f->cls, nv);
@@ -4939,7 +5040,15 @@ dispatch:
         PClass *cls = o.o->cls;
         if (cls->ctor) {
             LN();
-            cls->ctor(o, cls, pc->n, &R[pc->b]);
+            VSite *s = pc->p;
+            /* an interpreted constructor is entered directly (not through its trampoline) */
+            if (cls->ctor != s->ctor) {
+                IFunc *ifn = tramp_ifunc(cls->ctor);
+                s->ctor = cls->ctor;
+                s->difn = ifn && !ifn->is_gen && !ifn->is_static && ifn->body.t == T_ARRAY ? ifn : NULL;
+            }
+            if (s->difn) vm_invoke(s->difn, o, s->difn->cls, cls, NULL, pc->n, &R[pc->b], NULL);
+            else cls->ctor(o, cls, pc->n, &R[pc->b]);
         }
         NEXT();
     }
@@ -5145,7 +5254,7 @@ __attribute__((noinline)) static void vm_params(Frame *fr, IFunc *fn, Code *c, i
                         if (!t) t = (const PType *)(intptr_t)1;
                         fn->ptypes[i] = t;
                     }
-                    if (t != (const PType *)(intptr_t)1) v = phpn_param(v, t, false, fn->name, i + 1, cstr(p->name));
+                    if (t != (const PType *)(intptr_t)1) v = phpn_param(v, t, false, fn->name, i + 1, p->cname);
                 }
                 R[p->cv] = v;
             }
@@ -5162,6 +5271,25 @@ __attribute__((noinline)) static void vm_params(Frame *fr, IFunc *fn, Code *c, i
     }
 }
 
+/* the usual call: as many arguments as parameters, none skipped (named arguments), no by-reference, variadic or
+ * promoted parameter, the types of the typed ones already built: bound here; otherwise (false) by vm_params() */
+static inline bool vm_params_fast(IFunc *fn, Code *c, Value *R, int argc, Value *argv) {
+    if (!c->plain_params || argc != c->nparams) return false;
+    for (int i = 0; i < argc; i++) {
+        if (argv[i].t == T_UNDEF) return false;
+        if (c->params[i].type.t == T_STRING && !fn->ptypes[i]) return false;
+    }
+    for (int i = 0; i < argc; i++) {
+        Value v = argv[i];
+        if (v.t == T_REF) v = *v.p;
+        if (v.t == T_ARRAY) v.a->rc++;
+        const PType *t = c->params[i].type.t == T_STRING ? fn->ptypes[i] : NULL;
+        if (t && t != (const PType *)(intptr_t)1) v = phpn_param(v, t, false, fn->name, i + 1, c->params[i].cname);
+        R[c->params[i].cv] = v;
+    }
+    return true;
+}
+
 __attribute__((noinline)) static void vm_captures(Frame *fr, IFunc *fn, Code *c, PClosure *clo) {
     Value *R = fr->R;
     for (int k = 0; k < c->ncap && k + 1 < clo->n; k++) {
@@ -5176,28 +5304,38 @@ __attribute__((noinline)) static void vm_captures(Frame *fr, IFunc *fn, Code *c,
     }
 }
 
-static Value vm_invoke(IFunc *fn, Value this_, PClass *cls, PClass *called, PClosure *clo, int argc, Value *argv, PGen *gen) {
+VM_HOT static Value vm_invoke(IFunc *fn, Value this_, PClass *cls, PClass *called, PClosure *clo, int argc, Value *argv, PGen *gen) {
     Code *c = fn->code ? fn->code : compile_func(fn);
     Value *R = __builtin_alloca(sizeof(Value) * (size_t)c->nregs);
     for (int i = 0; i < c->ncv; i++) R[i].t = T_UNDEF;
-    memcpy(R + c->kbase, c->consts, sizeof(Value) * (size_t)c->nconst);
+    /* a few constants: a plain loop (memcpy() into alloca()'d memory is a call to __memcpy_chk with _FORTIFY_SOURCE) */
+    for (int i = 0, k = c->kbase; i < c->nconst; i++) R[k + i] = c->consts[i];
+    /* every field set one by one: a memset of the frame (rep stos) was a quarter of the cost of a call */
     Frame fr;
-    frame_init(&fr);
+    fr.nv = fr.cv = 0;
+    fr.vn = NULL;
+    fr.vb = NULL;
     fr.this_ = this_.t == T_OBJECT ? this_ : PHPN_NULL;
     fr.cls = cls;
     fr.called = called ? called : cls;
     fr.fn = fn;
     fr.clo = clo;
     fr.gen = gen;
+    fr.ext = NULL;
     fr.argc = argc;
     fr.argv = argv;
+    fr.ctl = fr.lv = 0;
+    fr.ret = PHPN_NULL;
     fr.code = c;
     fr.R = R;
+    fr.leave_n = fr.leave_to = 0;
+    fr.pending = NULL;
+    fr.main_prev = NULL;
     fr.its = c->niter ? __builtin_alloca(sizeof(VIter) * (size_t)c->niter) : NULL;
     if (fr.its) memset(fr.its, 0, sizeof(VIter) * (size_t)c->niter);
     int depth = gen ? -1 : phpn_frame_push(&fn->fi, phpn_line);
     if (clo) vm_captures(&fr, fn, c, clo);
-    vm_params(&fr, fn, c, argc, argv);
+    if (!vm_params_fast(fn, c, R, argc, argv)) vm_params(&fr, fn, c, argc, argv);
     vm_exec(&fr, 0);
     if (depth >= 0) phpn_frame_pop(&depth);
     return fr.ret;

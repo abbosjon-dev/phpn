@@ -1,0 +1,60 @@
+{
+    "size": {
+        "hello world": [
+            1024584,
+            227096
+        ],
+        "01_basics": [
+            1041592,
+            247576
+        ],
+        "04_arrays": [
+            1059168,
+            313112
+        ],
+        "05_strings": [
+            1045496,
+            300824
+        ],
+        "11_classes": [
+            1109824,
+            339800
+        ],
+        "74_json_flags": [
+            1091320,
+            351136
+        ]
+    },
+    "speed": {
+        "arrays": {
+            "phpn before": 103.4,
+            "phpn": 102.4,
+            "php 8.6": 92.9
+        },
+        "fib": {
+            "phpn before": 30.1,
+            "phpn": 21.4,
+            "php 8.6": 27.8
+        },
+        "loops": {
+            "phpn before": 28.8,
+            "phpn": 29.1,
+            "php 8.6": 46.1
+        },
+        "objects": {
+            "phpn before": 122.9,
+            "phpn": 90.2,
+            "php 8.6": 88.8
+        },
+        "strings": {
+            "phpn before": 29.9,
+            "phpn": 31,
+            "php 8.6": 60.5
+        },
+        "twig": {
+            "phpn before": 354.2,
+            "phpn": 256.6,
+            "php 8.6": 216.3
+        }
+    }
+}

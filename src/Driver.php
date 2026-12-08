@@ -459,9 +459,21 @@ final class Driver
             return false;
         }
         fwrite(STDERR, 'warning: ' . implode(', ', array_slice(array_unique($why), 0, 3)) . ' runs code made at run time: the eval()'
-            . " interpreter is linked into the program (about 1.5 MB). Set \"eval\": \"interpreter\" in phpn.json to keep it"
+            . " interpreter is linked into the program (about 1.7 MB). Set \"eval\": \"interpreter\" in phpn.json to keep it"
             . " without this warning, or \"eval\": \"off\" to leave it out (docs/language/eval-include.md)\n");
         return true;
+    }
+
+    /**
+     * phpn.json "functions": "all" — every builtin stays callable by a name made at run time (call_user_func($prefix .
+     * 'upper', ...)); by default only the builtins whose name appears in the program can be called by name, and the
+     * code of the others is left out of the binary (CodeGen::$calledByName)
+     */
+    private function allFunctions(string $file): bool
+    {
+        $json = self::projectRootFor($file) . '/phpn.json';
+        $cfg = is_file($json) ? json_decode((string)file_get_contents($json), true) : null;
+        return (is_array($cfg) && ($cfg['functions'] ?? null) === 'all') || getenv('PHPN_ALL_FUNCTIONS') === '1';
     }
 
     /**
@@ -756,6 +768,13 @@ final class Driver
         $gen->files = $exp->files;
         $gen->modules = array_keys($this->modules);
         $gen->lateNames = $this->lateNames;
+        if (!$this->allFunctions($file)) {
+            $names = [];
+            foreach ($exp->files as $f) {
+                $names += CodeGen::namesUsedByName($this->sources[$f] ?? (string)@file_get_contents($f));
+            }
+            $gen->calledByName = $names;
+        }
         $gen->lineDirectives = $this->debug;
         foreach ($exp->files as $i => $f) {
             if (isset($this->strictFiles[$f])) {
@@ -1086,11 +1105,37 @@ final class Driver
             }
         } elseif ($this->target === 'windows-x64') {
             $pcre = $this->pcreDir();
-            $f = array_merge($f, $pcre ? ['-I', "$pcre/include", '-DPCRE2_STATIC'] : ['-DPHPN_NO_PCRE']);
+            $f = array_merge($f, $pcre ? ['-I', "$pcre/include", '-DPCRE2_STATIC'] : ['-DPHPN_NO_PCRE'], self::SECTION_FLAGS);
         } elseif (PHP_OS_FAMILY === 'Darwin') {
-            $f = array_merge($f, $this->pkgConfig('--cflags'));
+            $f = array_merge($f, $this->pkgConfig('--cflags'), self::SECTION_FLAGS);
+        } else {
+            $f = array_merge($f, self::SECTION_FLAGS);
         }
         return array_merge($f, $this->extraCflags);
+    }
+
+    /**
+     * Native, Windows: every function and variable in its own section, so that the linker drops what the program cannot
+     * reach (--gc-sections / -dead_strip). With phpn_func_table holding only the builtins a program can call by name
+     * (CodeGen::$calledByName), a hello world is ~220 KB instead of ~1 MB.
+     */
+    private const SECTION_FLAGS = ['-ffunction-sections', '-fdata-sections'];
+
+    /**
+     * Native and Windows link flags that make the binary small: drop unreachable sections; strip the symbol table
+     * (not for phpn debug, or with PHPN_STRIP=0, e.g. for perf); Linux: a position-dependent executable (-no-pie):
+     * no run-time relocations for the runtime's pointer tables (~200 KB in a PIE) and direct addressing in the code
+     */
+    private function sizeLinkFlags(): array
+    {
+        $strip = !$this->debug && getenv('PHPN_STRIP') !== '0' ? ['-s'] : [];
+        if ($this->target === 'windows-x64') {
+            return array_merge(['-Wl,--gc-sections'], $strip);
+        }
+        if (PHP_OS_FAMILY === 'Darwin') {
+            return ['-Wl,-dead_strip'];
+        }
+        return array_merge(['-no-pie', '-Wl,--gc-sections'], $strip);
     }
 
     private function linkFlags(): array
@@ -1121,13 +1166,13 @@ final class Driver
                 $libs = array_merge($libs, $this->moduleLibs($m));
             }
             $sys = isset($this->modules['tls']) ? ['-lcrypt32', '-lbcrypt'] : [];
-            return array_merge(['-static'], $libs, $sys, ['-lws2_32', '-lpthread', '-lm']);
+            return array_merge(['-static'], $this->sizeLinkFlags(), $libs, $sys, ['-lws2_32', '-lpthread', '-lm']);
         }
         $libs = array_merge(['-lm'], PHP_OS_FAMILY === 'Darwin' ? $this->pkgConfig('--libs') : ['-lpcre2-8']);
         foreach (array_keys($this->modules) as $m) {
             $libs = array_merge($libs, $this->moduleLibs($m));
         }
-        return $libs;
+        return array_merge($this->sizeLinkFlags(), $libs);
     }
 
     /**
