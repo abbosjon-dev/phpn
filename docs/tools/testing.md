@@ -99,6 +99,9 @@ php tests/run.php                          # native
 php tests/run.php 32_fetch                 # filter by name
 PHPN_GC_STRESS=5 php tests/run.php         # GC on every 5th allocation
 PHPN_GC=incremental PHPN_GC_STRESS=5 php tests/run.php   # incremental GC: tiny marking steps between allocations
+PHPN_GC=generational PHPN_GC_STRESS=5 php tests/run.php  # generational GC: minor collections, every 8th a major one
+php tests/run.php --modes 'PHPN_GC=stw;PHPN_GC=generational PHPN_GC_STRESS=5'  # each test built once, run per mode
+php tests/run.php '^(79|80)_gc'             # a filter starting with ^ is a regular expression
 php tests/run.php --target android-arm64   # qemu-aarch64
 php tests/run.php --target android-x86_64  # NDK x86_64, static binaries run directly
 php tests/run.php --target windows-x64     # wine

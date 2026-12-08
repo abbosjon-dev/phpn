@@ -96,7 +96,7 @@ Knobs (all read at start-up and at each `gc_collect_cycles()`):
 
 | Variable | Meaning |
 |---|---|
-| `PHPN_GC=incremental` / `stw` | the collector mode (default `stw`, or phpn.json `"gc"`) |
+| `PHPN_GC=incremental` / `stw` | the collector mode (default `stw`, or phpn.json `"gc"`; see also the generational modes below) |
 | `PHPN_GC_STEP=bytes` | allocation between two marking steps (256 KB) |
 | `PHPN_GC_PAUSE=ms` | target pause: heaps whose full collection is predicted below it are collected stop-the-world (4) |
 | `PHPN_GC_THRESHOLD=bytes` | the minimum allocation between two collections (default 32 MB) |
@@ -115,6 +115,65 @@ Trade-offs and limits:
   which is never protected, so this only matters for C code added to the runtime.
 - Debugging an incremental program: tell gdb to ignore the barrier faults with
   `handle SIGSEGV nostop noprint` (lldb: `process handle SIGSEGV -s false -n false`).
+
+### Generational mode
+
+`PHPN_GC=generational` (or `"gc": "generational"` in `phpn.json`) adds a young generation: frequent *minor*
+collections free the blocks allocated since the last collection that are already garbage, and only occasional
+*major* collections mark the whole heap. `PHPN_GC=generational+incremental` makes the major collections incremental
+(as above), so a large heap is neither marked often nor in one long pause. Both are opt-in (see the measurements in
+[performance](performance.md#generational-gc-december-2026)); the default stays `stw`.
+
+- **Generations without moving.** The collector never moves a block (pointers are found conservatively), so the
+  generation of a block is its mark bit, kept after the sweep ("sticky mark bits"): a marked block is *old*, a
+  block allocated since the last collection (allocation bit set, mark bit clear) is *young*. A minor collection
+  marks from the roots, and the marking stops at every old block (it is marked already), so it only traces the
+  young blocks that are reachable; the sweep then frees the young blocks left unmarked and the survivors are old
+  (promoted at their first collection: a promotion age above one would need age bits and a remembered set for the
+  old blocks pointing at not-yet-promoted ones; in `service` a minor collection promotes ~5% of the nursery, so
+  an age above one would save little there, while programs that build big structures (`orm`, `arrays`) keep nearly
+  all of it whatever the age). Only the pages that were allocated from since the last collection can hold young blocks, so
+  the minor sweep visits only those.
+- **Nursery.** A minor collection runs each time the program has allocated `PHPN_GC_NURSERY` bytes (4 MB). Its pause
+  depends on what survives and on the remembered set, not on the size of the heap.
+- **Remembered set: the incremental mode's barrier.** An old block that points to a young one must be scanned by
+  the minor collection. Such a pointer can only appear through a store into the old block after the last
+  collection, and the page-protection barrier records those stores: after every collection the grains that hold
+  old blocks are write-protected, a store traps once and makes its grain writable, and the minor collection scans
+  the old blocks in the writable grains (and the writable grains of old large blocks) before it protects them
+  again. The roots, the C stack and registers and the stacks of suspended generators are always scanned.
+- **Allocation rotation.** Allocation reuses the free blocks between old ones, so a protected grain would trap at
+  the next allocation in it. After a minor collection, a page that is more than 1/4 old is *retired*: it leaves the
+  allocation until the next major collection and stays protected; a mostly free page stays in the rotation (the
+  next young blocks are allocated there) and writable (its few old blocks are rescanned at each minor collection).
+  Grains that the program writes again right after they were protected ("hot" grains, e.g. a counter in an old
+  object) are left writable for 8 minor collections instead of trapping at each.
+- **Major collections** clear the mark bits and mark everything: stop-the-world, or incrementally with
+  `generational+incremental` (then with no minor collections while the cycle runs: its steps take their place; a
+  heap whose full collection is predicted under `PHPN_GC_PAUSE` is collected stop-the-world). A major collection
+  starts when the heap has grown by the usual threshold (max(heap after the last major collection,
+  `PHPN_GC_THRESHOLD`)), and the first collection of the program, at the first nursery, is a (small) major one.
+- **When generations do not pay.** A program that keeps most of what it allocates (building a big data structure)
+  or writes all over its old heap gains nothing from minor collections: they promote nearly everything or rescan
+  most of the heap. Each minor collection compares its cost per MB freed with that of a major collection (its
+  marking time per surviving MB over the garbage a major collection frees); after two that cost more, the minor
+  collections stop until the next major collection, and the program is collected as without generations.
+  `PHPN_GC_ADAPT=0` turns this off (tests).
+- `__destruct`: a young object found unreachable by a minor collection is queued as before; an old one only by a
+  major collection or `gc_collect_cycles()`, which is always a full collection. `PHPN_GC_STRESS=N` makes every
+  8th forced collection a major one and the others minor.
+- `PHPN_GC_STATS=1` adds a line with the minor and major collections, the longest minor pause, the bytes promoted
+  and the barrier traps; `PHPN_GC_STATS=2` prints each pause, minor ones as `[gc] pause minor`.
+- Targets: Linux, macOS, Android and Windows use the same barrier as the incremental mode (`mprotect` and a
+  `SIGSEGV`/`SIGBUS` handler; `VirtualProtect` and a vectored exception handler). WebAssembly has no page
+  protection and no fault handler: the `web` target ignores the setting and stays stop-the-world (a software
+  card-marking barrier would need every store in the generated code and the runtime instrumented).
+
+| Variable | Meaning |
+|---|---|
+| `PHPN_GC=generational` / `generational+incremental` | the generational modes (phpn.json `"gc"` takes the same values) |
+| `PHPN_GC_NURSERY=bytes` | allocation between two minor collections (4 MB; at least 64 KB) |
+| `PHPN_GC_ADAPT=0` | keep the minor collections even when they cost more than they free |
 
 ## Exceptions and generators
 
