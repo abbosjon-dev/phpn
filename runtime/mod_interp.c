@@ -3223,6 +3223,7 @@ static int cx(Comp *c, Value n, int dst) {
         return o;
     }
     case K_Clone_: {
+        if (FLD(n, Clone_, with).t != T_NULL) return cx_ast(c, n, false); /* clone($o, [...]): AST path handles scope */
         int v = cx(c, FLD(n, Clone_, expr), -1);
         int o = tmp(c);
         emit(c, I_CLONE, o, v, 0, 0);
