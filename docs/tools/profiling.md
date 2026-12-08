@@ -85,6 +85,16 @@ the number of incremental cycles, of marking steps, the longest step and the lon
 write-barrier traps (first stores into a write-protected 16 KB grain). `PHPN_GC_STATS=2` also prints each pause as it
 happens (`[gc] pause step 0.840ms heap=61234KB`), which shows where in the run the long ones come from.
 
+With `PHPN_GC=generational` or `generational+incremental` ([Runtime: generational mode](../internals/runtime.md#generational-mode))
+minor collections count as pauses too, and another line follows:
+
+```
+[gc] generational: minor=82 major=5 max_minor=1.35ms promoted=14051KB traps=10082
+```
+
+the number of minor and major collections, the longest minor pause, the bytes the minor collections promoted to the
+old generation, and the write-barrier traps (`[gc] pause minor` with `PHPN_GC_STATS=2`).
+
 ## Limits
 
 - Samples are attributed to PHP functions. Time spent in the C runtime, such as `preg_*`, `json_encode` or the

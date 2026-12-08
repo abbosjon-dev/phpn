@@ -7,11 +7,13 @@ declare(strict_types=1);
  * and stdout and the exit code are compared.
  *
  *   php tests/run.php            # all
- *   php tests/run.php strings    # those with "strings" in the name
+ *   php tests/run.php strings    # those with "strings" in the name (^...: a regular expression)
  *   php tests/run.php --target windows-x64          # mingw + wine
  *   php tests/run.php --target android-x86_64       # NDK, run directly (android-arm64: qemu)
  *   php tests/run.php --target web                  # emscripten + node
  *   php tests/run.php --skip 26_pdo_pg_mysql        # comma-separated list
+ *   php tests/run.php --modes 'PHPN_GC=stw;PHPN_GC=generational PHPN_GC_STRESS=5'
+ *                                                   # every test built once, run once per mode (environment assignments)
  *   php tests/run.php --db pgsql                    # the ORM tests ("phpn-test: db") on PostgreSQL
  *   php tests/run.php --db mysql                    # ... on MySQL / MariaDB
  *   php tests/run.php --db 'pgsql:host=…;dbname=…;user=…;password=…'   # another server (the database is emptied!)
@@ -28,6 +30,11 @@ $args = array_slice($argv, 1);
 $target = 'native';
 if (($i = array_search('--target', $args, true)) !== false) {
     $target = $args[$i + 1];
+    array_splice($args, $i, 2);
+}
+$modes = [''];
+if (($i = array_search('--modes', $args, true)) !== false) {
+    $modes = array_map('trim', explode(';', $args[$i + 1]));
     array_splice($args, $i, 2);
 }
 $skipList = [];
@@ -143,7 +150,7 @@ $pass = $fail = $skip = 0;
 foreach ($files as $file) {
     $name = testName($file);
     $uiScript = basename($file) === 'main.php' && is_file(dirname($file) . '/ui.txt') ? dirname($file) . '/ui.txt' : null;
-    if ($filter !== '' && !str_contains($name, $filter)) {
+    if ($filter !== '' && !($filter[0] === '^' ? preg_match("/$filter/", $name) : str_contains($name, $filter))) {
         continue;
     }
     if (in_array($name, $skipList, true)) {
@@ -188,59 +195,67 @@ foreach ($files as $file) {
         $expected = $buildOut = [];
         continue;
     }
-    $env = $uiScript !== null ? 'PHPN_UI_SCRIPT=' . escapeshellarg($uiScript) . ' ' : '';
-    $cd = basename($file) === 'test.php' || $uiScript !== null ? 'cd ' . escapeshellarg(dirname($file)) . ' && ' : '';
-    $devScript = $uiScript !== null && is_file(dirname($file) . '/dev.txt') ? dirname($file) . '/dev.txt' : null;
-    if ($devScript !== null) {
-        // hot reload: the first run saves the state, the second (dev.txt) restores it
-        $state = "$tmp/$name.state.json";
-        @unlink($state);
-        $env .= 'PHPN_DEV_STATE=' . escapeshellarg($state) . ' ';
-    }
-    if ($testDb !== null) {
-        resetTestDb($testDb);
-        $env .= 'PHPN_TEST_DB=' . escapeshellarg($testDb) . ' ';
-    }
-    $server = null;
-    if (preg_match('/phpn-test: phpn-server (\S+)/', file_get_contents($file, false, null, 0, 200), $sm)) {
-        // the test talks to a server compiled with phpn (same target; PORT in its environment, run in the test's folder)
-        $srvBin = "$tmp/$name.server$exe";
-        exec(PHP_BINARY . ' ' . escapeshellarg("$root/bin/phpn") . ' build ' . escapeshellarg(dirname($file) . '/' . $sm[1]) . $targetFlag
-            . ' -o ' . escapeshellarg($srvBin) . ' 2>&1', $srvOut, $srvCode);
-        if ($srvCode !== 0) {
-            echo "FAIL $name (server build)\n  " . implode("\n  ", $srvOut) . "\n";
-            $fail++;
-            $expected = $buildOut = $srvOut = [];
-            continue;
+    foreach ($modes as $mode) {
+        $label = count($modes) > 1 ? "$name [$mode]" : $name;
+        $env = $uiScript !== null ? 'PHPN_UI_SCRIPT=' . escapeshellarg($uiScript) . ' ' : '';
+        foreach (preg_split('/\s+/', $mode, -1, PREG_SPLIT_NO_EMPTY) as $kv) { // KEY=value, as given
+            [$k, $v] = explode('=', $kv, 2) + [1 => ''];
+            $env .= $k . '=' . escapeshellarg($v) . ' ';
         }
-        $srvRunner = match ($target) { 'windows-x64' => ['wine'], 'android-arm64' => ['qemu-aarch64-static'], 'web' => ['node'], default => [] };
-        $server = startServer(dirname($file) . '/' . $sm[1], "$tmp/$name", $srvBin, $srvRunner);
-        $env .= 'PHPN_TEST_SERVER=' . escapeshellarg($server['url']) . ' PHPN_TEST_PORT=' . $server['port'] .
-            ' PHPN_TEST_CONTROL=' . escapeshellarg($server['control']) . ' ';
-    } elseif (preg_match('/phpn-test: server (\S+)/', file_get_contents($file, false, null, 0, 200), $sm)) {
-        // the test talks to a real server (real PHP, on a free port): php -S for *router.php, else php script.php <port>
-        $server = startServer(dirname($file) . '/' . $sm[1], "$tmp/$name");
-        $env .= 'PHPN_TEST_SERVER=' . escapeshellarg($server['url']) . ' PHPN_TEST_PORT=' . $server['port'] .
-            ' PHPN_TEST_CONTROL=' . escapeshellarg($server['control']) . ' ';
-    }
-    exec($cd . $env . $runner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
-    if ($server !== null) {
-        stopServer($server);
-    }
-    if ($devScript !== null && $actCode === 0) {
-        $env2 = str_replace('PHPN_UI_SCRIPT=' . escapeshellarg($uiScript), 'PHPN_UI_SCRIPT=' . escapeshellarg($devScript), $env);
-        $actual[] = '--- reload ---';
-        exec($cd . $env2 . $runner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
-    }
-    if ($expected === $actual && $expCode === $actCode) {
-        echo "ok   $name\n";
-        $pass++;
-    } else {
-        echo "FAIL $name (exit: php=$expCode phpn=$actCode)\n";
-        file_put_contents("$tmp/$name.expected", implode("\n", $expected) . "\n");
-        file_put_contents("$tmp/$name.actual", implode("\n", $actual) . "\n");
-        passthru('diff ' . escapeshellarg("$tmp/$name.expected") . ' ' . escapeshellarg("$tmp/$name.actual") . ' | head -20');
-        $fail++;
+        $cd = basename($file) === 'test.php' || $uiScript !== null ? 'cd ' . escapeshellarg(dirname($file)) . ' && ' : '';
+        $devScript = $uiScript !== null && is_file(dirname($file) . '/dev.txt') ? dirname($file) . '/dev.txt' : null;
+        if ($devScript !== null) {
+            // hot reload: the first run saves the state, the second (dev.txt) restores it
+            $state = "$tmp/$name.state.json";
+            @unlink($state);
+            $env .= 'PHPN_DEV_STATE=' . escapeshellarg($state) . ' ';
+        }
+        if ($testDb !== null) {
+            resetTestDb($testDb);
+            $env .= 'PHPN_TEST_DB=' . escapeshellarg($testDb) . ' ';
+        }
+        $server = null;
+        if (preg_match('/phpn-test: phpn-server (\S+)/', file_get_contents($file, false, null, 0, 200), $sm)) {
+            // the test talks to a server compiled with phpn (same target; PORT in its environment, run in the test's folder)
+            $srvBin = "$tmp/$name.server$exe";
+            exec(PHP_BINARY . ' ' . escapeshellarg("$root/bin/phpn") . ' build ' . escapeshellarg(dirname($file) . '/' . $sm[1]) . $targetFlag
+                . ' -o ' . escapeshellarg($srvBin) . ' 2>&1', $srvOut, $srvCode);
+            if ($srvCode !== 0) {
+                echo "FAIL $label (server build)\n  " . implode("\n  ", $srvOut) . "\n";
+                $fail++;
+                $srvOut = [];
+                continue;
+            }
+            $srvRunner = match ($target) { 'windows-x64' => ['wine'], 'android-arm64' => ['qemu-aarch64-static'], 'web' => ['node'], default => [] };
+            $server = startServer(dirname($file) . '/' . $sm[1], "$tmp/$name", $srvBin, $srvRunner);
+            $env .= 'PHPN_TEST_SERVER=' . escapeshellarg($server['url']) . ' PHPN_TEST_PORT=' . $server['port'] .
+                ' PHPN_TEST_CONTROL=' . escapeshellarg($server['control']) . ' ';
+        } elseif (preg_match('/phpn-test: server (\S+)/', file_get_contents($file, false, null, 0, 200), $sm)) {
+            // the test talks to a real server (real PHP, on a free port): php -S for *router.php, else php script.php <port>
+            $server = startServer(dirname($file) . '/' . $sm[1], "$tmp/$name");
+            $env .= 'PHPN_TEST_SERVER=' . escapeshellarg($server['url']) . ' PHPN_TEST_PORT=' . $server['port'] .
+                ' PHPN_TEST_CONTROL=' . escapeshellarg($server['control']) . ' ';
+        }
+        exec($cd . $env . $runner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
+        if ($server !== null) {
+            stopServer($server);
+        }
+        if ($devScript !== null && $actCode === 0) {
+            $env2 = str_replace('PHPN_UI_SCRIPT=' . escapeshellarg($uiScript), 'PHPN_UI_SCRIPT=' . escapeshellarg($devScript), $env);
+            $actual[] = '--- reload ---';
+            exec($cd . $env2 . $runner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
+        }
+        if ($expected === $actual && $expCode === $actCode) {
+            echo "ok   $label\n";
+            $pass++;
+        } else {
+            echo "FAIL $label (exit: php=$expCode phpn=$actCode)\n";
+            file_put_contents("$tmp/$name.expected", implode("\n", $expected) . "\n");
+            file_put_contents("$tmp/$name.actual", implode("\n", $actual) . "\n");
+            passthru('diff ' . escapeshellarg("$tmp/$name.expected") . ' ' . escapeshellarg("$tmp/$name.actual") . ' | head -20');
+            $fail++;
+        }
+        $actual = [];
     }
     $expected = $actual = $buildOut = [];
 }

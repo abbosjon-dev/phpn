@@ -43,6 +43,7 @@ produced identical output on all engines.
 | `json` | `json_encode` / `json_decode` (arrays and objects) of 20k records, five rounds |
 | `sqlite` | PDO + SQLite in memory: 100k prepared inserts in a transaction, aggregates, 50k lookups |
 | `orm` | ORM-like workload with a large live heap (~200 MB): 20k customer and 80k order objects with line arrays in identity maps, queries with closures (`array_filter`, `usort`, `array_map`), updates over 6 rounds |
+| `service` | a server-like run: a 150k-product catalog and 30k sessions stay live while 50k short requests build arrays, objects and strings that die at the end of each request (the garbage collector benchmark for the generational mode) |
 
 ## Engines
 
@@ -399,6 +400,71 @@ Tried along the way: rescanning whole large arrays in the final pause (10–14 m
 replaced by per-grain protection of large blocks); an unbounded step budget after big allocations (12–14 ms
 steps: now capped, with the debt carried to the next steps); deciding incremental vs stop-the-world from the heap
 size (did not predict the pause: replaced by the measured collection time per surviving MB).
+
+### Generational GC (December 2026)
+
+`PHPN_GC=generational` adds minor collections of the blocks allocated since the last collection (sticky mark bits,
+no moving; the incremental mode's page-protection barrier is the remembered set), and
+`PHPN_GC=generational+incremental` makes the major collections incremental as well. The design and the knobs are in
+[Runtime: generational mode](runtime.md#generational-mode). `php bench/gc_modes.php` builds the programs once and
+runs each mode interleaved; `tools/gc-modes-chart.py` draws the chart from its JSON (`bench/gc_modes.json`).
+
+![The four collector modes](../screenshots/gc-generational.png)
+
+Median of 5 interleaved runs (4-CPU VM shared with other jobs, load 6–7 during the whole run, so the stop-the-world
+collector marked on fewer threads than it has and every wall-clock pause includes some preemption: the absolute
+numbers are higher than in the incremental section above, the comparison between modes is what holds). Each cell
+is stw / incremental / generational / generational+incremental:
+
+| Program | max pause (ms) | total GC time (ms) | CPU time (s) | peak RSS (MB) | minor / major (gen+inc) |
+|---|---:|---:|---:|---:|---:|
+| service | 43.1 / 8.4 / 32.0 / **5.5** | 181 / 270 / 162 / 167 | 1.64 / 2.09 / 1.61 / 1.61 | 295 / 297 / **164** / 208 | 125 / 4 |
+| orm | 199.1 / **11.8** / 197.9 / 68.0 | 349 / 320 / 579 / 451 | 0.91 / 1.05 / 1.36 / 1.27 | 211 / 260 / 253 / 263 | 6 / 3 |
+| json | 38.6 / 8.4 / 43.9 / 8.4 | 122 / 141 / 152 / 146 | 0.32 / 0.37 / 0.33 / 0.35 | 196 / 225 / 176 / 202 | 8 / 4 |
+| strings | 14.4 / **4.5** / 15.5 / 12.0 | 15 / 24 / 20 / 33 | 0.24 / 0.25 / 0.20 / 0.22 | 103 / 115 / 89 / 99 | 6 / 3 |
+| regex | 23.6 / 40.6 / 47.2 / 39.9 | 32 / 57 / 100 / 81 | 0.31 / 0.39 / 0.42 / 0.37 | 217 / 234 / 192 / 193 | 24 / 3 |
+| format | 13.1 / 6.8 / 12.4 / **5.3** | 31 / 47 / 51 / 32 | 0.24 / 0.26 / 0.25 / 0.29 | 77 / 82 / 76 / 77 | 11 / 3 |
+| arrays | 6.8 / 16.8 / 11.8 / **6.3** | 17 / 31 / 24 / 27 | 0.34 / 0.40 / 0.35 / 0.35 | 84 / 139 / 118 / 138 | 4 / 2 |
+| binary_trees | 2.2 / 2.4 / 3.2 / 3.0 | 22 / 22 / 33 / 55 | 0.32 / 0.32 / 0.29 / 0.38 | 43 / 42 / 43 / 44 | 64 / 7 |
+
+What it shows:
+
+- **Where generations pay: `service`.** A big heap that stays and a stream of short-lived request data is the case
+  generations are made for: 125 minor collections of 4 MB promote ~5% of what they see, the old heap is marked in 4
+  major collections, and generational+incremental is the only mode that is better than stop-the-world on
+  every column (longest pause 43 → 5.5 ms, GC time 181 → 167 ms, CPU 1.64 → 1.61 s, peak RSS 295 → 208 MB; plain
+  generational has the smallest heap, 164 MB, but its major collections are still stop-the-world pauses). The
+  incremental mode alone gets the pause down too but at 1.5× the GC time and 1.3× the CPU.
+- **Where they do not: `orm`, `json`, `regex`.** These build their data and keep it (they promote nearly everything a
+  minor collection sees) and `orm` then updates objects all over its old heap, so the remembered set is a large part
+  of the heap. The adaptive switch stops the minor collections after two that cost more than they free (`orm`: 6
+  minor collections in the run), but the ones before it are paid: `orm` costs 1.3–1.7× the GC time of stop-the-world,
+  and its longest pause in generational+incremental is a minor collection rescanning the remembered set (12–100 ms
+  from run to run under this load), where the incremental mode alone stays at 12 ms. `regex` allocates a few very
+  large arrays: its pause is the marking of a big young block (no mode splits a single block's marking yet).
+- **`arrays`** (the incremental mode's regression, 2.5 → 3.8 ms on the quiet machine, 6.8 → 16.8 ms here):
+  generational+incremental brings it back to the stop-the-world level (6.3 vs 6.8 ms) because the large sorted
+  arrays are promoted by a minor collection instead of being marked again by every incremental cycle, but not below
+  it: each minor collection marks the newly built large arrays (~9 MB promoted per minor collection) in one pause.
+  The peak RSS stays at the incremental level (138 vs 84 MB).
+- **Small heaps** (`binary_trees`, `format`, `strings`): the generational modes add 64 or so minor collections and
+  barrier traps to a heap whose full collection already takes 2–15 ms; the total GC time goes up (binary_trees 22 →
+  55 ms in generational+incremental) for no pause gain worth having.
+- **Size.** The generational code adds 4,992 bytes to a native hello world (2,585,840 → 2,590,832, +0.19%).
+
+The default therefore stays `stw`: generational+incremental is a clear win for the server-like program it was built
+for and keeps pauses low on most others, but it costs GC time and CPU on programs that keep what they allocate
+(`orm` +29%, `binary_trees` 2.5× the GC time) and memory on `arrays`. Long-running servers with a big, stable heap and
+short-lived requests should set `"gc": "generational+incremental"`; batch programs that build one big structure
+are better off with `stw` (throughput) or `incremental` (pauses).
+
+Tried along the way: a remembered set made of whole pages (every minor collection rescanned 12–100 MB in `orm`:
+replaced by 16 KB grains holding old blocks, then by retiring pages more than 1/4 old from allocation, so the next
+young blocks do not land between protected old ones); a single slow minor collection as the signal to stop the minor
+ones (one preempted pause turned them off for good: now two in a row); predicting a minor collection's pause from
+the size of the remembered set and starting an incremental major collection instead (it added major collections
+in `orm` without a measurable pause gain under this load, and did nothing for `arrays`, whose long minor
+collections mark young data, not the remembered set).
 
 ## Performance regression check in CI
 

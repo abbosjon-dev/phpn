@@ -34,6 +34,10 @@
 #ifndef PHPN_GC_INC_DEFAULT
 #define PHPN_GC_INC_DEFAULT 0
 #endif
+/* 1: generational by default */
+#ifndef PHPN_GC_GEN_DEFAULT
+#define PHPN_GC_GEN_DEFAULT 0
+#endif
 
 /* AddressSanitizer builds (-fsanitize=address, for testing the runtime): free small blocks are poisoned, so a use
  * after phpn_free or after the GC freed a block is reported; the GC's own scanning reads raw memory unchecked */
@@ -70,6 +74,13 @@ typedef struct Page {
     struct Page *next_avail; /* list of pages with free space */
     bool in_avail;
     uint16_t prot;     /* incremental marking: the grains (PAGE_SIZE / grain_size each) that are write-protected */
+    bool in_young;     /* in young_pages: blocks were allocated here since the last collection */
+    uint16_t hot;      /* generational mode: grains protected at the last minor collection because they were written */
+    /* generational mode: retired — mostly old after a minor collection, not allocated from until the next major one;
+     * rotation == the number of the minor collection that found it allocated from and mostly free: in the
+     * allocation rotation, left writable for the next cycle */
+    bool retired;
+    size_t rotation;
     uint64_t alloc_bits[PAGE_SIZE / 16 / 64];
     uint64_t mark_bits[PAGE_SIZE / 16 / 64];
 } Page;
@@ -97,6 +108,10 @@ static Page **all_pages; /* every page, for sweep */
 static size_t n_pages, cap_pages;
 enum { K_SCAN, K_ATOMIC, K_ENTRIES, N_KINDS }; /* block contents: scanned word by word / no pointers / PEntry[] */
 static Page *avail[N_CLASSES][N_KINDS];
+/* generational mode: the pages that blocks were allocated from since the last collection (only they can hold young
+ * blocks, so a minor collection sweeps only them) */
+static Page **young_pages;
+static size_t n_young, cap_young;
 
 static Large *larges;
 static size_t n_large, cap_large;
@@ -228,6 +243,21 @@ static bool inc_active; /* an incremental collection is in progress */
 static GC_UNUSED bool inc_mode;   /* PHPN_GC=incremental */
 static GC_UNUSED bool inc_ok = true; /* page protection works here */
 static GC_UNUSED size_t inc_early = 4; /* PHPN_GC_EARLY */
+/* generational mode (PHPN_GC=generational, see "generational collection" below): minor collections of the blocks
+ * allocated since the last collection, major ones (stop-the-world or incremental) of the whole heap */
+static GC_UNUSED bool gen_mode;
+#ifdef INC_GC
+static inline bool gen_on(void) { return gen_mode && inc_ok; }
+#else
+static inline bool gen_on(void) { return false; }
+#endif
+static GC_UNUSED size_t nursery_bytes = (size_t)4 << 20; /* PHPN_GC_NURSERY: allocation between two minor collections */
+static GC_UNUSED size_t major_base, major_at; /* the heap after the last major collection; the heap that starts the next */
+static GC_UNUSED size_t n_minor, n_major, promoted_bytes;
+static GC_UNUSED bool minors_off; /* the minor collections did not pay off: none until the next major collection */
+static GC_UNUSED int slow_minors;  /* minor collections in a row that cost more per byte freed than a major one */
+static GC_UNUSED bool gen_adapt = true; /* PHPN_GC_ADAPT=0: minor collections even when they do not pay off */
+static void protect_pass(bool reset);
 /* phpn.json "gc": "incremental" | "stw" — set by the generated program before main(); PHPN_GC overrides it */
 const char *phpn_gc_default_mode;
 static bool sparse_first; /* incremental mode: emptier pages are allocated from first, and left writable */
@@ -354,9 +384,14 @@ static __attribute__((noinline)) void *gc_alloc_slow(size_t need, int kind, int 
         live_bytes += large_find((uintptr_t)p)->size;
     } else {
         Page *pg = avail[cls][kind];
-        while (pg && pg->nfree == 0) { pg->in_avail = false; pg = pg->next_avail; }
+        while (pg && (pg->nfree == 0 || pg->retired)) { pg->in_avail = false; pg = pg->next_avail; }
         if (!pg) { pg = new_page(cls, kind); pg->in_avail = true; pg->next_avail = NULL; }
         avail[cls][kind] = pg;
+        if (!pg->in_young) {
+            if (n_young == cap_young) { cap_young = cap_young ? cap_young * 2 : 256; young_pages = xrealloc(young_pages, cap_young * sizeof(Page *)); }
+            young_pages[n_young++] = pg;
+            pg->in_young = true;
+        }
         uint32_t w = pg->cursor;
         while (pg->alloc_bits[w] == ~0ULL) w++;
         pg->cursor = w;
@@ -421,6 +456,7 @@ void phpn_free(void *p) {
         uint64_t bit = 1ULL << (idx & 63);
         if (!(pg->alloc_bits[idx >> 6] & bit)) return;
         pg->alloc_bits[idx >> 6] &= ~bit;
+        pg->mark_bits[idx >> 6] &= ~bit; /* generational mode: an old block's slot, reused, starts young */
         if ((idx >> 6) < pg->cursor) pg->cursor = (uint32_t)(idx >> 6);
         pg->nfree++;
         live_bytes -= pg->size;
@@ -461,6 +497,7 @@ void *phpn_realloc(void *p, size_t n) {
         l = large_find((uintptr_t)p); /* the GC may have changed the table */
         if (inc_active && l->kind != K_ATOMIC) goto copy; /* an incremental collection has just started */
         int at = l->kind;
+        bool was_marked = l->marked; /* generational mode: an old block stays old (its holders may not be written) */
         size_t oldsz = l->size;
         size_t i = (size_t)(l - larges);
         memmove(&larges[i], &larges[i + 1], (n_large - i - 1) * sizeof(Large));
@@ -470,7 +507,7 @@ void *phpn_realloc(void *p, size_t n) {
         if (at != K_ATOMIC && need > oldsz) memset(q + oldsz, 0, need - oldsz);
         size_t k = large_search((uintptr_t)q);
         memmove(&larges[k + 1], &larges[k], (n_large - k) * sizeof(Large));
-        larges[k] = (Large){q, need, (uint8_t)at, false, false, NULL};
+        larges[k] = (Large){q, need, (uint8_t)at, was_marked, false, NULL};
         n_large++;
         live_bytes += need - oldsz;
         if ((uintptr_t)q < heap_lo) heap_lo = (uintptr_t)q;
@@ -870,8 +907,14 @@ static void scan_suspended_gens(void) {
 
 /* ---------------- sweep ---------------- */
 
-static size_t sweep(void) {
+/* generational mode: the mark bits survive the sweep (a marked block is old) */
+static bool sticky_marks;
+
+/* keep: generational mode, the marks stay (the survivors are old) */
+static size_t sweep(bool keep) {
     size_t freed = 0;
+    for (size_t i = 0; i < n_young; i++) young_pages[i]->in_young = false;
+    n_young = 0;
     memset(runs, 0, sizeof runs); /* blocks of the runs not handed out are unmarked: freed below */
     memset(avail, 0, sizeof avail);
     /* incremental mode: allocation goes to the emptier pages first, which incremental marking leaves writable (they
@@ -895,11 +938,12 @@ static size_t sweep(void) {
                 live_bytes -= (size_t)k * pg->size;
             }
             pg->alloc_bits[w] &= alive;
-            pg->mark_bits[w] = 0;
+            if (!keep) pg->mark_bits[w] = 0;
             nfree += (uint32_t)__builtin_popcountll(~pg->alloc_bits[w]);
         }
         pg->nfree = nfree;
         pg->cursor = 0;
+        pg->retired = false;
         int cls = class_of(pg->size);
         pg->in_avail = pg->nfree > 0;
         if (!pg->in_avail) continue;
@@ -921,7 +965,7 @@ static size_t sweep(void) {
     size_t j = 0;
     for (size_t i = 0; i < n_large; i++) {
         if (larges[i].marked) {
-            larges[i].marked = false;
+            larges[i].marked = keep;
             larges[j++] = larges[i];
         } else {
             live_bytes -= larges[i].size;
@@ -930,7 +974,75 @@ static size_t sweep(void) {
         }
     }
     n_large = j;
+    sticky_marks = keep;
     return freed;
+}
+
+/* the large blocks not marked are freed (generational mode: the marked ones stay marked) */
+static size_t sweep_large_keep(void) {
+    size_t freed = 0, j = 0;
+    for (size_t i = 0; i < n_large; i++) {
+        if (larges[i].marked) { larges[j++] = larges[i]; continue; }
+        live_bytes -= larges[i].size;
+        large_release(&larges[i]);
+        freed++;
+    }
+    n_large = j;
+    return freed;
+}
+
+#define GEN_RETIRE 4 /* a page more than 1/GEN_RETIRE old after a minor collection is retired */
+
+/* a minor collection's sweep: only the pages allocated from since the last collection can hold young (unmarked)
+ * blocks; the marks stay */
+static GC_UNUSED size_t sweep_young(void) {
+    size_t freed = 0;
+    memset(runs, 0, sizeof runs);
+    for (size_t i = 0; i < n_young; i++) {
+        Page *pg = young_pages[i];
+        pg->in_young = false;
+        uint32_t nfree = 0;
+        uint64_t tail = pg->nblocks % 64 ? ~0ULL << (pg->nblocks % 64) : 0;
+        for (uint32_t w = 0; w < pg->nwords; w++) {
+            uint64_t alive = pg->mark_bits[w] | ((w == pg->nwords - 1) ? tail : 0);
+            uint64_t dead = pg->alloc_bits[w] & ~alive;
+            if (dead) {
+#if defined(__SANITIZE_ADDRESS__)
+                for (uint64_t d = dead; d; d &= d - 1) POISON(pg->base + ((size_t)w * 64 + (size_t)__builtin_ctzll(d)) * pg->size, pg->size);
+#endif
+                int k = __builtin_popcountll(dead);
+                freed += (size_t)k;
+                live_bytes -= (size_t)k * pg->size;
+                pg->alloc_bits[w] &= alive;
+            }
+            nfree += (uint32_t)__builtin_popcountll(~pg->alloc_bits[w]);
+        }
+        pg->nfree = nfree;
+        pg->cursor = 0;
+        /* a scanned page that is mostly old now leaves the allocation until the next major collection: it can stay
+         * write-protected, so its old blocks are not rescanned at every minor collection. A mostly free one stays
+         * in the rotation (the next blocks are allocated there), writable */
+        if (pg->kind != K_ATOMIC) {
+            pg->retired = (size_t)(pg->nblocks - nfree) * GEN_RETIRE > pg->nblocks;
+            if (!pg->retired && nfree) pg->rotation = n_minor + 1;
+        }
+        if (nfree && !pg->in_avail && !pg->retired) {
+            int cls = class_of(pg->size);
+            pg->in_avail = true;
+            pg->next_avail = avail[cls][pg->kind];
+            avail[cls][pg->kind] = pg;
+        }
+    }
+    n_young = 0;
+    return freed + sweep_large_keep();
+}
+
+/* the marks left by generational collections are cleared before a full marking */
+static void clear_marks(void) {
+    if (!sticky_marks) return;
+    for (size_t t = 0; t < n_pages; t++) memset(all_pages[t]->mark_bits, 0, all_pages[t]->nwords * sizeof(uint64_t));
+    for (size_t i = 0; i < n_large; i++) larges[i].marked = false;
+    sticky_marks = false;
 }
 
 #ifdef __EMSCRIPTEN__
@@ -987,6 +1099,8 @@ static GC_UNUSED size_t n_steps;
 #define P_FULL 0
 #define P_STEP 1
 #define P_REMARK 2
+#define P_MINOR 3
+static double gc_max_minor;
 /* the marking time of the collection in progress (all its pauses), and from the last ones the marking time per MB
  * that survives: predicts how long a stop-the-world collection would pause (incremental mode uses it only above
  * PHPN_GC_PAUSE) */
@@ -1000,11 +1114,12 @@ static void record_pause(double t0, double t_mark, int kind) {
     if (pause > gc_max_pause) gc_max_pause = pause;
     if (kind == P_STEP && pause > gc_max_step) gc_max_step = pause;
     if (kind == P_REMARK && pause > gc_max_remark) gc_max_remark = pause;
+    if (kind == P_MINOR && pause > gc_max_minor) gc_max_minor = pause;
     gc_mark_secs += (t_mark ? t_mark : t1) - t0;
     if (n_pauses == cap_pauses) { cap_pauses = cap_pauses ? cap_pauses * 2 : 64; gc_pauses = xrealloc(gc_pauses, cap_pauses * sizeof(double)); }
     gc_pauses[n_pauses++] = pause;
     if (gc_debug == 2) /* PHPN_GC_STATS=2: every pause */
-        fprintf(stderr, "[gc] pause %s %.3fms heap=%zuKB\n", kind == P_FULL ? "full" : kind == P_STEP ? "step" : "final", pause * 1e3, live_bytes >> 10);
+        fprintf(stderr, "[gc] pause %s %.3fms heap=%zuKB\n", kind == P_FULL ? "full" : kind == P_STEP ? "step" : kind == P_MINOR ? "minor" : "final", pause * 1e3, live_bytes >> 10);
 }
 
 /* the roots besides the registers: registered globals, objects queued for __destruct, the stack(s) */
@@ -1019,19 +1134,8 @@ static void release_deferred(void) {
     n_deferred = 0;
 }
 
-/* the end of every collection (stop-the-world, or the final pause of an incremental one): marking from what is on
- * the mark stack, generators, objects with __destruct, then the sweep */
-static void finish_collection(double t0, int kind) {
-#ifdef PAR_MARK
-    par_decide();
-    drain();
-    par_this_gc = false; /* what is left (generators, finalizers) is small: one thread */
-#else
-    drain();
-#endif
-    scan_suspended_gens();
-
-    /* "resurrect" garbage objects that have __destruct and queue them */
+/* "resurrect" garbage objects that have __destruct and queue them */
+static void queue_finalizers(void) {
     size_t j = 0;
     for (size_t i = 0; i < n_final; i++) {
         PObj *o = finalizable[i];
@@ -1043,9 +1147,23 @@ static void finish_collection(double t0, int kind) {
         phpn_dtor_pending = 1;
     }
     n_final = j;
+}
+
+/* the end of every collection (stop-the-world, or the final pause of an incremental one): marking from what is on
+ * the mark stack, generators, objects with __destruct, then the sweep */
+static void finish_collection(double t0, int kind) {
+#ifdef PAR_MARK
+    par_decide();
+    drain();
+    par_this_gc = false; /* what is left (generators, finalizers) is small: one thread */
+#else
+    drain();
+#endif
+    scan_suspended_gens();
+    queue_finalizers();
 
     double t_mark = now_secs();
-    phpn_gc_freed_last = sweep();
+    phpn_gc_freed_last = sweep(gen_on());
     inc_active = false;
     release_deferred();
     phpn_gc_runs++;
@@ -1056,6 +1174,18 @@ static void finish_collection(double t0, int kind) {
     /* an incremental collection starts earlier, so that with what is allocated while it runs the heap peaks about
      * where a stop-the-world collection would have been */
     if (inc_mode && inc_ok) next_poll = threshold - threshold / inc_early;
+    if (gen_on()) {
+        /* generational: every survivor is old now. A stop-the-world collection protects the heap, so that the next
+         * minor collection only rescans what the program writes from now on (an incremental one protected it
+         * while marking; the grains written since are the remembered set) */
+        n_major++;
+        if (kind == P_FULL) protect_pass(true);
+        major_base = live_bytes;
+        major_at = live_bytes + threshold;
+        next_poll = nursery_bytes;
+        minors_off = false;
+        slow_minors = 0;
+    }
 #endif
     record_pause(t0, t_mark, kind);
     if (live_bytes >= ((size_t)1 << 20)) {
@@ -1080,6 +1210,7 @@ static void collect_stw(void) {
     __builtin_unwind_init();
     setjmp(regs);
 #endif
+    clear_marks();
     mark_roots();
 #ifndef __EMSCRIPTEN__
     scan_range((char *)regs, sizeof regs);
@@ -1306,6 +1437,7 @@ static char *acc_lo, *acc_hi;
 static Page *acc_pg[ACC_MAX];
 static unsigned acc_mask[ACC_MAX];
 static int acc_n;
+static bool acc_push = true; /* acc_flush pushes the marked blocks of what it protects */
 
 static size_t acc_flush(void) {
     if (!acc_n) return 0;
@@ -1315,7 +1447,7 @@ static size_t acc_flush(void) {
     if (ok) prot_segments += 1 - left - right;
     for (int i = 0; i < acc_n; i++) {
         if (ok) acc_pg[i]->prot |= (uint16_t)acc_mask[i];
-        bytes += push_marked(acc_pg[i], acc_mask[i]); /* after the protection: a store from now on is seen */
+        if (acc_push) bytes += push_marked(acc_pg[i], acc_mask[i]); /* after the protection: a store from now on is seen */
     }
     acc_n = 0;
     return bytes;
@@ -1369,19 +1501,25 @@ static size_t inc_pass_part(size_t budget) {
     return work;
 }
 
-static void inc_begin(void) {
-    double t0 = now_secs();
+/* the fault handler is installed before anything is protected; false: page protection cannot be used here */
+static bool ensure_handler(void) {
     if (!handler_on) {
         handler_on = true;
         if (!install_handler()) inc_ok = false;
     }
-    if (!inc_ok) { collect_stw(); return; }
+    return inc_ok;
+}
+
+static void inc_begin(void) {
+    double t0 = now_secs();
+    if (!ensure_handler()) { collect_stw(); return; }
     gc_running = true;
     inc_active = true;
     n_inc++;
     inc_pass = 0;
     inc_cursor = inc_lcursor = 0;
     pass_rescan = 0;
+    clear_marks(); /* generational mode: the old blocks are marked again from the roots */
     inc_stepping = true;
     mark_roots(); /* the registers are scanned in the final pause */
     inc_stepping = false;
@@ -1448,8 +1586,144 @@ static void inc_step(size_t budget) {
 }
 #endif
 
-#ifndef INC_GC
+/* ---------------- generational collection ----------------
+ * PHPN_GC=generational (native targets; "generational+incremental" makes the major collections incremental).
+ * The collector does not move blocks, so the generations are told apart by the mark bits ("sticky mark bits"):
+ * after a collection the mark bits of the survivors stay set, and a marked block is old. A block allocated since
+ * (alloc bit set, mark bit clear) is young. A minor collection marks from the roots; marking stops at the old
+ * blocks (they are marked already), so it only traces the young blocks that are reachable, and the sweep frees the
+ * young blocks left unmarked: the survivors are promoted at their first collection. Only the pages allocated from
+ * since the last collection can hold young blocks, so the sweep visits only them.
+ *
+ * Remembered set: an old block that points to a young one must be scanned in the minor collection. Such a pointer
+ * can only come from a store into the old block after the last collection, and the barrier of the incremental mode
+ * records those stores: after each collection the scanned heap is write-protected (pages less than half full stay
+ * writable: they are allocated from first and would trap at once), and a store into a protected grain makes it
+ * writable. A minor collection scans the old blocks in the writable grains (and in the writable grains of old large
+ * blocks), then protects them again. Suspended generators' stacks, the registered roots and the C stack are always
+ * scanned.
+ *
+ * Major collections clear the mark bits and mark the whole heap, stop-the-world or incrementally; they start when
+ * the old generation has grown by the usual threshold (max(heap after the last major, PHPN_GC_THRESHOLD)) since the
+ * last one. While an incremental major collection runs there are no minor ones (its steps take their place).
+ * __destruct: a young object found unreachable by a minor collection is queued as usual; an old one only by a major
+ * collection (or gc_collect_cycles(), which is always a full collection). */
+#ifdef INC_GC
+#define GEN_HOT_RESET 8 /* every GEN_HOT_RESET minor collections the grains left writable as "hot" are protected again */
+static unsigned gen_pass_no;
+
+/* whether grain g of a page holds old (marked) blocks */
+static bool grain_has_old(const Page *pg, unsigned g) {
+    uintptr_t lo = (uintptr_t)pg->base + ((size_t)g << grain_shift);
+    size_t i0 = block_index(pg, lo), i1 = block_index(pg, lo + grain_size - 1) + 1;
+    if (i1 > pg->nblocks) i1 = pg->nblocks;
+    for (size_t i = i0; i < i1;) {
+        size_t w = i >> 6, wend = (w + 1) << 6;
+        uint64_t bits = pg->mark_bits[w] & (~0ULL << (i & 63));
+        if (i1 < wend) bits &= ~(~0ULL << (i1 & 63));
+        if (bits) return true;
+        i = wend;
+    }
+    return false;
+}
+
+/* After a collection in generational mode: write-protects the writable grains that hold old blocks, so that the next
+ * minor collection only rescans the grains written meanwhile. Left writable (and so rescanned at every minor
+ * collection): the pages in the allocation rotation (mostly free; protecting them would only trap at the next
+ * allocations), and grains written again right after they were protected ("hot": they would trap at every minor
+ * collection), until every GEN_HOT_RESET-th pass. reset: after a major collection (all but the empty grains). */
+static void protect_pass(bool reset) {
+    bool all = reset || ++gen_pass_no % GEN_HOT_RESET == 0;
+    acc_n = 0;
+    acc_push = false;
+    for (size_t t = 0; t < n_pages; t++) {
+        Page *pg = all_pages[t];
+        if (pg->kind == K_ATOMIC) continue;
+        unsigned m = grain_all & ~(unsigned)pg->prot, want = 0, hot = 0;
+        if (pg->rotation == n_minor + 1 && !reset) { pg->hot = 0; continue; }
+        for (unsigned g = 0; m >> g && prot_segments < SEG_SOFT; g++) {
+            unsigned bit = 1u << g;
+            if (!(m & bit) || !grain_has_old(pg, g)) continue;
+            hot |= bit;
+            if (!all && (pg->hot & bit)) continue;
+            want |= bit;
+        }
+        pg->hot = (uint16_t)hot;
+        if (want) acc_add(pg, want);
+    }
+    acc_flush();
+    acc_push = true;
+    for (size_t i = 0; i < n_large; i++) {
+        Large *l = &larges[i];
+        if (l->kind != K_ATOMIC && l->marked) large_rescan(l, true, false);
+    }
+}
+
+static void collect_minor(void) {
+    gc_running = true;
+    double t0 = now_secs();
+    jmp_buf regs; /* pointers held in registers get spilled to the stack */
+    __builtin_unwind_init();
+    setjmp(regs);
+    size_t before = last_live, heap = live_bytes;
+    mark_roots();
+    scan_range((char *)regs, sizeof regs);
+    /* the remembered set: the old blocks in writable grains */
+    for (size_t t = 0; t < n_pages; t++) {
+        Page *pg = all_pages[t];
+        unsigned m = grain_all & ~(unsigned)pg->prot;
+        if (pg->kind != K_ATOMIC && m) push_marked(pg, m);
+    }
+    for (size_t i = 0; i < n_large; i++) {
+        Large *l = &larges[i];
+        if (l->kind != K_ATOMIC && l->marked) large_rescan(l, false, true);
+    }
+    drain_serial();
+    scan_suspended_gens();
+    queue_finalizers();
+    double t_mark = now_secs();
+    sweep_young();
+    protect_pass(false); /* after the sweep: what it freed does not count as old */
+    n_minor++;
+    since_gc = 0;
+    next_poll = nursery_bytes;
+    last_live = live_bytes;
+    if (live_bytes > before) promoted_bytes += live_bytes - before;
+    /* Minor collections pay off when most young blocks die and the old ones are seldom written. When this one cost
+     * more per byte freed than a major collection does (its marking time per surviving MB, over the threshold's
+     * worth of garbage it frees), the minor collections stop until the next major one: the program keeps most of
+     * what it allocates (the minor collections promote nearly everything) or writes all over the old heap (the
+     * remembered set is most of it), and the heap is left to the major collections, as without generations. */
+    double freed_mb = (double)(heap > live_bytes ? heap - live_bytes : 0) / 1048576.0;
+    double cost = (now_secs() - t0) * 1e3, major_cost = ms_per_mb * ((double)major_base / 1048576.0) / ((double)threshold / 1048576.0);
+    /* two in a row: a single slow one may just have lost its CPU for a while */
+    if (gen_adapt && ms_per_mb >= 0 && !stress_every && cost > major_cost * freed_mb) { if (++slow_minors >= 2) minors_off = true; }
+    else slow_minors = 0;
+    record_pause(t0, t_mark, P_MINOR);
+    cycle_secs = 0;
+    gc_running = false;
+}
+
+/* a collection in generational mode: minor, or major when the old generation has grown enough (an incremental major
+ * one starts a little earlier, and only when a stop-the-world one is predicted to pause longer than PHPN_GC_PAUSE) */
+static void gen_collect(void) {
+    bool inc = inc_mode && (ms_per_mb < 0 || ms_per_mb * (double)live_bytes / 1048576.0 >= inc_pause_ms); /* at most what is marked */
+    size_t early = inc && major_at > major_base ? (major_at - major_base) / inc_early : 0;
+    /* !sticky_marks: no old generation yet (the first collection, or after a change of mode) */
+    if (!sticky_marks || live_bytes + early >= major_at) {
+        if (inc) inc_begin(); else collect_stw();
+        return;
+    }
+    if (minors_off) { /* no minor collections until the major one */
+        size_t left = major_at - early - live_bytes;
+        next_poll = since_gc + (left > ((size_t)64 << 10) ? left : (size_t)64 << 10);
+        return;
+    }
+    collect_minor();
+}
+#else
 static void protect_large(Large *l) { (void)l; }
+static GC_UNUSED void protect_pass(bool reset) { (void)reset; }
 #endif
 
 static void gc_config(void) {
@@ -1459,13 +1733,22 @@ static void gc_config(void) {
 #ifdef INC_GC
     e = getenv("PHPN_GC");
     if (!(e && *e)) e = phpn_gc_default_mode;
-    inc_mode = e && *e ? (strcmp(e, "incremental") == 0 || strcmp(e, "inc") == 0) : PHPN_GC_INC_DEFAULT;
+    /* "stw", "incremental", "generational", "generational+incremental" (also "inc", "gen", "gen+inc") */
+    inc_mode = e && *e ? strstr(e, "inc") != NULL : PHPN_GC_INC_DEFAULT;
+    gen_mode = e && *e ? strstr(e, "gen") != NULL : PHPN_GC_GEN_DEFAULT;
+    if (gen_mode && !ensure_handler()) gen_mode = false;
+    e = getenv("PHPN_GC_NURSERY");
+    nursery_bytes = e && *e ? (size_t)atoll(e) : (size_t)4 << 20;
+    if (nursery_bytes < ((size_t)64 << 10)) nursery_bytes = (size_t)64 << 10;
+    e = getenv("PHPN_GC_ADAPT");
+    gen_adapt = !(e && *e == '0');
+    if (!gen_adapt) minors_off = false;
     e = getenv("PHPN_GC_STEP");
     step_bytes = e && *e ? (size_t)atoll(e) : (size_t)256 << 10;
     if (step_bytes < 1024) step_bytes = 1024;
     e = getenv("PHPN_GC_SPARSE");
-    sparse_first = inc_mode && !(e && *e == '0');
-    large_align = inc_ok && inc_mode;
+    sparse_first = (inc_mode || gen_mode) && !(e && *e == '0');
+    large_align = inc_ok && (inc_mode || gen_mode);
     e = getenv("PHPN_GC_EARLY");
     inc_early = e && *e ? (size_t)atoll(e) : 4;
     if (inc_early < 1) inc_early = 1000000;
@@ -1488,6 +1771,14 @@ static __attribute__((noinline)) void collect_slow(void) {
             return;
         }
         gc_config();
+        if (gen_on()) {
+            /* every 8th a major collection, so that both kinds run often */
+            static unsigned stress_n;
+            if (sticky_marks && ++stress_n % 8) collect_minor();
+            else if (inc_mode) inc_begin();
+            else collect_stw();
+            return;
+        }
         if (inc_mode && inc_ok) { inc_begin(); return; }
 #endif
         collect_stw();
@@ -1518,6 +1809,7 @@ static __attribute__((noinline)) void collect_slow(void) {
         return;
     }
     gc_config();
+    if (gen_on()) { gen_collect(); return; }
     /* incremental unless a stop-the-world collection would pause less than PHPN_GC_PAUSE ms: the collection time per
      * MB that survived, measured on the last collections, times what survived the last one (the marking work grows
      * with the live heap, not with the garbage; the first collection is incremental) */
@@ -1571,6 +1863,9 @@ void phpn_gc_init(void) {
 #endif
     gc_config();
     threshold = next_poll = min_threshold;
+#ifdef INC_GC
+    if (gen_on()) next_poll = nursery_bytes; /* the first (major) collection is small: the old generation starts early */
+#endif
     phpn_gc_add_root(&phpn_exception, sizeof(Value));
     phpn_gc_add_root(&phpn_cur_gen, sizeof(void *));
 }
@@ -1617,6 +1912,9 @@ void phpn_gc_shutdown(void) {
         if (n_inc)
             fprintf(stderr, "[gc] incremental: collections=%zu steps=%zu max_step=%.2fms max_final=%.2fms traps=%zu\n", n_inc,
                     n_steps, gc_max_step * 1e3, gc_max_remark * 1e3, n_faults);
+        if (n_minor)
+            fprintf(stderr, "[gc] generational: minor=%zu major=%zu max_minor=%.2fms promoted=%zuKB traps=%zu\n", n_minor,
+                    n_major, gc_max_minor * 1e3, promoted_bytes >> 10, n_faults);
 #endif
     }
     phpn_run_dtors();

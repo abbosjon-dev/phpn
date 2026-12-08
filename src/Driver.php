@@ -462,7 +462,7 @@ final class Driver
     }
 
     /**
-     * phpn.json "gc": "incremental" | "stw" — the default garbage collector mode of the built program (the PHPN_GC
+     * phpn.json "gc": "stw" | "incremental" | "generational" | "generational+incremental" — the default garbage collector mode of the built program (the PHPN_GC
      * environment variable still overrides it at run time; docs/internals/runtime.md)
      */
     private function gcModeC(string $file): string
@@ -476,8 +476,9 @@ final class Driver
             return '';
         }
         $mode = strtolower((string)$cfg['gc']);
-        if (!in_array($mode, ['incremental', 'stw'], true)) {
-            throw new CompileError("phpn.json: \"gc\" must be \"incremental\" or \"stw\", got \"{$cfg['gc']}\"");
+        $modes = ['stw', 'incremental', 'generational', 'generational+incremental'];
+        if (!in_array($mode, $modes, true)) {
+            throw new CompileError('phpn.json: "gc" must be one of "' . implode('", "', $modes) . "\", got \"{$cfg['gc']}\"");
         }
         return "\nextern const char *phpn_gc_default_mode;\n"
             . "__attribute__((constructor)) static void phpn_gc_mode_init(void) { phpn_gc_default_mode = \"$mode\"; }\n";
