@@ -571,7 +571,7 @@ Value phpn_clone_with(Value v, Value with, PClass *scope) {
         PTry tr;
         PHPN_TRY(tr);
         if (PHPN_SETJMP(tr.jb) == 0) {
-            phpn_prop_assign(r, k.s->data, k.len, NULL, scope, phpn_copy(e->val));
+            phpn_prop_assign(r, k.s->data, k.len, NULL, scope, phpn_copy(phpn_deref(e->val)));
             phpn_try_top = tr.prev;
         } else {
             phpn_try_top = tr.prev;
@@ -782,7 +782,7 @@ static bool split_bag(int *argc, Value *argv, int *nn, const char ***names, Valu
         char *nm = phpn_alloc_atomic(e->key.len + 1); /* string data is not always NUL-terminated */
         memcpy(nm, e->key.s->data, e->key.len); nm[e->key.len] = 0;
         (*names)[*nn] = nm;
-        (*nvals)[(*nn)++] = e->val;
+        (*nvals)[(*nn)++] = phpn_deref(e->val);
     }
     return true;
 }

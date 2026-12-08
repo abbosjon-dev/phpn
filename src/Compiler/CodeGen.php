@@ -184,7 +184,7 @@ final class CodeGen
             $this->indent = 1;
             foreach ($this->boxedGlobals as $n => $_) {
                 $this->globals[$n] = true;
-                $this->emit('g_' . self::mangle((string)$n) . ' = phpn_box();');
+                $this->emit('gh_' . self::mangle((string)$n) . ' = g_' . self::mangle((string)$n) . ' = phpn_box();');
             }
             if (isset($info['vars']['argv'])) {
                 $this->emit('g_' . self::mangle('argv') . ' = phpn_argv_value();');
@@ -567,6 +567,9 @@ final class CodeGen
             if ($node instanceof A\Foreach_ && $node->byRef && $node->valueVar instanceof A\Variable) {
                 $refs[$node->valueVar->name] = true;
             }
+            if ($node instanceof A\ArrayItem && $node->byRef && $node->value instanceof A\Variable) {
+                $refs[$node->value->name] = true; // [&$x]: the element shares $x's box
+            }
             if ($node instanceof A\CatchClause && $node->var !== null) {
                 $vars[$node->var] = true;
             }
@@ -636,7 +639,8 @@ final class CodeGen
         $c = 'g_' . self::mangle($name);
         $this->globals[$name] = true;
         if (isset($this->boxedGlobals[$name])) {
-            $this->scope->vars[$name] = ['lv' => "(*$c)", 'ptr' => $c, 'local' => false, 'boxed' => true, 'rebind' => $rebind];
+            $this->scope->vars[$name] = ['lv' => "(*$c)", 'ptr' => $c, 'local' => false, 'boxed' => true, 'rebind' => $rebind,
+                'holder' => 'gh_' . self::mangle($name)];
             return;
         }
         $this->scope->vars[$name] = ['lv' => $c, 'ptr' => "&$c", 'local' => false];
@@ -657,9 +661,23 @@ final class CodeGen
         if ($typed !== null) {
             return $typed;
         }
-        foreach ($this->scope->vars as $v) {
+        if (str_starts_with($c, 'rh:')) {
+            // a by-reference parameter that `$p = &...` rebinds: the binding it holds (released at the end of the scope)
+            $c = substr($c, 3);
+            foreach ($this->scope->vars as $name => $v) {
+                if (($v['boxed'] ?? false) && $v['ptr'] === $c) {
+                    $this->scope->vars[$name]['holder'] = "rh_$c";
+                }
+            }
+            return "Value *rh_$c __attribute__((cleanup(phpn_ref_release))) = NULL;";
+        }
+        foreach ($this->scope->vars as $name => $v) {
             if (($v['boxed'] ?? false) && $v['ptr'] === $c) {
-                return "Value *$c = phpn_box();";
+                // the variable's binding (its own box at first) is counted in the box (PBox::rc) and released
+                // when it is rebound, unset or goes out of scope: an array element that is a reference to it stops
+                // being one when its array is copied after that, as in PHP
+                $this->scope->vars[$name]['holder'] = "rh_$c";
+                return "Value *$c = phpn_box(); Value *rh_$c __attribute__((cleanup(phpn_ref_release))) = $c;";
             }
         }
         return "Value $c = PHPN_NULL;";
@@ -1008,6 +1026,13 @@ final class CodeGen
                 continue;
             }
             $locals[] = isset($info['refs'][$name]) ? $this->bindBoxed($name) : $this->bindLocal($name);
+        }
+        foreach ($info['refs'] as $name => $_) {
+            $v = $this->scope->vars[$name] ?? null;
+            if ($v !== null && in_array($name, $exclude, true) && ($v['boxed'] ?? false) && ($v['rebind'] ?? false)
+                && !isset($v['holder']) && preg_match('/^v_\w+$/', $v['ptr'])) {
+                $locals[] = 'rh:' . $v['ptr'];
+            }
         }
         return $locals;
     }
@@ -1389,7 +1414,9 @@ final class CodeGen
                     if ($t instanceof A\Variable && ($this->scope->vars[$t->name]['rebind'] ?? false) && !isset($this->scope->kinds[$t->name])) {
                         // a reference variable: unset() breaks the link — the referenced value (another variable,
                         // a property, an array element) keeps its value and $x gets a fresh slot
-                        $this->emit($this->var($t->name, 'ptr') . ' = phpn_box();');
+                        $p = $this->var($t->name, 'ptr');
+                        $h = $this->scope->vars[$t->name]['holder'] ?? null;
+                        $this->emit($h !== null ? "phpn_ref_release(&$h); $p = phpn_box(); $h = $p;" : "$p = phpn_box();");
                     } elseif ($t instanceof A\Variable) {
                         $this->emit('phpn_assign(' . $this->var($t->name, 'ptr') . ', PHPN_NULL);');
                     } elseif ($t instanceof A\Index && $t->key !== null) {
@@ -1624,9 +1651,13 @@ final class CodeGen
         $fs = "fr$n";
         $i = "fi$n";
         $vp = $this->var($s->valueVar->name, 'ptr');
+        $vh = $this->scope->vars[$s->valueVar->name]['holder'] ?? null;
         $this->emit('{');
         $this->indent++;
         $this->emit("Value *$fs = " . $this->lvalPtr($s->subject) . ';');
+        if ($vh !== null) {
+            $this->emit("phpn_ref_release(&$vh);");
+        }
         $this->emit("if ({$fs}->t == T_ARRAY) {");
         $l = $this->pushLoop();
         $this->emit("    for (uint32_t $i = 0; {$fs}->t == T_ARRAY && $i < {$fs}->a->used; $i++) {");
@@ -1636,7 +1667,8 @@ final class CodeGen
         if ($s->keyVar !== null) {
             $this->emit($this->assignTo($s->keyVar, "{$fs}->a->e[$i].key") . ';');
         }
-        $this->emit("$vp = &{$fs}->a->e[$i].val;");
+        // an element that is a reference: $v shares its box
+        $this->emit("$vp = {$fs}->a->e[$i].val.t == T_REF ? {$fs}->a->e[$i].val.p : &{$fs}->a->e[$i].val;");
         $this->indent -= 2;
         $this->body(array_merge($s->body, []));
         $this->indent++;
@@ -1644,7 +1676,7 @@ final class CodeGen
         $this->emit('}');
         array_pop($this->loops);
         // after the loop $v is an independent copy (no dangling pointer if the array is reallocated)
-        $this->emit("{ Value *nb_ = phpn_box(); *nb_ = phpn_copy(*$vp); $vp = nb_; }");
+        $this->emit("{ Value *nb_ = phpn_box(); *nb_ = phpn_copy(*$vp); $vp = nb_; " . ($vh !== null ? "$vh = nb_; " : '') . '}');
         $this->indent--;
         $this->emit('}');
         $this->indent--;
@@ -1655,6 +1687,17 @@ final class CodeGen
     /** $a = &$b */
     private function assignRef(A\AssignRef $e): string
     {
+        if ($e->target instanceof A\Index && !isset($this->lenientFiles[$e->fileIdx])) {
+            // $a[k] = &$x / $a[] = &$x: the element shares the storage of the source
+            $src = $this->refSourcePtr($e->source, $e);
+            $base = $this->lvalPtr($e->target->base);
+            $t = $this->tmp();
+            if ($e->target->key === null) {
+                return "({ Value *$t = $src; phpn_dim_bind($base, PHPN_NULL, false, $t); })";
+            }
+            $k = $this->tmp();
+            return "({ Value *$t = $src; Value $k = " . $this->expr($e->target->key) . "; phpn_dim_bind($base, $k, true, $t); })";
+        }
         if (!($e->target instanceof A\Variable) || !($this->scope->vars[$e->target->name]['boxed'] ?? false)) {
             if (($e->target instanceof A\PropFetch || $e->target instanceof A\StaticPropFetch) && isset($this->lenientFiles[$e->fileIdx])) {
                 // package code: $this->a = &$other->b is compiled as a copy (the two do not stay linked)
@@ -1666,19 +1709,39 @@ final class CodeGen
             $this->error('Reference assignment is supported only to a simple variable', $e);
         }
         $tp = $this->var($e->target->name, 'ptr');
-        $src = $e->source;
-        if ($src instanceof A\Variable) {
-            $sp = $this->var($src->name, 'ptr');
-        } elseif ($src instanceof A\PropFetch || $src instanceof A\StaticPropFetch) {
-            $sp = $this->lvalPtr($src); // object properties and statics do not move
-        } elseif ($src instanceof A\Index && $src->key !== null && isset($this->lenientFiles[$e->fileIdx])) {
-            // package code: $x = &$arr['k'] points at the element (created when missing), as foreach by reference
-            // does; it stays linked while the array is not reallocated (libraries use it to fill one slot in place)
-            $sp = $this->lvalPtr($src);
-        } else {
-            $this->error('References to array elements and expressions are not supported yet (use a variable or property)', $e);
+        $sp = $this->refSourcePtr($e->source, $e);
+        $h = $this->scope->vars[$e->target->name]['holder'] ?? null;
+        if ($h === null) {
+            return "({ $tp = phpn_ref_hold($sp); *$tp; })";
         }
-        return "({ $tp = $sp; *$tp; })";
+        $t = $this->tmp();
+        return "({ Value *$t = $sp; phpn_ref_release(&$h); $tp = phpn_ref_hold($t); $h = $tp; *$tp; })";
+    }
+
+    /** the storage the source of `... = &source` names (Value*): a variable, a property, a static, an array element */
+    private function refSourcePtr(A\Expr $src, A\Node $at): string
+    {
+        if ($src instanceof A\Variable && $src->name !== 'this') {
+            return $this->var($src->name, 'ptr');
+        }
+        if ($src instanceof A\PropFetch || $src instanceof A\StaticPropFetch) {
+            return $this->lvalPtr($src); // object properties and statics do not move
+        }
+        if ($src instanceof A\Index) {
+            if (isset($this->lenientFiles[$at->fileIdx]) && $src->key !== null) {
+                // package code: $x = &$arr['k'] points at the element (created when missing), as foreach by
+                // reference does; it stays linked while the array is not reallocated
+                return $this->lvalPtr($src);
+            }
+            // $x = &$a['k'] / &$a[] / &$a['x']['y'] / &$obj->list['k']: the element becomes a reference (a box
+            // that the array and the variable share)
+            $base = $this->lvalPtr($src->base);
+            if ($src->key === null) {
+                return "phpn_dim_append_ref($base)";
+            }
+            return "phpn_dim_ref($base, " . $this->expr($src->key) . ')';
+        }
+        $this->error('Cannot assign by reference to a temporary expression (use a variable, property or array element)', $at);
     }
 
     /** strlen(...), $obj->m(...), Foo::m(...), $f(...) */
@@ -2297,10 +2360,10 @@ final class CodeGen
 
     private function arrayLit(A\ArrayLit $e): string
     {
+        $hasRef = false;
         foreach ($e->items as $it) {
             if ($it !== null && $it->byRef && !isset($this->lenientFiles[$e->fileIdx])) {
-                // package code: ['k' => &$x] stores a copy (the element and $x do not stay linked)
-                $this->error('References (&) in arrays are not supported yet', $it);
+                $hasRef = true; // package code: ['k' => &$x] stores a copy (the element and $x do not stay linked)
             }
         }
         $n = count($e->items);
@@ -2310,7 +2373,7 @@ final class CodeGen
         // a large constant array (locale and config files): its serialized form is far less C to compile than one
         // call per element; small literals and those in the program's own code keep the direct form (faster to build at run time)
         // values that are not constant (closures, calls) are set after it, in source order
-        if ($n >= 4 && ($plan = self::blobPlan($e)) !== null) {
+        if (!$hasRef && $n >= 4 && ($plan = self::blobPlan($e)) !== null) {
             [$v, $patches, $leaves] = $plan;
             if (($leaves >= 256 || ($leaves >= 16 && isset($this->lenientFiles[$e->fileIdx]))) && count($patches) * 4 <= $leaves) {
                 $s = serialize($v);
@@ -2335,6 +2398,10 @@ final class CodeGen
             }
             if ($item->unpack) {
                 $code .= "phpn_lit_spread(&$t, " . $this->expr($item->value) . '); ';
+            } elseif ($hasRef && $item->byRef) {
+                $sp = $this->refSourcePtr($item->value, $item);
+                $code .= $item->key === null ? "phpn_lit_ref(&$t, PHPN_NULL, false, $sp); "
+                    : '{ Value ' . ($k = $this->tmp()) . ' = ' . $this->expr($item->key) . "; phpn_lit_ref(&$t, $k, true, $sp); } ";
             } elseif ($item->key === null) {
                 $code .= "phpn_lit_push(&$t, " . $this->copyExpr($item->value) . '); ';
             } elseif (($kc = $this->keyConst($item->key)) !== null) {
@@ -3444,6 +3511,9 @@ final class CodeGen
         $src[] = 'static uint64_t KH[' . max(1, count($this->strConsts)) . '];';
         foreach (array_keys($this->globals) as $g) {
             $src[] = 'static Value ' . (isset($this->boxedGlobals[$g]) ? '*' : '') . 'g_' . self::mangle((string)$g) . ';';
+            if (isset($this->boxedGlobals[$g])) {
+                $src[] = 'static Value *gh_' . self::mangle((string)$g) . '; /* the binding g_ holds (PBox::rc) */';
+            }
         }
         foreach ($this->userConsts as $c) {
             $src[] = "static Value $c = {.t = T_UNDEF};";

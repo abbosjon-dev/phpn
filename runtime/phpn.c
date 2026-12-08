@@ -335,6 +335,19 @@ static void arr_grow(PArr *a, uint32_t newcap) {
     build_index(a, newcap);
 }
 
+/* an element reference that no variable holds any more is copied as its value (PHP: a reference of refcount 1) */
+static void dup_refs(PArr *b) {
+    bool refs = false;
+    for (uint32_t i = 0; i < b->used; i++) {
+        Value *v = &b->e[i].val;
+        if (v->t != T_REF || b->e[i].key.t == T_UNDEF) continue;
+        PBox *bx = phpn_box_of(v->p);
+        if (bx && bx->rc <= 1) *v = phpn_copy(*v->p);
+        else { if (bx) bx->rc++; refs = true; }
+    }
+    b->refs = refs;
+}
+
 PArr *phpn_arr_dup(PArr *a) {
     PArr *b = phpn_arr_new(a->count ? a->count : 4);
     if (a->packed) {
@@ -343,6 +356,7 @@ PArr *phpn_arr_dup(PArr *a) {
         b->used = b->count = a->used;
         b->next_index = a->next_index;
         b->pos = a->pos;
+        if (a->refs) dup_refs(b);
         return b;
     }
     b->packed = false;
@@ -358,6 +372,17 @@ PArr *phpn_arr_dup(PArr *a) {
     b->count = b->used;
     b->next_index = a->next_index;
     build_index(b, b->cap);
+    if (a->refs) dup_refs(b);
+    return b;
+}
+
+PArr *phpn_arr_deref_dup(PArr *a) {
+    PArr *b = phpn_arr_dup(a);
+    for (uint32_t i = 0; i < b->used; i++) {
+        Value *v = &b->e[i].val;
+        if (v->t == T_REF && b->e[i].key.t != T_UNDEF) *v = phpn_copy(*v->p);
+    }
+    b->refs = false;
     return b;
 }
 
@@ -401,20 +426,35 @@ static PEntry *arr_insert(PArr *a, Value k, uint64_t h, Value val) {
 
 static inline uint64_t key_hash_lazy(PArr *a, Value k) { return a->packed ? 0 : key_hash(k); }
 
-Value *phpn_arr_lookup(PArr *a, Value key) {
-    PEntry *e = arr_find(a, key, key_hash_lazy(a, key));
-    return e ? &e->val : NULL;
+/* an element that stops holding a reference */
+static inline void slot_drop(Value *v) {
+    if (__builtin_expect(v->t == T_REF, 0)) { PBox *b = phpn_box_of(v->p); if (b) b->rc--; }
 }
 
-Value *phpn_arr_slot(PArr *a, Value key) {
+/* the storage of an element: the box of an element that is a reference */
+Value *phpn_arr_lookup(PArr *a, Value key) {
+    PEntry *e = arr_find(a, key, key_hash_lazy(a, key));
+    if (!e) return NULL;
+    return e->val.t == T_REF ? e->val.p : &e->val;
+}
+
+static Value *arr_slot_raw(PArr *a, Value key) {
     PEntry *e = arr_find(a, key, key_hash_lazy(a, key));
     if (!e) e = arr_insert(a, key, key_hash(key), PHPN_NULL);
     return &e->val;
 }
 
+Value *phpn_arr_slot(PArr *a, Value key) {
+    Value *v = arr_slot_raw(a, key);
+    return v->t == T_REF ? v->p : v;
+}
+
+/* replaces the element (a reference element stops being one) */
 void phpn_arr_set(PArr *a, Value key, Value val) {
     key = phpn_key_norm(key);
-    *phpn_arr_slot(a, key) = val;
+    Value *slot = arr_slot_raw(a, key);
+    slot_drop(slot);
+    *slot = val;
 }
 
 void phpn_arr_push(PArr *a, Value val) {
@@ -429,6 +469,7 @@ bool phpn_arr_del(PArr *a, Value key) {
     if (a->packed) {
         if (!(key.t == T_INT && (uint64_t)key.i < a->used)) return false;
         if ((uint64_t)key.i == a->used - 1) { /* last element: stays packed */
+            slot_drop(&a->e[key.i].val);
             a->used--;
             a->count--;
             return true;
@@ -437,6 +478,7 @@ bool phpn_arr_del(PArr *a, Value key) {
     }
     PEntry *e = arr_find(a, key, key_hash(key));
     if (!e) return false;
+    slot_drop(&e->val);
     e->key.t = T_UNDEF;
     a->count--;
     return true;
@@ -476,17 +518,83 @@ void phpn_lit_spread(Value *arr, Value src) {
     for (uint32_t i = 0; i < s->used; i++) {
         PEntry *e = &s->e[i];
         if ((e->key.t == T_UNDEF)) continue;
-        if (e->key.t == T_INT) phpn_arr_push(arr->a, phpn_copy(e->val));
-        else phpn_arr_set(arr->a, e->key, phpn_copy(e->val));
+        if (e->key.t == T_INT) phpn_arr_push(arr->a, phpn_copy(phpn_deref(e->val)));
+        else phpn_arr_set(arr->a, e->key, phpn_copy(phpn_deref(e->val)));
     }
 }
 
 /* ---------- references ---------- */
 
 Value *phpn_box(void) {
-    Value *b = phpn_alloc(sizeof(Value));
-    *b = PHPN_NULL;
+    PBox *b = phpn_alloc(sizeof(PBox));
+    b->magic = PHPN_BOX_MAGIC;
+    b->rc = 1;
+    b->v = PHPN_NULL;
+    return &b->v;
+}
+
+/* a box for an element that becomes a reference: takes over the element's value, no variable holds it yet */
+static Value *elem_box(Value *slot, PArr *a) {
+    if (slot->t == T_REF) return slot->p;
+    PBox *b = phpn_alloc(sizeof(PBox));
+    b->magic = PHPN_BOX_MAGIC;
+    b->rc = 1; /* the element */
+    b->v = *slot;
+    *slot = phpn_mkref(&b->v);
+    a->refs = true;
+    return &b->v;
+}
+
+static void make_writable_array(Value *base);
+
+Value *phpn_dim_ref(Value *base, Value key) {
+    if (base->t == T_OBJECT || base->t == T_STRING) return phpn_dim_w(base, key); /* ArrayAccess: no reference */
+    make_writable_array(base);
+    return elem_box(arr_slot_raw(base->a, phpn_key_norm(key)), base->a);
+}
+
+Value *phpn_dim_append_ref(Value *base) {
+    if (base->t == T_OBJECT || base->t == T_STRING) return phpn_dim_append_w(base);
+    make_writable_array(base);
+    phpn_arr_push(base->a, PHPN_NULL);
+    return elem_box(&base->a->e[base->a->used - 1].val, base->a);
+}
+
+/* storage that an element may point to: a box or other heap memory (a property); a pointer to the C stack (a
+ * by-reference parameter bound to a local of the caller) is not kept: the element gets a box of its own */
+static Value *ref_target(Value *src) {
+    if (phpn_box_of(src) || phpn_gc_contains(src)) return src;
+    Value *b = phpn_box();
+    *b = phpn_copy(*src);
     return b;
+}
+
+Value phpn_dim_bind(Value *base, Value key, bool has_key, Value *src) {
+    src = ref_target(src);
+    phpn_ref_hold(src); /* the element */
+    if (base->t == T_OBJECT || base->t == T_STRING) {
+        Value v = phpn_copy(*src);
+        return has_key ? phpn_dim_assign(base, key, v) : phpn_dim_append_assign(base, v);
+    }
+    make_writable_array(base);
+    if (has_key) {
+        Value *slot = arr_slot_raw(base->a, phpn_key_norm(key));
+        if (slot->t == T_ARRAY && slot->a->rc > 1) slot->a->rc--;
+        slot_drop(slot);
+        *slot = phpn_mkref(src);
+    } else {
+        phpn_arr_push(base->a, phpn_mkref(src));
+    }
+    base->a->refs = true;
+    return *src;
+}
+
+void phpn_lit_ref(Value *arr, Value key, bool has_key, Value *src) {
+    src = ref_target(src);
+    phpn_ref_hold(src); /* the element */
+    if (has_key) phpn_arr_set(arr->a, key, phpn_mkref(src));
+    else phpn_arr_push(arr->a, phpn_mkref(src));
+    arr->a->refs = true;
 }
 
 Value *phpn_ref_arg(int argc, Value *argv, int i) {
@@ -575,7 +683,7 @@ void phpn_args_spread(Value *arr, Value src) {
         PEntry *e = &s->e[i];
         if ((e->key.t == T_UNDEF)) continue;
         if (e->key.t == T_STRING) phpn_throwf(&cls_Error, "Named arguments are not supported yet");
-        phpn_arr_push(arr->a, phpn_copy(e->val));
+        phpn_arr_push(arr->a, phpn_copy(phpn_deref(e->val)));
     }
 }
 
@@ -585,7 +693,7 @@ void phpn_args_spread_named(Value *arr, Value src) {
     for (uint32_t i = 0; i < s->used; i++) {
         PEntry *e = &s->e[i];
         if (e->key.t == T_UNDEF) continue;
-        if (e->key.t != T_STRING) { phpn_arr_push(arr->a, phpn_copy(e->val)); continue; }
+        if (e->key.t != T_STRING) { phpn_arr_push(arr->a, phpn_copy(phpn_deref(e->val))); continue; }
         PArr *d = arr->a;
         Value *last = d->count ? &d->e[d->used - 1].val : NULL;
         if (!last || last->t != T_ARRAY || last->len != PHPN_NAMED_BAG) {
@@ -594,7 +702,7 @@ void phpn_args_spread_named(Value *arr, Value src) {
             phpn_arr_push(d, bag);
             last = &d->e[d->used - 1].val;
         }
-        phpn_arr_set(last->a, e->key, phpn_copy(e->val));
+        phpn_arr_set(last->a, e->key, phpn_copy(phpn_deref(e->val)));
     }
 }
 
@@ -604,7 +712,7 @@ void phpn_variadic_push(Value *arr, Value v) {
         for (uint32_t i = 0; i < s->used; i++) {
             PEntry *e = &s->e[i];
             if (e->key.t == T_UNDEF) continue;
-            phpn_arr_set(arr->a, e->key, phpn_copy(e->val));
+            phpn_arr_set(arr->a, e->key, phpn_copy(phpn_deref(e->val)));
         }
         return;
     }
@@ -634,7 +742,7 @@ void phpn_varrefs_writeback(PhpnVarRefs *r) {
     int i = r->from;
     for (uint32_t j = 0; j < a->used && i < r->argc; j++) {
         if (a->e[j].key.t == T_UNDEF) continue;
-        if (r->argv[i].t == T_REF) *r->argv[i].p = phpn_copy(a->e[j].val);
+        if (r->argv[i].t == T_REF) *r->argv[i].p = phpn_copy(phpn_deref(a->e[j].val));
         i++;
     }
 }
@@ -748,7 +856,7 @@ Value *phpn_args_buf(Value arr) {
     if (a->count == 0) return NULL;
     Value *buf = phpn_alloc(sizeof(Value) * a->count);
     uint32_t j = 0;
-    for (uint32_t i = 0; i < a->used; i++) if ((a->e[i].key.t != T_UNDEF)) buf[j++] = a->e[i].val;
+    for (uint32_t i = 0; i < a->used; i++) if ((a->e[i].key.t != T_UNDEF)) buf[j++] = phpn_deref(a->e[i].val);
     return buf;
 }
 
@@ -1347,7 +1455,13 @@ Value phpn_to_number(Value v, const char *op, Value other, bool left) {
     }
 }
 
+bool (*phpn_obj_op_hook)(const char *op, Value a, Value b, Value *res);
+
 #define NUM_OPERANDS(opstr)                       \
+    if ((a.t == T_OBJECT || b.t == T_OBJECT) && phpn_obj_op_hook) { \
+        Value r_; \
+        if (phpn_obj_op_hook(opstr, a, b, &r_)) return r_; \
+    } \
     Value x = phpn_to_number(a, opstr, b, true);  \
     Value y = phpn_to_number(b, opstr, a, false);
 
@@ -1358,7 +1472,7 @@ Value phpn_add_slow(Value a, Value b) {
         for (uint32_t i = 0; i < s->used; i++) {
             PEntry *e = &s->e[i];
             if ((e->key.t == T_UNDEF)) continue;
-            if (!phpn_arr_lookup(r.a, e->key)) phpn_arr_set(r.a, e->key, phpn_copy(e->val));
+            if (!phpn_arr_lookup(r.a, e->key)) phpn_arr_set(r.a, e->key, phpn_copy(phpn_deref(e->val)));
         }
         return r;
     }
@@ -1710,7 +1824,7 @@ static int cmp_arrays(PArr *a, PArr *b) {
         if ((e->key.t == T_UNDEF)) continue;
         Value *o = phpn_arr_lookup(b, e->key);
         if (!o) return 1;
-        int r = phpn_cmp(e->val, *o);
+        int r = phpn_cmp(phpn_deref(e->val), *o);
         if (r) return r;
     }
     return 0;
@@ -1733,6 +1847,10 @@ int phpn_cmp_slow(Value a, Value b) {
     if (a.t == T_ARRAY) return 1;
     if (b.t == T_ARRAY) return -1;
     if (a.t == T_CLOSURE && b.t == T_CLOSURE) return a.c == b.c ? 0 : 1;
+    if ((a.t == T_OBJECT || b.t == T_OBJECT) && phpn_obj_op_hook) {
+        Value r_;
+        if (phpn_obj_op_hook("<=>", a, b, &r_)) return (int)r_.i;
+    }
     if (a.t == T_OBJECT && b.t == T_OBJECT) {
         if (a.o == b.o) return 0;
         int dr;
@@ -1757,7 +1875,7 @@ static bool arrays_loose_eq(PArr *a, PArr *b) {
         PEntry *e = &a->e[i];
         if ((e->key.t == T_UNDEF)) continue;
         Value *o = phpn_arr_lookup(b, e->key);
-        if (!o || !phpn_loose_eq(e->val, *o)) return false;
+        if (!o || !phpn_loose_eq(phpn_deref(e->val), *o)) return false;
     }
     return true;
 }
@@ -1768,6 +1886,10 @@ bool phpn_loose_eq_slow(Value a, Value b) {
         return cmp_str_str(a, b) == 0;
     }
     if (a.t == T_ARRAY && b.t == T_ARRAY) return arrays_loose_eq(a.a, b.a);
+    if ((a.t == T_OBJECT || b.t == T_OBJECT) && phpn_obj_op_hook) {
+        Value r_;
+        if (phpn_obj_op_hook("==", a, b, &r_)) return phpn_truthy(r_);
+    }
     if (a.t == T_OBJECT && b.t == T_OBJECT) {
         if (a.o == b.o) return true;
         int dr;
@@ -1814,7 +1936,7 @@ bool phpn_strict_eq_slow(Value a, Value b) {
             while (i < x->used && (x->e[i].key.t == T_UNDEF)) i++;
             while (j < y->used && (y->e[j].key.t == T_UNDEF)) j++;
             if (i >= x->used || j >= y->used) return i >= x->used && j >= y->used;
-            if (!key_eq(x->e[i].key, y->e[j].key) || !phpn_strict_eq(x->e[i].val, y->e[j].val)) return false;
+            if (!key_eq(x->e[i].key, y->e[j].key) || !phpn_strict_eq(phpn_deref(x->e[i].val), phpn_deref(y->e[j].val))) return false;
             i++; j++;
         }
     }
@@ -1843,7 +1965,7 @@ Value phpn_cast(Value v, int type) {
                 else if (p->vis == VIS_PRIVATE) k = phpn_concat_n(4, (Value[]){phpn_str("\0", 1), phpn_str_cstr(p->decl->name), phpn_str("\0", 1), k});
                 phpn_arr_set(r.a, k, phpn_copy(o->props[i]));
             }
-            if (o->dyn) for (uint32_t i = 0; i < o->dyn->used; i++) if ((o->dyn->e[i].key.t != T_UNDEF)) phpn_arr_set(r.a, o->dyn->e[i].key, phpn_copy(o->dyn->e[i].val));
+            if (o->dyn) for (uint32_t i = 0; i < o->dyn->used; i++) if ((o->dyn->e[i].key.t != T_UNDEF)) phpn_arr_set(r.a, o->dyn->e[i].key, phpn_copy(phpn_deref(o->dyn->e[i].val)));
             return r;
         }
         if (v.t != T_NULL) phpn_arr_push(r.a, v);
@@ -2024,7 +2146,10 @@ static void dump_entries(PArr *a, int level) {
 
 void phpn_var_dump(Value v, int level) {
     char b[64];
+    bool amp = false; /* an array element that is a reference held elsewhere too: "&" as PHP prints it */
+    if (v.t == T_REF) { PBox *bx = phpn_box_of(v.p); amp = !bx || bx->rc > 1; v = *v.p; }
     if (level > 1) for (int i = 0; i < level - 1; i++) phpn_write(" ", 1);
+    if (amp) phpn_write("&", 1);
     switch (v.t) {
     case T_NULL: phpn_write("NULL\n", 5); break;
     case T_BOOL: phpn_write(v.i ? "bool(true)\n" : "bool(false)\n", v.i ? 11 : 12); break;
@@ -2141,7 +2266,7 @@ void phpn_print_r(Value v, int indent, Value *out) {
             Value ks = phpn_to_str(e->key);
             outf(out, ks.s->data, ks.len);
             outs(out, "] => ");
-            phpn_print_r(e->val, indent + 8, out);
+            phpn_print_r(phpn_deref(e->val), indent + 8, out);
             outs(out, "\n");
         }
         outsp(out, indent);
@@ -2170,7 +2295,7 @@ void phpn_print_r(Value v, int indent, Value *out) {
                 Value ks = phpn_to_str(e->key);
                 outf(out, ks.s->data, ks.len);
                 outs(out, "] => ");
-                phpn_print_r(e->val, indent + 8, out);
+                phpn_print_r(phpn_deref(e->val), indent + 8, out);
                 outs(out, "\n");
             }
             outsp(out, indent);
@@ -2198,7 +2323,7 @@ void phpn_print_r(Value v, int indent, Value *out) {
                 Value ks = phpn_to_str(e->key);
                 outf(out, ks.s->data, ks.len);
                 outs(out, "] => ");
-                phpn_print_r(e->val, indent + 8, out);
+                phpn_print_r(phpn_deref(e->val), indent + 8, out);
                 outs(out, "\n");
             }
         }

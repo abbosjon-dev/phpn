@@ -14,7 +14,8 @@
 #define HAS(i) (argc > (i) && argv[i].t != T_NULL)
 #define S(v) ((v).t == T_STRING ? (v) : phpn_to_str(v))
 #define FALSE_V phpn_bool(false)
-#define FOREACH(A_, E_) for (PEntry *E_ = (A_)->e, *E_##_end = (A_)->e + (A_)->used; E_ < E_##_end; E_++) if ((E_->key.t != T_UNDEF))
+/* the elements of an array (one with references: a copy with plain values; see phpn_arr_plain) */
+#define FOREACH(A_, E_) for (PArr *E_##_arr = phpn_arr_plain(A_); E_##_arr; E_##_arr = NULL) for (PEntry *E_ = E_##_arr->e, *E_##_end = E_##_arr->e + E_##_arr->used; E_ < E_##_end; E_++) if ((E_->key.t != T_UNDEF))
 
 extern Value phpn_b___warn_caller(PClosure *, int, Value *);
 static void warn_caller(const char *msg) {
