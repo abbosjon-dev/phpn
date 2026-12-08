@@ -106,7 +106,10 @@ function median(array $xs): float
 
 // ---------------------------------------------------------------- engines
 
-$phpBin = PHP_BINARY;
+// the PHP to compare against: $PHPN_PHP, else the newest /opt/php*\/bin/php, else php from PATH (tests/refphp.php)
+require dirname(__DIR__) . '/tests/refphp.php';
+$phpBin = phpnRefPhp();
+$phpVersion = trim((string)shell_exec(escapeshellarg($phpBin) . ' -r ' . escapeshellarg('echo PHP_VERSION;') . ' 2>/dev/null')) ?: PHP_VERSION;
 $jitArgs = ['-d', 'opcache.enable_cli=1', '-d', 'opcache.jit=tracing', '-d', 'opcache.jit_buffer_size=64M'];
 $jitOk = trim((string)shell_exec(escapeshellarg($phpBin) . ' ' . implode(' ', array_map('escapeshellarg', $jitArgs))
     . ' -r ' . escapeshellarg('echo (function_exists("opcache_get_status") && (opcache_get_status(false)["jit"]["on"] ?? false)) ? 1 : 0;') . ' 2>/dev/null')) === '1';
@@ -117,7 +120,7 @@ if ($emcc === '' && is_file('/opt/emsdk/upstream/emscripten/emcc')) {
 }
 
 $engines = [
-    'php' => ['label' => 'PHP ' . PHP_VERSION, 'ok' => true],
+    'php' => ['label' => 'PHP ' . $phpVersion, 'ok' => true],
     'php-jit' => ['label' => 'PHP + JIT', 'ok' => $jitOk, 'why' => 'opcache JIT not available'],
     'phpn-O2' => ['label' => 'phpn -O2', 'ok' => true],
     'phpn-O3' => ['label' => 'phpn -O3', 'ok' => true],
@@ -229,7 +232,7 @@ $machine = [
     'cpu' => trim((string)shell_exec("grep -m1 'model name' /proc/cpuinfo | cut -d: -f2")),
     'cores' => (int)trim((string)shell_exec('nproc')),
     'kernel' => php_uname('s') . ' ' . php_uname('r') . ' ' . php_uname('m'),
-    'php' => PHP_VERSION,
+    'php' => $phpVersion,
     'cc' => trim((string)shell_exec('cc --version 2>/dev/null | head -1')),
     'node' => $node !== '' ? trim((string)shell_exec('node --version')) : null,
     'emcc' => $emcc !== '' ? trim((string)shell_exec(escapeshellarg($emcc) . ' --version 2>/dev/null | head -1')) : null,

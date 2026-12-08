@@ -1,17 +1,17 @@
 {
     "about": "Speed-up of phpn -O2 over PHP (PHP CPU time / phpn CPU time, median of 5 runs) per program; checked by bench/regress.php. Regenerate with: php bench/regress.php --update",
-    "date": "2026-12-06",
-    "machine": "Intel(R) Xeon(R) Processor @ 2.30GHz",
-    "php": "8.3.6",
+    "date": "2026-12-08",
+    "machine": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "php": "8.6.0",
     "programs": {
-        "arrays": 1.898,
-        "binary_trees": 3.583,
-        "fib": 4.915,
-        "format": 1.377,
-        "json": 1.581,
-        "mandelbrot": 4.723,
-        "oop": 3.591,
-        "regex": 1.013,
-        "strings": 1.133
+        "arrays": 1.813,
+        "binary_trees": 3.335,
+        "fib": 4.22,
+        "format": 1.163,
+        "json": 1.284,
+        "mandelbrot": 4.255,
+        "oop": 3.042,
+        "regex": 1.278,
+        "strings": 1.249
     }
 }

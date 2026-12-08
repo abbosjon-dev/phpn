@@ -71,7 +71,7 @@ $a = random_bytes(32);
 var_dump(strlen($a), strlen(bin2hex($a)), $a !== random_bytes(32), ctype_xdigit(bin2hex(random_bytes(5))));
 $seen = [];
 for ($i = 0; $i < 200; $i++) {
-    $seen[random_int(1, 6)] = true;
+    $seen[random_int(1, 6)] = true; // random-ok: only checks that all six faces come up
 }
 ksort($seen);
 echo implode(',', array_keys($seen)), "\n";

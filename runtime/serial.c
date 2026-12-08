@@ -475,6 +475,18 @@ static int code_size(char c) {
     return 0;
 }
 
+/* PHP 8.6: an endianness modifier after the format code, "s<" / "L>" (little / big endian): 0 none, 1 little, 2 big.
+ * Integer codes without inherent order (s S l L q Q) and the machine-order floats (f d) take one. */
+static int pack_endian(const char **pf, const char *fe, char code) {
+    if (*pf >= fe || (**pf != '<' && **pf != '>')) return 0;
+    char m = *(*pf)++;
+    if (strchr("sSlLqQfd", code)) return m == '<' ? 1 : 2;
+    if (strchr("nNvVJPgGeE", code))
+        phpn_throwf(&cls_ValueError, "Endianness modifier '%c' cannot be applied to format code '%c' which already has inherent endianness", m, code);
+    if (strchr("xX@aAZhHcCiI", code)) phpn_throwf(&cls_ValueError, "Endianness modifier is not supported for format code '%c'", code);
+    return 0; /* an unknown code: its own error follows */
+}
+
 PHPN_BUILTIN(pack) {
     (void)self_;
     Value fmt = S(ARG(0));
@@ -483,6 +495,7 @@ PHPN_BUILTIN(pack) {
     Value out = phpn_str("", 0);
     while (f < fe) {
         char c = *f++;
+        int endian = pack_endian(&f, fe, c);
         int64_t count = 1;
         bool star = false;
         if (f < fe && *f == '*') { star = true; f++; }
@@ -545,14 +558,14 @@ PHPN_BUILTIN(pack) {
                     float fl = (float)phpn_to_float(v);
                     uint32_t bits;
                     memcpy(&bits, &fl, 4);
-                    put_uint(&out, bits, 4, c == 'G');
+                    put_uint(&out, bits, 4, c == 'G' || endian == 2);
                 } else if (c == 'd' || c == 'e' || c == 'E') {
                     double d = phpn_to_float(v);
                     uint64_t bits;
                     memcpy(&bits, &d, 8);
-                    put_uint(&out, bits, 8, c == 'E');
+                    put_uint(&out, bits, 8, c == 'E' || endian == 2);
                 } else {
-                    put_uint(&out, (uint64_t)phpn_to_int(v), sz, c == 'n' || c == 'N' || c == 'J');
+                    put_uint(&out, (uint64_t)phpn_to_int(v), sz, c == 'n' || c == 'N' || c == 'J' || endian == 2);
                 }
             }
         }
@@ -579,10 +592,11 @@ PHPN_BUILTIN(unpack) {
     Value r = phpn_arr(8);
     while (f < fe) {
         char c = *f++;
+        int endian = pack_endian(&f, fe, c);
         int64_t count = 1;
-        bool star = false, has_count = false;
+        bool star = false;
         if (f < fe && *f == '*') { star = true; f++; }
-        else if (f < fe && isdigit((unsigned char)*f)) { count = 0; has_count = true; while (f < fe && isdigit((unsigned char)*f)) count = count * 10 + (*f++ - '0'); }
+        else if (f < fe && isdigit((unsigned char)*f)) { count = 0; while (f < fe && isdigit((unsigned char)*f)) count = count * 10 + (*f++ - '0'); }
         const char *ns = f;
         while (f < fe && *f != '/') f++;
         Value name = phpn_str(ns, (size_t)(f - ns));
@@ -635,20 +649,21 @@ PHPN_BUILTIN(unpack) {
                 switch (c) {
                 case 'c': v = phpn_int((int8_t)p[0]); break;
                 case 'C': v = phpn_int(p[0]); break;
-                case 's': v = phpn_int((int16_t)get_uint(p, 2, false)); break;
-                case 'S': case 'v': v = phpn_int((uint16_t)get_uint(p, 2, false)); break;
+                case 's': v = phpn_int((int16_t)get_uint(p, 2, endian == 2)); break;
+                case 'S': v = phpn_int((uint16_t)get_uint(p, 2, endian == 2)); break;
+                case 'v': v = phpn_int((uint16_t)get_uint(p, 2, false)); break;
                 case 'n': v = phpn_int((uint16_t)get_uint(p, 2, true)); break;
-                case 'i': case 'l': v = phpn_int((int32_t)get_uint(p, 4, false)); break;
-                case 'I': case 'L': case 'V': v = phpn_int((uint32_t)get_uint(p, 4, false)); break;
+                case 'i': case 'l': v = phpn_int((int32_t)get_uint(p, 4, endian == 2)); break;
+                case 'I': case 'L': case 'V': v = phpn_int((uint32_t)get_uint(p, 4, endian == 2)); break;
                 case 'N': v = phpn_int((uint32_t)get_uint(p, 4, true)); break;
-                case 'q': case 'Q': case 'P': v = phpn_int((int64_t)get_uint(p, 8, false)); break;
+                case 'q': case 'Q': case 'P': v = phpn_int((int64_t)get_uint(p, 8, endian == 2)); break;
                 case 'J': v = phpn_int((int64_t)get_uint(p, 8, true)); break;
-                case 'f': case 'g': case 'G': { uint32_t b = (uint32_t)get_uint(p, 4, c == 'G'); float fl; memcpy(&fl, &b, 4); v = phpn_float(fl); break; }
-                default: { uint64_t b = get_uint(p, 8, c == 'E'); double db; memcpy(&db, &b, 8); v = phpn_float(db); break; }
+                case 'f': case 'g': case 'G': { uint32_t b = (uint32_t)get_uint(p, 4, c == 'G' || endian == 2); float fl; memcpy(&fl, &b, 4); v = phpn_float(fl); break; }
+                default: { uint64_t b = get_uint(p, 8, c == 'E' || endian == 2); double db; memcpy(&db, &b, 8); v = phpn_float(db); break; }
                 }
                 Value key;
                 if (name.len == 0) key = phpn_int(i + 1);
-                else if (has_count || star) {
+                else if (star || count != 1) {
                     char kb[32];
                     int kn = snprintf(kb, sizeof kb, "%lld", (long long)(i + 1));
                     key = phpn_concat(name, phpn_str(kb, (size_t)kn));

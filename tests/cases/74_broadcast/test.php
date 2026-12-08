@@ -10,8 +10,11 @@ use Phpn\Net\Client;
 
 $base = getenv('PHPN_TEST_SERVER');
 
-/** runs the event loop until $done() (or 5 s); $done reads variables by reference (function () use (&$x)) */
-function waitFor(callable $done, float $max = 5.0): bool
+/**
+ * runs the event loop until $done(); $done reads variables by reference (function () use (&$x)). There are no fixed
+ * sleeps: every step waits for a condition, and the timeout only bounds a hang (a loaded CI machine can be slow).
+ */
+function waitFor(callable $done, float $max = 60.0): bool
 {
     $t = microtime(true);
     while (!$done() && microtime(true) - $t < $max) {
@@ -56,7 +59,7 @@ echo "== toOthers\n";
 echo 'ship 3 from ann\'s socket -> ', post('/orders/3/ship', [], ['X-Socket-ID' => (string)$ann->socketId]), "\n";
 echo 'ship 12 from ann\'s socket -> ', post('/orders/12/ship', [], ['X-Socket-ID' => (string)$ann->socketId]), "\n";
 waitFor(function () use (&$log) { return count($log) >= 1; });
-waitFor(fn () => false, 0.3); // ann's event would have arrived by now
+// had toOthers() let ann's own event through, it would show here or, arriving late, in the next "got"
 echo 'got: ', json_encode($log), "\n";
 $log = [];
 echo 'ship 3 from the server -> ', post('/orders/3/ship'), "\n";
@@ -89,9 +92,14 @@ waitFor(function () use (&$log) { return count($log) >= 2; });
 // the same user twice (a second tab): no second "join"; the user leaves when the last of them does
 $bob2 = new EchoConnection($base, headers: ['X-User' => '2']);
 $bob2Room = $bob2->join('room.1');
-waitFor(fn () => $bob2Room->subscribed);
+$synced = false;
+$annSync = $ann->join('room.2')->joining(function () use (&$synced) { $synced = true; });
+waitFor(fn () => $bob2Room->subscribed && $annSync->subscribed);
+// a sync point instead of a sleep: bob's socket leaves room.1, then joins room.2. The server handles one socket's
+// messages in order and fans out in order, so once ann sees bob join room.2, a (wrong) leave of room.1 would be here
 $bob->leave('room.1');
-waitFor(fn () => false, 0.4);
+$bob->join('room.2');
+waitFor(function () use (&$synced) { return $synced; });
 $log[] = 'after bob left in one tab: ' . count($annRoom->members) . ' members';
 $bob2->disconnect();
 waitFor(function () use (&$log) { return count($log) >= 4; });

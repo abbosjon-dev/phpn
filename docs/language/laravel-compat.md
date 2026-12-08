@@ -6,7 +6,7 @@ It is a compatibility milestone, not support for the Laravel framework: there is
 Eloquent, queue or Artisan.
 
 Every row marked as working is checked by `php tests/packages.php`, which installs the components, builds the program
-in `tests/packages/laravel/` with phpn and compares its output with PHP 8.3's.
+in `tests/packages/laravel/` with phpn and compares its output with the reference PHP's (PHP 8.6 in CI).
 
 ## Support matrix
 

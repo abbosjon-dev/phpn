@@ -221,7 +221,7 @@ static Value sd_cb[256];
 static Value sd_args[256];
 static int sd_n = 0;
 static bool eh_roots;
-int64_t phpn_error_level = 32767;
+int64_t phpn_error_level = 30719; /* E_ALL: PHP 8.4 dropped E_STRICT from it */
 static int display_errors = 1;
 
 static void eh_init_roots(void) {
@@ -283,7 +283,7 @@ PHPN_BUILTIN(set_error_handler) {
         phpn_throwf(&cls_TypeError, "set_error_handler(): Argument #1 ($callback) must be a valid callback or null");
     if (eh_n >= EH_MAX) memmove(eh_cb, eh_cb + 1, sizeof(Value) * (--eh_n)), memmove(eh_mask, eh_mask + 1, sizeof(int64_t) * eh_n);
     eh_cb[eh_n] = HAS(0) ? ARG(0) : PHPN_NULL;
-    eh_mask[eh_n] = argc > 1 ? phpn_to_int(ARG(1)) : 32767;
+    eh_mask[eh_n] = argc > 1 ? phpn_to_int(ARG(1)) : 30719;
     eh_n++;
     return prev;
 }
@@ -306,6 +306,16 @@ PHPN_BUILTIN(restore_exception_handler) {
     (void)self_; (void)argc; (void)argv;
     if (xh_n > 0) { xh_n--; xh_cb[xh_n] = PHPN_NULL; }
     return phpn_bool(true);
+}
+
+/* get_error_handler() / get_exception_handler() (PHP 8.5): the active handler or null */
+PHPN_BUILTIN(get_error_handler) {
+    (void)self_; (void)argc; (void)argv;
+    return eh_n > 0 ? eh_cb[eh_n - 1] : PHPN_NULL;
+}
+PHPN_BUILTIN(get_exception_handler) {
+    (void)self_; (void)argc; (void)argv;
+    return xh_n > 0 ? xh_cb[xh_n - 1] : PHPN_NULL;
 }
 
 /* an exception nobody caught: the handler from set_exception_handler(), if any; true if it ran */
@@ -354,7 +364,7 @@ PHPN_BUILTIN(error_reporting) {
 /* ===================== ini_get / ini_set (a few settings) ===================== */
 
 static struct { const char *name; char value[64]; } INI[] = {
-    {"display_errors", "1"}, {"error_reporting", "32767"}, {"date.timezone", "UTC"}, {"precision", "14"},
+    {"display_errors", "1"}, {"error_reporting", "30719"}, {"date.timezone", "UTC"}, {"precision", "14"},
     {"serialize_precision", "-1"}, {"memory_limit", "-1"}, {"max_execution_time", "0"}, {"default_charset", "UTF-8"},
     {"output_buffering", "0"}, {"implicit_flush", "1"}, {"zend.assertions", "-1"}, {"log_errors", "0"},
     {"html_errors", "0"}, {"default_socket_timeout", "60"}, {"user_agent", ""}, {"error_log", ""},

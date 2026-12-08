@@ -557,7 +557,7 @@ class SplFixedArray implements IteratorAggregate, ArrayAccess, Countable, JsonSe
             throw new TypeError('Cannot access offset of type ' . get_debug_type($index) . ' on SplFixedArray');
         }
         if ($index < 0 || $index >= $this->size) {
-            throw new RuntimeException('Index invalid or out of range');
+            throw new OutOfBoundsException('Index invalid or out of range');
         }
         return $index;
     }
@@ -575,7 +575,7 @@ class SplFixedArray implements IteratorAggregate, ArrayAccess, Countable, JsonSe
     public function offsetSet($index, mixed $value): void
     {
         if ($index === null) {
-            throw new RuntimeException('Index invalid or out of range');
+            throw new Error('[] operator not supported for SplFixedArray');
         }
         $this->items[$this->index($index, 'offsetSet')] = $value;
     }

@@ -320,7 +320,7 @@ class ArrayObject implements IteratorAggregate, ArrayAccess, Countable
     }
 }
 
-class SplObjectStorage implements Countable, Iterator, ArrayAccess
+class SplObjectStorage implements Countable, SeekableIterator, ArrayAccess
 {
     private array $objects = [];
     private array $data = [];
@@ -414,5 +414,14 @@ class SplObjectStorage implements Countable, Iterator, ArrayAccess
     public function valid(): bool
     {
         return $this->pos < count($this->objects);
+    }
+
+    /** PHP 8.4 */
+    public function seek(int $offset): void
+    {
+        if ($offset < 0 || $offset >= count($this->objects)) {
+            throw new OutOfBoundsException("Seek position $offset is out of range");
+        }
+        $this->pos = $offset;
     }
 }

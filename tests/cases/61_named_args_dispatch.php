@@ -214,7 +214,7 @@ foreach ([new Invoice(), new User()] as $o) {
 // nullsafe
 $maybe = null;
 var_dump($maybe?->create(name: 'x'));
-$maybe = rand(0, 1) >= 0 ? new User() : new Invoice();
+$maybe = rand(0, 1) >= 0 ? new User() : new Invoice(); // random-ok: always true
 echo $maybe?->create(name: 'nullsafe'), "\n";
 
 // argument evaluation order is left to right

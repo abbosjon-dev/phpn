@@ -288,11 +288,15 @@ Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache,
     if (slot >= 0) {
         const PPropInfo *p = &o->cls->props[slot];
         if (p->readonly) {
+            PClass *decl = p->decl ? p->decl : o->cls;
             if (o->props[slot].t != T_UNDEF)
-                phpn_throwf(&cls_Error, "Cannot modify readonly property %s::$%s", o->cls->name, p->name);
-            if (scope != p->decl)
-                phpn_throwf(&cls_Error, "Cannot initialize readonly property %s::$%s from %s", o->cls->name, p->name,
-                            scope ? "scope " : "global scope");
+                phpn_throwf(&cls_Error, "Cannot modify readonly property %s::$%s", decl->name, p->name);
+            /* PHP 8.4+: a readonly property is protected(set) unless declared private: the declaring class, its
+             * parents and its children may initialize it */
+            if (p->vis == VIS_PRIVATE ? scope != decl : !can_access(VIS_PROTECTED, decl, scope))
+                phpn_throwf(&cls_Error, "Cannot modify %s readonly property %s::$%s from %s%s",
+                            p->vis == VIS_PRIVATE ? "private(set)" : "protected(set)", decl->name, p->name,
+                            scope ? "scope " : "global scope", scope ? scope->name : "");
         }
         if (o->props[slot].t == T_UNDEF) o->props[slot] = PHPN_NULL;
         return &o->props[slot];

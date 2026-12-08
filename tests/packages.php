@@ -26,6 +26,8 @@ use Phpn\Pkg\Semver;
 use Phpn\Pkg\Solver;
 use Phpn\Pkg\ComposerRepository;
 
+require __DIR__ . '/refphp.php';
+$refPhp = escapeshellarg(phpnRefPhp()); // the real PHP the AOT builds are compared against
 $quick = in_array('--quick', $argv, true);
 $phpn = PHP_BINARY . ' ' . escapeshellarg("$root/bin/phpn");
 $tmp = sys_get_temp_dir() . '/phpn-packages-test-' . getmypid();
@@ -380,7 +382,7 @@ echo Table::row(['classmap', 'works']), "\n";
 echo Hello::hi(), "\n";
 echo strlen('files autoload kept the builtin'), "\n";
 PHP);
-    $expected = run(PHP_BINARY . ' ' . escapeshellarg("$proj/main.php"));
+    $expected = run("$refPhp " . escapeshellarg("$proj/main.php"));
     $out = run("$phpn build " . escapeshellarg("$proj/main.php") . ' -o ' . escapeshellarg("$proj/app"), $code);
     $got = $code === 0 ? run(escapeshellarg("$proj/app")) : $out;
     check('AOT build matches PHP (psr-4, psr-0, classmap, files, path package, vendor/autoload.php)', $code === 0 && $got === $expected,
@@ -392,7 +394,7 @@ PHP);
 if (!$quick && !in_array('--no-real', $argv, true)) {
     $realCache = getenv('PHPN_REAL_PACKAGES_CACHE') ?: ((getenv('XDG_CACHE_HOME') ?: getenv('HOME') . '/.cache') . '/phpn/packages');
     $env = 'PHPN_NO_PACKAGIST= PHPN_PACKAGES_CACHE=' . escapeshellarg($realCache) . ' ';
-    $real = function (string $name, array $manifest, array $files, string $label, ?callable $adjust = null) use ($tmp, $phpn, $env) {
+    $real = function (string $name, array $manifest, array $files, string $label, ?callable $adjust = null) use ($tmp, $phpn, $env, $refPhp) {
         $dir = "$tmp/real-$name";
         foreach ($files as $f => $src) {
             @mkdir(dirname("$dir/$f"), 0777, true);
@@ -405,7 +407,7 @@ if (!$quick && !in_array('--no-real', $argv, true)) {
             echo "skip $label (packages not available offline)\n";
             return;
         }
-        $expected = run('cd ' . escapeshellarg($dir) . ' && ' . PHP_BINARY . ' main.php');
+        $expected = run('cd ' . escapeshellarg($dir) . " && $refPhp main.php");
         $out = run('cd ' . escapeshellarg($dir) . " && $phpn build main.php -o app", $code);
         $got = $code === 0 ? run('cd ' . escapeshellarg($dir) . ' && ./app') : $out;
         if ($adjust !== null) {

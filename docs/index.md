@@ -45,7 +45,7 @@ web app (WebAssembly, installable PWA) and a server.
 
     ---
 
-    2× faster than PHP 8.3 overall and 4–5× on function calls and numeric loops; a single small executable
+    2× faster than PHP 8.6 overall and 4.5–5× on function calls and numeric loops; a single small executable
     with its own garbage collector.
 
     [:octicons-arrow-right-24: Performance](internals/performance.md)
@@ -110,20 +110,20 @@ web app (WebAssembly, installable PWA) and a server.
 <div class="phpn-bench" markdown>
 <div markdown>
 
-The [benchmark suite](internals/performance.md) runs ten programs with PHP 8.3 (with and without the JIT) and with
-phpn binaries. phpn is **4–5× faster on function calls and numeric loops**, **3–4× faster on objects and method
-calls**, about **1.4–1.8× faster on arrays and formatting**, and about as fast as PHP on code that spends its time in
-string, regex, JSON and SQLite library calls. The WebAssembly build trades speed for running anywhere.
+The [benchmark suite](internals/performance.md) runs eleven programs with PHP 8.6 (with and without the JIT) and
+with phpn binaries. phpn is **4.5–5× faster on function calls and numeric loops**, **about 3× faster on objects and
+method calls**, about **1.4–2× faster on arrays, formatting, JSON and an ORM-like workload**, and about as fast as PHP
+on code that spends its time in string, regex and SQLite library calls. The WebAssembly build trades speed for running anywhere.
 
 ```bash
-php bench/run.php --runs 9 --chart
+php bench/run.php --runs 7 --chart
 ```
 
 [:octicons-arrow-right-24: How it is measured](internals/performance.md)
 
 </div>
 
-![Speed relative to PHP 8.3: phpn -O2 and -O3 are up to 5x faster](screenshots/bench.png)
+![Speed relative to PHP 8.6: phpn -O2 and -O3 are up to 5x faster](screenshots/bench.png)
 
 </div>
 

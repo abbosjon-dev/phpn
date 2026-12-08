@@ -517,6 +517,7 @@ trait ClassGen
         $fn = $info['cfn'];
         $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack];
         $this->scope = new Scope('method', $m->name);
+        $this->scope->where = ($m->traitName ?? $c->name()) . '::' . $m->name . '()';
         $this->scope->cls = $c;
         $this->scope->calledC = 'called_';
         $this->scope->thisC = $m->static ? null : 'this_';
@@ -557,7 +558,8 @@ trait ClassGen
             $this->protos[] = "$sig;";
             $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
             [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack] = $saved;
-            $this->genGeneratorBody($gb, $m->params, $m->body, $c, !$m->static, true, [], $display);
+            $this->genGeneratorBody($gb, $m->params, $m->body, $c, !$m->static, true, [], $display,
+                ($m->traitName ?? $c->name()) . '::' . $m->name . '()');
             return;
         }
         // constructor property promotion
@@ -1406,7 +1408,7 @@ trait ClassGen
     {
         $cls = $this->scope->cls?->name() ?? '';
         $fn = match ($this->scope->kind) {
-            'closure' => '{closure}',
+            'closure' => $this->scope->closureName ?? '{closure}',
             'main', 'classinit' => '',
             default => $this->scope->display,
         };
@@ -1524,6 +1526,7 @@ trait ClassGen
             $consts = array_merge($consts, $m['consts']);
         }
         foreach ($t->decl->methods as $md) {
+            $md->traitName ??= $t->name();
             $methods[strtolower($md->name)] = $md;
         }
         foreach ($t->decl->props as $p) {
@@ -1759,10 +1762,12 @@ trait ClassGen
      * @param A\Param[] $params
      */
     private function genGeneratorBody(string $gbName, array $params, array $body, ?ClassInfo $cls, bool $hasThis, bool $hasCalled,
-                                      array $captures, string $display): void
+                                      array $captures, string $display, ?string $where = null, ?string $closureName = null): void
     {
         $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack];
         $this->scope = new Scope('func', $display);
+        $this->scope->where = $where;
+        $this->scope->closureName = $closureName;
         $this->scope->cls = $cls;
         $this->scope->thisC = $hasThis ? 'g_->this_' : null;
         $this->scope->calledC = $hasCalled ? 'g_->called' : null;

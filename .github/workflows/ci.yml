@@ -22,14 +22,19 @@ jobs:
         options: --health-cmd "healthcheck.sh --connect" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2 # the reference PHP the tests compare against
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl, sqlite3, pdo_sqlite, curl, pgsql, pdo_pgsql, mysqli, pdo_mysql
+          coverage: none
+          ini-values: memory_limit=-1
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-sqlite3 php8.3-curl php8.3-pgsql php8.3-mysql \
+          sudo apt-get install -y \
             libpcre2-dev libsqlite3-dev libcurl4-openssl-dev libpq-dev libmariadb-dev gcc gdb
       - name: Tests
         run: |
-          sudo phpdismod xdebug || true
           php tests/run.php
       - name: Tests (GC stress)
         run: PHPN_GC_STRESS=5 php tests/run.php
@@ -81,11 +86,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2 # the reference PHP the tests compare against
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl
+          coverage: none
+          ini-values: memory_limit=-1
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y php8.3-cli libpcre2-dev gcc
-          sudo phpdismod xdebug || true
+          sudo apt-get install -y libpcre2-dev gcc
       # speed-up of phpn -O2 over PHP measured on the same runner (CPU time, interleaved runs), compared with
       # bench/baseline.json; fails only when a program loses more than 35% of its speed-up or its output differs
       - name: Benchmarks vs baseline
@@ -96,10 +106,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2 # the reference PHP the tests compare against
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl
+          coverage: none
+          ini-values: memory_limit=-1
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-mbstring qemu-user-static
+          sudo apt-get install -y qemu-user-static
       - uses: nttld/setup-ndk@v1
         id: ndk
         with:
@@ -156,10 +172,12 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-gd
+      - uses: shivammathur/setup-php@v2 # the reference PHP the tests compare against
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl, gd
+          coverage: none
+          ini-values: memory_limit=-1
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -214,10 +232,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2 # the reference PHP the tests compare against
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl, sqlite3, pdo_sqlite
+          coverage: none
+          ini-values: memory_limit=-1
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-sqlite3 gcc-mingw-w64-x86-64 wine64
+          sudo apt-get install -y gcc-mingw-w64-x86-64 wine64
           sudo mkdir -p /run/user/$(id -u) && sudo chown $(id -u) /run/user/$(id -u)
       - name: PCRE2 and SQLite (mingw)
         env: { PHPN_TARGET: windows-x64 }
@@ -252,10 +276,15 @@ jobs:
     continue-on-error: true # the macOS port is still new
     steps:
       - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2 # the reference PHP the tests compare against
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl
+          coverage: none
+          ini-values: memory_limit=-1
       - name: Dependencies
         run: |
-          brew install php@8.3 pcre2 pkg-config
-          echo "$(brew --prefix php@8.3)/bin" >> "$GITHUB_PATH"   # same PHP version as the Linux reference
+          brew install pcre2 pkg-config
       - name: Tests
         run: php tests/run.php --skip 26_pdo_pg_mysql,68_db_connection
       - name: Compile UI (Cocoa)
@@ -269,10 +298,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2 # the reference PHP the tests compare against
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl
+          coverage: none
+          ini-values: memory_limit=-1
       - name: Dependencies
         run: |
-          brew install php@8.3 pcre2 pkg-config
-          echo "$(brew --prefix php@8.3)/bin" >> "$GITHUB_PATH"
+          brew install pcre2 pkg-config
       # examples/pview: WKWebView, AVPlayerView and MKMapView in a Cocoa window (tools/ci-macos-pview.sh)
       - name: Platform views (examples/pview)
         run: bash tools/ci-macos-pview.sh macos-pview
@@ -290,10 +324,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2 # the reference PHP the tests compare against
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl, gd
+          coverage: none
+          ini-values: memory_limit=-1
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-gd fonts-dejavu-core
+          sudo apt-get install -y fonts-dejavu-core
       - uses: mymindstorm/setup-emsdk@v14
         with:
           version: 7.0.3 # = EMSDK_VERSION of tools/playground/Dockerfile (tests/deploy.php checks they match)

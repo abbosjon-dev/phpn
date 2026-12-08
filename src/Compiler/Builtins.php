@@ -20,7 +20,7 @@ final class Builtins
         'str_split' => [1, 2], 'explode' => [2, 3], 'implode' => [1, 2], 'ord' => [1, 1], 'chr' => [1, 1],
         'str_pad' => [2, 4], 'strcmp' => [2, 2], 'sprintf' => [1, -1], 'printf' => [1, -1], 'number_format' => [1, 4],
         // math
-        'round' => [1, 2], 'floor' => [1, 1], 'ceil' => [1, 1], 'sqrt' => [1, 1], 'sin' => [1, 1], 'cos' => [1, 1],
+        'round' => [1, 3], 'floor' => [1, 1], 'ceil' => [1, 1], 'sqrt' => [1, 1], 'sin' => [1, 1], 'cos' => [1, 1],
         'tan' => [1, 1], 'log' => [1, 2], 'exp' => [1, 1], 'pi' => [0, 0], 'fmod' => [2, 2], 'is_nan' => [1, 1],
         'is_infinite' => [1, 1], 'is_finite' => [1, 1], 'abs' => [1, 1], 'intdiv' => [2, 2], 'pow' => [2, 2],
         'max' => [1, -1], 'min' => [1, -1], 'rand' => [0, 2], 'random_int' => [2, 2],
@@ -110,6 +110,7 @@ final class Builtins
         'array_change_key_case' => [1, 2], 'array_diff_assoc' => [1, -1], 'array_intersect_assoc' => [1, -1],
         'array_udiff' => [3, -1], 'array_uintersect' => [3, -1], 'array_diff_ukey' => [3, -1], 'array_intersect_ukey' => [3, -1],
         'array_find' => [2, 2], 'array_find_key' => [2, 2], 'array_any' => [2, 2], 'array_all' => [2, 2],
+        'array_first' => [1, 1], 'array_last' => [1, 1], 'fpow' => [2, 2], 'clamp' => [3, 3], 'get_error_handler' => [0, 0], 'get_exception_handler' => [0, 0],
         'current' => [1, 1], 'key' => [1, 1], 'is_countable' => [1, 1], 'is_iterable' => [1, 1], 'is_scalar' => [1, 1],
         'sinh' => [1, 1], 'cosh' => [1, 1], 'tanh' => [1, 1], 'asinh' => [1, 1], 'acosh' => [1, 1], 'atanh' => [1, 1],
         'log1p' => [1, 1], 'expm1' => [1, 1], 'fdiv' => [2, 2], 'lcg_value' => [0, 0],
@@ -245,7 +246,8 @@ final class Builtins
         'SORT_NUMERIC' => 'phpn_int(1)',
         'SORT_STRING' => 'phpn_int(2)',
         'COUNT_RECURSIVE' => 'phpn_int(1)',
-        'ARRAY_FILTER_USE_BOTH' => 'phpn_int(1)',
+        'ARRAY_FILTER_USE_BOTH' => 'phpn_int(1)', 'ARRAY_FILTER_USE_VALUE' => 'phpn_int(0)',
+        'PHP_BUILD_DATE' => 'phpn_str_cstr(__DATE__ " " __TIME__)',
         'ARRAY_FILTER_USE_KEY' => 'phpn_int(2)',
         'JSON_PRETTY_PRINT' => 'phpn_int(128)',
         'PHP_OUTPUT_HANDLER_START' => 'phpn_int(1)', 'PHP_OUTPUT_HANDLER_WRITE' => 'phpn_int(0)', 'PHP_OUTPUT_HANDLER_FLUSH' => 'phpn_int(4)',
@@ -275,7 +277,7 @@ final class Builtins
         'JSON_UNESCAPED_SLASHES' => 'phpn_int(64)',
         'JSON_UNESCAPED_UNICODE' => 'phpn_int(256)',
         'JSON_THROW_ON_ERROR' => 'phpn_int(4194304)',
-        'E_ALL' => 'phpn_int(32767)', 'E_ERROR' => 'phpn_int(1)', 'E_WARNING' => 'phpn_int(2)', 'E_NOTICE' => 'phpn_int(8)',
+        'E_ALL' => 'phpn_int(30719)', 'E_ERROR' => 'phpn_int(1)', 'E_WARNING' => 'phpn_int(2)', 'E_NOTICE' => 'phpn_int(8)',
         'E_DEPRECATED' => 'phpn_int(8192)', 'E_USER_ERROR' => 'phpn_int(256)', 'E_USER_WARNING' => 'phpn_int(512)',
         'E_USER_NOTICE' => 'phpn_int(1024)', 'E_USER_DEPRECATED' => 'phpn_int(16384)',
         'WNOHANG' => 'phpn_int(1)', 'WUNTRACED' => 'phpn_int(2)', 'SIGHUP' => 'phpn_int(1)', 'SIGINT' => 'phpn_int(2)',
@@ -389,7 +391,7 @@ final class Builtins
         'INTL_ICU_VERSION' => ['str', '74.2'], 'INTL_ICU_DATA_VERSION' => ['str', '74.2'],
         'DATE_ATOM' => ['str', 'Y-m-d\\TH:i:sP'],
         // password_hash() (lib/password.php): bcrypt; Argon2 is not available (no libsodium/libargon2 in the runtime)
-        'PASSWORD_DEFAULT' => ['str', '2y'], 'PASSWORD_BCRYPT' => ['str', '2y'], 'PASSWORD_BCRYPT_DEFAULT_COST' => 'phpn_int(10)',
+        'PASSWORD_DEFAULT' => ['str', '2y'], 'PASSWORD_BCRYPT' => ['str', '2y'], 'PASSWORD_BCRYPT_DEFAULT_COST' => 'phpn_int(12)',
         'PASSWORD_ARGON2I' => ['str', 'argon2i'], 'PASSWORD_ARGON2ID' => ['str', 'argon2id'],
         // generated from the constants of PHP 8.3 (extensions phpn implements)
         // Core

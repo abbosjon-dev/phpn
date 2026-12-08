@@ -80,7 +80,7 @@ if ($update) {
             . ' runs) per program; checked by bench/regress.php. Regenerate with: php bench/regress.php --update',
         'date' => date('Y-m-d'),
         'machine' => $data['machine']['cpu'] ?? '',
-        'php' => PHP_VERSION,
+        'php' => $data['machine']['php'] ?? PHP_VERSION,
         'programs' => $measured,
     ];
     file_put_contents($baselineFile, json_encode($out, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");

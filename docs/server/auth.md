@@ -139,7 +139,7 @@ password_verify($password, $hash);                             // constant-time 
 password_needs_rehash($hash, PASSWORD_DEFAULT);                // after a cost change
 ```
 
-- `PASSWORD_DEFAULT` = `PASSWORD_BCRYPT` = `'2y'`, cost 10 (4–31).
+- `PASSWORD_DEFAULT` = `PASSWORD_BCRYPT` = `'2y'`, cost 12 as in PHP 8.4+ (4–31).
 - bcrypt uses only the first **72 bytes** of a password (as in PHP); limit input to `max:72`. A NUL byte is rejected.
 - **Argon2 is not supported**: the runtime has no libsodium / libargon2. `password_hash($p, PASSWORD_ARGON2ID)` throws a
   `ValueError`, `password_verify()` returns false for `$argon2…` hashes (`password_get_info()` still describes them).
@@ -525,7 +525,7 @@ test('token login', function () {
   Behind your own proxy set `Security::$trustProxies = true` so `X-Forwarded-Proto` marks cookies `Secure` and
   `X-Forwarded-For` gives the client IP for `throttle`. Never enable it without a proxy that overwrites those headers.
 - **APP_KEY**: set it in production (`openssl rand -hex 32`); changing it logs every session out.
-- **Passwords**: bcrypt cost 10 takes ~50 ms per hash — throttle login and register routes (`throttle:10,1,login`).
+- **Passwords**: bcrypt cost 12 (the default) takes ~200 ms per hash — throttle login and register routes (`throttle:10,1,login`).
   Unknown emails take as long as wrong passwords (a dummy hash is verified), so response times do not reveal accounts.
 - **Tokens** are stored hashed and compared in constant time; `logout()` deletes the token used; give tokens
   `$expiresInMinutes` and narrow `$abilities` where possible. On devices keep them in the app's private data directory.

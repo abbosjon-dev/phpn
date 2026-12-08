@@ -104,7 +104,7 @@ static void trim_mask(Value chars, bool mask[256]) {
 static Value do_trim(int argc, Value *argv, int mode) {
     Value s = S(ARG(0));
     bool mask[256];
-    trim_mask(HAS(1) ? S(ARG(1)) : phpn_str(" \n\r\t\v\0", 6), mask);
+    trim_mask(HAS(1) ? S(ARG(1)) : phpn_str(" \n\r\t\v\f\0", 7) /* PHP 8.6: \f too */, mask);
     uint32_t a = 0, b = s.len;
     const unsigned char *d = (const unsigned char *)s.s->data;
     if (mode & 1) while (a < b && mask[d[a]]) a++;
@@ -549,29 +549,67 @@ static double php_intpow10(int power) {
     return powers[power];
 }
 
-static double round_half_up(double v) { return v >= 0.0 ? floor(v + 0.5) : ceil(v - 0.5); }
+/* rounding modes: PHP_ROUND_HALF_UP .. PHP_ROUND_HALF_ODD (1..4) and, for RoundingMode (PHP 8.4), these */
+enum { ROUND_HALF_UP = 1, ROUND_HALF_DOWN, ROUND_HALF_EVEN, ROUND_HALF_ODD, ROUND_CEILING, ROUND_FLOOR, ROUND_TOWARD_ZERO, ROUND_AWAY_FROM_ZERO };
 
-/* PHP's _php_math_round (PHP_ROUND_HALF_UP): when the value has more significant digits than a double guarantees
- * (15), it is first rounded to 15 significant digits, so round(9.995, 2) == 10 and round(1.005, 2) == 1.01 */
-static double php_round(double value, int64_t places64) {
+static inline double round_edge(double integral, double exponent, int places, double add) {
+    return places > 0 ? fabs((integral + copysign(add, integral)) / exponent) : fabs((integral + copysign(add, integral)) * exponent);
+}
+
+/* PHP 8.4's php_round_helper: rounds the integral part (the value scaled by 10^places) in a mode */
+static double round_helper(double integral, double value, double exponent, int places, int mode) {
+    double a = fabs(value), edge;
+    switch (mode) {
+    case ROUND_HALF_UP:
+        edge = round_edge(integral, exponent, places, 0.5);
+        return a >= edge ? integral + copysign(1.0, integral) : integral;
+    case ROUND_HALF_DOWN:
+        edge = round_edge(integral, exponent, places, 0.5);
+        return a > edge ? integral + copysign(1.0, integral) : integral;
+    case ROUND_CEILING:
+        edge = round_edge(integral, exponent, places, 0.0);
+        return value > 0.0 && a > edge ? integral + 1.0 : integral;
+    case ROUND_FLOOR:
+        edge = round_edge(integral, exponent, places, 0.0);
+        return value < 0.0 && a > edge ? integral - 1.0 : integral;
+    case ROUND_TOWARD_ZERO:
+        return integral;
+    case ROUND_AWAY_FROM_ZERO:
+        edge = round_edge(integral, exponent, places, 0.0);
+        return a > edge ? integral + copysign(1.0, integral) : integral;
+    case ROUND_HALF_EVEN:
+    case ROUND_HALF_ODD: {
+        edge = round_edge(integral, exponent, places, 0.5);
+        if (a > edge) return integral + copysign(1.0, integral);
+        if (a == edge) {
+            bool even = fmod(integral, 2.0) == 0.0;
+            if (even == (mode == ROUND_HALF_ODD)) return integral + copysign(1.0, integral);
+        }
+        return integral;
+    }
+    }
+    return integral;
+}
+
+/* PHP 8.4+'s _php_math_round: the scaled value's integral part, corrected when one more is exactly the value
+ * (0.285 * 1e10 == 2849999999.9999995), then rounded by round_helper() */
+static double php_round_mode(double value, int64_t places64, int mode) {
     if (!isfinite(value) || value == 0.0) return value;
     int places = places64 < INT_MIN + 1 ? INT_MIN + 1 : places64 > INT_MAX ? INT_MAX : (int)places64;
-    int precision_places = 14 - (int)floor(log10(fabs(value)));
-    double f1 = php_intpow10(abs(places));
-    double tmp;
-    if (precision_places > places && precision_places - 15 < places) {
-        int use = precision_places < -(4 * 15) ? -(4 * 15) : precision_places;
-        tmp = round_half_up(use >= 0 ? value * php_intpow10(use) : value / php_intpow10(-use));
-        use = places - use;
-        if (use < -(4 * 15)) use = -(4 * 15);
-        tmp = tmp / php_intpow10(abs(use)); /* places < precision_places, so use < 0 */
+    if (places == 0 && value == trunc(value)) return value;
+    double exponent = php_intpow10(abs(places)), tmp, tmp2;
+    if (value >= 0.0) {
+        tmp = floor(places > 0 ? value * exponent : value / exponent);
+        tmp2 = tmp + 1.0;
     } else {
-        tmp = places >= 0 ? value * f1 : value / f1;
-        if (fabs(tmp) >= 1e15) return value; /* beyond the precision: rounding is pointless */
+        tmp = ceil(places > 0 ? value * exponent : value / exponent);
+        tmp2 = tmp - 1.0;
     }
-    tmp = round_half_up(tmp);
+    if ((places > 0 ? tmp2 / exponent : tmp2 * exponent) == value) tmp = tmp2;
+    if (fabs(tmp) >= 1e16) return value; /* beyond the precision: rounding is pointless */
+    tmp = round_helper(tmp, value, exponent, places, mode);
     if (abs(places) < 23) {
-        tmp = places > 0 ? tmp / f1 : tmp * f1;
+        tmp = places > 0 ? tmp / exponent : tmp * exponent;
     } else {
         char buf[40];
         snprintf(buf, 39, "%15fe%d", tmp, -places);
@@ -582,11 +620,29 @@ static double php_round(double value, int64_t places64) {
     return tmp;
 }
 
+static double php_round(double value, int64_t places) { return php_round_mode(value, places, ROUND_HALF_UP); }
+
 PHPN_BUILTIN(round) {
     (void)self_;
     Value v = phpn_to_number(ARG(0), "round", PHPN_NULL, true);
     int64_t p = HAS(1) ? phpn_to_int(ARG(1)) : 0;
-    return phpn_float(php_round(phpn_to_float(v), p));
+    int mode = ROUND_HALF_UP;
+    if (argc > 2 && ARG(2).t == T_OBJECT) { /* RoundingMode::* (PHP 8.4) */
+        static const char *const cases[] = {"HalfAwayFromZero", "HalfTowardsZero", "HalfEven", "HalfOdd",
+                                            "PositiveInfinity", "NegativeInfinity", "TowardsZero", "AwayFromZero"};
+        Value name = strcmp(ARG(2).o->cls->name, "RoundingMode") == 0 ? phpn_prop_get_slow(ARG(2), "name", 4, NULL, NULL) : PHPN_NULL;
+        mode = 0;
+        for (int i = 0; name.t == T_STRING && i < 8; i++)
+            if (strlen(cases[i]) == name.len && memcmp(cases[i], name.s->data, name.len) == 0) mode = i + 1;
+        if (!mode) phpn_throwf(&cls_TypeError, "round(): Argument #3 ($mode) must be of type RoundingMode|int, %s given", phpn_type_name(ARG(2)));
+    } else if (argc > 2) {
+        int64_t m = phpn_to_int(ARG(2));
+        if (m < ROUND_HALF_UP || m > ROUND_AWAY_FROM_ZERO)
+            phpn_throwf(&cls_ValueError, "round(): Argument #3 ($mode) must be a valid rounding mode (RoundingMode::*)");
+        mode = (int)m;
+    }
+    if (v.t == T_INT && p >= 0) return phpn_float((double)v.i);
+    return phpn_float(php_round_mode(phpn_to_float(v), p, mode));
 }
 
 PHPN_BUILTIN(floor) { (void)self_; (void)argc; return phpn_float(floor(phpn_to_float(ARG(0)))); }
@@ -649,10 +705,12 @@ PHPN_BUILTIN(number_format) {
     (void)self_;
     double v = phpn_to_float(ARG(0));
     int64_t dec = HAS(1) ? phpn_to_int(ARG(1)) : 0;
-    if (dec < 0) dec = 0;
+    if (dec > INT_MAX || dec < INT_MIN) /* PHP 8.6 */
+        phpn_throwf(&cls_ValueError, "number_format(): Argument #2 ($decimals) must be between %d and %d", INT_MIN, INT_MAX);
     Value dp = HAS(2) ? S(ARG(2)) : phpn_str(".", 1);
     Value ts = HAS(3) ? S(ARG(3)) : phpn_str(",", 1);
-    v = php_round(v, dec);
+    v = php_round(v, dec); /* a negative $decimals rounds to tens, hundreds, ... */
+    if (dec < 0) dec = 0;
     bool neg = v < 0;
     char buf[512];
     size_t bl = phpn_fmt_fixed(buf, sizeof buf, fabs(v), (int)dec);
@@ -1169,6 +1227,8 @@ PHPN_BUILTIN(array_filter) {
     PArr *a = ARR(0, "array_filter");
     Value r = phpn_arr(a->count);
     int64_t mode = HAS(2) ? phpn_to_int(ARG(2)) : 0;
+    if (mode < 0 || mode > 2) /* PHP 8.6 */
+        phpn_throwf(&cls_ValueError, "array_filter(): Argument #3 ($mode) must be one of ARRAY_FILTER_USE_VALUE, ARRAY_FILTER_USE_KEY, or ARRAY_FILTER_USE_BOTH");
     if (!HAS(1) || ARG(1).t == T_NULL) {
         FOREACH(a, e) if (phpn_truthy(e->val)) phpn_arr_set(r.a, e->key, phpn_copy(e->val));
         return r;

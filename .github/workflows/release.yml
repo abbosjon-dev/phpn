@@ -14,10 +14,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2 # runs the phpn compiler
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl
+          coverage: none
+          ini-values: memory_limit=-1
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-mbstring gcc libpcre2-dev libsqlite3-dev libcurl4-openssl-dev libx11-dev libcairo2-dev
+          sudo apt-get install -y gcc libpcre2-dev libsqlite3-dev libcurl4-openssl-dev libx11-dev libcairo2-dev
       - name: Build
         run: |
           mkdir -p out
@@ -39,10 +45,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2 # runs the phpn compiler
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl
+          coverage: none
+          ini-values: memory_limit=-1
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-mbstring gcc-mingw-w64-x86-64 zip
+          sudo apt-get install -y gcc-mingw-w64-x86-64 zip
       - name: PCRE2 and SQLite (mingw)
         env: { PHPN_TARGET: windows-x64 }
         run: |
@@ -69,10 +81,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-gd
+      - uses: shivammathur/setup-php@v2 # runs the phpn compiler
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl, gd
+          coverage: none
+          ini-values: memory_limit=-1
       - uses: nttld/setup-ndk@v1
         id: ndk
         with:
@@ -98,10 +112,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2 # runs the phpn compiler
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl, gd
+          coverage: none
+          ini-values: memory_limit=-1
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-gd fonts-dejavu-core zip
+          sudo apt-get install -y fonts-dejavu-core zip
       - uses: mymindstorm/setup-emsdk@v14
         with:
           version: 7.0.3 # = EMSDK_VERSION of tools/playground/Dockerfile (tests/deploy.php checks they match)
@@ -123,10 +143,16 @@ jobs:
     runs-on: ubuntu-24.04 # the export itself runs anywhere; the archive is opened with Xcode on a Mac
     steps:
       - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2 # runs the phpn compiler
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl, gd
+          coverage: none
+          ini-values: memory_limit=-1
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-mbstring php8.3-gd zip
+          sudo apt-get install -y zip
       - name: Export
         run: |
           curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz
@@ -140,10 +166,15 @@ jobs:
     continue-on-error: true # the macOS port is still new: a failure here does not hold back the release
     steps:
       - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2 # runs the phpn compiler
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl
+          coverage: none
+          ini-values: memory_limit=-1
       - name: Dependencies
         run: |
-          brew install php@8.3 pcre2 pkg-config
-          echo "$(brew --prefix php@8.3)/bin" >> "$GITHUB_PATH"
+          brew install pcre2 pkg-config
       - name: .app and .dmg
         run: |
           php bin/phpn build examples/tasks -o tasks-macos-arm64

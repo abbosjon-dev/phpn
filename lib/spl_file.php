@@ -241,8 +241,12 @@ class SplFileObject extends SplFileInfo implements RecursiveIterator, SeekableIt
         }
         $buf = $this->maxLineLen > 0 ? fgets($this->fp, $this->maxLineLen + 1) : fgets($this->fp);
         if ($buf === false) {
+            // PHP 8.6: nothing left to read is a failure (8.3 returned an empty line)
             $this->atEof = true;
-            $this->line = '';
+            if (!$silent) {
+                throw new RuntimeException("Cannot read from file {$this->pathName}");
+            }
+            return false;
         } else {
             if ($this->memory) {
                 $this->atEof = feof($this->fp); // php://memory, php://temp: at the end as soon as the data is read
@@ -345,10 +349,24 @@ class SplFileObject extends SplFileInfo implements RecursiveIterator, SeekableIt
         return !$this->atEof;
     }
 
+    /** PHP 8.6: returns the line read ahead, if any; the line read is not kept for current() */
     public function fgets(): string
     {
-        $this->readRaw(false, 1, false);
-        return $this->line;
+        if ($this->line !== null) {
+            $l = $this->line;
+            $this->freeLine();
+            $this->lineNum++;
+            return $l;
+        }
+        if (!$this->readRaw(true, 1, false)) {
+            if (feof($this->fp)) {
+                return '';
+            }
+            throw new RuntimeException("Cannot read from file {$this->pathName}");
+        }
+        $l = $this->line;
+        $this->freeLine();
+        return $l;
     }
 
     public function current(): string|array|false
@@ -369,6 +387,10 @@ class SplFileObject extends SplFileInfo implements RecursiveIterator, SeekableIt
 
     public function next(): void
     {
+        // PHP 8.6: without a line read by current(), next() reads one (and stops counting at the end)
+        if ($this->line === null && $this->row === null && !$this->readLine(true)) {
+            return;
+        }
         $this->freeLine();
         if ($this->flags & self::READ_AHEAD) {
             $this->readLine(true);
@@ -384,7 +406,7 @@ class SplFileObject extends SplFileInfo implements RecursiveIterator, SeekableIt
         $this->rewind();
         for ($i = 0; $i < $line; $i++) {
             if (!$this->readLine(true)) {
-                return;
+                break;
             }
         }
         if ($line > 0 && !($this->flags & self::READ_AHEAD)) {
