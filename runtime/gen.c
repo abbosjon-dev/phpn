@@ -298,7 +298,7 @@ Value phpn_gen_yield_from(PGen *g, Value src) {
         for (uint32_t i = 0; i < a->used; i++) {
             if ((a->e[i].key.t == T_UNDEF)) continue;
             g->cur_key = a->e[i].key;
-            g->cur_val = phpn_copy(a->e[i].val);
+            g->cur_val = phpn_copy(phpn_deref(a->e[i].val));
             do_yield(g);
         }
         a->rc--;

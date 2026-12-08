@@ -20,7 +20,8 @@ NOT_AVAILABLE(preg_grep)
 #include <stdlib.h>
 
 #define S(v) ((v).t == T_STRING ? (v) : phpn_to_str(v))
-#define FOREACH(A_, E_) for (PEntry *E_ = (A_)->e, *E_##_end = (A_)->e + (A_)->used; E_ < E_##_end; E_++) if ((E_->key.t != T_UNDEF))
+/* the elements of an array (one with references: a copy with plain values; see phpn_arr_plain) */
+#define FOREACH(A_, E_) for (PArr *E_##_arr = phpn_arr_plain(A_); E_##_arr; E_##_arr = NULL) for (PEntry *E_ = E_##_arr->e, *E_##_end = E_##_arr->e + E_##_arr->used; E_ < E_##_end; E_++) if ((E_->key.t != T_UNDEF))
 
 enum { PREG_PATTERN_ORDER = 1, PREG_SET_ORDER = 2, PREG_OFFSET_CAPTURE = 256, PREG_UNMATCHED_AS_NULL = 512,
        PREG_SPLIT_NO_EMPTY = 1, PREG_SPLIT_DELIM_CAPTURE = 2, PREG_SPLIT_OFFSET_CAPTURE = 4 };
@@ -769,7 +770,7 @@ PHPN_BUILTIN(preg_grep) {
         m.utf = 0; /* a new subject */
         int rc = run(re, S(e->val), 0, 0, &m);
         if (rc == -2) break; /* a matching error: PHP stops there */
-        if ((rc >= 0) != invert) phpn_arr_set(r.a, e->key, phpn_copy(e->val));
+        if ((rc >= 0) != invert) phpn_arr_set(r.a, e->key, phpn_copy(phpn_deref(e->val)));
     }
     return r;
 }

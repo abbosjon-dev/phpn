@@ -63,6 +63,7 @@ struct PArr {
     uint32_t cap;
     uint32_t mask;  /* idx table size - 1 */
     bool packed;    /* keys 0..used-1: no idx, e[k] directly */
+    bool refs;      /* some element may be a reference (val.t == T_REF to a PBox; in padding: size unchanged) */
     uint32_t pos;   /* internal pointer for current()/next()/reset()/end(): slot in e[] (in padding: size unchanged) */
     uint32_t *idx;  /* 0 = empty, otherwise entry index + 1 */
     PEntry *e;
@@ -279,7 +280,7 @@ static inline bool phpn_iter_next(PIter *it, Value *k, Value *v) {
         PArr *a = it->a;
         while (it->i < a->used) {
             PEntry *e = &a->e[it->i++];
-            if ((e->key.t != T_UNDEF)) { *k = e->key; *v = e->val; return true; }
+            if ((e->key.t != T_UNDEF)) { *k = e->key; *v = e->val; if (__builtin_expect(v->t == T_REF, 0)) *v = *v->p; return true; }
         }
         return false;
     }
@@ -423,6 +424,7 @@ size_t phpn_gc_live(void);
 size_t phpn_gc_peak(void);
 void phpn_gc_enable(bool on);
 bool phpn_gc_enabled(void);
+bool phpn_gc_contains(const void *p);
 extern size_t phpn_gc_freed_last;
 extern volatile int phpn_dtor_pending;
 extern void *phpn_gc_stack_bottom_hint;
@@ -473,7 +475,34 @@ void phpn_variadic_push(Value *arr, Value v);
 Value *phpn_args_buf(Value arr);
 
 /* ---------- references (&) ---------- */
-Value *phpn_box(void);                            /* new "box" for a reference */
+/* A box: the storage of a variable used by reference, or of an array element that is a reference (the element holds
+ * T_REF to the box's value). `rc` approximates PHP's refcount of the reference: the variables bound to it plus the
+ * array elements that hold it (an element of an array the collector freed is not subtracted). An element reference
+ * with rc 1 is copied as a plain value when its array is duplicated, as PHP does. */
+#define PHPN_BOX_MAGIC 0x584f42524e504850ULL
+typedef struct PBox { uint64_t magic; int64_t rc; Value v; } PBox;
+Value *phpn_box(void);                            /* new "box" for a reference (one holder) */
+/* the box of a variable pointer, or NULL when it points elsewhere (an object property, a static, the C stack) */
+static inline PBox *phpn_box_of(Value *p) {
+    PBox *b = (PBox *)(void *)((char *)p - offsetof(PBox, v));
+    return b->magic == PHPN_BOX_MAGIC ? b : NULL;
+}
+/* a variable binds to p ($x = &...): returns p */
+static inline Value *phpn_ref_hold(Value *p) { PBox *b = phpn_box_of(p); if (b) b->rc++; return p; }
+/* the variable whose binding *h recorded is rebound, unset or goes out of scope (also a cleanup function) */
+static inline void phpn_ref_release(Value **h) {
+    if (*h) { PBox *b = phpn_box_of(*h); if (b) b->rc--; *h = NULL; }
+}
+/* $r = &$a[k] / $r = &$a[]: the element becomes a reference (created when missing); returns its box's value */
+Value *phpn_dim_ref(Value *base, Value key);
+Value *phpn_dim_append_ref(Value *base);
+/* $a[k] = &$x / $a[] = &$x (append when has_key is false): the element shares the storage of src */
+Value phpn_dim_bind(Value *base, Value key, bool has_key, Value *src);
+/* [&$x, 'k' => &$y] */
+void phpn_lit_ref(Value *arr, Value key, bool has_key, Value *src);
+/* an array whose elements are plain values: a itself, or a copy without references (for code that only reads) */
+PArr *phpn_arr_deref_dup(PArr *a);
+static inline PArr *phpn_arr_plain(PArr *a) { return __builtin_expect(a->refs, 0) ? phpn_arr_deref_dup(a) : a; }
 static inline Value phpn_mkref(Value *p) { Value v; v.t = T_REF; v.len = 0; v.p = p; return v; }
 static inline Value phpn_deref(Value v) { return v.t == T_REF ? *v.p : v; }
 /* reference parameter from argv[i]: the caller's storage if T_REF, otherwise argv itself */
@@ -550,7 +579,10 @@ static inline Value phpn_assign(Value *dst, Value v) {
 Value phpn_dim_get_slow(Value base, Value key);
 /* $a[$i] read: inline path for a packed array + int key */
 static inline Value phpn_dim_get(Value base, Value key) {
-    if (base.t == T_ARRAY && key.t == T_INT && base.a->packed && (uint64_t)key.i < base.a->used) return base.a->e[key.i].val;
+    if (base.t == T_ARRAY && key.t == T_INT && base.a->packed && (uint64_t)key.i < base.a->used) {
+        Value v = base.a->e[key.i].val;
+        return __builtin_expect(v.t == T_REF, 0) ? *v.p : v;
+    }
     return phpn_dim_get_slow(base, key);
 }
 Value phpn_dim_get_quiet(Value base, Value key);
@@ -561,7 +593,10 @@ Value *phpn_dim_append_w_slow(Value *base);
 static inline Value *phpn_dim_w(Value *base, Value key) {
     if (base->t == T_ARRAY && key.t == T_INT) {
         PArr *a = base->a;
-        if (a->packed && a->rc == 1 && (uint64_t)key.i < a->used) return &a->e[key.i].val;
+        if (a->packed && a->rc == 1 && (uint64_t)key.i < a->used) {
+            Value *v = &a->e[key.i].val;
+            return __builtin_expect(v->t == T_REF, 0) ? v->p : v;
+        }
     }
     return phpn_dim_w_slow(base, key);
 }
@@ -605,7 +640,7 @@ static inline Value *phpn_arr_lookup_k(PArr *a, Value k, uint64_t h) {
         if (!s) return NULL;
         PEntry *e = &a->e[s - 1];
         if (e->h == h && e->key.t == T_STRING && e->key.len == k.len && (e->key.s == k.s || memcmp(e->key.s->data, k.s->data, k.len) == 0))
-            return &e->val;
+            return __builtin_expect(e->val.t == T_REF, 0) ? e->val.p : &e->val;
         p = (p + 1) & a->mask;
     }
 }
@@ -834,6 +869,9 @@ static inline bool phpn_strict_eq(Value a, Value b) {
 Value phpn_cast(Value v, int type);
 /* DateTimeInterface objects compare by instant (runtime/datetime.c); false if a or b is not one */
 bool phpn_dt_compare(Value a, Value b, int *res);
+/* Objects with their own operators (BcMath\\Number, runtime/mod_bcmath.c): op is "+", "-", "*", "/", "%", "**",
+ * "<=>" (*res: int) or "==" (*res: bool); false if the operands are not such objects */
+extern bool (*phpn_obj_op_hook)(const char *op, Value a, Value b, Value *res);
 
 /* ---------- callable values ---------- */
 Value phpn_closure_new(PCallFn fn, const char *name, int n, Value *caps);

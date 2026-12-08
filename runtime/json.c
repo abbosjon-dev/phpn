@@ -392,6 +392,7 @@ static bool je_close(JE *e, bool any, char close) {
 }
 
 static bool je_array(JE *e, PArr *a) {
+    a = phpn_arr_plain(a);
     bool list = !(e->flags & J_FORCE_OBJECT);
     if (list && !(a->packed && a->count == a->used)) {
         int64_t i = 0;

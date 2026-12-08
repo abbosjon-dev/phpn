@@ -6,7 +6,7 @@
 |---|---|
 | `__destruct` | not immediate: called during GC or at program exit. Exception: an object of a class with a destructor that is created or returned by an expression statement whose value is discarded (`new Pending(...);`, `$fail('message');`, `Route::resource(...)->only(...);`) is destroyed at the end of that statement when nothing else references it (a garbage collection checks this, only for such classes); this needs an optimized build (`-O1` or more), at `-O0` the temporary stays on the C stack until later |
 | `get_defined_vars()` | in compiled code, a variable of the scope that was never assigned on the path taken is listed with the value `null` (PHP leaves it out) |
-| references in arrays | `[&$x]` / `['k' => &$x]` compile only in package code, where the element is a copy |
+| references to array elements | `$r = &$a['k']`, `&$a[]`, nested and property paths, `[&$x]`, `foreach (... as &$v)` share the element as in PHP, copy-on-write keeps the references (a copy of an array shares an element that is still referenced elsewhere, `var_dump` shows the `&` of PHP's refcount rule). Differences: array functions (`array_merge`, `array_values`, `array_slice`, sorting, ...) return plain copies without the references; an array the garbage collector frees does not give up its references at once, so another array can keep sharing an element a little longer than in PHP; `serialize` writes no `R:` for element references; `[&$a, &$b] = ...` (list() by reference) is not supported; the eval() interpreter binds elements directly |
 | `debug_backtrace()` | frames have `file`, `line`, `function`, `class`, `type` and `object`; `args` is always empty |
 | object `#id` | the numbers in `var_dump` may differ from PHP |
 | `eval` | runs constant code and code compiled in at build time (twig templates, `extra.phpn.eval`); other code runs in the [eval() interpreter](eval-include.md#the-eval-interpreter) when it is linked in, and throws `Error` otherwise |
@@ -23,6 +23,9 @@
 | `strtotime` | the rarely used `back of` / `front of` forms are not parsed (`false`) |
 | error handler | warnings, `trigger_error` and runtime warnings (`phpn_warn`) reach `set_error_handler`; deprecation notices that the compiler or runtime prints directly do not |
 | `DateTimeZone::getLocation` | returns `false` (no zone.tab coordinates) |
+| `BcMath\Number` | an ordinary object for `(bool)` (always `true`, PHP: nonzero) and for `++`/`--`; reflection shows the helper method `__op` |
+| `Uri\Rfc3986\Uri` | the parser is written after RFC 3986 and checked against PHP's results (uriparser); rare normalizations of uriparser may differ (dot segments of relative references, percent-encodings in hosts) |
+| `Uri\WhatWg\Url` | domains go through lower-casing and Punycode only, without the UTS #46 mapping tables (fullwidth and compatibility characters, `xn--` labels that decode to mapped characters are accepted as they are); the `context` of a validation error can differ from PHP's (lexbor) for IPv4 and whitespace errors; the withers follow the URL Standard's setters but are not checked for every case; `UrlPercentEncodingMode` exists without functions that use it |
 | lazy objects | PHP 8.4's `ReflectionClass::newLazyGhost()` / `newLazyProxy()` are not implemented |
 | `#[\NoDiscard]` | the warning is given for calls of functions, static methods and methods on a receiver whose class is known at compile time (`$this`, a typed parameter, `new C`); a call through a variable or an untyped receiver gives none |
 | partial application | the closure's parameters are named `$__pfa_p0`, ... for positional placeholders (Reflection shows these names, and the closure cannot be called with named arguments for them) |
@@ -70,6 +73,6 @@ Found by sweeping the repository and a list of about 500 common functions; every
 | `metaphone` | not implemented |
 | `opcache_*` | no php.ini; `ini_get`/`ini_set` know a small table (`display_errors`, `error_reporting`, `date.timezone`, `precision`, `memory_limit`, ...) and return `false` for other names |
 | `spl_autoload_register`, `each` | not implemented (`spl_autoload_register` is unnecessary: classes are resolved at compile time) |
-| `image*` (GD), `bc*`, `gmp_*`, `sodium_*`, `mail`, `pcntl_signal`, `disk_free_space`, `link` | extensions not available |
+| `image*` (GD), `gmp_*`, `sodium_*`, `mail`, `pcntl_signal`, `disk_free_space`, `link` | extensions not available |
 | `UConverter`, `ResourceBundle` | not implemented; the rest of intl (including `IntlBreakIterator` without dictionaries and `Spoofchecker`) works without ICU, with generated tables and a few documented differences → [intl](intl.md#differences-from-icu) |
 | `get_class_methods` | returns public methods only (the calling scope is not taken into account) |

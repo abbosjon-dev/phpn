@@ -2,7 +2,8 @@
 #include "phpn.h"
 #include <string.h>
 
-#define FOREACH(A_, E_) for (PEntry *E_ = (A_)->e, *E_##_end = (A_)->e + (A_)->used; E_ < E_##_end; E_++) if ((E_->key.t != T_UNDEF))
+/* the elements of an array (one with references: a copy with plain values; see phpn_arr_plain) */
+#define FOREACH(A_, E_) for (PArr *E_##_arr = phpn_arr_plain(A_); E_##_arr; E_##_arr = NULL) for (PEntry *E_ = E_##_arr->e, *E_##_end = E_##_arr->e + E_##_arr->used; E_ < E_##_end; E_++) if ((E_->key.t != T_UNDEF))
 
 /* compact(): the scope's variables named by the arguments (strings or arrays of them, nested) */
 static void compact_add(Value out, Value name, PhpnScope *sc, int depth) {

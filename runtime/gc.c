@@ -1988,3 +1988,10 @@ size_t phpn_gc_live(void) { return live_bytes; }
 size_t phpn_gc_peak(void) { return peak_bytes; }
 void phpn_gc_enable(bool on) { gc_disabled = on ? 0 : 1; }
 bool phpn_gc_enabled(void) { return !gc_disabled; }
+
+/* whether p points into a block of the collected heap (not the C stack or static data) */
+bool phpn_gc_contains(const void *p) {
+    uintptr_t w = (uintptr_t)p;
+    if (w < heap_lo || w >= heap_hi) return false;
+    return page_find(w) != NULL || large_find(w) != NULL;
+}

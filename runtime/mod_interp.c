@@ -419,7 +419,7 @@ static Value *dynvar(PhpnScope *sc, const char *name, size_t len, bool create) {
         }
         Value key = phpn_str(name, len);
         Value *hit = phpn_arr_lookup(tab->a, key);
-        if (hit && hit->t == T_REF) return hit->p;
+        if (hit) return hit; /* a reference: phpn_arr_lookup() gives its box */
         if (!create) return NULL;
         Value *box = phpn_box();
         phpn_arr_set(tab->a, key, phpn_mkref(box));
@@ -2267,7 +2267,7 @@ static Value *global_box(Value name) {
     if (g_main_dyn) {
         if (g_main_dyn->t != T_ARRAY) *g_main_dyn = phpn_arr(4);
         Value *hit = phpn_arr_lookup(g_main_dyn->a, name);
-        if (hit && hit->t == T_REF) return hit->p;
+        if (hit) return hit; /* a reference: phpn_arr_lookup() gives its box */
         Value *b = phpn_box();
         phpn_arr_set(g_main_dyn->a, name, phpn_mkref(b));
         return b;

@@ -21,8 +21,9 @@ static Value require_array(Value v, const char *fn, int n) {
         phpn_throwf(&cls_TypeError, "%s(): Argument #%d must be of type array, %s given", fn, n, phpn_type_name(v));
     return v;
 }
-#define ARR(i, fn) require_array(argv[i], fn, (i) + 1).a
-#define FOREACH(A_, E_) for (PEntry *E_ = (A_)->e, *E_##_end = (A_)->e + (A_)->used; E_ < E_##_end; E_++) if ((E_->key.t != T_UNDEF))
+#define ARR(i, fn) phpn_arr_plain(require_array(argv[i], fn, (i) + 1).a)
+/* the elements of an array (one with references: a copy with plain values; see phpn_arr_plain) */
+#define FOREACH(A_, E_) for (PArr *E_##_arr = phpn_arr_plain(A_); E_##_arr; E_##_arr = NULL) for (PEntry *E_ = E_##_arr->e, *E_##_end = E_##_arr->e + E_##_arr->used; E_ < E_##_end; E_++) if ((E_->key.t != T_UNDEF))
 
 /* ===================== string functions ===================== */
 
@@ -690,7 +691,7 @@ static Value minmax(int argc, Value *argv, int dir, const char *fn) {
         if (ARG(0).t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($value) must be of type array, %s given", fn, phpn_type_name(ARG(0)));
         if (ARG(0).a->count == 0) phpn_throwf(&cls_ValueError, "%s(): Argument #1 ($value) must contain at least one element", fn);
         FOREACH(ARG(0).a, e) {
-            if (!have || phpn_cmp(e->val, best) * dir > 0) { best = e->val; have = true; }
+            if (!have || phpn_cmp(phpn_deref(e->val), best) * dir > 0) { best = e->val; have = true; }
         }
         return phpn_copy(best);
     }
@@ -1090,7 +1091,7 @@ PHPN_BUILTIN(array_keys) {
     Value r = phpn_arr(a->count);
     if (argc > 1) { /* array_keys($array, $filter_value, $strict) */
         bool strict = argc > 2 && phpn_truthy(ARG(2));
-        FOREACH(a, e) if (strict ? phpn_strict_eq(e->val, ARG(1)) : phpn_loose_eq(e->val, ARG(1))) phpn_arr_push(r.a, e->key);
+        FOREACH(a, e) if (strict ? phpn_strict_eq(e->val, ARG(1)) : phpn_loose_eq(phpn_deref(e->val), ARG(1))) phpn_arr_push(r.a, e->key);
         return r;
     }
     FOREACH(a, e) phpn_arr_push(r.a, e->key);
@@ -1101,7 +1102,7 @@ PHPN_BUILTIN(array_values) {
     (void)self_; (void)argc;
     PArr *a = ARR(0, "array_values");
     Value r = phpn_arr(a->count);
-    FOREACH(a, e) phpn_arr_push(r.a, phpn_copy(e->val));
+    FOREACH(a, e) phpn_arr_push(r.a, phpn_copy(phpn_deref(e->val)));
     return r;
 }
 
@@ -1109,7 +1110,7 @@ PHPN_BUILTIN(in_array) {
     (void)self_;
     PArr *a = ARR(1, "in_array");
     bool strict = HAS(2) && phpn_truthy(ARG(2));
-    FOREACH(a, e) if (strict ? phpn_strict_eq(e->val, ARG(0)) : phpn_loose_eq(e->val, ARG(0))) return phpn_bool(true);
+    FOREACH(a, e) if (strict ? phpn_strict_eq(e->val, ARG(0)) : phpn_loose_eq(phpn_deref(e->val), ARG(0))) return phpn_bool(true);
     return phpn_bool(false);
 }
 
@@ -1117,7 +1118,7 @@ PHPN_BUILTIN(array_search) {
     (void)self_;
     PArr *a = ARR(1, "array_search");
     bool strict = HAS(2) && phpn_truthy(ARG(2));
-    FOREACH(a, e) if (strict ? phpn_strict_eq(e->val, ARG(0)) : phpn_loose_eq(e->val, ARG(0))) return e->key;
+    FOREACH(a, e) if (strict ? phpn_strict_eq(e->val, ARG(0)) : phpn_loose_eq(phpn_deref(e->val), ARG(0))) return e->key;
     return phpn_bool(false);
 }
 
@@ -1171,8 +1172,8 @@ PHPN_BUILTIN(array_reverse) {
     for (int64_t i = (int64_t)a->used - 1; i >= 0; i--) {
         PEntry *e = &a->e[i];
         if ((e->key.t == T_UNDEF)) continue;
-        if (e->key.t == T_INT && !pk) phpn_arr_push(r.a, phpn_copy(e->val));
-        else phpn_arr_set(r.a, e->key, phpn_copy(e->val));
+        if (e->key.t == T_INT && !pk) phpn_arr_push(r.a, phpn_copy(phpn_deref(e->val)));
+        else phpn_arr_set(r.a, e->key, phpn_copy(phpn_deref(e->val)));
     }
     return r;
 }
@@ -1182,8 +1183,8 @@ PHPN_BUILTIN(array_merge) {
     Value r = phpn_arr(8);
     for (int i = 0; i < argc; i++) {
         FOREACH(ARR(i, "array_merge"), e) {
-            if (e->key.t == T_INT) phpn_arr_push(r.a, phpn_copy(e->val));
-            else phpn_arr_set(r.a, e->key, phpn_copy(e->val));
+            if (e->key.t == T_INT) phpn_arr_push(r.a, phpn_copy(phpn_deref(e->val)));
+            else phpn_arr_set(r.a, e->key, phpn_copy(phpn_deref(e->val)));
         }
     }
     return r;
@@ -1203,8 +1204,8 @@ PHPN_BUILTIN(array_slice) {
     int64_t i = 0;
     FOREACH(a, e) {
         if (i >= off && i < off + len) {
-            if (e->key.t == T_INT && !pk) phpn_arr_push(r.a, phpn_copy(e->val));
-            else phpn_arr_set(r.a, e->key, phpn_copy(e->val));
+            if (e->key.t == T_INT && !pk) phpn_arr_push(r.a, phpn_copy(phpn_deref(e->val)));
+            else phpn_arr_set(r.a, e->key, phpn_copy(phpn_deref(e->val)));
         }
         i++;
     }
@@ -1249,7 +1250,7 @@ PHPN_BUILTIN(array_map) {
         PArr *a = ARR(1, "array_map");
         Value r = phpn_arr(a->count);
         FOREACH(a, e) {
-            Value arg = phpn_copy(e->val);
+            Value arg = phpn_copy(phpn_deref(e->val));
             phpn_arr_set(r.a, e->key, phpn_invoke(cb, 1, &arg));
         }
         return r;
@@ -1266,7 +1267,7 @@ PHPN_BUILTIN(array_map) {
         for (int i = 0; i < na; i++) {
             PArr *a = ARG(i + 1).a;
             while (pos[i] < a->used && (a->e[pos[i]].key.t == T_UNDEF)) pos[i]++;
-            args[i] = pos[i] < a->used ? phpn_copy(a->e[pos[i]++].val) : PHPN_NULL;
+            args[i] = pos[i] < a->used ? phpn_copy(phpn_deref(a->e[pos[i]++].val)) : PHPN_NULL;
         }
         if (zip) {
             Value t = phpn_arr((uint32_t)na);
@@ -1288,7 +1289,7 @@ PHPN_BUILTIN(array_filter) {
     if (mode < 0 || mode > 2) /* PHP 8.6 */
         phpn_throwf(&cls_ValueError, "array_filter(): Argument #3 ($mode) must be one of ARRAY_FILTER_USE_VALUE, ARRAY_FILTER_USE_KEY, or ARRAY_FILTER_USE_BOTH");
     if (!HAS(1) || ARG(1).t == T_NULL) {
-        FOREACH(a, e) if (phpn_truthy(e->val)) phpn_arr_set(r.a, e->key, phpn_copy(e->val));
+        FOREACH(a, e) if (phpn_truthy(e->val)) phpn_arr_set(r.a, e->key, phpn_copy(phpn_deref(e->val)));
         return r;
     }
     PCallable cb = phpn_resolve_callable(ARG(1));
@@ -1296,9 +1297,9 @@ PHPN_BUILTIN(array_filter) {
         Value args[2];
         int n = 1;
         if (mode == 2) args[0] = e->key;              /* ARRAY_FILTER_USE_KEY */
-        else if (mode == 1) { args[0] = phpn_copy(e->val); args[1] = e->key; n = 2; } /* USE_BOTH */
-        else args[0] = phpn_copy(e->val);
-        if (phpn_truthy(phpn_invoke(cb, n, args))) phpn_arr_set(r.a, e->key, phpn_copy(e->val));
+        else if (mode == 1) { args[0] = phpn_copy(phpn_deref(e->val)); args[1] = e->key; n = 2; } /* USE_BOTH */
+        else args[0] = phpn_copy(phpn_deref(e->val));
+        if (phpn_truthy(phpn_invoke(cb, n, args))) phpn_arr_set(r.a, e->key, phpn_copy(phpn_deref(e->val)));
     }
     return r;
 }
@@ -1308,7 +1309,7 @@ PHPN_BUILTIN(array_reduce) {
     PArr *a = ARR(0, "array_reduce");
     PCallable cb = phpn_resolve_callable(ARG(1));
     Value acc = HAS(2) ? phpn_copy(ARG(2)) : PHPN_NULL;
-    FOREACH(a, e) { Value args[2] = {acc, phpn_copy(e->val)}; acc = phpn_invoke(cb, 2, args); }
+    FOREACH(a, e) { Value args[2] = {acc, phpn_copy(phpn_deref(e->val))}; acc = phpn_invoke(cb, 2, args); }
     return acc;
 }
 
@@ -1333,7 +1334,7 @@ PHPN_BUILTIN(array_unique) {
         Value k = e->val.t == T_INT ? e->val : S(e->val);
         if (phpn_arr_lookup(seen, phpn_key_norm(k))) continue;
         phpn_arr_set(seen, k, phpn_bool(true));
-        phpn_arr_set(r.a, e->key, phpn_copy(e->val));
+        phpn_arr_set(r.a, e->key, phpn_copy(phpn_deref(e->val)));
     }
     return r;
 }
@@ -1363,7 +1364,7 @@ PHPN_BUILTIN(array_combine) {
     uint32_t j = 0;
     FOREACH(k, e) {
         while ((v->e[j].key.t == T_UNDEF)) j++;
-        phpn_arr_set(r.a, e->val, phpn_copy(v->e[j++].val));
+        phpn_arr_set(r.a, e->val, phpn_copy(phpn_deref(v->e[j++].val)));
     }
     return r;
 }
@@ -1377,7 +1378,7 @@ PHPN_BUILTIN(array_chunk) {
     Value r = phpn_arr(8), cur = PHPN_NULL;
     FOREACH(a, e) {
         if (cur.t == T_NULL) cur = phpn_arr((uint32_t)size);
-        if (pk) phpn_arr_set(cur.a, e->key, phpn_copy(e->val)); else phpn_arr_push(cur.a, phpn_copy(e->val));
+        if (pk) phpn_arr_set(cur.a, e->key, phpn_copy(phpn_deref(e->val))); else phpn_arr_push(cur.a, phpn_copy(phpn_deref(e->val)));
         if ((int64_t)cur.a->count == size) { phpn_arr_push(r.a, cur); cur = PHPN_NULL; }
     }
     if (cur.t != T_NULL) phpn_arr_push(r.a, cur);
@@ -1391,7 +1392,7 @@ PHPN_BUILTIN(array_column) {
     FOREACH(a, e) {
         if (e->val.t != T_ARRAY) continue;
         Value v;
-        if (ARG(1).t == T_NULL) v = phpn_copy(e->val);
+        if (ARG(1).t == T_NULL) v = phpn_copy(phpn_deref(e->val));
         else { Value *p = phpn_arr_lookup(e->val.a, phpn_key_norm(ARG(1))); if (!p) continue; v = phpn_copy(*p); }
         if (HAS(2) && ARG(2).t != T_NULL) {
             Value *k = phpn_arr_lookup(e->val.a, phpn_key_norm(ARG(2)));
@@ -1569,7 +1570,7 @@ PHPN_BUILTIN_REF(array_pop) {
     for (int64_t i = (int64_t)a->used - 1; i >= 0; i--) {
         PEntry *e = &a->e[i];
         if ((e->key.t == T_UNDEF)) continue;
-        Value v = e->val;
+        Value v = phpn_deref(e->val);
         if (e->key.t == T_INT && e->key.i == a->next_index - 1) a->next_index--;
         e->key.t = T_UNDEF;
         a->count--;
@@ -1591,7 +1592,7 @@ PHPN_BUILTIN_REF(array_shift) {
     bool got = false;
     PArr *r = phpn_arr_new(a->count);
     FOREACH(a, e) {
-        if (!got) { first = e->val; got = true; continue; }
+        if (!got) { first = phpn_deref(e->val); got = true; continue; }
         if (e->key.t == T_INT) phpn_arr_push(r, e->val); else phpn_arr_set(r, e->key, e->val);
     }
     *ref = phpn_arr_value(r);
@@ -1622,10 +1623,10 @@ PHPN_BUILTIN(call_user_func_array) {
         if (e->key.t == T_STRING) {
             /* string keys are named arguments */
             if (bag.t == T_NULL) bag = phpn_arr(4);
-            phpn_arr_set(bag.a, e->key, phpn_copy(e->val));
+            phpn_arr_set(bag.a, e->key, phpn_copy(phpn_deref(e->val)));
         } else {
             if (bag.t != T_NULL) phpn_throwf(&cls_Error, "Cannot use positional argument after named argument during unpacking");
-            args[n++] = phpn_copy(e->val);
+            args[n++] = phpn_copy(phpn_deref(e->val));
         }
     }
     if (bag.t != T_NULL) {
