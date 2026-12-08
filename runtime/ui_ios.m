@@ -145,7 +145,7 @@ static void push_key(const char *key, const char *text, bool ctrl) {
  *   text input — the UIKeyInput the software keyboard types into — when it has the focus, else into the page with
  *   document.execCommand("insertText"), which fires the same input events).
  * Events go into the same queue as real touches and keys. */
-static void pv_script_input(int64_t id, const char *what, double x, double y, const char *text);
+static void pv_script_input(int64_t vid, const char *what, double x, double y, const char *text);
 
 static const char *script_key(const char *name) {
     static const char *names[] = {"Enter", "Backspace", "Tab", "Escape", "Left", "Right", "Up", "Down", "Delete", "Home", "End"};
@@ -219,13 +219,13 @@ static void *script_thread(void *arg) {
         } else if (!strcmp(cmd, "back")) {
             push_simple("back");
         } else if (!strcmp(cmd, "pview-tap")) {
-            long long id = 0;
+            long long vid = 0;
             double x = 0, y = 0;
-            if (sscanf(rest, "%lld %lf %lf", &id, &x, &y) == 3) pv_script_input(id, "tap", x, y, NULL);
+            if (sscanf(rest, "%lld %lf %lf", &vid, &x, &y) == 3) pv_script_input(vid, "tap", x, y, NULL);
         } else if (!strcmp(cmd, "pview-type")) {
-            long long id = 0;
+            long long vid = 0;
             int n = 0;
-            if (sscanf(rest, "%lld %n", &id, &n) >= 1) pv_script_input(id, "type", 0, 0, rest + n);
+            if (sscanf(rest, "%lld %n", &vid, &n) >= 1) pv_script_input(vid, "type", 0, 0, rest + n);
         } else {
             fprintf(stderr, "[ui] unknown script command: %s\n", line);
         }
@@ -593,23 +593,23 @@ static NSString *const pv_bridge = @"window.phpn=window.phpn||{postMessage:funct
 
 static NSMutableDictionary<NSNumber *, PhpnPView *> *pv_views; /* main thread only */
 
-static void pv_emit_ns(int64_t id, const char *event, NSString *data) {
+static void pv_emit_ns(int64_t vid, const char *event, NSString *data) {
     const char *s = data ? data.UTF8String : NULL;
-    ui_pview_emit(id, event, s ? s : "");
+    ui_pview_emit(vid, event, s ? s : "");
 }
 
 /* eval=: the script in the page, its result as JSON -> "result" */
 static void pv_eval(PhpnPView *p) {
     if (!p.web || !p.evalJs.length) return;
-    int64_t id = p.pid;
+    int64_t vid = p.pid;
     [p.web evaluateJavaScript:p.evalJs
             completionHandler:^(id r, NSError *e) {
                 if (e) {
-                    pv_emit_ns(id, "error", e.localizedDescription);
+                    pv_emit_ns(vid, "error", e.localizedDescription);
                     return;
                 }
                 NSData *d = r ? [NSJSONSerialization dataWithJSONObject:r options:NSJSONWritingFragmentsAllowed error:NULL] : nil;
-                pv_emit_ns(id, "result", d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"null");
+                pv_emit_ns(vid, "result", d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"null");
             }];
 }
 
@@ -708,18 +708,18 @@ static void pv_apply(PhpnPView *p, NSString *js) {
             [pl addObserver:p forKeyPath:@"rate" options:0 context:NULL];
             [pl.currentItem addObserver:p forKeyPath:@"status" options:0 context:NULL];
             p.observing = YES;
-            int64_t id = p.pid;
+            int64_t vid = p.pid;
             p.endObserver = [[NSNotificationCenter defaultCenter]
                 addObserverForName:AVPlayerItemDidPlayToEndTimeNotification object:pl.currentItem queue:nil
                         usingBlock:^(NSNotification *n) {
                             (void)n;
-                            PhpnPView *cur = pv_views[@(id)];
+                            PhpnPView *cur = pv_views[@(vid)];
                             if (!cur) return;
                             if (cur.loop) {
                                 [cur.pvc.player seekToTime:kCMTimeZero];
                                 [cur.pvc.player play];
                             } else {
-                                ui_pview_emit(id, "ended", "");
+                                ui_pview_emit(vid, "ended", "");
                             }
                         }];
             if (autoplay) [pl play];
@@ -747,17 +747,17 @@ static bool pv_supports(const char *kind) { return !strcmp(kind, "webview") || !
 
 /* app thread -> main thread: create or update view id */
 static void pv_set(UiPView *v) {
-    int64_t id = v->id;
+    int64_t vid = v->id;
     BOOL video = !strcmp(v->kind, "video"), map = !strcmp(v->kind, "map");
     NSString *props = [NSString stringWithUTF8String:v->props ? v->props : "{}"] ?: @"{}";
     PvRect r = pv_rect(v);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!g_vc || !g_vc.content) return;
         if (!pv_views) pv_views = [NSMutableDictionary dictionary];
-        PhpnPView *p = pv_views[@(id)];
+        PhpnPView *p = pv_views[@(vid)];
         if (!p) {
             p = [[PhpnPView alloc] init];
-            p.pid = id;
+            p.pid = vid;
             p.clip = [[UIView alloc] initWithFrame:CGRectZero];
             p.clip.clipsToBounds = YES;
             if (video) {
@@ -766,7 +766,7 @@ static void pv_set(UiPView *v) {
                 [p.clip addSubview:p.pvc.view];
                 [p.pvc didMoveToParentViewController:g_vc];
             } else if (map) {
-                p.map = ui_mapkit_create(id);
+                p.map = ui_mapkit_create(vid);
                 [p.clip addSubview:(__bridge UIView *)p.map];
             } else {
                 WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
@@ -780,7 +780,7 @@ static void pv_set(UiPView *v) {
                 [p.clip addSubview:p.web];
             }
             [g_vc.content addSubview:p.clip];
-            pv_views[@(id)] = p;
+            pv_views[@(vid)] = p;
         }
         pv_apply(p, props);
         pv_place(p, r);
@@ -791,9 +791,9 @@ static void pv_create(UiPView *v) { pv_set(v); }
 static void pv_update(UiPView *v, int changed) { (void)changed; pv_set(v); }
 
 static void pv_destroy(UiPView *v) {
-    int64_t id = v->id;
+    int64_t vid = v->id;
     dispatch_async(dispatch_get_main_queue(), ^{
-        PhpnPView *p = pv_views[@(id)];
+        PhpnPView *p = pv_views[@(vid)];
         if (!p) return;
         [p stopObserving];
         if (p.web) {
@@ -810,7 +810,7 @@ static void pv_destroy(UiPView *v) {
         if (p.map) ui_mapkit_destroy(p.map);
         p.map = NULL;
         [p.clip removeFromSuperview];
-        [pv_views removeObjectForKey:@(id)];
+        [pv_views removeObjectForKey:@(vid)];
     });
 }
 
@@ -825,13 +825,13 @@ static UIResponder *pv_responder(UIView *v) {
 }
 
 /* scripted input into a web view (from the script thread; runs on the main thread) */
-static void pv_script_input(int64_t id, const char *what, double x, double y, const char *text) {
+static void pv_script_input(int64_t vid, const char *what, double x, double y, const char *text) {
     bool tap = !strcmp(what, "tap");
     NSString *t = text ? [NSString stringWithUTF8String:text] : @"";
     dispatch_async(dispatch_get_main_queue(), ^{
-        PhpnPView *p = pv_views[@(id)];
+        PhpnPView *p = pv_views[@(vid)];
         if (!p.web) {
-            fprintf(stderr, "[ui] pview-%s: view #%lld is not a native web view\n", tap ? "tap" : "type", (long long)id);
+            fprintf(stderr, "[ui] pview-%s: view #%lld is not a native web view\n", tap ? "tap" : "type", (long long)vid);
             return;
         }
         if (tap) {
@@ -840,7 +840,7 @@ static void pv_script_input(int64_t id, const char *what, double x, double y, co
             [p.web evaluateJavaScript:js
                     completionHandler:^(id r, NSError *e) {
                         (void)e;
-                        fprintf(stderr, "[ui] pview-tap #%lld at %.0f,%.0f: %s\n", (long long)id, x, y,
+                        fprintf(stderr, "[ui] pview-tap #%lld at %.0f,%.0f: %s\n", (long long)vid, x, y,
                                 [r isKindOfClass:[NSString class]] ? [(NSString *)r UTF8String] : "nothing there");
                     }];
             return;
@@ -848,7 +848,7 @@ static void pv_script_input(int64_t id, const char *what, double x, double y, co
         UIResponder *r = pv_responder(p.web);
         if ([r conformsToProtocol:@protocol(UIKeyInput)]) {
             for (NSUInteger i = 0; i < t.length; i++) [(id<UIKeyInput>)r insertText:[t substringWithRange:NSMakeRange(i, 1)]];
-            fprintf(stderr, "[ui] pview-type #%lld: %lu characters typed into %s\n", (long long)id, (unsigned long)t.length,
+            fprintf(stderr, "[ui] pview-type #%lld: %lu characters typed into %s\n", (long long)vid, (unsigned long)t.length,
                     NSStringFromClass([r class]).UTF8String);
             return;
         }
@@ -860,7 +860,7 @@ static void pv_script_input(int64_t id, const char *what, double x, double y, co
         [p.web evaluateJavaScript:js
                 completionHandler:^(id res, NSError *e) {
                     (void)e;
-                    fprintf(stderr, "[ui] pview-type #%lld: %lu characters inserted into the page (insertText: %s)\n", (long long)id,
+                    fprintf(stderr, "[ui] pview-type #%lld: %lu characters inserted into the page (insertText: %s)\n", (long long)vid,
                             (unsigned long)t.length, [res boolValue] ? "ok" : "failed");
                 }];
     });
@@ -1024,10 +1024,10 @@ void ui_plat_close(void) {
 static PhpnNoteDelegate *note_delegate;
 static int note_seq;
 
-bool phpn_platform_notify(const char *title, const char *body, int id) {
+bool phpn_platform_notify(const char *title, const char *body, int vid) {
     NSString *t = [NSString stringWithUTF8String:title] ?: @"";
     NSString *b = [NSString stringWithUTF8String:body] ?: @"";
-    NSString *ident = id ? [NSString stringWithFormat:@"phpn-%d", id] : [NSString stringWithFormat:@"phpn-n%d", ++note_seq];
+    NSString *ident = vid ? [NSString stringWithFormat:@"phpn-%d", vid] : [NSString stringWithFormat:@"phpn-n%d", ++note_seq];
     dispatch_async(dispatch_get_main_queue(), ^{
         UNUserNotificationCenter *c = [UNUserNotificationCenter currentNotificationCenter];
         if (!note_delegate) {

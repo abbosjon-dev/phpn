@@ -94,10 +94,10 @@ static double map_zoom(MKMapView *m) {
 }
 @end
 
-void *ui_mapkit_create(int64_t id) {
+void *ui_mapkit_create(int64_t vid) {
     MKMapView *m = [[MKMapView alloc] initWithFrame:CGRectMake(0, 0, 1, 1)];
     PhpnMapState *st = [[PhpnMapState alloc] init];
-    st.pid = id;
+    st.pid = vid;
     m.delegate = st; /* weak: the associated object keeps it */
     objc_setAssociatedObject(m, state_key, st, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 #if !TARGET_OS_IPHONE

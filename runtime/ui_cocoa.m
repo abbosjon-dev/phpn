@@ -474,9 +474,9 @@ static NSString *const pv_bridge = @"window.phpn=window.phpn||{postMessage:funct
 
 static NSMutableDictionary *pv_views = nil; /* id -> PhpnPView */
 
-static void pv_emit_ns(int64_t id, const char *event, NSString *data) {
+static void pv_emit_ns(int64_t vid, const char *event, NSString *data) {
     const char *s = data ? data.UTF8String : NULL;
-    ui_pview_emit(id, event, s ? s : "");
+    ui_pview_emit(vid, event, s ? s : "");
 }
 
 /* eval=: the script in the page, its result as JSON -> "result" */
@@ -600,18 +600,18 @@ static void pv_apply(PhpnPView *p, const char *json) {
             [pl addObserver:p forKeyPath:@"rate" options:0 context:NULL];
             [pl.currentItem addObserver:p forKeyPath:@"status" options:0 context:NULL];
             p->observing = YES;
-            int64_t id = p->pid;
+            int64_t vid = p->pid;
             p->endObserver = [[NSNotificationCenter defaultCenter]
                 addObserverForName:AVPlayerItemDidPlayToEndTimeNotification object:pl.currentItem queue:nil
                         usingBlock:^(NSNotification *n) {
                             (void)n;
-                            PhpnPView *cur = pv_views[@(id)];
+                            PhpnPView *cur = pv_views[@(vid)];
                             if (!cur) return;
                             if (cur->loop) {
                                 [cur->player seekToTime:kCMTimeZero];
                                 [cur->player play];
                             } else {
-                                ui_pview_emit(id, "ended", "");
+                                ui_pview_emit(vid, "ended", "");
                             }
                         }];
             if (p->autoplay) [pl play];
@@ -710,10 +710,10 @@ static void pv_destroy(UiPView *v) {
 /* scripted input into a native web view (ui_script.c "pview-tap ID X Y", "pview-type ID TEXT"): real AppKit mouse
  * and key events sent through the window, so they take the same path as a user's (hit-testing, first responder,
  * WebKit's text input) */
-static void pv_input(int64_t id, const char *what, double x, double y, const char *text) {
-    PhpnPView *p = pv_views[@(id)];
+static void pv_input(int64_t vid, const char *what, double x, double y, const char *text) {
+    PhpnPView *p = pv_views[@(vid)];
     if (!p || !p->web || !window) {
-        fprintf(stderr, "[ui] %s: view #%lld is not a native web view\n", what, (long long)id);
+        fprintf(stderr, "[ui] %s: view #%lld is not a native web view\n", what, (long long)vid);
         return;
     }
     NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
@@ -727,7 +727,7 @@ static void pv_input(int64_t id, const char *what, double x, double y, const cha
                                             pressure:i ? 0 : 1];
             [window sendEvent:e];
         }
-        fprintf(stderr, "[ui] pview-tap #%lld at %.0f,%.0f (window %.0f,%.0f), first responder: %s\n", (long long)id, x, y, at.x, at.y,
+        fprintf(stderr, "[ui] pview-tap #%lld at %.0f,%.0f (window %.0f,%.0f), first responder: %s\n", (long long)vid, x, y, at.x, at.y,
                 window.firstResponder.className.UTF8String);
         return;
     }
@@ -745,7 +745,7 @@ static void pv_input(int64_t id, const char *what, double x, double y, const cha
             [window sendEvent:e];
         }
     }
-    fprintf(stderr, "[ui] pview-type #%lld: %lu characters, first responder: %s\n", (long long)id, (unsigned long)t.length,
+    fprintf(stderr, "[ui] pview-type #%lld: %lu characters, first responder: %s\n", (long long)vid, (unsigned long)t.length,
             window.firstResponder.className.UTF8String);
 }
 
