@@ -142,9 +142,9 @@ return [
 
 For code that exists only at run time (built from input, read from a database, a template compiled by Twig at run
 time), phpn can link an interpreter into the program. phpn's own lexer, parser and name resolver (PHP, compiled into
-the program by phpn) turn the code into phpn's AST, and an AST interpreter written in C (`runtime/mod_interp.c`) runs it
-with the same runtime functions the compiled code uses. Constant code and build-time eval units are still compiled;
-only the rest is interpreted.
+the program by phpn) turn the code into phpn's AST, which `runtime/mod_interp.c` compiles to register bytecode and runs
+with the same runtime functions the compiled code uses (see [How it runs](#how-it-runs)). Constant code and build-time
+eval units are still compiled; only the rest is interpreted.
 
 It is linked in when:
 
@@ -206,13 +206,50 @@ eval('foreach ([1, 2, 3] as $v) { $total += $v; } sort($list);');  // the caller
   `eval()'d code`.
 - **Parsing** happens once per distinct code string; the parsed code is kept for the life of the program.
 
-Cost: about 1.5 MB more binary (a hello world grows from 0.97 MB to 2.56 MB on x86-64 Linux; most of it is the
-compiled parser), and a few more seconds of build time. Interpreted code runs about 5 to 20 times slower than the
-same code compiled: on x86-64, `fib(27)` takes 7 ms compiled and 90 ms interpreted (PHP 8.3 without JIT: 39 ms), a
-loop of a million array appends 35 ms compiled and 185 ms interpreted (PHP: 70 ms). Calls from interpreted code into
-compiled code run at compiled speed, so code that mostly calls the program's functions (a Twig template calling Twig's
-runtime) loses less. On the web target the interpreter makes the program an ASYNCIFY build (interpreted generators
-run on emscripten fibers), which is larger and somewhat slower than a build without it.
+Cost: about 1.5 MB more binary (a hello world grows from 0.97 MB to 2.55 MB on x86-64 Linux; most of it is the
+compiled parser), and a few more seconds of build time. On the web target the interpreter makes the program an
+ASYNCIFY build (interpreted generators run on emscripten fibers), which is larger and somewhat slower than a build
+without it.
+
+### How it runs
+
+Each function, method, closure and top-level code string is compiled, the first time it runs, from the AST to compact
+register bytecode, which is kept for the life of the program:
+
+- **Registers.** A frame is one array of 16-byte values: the local variables (each a fixed slot, found at compile
+  time), then temporaries, then the code's constants. A variable that becomes a reference (`&`, `global`, `static`,
+  a by-reference parameter, a `use (&$x)` capture) holds a pointer to a shared box; `$$name`, `extract()` and
+  `get_defined_vars()` still find variables by name.
+- **Dispatch.** Computed `goto` with GCC and Clang; a `switch` elsewhere (MSVC, or `-DPHPN_VM_SWITCH`).
+- **Compile-time work.** Constant expressions are folded; comparisons feed conditional jumps directly; a chain of
+  `.` builds one string; calls to functions are resolved once (compiled functions and builtins are called through
+  their C entry points, interpreted ones directly).
+- **Fast paths.** Integer and float arithmetic and comparisons, packed-array reads, appends and `foreach`,
+  string-keyed reads with a precomputed hash, and `.=` on a string the variable owns (appended in place).
+- **Inline caches.** Each property access, method call and static call keeps the slot / method it found for the last
+  classes it saw; a method call to an interpreted method skips the C entry point.
+- **Fallback.** The few constructs the bytecode does not cover run in the original AST interpreter, on the same frame.
+
+Measured with `bench/interp` (each program builds its workload as a string and `eval()`s it, so all of it runs in the
+interpreter; CPU time of the whole process, startup included, median of 5 runs, x86-64 Linux; PHP without JIT; "before"
+is the AST interpreter this replaced):
+
+| program | what it does | PHP 8.3 | PHP 8.6 | phpn before | phpn |
+|---|---|---:|---:|---:|---:|
+| fib | recursive `fib(27)` | 48 ms | 40 ms | 180 ms | **34 ms** |
+| loops | nested integer and float loops, `%`, `&`, `if` | 61 ms | 52 ms | 309 ms | **45 ms** |
+| strings | `.=` and interpolation, `explode()`, `strtoupper()`, `ord()`, `md5()` | 72 ms | 67 ms | 117 ms | **36 ms** |
+| arrays | appends, indexed reads, `foreach`, string-keyed counters, `rsort()`, nested appends | 110 ms | 101 ms | 382 ms | **105 ms** |
+| objects | `new`, properties, method chains, an interpreted class extending a compiled one | 104 ms | 145 ms | 736 ms | **135 ms** |
+| twig | a `createTemplate()` template (loop, filters, arrow functions, a macro) rendered 3000 times | 292 ms | 286 ms | 1027 ms | **452 ms** |
+
+![eval() interpreter speed relative to PHP 8.3](../screenshots/interp-speed.png)
+
+Code that is mostly arithmetic, loops, strings and arrays runs as fast as PHP 8.3 or faster. Object-heavy code is
+still about 1.3 times slower than PHP 8.3 (each call sets up a C stack frame and binds its parameters one by one),
+and the Twig template about 1.5 times. Code compiled ahead of time is several times faster than either: use the
+build-time forms (`extra.phpn.eval`, the Twig hook) where they apply.
+`php bench/interp/run.php` reruns the table; `php bench/interp/chart.php` redraws the chart.
 
 Not supported in interpreted code: compiled traits (a class declared by `eval()` can use traits declared by `eval()`
 only), typed property checks (types of interpreted properties are not enforced), `declare(strict_types=1)`, and the
