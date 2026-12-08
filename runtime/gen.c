@@ -178,6 +178,39 @@ static void gen_entry(void) {
     abort(); /* never returns here */
 }
 
+/* The stacks of finished generators are kept for the next ones (a template engine makes a few generators per
+ * render): a 256 KB block from the GC heap for every generator made collections frequent. The pool is a GC root;
+ * a stack is only taken back once its generator has finished and switched off it. Not on WebAssembly, where the
+ * fibers keep their own state about the stack. */
+#ifndef __EMSCRIPTEN__
+#define STACK_POOL 16
+static char *stack_pool[STACK_POOL];
+static int n_stack_pool;
+static bool stack_pool_rooted;
+
+static void stack_put(PGen *g) {
+    if (!g->stack || n_stack_pool == STACK_POOL) return;
+    if (!stack_pool_rooted) {
+        phpn_gc_add_root(stack_pool, sizeof stack_pool);
+        stack_pool_rooted = true;
+    }
+    stack_pool[n_stack_pool++] = g->stack;
+    g->stack = g->stack_top = NULL;
+    g->sp = NULL;
+}
+#endif
+
+static char *stack_get(void) {
+#ifndef __EMSCRIPTEN__
+    if (n_stack_pool) {
+        char *s = stack_pool[--n_stack_pool];
+        stack_pool[n_stack_pool] = NULL;
+        return s;
+    }
+#endif
+    return phpn_alloc_atomic(GEN_STACK_SIZE);
+}
+
 Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PClass *called, PClosure *closure) {
     PGen *g = phpn_alloc(sizeof(PGen));
     g->body = body;
@@ -190,7 +223,7 @@ Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PC
     g->state = GEN_NEW;
     g->largest_key = -1;
     g->fi = phpn_depth > 0 ? phpn_frames[phpn_depth - 1].fi : NULL;
-    g->stack = phpn_alloc_atomic(GEN_STACK_SIZE);
+    g->stack = stack_get();
     g->stack_top = (char *)(((uintptr_t)(g->stack + GEN_STACK_SIZE)) & ~(uintptr_t)15);
 #if defined(__EMSCRIPTEN__) && defined(PHPN_WEB_JSPI)
     g->sp = g->stack_top;
@@ -232,9 +265,34 @@ Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PC
     return obj;
 }
 
-static void resume(PGen *g) {
-    if (g->state == GEN_RUNNING) phpn_throwf(&cls_Error, "Cannot resume an already running generator");
+/* Runs g to its next yield. A generator inside `yield from $inner` (g->deleg) is not switched to: its delegate is
+ * resumed in its place, and only when that one finishes or throws does g run again (its loop in
+ * phpn_gen_yield_from() takes the return value or rethrows). A chain of n delegating generators (a template that
+ * extends another, each block a generator) costs two stack switches per value instead of 2n. An exception of g is
+ * left in g->exception (has_exc) for the caller. */
+static void resume_in(PGen *g) {
+    if (g->state == GEN_RUNNING || g->in_deleg) phpn_throwf(&cls_Error, "Cannot resume an already running generator");
     if (g->state == GEN_DONE) return;
+    PGen *in = g->deleg;
+    if (in && (g->throw_in || in->state == GEN_RUNNING || in->in_deleg))
+        g->deleg = NULL; /* thrown into g at its yield (it leaves the yield from), or in cannot run now */
+    else if (in) {
+        int caller_depth = phpn_depth;
+        if (g->fi) phpn_frame_push(g->fi, phpn_line);
+        in->sent = g->sent;
+        in->moved = true;
+        g->sent = PHPN_NULL;
+        g->in_deleg = true;
+        resume_in(in);
+        g->in_deleg = false;
+        phpn_depth = caller_depth;
+        if (in->state != GEN_DONE && !in->has_exc) {
+            g->cur_key = in->cur_key;
+            g->cur_val = in->cur_val;
+            return;
+        }
+        /* the delegate finished or threw: g goes on after its yield from */
+    }
     g->state = GEN_RUNNING;
     g->caller_gen = phpn_cur_gen;
     PTry *caller_try = phpn_try_top;
@@ -249,6 +307,13 @@ static void resume(PGen *g) {
     phpn_try_top = caller_try;
     phpn_depth = caller_depth;
     phpn_line = caller_line;
+#ifndef __EMSCRIPTEN__
+    if (g->state == GEN_DONE) stack_put(g);
+#endif
+}
+
+static void resume(PGen *g) {
+    resume_in(g);
     if (g->has_exc) {
         g->has_exc = false;
         phpn_throw(g->exception);
@@ -307,14 +372,25 @@ Value phpn_gen_yield_from(PGen *g, Value src) {
     if (src.t == T_OBJECT && src.o->cls == &cls_Generator) {
         PGen *in = gen_of(src);
         ensure_started(in);
+        g->deleg = in;
         while (in->state != GEN_DONE) {
             g->cur_key = in->cur_key;
             g->cur_val = in->cur_val;
-            Value s = do_yield(g);
-            in->sent = s;
-            in->moved = true;
-            resume(in);
+            Value s = do_yield(g); /* resume_in(g) has usually run `in` to its next yield (or end) already */
+            if (!g->deleg) { /* it could not (in is running): resumed from here */
+                in->sent = s;
+                in->moved = true;
+                resume(in);
+                g->deleg = in;
+                continue;
+            }
+            if (in->has_exc) {
+                g->deleg = NULL;
+                in->has_exc = false;
+                phpn_throw(in->exception);
+            }
         }
+        g->deleg = NULL;
         return in->retval;
     }
     if (src.t == T_OBJECT) {

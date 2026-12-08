@@ -10,6 +10,7 @@
 | `debug_backtrace()` | frames have `file`, `line`, `function`, `class`, `type` and `object`; `args` is always empty |
 | object `#id` | the numbers in `var_dump` may differ from PHP |
 | `eval` | runs constant code and code compiled in at build time (twig templates, `extra.phpn.eval`); other code runs in the [eval() interpreter](eval-include.md#the-eval-interpreter) when it is linked in, and throws `Error` otherwise |
+| builtin called by a made-up name | `$f = 'str' . 'len'; $f($s)` throws `Error` (*not linked in*) unless the program sets `"functions": "all"` in phpn.json or the eval() interpreter is linked in: a builtin function is linked only when its name appears somewhere in the program, as code or in a string ([Binary size](../internals/performance.md#binary-size)) |
 | dynamic `include` | the files a computed path can name are found at build time (path pattern, `extra.phpn.include`); a file that was not compiled in is interpreted when the eval() interpreter is linked in, and fails as a missing file otherwise ([eval() and dynamic include](eval-include.md)) |
 | `$$x` / `${expr}` | works only in scopes without typed (inferred `int`/`float`) locals it could reach |
 | `assert()` | compiled as in production PHP (`zend.assertions = -1`): the expression is not evaluated, the result is `true` |

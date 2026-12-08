@@ -507,6 +507,96 @@ the size of the remembered set and starting an incremental major collection inst
 in `orm` without a measurable pause gain under this load, and did nothing for `arrays`, whose long minor
 collections mark young data, not the remembered set).
 
+### Size and interpreter speed round (December 2026)
+
+![Binary size and eval() interpreter speed, before and after](../screenshots/size-speed.png)
+
+The size half is described in [Binary size](#binary-size) below (hello world 1,000 KB → 222 KB). The speed half
+targeted the two eval() interpreter benchmarks that were behind PHP 8.6, `objects` and `twig`
+(`bench/interp`, [eval() interpreter](../language/eval-include.md#the-eval-interpreter)). CPU time in ms, min of 15
+interleaved runs on a quiet 4-CPU VM (`bench/size_speed.json`; `php tools/size-speed-chart.php` draws the chart):
+
+| Program | phpn before | phpn after | PHP 8.6 (no JIT) |
+|---|---:|---:|---:|
+| objects | 122.9 | **90.2** | 88.8 |
+| twig | 354.2 | **256.6** | 216.3 |
+| fib | 30.1 | **21.4** | 27.8 |
+| arrays | 103.4 | 102.4 | 92.9 |
+| loops | 28.8 | 29.1 | 46.1 |
+| strings | 29.9 | 31.0 | 60.5 |
+
+What changed (perf profiles of the two programs):
+
+- **Interpreted calls** (`runtime/mod_interp.c`): a frame is set up field by field instead of cleared with `memset`
+  first; parameters of a function without by-reference, variadic or promoted parameters, called with exactly its
+  parameter count, are bound by an inline fast path (`vm_params_fast()`); parameter names are C strings made at
+  compile time. `vm_exec()` and `vm_invoke()` are built without the stack protector (Ubuntu's gcc turns it on by
+  default and it cost ~20% on call-heavy interpreted code).
+- **Inline caches for static calls and `new`**: the method a `Foo::bar()` or `new Foo` site resolves is cached in the
+  site, as instance method calls already were; whether the callee takes arguments by reference is cached too, so the
+  argument preparation is skipped. An interpreted constructor is entered directly instead of through its C trampoline.
+- **Calls to functions declared later** (`foo()` before `function foo` is compiled, the usual case in an eval()'d
+  file) went through the AST walker on every call: they now compile to a late-bound call site resolved on its first
+  run (`PK_FUNC`). This is the `fib` gain.
+- **`$this->n++`** on an untyped int property with a cached slot is incremented in place.
+- **Generators** (`runtime/gen.c`): Twig renders by yielding (`yield from` chains through parent templates and
+  blocks). The stacks of finished generators are kept in a pool of 16 instead of a new 256 KB block per generator
+  (the GC ran 77 times during the twig run, now 6), and a consumer resuming a generator that is inside `yield from`
+  resumes the innermost delegate directly: two stack switches per value instead of two per level.
+- **Constant array literals** (`src/Compiler/CodeGen.php`, compiled code): `['html', 'js', 'css']` in a function is
+  built the first time it is evaluated and shared after that (its reference count is pinned, so any write
+  separates a copy, nested arrays included). Twig's escaper ran `in_array($strategy, [...])` on every escaped value.
+- **Array copy**: copying a hash array with no deleted entries copies its index table instead of rehashing every key.
+- `key_eq()` compares string pointers before their bytes (interned keys are usually the same pointer).
+
+`objects` is now level with PHP 8.6 (90 vs 89 ms; PHP 8.3 takes 94). `twig` is 1.19× PHP 8.6 (it was 1.64×): what is
+left is the interpreter's dispatch on Twig's compiled template code (~22% in `vm_exec`), array lookups in
+`CoreExtension::getAttribute()` and the template context (~10%), and generator switching (~11%). The native
+benchmarks (`bench/programs`) and the other interpreter programs are unchanged within noise; `php bench/regress.php`
+passes.
+
+## Binary size
+
+A native hello world is **222 KB** on x86-64 Linux (it was 1,000 KB before the December 2026 size work). The
+binary holds the runtime the program uses, its compiled code and nothing else:
+
+- **Modules** (`src/Driver.php` `MODULES`): the runtime parts a program may not need (the eval() interpreter, intl
+  and its data, the database drivers, curl and TLS, the network stack, UI) are separate object files and libraries,
+  linked only when the program's code uses them. The collector's modes stay in every binary: `PHPN_GC` picks one
+  at run time.
+- **Unused functions are dropped at link time.** The runtime is compiled with `-ffunction-sections
+  -fdata-sections` and linked with `--gc-sections` (`-dead_strip` on macOS), so a builtin function the program
+  never calls is not in the binary.
+- **The table of builtins by name is pruned.** `phpn_func_table` lets code call a builtin by a name it has at run
+  time (`$f = 'trim'; $f($s)`, `array_map('strtoupper', ...)`, `call_user_func`, `function_exists`). It used to
+  list every builtin, which kept all of them alive for the linker. Now it lists only the names that appear in the
+  program as identifiers not followed by `(` or at the start of a string literal: a callable string or a
+  first-class callable is still found, a name glued together at run time is not, and calling one throws
+  `Error: Call to undefined function strlen(): the program calls it by a name made at run time, so it was not linked
+  in; set "functions": "all" in phpn.json`. `"functions": "all"` (or `PHPN_ALL_FUNCTIONS=1` at build time) keeps
+  the full table; a program with the eval() interpreter always has it, since interpreted code may call anything.
+- **No position-independent executable, and stripped.** Native Linux builds are linked with `-no-pie`: a PIE needs a
+  dynamic relocation for every pointer in the runtime's static tables (classes, method tables, the builtin table),
+  about 200 KB of `.rela.dyn` for a hello world (`DT_RELR` would pack them, but needs glibc 2.36). The symbol table
+  is stripped (`-s`) unless the build is `--debug` or `PHPN_STRIP=0` is set; stack traces of PHP code do not use it.
+
+| Program | before | after |
+|---|---:|---:|
+| hello world | 1,024,584 | 227,096 |
+| `tests/cases/01_basics.php` | 1,041,592 | 247,576 |
+| `tests/cases/04_arrays.php` | 1,059,168 | 313,112 |
+| `tests/cases/05_strings.php` | 1,045,496 | 300,824 |
+| `tests/cases/11_classes.php` | 1,109,824 | 339,800 |
+| `tests/cases/74_json_flags.php` | 1,091,320 | 351,136 |
+| hello world with `"eval": "interpreter"` | 2,734,000 | 1,899,448 |
+| `tests/cases/79_eval_runtime.php` (eval() interpreter) | 2,807,792 | 1,969,560 |
+
+Bytes, `phpn build -O2`, x86-64 Linux, gcc 13. What is left in the hello world: 113 KB of code (the value model,
+arrays, strings, the collector, output buffering, error handling and the classes every program has), 45 KB of
+read-only tables (class and method tables of the built-in classes) and the dynamic loader's sections for libc,
+libm and libpcre2. The eval() interpreter is most of the size of a program that has it: it is phpn's own parser and
+compiler compiled into the binary.
+
 ## Performance regression check in CI
 
 The `perf` job in `.github/workflows/ci.yml` runs

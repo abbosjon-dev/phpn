@@ -107,6 +107,37 @@ final class CodeGen
     /** @var string[] enabled modules (ui, net, curl, pdo ...) */
     public array $modules = [];
 
+    /**
+     * Builtins that may be called by name at run time ('strlen' passed as a callable, call_user_func(), $f(),
+     * function_exists() ...): lowercase name => true, from namesUsedByName() over every compiled source. Only these
+     * go into phpn_func_table, so the linker (--gc-sections) drops every builtin the program cannot reach. null: all
+     * of them (the eval() interpreter, phpn.json "functions": "all").
+     * @var array<string, true>|null
+     */
+    public ?array $calledByName = null;
+
+    /**
+     * The identifiers in PHP source text that are not plain direct calls: every word not followed by "(", and every
+     * word right after a quote ('strlen', "array_map"). A builtin a program can call through a string has its name
+     * somewhere in the source in one of these forms; comments and unrelated words only keep a few extra entries.
+     * @return array<string, true>
+     */
+    public static function namesUsedByName(string $text): array
+    {
+        $out = [];
+        if (preg_match_all('/(?<![\w$])[A-Za-z_]\w*+(?!\s*\()/', $text, $m)) {
+            foreach ($m[0] as $w) {
+                $out[strtolower($w)] = true;
+            }
+        }
+        if (preg_match_all('/[\'"]([A-Za-z_]\w*+)/', $text, $m)) {
+            foreach ($m[1] as $w) {
+                $out[strtolower($w)] = true;
+            }
+        }
+        return $out;
+    }
+
     private function builtinMeta(string $name): ?array
     {
         if (isset(Builtins::FUNCS[$name])) {
@@ -2358,6 +2389,12 @@ final class CodeGen
         return (($fileIdx < (1 << 14) ? $fileIdx : 0) << 18) | min(max($line, 0), (1 << 18) - 1);
     }
 
+    /** set while the build expression of a constant array is generated */
+    private bool $noConstArray = false;
+
+    /** @var array<string, int> constant array literals (serialized value => index in CA[]), built once */
+    private array $constArrays = [];
+
     private function arrayLit(A\ArrayLit $e): string
     {
         $hasRef = false;
@@ -2369,6 +2406,17 @@ final class CodeGen
         $n = count($e->items);
         if ($n === 0) {
             return 'phpn_arr(8)';
+        }
+        // an array of constants only (['html', 'js'], ['a' => 1, 'b' => [2, 3]]): built the first time it is
+        // evaluated and shared after that, as PHP shares immutable arrays (runtime/phpn.c phpn_const_arr())
+        $leaves = 0;
+        if (!$this->noConstArray && ($cv = self::constArray($e, $leaves)) !== null) {
+            $key = serialize($cv);
+            $i = $this->constArrays[$key] ??= count($this->constArrays);
+            $this->noConstArray = true;
+            $build = $this->arrayLit($e);
+            $this->noConstArray = false;
+            return "(CA[$i].t == T_ARRAY ? CA[$i] : phpn_const_arr(&CA[$i], $build))";
         }
         // a large constant array (locale and config files): its serialized form is far less C to compile than one
         // call per element; small literals and those in the program's own code keep the direct form (faster to build at run time)
@@ -3508,6 +3556,7 @@ final class CodeGen
         }
         $this->genFnInfos();
         $src[] = 'static Value K[' . max(1, count($this->strConsts)) . '];';
+        $src[] = 'static Value CA[' . max(1, count($this->constArrays)) . ']; /* constant array literals */';
         $src[] = 'static uint64_t KH[' . max(1, count($this->strConsts)) . '];';
         foreach (array_keys($this->globals) as $g) {
             $src[] = 'static Value ' . (isset($this->boxedGlobals[$g]) ? '*' : '') . 'g_' . self::mangle((string)$g) . ';';
@@ -3593,24 +3642,49 @@ final class CodeGen
             $src[] = '    {' . $this->cStr($lc) . ', fw_' . self::mangle($lc) . '},';
             $count++;
         }
+        // builtins callable by name: all of them, or (the usual case) only those whose name the sources mention other
+        // than in a direct call — the rest are left out so that the linker can drop their code (runtime/phpn.c lists
+        // the names left out, for the error message of a call by a name built at run time)
+        $byName = $interp ? null : $this->calledByName;
+        if ($byName !== null) {
+            foreach ($this->units as $u) {
+                if ($u->evalCode !== null) {
+                    $byName += self::namesUsedByName($u->evalCode);
+                }
+            }
+        }
+        $pruned = [];
+        $keep = function (string $name) use ($byName, &$pruned): bool {
+            if ($byName === null || isset($byName[$name])) {
+                return true;
+            }
+            $pruned[] = $name;
+            return false;
+        };
         foreach ($this->allBuiltins() as $name => $_) {
-            $src[] = '    {' . $this->cStr($name) . ", phpn_b_$name},";
-            $count++;
+            if ($keep($name)) {
+                $src[] = '    {' . $this->cStr($name) . ", phpn_b_$name},";
+                $count++;
+            }
         }
         foreach (Builtins::ALIASES as $alias => $target) {
-            if (isset(Builtins::FUNCS[$target])) {
+            if (isset(Builtins::FUNCS[$target]) && $keep($alias)) {
                 $src[] = '    {' . $this->cStr($alias) . ", phpn_b_$target},";
                 $count++;
             }
         }
         foreach (Builtins::REF_FUNCS as $name => $_) {
-            if (!isset($this->functions[$name])) {
+            if (!isset($this->functions[$name]) && $keep($name)) {
                 $src[] = '    {' . $this->cStr($name) . ", fwr_$name},";
                 $count++;
             }
         }
+        if ($count === 0) {
+            $src[] = '    {NULL, NULL},';
+        }
         $src[] = '};';
         $src[] = "const int phpn_func_table_len = $count;";
+        $src[] = 'const char *const phpn_func_pruned = ' . ($pruned ? $this->cStr(' ' . implode(' ', $pruned) . ' ') : 'NULL') . ';';
         $src[] = '';
         // dynamic include / eval(): the units by path and by code (runtime/stdlib.c)
         $inc = $ev = [];
@@ -3652,6 +3726,7 @@ final class CodeGen
         }
         $src[] = 'static void phpn_register_roots(void) {';
         $src[] = '    phpn_gc_add_root(K, sizeof K);';
+        $src[] = '    phpn_gc_add_root(CA, sizeof CA);';
         foreach (array_keys($this->globals) as $g) {
             $src[] = '    phpn_gc_add_root(&g_' . self::mangle((string)$g) . ', sizeof(Value));';
         }
