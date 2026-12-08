@@ -39,7 +39,7 @@ final class Index extends Expr { public function __construct(public Expr $base, 
 
 final class ArrayItem extends Node
 {
-    public function __construct(public ?Expr $key, public Expr $value, public bool $unpack = false) {}
+    public function __construct(public ?Expr $key, public Expr $value, public bool $unpack = false, public bool $byRef = false) {}
 }
 
 /** [..] or array(..); in destructuring, elements may be null */

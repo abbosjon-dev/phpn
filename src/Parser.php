@@ -1381,17 +1381,14 @@ final class Parser
             if ($this->acceptOp('...')) {
                 $items[] = $this->at(new A\ArrayItem(null, $this->parseExpr(), true), $line);
             } else {
-                if ($this->isOp('&')) {
-                    $this->error('References (&) in arrays are not supported yet');
-                }
+                // [&$x], ['k' => &$x]: the code generator compiles these only in package code (as a copy)
+                $ref = $this->acceptOp('&');
                 $v = $this->parseExpr();
-                if ($this->acceptOp('=>')) {
-                    if ($this->isOp('&')) {
-                        $this->error('References (&) in arrays are not supported yet');
-                    }
-                    $items[] = $this->at(new A\ArrayItem($v, $this->parseExpr()), $line);
+                if (!$ref && $this->acceptOp('=>')) {
+                    $ref = $this->acceptOp('&');
+                    $items[] = $this->at(new A\ArrayItem($v, $this->parseExpr(), false, $ref), $line);
                 } else {
-                    $items[] = $this->at(new A\ArrayItem(null, $v), $line);
+                    $items[] = $this->at(new A\ArrayItem(null, $v, false, $ref), $line);
                 }
             }
             if (!$this->acceptOp(',')) {
@@ -1548,6 +1545,12 @@ final class Parser
         $tok = $this->peek();
         if ($tok->type === 'ident') {
             $this->p++;
+            if ($this->isOp('::') && $this->peek(1)->type === 'var') {
+                // new static::$builder($q): the class name is in a static property
+                $this->p++;
+                $v = $this->next();
+                return $this->parsePostfixNoAssign($this->at(new A\StaticPropFetch($tok->value, $v->value), $tok->line));
+            }
             return $tok->value;
         }
         if ($tok->type === 'var') {
@@ -1563,9 +1566,11 @@ final class Parser
 
     private function parsePostfixNoAssign(A\Expr $e): A\Expr
     {
-        while ($this->isOp('->') || $this->isOp('[')) {
+        while ($this->isOp('->') || $this->isOp('[') || ($this->isOp('::') && $this->peek(1)->type === 'var')) {
             $line = $this->peek()->line;
-            if ($this->acceptOp('[')) {
+            if ($this->acceptOp('::')) {
+                $e = $this->at(new A\StaticPropFetch($e, $this->next()->value), $line);
+            } elseif ($this->acceptOp('[')) {
                 $key = $this->parseExpr();
                 $this->expectOp(']');
                 $e = $this->at(new A\Index($e, $key), $line);

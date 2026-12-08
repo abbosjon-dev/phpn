@@ -26,12 +26,12 @@ trait TypeGen
     ];
 
     /** Frame for the stack trace: at function entry (the cleanup attribute pops it on return) */
-    private function emitFrame(string $fn, ?string $cls = null, string $type = '->'): void
+    private function emitFrame(string $fn, ?string $cls = null, string $type = '->', ?string $obj = null): void
     {
         $n = count($this->typeDefs);
         $this->typeDefs[] = "static const PFnInfo fi_$n = {" . $this->cStr($fn) . ', ' . ($cls === null ? 'NULL' : $this->cStr($cls))
             . ', ' . $this->cStr($type) . '};';
-        $this->emit("PHPN_FRAME(&fi_$n);");
+        $this->emit($obj !== null ? "PHPN_FRAME_OBJ(&fi_$n, $obj);" : "PHPN_FRAME(&fi_$n);");
     }
 
     /** #[\Deprecated] on a function or method: E_USER_DEPRECATED on each call */

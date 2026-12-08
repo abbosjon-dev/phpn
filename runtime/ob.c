@@ -244,10 +244,10 @@ static const char *level_name(int level) {
 
 /* An error/warning/notice: the user's handler (set_error_handler) gets it first.
  * Returns 2 if the handler took it, 1 if it must not be shown (@, error_reporting, display_errors), 0 to print it.
- * loc: phpn_line-style location (file << 24 | line). */
+ * loc: phpn_line-style location (file << PHPN_LOC_SHIFT | line). */
 int phpn_error_dispatch(int level, const char *msg, size_t len, int loc) {
     if (eh_n > 0 && eh_cb[eh_n - 1].t != T_NULL && (eh_mask[eh_n - 1] & level) && !eh_busy) {
-        Value args[4] = {phpn_int(level), phpn_str(msg, len), phpn_str_cstr(phpn_files[(unsigned)loc >> 24]), phpn_int(loc & 0xFFFFFF)};
+        Value args[4] = {phpn_int(level), phpn_str(msg, len), phpn_str_cstr(phpn_files[PHPN_LOC_FILE(loc)]), phpn_int(PHPN_LOC_LINE(loc))};
         Value cb = eh_cb[eh_n - 1];
         eh_busy++;
         PTry tr;
@@ -272,7 +272,7 @@ int phpn_error_dispatch(int level, const char *msg, size_t len, int loc) {
 void phpn_error(int level, const char *msg) {
     if (phpn_error_dispatch(level, msg, strlen(msg), phpn_line)) return;
     fflush(stdout);
-    fprintf(stderr, "PHP %s:  %s in %s on line %d\n", level_name(level), msg, phpn_files[(unsigned)phpn_line >> 24], phpn_line & 0xFFFFFF);
+    fprintf(stderr, "PHP %s:  %s in %s on line %d\n", level_name(level), msg, phpn_files[PHPN_LOC_FILE(phpn_line)], PHPN_LOC_LINE(phpn_line));
 }
 
 PHPN_BUILTIN(set_error_handler) {

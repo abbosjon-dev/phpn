@@ -98,7 +98,7 @@ static void prof_write(void) {
     fprintf(f, "# samples=%lu lost=%lu hz=%s\n", prof_samples, prof_lost, getenv("PHPN_PROFILE_HZ") ? getenv("PHPN_PROFILE_HZ") : "997");
     for (int i = 0; i < PROF_LINES; i++) {
         if (!prof_lines[i].n) continue;
-        int fidx = (prof_lines[i].line >> 24) & 0xff, ln = prof_lines[i].line & 0xffffff;
+        int fidx = (int)PHPN_LOC_FILE(prof_lines[i].line), ln = PHPN_LOC_LINE(prof_lines[i].line);
         fprintf(f, "%u\t", prof_lines[i].n);
         prof_name(f, prof_lines[i].fi);
         fprintf(f, "\t%s:%d\n", phpn_files[fidx], ln);

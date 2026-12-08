@@ -112,7 +112,7 @@ void phpn_warn(const char *fmt, ...) {
     if (n >= (int)sizeof msg) n = (int)sizeof msg - 1;
     if (phpn_error_dispatch(2, msg, (size_t)n, phpn_line)) return; /* set_error_handler(), @, error_reporting() */
     fflush(stdout);
-    fprintf(stderr, "PHP Warning:  %s in %s on line %d\n", msg, phpn_files[(unsigned)phpn_line >> 24], phpn_line & 0xFFFFFF);
+    fprintf(stderr, "PHP Warning:  %s in %s on line %d\n", msg, phpn_files[PHPN_LOC_FILE(phpn_line)], PHPN_LOC_LINE(phpn_line));
 }
 
 void phpn_exit(Value v) {
@@ -544,6 +544,26 @@ PHPN_BUILTIN(__fn_params) {
     return PHPN_NULL;
 }
 
+/* __closure_uses($closure): the variables a closure captured (name => value), for getClosureUsedVariables() */
+PHPN_BUILTIN(__closure_uses) {
+    (void)self_; (void)argc;
+    Value v = argv[0];
+    Value r = phpn_arr(4);
+    if (v.t != T_CLOSURE) return r;
+    for (int i = 0; i < phpn_fn_infos_len; i++) {
+        const PUserFnInfo *f = &phpn_fn_infos[i];
+        if (f->fn != v.c->fn) continue;
+        for (int k = 0; k < f->n_uses && k < v.c->n; k++) {
+            const char *n = f->uses[k];
+            Value val = v.c->cap[k];
+            if (n[0] == '&') { n++; val = *(Value *)(intptr_t)val.i; }
+            phpn_arr_set(r.a, phpn_str_cstr(n), phpn_copy(val));
+        }
+        break;
+    }
+    return r;
+}
+
 Value phpn_closure_from_callable(Value callable) {
     if (callable.t == T_CLOSURE) return callable;
     phpn_resolve_callable(callable); /* check now and report an error immediately */
@@ -560,6 +580,25 @@ void phpn_args_spread(Value *arr, Value src) {
         if ((e->key.t == T_UNDEF)) continue;
         if (e->key.t == T_STRING) phpn_throwf(&cls_Error, "Named arguments are not supported yet");
         phpn_arr_push(arr->a, phpn_copy(e->val));
+    }
+}
+
+void phpn_args_spread_named(Value *arr, Value src) {
+    if (src.t != T_ARRAY) { phpn_args_spread(arr, src); return; }
+    PArr *s = src.a;
+    for (uint32_t i = 0; i < s->used; i++) {
+        PEntry *e = &s->e[i];
+        if (e->key.t == T_UNDEF) continue;
+        if (e->key.t != T_STRING) { phpn_arr_push(arr->a, phpn_copy(e->val)); continue; }
+        PArr *d = arr->a;
+        Value *last = d->count ? &d->e[d->used - 1].val : NULL;
+        if (!last || last->t != T_ARRAY || last->len != PHPN_NAMED_BAG) {
+            Value bag = phpn_arr(4);
+            bag.len = PHPN_NAMED_BAG;
+            phpn_arr_push(d, bag);
+            last = &d->e[d->used - 1].val;
+        }
+        phpn_arr_set(last->a, e->key, phpn_copy(e->val));
     }
 }
 
@@ -831,6 +870,16 @@ static Value *weakmap_slot(Value *base, Value key) {
 Value *phpn_dim_w_slow(Value *base, Value key) {
     Value *wm = weakmap_slot(base, key);
     if (wm) return wm;
+    if (base->t == T_OBJECT) {
+        /* $obj[k][j] = v: offsetGet(k); when it returns an object, the write goes to that object
+           ($container['config']['key'] = v with an ArrayAccess config) */
+        Value inner = aa_call(*base, "offsetGet", 1, &key);
+        if (inner.t == T_OBJECT) {
+            Value *box = phpn_box();
+            *box = inner;
+            return box;
+        }
+    }
     make_writable_array(base);
     return phpn_arr_slot(base->a, phpn_key_norm(key));
 }

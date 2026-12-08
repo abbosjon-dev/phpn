@@ -1291,7 +1291,7 @@ final class CodeGen
             if ($this->lineDirectives) {
                 $this->emitLineDirective($s);
             }
-            $this->emit('PHPN_STMT(' . (($s->fileIdx << 24) | $s->line) . ');');
+            $this->emit('PHPN_STMT(' . self::loc($s->fileIdx, $s->line) . ');');
         }
         switch (true) {
             case $s instanceof A\Echo_:
@@ -1484,6 +1484,26 @@ final class CodeGen
     {
         if ($e instanceof A\IncDec && !$e->prefix) {
             $e = new A\IncDec($e->target, $e->inc, true);
+        }
+        if ($e instanceof A\New_ && is_string($e->class) && !self::hasNamedArgs($e->args) && $e->anonClass === null
+            && (isset($this->classes[strtolower(ltrim($e->class, '\\'))]) || in_array(strtolower($e->class), ['self', 'parent'], true))
+            && ($info = $this->resolveClassName($e->class, $e)) !== null && isset($info->methods['__destruct'])
+            && !$info->isAbstract() && !$info->isInterface() && !($info->decl->flags & (A\ClassDecl::ENUM | A\ClassDecl::TRAIT))
+            && (($ctor = $info->methods['__construct'] ?? null) === null || ClassInfo::canAccess($ctor['vis'], $ctor['decl'], $this->scope->cls))) {
+            // `new X(...);`: made in a frame of its own (runtime/gc.c), so that no copy of it stays in this one
+            $line = 'phpn_line = ' . self::loc($e->fileIdx, $e->line) . ';';
+            if ($ctor === null) {
+                return "({ $line phpn_new_discard(&{$info->cname}, 0, NULL); })";
+            }
+            $a = $this->callArgs($e->args, [], self::paramRefPos($ctor['node']->params));
+            if ($a['n'] !== null) {
+                $this->checkMethodArgs($ctor, $a['n'], $e, $info->name() . '::__construct');
+            }
+            return "({ $line {$a['pre']}phpn_new_discard(&{$info->cname}, {$a['argc']}, {$a['argv']}); })";
+        }
+        if ($e instanceof A\Call || $e instanceof A\MethodCall || $e instanceof A\StaticCall || $e instanceof A\CallValue) {
+            // an object with __destruct that nothing else references is destructed now, as in PHP
+            return 'phpn_discard(' . $this->expr($e) . ')';
         }
         return '(void)' . $this->expr($e);
     }
@@ -1752,7 +1772,9 @@ final class CodeGen
             $this->staticDecls[$flag] = "static bool $flag;";
             $body = "    if ($flag) $r = phpn_bool(true); else { $flag = true;\n$body\n    }";
         }
-        return "({ Value $r = " . ($b->isEval ? 'PHPN_NULL' : 'phpn_int(1)') . ";\n$body\n    $end:; $r; })";
+        // the location is the include's again afterwards (a call in the same statement, `(require 'f.php')($x)`, is
+        // reported at the including line in stack traces)
+        return "({ int il$n = phpn_line; Value $r = " . ($b->isEval ? 'PHPN_NULL' : 'phpn_int(1)') . ";\n$body\n    $end:; phpn_line = il$n; $r; })";
     }
 
     private function genReturn(A\Return_ $s): void
@@ -1931,10 +1953,12 @@ final class CodeGen
                 return '((Value){.t = T_UNDEF})';
             case $e instanceof A\DynInclude:
                 $kind = ['include' => 0, 'include_once' => 1, 'require' => 2, 'require_once' => 3][$e->kind] ?? 0;
-                return 'phpn_include_dyn(' . $this->expr($e->path) . ", $kind, " . $this->cStr($this->files[$e->fileIdx] ?? $this->file)
-                    . ', ' . $this->scopeDesc() . ')';
+                $t = $this->tmp();
+                return "({ int {$t}l = phpn_line; Value $t = phpn_include_dyn(" . $this->expr($e->path) . ", $kind, " . $this->cStr($this->files[$e->fileIdx] ?? $this->file)
+                    . ', ' . $this->scopeDesc() . "); phpn_line = {$t}l; $t; })";
             case $e instanceof A\DynEval:
-                return 'phpn_eval_dyn(' . $this->expr($e->code) . ', ' . $this->scopeDesc() . ')';
+                $t = $this->tmp();
+                return "({ int {$t}l = phpn_line; Value $t = phpn_eval_dyn(" . $this->expr($e->code) . ', ' . $this->scopeDesc() . "); phpn_line = {$t}l; $t; })";
             case $e instanceof A\Include_:
                 $this->error('include/require could not be resolved at compile time', $e);
         }
@@ -2251,8 +2275,20 @@ final class CodeGen
         return [$out, $patches, $leaves];
     }
 
+    /** a source location as the runtime keeps it (phpn_line): file index << 18 | line (runtime/phpn.h PHPN_LOC_SHIFT) */
+    public static function loc(int $fileIdx, int $line): int
+    {
+        return (($fileIdx < (1 << 14) ? $fileIdx : 0) << 18) | min(max($line, 0), (1 << 18) - 1);
+    }
+
     private function arrayLit(A\ArrayLit $e): string
     {
+        foreach ($e->items as $it) {
+            if ($it !== null && $it->byRef && !isset($this->lenientFiles[$e->fileIdx])) {
+                // package code: ['k' => &$x] stores a copy (the element and $x do not stay linked)
+                $this->error('References (&) in arrays are not supported yet', $it);
+            }
+        }
         $n = count($e->items);
         if ($n === 0) {
             return 'phpn_arr(8)';
@@ -2495,6 +2531,9 @@ final class CodeGen
                 $idx++;
                 continue;
             }
+            if ($item->byRef && !isset($this->lenientFiles[$target->fileIdx])) {
+                $this->error('References (&) in list() are not supported yet', $item);
+            }
             $isKeyed = $item->key !== null;
             if ($keyed !== null && $keyed !== $isKeyed) {
                 $this->error('Cannot mix keyed and unkeyed array entries in assignments', $target);
@@ -2646,6 +2685,8 @@ final class CodeGen
     /** @var array<string, array{0: string, 1: A\Param[]}> C function => [display name, parameters] (ReflectionFunction) */
     private array $fnParams = [];
     private bool $usesFnParams = false;
+    /** @var array<string, list<string>> closure C function => captured variables ("&x" by reference), for getClosureUsedVariables() */
+    private array $fnUses = [];
 
     private function genFnInfos(): void
     {
@@ -2671,10 +2712,16 @@ final class CodeGen
                     }
                     $this->defs[] = "static const PParamInfo {$t}[] = {" . implode(', ', $cells) . '};';
                 }
-                $rows[] = "    {(PCallFn)$cfn, " . $this->cStr($name) . ", $t, " . count($params) . '},';
+                $uses = $this->fnUses[$cfn] ?? [];
+                $u = 'NULL';
+                if ($uses) {
+                    $u = "fnu_$cfn";
+                    $this->defs[] = "static const char *const {$u}[] = {" . implode(', ', array_map(fn ($n) => $this->cStr($n), $uses)) . '};';
+                }
+                $rows[] = "    {(PCallFn)$cfn, " . $this->cStr($name) . ", $t, " . count($params) . ", $u, " . count($uses) . '},';
             }
         }
-        $this->defs[] = "const PUserFnInfo phpn_fn_infos[] = {\n" . implode("\n", $rows) . ($rows ? "\n" : "    {NULL, NULL, NULL, 0}\n") . "};\n"
+        $this->defs[] = "const PUserFnInfo phpn_fn_infos[] = {\n" . implode("\n", $rows) . ($rows ? "\n" : "    {NULL, NULL, NULL, 0, NULL, 0}\n") . "};\n"
             . 'const int phpn_fn_infos_len = ' . count($rows) . ";\n";
     }
 
@@ -2765,6 +2812,10 @@ final class CodeGen
             // the scope's variables are all known at compile time: compact() reads those the arguments name
             $a = $this->callArgs($e->args);
             return self::wrap($a['pre'], "phpn_compact({$a['argc']}, {$a['argv']}, " . $this->scopeDesc() . ')');
+        }
+        if ($lc === 'get_defined_vars' && !isset($this->functions[$lc]) && count($e->args) === 0) {
+            // the scope's variables are all known at compile time
+            return 'phpn_get_defined_vars(' . $this->scopeDesc() . ')';
         }
         if (in_array($lc, ['compact', 'extract', 'get_defined_vars', 'eval'], true)) {
             $this->error("$name() is not supported by the compiler", $e);
@@ -2884,7 +2935,7 @@ final class CodeGen
             $e = clone $e;
             $e->args = $args;
         }
-        if ($name === '__fn_params') {
+        if ($name === '__fn_params' || $name === '__closure_uses') {
             $this->usesFnParams = true;
         }
         $countPos = ['preg_replace' => 4, 'preg_replace_callback' => 4, 'preg_replace_callback_array' => 3][$name] ?? null;
@@ -3049,8 +3100,13 @@ final class CodeGen
 
     private function callValue(A\CallValue $e): string
     {
-        $a = $this->callArgs($e->args, [$e->callee], $this->closureRefPos);
-        return self::wrap($a['pre'], "phpn_call_value({$a['lead'][0]}, {$a['argc']}, {$a['argv']})");
+        $spread = false;
+        foreach ($e->args as $arg) {
+            $spread = $spread || $arg->unpack;
+        }
+        $a = $this->callArgs($e->args, [$e->callee], $this->closureRefPos, $spread);
+        $fn = $spread ? 'phpn_call_value_spread' : 'phpn_call_value';
+        return self::wrap($a['pre'], "$fn({$a['lead'][0]}, {$a['argc']}, {$a['argv']})");
     }
 
     private function closure(A\Closure $c): string
@@ -3083,6 +3139,7 @@ final class CodeGen
             }
         }
         $this->closureByRef = $byRefUses;
+        $this->fnUses[$cname] = array_map(fn ($n) => (isset($byRefUses[$n]) ? '&' : '') . $n, $captures);
         // use (&$x): pointer to the outer box (as an int; the conservative GC sees it)
         $capC = array_map(fn ($n) => isset($byRefUses[$n])
             ? 'phpn_int((int64_t)(intptr_t)' . $this->var($n, 'ptr') . ')'
@@ -3161,7 +3218,7 @@ final class CodeGen
             if ($this->lineDirectives) {
                 $this->emitLineDirective($c->arrowExpr->line ? $c->arrowExpr : $c);
             }
-            $this->emit('PHPN_STMT(' . (($c->arrowExpr->fileIdx << 24) | ($c->arrowExpr->line ?: $c->line)) . ');');
+            $this->emit('PHPN_STMT(' . self::loc($c->arrowExpr->fileIdx, $c->arrowExpr->line ?: $c->line) . ');');
             $this->emit('return ' . $this->checkReturn($this->copyExpr($c->arrowExpr), $c->arrowExpr) . ';');
         } else {
             $locals = $this->bindFunctionScope($c->body, "closure$id", array_merge($paramNames, $captures));
