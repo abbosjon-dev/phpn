@@ -1394,15 +1394,30 @@ size_t phpn_fmt_fixed(char *buf, size_t cap, double v, int prec) {
     return r < 0 ? 0 : (size_t)r >= cap ? cap - 1 : (size_t)r;
 }
 
+/* the ini settings "precision" (string conversion, echo, print_r) and "serialize_precision" (var_dump, var_export,
+ * json_encode, serialize); -1 is the shortest form that converts back to the same float */
+int phpn_precision = 14;
+int phpn_serialize_precision = -1;
+
+static size_t fmt_double(char *out, double d, int precision, bool shortest);
 /* PHP float formatting: precision=14 (echo) or 17 (var_dump, shortest exact representation) */
-size_t phpn_fmt_double(char *out, double d, int precision) {
+size_t phpn_fmt_double(char *out, double d, int precision) { return fmt_double(out, d, precision, precision == 17); }
+/* zend_gcvt() with an ini precision: -1 (or less) the shortest form, 0 one digit, otherwise that many digits */
+size_t phpn_fmt_double_prec(char *out, double d, int precision) {
+    if (precision < 0) return fmt_double(out, d, 17, true);
+    if (precision == 0) precision = 1;
+    if (precision > 40) precision = 40;
+    return fmt_double(out, d, precision, false);
+}
+
+static size_t fmt_double(char *out, double d, int precision, bool shortest) {
     if (isnan(d)) { strcpy(out, "NAN"); return 3; }
     if (isinf(d)) { strcpy(out, d < 0 ? "-INF" : "INF"); return strlen(out); }
     char *o = out;
     if (signbit(d)) { *o++ = '-'; d = -d; }
     if (d == 0) { *o++ = '0'; *o = 0; return (size_t)(o - out); }
 
-    char digits[32];
+    char digits[48];
     int nd = 0, decpt;
     /* fast path, no snprintf/strtod: the shortest decimal m / 10^k (m < 10^15, k <= 8) that converts back to d.
      * m and 10^k are exact doubles and IEEE division rounds correctly, so m / 10^k == d is exactly "strtod gives d".
@@ -1410,7 +1425,7 @@ size_t phpn_fmt_double(char *out, double d, int precision) {
      * so the output is the same as the general path below. */
     static const double p10[] = {1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8};
     double lim = precision >= 15 ? 1e15 : 1e14;
-    if ((precision == 14 || precision == 15 || precision == 17) && d >= 1e-5 && d < lim) {
+    if ((precision == 14 || precision == 15 || shortest) && d >= 1e-5 && d < lim) {
         for (int k = 0; k <= 8; k++) {
             double t = d * p10[k];
             if (t >= lim) break;
@@ -1430,11 +1445,11 @@ size_t phpn_fmt_double(char *out, double d, int precision) {
     /* the same digits as the snprintf/strtod path below, with exact integer arithmetic (see phpn_dec_digits) */
     if (d >= 2.2250738585072014e-308 && precision >= 1 && precision <= 17) {
         uint64_t n = 0;
-        int e10 = 0, p = precision == 17 ? 15 : precision;
+        int e10 = 0, p = shortest ? 15 : precision;
         bool ok = true;
         for (;; p++) {
             if (!phpn_dec_digits(d, p - 1, &n, &e10)) { ok = false; break; }
-            if (precision != 17 || p == 17) break;
+            if (!shortest || p == 17) break;
             double back;
             if (!phpn_dec_to_double(n, e10 - (p - 1), &back)) {
                 char t2[40];
@@ -1455,8 +1470,8 @@ size_t phpn_fmt_double(char *out, double d, int precision) {
         }
         nd = 0;
     }
-    char tmp[64];
-    if (precision == 17) {
+    char tmp[80];
+    if (shortest) {
         /* shortest round-trip representation. If 15 significant digits round-trip, the shortest
          * form is those digits without trailing zeros (a double is within 2^-53 relative of its
          * shortest decimal, far below half a unit in the 15th digit), so only 15, 16, 17 are tried */
@@ -1535,7 +1550,7 @@ Value phpn_to_str(Value v) {
     case T_NULL: return phpn_str("", 0);
     case T_BOOL: return v.i ? phpn_str("1", 1) : phpn_str("", 0);
     case T_INT: return phpn_str(buf, phpn_fmt_int(buf, v.i));
-    case T_FLOAT: return phpn_str(buf, phpn_fmt_double(buf, v.f, 14));
+    case T_FLOAT: return phpn_str(buf, __builtin_expect(phpn_precision == 14, 1) ? phpn_fmt_double(buf, v.f, 14) : phpn_fmt_double_prec(buf, v.f, phpn_precision));
     case T_ARRAY:
         phpn_warn("Array to string conversion");
         return phpn_str("Array", 5);
@@ -2462,18 +2477,20 @@ static void dump_entries(PArr *a, int level) {
     phpn_write("}\n", 2);
 }
 
+static void phpn_var_dump_object(PObj *o, int level);
 void phpn_var_dump(Value v, int level) {
     char b[64];
     bool amp = false; /* an array element that is a reference held elsewhere too: "&" as PHP prints it */
     if (v.t == T_REF) { PBox *bx = phpn_box_of(v.p); amp = !bx || bx->rc > 1; v = *v.p; }
     if (level > 1) for (int i = 0; i < level - 1; i++) phpn_write(" ", 1);
+    if (amp && (v.t == T_ARRAY || v.t == T_OBJECT) && phpn_rec_active(v.t == T_ARRAY ? (void *)v.a : (void *)v.o)) amp = false;
     if (amp) phpn_write("&", 1);
     switch (v.t) {
     case T_NULL: phpn_write("NULL\n", 5); break;
     case T_BOOL: phpn_write(v.i ? "bool(true)\n" : "bool(false)\n", v.i ? 11 : 12); break;
     case T_INT: phpn_write(b, (size_t)snprintf(b, sizeof b, "int(%lld)\n", (long long)v.i)); break;
     case T_FLOAT: {
-        size_t n = phpn_fmt_double(b, v.f, 17);
+        size_t n = phpn_fmt_double_prec(b, v.f, phpn_serialize_precision);
         phpn_write("float(", 6); phpn_write(b, n); phpn_write(")\n", 2);
         break;
     }
@@ -2484,6 +2501,7 @@ void phpn_var_dump(Value v, int level) {
     }
     case T_ARRAY: {
         PArr *a = v.a;
+        if (!phpn_rec_enter(a)) { phpn_write("*RECURSION*\n", 12); break; }
         phpn_write(b, (size_t)snprintf(b, sizeof b, "array(%u) {\n", a->count));
         for (uint32_t i = 0; i < a->used; i++) {
             PEntry *e = &a->e[i];
@@ -2493,6 +2511,7 @@ void phpn_var_dump(Value v, int level) {
             else { phpn_write("[\"", 2); phpn_write(e->key.s->data, e->key.len); phpn_write("\"]=>\n", 5); }
             phpn_var_dump(e->val, level + 2);
         }
+        phpn_rec_leave(a);
         if (level > 1) for (int i = 0; i < level - 1; i++) phpn_write(" ", 1);
         phpn_write("}\n", 2);
         break;
@@ -2504,6 +2523,24 @@ void phpn_var_dump(Value v, int level) {
     }
     case T_OBJECT: {
         PObj *o = v.o;
+        if (!phpn_rec_enter(o)) { phpn_write("*RECURSION*\n", 12); break; }
+        phpn_var_dump_object(o, level);
+        phpn_rec_leave(o);
+        break;
+    }
+    default: {
+        int n = snprintf(b, sizeof b, "object(Closure)#%u (0) {\n", 0u);
+        phpn_write(b, (size_t)n);
+        if (level > 1) for (int i = 0; i < level - 1; i++) phpn_write(" ", 1);
+        phpn_write("}\n", 2);
+    }
+    }
+}
+
+static void phpn_var_dump_object(PObj *o, int level) {
+    char b[64];
+    switch (T_OBJECT) {
+    case T_OBJECT: {
         PClass *c = o->cls;
         PArr *dbg;
         bool has_dbg = debug_info(o, &dbg);
@@ -2561,19 +2598,15 @@ void phpn_var_dump(Value v, int level) {
         phpn_write("}\n", 2);
         break;
     }
-    default: {
-        int n = snprintf(b, sizeof b, "object(Closure)#%u (0) {\n", 0u);
-        phpn_write(b, (size_t)n);
-        if (level > 1) for (int i = 0; i < level - 1; i++) phpn_write(" ", 1);
-        phpn_write("}\n", 2);
-    }
     }
 }
 
+static void print_r_object(PObj *o, int indent, Value *out);
 void phpn_print_r(Value v, int indent, Value *out) {
     if (v.t == T_ARRAY) {
         PArr *a = v.a;
         outs(out, "Array\n");
+        if (!phpn_rec_enter(a)) { outs(out, " *RECURSION*"); return; }
         outsp(out, indent);
         outs(out, "(\n");
         for (uint32_t i = 0; i < a->used; i++) {
@@ -2587,6 +2620,7 @@ void phpn_print_r(Value v, int indent, Value *out) {
             phpn_print_r(phpn_deref(e->val), indent + 8, out);
             outs(out, "\n");
         }
+        phpn_rec_leave(a);
         outsp(out, indent);
         outs(out, ")\n");
         return;
@@ -2601,6 +2635,18 @@ void phpn_print_r(Value v, int indent, Value *out) {
             if (c->n_props > 1) { outs(out, ":"); outs(out, o->props[1].t == T_INT ? "int" : "string"); }
             outs(out, "\n");
         } else outs(out, " Object\n");
+        if (!phpn_rec_enter(o)) { outs(out, " *RECURSION*"); return; }
+        print_r_object(o, indent, out);
+        phpn_rec_leave(o);
+        return;
+    }
+    Value s = phpn_to_str(v);
+    outf(out, s.s->data, s.len);
+}
+
+static void print_r_object(PObj *o, int indent, Value *out) {
+    PClass *c = o->cls;
+    {
         outsp(out, indent);
         outs(out, "(\n");
         PArr *dbg;
@@ -2647,10 +2693,7 @@ void phpn_print_r(Value v, int indent, Value *out) {
         }
         outsp(out, indent);
         outs(out, ")\n");
-        return;
     }
-    Value s = phpn_to_str(v);
-    outf(out, s.s->data, s.len);
 }
 
 void phpn_err_mod_zero(void) { phpn_throwf(&cls_DivisionByZeroError, "Modulo by zero"); __builtin_unreachable(); }

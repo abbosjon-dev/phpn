@@ -318,7 +318,7 @@ static bool je_string(JE *e, const char *str, size_t len, int64_t flags) {
 
 static void je_double(JE *e, double d) {
     char buf[64];
-    size_t n = phpn_fmt_double(buf, d, 17);
+    size_t n = phpn_fmt_double_prec(buf, d, phpn_serialize_precision);
     bool dot = false;
     for (size_t k = 0; k < n; k++) {
         if (buf[k] == 'E') buf[k] = 'e'; /* json_encode(1e25) is 1.0e+25 */
@@ -391,7 +391,20 @@ static bool je_close(JE *e, bool any, char close) {
     return true;
 }
 
+static bool je_array_items(JE *e, PArr *a);
 static bool je_array(JE *e, PArr *a) {
+    /* an array that contains itself (through a reference) */
+    if (busy_has(e, (PObj *)a)) {
+        e->err = JE_RECURSION;
+        jo_put(&e->o, "null", 4);
+        return false;
+    }
+    busy_push(e, (PObj *)a);
+    bool ok = je_array_items(e, a);
+    busy_pop(e, (PObj *)a);
+    return ok;
+}
+static bool je_array_items(JE *e, PArr *a) {
     a = phpn_arr_plain(a);
     bool list = !(e->flags & J_FORCE_OBJECT);
     if (list && !(a->packed && a->count == a->used)) {

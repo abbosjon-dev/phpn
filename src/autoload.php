@@ -13,6 +13,7 @@ require_once __DIR__ . '/Parser.php';
 require_once __DIR__ . '/NameResolver.php';
 require_once __DIR__ . '/Resolver.php';
 require_once __DIR__ . '/Compiler/Builtins.php';
+require_once __DIR__ . '/Compiler/AstExport.php';
 require_once __DIR__ . '/Compiler/ClassInfo.php';
 require_once __DIR__ . '/Compiler/ClassGen.php';
 require_once __DIR__ . '/Compiler/TypeGen.php';

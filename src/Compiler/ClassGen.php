@@ -639,9 +639,8 @@ trait ClassGen
 
     private function genMethodBody(ClassInfo $c, A\MethodDecl $m): void
     {
-        if ($m->byRefReturn && !isset($this->lenientFiles[$m->fileIdx])) {
-            // package code: compiled as a by-value return (reads through it work, writes do not reach the source)
-            $this->error('Return by reference is not supported yet', $m);
+        if ($m->byRefReturn && $m->body !== null) {
+            self::markRefReturns($m->body);
         }
         $info = $c->methods[strtolower($m->name)];
         $fn = $info['cfn'];
@@ -657,7 +656,7 @@ trait ClassGen
         $this->out = [];
         $this->indent = 1;
         $this->emit('(void)this_; (void)called_;');
-        $this->emitFrame($m->name, $c->name(), $m->static ? '::' : '->', $m->static ? null : '(this_.t == T_OBJECT ? this_.o : NULL)');
+        $this->emitFrame($m->name, $c->name(), $m->static ? '::' : '->', $m->static ? null : '(this_.t == T_OBJECT ? this_.o : NULL)', true);
         $this->emitDeprecated($m->attrs, 'Method ' . $c->name() . '::' . $m->name . '()');
         [$checks, $args] = $this->dynamicParams($c->name() . '::' . $m->name, $m->params, false);
         foreach (explode("\n", rtrim($checks)) as $line) {

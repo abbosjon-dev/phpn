@@ -139,9 +139,54 @@ function __phpn_trace_string(array $trace): string
 {
     $s = '';
     foreach ($trace as $i => $f) {
-        $s .= '#' . $i . ' ' . $f['file'] . '(' . $f['line'] . '): ' . (isset($f['class']) ? $f['class'] . $f['type'] : '') . $f['function'] . "()\n";
+        $s .= '#' . $i . ' ' . (isset($f['file']) ? $f['file'] . '(' . $f['line'] . '): ' : '[internal function]: ')
+            . (isset($f['class']) ? $f['class'] . $f['type'] : '') . $f['function']
+            . '(' . (isset($f['args']) && is_array($f['args']) ? __phpn_trace_args($f['args']) : '') . ")\n";
     }
     return $s . '#' . count($trace) . ' {main}';
+}
+
+/** the arguments of a stack trace frame as getTraceAsString() shows them */
+function __phpn_trace_args(array $args): string
+{
+    $max = (int)ini_get('zend.exception_string_param_max_len');
+    $out = [];
+    foreach ($args as $k => $a) {
+        $s = is_string($k) ? "$k: " : '';
+        if ($a === null) {
+            $s .= 'NULL';
+        } elseif (is_bool($a)) {
+            $s .= $a ? 'true' : 'false';
+        } elseif (is_int($a)) {
+            $s .= $a;
+        } elseif (is_float($a)) {
+            $f = (string)$a;
+            $s .= is_finite($a) && !str_contains($f, '.') ? $f . '.0' : $f;
+        } elseif (is_string($a)) {
+            $t = strlen($a) > $max ? substr($a, 0, $max) : $a;
+            $e = '';
+            for ($j = 0, $n = strlen($t); $j < $n; $j++) {
+                $c = ord($t[$j]);
+                if ($c < 32 || $c === 92 || $c > 126) {
+                    $e .= match ($c) { 10 => '\n', 13 => '\r', 9 => '\t', 12 => '\f', 11 => '\v', 92 => '\\\\', 27 => '\e',
+                        default => '\x' . strtoupper(sprintf('%02x', $c)) };
+                } else {
+                    $e .= $t[$j];
+                }
+            }
+            $s .= "'" . $e . (strlen($a) > $max ? "...'" : "'");
+        } elseif (is_array($a)) {
+            $s .= 'Array';
+        } elseif ($a instanceof UnitEnum) {
+            $s .= get_class($a) . '::' . $a->name;
+        } elseif (is_object($a)) {
+            $s .= 'Object(' . get_class($a) . ')';
+        } else {
+            $s .= 'Resource id #' . (int)$a;
+        }
+        $out[] = $s;
+    }
+    return implode(', ', $out);
 }
 
 function __phpn_exception_string(Throwable $e): string

@@ -30,6 +30,8 @@ declare(strict_types=1);
  * With --db, every test marked "phpn-test: db" runs with PHPN_TEST_DB set to the DSN on an emptied database and is
  * compared against <name>.<driver>.expected when that file exists, otherwise against <name>.expected
  * (on a macOS host, native target: <name>.macos.expected first when it exists).
+ * "phpn-test: ini name=value ..." in a test's first lines: ini settings, given to the reference PHP and to the build as
+ * -d name=value (e.g. zend.assertions=1, which only php.ini or the build can set).
  * The reference PHP: $PHPN_PHP, else the newest /opt/php*\/bin/php, else php from PATH (tests/refphp.php).
  */
 
@@ -120,6 +122,19 @@ $targetFlag = $target === 'native' ? '' : ' --target ' . escapeshellarg($target)
 // tests: *.php (compared against PHP) and project folders (test.php or main.php + ui.txt) — compared against .expected
 $files = array_merge(glob(__DIR__ . '/cases/*.php'), glob(__DIR__ . '/cases/*/test.php'), glob(__DIR__ . '/cases/*/main.php'));
 usort($files, fn ($a, $b) => strcmp(testName($a), testName($b)));
+
+/** "phpn-test: ini a=1 b=2" in the first lines of a test: "-d a=1 -d b=2 " */
+function testIni(string $file): string
+{
+    if (!preg_match('/phpn-test: ini ((?:[\w.]+=\S*[ \t]*)+)/', file_get_contents($file, false, null, 0, 300), $m)) {
+        return '';
+    }
+    $out = '';
+    foreach (preg_split('/\s+/', trim($m[1])) as $kv) {
+        $out .= '-d ' . escapeshellarg($kv) . ' ';
+    }
+    return $out;
+}
 
 /**
  * Lint: a test whose output depends on unseeded randomness is flaky. rand(), mt_rand(), shuffle(), str_shuffle() and
@@ -357,7 +372,7 @@ foreach ($files as $file) {
         $expected = file(__DIR__ . "/cases/$name.expected", FILE_IGNORE_NEW_LINES);
         $expCode = 0;
     } else {
-        exec(escapeshellarg(phpnRefPhp()) . ' -d xdebug.mode=off -d display_errors=stderr '. escapeshellarg($file) . ' 2>/dev/null', $expected, $expCode);
+        exec(escapeshellarg(phpnRefPhp()) . ' -d xdebug.mode=off -d display_errors=stderr ' . testIni($file) . escapeshellarg($file) . ' 2>/dev/null', $expected, $expCode);
     }
     $bin = "$tmp/$name$exe";
     $uiFlag = $uiScript !== null ? ' --ui headless' : '';
@@ -365,7 +380,7 @@ foreach ($files as $file) {
     // the recursion depth that fits the C stack)
     $optEnv = $target === 'web' && str_contains(file_get_contents($file, false, null, 0, 300), 'phpn-test: web-release-opt')
         ? 'PHPN_WEB_APP_OPT= PHPN_WEB_LINK_OPT= ' : '';
-    exec($optEnv . PHP_BINARY . ' ' . escapeshellarg("$root/bin/phpn") . ' build ' . escapeshellarg($file) . $targetFlag . $uiFlag . ' -o ' . escapeshellarg($bin) . ' 2>&1', $buildOut, $buildCode);
+    exec($optEnv . PHP_BINARY . ' ' . escapeshellarg("$root/bin/phpn") . ' build ' . testIni($file) . escapeshellarg($file) . $targetFlag . $uiFlag . ' -o ' . escapeshellarg($bin) . ' 2>&1', $buildOut, $buildCode);
     if ($buildCode !== 0) {
         echo "FAIL $name (build)\n  " . implode("\n  ", $buildOut) . "\n";
         $fail++;

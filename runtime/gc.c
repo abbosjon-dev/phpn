@@ -1940,6 +1940,7 @@ void phpn_gc_init(void) {
 #endif
     phpn_gc_add_root(&phpn_exception, sizeof(Value));
     phpn_gc_add_root(&phpn_cur_gen, sizeof(void *));
+    phpn_gc_add_root(&phpn_retref, sizeof(void *));
 }
 
 /* ---------------- __destruct ---------------- */

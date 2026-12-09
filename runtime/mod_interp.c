@@ -1001,7 +1001,22 @@ static bool intrinsic(Frame *f, Value lc, Value args, Value *out) {
         return true;
     }
     if (seq(lc, "assert")) {
-        *out = phpn_bool(true);
+        /* compiled out (zend.assertions -1 when the program starts, as production PHP) or switched off */
+        if (phpn_assertions <= 0) { *out = phpn_bool(true); return true; }
+        if (na == 0 || na > 2) phpn_builtin_argc_error("assert", (int)na, 1, 2);
+        Value cond = ev(f, a0), desc;
+        if (na > 1) desc = ev(f, FLD(item(args, 1), Arg, value));
+        else {
+            /* the message: the assertion as PHP prints it back (lib/interp.php, src/Compiler/AstExport.php) */
+            static PCallFn text_fn;
+            if (!text_fn) {
+                int ti = func_lookup_compiled("__phpn_interp_assert_text", 25);
+                if (ti < 0) phpn_fatal("eval() interpreter: __phpn_interp_assert_text is missing");
+                text_fn = phpn_func_table[ti].fn;
+            }
+            desc = text_fn(NULL, 1, &a0);
+        }
+        *out = phpn_assert(cond, desc);
         return true;
     }
     return false;

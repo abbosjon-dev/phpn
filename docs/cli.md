@@ -78,6 +78,7 @@
 | `-O0` … `-O3`, `-Os`, `-Oz` | C optimization level (default `-O2`; `--target web`: `-O3`, put `-Oz` after `--target web` for the smallest `.wasm`) |
 | `--cc` | C compiler |
 | `-v` | Print executed commands |
+| `-d name=value` | ini setting the program starts with (`ini_set()` can change it, as in PHP): `zend.assertions` (`-1` compiles `assert()` out), `zend.exception_ignore_args`, `zend.exception_string_param_max_len`, `precision`, `serialize_precision` (`run` takes it before the file) |
 
 `run --target android-arm64` runs the binary through qemu-aarch64, `run --target android-x86_64` directly (a static binary), `run --target windows-x64` through wine.
 
