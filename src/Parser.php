@@ -47,6 +47,8 @@ final class Parser
     /** the last parseArgs() saw a `?` / `...` placeholder among other arguments (partial application, PHP 8.6) */
     private bool $pfaPending = false;
     private int $anonCount = 0;
+    /** anonymous classes of all eval()'d code: every eval() parses "line 1" again, so the count goes on across parsers */
+    private static int $evalAnonCount = 0;
     /** inside a property hook: the property's name (__PROPERTY__) */
     private ?string $hookProp = null;
     /** a namespace statement was seen (attribute names are then only recognized fully qualified) */
@@ -1587,7 +1589,7 @@ final class Parser
         if ($this->acceptKw('class')) {
             // anonymous class: named "class@anonymous" (the part after NUL is only for internal disambiguation)
             $args = $this->isOp('(') ? $this->parseArgs() : [];
-            $decl = $this->parseClass("class@anonymous\0" . $this->file . ':' . $line . '#' . (++$this->anonCount));
+            $decl = $this->parseClass("class@anonymous\0" . $this->file . ':' . $line . '#' . ($this->file === "eval()'d code" ? ++self::$evalAnonCount : ++$this->anonCount));
             // PHP: "ParentClass@anonymous" or "Interface@anonymous" or "class@anonymous"
             $base = $decl->parent ?? ($decl->interfaces[0] ?? 'class');
             $decl->name = ltrim($base, '\\') . '@anonymous' . substr($decl->name, strlen('class@anonymous'));
