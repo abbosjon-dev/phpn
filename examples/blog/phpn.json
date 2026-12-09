@@ -1,0 +1,7 @@
+{
+    "name": "phpn/blog",
+    "description": "Blog: server-rendered HTML site and JSON API in one native binary",
+    "version": "1.0.0",
+    "autoload": {"psr-4": {"Blog\\": "src/"}},
+    "extra": {"phpn": {"include": ["templates/*.php", "templates/admin/*.php"]}}
+}

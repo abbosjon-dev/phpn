@@ -528,6 +528,7 @@ extern Value (*phpn_eval_hook)(Value code, PhpnScope *sc);
 /* include of a file on disk that was not compiled in; a variable a compiled scope does not declare (extract()) */
 extern Value (*phpn_include_file_hook)(Value path, int kind, PhpnScope *sc);
 extern Value *(*phpn_dynvar_hook)(PhpnScope *sc, const char *name, size_t len, bool create);
+Value *phpn_scope_dynvar(PhpnScope *sc, const char *name, size_t len, bool create);
 extern PClosure *(*phpn_func_hook)(const char *name, size_t len);
 extern bool (*phpn_class_const_hook)(PClass *cls, const char *name, Value *out);
 /* generated for interpreter builds: the parameters of the builtins (defaults encoded as described in

@@ -67,6 +67,7 @@ nav:
   - Try it:
       - Playground: playground.md
       - Examples gallery: gallery.md
+      - "Example app: blog": examples/blog.md
   - Getting started:
       - Installation and first program: getting-started.md
       - Commands (CLI): cli.md

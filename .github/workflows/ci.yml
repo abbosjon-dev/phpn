@@ -42,6 +42,8 @@ jobs:
         run: |
           php tests/run.php --db pgsql
           php tests/run.php --db mysql
+      - name: Example app (examples/blog, end to end on SQLite and PostgreSQL)
+        run: php tests/blog.php --pgsql postgres://phpn:phpn@127.0.0.1:5432/phpn_test
       - name: Compile examples
         run: |
           for f in examples/*.php; do

@@ -42,7 +42,10 @@ The candidate files come from two sources:
     ```
 
 A compiled file runs in the scope of the `include` (its variables, `$this` and the class scope are the includer's)
-and its `return` value is the value of the `include`. `include_once` / `require_once` remember a file by its real path,
+and its `return` value is the value of the `include`. Variables that `extract()` creates and the including function
+never names itself are kept for the included file, so the plain PHP view pattern
+`extract($data); include __DIR__ . "/templates/$name.php";` works (see the [blog example](../examples/blog.md)); closures
+in the included file are bound to the includer's `$this`. `include_once` / `require_once` remember a file by its real path,
 shared with the static includes of the same file.
 
 At run time the path is resolved as PHP does (absolute, or relative to the working directory, then to the including
@@ -264,6 +267,6 @@ by-reference parameters of the few builtins phpn compiles specially (the `$count
 - An included file is compiled once for all the places that include it. A file whose code depends on the including
   scope in a way that does not compile (for example it uses `$this` and is included outside a class) becomes a function
   that throws `Error` when it runs.
-- `extract()` assigns the variables that the function uses; with `EXTR_SKIP` a variable holding `null` counts as
-  unset. `EXTR_REFS` is not supported.
+- `extract()` assigns the variables that the function uses (and, in a function with a dynamic include or `eval()`,
+  every other one, for the included code); with `EXTR_SKIP` a variable holding `null` counts as unset. `EXTR_REFS` is not supported.
 - Every compiled-in file adds to the build time and the binary: restrict broad patterns with `extra.phpn.include`.

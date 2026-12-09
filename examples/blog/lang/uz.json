@@ -1,0 +1,134 @@
+{
+  "nav": {
+    "home": "Bosh sahifa",
+    "search": "Qidiruv",
+    "rss": "RSS",
+    "admin": "Boshqaruv",
+    "login": "Kirish",
+    "logout": "Chiqish",
+    "language": "Til"
+  },
+  "home": {
+    "tagline": "Dasturlar yaratish va ishga tushirish haqida yozuvlar — bitta native dastur orqali.",
+    "empty": "Hozircha maqolalar yo‘q.",
+    "tags": "Mavzular",
+    "read_more": "Batafsil"
+  },
+  "post": {
+    "minutes": "{n} daqiqa o‘qish",
+    "comments": "{n} ta izoh",
+    "by": "muallif: {name}",
+    "draft": "Qoralama",
+    "updated": "Yangilangan: {date}",
+    "back": "Barcha maqolalar"
+  },
+  "pager": {
+    "newer": "← Yangiroq",
+    "older": "Eskiroq →",
+    "page": "{page}-sahifa, jami {pages}"
+  },
+  "tag": {
+    "title": "“{tag}” mavzusidagi maqolalar"
+  },
+  "search": {
+    "heading": "Qidiruv",
+    "title": "Qidiruv: {q}",
+    "placeholder": "Maqolalardan qidirish…",
+    "button": "Qidirish",
+    "results": "“{q}” bo‘yicha {n} ta natija",
+    "none": "“{q}” bo‘yicha hech narsa topilmadi.",
+    "hint": "Bir-ikki so‘z yozing. Har bir so‘z bo‘lishi kerak; “compil” “compiler”ni ham topadi."
+  },
+  "comment": {
+    "heading": "Izohlar",
+    "none": "Hozircha izoh yo‘q. Birinchi bo‘ling.",
+    "add": "Izoh qoldiring",
+    "author": "Ism",
+    "email": "E-pochta (ixtiyoriy, ko‘rsatilmaydi)",
+    "body": "Izoh",
+    "hint": "Markdown ishlaydi: **qalin**, *kursiv*, `kod`, [havola](https://example.com).",
+    "submit": "Izohni yuborish",
+    "too_fast": "Juda tez izoh yozyapsiz. {n} soniyadan keyin qayta urinib ko‘ring.",
+    "errors": "Quyida belgilangan maydonlarni to‘g‘rilang."
+  },
+  "login": {
+    "title": "Kirish",
+    "email": "E-pochta",
+    "password": "Parol",
+    "submit": "Kirish",
+    "failed": "E-pochta yoki parol noto‘g‘ri.",
+    "too_many": "Urinishlar juda ko‘p. {n} daqiqadan keyin qayta urinib ko‘ring.",
+    "welcome": "Xush kelibsiz, {name}!"
+  },
+  "admin": {
+    "title": "Maqolalar",
+    "new_post": "Yangi maqola",
+    "edit_title": "Tahrirlash: {title}",
+    "col_title": "Sarlavha",
+    "col_status": "Holat",
+    "col_date": "Sana",
+    "col_comments": "Izohlar",
+    "published_label": "E’lon qilingan",
+    "draft": "Qoralama",
+    "edit": "Tahrirlash",
+    "view": "Ko‘rish",
+    "delete": "O‘chirish",
+    "confirm_delete": "Maqola va uning izohlari o‘chirilsinmi?",
+    "confirm_delete_comment": "Izoh o‘chirilsinmi?",
+    "recent_comments": "So‘nggi izohlar",
+    "no_comments": "Hozircha izoh yo‘q.",
+    "on_post": "{title} maqolasiga",
+    "title_field": "Sarlavha",
+    "slug": "URL nomi",
+    "slug_hint": "Bo‘sh qoldirsangiz, sarlavhadan yasaladi.",
+    "tags": "Teglar",
+    "tags_hint": "Vergul bilan ajrating.",
+    "body": "Matn (Markdown)",
+    "preview": "Oldindan ko‘rish",
+    "publish": "E’lon qilingan (hammaga ko‘rinadi)",
+    "save": "Saqlash",
+    "cancel": "Maqolalarga qaytish",
+    "saved": "“{title}” saqlandi.",
+    "published": "“{title}” e’lon qilindi.",
+    "deleted": "“{title}” o‘chirildi.",
+    "comment_deleted": "Izoh o‘chirildi."
+  },
+  "field": {
+    "title": "Sarlavha",
+    "slug": "URL nomi",
+    "body": "Matn",
+    "tags": "Teglar",
+    "author": "Ism",
+    "email": "E-pochta"
+  },
+  "validation": {
+    "required": "{field} to‘ldirilishi shart.",
+    "min": "{field} kamida {n} belgidan iborat bo‘lsin.",
+    "max": "{field} ko‘pi bilan {n} belgi bo‘lishi mumkin.",
+    "email": "{field} to‘g‘ri e-pochta manzili emas.",
+    "slug": "{field} faqat a-z, 0-9 va chiziqchadan iborat bo‘lishi mumkin.",
+    "taken": "Bu {field} boshqa maqolada ishlatilgan."
+  },
+  "error": {
+    "title": "Xato {status}",
+    "not_found": "Bunday sahifa yo‘q.",
+    "method": "Bu usulga bu yerda ruxsat yo‘q.",
+    "csrf": "Forma eskirgan yoki bu saytdan yuborilmagan. Sahifani yangilab, qayta urinib ko‘ring.",
+    "login_required": "Iltimos, tizimga kiring.",
+    "server": "Bizning tomonda nimadir buzildi.",
+    "home": "Bosh sahifaga o‘tish"
+  },
+  "feed": {
+    "description": "{title}ning eng yangi maqolalari"
+  },
+  "footer": {
+    "built": "phpn yordamida bitta native dasturga kompilyatsiya qilingan PHP."
+  },
+  "date": {
+    "format": "{year}-yil {day}-{month}"
+  },
+  "month": {
+    "1": "yanvar", "2": "fevral", "3": "mart", "4": "aprel", "5": "may", "6": "iyun",
+    "7": "iyul", "8": "avgust", "9": "sentabr", "10": "oktabr", "11": "noyabr", "12": "dekabr"
+  }
+}

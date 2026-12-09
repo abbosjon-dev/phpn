@@ -1,0 +1,172 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Blog;
+
+use Blog\Http\App;
+use Phpn\Http\Request;
+use Phpn\Http\Server;
+
+/** The command line: ./blog serve | migrate | seed | user:create | health */
+final class Cli
+{
+    private const USAGE = <<<'TXT'
+        Usage: blog <command> [options]
+
+          serve [--host 127.0.0.1] [--port 8080] [--workers 1] [--migrate]
+                                 start the web server (PORT, HOST, WEB_CONCURRENCY in the environment work too)
+          migrate                run the pending database migrations
+          migrate:status         list the migrations and when they ran
+          seed                   demo content and an admin account (ADMIN_EMAIL, ADMIN_PASSWORD; a password is
+                                 generated and printed when ADMIN_PASSWORD is not set)
+          user:create <email> [name]
+                                 create an admin, or set a new password (read from BLOG_PASSWORD or stdin)
+          health [--port 8080]   exit 0 when the server on this machine answers /api/health (container checks)
+
+        Database: DATABASE_URL (default sqlite:blog.db), e.g. sqlite:/data/blog.db or postgres://user:pass@host/blog
+
+        TXT;
+
+    /** @param list<string> $argv */
+    public static function main(array $argv): int
+    {
+        $command = $argv[1] ?? 'help';
+        $args = array_slice($argv, 2);
+        try {
+            return match ($command) {
+                'serve' => self::serve($args),
+                'migrate' => self::migrate(),
+                'migrate:status' => self::status(),
+                'seed' => self::seed(),
+                'user:create' => self::createUser($args),
+                'health' => self::health($args),
+                'help', '--help', '-h' => self::help(0),
+                default => self::help(1, "Unknown command: $command\n\n"),
+            };
+        } catch (\Throwable $e) {
+            fwrite(STDERR, 'error: ' . $e->getMessage() . "\n");
+            return 1;
+        }
+    }
+
+    private static function help(int $code, string $prefix = ''): int
+    {
+        fwrite($code === 0 ? STDOUT : STDERR, $prefix . self::USAGE);
+        return $code;
+    }
+
+    /** --name value or --name=value */
+    private static function option(array $args, string $name, ?string $default = null): ?string
+    {
+        foreach ($args as $i => $a) {
+            if ($a === "--$name") {
+                return $args[$i + 1] ?? $default;
+            }
+            if (str_starts_with($a, "--$name=")) {
+                return substr($a, strlen($name) + 3);
+            }
+        }
+        return $default;
+    }
+
+    private static function env(string $name, string $default): string
+    {
+        $v = getenv($name);
+        return $v === false || $v === '' ? $default : $v;
+    }
+
+    private static function serve(array $args): int
+    {
+        $config = Config::fromEnv();
+        $host = (string)self::option($args, 'host', self::env('HOST', '127.0.0.1'));
+        $port = (int)self::option($args, 'port', self::env('PORT', '8080'));
+        $workers = max(1, (int)self::option($args, 'workers', self::env('WEB_CONCURRENCY', '1')));
+        if (in_array('--migrate', $args, true)) {
+            self::runMigrations(new Database($config->databaseUrl));
+        }
+
+        $server = new Server();
+        $server->log = self::env('LOG_REQUESTS', '1') === '1';
+        // each worker process opens its own database connection (after the fork)
+        $app = null;
+        $server->use(static function (Request $r) use (&$app, $config) {
+            $app ??= new App($config, new Database($config->databaseUrl));
+            return $app->handle($r);
+        });
+        $server->listen($host, $port, onReady: static function (string $address) use ($workers, $config): void {
+            fwrite(STDERR, "blog: http://$address (" . ($workers > 1 ? "$workers workers, " : '')
+                . preg_replace('/:\/\/[^@]*@/', '://***@', $config->databaseUrl) . ")\n");
+        }, workers: $workers);
+        return 0;
+    }
+
+    private static function migrate(): int
+    {
+        self::runMigrations(new Database(Config::fromEnv()->databaseUrl));
+        return 0;
+    }
+
+    private static function runMigrations(Database $db): void
+    {
+        $ran = (new Migrator($db))->migrate();
+        echo $ran ? 'Migrated: ' . implode(', ', $ran) . "\n" : "Nothing to migrate.\n";
+        if (in_array('005_posts_full_text_search', $ran, true)) {
+            echo $db->fullText() ? "Search: SQLite FTS5\n" : "Search: LIKE (no FTS5 in this SQLite / PostgreSQL)\n";
+        }
+    }
+
+    private static function status(): int
+    {
+        foreach ((new Migrator(new Database(Config::fromEnv()->databaseUrl)))->status() as $name => $at) {
+            printf("%-40s %s\n", $name, $at ?? 'pending');
+        }
+        return 0;
+    }
+
+    private static function seed(): int
+    {
+        $db = new Database(Config::fromEnv()->databaseUrl);
+        $result = (new Seeder($db))->run(self::env('ADMIN_EMAIL', 'admin@example.com'), getenv('ADMIN_PASSWORD') ?: null);
+        if ($result === null) {
+            echo "The database already has posts: nothing seeded.\n";
+            return 0;
+        }
+        echo "Seeded {$result['posts']} posts and {$result['comments']} comments.\n";
+        echo "Admin: {$result['email']}" . ($result['generated'] ? " / password: {$result['password']} (generated: write it down)" : '') . "\n";
+        return 0;
+    }
+
+    private static function createUser(array $args): int
+    {
+        $email = $args[0] ?? '';
+        if ($email === '' || str_starts_with($email, '-')) {
+            return self::help(1, "user:create needs an e-mail address\n\n");
+        }
+        $password = getenv('BLOG_PASSWORD');
+        if ($password === false || $password === '') {
+            fwrite(STDERR, 'Password: ');
+            $password = trim((string)fgets(STDIN));
+        }
+        $users = new Users(new Database(Config::fromEnv()->databaseUrl));
+        $id = $users->save($email, $args[1] ?? 'Admin', $password);
+        echo "User #$id ($email) saved.\n";
+        return 0;
+    }
+
+    private static function health(array $args): int
+    {
+        $port = (int)self::option($args, 'port', self::env('PORT', '8080'));
+        $sock = @stream_socket_client("tcp://127.0.0.1:$port", $errno, $errstr, 3);
+        if ($sock === false) {
+            fwrite(STDERR, "health: cannot connect to port $port\n");
+            return 1;
+        }
+        fwrite($sock, "GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        $reply = (string)stream_get_contents($sock);
+        fclose($sock);
+        $ok = str_starts_with($reply, 'HTTP/1.1 200');
+        fwrite($ok ? STDOUT : STDERR, ($ok ? substr($reply, (int)strpos($reply, "\r\n\r\n") + 4) : "health: unhealthy\n"));
+        return $ok ? 0 : 1;
+    }
+}

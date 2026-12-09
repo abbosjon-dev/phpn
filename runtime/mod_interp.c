@@ -408,27 +408,8 @@ static void var_bind(Frame *f, Value name, Value *box) {
     f->nv++;
 }
 
-/* variables a compiled scope does not declare (made by extract(), or by interpreted code): the scope's variable
- * named "" holds them (name => reference) — CodeGen::collectScope() declares it in interpreter builds */
-static Value *dynvar(PhpnScope *sc, const char *name, size_t len, bool create) {
-    if (!sc || len == 0) return NULL;
-    for (int i = 0; i < sc->n; i++) {
-        if (sc->names[i][0]) continue;
-        Value *tab = sc->ptrs[i];
-        if (tab->t != T_ARRAY) {
-            if (!create) return NULL;
-            *tab = phpn_arr(4);
-        }
-        Value key = phpn_str(name, len);
-        Value *hit = phpn_arr_lookup(tab->a, key);
-        if (hit) return hit; /* a reference: phpn_arr_lookup() gives its box */
-        if (!create) return NULL;
-        Value *box = phpn_box();
-        phpn_arr_set(tab->a, key, phpn_mkref(box));
-        return box;
-    }
-    return NULL;
-}
+/* variables a compiled scope does not declare: runtime/stdlib.c phpn_scope_dynvar() */
+#define dynvar phpn_scope_dynvar
 
 /* makes `box` the variable `name` of a compiled scope (its table of variables it does not declare); false when the
  * scope cannot hold it */
@@ -5929,7 +5910,6 @@ void phpn_interp_init(void) {
     g_lnbase = (int)((unsigned)phpn_interp_file << PHPN_LOC_SHIFT);
     phpn_eval_hook = interp_eval;
     phpn_include_file_hook = include_file;
-    phpn_dynvar_hook = dynvar;
     phpn_func_hook = func_hook;
     phpn_class_const_hook = class_const_hook;
 }

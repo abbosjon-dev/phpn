@@ -1,0 +1,134 @@
+{
+  "nav": {
+    "home": "Home",
+    "search": "Search",
+    "rss": "RSS",
+    "admin": "Admin",
+    "login": "Log in",
+    "logout": "Log out",
+    "language": "Language"
+  },
+  "home": {
+    "tagline": "Notes on building and shipping software — served by one native binary.",
+    "empty": "No posts yet.",
+    "tags": "Topics",
+    "read_more": "Read more"
+  },
+  "post": {
+    "minutes": "{n} min read",
+    "comments": "{n} comment|{n} comments",
+    "by": "by {name}",
+    "draft": "Draft",
+    "updated": "Updated {date}",
+    "back": "All posts"
+  },
+  "pager": {
+    "newer": "← Newer",
+    "older": "Older →",
+    "page": "Page {page} of {pages}"
+  },
+  "tag": {
+    "title": "Posts tagged “{tag}”"
+  },
+  "search": {
+    "heading": "Search",
+    "title": "Search: {q}",
+    "placeholder": "Search posts…",
+    "button": "Search",
+    "results": "{n} result for “{q}”|{n} results for “{q}”",
+    "none": "Nothing found for “{q}”.",
+    "hint": "Type a word or two. Every word must appear; “compil” also finds “compiler”."
+  },
+  "comment": {
+    "heading": "Comments",
+    "none": "No comments yet. Be the first.",
+    "add": "Leave a comment",
+    "author": "Name",
+    "email": "E-mail (optional, not shown)",
+    "body": "Comment",
+    "hint": "Markdown works: **bold**, *italic*, `code`, [links](https://example.com).",
+    "submit": "Post comment",
+    "too_fast": "You are commenting too fast. Try again in {n} seconds.",
+    "errors": "Please fix the fields marked below."
+  },
+  "login": {
+    "title": "Log in",
+    "email": "E-mail",
+    "password": "Password",
+    "submit": "Log in",
+    "failed": "Wrong e-mail or password.",
+    "too_many": "Too many attempts. Try again in {n} minutes.",
+    "welcome": "Welcome back, {name}!"
+  },
+  "admin": {
+    "title": "Posts",
+    "new_post": "New post",
+    "edit_title": "Edit: {title}",
+    "col_title": "Title",
+    "col_status": "Status",
+    "col_date": "Date",
+    "col_comments": "Comments",
+    "published_label": "Published",
+    "draft": "Draft",
+    "edit": "Edit",
+    "view": "View",
+    "delete": "Delete",
+    "confirm_delete": "Delete this post and its comments?",
+    "confirm_delete_comment": "Delete this comment?",
+    "recent_comments": "Recent comments",
+    "no_comments": "No comments yet.",
+    "on_post": "on {title}",
+    "title_field": "Title",
+    "slug": "URL name",
+    "slug_hint": "Leave empty to make it from the title.",
+    "tags": "Tags",
+    "tags_hint": "Separated by commas.",
+    "body": "Text (Markdown)",
+    "preview": "Preview",
+    "publish": "Published (visible to everyone)",
+    "save": "Save",
+    "cancel": "Back to posts",
+    "saved": "Saved “{title}”.",
+    "published": "Published “{title}”.",
+    "deleted": "Deleted “{title}”.",
+    "comment_deleted": "Comment deleted."
+  },
+  "field": {
+    "title": "Title",
+    "slug": "URL name",
+    "body": "Text",
+    "tags": "Tags",
+    "author": "Name",
+    "email": "E-mail"
+  },
+  "validation": {
+    "required": "{field} is required.",
+    "min": "{field} needs at least {n} characters.",
+    "max": "{field} can have at most {n} characters.",
+    "email": "{field} is not a valid e-mail address.",
+    "slug": "{field} may only contain a-z, 0-9 and dashes.",
+    "taken": "This {field} is already used by another post."
+  },
+  "error": {
+    "title": "Error {status}",
+    "not_found": "This page does not exist.",
+    "method": "This method is not allowed here.",
+    "csrf": "The form has expired or did not come from this site. Reload the page and try again.",
+    "login_required": "Please log in.",
+    "server": "Something went wrong on our side.",
+    "home": "Go to the home page"
+  },
+  "feed": {
+    "description": "The newest posts of {title}"
+  },
+  "footer": {
+    "built": "PHP compiled to one native binary with phpn."
+  },
+  "date": {
+    "format": "{month} {day}, {year}"
+  },
+  "month": {
+    "1": "Jan", "2": "Feb", "3": "Mar", "4": "Apr", "5": "May", "6": "Jun",
+    "7": "Jul", "8": "Aug", "9": "Sep", "10": "Oct", "11": "Nov", "12": "Dec"
+  }
+}
