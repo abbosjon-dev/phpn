@@ -186,7 +186,7 @@ final class Driver
         'stream_filter' => ['title' => 'stream filters', 'detect' => '/\\b(stream_filter_\\w+|stream_bucket_\\w+|php_user_filter|stream_get_filters)\\b/',
             'lib' => ['lib/stream_filter.php']],
         'weak' => ['title' => 'WeakMap / WeakReference', 'detect' => '/\\bWeak(Map|Reference)\\b/', 'lib' => ['lib/weak.php']],
-        'fiber' => ['title' => 'Fiber (getCurrent() only)', 'detect' => '/\\bFiber(Error)?\\b/', 'lib' => ['lib/fiber.php']],
+        'fiber' => ['title' => 'Fiber', 'detect' => '/\\bFiber(Error)?\\b/', 'lib' => ['lib/fiber.php']],
         'reflection' => ['title' => 'Reflection (subset)', 'detect' => '/\\bReflection(Class|Object|Property|Exception|Reference|Function|Parameter|Method|NamedType|UnionType|Type|Attribute)\\b/', 'lib' => ['lib/reflection.php']],
         'serialize' => ['title' => 'unserialize()', 'detect' => '/\\bunserialize\\s*\\(/', 'lib' => ['lib/serialize.php']],
         'tpl' => ['title' => 'template modifiers', 'detect' => '/\\b__tpl_(m_\\w+|e)\\s*\\(/', 'lib' => ['lib/tpl.php'], 'requires' => ['url']],
@@ -1252,8 +1252,8 @@ final class Driver
     }
 
     /**
-     * web: 'asyncify' when the program can block (UI loop, http()/WebSocket, generators — emscripten fibers — and
-     * the eval() interpreter, which can run generators),
+     * web: 'asyncify' when the program can block (UI loop, http()/WebSocket, generators and Fiber — emscripten
+     * fibers — and the eval() interpreter, which can run generators),
      * otherwise 'none'; --jspi / PHPN_WEB_ASYNC=jspi selects JSPI, PHPN_WEB_ASYNC=asyncify forces ASYNCIFY.
      */
     private function webAsyncMode(string $c, bool $jspi = true): string
@@ -1267,7 +1267,7 @@ final class Driver
         }
         // (the eval() interpreter runs generators made at run time)
         $blocks = $this->useUi || isset($this->modules['fetch_web']) || isset($this->modules['push_client']) || str_contains($c, 'phpn_gen_new(')
-            || isset($this->modules['interp']);
+            || isset($this->modules['interp']) || isset($this->modules['fiber']);
         return $blocks ? 'asyncify' : 'none';
     }
 

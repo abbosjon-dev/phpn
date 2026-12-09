@@ -318,6 +318,7 @@ typedef struct PGen {
     const struct PFnInfo_ *fi; /* for stack traces: the generator function */
 #ifdef __EMSCRIPTEN__
     void *fiber, *caller_fiber; /* emscripten_fiber_t: WebAssembly has no stack switching in assembly */
+    unsigned async_size;        /* the size of the ASYNCIFY buffer after each of them (a Fiber's is larger) */
 #endif
 } PGen;
 extern PGen *phpn_cur_gen;

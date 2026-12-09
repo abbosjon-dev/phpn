@@ -105,6 +105,10 @@ EMSCRIPTEN_KEEPALIVE void phpn_gen_jspi_start(PGen *g) {
 #include <emscripten/fiber.h>
 #include <emscripten/stack.h>
 #define ASYNC_STACK_SIZE (64 * 1024)
+/* a Fiber's: the locals of every wasm frame between the fiber's entry and its Fiber::suspend() are unwound into it,
+ * and fibers suspend from deeper in a call chain than generators yield (a garbage collection then unwinds into
+ * emscripten's own -sASYNCIFY_STACK_SIZE buffer, which keeps the depth to about 1500 PHP calls) */
+#define FIBER_ASYNC_SIZE (256 * 1024)
 #else
 #error "phpn generators are not supported on this architecture yet"
 #endif
@@ -125,7 +129,7 @@ static __attribute__((noinline)) void gen_switch_out(PGen *g) {
 static void gen_switch_in(PGen *g) {
     g->caller_sp = (void *)emscripten_stack_get_current();
     emscripten_fiber_init_from_current_context((emscripten_fiber_t *)g->caller_fiber,
-        (char *)g->caller_fiber + sizeof(emscripten_fiber_t), ASYNC_STACK_SIZE);
+        (char *)g->caller_fiber + sizeof(emscripten_fiber_t), g->async_size);
     emscripten_fiber_swap((emscripten_fiber_t *)g->caller_fiber, (emscripten_fiber_t *)g->fiber);
 }
 static void gen_switch_out(PGen *g) {
@@ -247,6 +251,7 @@ Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PC
     g->sp = g->stack_top;
 #elif defined(__EMSCRIPTEN__)
     /* fiber struct + asyncify buffer in one malloc block (not scanned: the spilled pointers live on the C stack) */
+    g->async_size = ASYNC_STACK_SIZE;
     g->fiber = malloc(sizeof(emscripten_fiber_t) + ASYNC_STACK_SIZE);
     g->caller_fiber = malloc(sizeof(emscripten_fiber_t) + ASYNC_STACK_SIZE);
     emscripten_fiber_init((emscripten_fiber_t *)g->fiber, gen_entry, NULL, g->stack, GEN_STACK_SIZE,
@@ -570,8 +575,16 @@ PHPN_BUILTIN(__phpn_fiber) {
         g->state = GEN_NEW;
         g->stack = phpn_alloc_atomic(FIBER_STACK_SIZE);
         g->stack_top = (char *)(((uintptr_t)(g->stack + FIBER_STACK_SIZE)) & ~(uintptr_t)15);
-#if defined(__EMSCRIPTEN__)
-        fiber_error("Fibers are not supported in WebAssembly builds");
+#if defined(__EMSCRIPTEN__) && defined(PHPN_WEB_JSPI)
+        g->sp = g->stack_top; /* its body starts in its own JSPI-suspendable call, as a generator's */
+#elif defined(__EMSCRIPTEN__)
+        /* an emscripten fiber, as a generator (phpn_gen_new()): freed with the PGen by the GC (scan_suspended_gens()) */
+        g->async_size = FIBER_ASYNC_SIZE;
+        g->fiber = malloc(sizeof(emscripten_fiber_t) + FIBER_ASYNC_SIZE);
+        g->caller_fiber = malloc(sizeof(emscripten_fiber_t) + FIBER_ASYNC_SIZE);
+        emscripten_fiber_init((emscripten_fiber_t *)g->fiber, gen_entry, NULL, g->stack, FIBER_STACK_SIZE,
+            (char *)g->fiber + sizeof(emscripten_fiber_t), FIBER_ASYNC_SIZE);
+        g->sp = g->stack_top;
 #elif defined(__x86_64__) && defined(_WIN32)
         void **sp = (void **)g->stack_top;
         for (int i = 0; i < 5; i++) *--sp = NULL;
