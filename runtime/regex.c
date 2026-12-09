@@ -779,7 +779,7 @@ PHPN_BUILTIN(preg_grep) {
 /* preg_replace_callback_array(array $map, string|array $subject, int $limit = -1): each pattern => callback in order */
 PHPN_BUILTIN(preg_replace_callback_array) {
     (void)self_;
-    if (argv[0].t != T_ARRAY) phpn_throwf(&cls_TypeError, "preg_replace_callback_array(): Argument #1 ($pattern) must be of type array, %s given", phpn_type_name(argv[0]));
+    if (argv[0].t != T_ARRAY) phpn_throwf(&cls_TypeError, "preg_replace_callback_array(): Argument #1 ($pattern) must be of type array, %s given", phpn_value_name(argv[0]));
     int64_t limit = argc > 2 && argv[2].t != T_NULL ? phpn_to_int(argv[2]) : -1;
     preg_count = 0;
     preg_cb_flags = argc > 4 ? phpn_to_int(argv[4]) : 0;

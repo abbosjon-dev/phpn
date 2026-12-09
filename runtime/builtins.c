@@ -18,7 +18,7 @@
 
 static Value require_array(Value v, const char *fn, int n) {
     if (v.t != T_ARRAY)
-        phpn_throwf(&cls_TypeError, "%s(): Argument #%d must be of type array, %s given", fn, n, phpn_type_name(v));
+        phpn_throwf(&cls_TypeError, "%s(): Argument #%d must be of type array, %s given", fn, n, phpn_value_name(v));
     return v;
 }
 #define ARR(i, fn) phpn_arr_plain(require_array(argv[i], fn, (i) + 1).a)
@@ -286,7 +286,7 @@ PHPN_BUILTIN(str_split) {
 PHPN_BUILTIN(explode) {
     (void)self_;
     Value d = S(ARG(0)), s = S(ARG(1));
-    if (d.len == 0) phpn_throwf(&cls_ValueError, "explode(): Argument #1 ($separator) cannot be empty");
+    if (d.len == 0) phpn_throwf(&cls_ValueError, "explode(): Argument #1 ($separator) must not be empty, use str_split() to split a string into characters");
     int64_t limit = HAS(2) ? phpn_to_int(ARG(2)) : INT64_MAX;
     if (limit == 0) limit = 1;
     if (d.len == 1 && limit == INT64_MAX) {
@@ -327,7 +327,12 @@ PHPN_BUILTIN(implode) {
     if (argc == 1) { glue = phpn_str("", 0); arr = ARG(0); }
     else if (ARG(0).t == T_ARRAY) { arr = ARG(0); glue = S(ARG(1)); }
     else { glue = S(ARG(0)); arr = ARG(1); }
-    if (arr.t != T_ARRAY) phpn_throwf(&cls_TypeError, "implode(): Argument #2 ($array) must be of type ?array, %s given", phpn_type_name(arr));
+    if (argc == 1 && arr.t != T_ARRAY && arr.t != T_STRING)
+        phpn_throwf(&cls_TypeError, "implode(): Argument #1 ($array) must be of type array, %s given", phpn_value_name(arr));
+    if (arr.t == T_NULL || (argc == 1 && arr.t != T_ARRAY))
+        phpn_throwf(&cls_TypeError, "implode(): If argument #1 ($separator) is of type string, argument #2 ($array) must be of type array, %s given",
+                    argc == 1 ? "null" : phpn_value_name(arr));
+    if (arr.t != T_ARRAY) phpn_throwf(&cls_TypeError, "implode(): Argument #2 ($array) must be of type ?array, %s given", phpn_value_name(arr));
     {
         size_t total = 0;
         uint32_t cnt = 0;
@@ -635,7 +640,7 @@ PHPN_BUILTIN(round) {
         mode = 0;
         for (int i = 0; name.t == T_STRING && i < 8; i++)
             if (strlen(cases[i]) == name.len && memcmp(cases[i], name.s->data, name.len) == 0) mode = i + 1;
-        if (!mode) phpn_throwf(&cls_TypeError, "round(): Argument #3 ($mode) must be of type RoundingMode|int, %s given", phpn_type_name(ARG(2)));
+        if (!mode) phpn_throwf(&cls_TypeError, "round(): Argument #3 ($mode) must be of type RoundingMode|int, %s given", phpn_value_name(ARG(2)));
     } else if (argc > 2) {
         int64_t m = phpn_to_int(ARG(2));
         if (m < ROUND_HALF_UP || m > ROUND_AWAY_FROM_ZERO)
@@ -688,7 +693,7 @@ static Value minmax(int argc, Value *argv, int dir, const char *fn) {
     Value best = PHPN_NULL;
     bool have = false;
     if (argc == 1) {
-        if (ARG(0).t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($value) must be of type array, %s given", fn, phpn_type_name(ARG(0)));
+        if (ARG(0).t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($value) must be of type array, %s given", fn, phpn_value_name(ARG(0)));
         if (ARG(0).a->count == 0) phpn_throwf(&cls_ValueError, "%s(): Argument #1 ($value) must contain at least one element", fn);
         FOREACH(ARG(0).a, e) {
             if (!have || phpn_cmp(phpn_deref(e->val), best) * dir > 0) { best = e->val; have = true; }
@@ -869,7 +874,7 @@ PHPN_BUILTIN(is_object) { (void)self_; (void)argc; return phpn_bool(ARG(0).t == 
 PHPN_BUILTIN(get_class) {
     (void)self_; (void)argc;
     if (ARG(0).t == T_CLOSURE) return phpn_str("Closure", 7);
-    if (ARG(0).t != T_OBJECT) phpn_throwf(&cls_TypeError, "get_class(): Argument #1 ($object) must be of type object, %s given", phpn_type_name(ARG(0)));
+    if (ARG(0).t != T_OBJECT) phpn_throwf(&cls_TypeError, "get_class(): Argument #1 ($object) must be of type object, %s given", phpn_value_name(ARG(0)));
     return phpn_str_cstr(ARG(0).o->cls->name);
 }
 
@@ -1028,7 +1033,7 @@ static void gov_cb(void *ctx, Value key, Value val, int vis, PClass *decl) {
 }
 
 Value phpn_get_object_vars(Value obj, PClass *scope) {
-    if (obj.t != T_OBJECT) phpn_throwf(&cls_TypeError, "get_object_vars(): Argument #1 ($object) must be of type object, %s given", phpn_type_name(obj));
+    if (obj.t != T_OBJECT) phpn_throwf(&cls_TypeError, "get_object_vars(): Argument #1 ($object) must be of type object, %s given", phpn_value_name(obj));
     Value r = phpn_arr(8);
     phpn_obj_props_each(obj, scope, false, gov_cb, &r);
     return r;
@@ -1076,7 +1081,7 @@ PHPN_BUILTIN(count) {
         const PMethodInfo *m = phpn_find_method(v.o->cls, "count", 5);
         if (m) return phpn_int(phpn_to_int(m->fn(v, v.o->cls, 0, NULL)));
     }
-    if (v.t != T_ARRAY) phpn_throwf(&cls_TypeError, "count(): Argument #1 ($value) must be of type Countable|array, %s given", phpn_type_name(v));
+    if (v.t != T_ARRAY) phpn_throwf(&cls_TypeError, "count(): Argument #1 ($value) must be of type Countable|array, %s given", phpn_value_name(v));
     if (HAS(1) && phpn_to_int(ARG(1)) == 1) {
         int64_t n = 0;
         FOREACH(v.a, e) { n++; if (e->val.t == T_ARRAY) { Value a[2] = {e->val, phpn_int(1)}; n += phpn_b_count(NULL, 2, a).i; } }
@@ -1125,6 +1130,8 @@ PHPN_BUILTIN(array_search) {
 PHPN_BUILTIN(array_key_exists) {
     (void)self_; (void)argc;
     PArr *a = ARR(1, "array_key_exists");
+    if (ARG(0).t == T_NULL)
+        phpn_error(8192, "Using null as the key parameter for array_key_exists() is deprecated, use an empty string instead");
     return phpn_bool(phpn_arr_lookup(a, phpn_key_norm(ARG(0))) != NULL);
 }
 
@@ -1150,19 +1157,30 @@ PHPN_BUILTIN(array_is_list) {
     return phpn_bool(true);
 }
 
-PHPN_BUILTIN(array_sum) {
-    (void)self_; (void)argc;
-    Value s = phpn_int(0);
-    FOREACH(ARR(0, "array_sum"), e) s = phpn_add(s, e->val.t == T_ARRAY ? phpn_int(0) : e->val);
+/* array_sum / array_product: an entry that is not a number is skipped with a warning (a non-numeric string counts
+ * as 0, a resource as its id), as PHP does for compatibility instead of a TypeError */
+static Value binop_entries(PArr *a, bool mul, const char *fn) {
+    Value s = phpn_int(mul ? 1 : 0);
+    FOREACH(a, e) {
+        Value v = phpn_deref(e->val);
+        bool bad = false;
+        if (v.t == T_ARRAY || v.t == T_OBJECT || v.t == T_CLOSURE) {
+            phpn_warn("%s(): %s is not supported on type %s", fn, mul ? "Multiplication" : "Addition",
+                      v.t == T_OBJECT ? v.o->cls->name : phpn_type_name(v));
+            continue;
+        }
+        if (v.t == T_RESOURCE) { v = phpn_int(v.r->id); bad = true; }
+        else if (v.t == T_STRING) {
+            int64_t iv; double dv; bool tr;
+            if (!phpn_numeric(v.s->data, v.len, &iv, &dv, &tr)) { v = phpn_int(0); bad = true; }
+        }
+        s = mul ? phpn_mul(s, v) : phpn_add(s, v);
+        if (bad) phpn_warn("%s(): %s is not supported on type %s", fn, mul ? "Multiplication" : "Addition", e->val.t == T_RESOURCE ? "resource" : "string");
+    }
     return s;
 }
-
-PHPN_BUILTIN(array_product) {
-    (void)self_; (void)argc;
-    Value s = phpn_int(1);
-    FOREACH(ARR(0, "array_product"), e) s = phpn_mul(s, e->val);
-    return s;
-}
+PHPN_BUILTIN(array_sum) { (void)self_; (void)argc; return binop_entries(ARR(0, "array_sum"), false, "array_sum"); }
+PHPN_BUILTIN(array_product) { (void)self_; (void)argc; return binop_entries(ARR(0, "array_product"), true, "array_product"); }
 
 PHPN_BUILTIN(array_reverse) {
     (void)self_;
@@ -1212,33 +1230,151 @@ PHPN_BUILTIN(array_slice) {
     return r;
 }
 
+/* range() follows PHP 8.3's rules. An input is classified as R_LONG, R_DOUBLE, R_STRING (a non-numeric string: its
+ * first byte) or R_DIGIT (a one-byte numeric string: a character or a number, depending on the other input);
+ * 0 means an exception was thrown */
+enum { R_LONG = 1, R_DOUBLE, R_STRING, R_DIGIT };
+static int range_input(Value v, int argn, int64_t *l, double *d) {
+    static const char *names[] = {"", "start", "end"};
+    switch (v.t) {
+    case T_INT: *l = v.i; *d = (double)v.i; return R_LONG;
+    case T_FLOAT:
+        *d = v.f;
+    check_double:
+        if (isinf(*d)) phpn_throwf(&cls_ValueError, "range(): Argument #%d ($%s) must be a finite number, INF provided", argn, names[argn]);
+        if (isnan(*d)) phpn_throwf(&cls_ValueError, "range(): Argument #%d ($%s) must be a finite number, NAN provided", argn, names[argn]);
+        return R_DOUBLE;
+    case T_STRING: {
+        if (v.len == 0) {
+            phpn_warn("range(): Argument #%d ($%s) must not be empty, casted to 0", argn, names[argn]);
+            *l = 0; *d = 0;
+            return R_LONG;
+        }
+        int64_t iv; double dv; bool tr;
+        int t = phpn_numeric(v.s->data, v.len, &iv, &dv, &tr);
+        if (t && !tr) {
+            if (t == T_FLOAT) { *d = dv; goto check_double; }
+            *l = iv; *d = (double)iv;
+            return v.len == 1 ? R_DIGIT : R_LONG;
+        }
+        if (v.len != 1) phpn_warn("range(): Argument #%d ($%s) must be a single byte, subsequent bytes are ignored", argn, names[argn]);
+        *l = 0; *d = 0;
+        return R_STRING;
+    }
+    default:
+        *l = phpn_to_int(v); *d = (double)*l;
+        return R_LONG;
+    }
+}
+
 PHPN_BUILTIN(range) {
     (void)self_;
-    Value a = ARG(0), b = ARG(1);
+    Value us = ARG(0), ue = ARG(1);
+    bool step_is_double = false, step_neg = false;
+    double step_d = 1.0;
+    int64_t step = 1;
+    if (HAS(2)) {
+        Value st = ARG(2);
+        if (st.t == T_STRING) st = phpn_to_number(st, "range", PHPN_NULL, true);
+        if (st.t == T_FLOAT) {
+            step_d = st.f;
+            if (isinf(step_d)) phpn_throwf(&cls_ValueError, "range(): Argument #3 ($step) must be a finite number, INF provided");
+            if (isnan(step_d)) phpn_throwf(&cls_ValueError, "range(): Argument #3 ($step) must be a finite number, NAN provided");
+            if (step_d < 0) { step_neg = true; step_d = -step_d; }
+            step = step_d >= 9.2233720368547758e18 ? 0 : (int64_t)step_d;
+            if ((double)step != step_d) step_is_double = true;
+        } else {
+            step = phpn_to_int(st);
+            if (step < 0) {
+                if (step == INT64_MIN) phpn_throwf(&cls_ValueError, "range(): Argument #3 ($step) must be greater than %lld", (long long)step);
+                step_neg = true;
+                step = -step;
+            }
+            step_d = (double)step;
+        }
+        if (step_d == 0.0) phpn_throwf(&cls_ValueError, "range(): Argument #3 ($step) cannot be 0");
+    }
+    int64_t sl, el; double sd, ed;
+    int stt = range_input(us, 1, &sl, &sd), ett = range_input(ue, 2, &el, &ed);
     Value r = phpn_arr(16);
-    if (a.t == T_STRING && b.t == T_STRING && a.len == 1 && b.len == 1 &&
-        !isdigit((unsigned char)a.s->data[0]) && !isdigit((unsigned char)b.s->data[0])) {
-        int s = (unsigned char)a.s->data[0], e = (unsigned char)b.s->data[0];
-        int step = HAS(2) ? (int)llabs(phpn_to_int(ARG(2))) : 1;
-        if (step == 0) step = 1;
-        if (s <= e) for (int c = s; c <= e; c += step) { char ch = (char)c; phpn_arr_push(r.a, phpn_str(&ch, 1)); }
-        else for (int c = s; c >= e; c -= step) { char ch = (char)c; phpn_arr_push(r.a, phpn_str(&ch, 1)); }
+    if (stt >= R_STRING || ett >= R_STRING) {
+        if (stt < R_STRING || ett < R_STRING) {
+            if (stt < R_STRING) {
+                if (ett != R_DIGIT) phpn_warn("range(): Argument #1 ($start) must be a single byte string if argument #2 ($end) is a single byte string, argument #2 ($end) converted to 0");
+                ett = R_LONG;
+            } else {
+                if (stt != R_DIGIT) phpn_warn("range(): Argument #2 ($end) must be a single byte string if argument #1 ($start) is a single byte string, argument #1 ($start) converted to 0");
+                stt = R_LONG;
+            }
+            goto numeric;
+        }
+        if (step_is_double) {
+            if (stt == R_STRING || ett == R_STRING)
+                phpn_warn("range(): Argument #3 ($step) must be of type int when generating an array of characters, inputs converted to 0");
+            stt = ett = R_LONG;
+            goto numeric;
+        }
+        int lo = (unsigned char)us.s->data[0], hi = (unsigned char)ue.s->data[0];
+        if (lo > hi) {
+            if (lo - hi < step) goto boundary;
+            for (; lo >= hi; lo -= (int)step) { char ch = (char)lo; phpn_arr_push(r.a, phpn_str(&ch, 1)); }
+        } else if (hi > lo) {
+            if (step_neg) goto negative;
+            if (hi - lo < step) goto boundary;
+            for (; lo <= hi; lo += (int)step) { char ch = (char)lo; phpn_arr_push(r.a, phpn_str(&ch, 1)); }
+        } else {
+            char ch = (char)lo;
+            phpn_arr_push(r.a, phpn_str(&ch, 1));
+        }
         return r;
     }
-    Value sa = phpn_to_number(a, "range", PHPN_NULL, true), sb = phpn_to_number(b, "range", PHPN_NULL, true);
-    Value st = HAS(2) ? phpn_to_number(ARG(2), "range", PHPN_NULL, true) : phpn_int(1);
-    if (sa.t == T_INT && sb.t == T_INT && st.t == T_INT) {
-        int64_t step = st.i < 0 ? -st.i : st.i;
-        if (step == 0) phpn_throwf(&cls_ValueError, "range(): Argument #3 ($step) cannot be 0");
-        if (sa.i <= sb.i) for (int64_t i = sa.i; i <= sb.i; i += step) { phpn_arr_push(r.a, phpn_int(i)); if (i > INT64_MAX - step) break; }
-        else for (int64_t i = sa.i; i >= sb.i; i -= step) { phpn_arr_push(r.a, phpn_int(i)); if (i < INT64_MIN + step) break; }
+numeric:
+    if (stt == R_DOUBLE || ett == R_DOUBLE || step_is_double) {
+        if (stt != R_DOUBLE && ett != R_DOUBLE && stt == R_LONG && ett == R_LONG) { sd = (double)sl; ed = (double)el; }
+        if (sd > ed) {
+            if (sd - ed < step_d) goto boundary;
+            double sz = (sd - ed) / step_d + 1;
+            if (sz >= 1073741824.0)
+                phpn_throwf(&cls_ValueError, "The supplied range exceeds the maximum array size by %.1f elements: start=%.1f, end=%.1f, step=%.1f. Max size: %.0f", sz - 1073741824.0, ed, sd, step_d, 1073741824.0);
+            uint32_t size = (uint32_t)round(sz);
+            double el_ = sd;
+            for (uint32_t i = 0; i < size && el_ >= ed; ++i, el_ = sd - (i * step_d)) phpn_arr_push(r.a, phpn_float(el_));
+        } else if (ed > sd) {
+            if (step_neg) goto negative;
+            if (ed - sd < step_d) goto boundary;
+            double sz = (ed - sd) / step_d + 1;
+            if (sz >= 1073741824.0)
+                phpn_throwf(&cls_ValueError, "The supplied range exceeds the maximum array size by %.1f elements: start=%.1f, end=%.1f, step=%.1f. Max size: %.0f", sz - 1073741824.0, sd, ed, step_d, 1073741824.0);
+            uint32_t size = (uint32_t)round(sz);
+            double el_ = sd;
+            for (uint32_t i = 0; i < size && el_ <= ed; ++i, el_ = sd + (i * step_d)) phpn_arr_push(r.a, phpn_float(el_));
+        } else phpn_arr_push(r.a, phpn_float(sd));
         return r;
     }
-    double s = phpn_to_float(sa), e = phpn_to_float(sb), step = fabs(phpn_to_float(st));
-    if (step == 0) phpn_throwf(&cls_ValueError, "range(): Argument #3 ($step) cannot be 0");
-    int64_t cnt = (int64_t)floor(fabs(e - s) / step + 1e-9);
-    for (int64_t i = 0; i <= cnt; i++) phpn_arr_push(r.a, phpn_float(s <= e ? s + i * step : s - i * step));
-    return r;
+    {
+        uint64_t ustep = (uint64_t)step;
+        if (sl > el) {
+            if ((uint64_t)sl - (uint64_t)el < ustep) goto boundary;
+            uint64_t cs = ((uint64_t)sl - (uint64_t)el) / ustep;
+            if (cs >= 1073741824ULL - 1)
+                phpn_throwf(&cls_ValueError, "The supplied range exceeds the maximum array size by %llu elements: start=%lld, end=%lld, step=%lld. Calculated size: %llu. Maximum size: %llu.",
+                            (unsigned long long)(cs - (1073741824ULL - 1)), (long long)el, (long long)sl, (long long)ustep, (unsigned long long)cs, 1073741824ULL);
+            for (uint64_t i = 0; i <= cs; ++i) phpn_arr_push(r.a, phpn_int((int64_t)((uint64_t)sl - i * ustep)));
+        } else if (el > sl) {
+            if (step_neg) goto negative;
+            if ((uint64_t)el - (uint64_t)sl < ustep) goto boundary;
+            uint64_t cs = ((uint64_t)el - (uint64_t)sl) / ustep;
+            if (cs >= 1073741824ULL - 1)
+                phpn_throwf(&cls_ValueError, "The supplied range exceeds the maximum array size by %llu elements: start=%lld, end=%lld, step=%lld. Calculated size: %llu. Maximum size: %llu.",
+                            (unsigned long long)(cs - (1073741824ULL - 1)), (long long)sl, (long long)el, (long long)ustep, (unsigned long long)cs, 1073741824ULL);
+            for (uint64_t i = 0; i <= cs; ++i) phpn_arr_push(r.a, phpn_int((int64_t)((uint64_t)sl + i * ustep)));
+        } else phpn_arr_push(r.a, phpn_int(sl));
+        return r;
+    }
+negative:
+    phpn_throwf(&cls_ValueError, "range(): Argument #3 ($step) must be greater than 0 for increasing ranges");
+boundary:
+    phpn_throwf(&cls_ValueError, "range(): Argument #3 ($step) must be less than the range spanned by argument #1 ($start) and argument #2 ($end)");
 }
 
 PHPN_BUILTIN(array_map) {
@@ -1343,6 +1479,7 @@ PHPN_BUILTIN(array_fill) {
     (void)self_; (void)argc;
     int64_t start = phpn_to_int(ARG(0)), n = phpn_to_int(ARG(1));
     if (n < 0) phpn_throwf(&cls_ValueError, "array_fill(): Argument #2 ($count) must be greater than or equal to 0");
+    if (n > 2147483647) phpn_throwf(&cls_ValueError, "array_fill(): Argument #2 ($count) is too large");
     Value r = phpn_arr((uint32_t)(n ? n : 8));
     for (int64_t i = 0; i < n; i++) phpn_arr_set(r.a, phpn_int(start + i), phpn_copy(ARG(2)));
     return r;
@@ -1364,7 +1501,9 @@ PHPN_BUILTIN(array_combine) {
     uint32_t j = 0;
     FOREACH(k, e) {
         while ((v->e[j].key.t == T_UNDEF)) j++;
-        phpn_arr_set(r.a, e->val, phpn_copy(phpn_deref(v->e[j++].val)));
+        Value kv = phpn_deref(e->val); /* a key that is not an int is used as a string (a resource as "Resource id #1") */
+        if (kv.t != T_INT) kv = phpn_key_norm(phpn_to_str(kv));
+        phpn_arr_set(r.a, kv, phpn_copy(phpn_deref(v->e[j++].val)));
     }
     return r;
 }
@@ -1385,18 +1524,31 @@ PHPN_BUILTIN(array_chunk) {
     return r;
 }
 
+bool phpn_prop_column(Value obj, const char *name, uint32_t len, Value *out); /* object.c */
+static bool column_fetch(Value row, Value col, Value *out) {
+    if (row.t == T_ARRAY) {
+        Value *p = phpn_arr_lookup(row.a, phpn_key_norm(col));
+        if (!p) return false;
+        *out = phpn_copy(phpn_deref(*p));
+        return true;
+    }
+    if (row.t != T_OBJECT) return false;
+    Value n = phpn_to_str(col);
+    return phpn_prop_column(row, n.s->data, (uint32_t)n.len, out);
+}
+
 PHPN_BUILTIN(array_column) {
     (void)self_;
     PArr *a = ARR(0, "array_column");
     Value r = phpn_arr(a->count);
     FOREACH(a, e) {
-        if (e->val.t != T_ARRAY) continue;
-        Value v;
-        if (ARG(1).t == T_NULL) v = phpn_copy(phpn_deref(e->val));
-        else { Value *p = phpn_arr_lookup(e->val.a, phpn_key_norm(ARG(1))); if (!p) continue; v = phpn_copy(*p); }
+        Value row = phpn_deref(e->val), v;
+        if (row.t != T_ARRAY && row.t != T_OBJECT) continue;
+        if (ARG(1).t == T_NULL) v = phpn_copy(row);
+        else if (!column_fetch(row, ARG(1), &v)) continue;
         if (HAS(2) && ARG(2).t != T_NULL) {
-            Value *k = phpn_arr_lookup(e->val.a, phpn_key_norm(ARG(2)));
-            if (k) { phpn_arr_set(r.a, *k, v); continue; }
+            Value k;
+            if (column_fetch(row, ARG(2), &k) && (k.t == T_INT || k.t == T_STRING)) { phpn_arr_set(r.a, phpn_key_norm(k), v); continue; }
         }
         phpn_arr_push(r.a, v);
     }
@@ -1488,7 +1640,7 @@ static void msort_int(PEntry *v, PEntry *tmp, uint32_t n, bool by_key, bool rev)
 #undef SORT_GT
 
 static void do_sort(Value *ref, const char *fn, SortCtx c, bool keep_keys) {
-    if (ref->t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($array) must be of type array, %s given", fn, phpn_type_name(*ref));
+    if (ref->t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($array) must be of type array, %s given", fn, phpn_value_name(*ref));
     PArr *a = ref->a;
     uint32_t n = a->count;
     PEntry *v = phpn_alloc(sizeof(PEntry) * (n ? n : 1));
@@ -1553,7 +1705,7 @@ PHPN_BUILTIN_REF(shuffle) {
 
 static void ref_array(Value *ref, const char *fn) {
     if (ref->t == T_NULL) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($array) must be of type array, null given", fn);
-    if (ref->t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($array) must be of type array, %s given", fn, phpn_type_name(*ref));
+    if (ref->t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($array) must be of type array, %s given", fn, phpn_value_name(*ref));
     phpn_sep(ref);
 }
 

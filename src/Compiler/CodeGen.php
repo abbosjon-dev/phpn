@@ -27,6 +27,7 @@ final class Scope
     public string $retDisplay = '';
     public bool $retStrict = false;
     public bool $retVoid = false;
+    public bool $retNullable = false;
     public bool $retNever = false;
     public bool $isGenerator = false;
     /** type inference: typed locals (name => 'i'|'f'|'n') and the analyzer */
@@ -39,6 +40,8 @@ final class Scope
     public ?array $argvParams = null;
     /** a closure created outside a class: the class scope for visibility is self_->scope (set by Closure::bind) */
     public bool $dynScope = false;
+    /** variables the scope reads but never assigns in any way (reading one warns "Undefined variable") */
+    public array $undef = [];
     /** goto: label => try depth; label => forward gotos waiting for it ([out index, tryStack, node]) */
     public array $labels = [];
     public array $pendingGotos = [];
@@ -172,6 +175,11 @@ final class CodeGen
      * keep code paths for extensions phpn does not have behind extension_loaded()/function_exists() checks
      */
     public array $lenientFiles = [];
+    /**
+     * PHPN_LATE_ERRORS=1: an expression that names something missing (an undefined constant, class or function, too
+     * few arguments, ...) throws Error when it runs, as in PHP, instead of failing the build (see LATE_ERRORS)
+     */
+    public bool $lateErrors = false;
     /** @var string[] package methods compiled as stubs that throw Error ("Class::method(): reason") */
     public array $stubbed = [];
 
@@ -195,6 +203,7 @@ final class CodeGen
         foreach ($this->units as $u) {
             $this->hoist([new A\If_(new A\BoolLit(true), $u->stmts, [], null)]);
         }
+        $diags = $this->compileDiagnostics($program); // before buildAllClasses() copies trait methods into classes
         $this->buildAllClasses();
 
         $this->prepassRefs($program);
@@ -202,17 +211,23 @@ final class CodeGen
             $this->prepassRefs($ci->decl->methods);
         }
         // main (global) scope
-        $mainBody = $this->withTypeRetry('main', function () use ($program): array {
+        $mainBody = $this->withTypeRetry('main', function () use ($program, $diags): array {
             $this->scope = new Scope('main', 'main');
             $info = $this->collectScope($program);
             foreach ($info['vars'] as $name => $_) {
                 $this->bindGlobal($name, true);
+            }
+            if (!$this->units) { // included files share the global scope
+                $this->scope->undef = $this->undefinedReads($program, ['argv', 'argc'], $info, $this->programGlobalNames($program));
             }
             foreach ($info['statics'] as $name => $_) {
                 $this->bindStatic($name, 'main');
             }
             $this->out = [];
             $this->indent = 1;
+            foreach ($diags as $d) {
+                $this->emit($d);
+            }
             foreach ($this->boxedGlobals as $n => $_) {
                 $this->globals[$n] = true;
                 $this->emit('gh_' . self::mangle((string)$n) . ' = g_' . self::mangle((string)$n) . ' = phpn_box();');
@@ -251,6 +266,154 @@ final class CodeGen
     }
 
     /* ======================= preparation ======================= */
+
+    /**
+     * The deprecations PHP reports while it compiles a file (before any of it runs): C statements for the start of
+     * main, in source order. Package code (lenient files) reports none.
+     * - "Returning from a finally block is deprecated" (PHP 8.6): a return lexically inside a finally block of the
+     *   same function
+     * @param A\Stmt[] $program
+     * @return string[]
+     */
+    /** static $a; static $a; in one function: PHP's compile error */
+    private function checkStaticDups(mixed $body): void
+    {
+        $seen = [];
+        $walk = function (mixed $node) use (&$walk, &$seen): void {
+            if (is_array($node)) {
+                foreach ($node as $n) {
+                    $walk($n);
+                }
+                return;
+            }
+            if (!$node instanceof A\Node || $node instanceof A\FunctionDecl || $node instanceof A\ClassDecl || $node instanceof A\Closure) {
+                return;
+            }
+            if ($node instanceof A\StaticVar) {
+                foreach ($node->vars as [$name]) {
+                    if (isset($seen[$name])) {
+                        $this->error("Duplicate declaration of static variable \$$name", $node);
+                    }
+                    $seen[$name] = true;
+                }
+            }
+            foreach (get_object_vars($node) as $k => $v) {
+                if ($k !== 'line' && (is_array($v) || $v instanceof A\Node)) {
+                    $walk($v);
+                }
+            }
+        };
+        $walk($body);
+    }
+
+    /** a literal default value the parameter type does not accept: PHP's compile error */
+    private function checkDefaultType(A\Param $p): void
+    {
+        $d = $p->default;
+        if ($d instanceof A\NullLit && $p->promote && !str_starts_with($p->type, '?') && strtolower($p->type) !== 'mixed'
+            && !in_array('null', array_map('strtolower', explode('|', $p->type)), true)) {
+            // a promoted property is not made nullable implicitly
+            $this->error("Cannot use null as default value for parameter \${$p->name} of type {$p->type}", $p);
+        }
+        $lit = match (true) {
+            $d instanceof A\IntLit => 'int', $d instanceof A\FloatLit => 'float', $d instanceof A\StrLit => 'string',
+            $d instanceof A\BoolLit => 'bool', $d instanceof A\ArrayLit => 'array', default => null,
+        };
+        if ($lit === null || str_contains($p->type, '&') || str_contains($p->type, '(')) {
+            return;
+        }
+        $parts = array_map(fn ($x) => strtolower(ltrim($x, '\\')), explode('|', ltrim($p->type, '?')));
+        $ok = in_array('mixed', $parts, true) || match ($lit) {
+            'int' => in_array('int', $parts, true) || in_array('float', $parts, true),
+            'float' => in_array('float', $parts, true),
+            'string' => in_array('string', $parts, true),
+            'bool' => in_array('bool', $parts, true) || in_array($d->value ? 'true' : 'false', $parts, true),
+            'array' => in_array('array', $parts, true) || in_array('iterable', $parts, true),
+        };
+        if (!$ok) {
+            $shown = preg_replace_callback('/[\w\\\\]+/', fn ($m) => match (strtolower($m[0])) {
+                'iterable' => 'Traversable|array',
+                'int', 'float', 'string', 'bool', 'array', 'object', 'callable', 'null', 'false', 'true', 'mixed' => strtolower($m[0]),
+                default => ltrim($m[0], '\\'),
+            }, $p->type);
+            $this->error("Cannot use $lit as default value for parameter \${$p->name} of type $shown", $p);
+        }
+    }
+
+    private function compileDiagnostics(array $program): array
+    {
+        $found = [];
+        $cls = [];
+        $walk = function (mixed $node, bool $inFinally) use (&$walk, &$found, &$cls): void {
+            if (is_array($node)) {
+                foreach ($node as $n) {
+                    $walk($n, $inFinally);
+                }
+                return;
+            }
+            if (!$node instanceof A\Node || isset($this->lenientFiles[$node->fileIdx])) {
+                return;
+            }
+            if ($node instanceof A\ClassDecl) {
+                $cls[] = $node->name;
+                foreach (get_object_vars($node) as $k => $v) {
+                    if ($k !== 'line' && (is_array($v) || $v instanceof A\Node)) {
+                        $walk($v, false);
+                    }
+                }
+                array_pop($cls);
+                return;
+            }
+            if ($node instanceof A\FunctionDecl || $node instanceof A\MethodDecl || $node instanceof A\Closure) {
+                $inFinally = false; // a function of its own
+                // T $p = null: PHP 8.4 deprecates the implicit nullable type
+                $fname = match (true) {
+                    $node instanceof A\FunctionDecl => $node->name,
+                    $node instanceof A\MethodDecl => ($cls ? end($cls) . '::' : '') . $node->name,
+                    default => '{closure:' . ($this->files[$node->fileIdx] ?? '') . ':' . $node->line . '}',
+                };
+                if (!$node instanceof A\Closure || !$node->isArrow) {
+                    $this->checkStaticDups($node->body ?? []);
+                }
+                foreach ($node->params as $p) {
+                    $t = $p->type;
+                    if ($t !== null && $p->default !== null) {
+                        $this->checkDefaultType($p);
+                    }
+                    if ($t !== null && $p->default instanceof A\NullLit && !str_starts_with($t, '?') && !$p->promote
+                        && !in_array('null', array_map('strtolower', preg_split('/[|&()]/', $t)), true) && strtolower($t) !== 'mixed') {
+                        $found[] = [$p->fileIdx, $p->line ?: $node->line, 8192, "$fname(): Implicitly marking parameter \${$p->name}"
+                            . ' as nullable is deprecated, the explicit nullable type must be used instead'];
+                    }
+                }
+            }
+            if ($node instanceof A\Return_ && $inFinally) {
+                $found[] = [$node->fileIdx, $node->line, 8192, 'Returning from a finally block is deprecated'];
+            }
+            if ($node instanceof A\Try_) {
+                $walk($node->body, $inFinally);
+                $walk($node->catches, $inFinally);
+                $walk($node->finally ?? [], true);
+                return;
+            }
+            foreach (get_object_vars($node) as $k => $v) {
+                if ($k !== 'line' && (is_array($v) || $v instanceof A\Node)) {
+                    $walk($v, $inFinally);
+                }
+            }
+        };
+        $walk($program, false);
+        $idx = array_flip(array_map('strval', $this->files));
+        foreach (\Phpn\Lexer::$deprecations as [$file, $line, $msg]) {
+            $fi = $idx[$file] ?? null;
+            if ($fi !== null && !isset($this->lenientFiles[$fi])) {
+                $found[] = [$fi, $line, 8192, $msg];
+            }
+        }
+        \Phpn\Lexer::$deprecations = [];
+        usort($found, fn ($a, $b) => [$a[0], $a[1]] <=> [$b[0], $b[1]]);
+        return array_map(fn ($d) => 'phpn_line = ' . self::loc($d[0], $d[1]) . "; phpn_error({$d[2]}, " . $this->cStr($d[3]) . ');', $found);
+    }
 
     private function error(string $msg, ?A\Node $node = null, string $hint = ''): never
     {
@@ -364,7 +527,9 @@ final class CodeGen
                     unset($this->functions[$lc], $this->condFunctions[$lc]);
                 }
                 if (isset($this->functions[$lc])) {
-                    $this->error("Cannot redeclare function {$node->name}()", $node);
+                    $prev = $this->functions[$lc];
+                    $this->error("Cannot redeclare function {$node->name}()" . (isset($this->files[$prev->fileIdx]) && $prev->line
+                        ? ' (previously declared in ' . $this->files[$prev->fileIdx] . ':' . $prev->line . ')' : ''), $node);
                 }
                 if ($builtin) {
                     $this->error("Cannot redeclare function {$node->name}() (built-in)", $node);
@@ -629,6 +794,186 @@ final class CodeGen
         $walk($root);
         unset($vars['this'], $refs['this']); // $this is bound separately (Scope::$thisC)
         return ['vars' => $vars, 'globals' => $globals, 'statics' => $statics, 'refs' => $refs];
+    }
+
+    /**
+     * The variables a scope reads but never assigns in any way: every read of one gives null with PHP's
+     * "Undefined variable" warning. Conservative: a variable that appears in any position that could define it
+     * (assignment target, foreach, list(), call argument (by reference), isset/empty/??, unset, global, static,
+     * catch, closure use, arrow function) counts as defined, and a scope with $$, include, eval, extract(),
+     * compact(), get_defined_vars() or parse_str() gets no warnings at all.
+     * @param string[] $exclude parameters and captures
+     * @param array<string, true> $globalNames for the global scope: names functions bind with `global`
+     *        (['*' => true]: $GLOBALS is used, no warnings)
+     * @return array<string, true>
+     */
+    private function undefinedReads(mixed $body, array $exclude, array $info, array $globalNames = []): array
+    {
+        if (isset($globalNames['*']) || isset($info['vars'][''])) {
+            return [];
+        }
+        $def = [];
+        $off = false;
+        $markAll = function (mixed $node) use (&$markAll, &$def): void {
+            if (is_array($node)) {
+                foreach ($node as $n) {
+                    $markAll($n);
+                }
+                return;
+            }
+            if (!$node instanceof A\Node || $node instanceof A\FunctionDecl || $node instanceof A\ClassDecl) {
+                return;
+            }
+            if ($node instanceof A\Variable) {
+                $def[$node->name] = true;
+            } elseif ($node instanceof A\Closure) {
+                foreach ($node->uses as $u) {
+                    $def[$u->name] = true;
+                }
+                if (!$node->isArrow) {
+                    return;
+                }
+            }
+            foreach (get_object_vars($node) as $k => $v) {
+                if ($k !== 'line' && (is_array($v) || $v instanceof A\Node)) {
+                    $markAll($v);
+                }
+            }
+        };
+        $walk = function (mixed $node) use (&$walk, &$def, &$off, $markAll): void {
+            if (is_array($node)) {
+                foreach ($node as $n) {
+                    $walk($n);
+                }
+                return;
+            }
+            if (!$node instanceof A\Node || $node instanceof A\FunctionDecl || $node instanceof A\ClassDecl) {
+                return;
+            }
+            switch (true) {
+                case $node instanceof A\VarVar:
+                case $node instanceof A\Include_:
+                case $node instanceof A\IncludeBlock:
+                case $node instanceof A\IncludeUnit:
+                case $node instanceof A\DynInclude:
+                case $node instanceof A\DynEval:
+                    $off = true;
+                    return;
+                case $node instanceof A\Call:
+                    $fn = strtolower(ltrim($node->fallback ?? $node->name, '\\'));
+                    if (in_array($fn, ['extract', 'compact', 'get_defined_vars', 'parse_str', 'mb_parse_str', 'eval'], true)) {
+                        $off = true;
+                        return;
+                    }
+                    break;
+                case $node instanceof A\Closure:
+                    $markAll($node); // uses (by value or reference) and an arrow function's captures
+                    return;
+                case $node instanceof A\Assign:
+                case $node instanceof A\IncDec:
+                    // $a[$k] = v defines $a; the key $k is read
+                    $t = $node->target;
+                    while ($t instanceof A\Index) {
+                        $t = $t->base;
+                    }
+                    $markAll($t);
+                    break;
+                case $node instanceof A\AssignRef:
+                    $markAll($node->target);
+                    $markAll($node->source);
+                    break;
+                case $node instanceof A\Foreach_:
+                    $markAll($node->keyVar);
+                    $markAll($node->valueVar);
+                    break;
+                case $node instanceof A\Isset_:
+                case $node instanceof A\Empty_:
+                case $node instanceof A\Unset_:
+                    $markAll($node);
+                    return;
+                case $node instanceof A\Binary && $node->op === '??':
+                    $markAll($node->left);
+                    break;
+                case $node instanceof A\Arg:
+                    if ($node->value instanceof A\Variable || $node->value instanceof A\Index || $node->value instanceof A\PropFetch
+                        || $node->value instanceof A\StaticPropFetch) {
+                        $markAll($node->value); // maybe a by-reference parameter
+                    }
+                    break;
+                case $node instanceof A\ArrayItem && $node->byRef:
+                    $markAll($node->value);
+                    break;
+                case $node instanceof A\CatchClause:
+                    if ($node->var !== null) {
+                        $def[$node->var] = true;
+                    }
+                    break;
+                case $node instanceof A\Global_:
+                    foreach ($node->names as $n) {
+                        $def[$n] = true;
+                    }
+                    break;
+                case $node instanceof A\StaticVar:
+                    foreach ($node->vars as [$n, $_]) {
+                        $def[$n] = true;
+                    }
+                    break;
+            }
+            foreach (get_object_vars($node) as $k => $v) {
+                if ($k !== 'line' && (is_array($v) || $v instanceof A\Node)) {
+                    $walk($v);
+                }
+            }
+        };
+        $walk($body);
+        if ($off) {
+            return [];
+        }
+        $undef = [];
+        foreach ($info['vars'] as $name => $_) {
+            $name = (string)$name;
+            if (!isset($def[$name]) && !in_array($name, $exclude, true) && !isset($globalNames[$name])
+                && !isset($info['globals'][$name]) && !isset($info['statics'][$name]) && !isset($info['refs'][$name])
+                && !in_array($name, ['this', 'GLOBALS', '_SERVER', '_GET', '_POST', '_COOKIE', '_FILES', '_ENV', '_REQUEST',
+                    '_SESSION', 'http_response_header', 'php_errormsg'], true)) {
+                $undef[$name] = true;
+            }
+        }
+        return $undef;
+    }
+
+    /** @return array<string, true> names any function binds with `global` (['*' => true] if $GLOBALS is used) */
+    private function programGlobalNames(array $program): array
+    {
+        $names = [];
+        $walk = function (mixed $node) use (&$walk, &$names): void {
+            if (is_array($node)) {
+                foreach ($node as $n) {
+                    $walk($n);
+                }
+                return;
+            }
+            if (!$node instanceof A\Node) {
+                return;
+            }
+            if ($node instanceof A\Global_) {
+                foreach ($node->names as $n) {
+                    $names[$n] = true;
+                }
+            } elseif ($node instanceof A\Variable && $node->name === 'GLOBALS') {
+                $names['*'] = true;
+            }
+            foreach (get_object_vars($node) as $k => $v) {
+                if ($k !== 'line' && (is_array($v) || $v instanceof A\Node)) {
+                    $walk($v);
+                }
+            }
+        };
+        $walk($program);
+        foreach ($this->classes as $ci) {
+            $walk($ci->decl->methods);
+        }
+        return $names;
     }
 
     /** @return string[] variables the closure takes from the outer scope */
@@ -968,8 +1313,9 @@ final class CodeGen
     {
         $params = $this->scope->argvParams;
         if ($params === null) {
-            if ($this->scope->kind === 'main') {
-                $this->error("$lc() cannot be called from the global scope", $e);
+            if ($this->scope->kind === 'main') { // PHP: an Error when the call runs
+                $msg = $lc === 'func_num_args' ? "$lc() must be called from a function context" : "$lc() cannot be called from the global scope";
+                return '(phpn_throwf(&cls_Error, "%s", ' . $this->cStr($msg) . '), phpn_null())';
             }
             $this->error("$lc() is not supported here", $e);
         }
@@ -1043,6 +1389,7 @@ final class CodeGen
     private function bindFunctionScope(mixed $body, string $fnKey, array $exclude): array
     {
         $info = $this->collectScope($body);
+        $this->scope->undef = $this->undefinedReads($body, $exclude, $info);
         foreach ($info['globals'] as $name => $_) {
             $this->bindGlobal($name);
         }
@@ -1082,7 +1429,9 @@ final class CodeGen
                 $required = $i + 1;
             }
         }
-        $code = '    phpn_argc_check(' . $this->cStr($displayName) . ", argc, $required, -1);\n";
+        // -2: every parameter is required ("exactly N expected" in the error)
+        $exact = $params !== [] && $required === count($params) && !end($params)->variadic;
+        $code = '    phpn_argc_check(' . $this->cStr($displayName) . ", argc, $required, " . ($exact ? -2 : -1) . ");\n";
         $args = [];
         foreach ($params as $i => $p) {
             if ($p->variadic) {
@@ -1350,11 +1699,25 @@ final class CodeGen
         $this->indent--;
     }
 
+    /** @var array<int, bool> fileIdx => a library file of classes PHP has built in */
+    private array $internalFiles = [];
+
+    /**
+     * The library files that stand in for classes PHP implements in C (lib/fiber.php): their statements do not set
+     * the current line, so an error they raise names the caller's file and line, as an internal method's does.
+     */
+    private function isInternalFile(int $fileIdx): bool
+    {
+        return $this->internalFiles[$fileIdx] ??= str_ends_with((string)($this->files[$fileIdx] ?? ''), '/lib/fiber.php')
+            && str_starts_with((string)$this->files[$fileIdx], dirname(__DIR__, 2) . '/');
+    }
+
     private function stmt(A\Stmt $s): void
     {
         $this->curLine = $s->line;
         if ($s->line && !($s instanceof A\Block || $s instanceof A\Nop || $s instanceof A\FunctionDecl
-                || $s instanceof A\ClassDecl || $s instanceof A\InlineHtml || $s instanceof A\Global_)) {
+                || $s instanceof A\ClassDecl || $s instanceof A\InlineHtml || $s instanceof A\Global_)
+            && !$this->isInternalFile($s->fileIdx)) {
             if ($this->lineDirectives) {
                 $this->emitLineDirective($s);
             }
@@ -1385,8 +1748,15 @@ final class CodeGen
             case $s instanceof A\Try_:
                 $this->genTry($s);
                 return;
+            case $s instanceof A\ClassDecl:    // collected up front; #[\Deprecated] traits warn where it is declared
+                foreach ($s->traits as $t) {
+                    $ti = $this->classes[strtolower(ltrim($t, '\\'))] ?? null;
+                    if ($ti !== null && ($msg = $this->deprecatedMsg($ti->decl->attrs, "Trait {$ti->name()} used by {$s->name}")) !== null) {
+                        $this->emit('phpn_line = ' . self::loc($s->fileIdx, $s->line) . '; phpn_error(16384, ' . $this->cStr($msg) . ');');
+                    }
+                }
+                return;
             case $s instanceof A\Nop:
-            case $s instanceof A\ClassDecl:    // collected up front
             case $s instanceof A\FunctionDecl: // collected up front
             case $s instanceof A\Global_:      // bound in the scope
                 return;
@@ -1914,7 +2284,8 @@ final class CodeGen
         }
         $e = $s->expr;
         if ($e === null && $this->scope->retType !== null && !$this->scope->isGenerator) {
-            $this->error('A function with return type must return a value (did you mean "return null;" instead of "return;"?)', $s);
+            $this->error('A function with return type must return a value' . ($this->scope->retNullable
+                ? ' (did you mean "return null;" instead of "return;"?)' : ''), $s);
         }
         if ($e === null) {
             $val = 'PHPN_NULL';
@@ -1937,7 +2308,41 @@ final class CodeGen
 
     /* ======================= expressions ======================= */
 
+    /** compile errors that PHP raises only when the code runs (lateErrors: thrown at that point) => exception class */
+    private const LATE_ERRORS = [
+        '/^Undefined constant /' => 'Error',
+        '/^(Class|Interface|Trait|Enum) ".*" not found$/' => 'Error',
+        '/^Call to undefined (function|method) /' => 'Error',
+        '/^Too few arguments to function /' => 'ArgumentCountError',
+        '/^[\\w:]+\\(\\) expects (exactly|at least|at most) /' => 'ArgumentCountError',
+        '/^Cannot instantiate (interface|enum|trait|abstract class) /' => 'Error',
+        '/^Non-static method .* cannot be called statically$/' => 'Error',
+        '/^Access to undeclared static property /' => 'Error',
+        '/^Cannot access (private|protected) /' => 'Error',
+        '/^Call to (private|protected) method /' => 'Error',
+    ];
+
     private function expr(A\Expr $e): string
+    {
+        if (!$this->lateErrors) {
+            return $this->exprCode($e);
+        }
+        $n = count($this->out);
+        try {
+            return $this->exprCode($e);
+        } catch (\Phpn\CompileError $ce) {
+            foreach (self::LATE_ERRORS as $re => $cls) {
+                if (preg_match($re, $ce->getMessage())) {
+                    array_splice($this->out, $n);
+                    $line = $e->line ? 'phpn_line = ' . self::loc($e->fileIdx, $e->line) . ', ' : '';
+                    return "($line phpn_throwf(&cls_$cls, \"%s\", " . $this->cStr($ce->getMessage()) . '), phpn_null())';
+                }
+            }
+            throw $ce;
+        }
+    }
+
+    private function exprCode(A\Expr $e): string
     {
         if ($e->line) {
             $this->curLine = $e->line;
@@ -1962,7 +2367,16 @@ final class CodeGen
                 return 'PHPN_NULL';
             case $e instanceof A\Interp:
                 return $this->concat($e->parts);
+            case $e instanceof A\BuiltinArg && str_ends_with($e->type, 'callable'):
+                return 'phpn_bcb(' . $this->expr($e->value) . ', ' . ($e->type[0] === '?' ? 'true' : 'false')
+                    . ', ' . $this->cStr($e->fn) . ", {$e->pos}, " . $this->cStr($e->param) . ')';
+            case $e instanceof A\BuiltinArg:
+                return 'phpn_barg(' . $this->expr($e->value) . ', ' . $this->typeC($e->type) . ', ' . ($this->isStrict($e) ? 'true' : 'false')
+                    . ', ' . $this->cStr($e->fn) . ", {$e->pos}, " . $this->cStr($e->param) . ')';
             case $e instanceof A\Variable:
+                if (isset($this->scope->undef[$e->name])) {
+                    return 'phpn_undef_var(' . $this->cStr($e->name) . ')';
+                }
                 return $this->var($e->name);
             case $e instanceof A\VarVar:
                 return '(*' . $this->varVarPtr($e, false) . ')';
@@ -2277,7 +2691,7 @@ final class CodeGen
             } elseif ($v instanceof A\StaticPropFetch) {
                 $parts[] = '(' . $this->expr($v) . '.t != T_NULL)';
             } else {
-                $this->error('Cannot use isset() on the result of an expression', $v);
+                $this->error('Cannot use isset() on the result of an expression (you can use "null !== expression" instead)', $v);
             }
         }
         return count($parts) === 1 ? $parts[0] : '(' . implode(' && ', $parts) . ')';
@@ -2472,7 +2886,8 @@ final class CodeGen
     }
 
     /** Pointer to a writable location (Value*) */
-    private function lvalPtr(A\Expr $e): string
+    /** $rw: the location is read too ($a[k] += v, $a[k]++): a missing key warns */
+    private function lvalPtr(A\Expr $e, bool $rw = false): string
     {
         if ($e instanceof A\Variable) {
             if ($e->name === 'this') {
@@ -2482,17 +2897,20 @@ final class CodeGen
             return $this->var($e->name, 'ptr');
         }
         if ($e instanceof A\Index) {
-            $base = $this->lvalPtr($e->base);
+            $base = $this->lvalPtr($e->base, $rw && $e->key !== null);
             if ($e->key === null) {
                 return "phpn_dim_append_w($base)";
             }
             if (($kc = $this->keyConst($e->key)) !== null) {
-                return "phpn_dim_w_k($base, $kc)";
+                return ($rw ? 'phpn_dim_rw_k' : 'phpn_dim_w_k') . "($base, $kc)";
+            }
+            if ($rw) {
+                return "phpn_dim_rw($base, " . $this->expr($e->key) . ')';
             }
             return "phpn_dim_w($base, " . $this->expr($e->key) . ')';
         }
         if ($e instanceof A\PropFetch) {
-            return $this->propPtr($e);
+            return $this->propPtr($e, $rw);
         }
         if ($e instanceof A\StaticPropFetch) {
             return $this->staticPropPtr($e, 2);
@@ -2710,7 +3128,7 @@ final class CodeGen
         if ($this->isHookedFetch($a->target)) {
             return "({ Value $r = $rhs; " . $this->hookedRmw($a->target, fn ($cur) => "$fn($cur, $r)") . '; })';
         }
-        $ptr = fn () => $a->target instanceof A\PropFetch ? $this->propPtr($a->target, true) : $this->lvalPtr($a->target);
+        $ptr = fn () => $a->target instanceof A\PropFetch ? $this->propPtr($a->target, true) : $this->lvalPtr($a->target, true);
         if ($a->op === '.') {
             if ($a->target instanceof A\Variable) {
                 return 'phpn_concat_assign(' . $this->var($a->target->name, 'ptr') . ", $rhs)";
@@ -2739,7 +3157,7 @@ final class CodeGen
             return $this->hookedRmw($e->target, fn ($cur) => "$fn($cur)", !$e->prefix);
         }
         $p = $this->tmp();
-        $ptr = $e->target instanceof A\PropFetch ? $this->propPtr($e->target, true) : $this->lvalPtr($e->target);
+        $ptr = $e->target instanceof A\PropFetch ? $this->propPtr($e->target, true) : $this->lvalPtr($e->target, true);
         if ($e->prefix) {
             return "({ Value *$p = $ptr; *$p = $fn(*$p); })";
         }
@@ -2786,11 +3204,11 @@ final class CodeGen
             if ($lit !== null && isset($this->userConsts[$lit])) {
                 $c = $this->userConsts[$lit];
                 $reg = '';
-                return "({ Value $v = $val; bool {$v}_ok = $c.t == T_UNDEF; if ({$v}_ok) { $c = $v;$reg } else phpn_warn(\"Constant %s already defined\", "
+                return "({ Value $v = $val; bool {$v}_ok = $c.t == T_UNDEF; if ({$v}_ok) { $c = $v;$reg } else phpn_warn(\"Constant %s already defined, this will be an error in PHP 9\", "
                     . $this->cStr($lit) . "); phpn_bool({$v}_ok); })";
             }
             if ($lit !== null) { // a built-in constant
-                return "({ Value $v = $val; (void)$v; phpn_warn(\"Constant %s already defined\", " . $this->cStr($lit) . '); phpn_bool(false); })';
+                return "({ Value $v = $val; (void)$v; phpn_warn(\"Constant %s already defined, this will be an error in PHP 9\", " . $this->cStr($lit) . '); phpn_bool(false); })';
             }
             return 'phpn_const_dyn_define(' . $this->expr($arg0) . ", $val, true)";
         }
@@ -2975,11 +3393,17 @@ final class CodeGen
         return $this->undefinedFunction($name, $e);
     }
 
+    /** " in <file> on line <n>" of a call, for "Too few arguments to function f(), 0 passed in ... and ..." */
+    private function passedIn(A\Node $call): string
+    {
+        return ' in ' . ($this->files[$call->fileIdx] ?? $this->file) . ' on line ' . ($call->line ?: $this->curLine);
+    }
+
     private function checkArity(string $name, array $meta, int $n, A\Node $node): void
     {
         [$min, $max] = $meta;
         if ($n < $min) {
-            $this->error("Too few arguments to function $name(), $n passed and " . ($min === $max ? 'exactly' : 'at least') . " $min expected", $node);
+            $this->error("$name() expects " . ($min === $max ? 'exactly' : 'at least') . " $min argument" . ($min === 1 ? '' : 's') . ", $n given", $node);
         }
         if ($max >= 0 && $n > $max) {
             $this->error("$name() expects " . ($min === $max ? 'exactly' : 'at most') . " $max argument" . ($max === 1 ? '' : 's') . ", $n given", $node);
@@ -3067,6 +3491,84 @@ final class CodeGen
         };
     }
 
+    /** @var array<string, array<int, array{string, string}>> builtin => position => [type, parameter name] */
+    private array $builtinArgTypes = [];
+
+    /**
+     * The arguments of a built-in function call, those whose parameter PHP declares with a scalar or array type
+     * (int, ?string, array|string, ...) wrapped in a check: PHP's coercion and its TypeError / null deprecation. The
+     * signature is that of the same function in the PHP that runs the compiler (reflection). Only the program's own
+     * code: package code and phpn's library keep calling the built-ins unchecked.
+     */
+    private function checkedBuiltinArgs(string $name, A\Call $e): A\Call
+    {
+        // hash_equals(): its parameters are declared string, but it rejects any other type itself (TypeError); round():
+        // the PHP running the compiler may predate the RoundingMode|int mode of PHP 8.4
+        if (isset($this->lenientFiles[$e->fileIdx]) || !function_exists($name) || str_starts_with($name, '__')
+            || $name === 'hash_equals' || $name === 'round') {
+            return $e;
+        }
+        $file = (string)($this->files[$e->fileIdx] ?? '');
+        $root = dirname(__DIR__, 2);
+        if (str_starts_with($file, "$root/lib/") || str_starts_with($file, "$root/src/")) {
+            return $e;
+        }
+        if (!isset($this->builtinArgTypes[$name])) {
+            $types = [];
+            foreach ((new \ReflectionFunction($name))->getParameters() as $i => $p) {
+                $t = $p->getType();
+                if ($t === null || $p->isVariadic() || $p->isPassedByReference()) {
+                    continue;
+                }
+                $ts = (string)$t;
+                if (!preg_match('/^\??(int|float|string|bool|array|null)(\|(int|float|string|bool|array|null))*$/', $ts)
+                    && $ts !== 'callable' && $ts !== '?callable') {
+                    continue;
+                }
+                $types[$i] = [$ts, $p->getName()];
+            }
+            $this->builtinArgTypes[$name] = $types;
+        }
+        $types = $this->builtinArgTypes[$name];
+        if (!$types) {
+            return $e;
+        }
+        $args = $e->args;
+        foreach ($args as $i => $arg) {
+            if ($arg->unpack || $arg->name !== null) {
+                return $e;
+            }
+            if (!isset($types[$i])) {
+                continue;
+            }
+            [$ts, $pname] = $types[$i];
+            $v = $arg->value;
+            $lit = match (true) {
+                $v instanceof A\IntLit => 'int', $v instanceof A\FloatLit => 'float', $v instanceof A\StrLit, $v instanceof A\Interp => 'string',
+                $v instanceof A\BoolLit => 'bool', $v instanceof A\NullLit => 'null', $v instanceof A\ArrayLit => 'array', default => null,
+            };
+            if ($lit !== null && in_array($lit, explode('|', ltrim($ts, '?')), true)) {
+                continue; // a literal of the right type
+            }
+            if (str_ends_with($ts, 'callable') && ($v instanceof A\Closure || $v instanceof A\FirstClassCallable
+                || ($v instanceof A\NullLit && $ts[0] === '?'))) {
+                continue;
+            }
+            $w = new A\BuiltinArg($v, $ts, $name, $i + 1, $pname);
+            $w->line = $v->line ?: $e->line;
+            $w->fileIdx = $e->fileIdx;
+            $na = clone $arg;
+            $na->value = $w;
+            $args[$i] = $na;
+        }
+        if ($args === $e->args) {
+            return $e;
+        }
+        $e = clone $e;
+        $e->args = $args;
+        return $e;
+    }
+
     private function builtinCall(string $name, A\Call $e): string
     {
         if (($args = $this->builtinNamedArgs($name, $e->args, $e)) !== $e->args) {
@@ -3094,6 +3596,7 @@ final class CodeGen
             $r = $this->tmp();
             return "({ Value $r = " . $this->builtinCall($name, $call) . '; ' . $this->expr($assign) . "; $r; })";
         }
+        $e = $this->checkedBuiltinArgs($name, $e);
         $a = $this->callArgs($e->args);
         if ($a['n'] !== null) {
             $this->checkArity($name, $this->builtinMeta($name), $a['n'], $e);
@@ -3101,7 +3604,7 @@ final class CodeGen
         }
         [$min, $max] = $this->builtinMeta($name);
         $t = $this->tmp();
-        return "({ {$a['pre']}int $t = {$a['argc']}; phpn_argc_check(\"$name\", $t, $min, $max); phpn_b_$name(NULL, $t, {$a['argv']}); })";
+        return "({ {$a['pre']}int $t = {$a['argc']}; phpn_bargc_check(\"$name\", $t, $min, $max); phpn_b_$name(NULL, $t, {$a['argv']}); })";
     }
 
     private function refBuiltinCall(string $name, A\Call $e): string
@@ -3110,6 +3613,7 @@ final class CodeGen
             $e = clone $e;
             $e->args = $args;
         }
+        $e = $this->checkedBuiltinArgs($name, $e);
         $meta = Builtins::REF_FUNCS[$name];
         $hasSpread = false;
         foreach ($e->args as $i => $arg) {
@@ -3133,13 +3637,24 @@ final class CodeGen
         $ptr = in_array($name, ['preg_match', 'preg_match_all'], true) ? 'NULL' : '(Value[]){PHPN_NULL}';
         if (isset($e->args[$refPos])) {
             $refArg = $e->args[$refPos]->value;
-            if (!self::isWritable($refArg) && in_array($name, ['reset', 'end'], true)) {
+            $isCall = $refArg instanceof A\Call || $refArg instanceof A\CallValue || $refArg instanceof A\MethodCall
+                || $refArg instanceof A\StaticCall;
+            if (!self::isWritable($refArg) && $isCall) {
                 // end(explode(...)): PHP only notices "Only variables should be passed by reference" — use a temporary
-                $ptr = '(Value[]){' . $this->expr($refArg) . '}';
-            } else {
-                if (!self::isWritable($refArg)) {
+                $val = $this->expr($refArg);
+                if (!isset($this->lenientFiles[$e->fileIdx])) {
+                    $val = "phpn_byref_notice($val)";
+                }
+                $ptr = '(Value[]){' . $val . '}';
+            } elseif (!self::isWritable($refArg)) {
+                if (isset($this->lenientFiles[$e->fileIdx]) || !function_exists($name)) {
                     $this->error("$name(): Argument #" . ($refPos + 1) . ' could not be passed by reference', $e);
                 }
+                // a literal: PHP throws an Error when the call runs
+                $pname = (new \ReflectionFunction($name))->getParameters()[$refPos]->getName();
+                $msg = "$name(): Argument #" . ($refPos + 1) . " (\$$pname) could not be passed by reference";
+                $ptr = '(phpn_throwf(&cls_Error, "%s", ' . $this->cStr($msg) . '), (Value[]){PHPN_NULL})';
+            } else {
                 $ptr = $this->lvalPtr($refArg);
             }
         }
@@ -3165,7 +3680,7 @@ final class CodeGen
             }
         }
         if ($n < $required) {
-            $this->error("Too few arguments to function {$fn->name}(), $n passed and " .
+            $this->error("Too few arguments to function {$fn->name}(), $n passed" . $this->passedIn($e) . ' and ' .
                 ($required === count($fn->params) ? 'exactly' : 'at least') . " $required expected", $e);
         }
         $exprs = [];
@@ -3320,7 +3835,8 @@ final class CodeGen
         $this->out = [];
         $this->indent = 1;
         $this->emit('(void)self_;');
-        $this->emitFrame($clName, $outer->cls?->name(), $bindThis ? '->' : '::');
+        $this->emitFrame($clName, $outer->cls?->name(), $bindThis ? '->' : '::',
+            $bindThis ? '(self_->this_.t == T_OBJECT ? self_->this_.o : NULL)' : null);
         $errName = $outer->cls !== null ? $outer->cls->name() . '::' . $clName : $clName; // "C::{closure:...}(): Argument #1 ..."
         [$checks, $args] = $this->dynamicParams($errName, $c->params, false);
         foreach (explode("\n", rtrim($checks)) as $line) {

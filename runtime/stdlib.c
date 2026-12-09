@@ -48,7 +48,7 @@ static char *cstr(Value v) {
 }
 
 static Value arr_arg(Value v, const char *fn, int n) {
-    if (v.t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #%d must be of type array, %s given", fn, n, phpn_type_name(v));
+    if (v.t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #%d must be of type array, %s given", fn, n, phpn_value_name(v));
     return v;
 }
 
@@ -86,7 +86,7 @@ Value phpn_res_stdout(void) { init_std(); return res_out; }
 Value phpn_res_stderr(void) { init_std(); return res_err; }
 
 static FILE *stream_arg(Value v, const char *fn) {
-    if (v.t != T_RESOURCE) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($stream) must be of type resource, %s given", fn, phpn_type_name(v));
+    if (v.t != T_RESOURCE) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($stream) must be of type resource, %s given", fn, phpn_value_name(v));
     if (v.r->closed) phpn_throwf(&cls_TypeError, "%s(): supplied resource is not a valid stream resource", fn);
     if (v.r->fp == stdin) fflush(stdout); /* show output before an interactive prompt */
     if (!v.r->fp) phpn_throwf(&cls_TypeError, "%s(): supplied resource is not a valid stream resource", fn);
@@ -798,30 +798,57 @@ PHPN_BUILTIN(strncmp) {
     return phpn_int(la == lb ? 0 : (la < lb ? -1 : 1));
 }
 
-/* "natural order" comparison: "img12" > "img2" */
-static int natcmp(Value a, Value b, bool ci) {
-    size_t i = 0, j = 0;
-    const unsigned char *x = (const unsigned char *)a.s->data, *y = (const unsigned char *)b.s->data;
-    while (i < a.len && j < b.len) {
-        if (isdigit(x[i]) && isdigit(y[j])) {
-            while (i < a.len && x[i] == '0') i++;
-            while (j < b.len && y[j] == '0') j++;
-            size_t si = i, sj = j;
-            while (i < a.len && isdigit(x[i])) i++;
-            while (j < b.len && isdigit(y[j])) j++;
-            size_t li = i - si, lj = j - sj;
-            if (li != lj) return li < lj ? -1 : 1;
-            int r = memcmp(x + si, y + sj, li);
-            if (r) return r < 0 ? -1 : 1;
-            continue;
-        }
-        int cx = ci ? tolower(x[i]) : x[i], cy = ci ? tolower(y[j]) : y[j];
-        if (cx != cy) return cx < cy ? -1 : 1;
-        i++; j++;
+/* "natural order" comparison: "img12" > "img2", PHP's strnatcmp_ex (Martin Pool's algorithm): leading zeros are
+ * skipped, whitespace is ignored, a run of digits starting with 0 compares as a fraction ("01" < "1") */
+#define NAT_AT(p, end) ((p) < (end) ? *(p) : 0)
+static int nat_right(const unsigned char **a, const unsigned char *ae, const unsigned char **b, const unsigned char *be) {
+    int bias = 0;
+    for (;; (*a)++, (*b)++) {
+        bool da = *a < ae && isdigit(**a), db = *b < be && isdigit(**b);
+        if (!da && !db) return bias;
+        if (!da) return -1;
+        if (!db) return 1;
+        if (**a < **b) { if (!bias) bias = -1; }
+        else if (**a > **b) { if (!bias) bias = 1; }
     }
-    if (i < a.len) return 1;
-    if (j < b.len) return -1;
-    return 0;
+}
+static int nat_left(const unsigned char **a, const unsigned char *ae, const unsigned char **b, const unsigned char *be) {
+    for (;; (*a)++, (*b)++) {
+        bool da = *a < ae && isdigit(**a), db = *b < be && isdigit(**b);
+        if (!da && !db) return 0;
+        if (!da) return -1;
+        if (!db) return 1;
+        if (**a < **b) return -1;
+        if (**a > **b) return 1;
+    }
+}
+static int natcmp(Value av, Value bv, bool ci) {
+    if (av.len == 0 || bv.len == 0) return av.len == bv.len ? 0 : (av.len > bv.len ? 1 : -1);
+    const unsigned char *ap = (const unsigned char *)av.s->data, *bp = (const unsigned char *)bv.s->data;
+    const unsigned char *ae = ap + av.len, *be = bp + bv.len;
+    unsigned char ca = *ap, cb = *bp;
+    while (ca == '0' && ap + 1 < ae && isdigit(ap[1])) ca = *++ap;
+    while (cb == '0' && bp + 1 < be && isdigit(bp[1])) cb = *++bp;
+    for (;;) {
+        while (isspace(ca)) { ++ap; ca = NAT_AT(ap, ae); }
+        while (isspace(cb)) { ++bp; cb = NAT_AT(bp, be); }
+        if (isdigit(ca) && isdigit(cb)) {
+            int r = (ca == '0' || cb == '0') ? nat_left(&ap, ae, &bp, be) : nat_right(&ap, ae, &bp, be);
+            if (r) return r;
+            if (ap >= ae && bp >= be) return 0;
+            if (ap >= ae) return -1;
+            if (bp >= be) return 1;
+            ca = *ap; cb = *bp;
+        }
+        if (ci) { ca = (unsigned char)toupper(ca); cb = (unsigned char)toupper(cb); }
+        if (ca < cb) return -1;
+        if (ca > cb) return 1;
+        ++ap; ++bp;
+        if (ap >= ae && bp >= be) return 0;
+        if (ap >= ae) return -1;
+        if (bp >= be) return 1;
+        ca = *ap; cb = *bp;
+    }
 }
 int phpn_natcmp(Value a, Value b, bool ci) { return natcmp(a, b, ci); }
 PHPN_BUILTIN(strnatcmp) { (void)self_; (void)argc; return phpn_int(natcmp(S(ARG(0)), S(ARG(1)), false)); }
@@ -1514,8 +1541,8 @@ PHPN_BUILTIN(hash_hmac) {
 /* hash_equals(known, user): comparison time does not depend on where the strings differ */
 PHPN_BUILTIN(hash_equals) {
     (void)self_; (void)argc;
-    if (ARG(0).t != T_STRING) phpn_throwf(&cls_TypeError, "hash_equals(): Argument #1 ($known_string) must be of type string, %s given", phpn_type_name(ARG(0)));
-    if (ARG(1).t != T_STRING) phpn_throwf(&cls_TypeError, "hash_equals(): Argument #2 ($user_string) must be of type string, %s given", phpn_type_name(ARG(1)));
+    if (ARG(0).t != T_STRING) phpn_throwf(&cls_TypeError, "hash_equals(): Argument #1 ($known_string) must be of type string, %s given", phpn_value_name(ARG(0)));
+    if (ARG(1).t != T_STRING) phpn_throwf(&cls_TypeError, "hash_equals(): Argument #2 ($user_string) must be of type string, %s given", phpn_value_name(ARG(1)));
     Value a = ARG(0), b = ARG(1);
     if (a.len != b.len) return phpn_bool(false);
     volatile unsigned char r = 0;
@@ -1696,20 +1723,41 @@ static Value base_to_str(uint64_t v, int base) {
     do { int d = (int)(v % (uint64_t)base); buf[--i] = (char)(d < 10 ? '0' + d : 'a' + d - 10); v /= (uint64_t)base; } while (v);
     return phpn_str_cstr(buf + i);
 }
+/* PHP's _php_math_basetozval: surrounding whitespace and a 0x / 0o / 0b prefix are skipped, other invalid
+ * characters are ignored with a deprecation */
 static Value str_to_base(Value s, int base) {
     s = S(s);
+    const char *p = s.s->data, *e = p + s.len;
+    while (p < e && isspace((unsigned char)*p)) p++;
+    while (p < e && isspace((unsigned char)e[-1])) e--;
+    if (e - p >= 2 && p[0] == '0') {
+        char x = (char)tolower((unsigned char)p[1]);
+        if ((base == 16 && x == 'x') || (base == 8 && x == 'o') || (base == 2 && x == 'b')) p += 2;
+    }
     double acc = 0;
     int64_t iacc = 0;
     bool overflow = false;
-    for (uint32_t i = 0; i < s.len; i++) {
-        int c = tolower((unsigned char)s.s->data[i]), d;
+    int invalid = 0;
+    for (; p < e; p++) {
+        int c = tolower((unsigned char)*p), d;
         if (c >= '0' && c <= '9') d = c - '0';
         else if (c >= 'a' && c <= 'z') d = c - 'a' + 10;
-        else continue;
-        if (d >= base) continue;
-        if (!overflow && (__builtin_mul_overflow(iacc, base, &iacc) || __builtin_add_overflow(iacc, d, &iacc))) { overflow = true; phpn_error(8, "Input number is larger than PHP_INT_MAX, precision has been lost in conversion"); }
+        else { invalid++; continue; }
+        if (d >= base) { invalid++; continue; }
+        if (!overflow) {
+            int64_t t;
+            if (__builtin_mul_overflow(iacc, base, &t) || __builtin_add_overflow(t, d, &t)) {
+                overflow = true;
+                acc = (double)iacc;
+                phpn_error(8, "Input number is larger than PHP_INT_MAX, precision has been lost in conversion");
+            } else {
+                iacc = t;
+                continue;
+            }
+        }
         acc = acc * base + d;
     }
+    if (invalid) phpn_error(8192, "Invalid characters passed for attempted conversion, these have been ignored");
     return overflow ? phpn_float(acc) : phpn_int(iacc);
 }
 PHPN_BUILTIN(bindec) { (void)self_; (void)argc; return str_to_base(ARG(0), 2); }
@@ -2713,7 +2761,7 @@ static void walk_rec(Value cbv, PCallable cb, Value *arr, int argc, Value *argv)
 }
 
 PHPN_BUILTIN_REF(array_walk_recursive) {
-    if (ref->t != T_ARRAY) phpn_throwf(&cls_TypeError, "array_walk_recursive(): Argument #1 ($array) must be of type array, %s given", phpn_type_name(*ref));
+    if (ref->t != T_ARRAY) phpn_throwf(&cls_TypeError, "array_walk_recursive(): Argument #1 ($array) must be of type array, %s given", phpn_value_name(*ref));
     PCallable cb = phpn_resolve_callable(argv[0]);
     walk_rec(argv[0], cb, ref, argc, argv);
     return phpn_bool(true);
@@ -2801,32 +2849,67 @@ static Value assoc_impl(int argc, Value *argv, bool intersect, const char *fn) {
 PHPN_BUILTIN(array_diff_assoc) { (void)self_; return assoc_impl(argc, argv, false, "array_diff_assoc"); }
 PHPN_BUILTIN(array_intersect_assoc) { (void)self_; return assoc_impl(argc, argv, true, "array_intersect_assoc"); }
 
-/* array_udiff / array_uintersect (values), array_diff_ukey / array_intersect_ukey (keys): the callback is last */
-static Value ucmp_impl(int argc, Value *argv, bool by_key, bool intersect, const char *fn) {
-    if (argc < 3) phpn_throwf(&cls_ArgumentCountError, "%s() expects at least 3 arguments, %d given", fn, argc);
-    PCallable cb = phpn_resolve_callable(argv[argc - 1]);
+/* the callback forms of array_diff / array_intersect. vmode: 0 values ignored, 1 compared as strings, 2 by a user
+ * callback; kmode: 0 keys ignored, 1 compared as keys, 2 by a user callback. The value callback comes before the
+ * key callback, both after the arrays. */
+static Value ucmp_impl(int argc, Value *argv, int vmode, int kmode, bool intersect, const char *fn) {
+    int ncb = (vmode == 2) + (kmode == 2), narr = argc - ncb;
+    if (narr < 1) phpn_throwf(&cls_ArgumentCountError, "%s() expects at least %d arguments, %d given", fn, ncb + 1, argc);
+    PCallable vcb = {0}, kcb = {0};
+    if (vmode == 2) vcb = phpn_resolve_callable(argv[narr]);
+    if (kmode == 2) kcb = phpn_resolve_callable(argv[argc - 1]);
     PArr *a = arr_arg(argv[0], fn, 1).a;
-    for (int i = 1; i < argc - 1; i++) arr_arg(argv[i], fn, i + 1);
+    for (int i = 1; i < narr; i++) arr_arg(argv[i], fn, i + 1);
     Value r = phpn_arr(a->count);
     FOREACH(a, e) {
         bool in_all = true, in_any = false;
-        for (int i = 1; i < argc - 1; i++) {
+        Value ev = phpn_deref(e->val);
+        for (int i = 1; i < narr; i++) {
             bool hit = false;
-            FOREACH(argv[i].a, o) {
-                Value args[2] = {by_key ? e->key : phpn_copy(phpn_deref(e->val)), by_key ? o->key : phpn_copy(o->val)};
-                if (phpn_to_int(phpn_invoke(cb, 2, args)) == 0) { hit = true; break; }
+            if (kmode == 1) {
+                Value *o = phpn_arr_lookup(argv[i].a, e->key);
+                if (o) {
+                    if (vmode == 1) hit = str_eq_vals(*o, ev);
+                    else {
+                        Value args[2] = {phpn_copy(ev), phpn_copy(phpn_deref(*o))};
+                        hit = phpn_to_int(phpn_invoke(vcb, 2, args)) == 0;
+                    }
+                }
+            } else {
+                FOREACH(argv[i].a, o) {
+                    Value ov = phpn_deref(o->val);
+                    bool vok = true;
+                    if (vmode == 1) vok = str_eq_vals(ov, ev);
+                    else if (vmode == 2) {
+                        Value args[2] = {phpn_copy(ev), phpn_copy(ov)};
+                        vok = phpn_to_int(phpn_invoke(vcb, 2, args)) == 0;
+                    }
+                    if (!vok) continue;
+                    if (kmode == 2) {
+                        Value args[2] = {e->key, o->key};
+                        if (phpn_to_int(phpn_invoke(kcb, 2, args)) != 0) continue;
+                    }
+                    hit = true;
+                    break;
+                }
             }
             in_any |= hit;
             in_all &= hit;
         }
-        if (intersect ? in_all : !in_any) phpn_arr_set(r.a, e->key, phpn_copy(phpn_deref(e->val)));
+        if (intersect ? in_all : !in_any) phpn_arr_set(r.a, e->key, phpn_copy(ev));
     }
     return r;
 }
-PHPN_BUILTIN(array_udiff) { (void)self_; return ucmp_impl(argc, argv, false, false, "array_udiff"); }
-PHPN_BUILTIN(array_uintersect) { (void)self_; return ucmp_impl(argc, argv, false, true, "array_uintersect"); }
-PHPN_BUILTIN(array_diff_ukey) { (void)self_; return ucmp_impl(argc, argv, true, false, "array_diff_ukey"); }
-PHPN_BUILTIN(array_intersect_ukey) { (void)self_; return ucmp_impl(argc, argv, true, true, "array_intersect_ukey"); }
+PHPN_BUILTIN(array_udiff) { (void)self_; return ucmp_impl(argc, argv, 2, 0, false, "array_udiff"); }
+PHPN_BUILTIN(array_uintersect) { (void)self_; return ucmp_impl(argc, argv, 2, 0, true, "array_uintersect"); }
+PHPN_BUILTIN(array_diff_ukey) { (void)self_; return ucmp_impl(argc, argv, 0, 2, false, "array_diff_ukey"); }
+PHPN_BUILTIN(array_intersect_ukey) { (void)self_; return ucmp_impl(argc, argv, 0, 2, true, "array_intersect_ukey"); }
+PHPN_BUILTIN(array_diff_uassoc) { (void)self_; return ucmp_impl(argc, argv, 1, 2, false, "array_diff_uassoc"); }
+PHPN_BUILTIN(array_intersect_uassoc) { (void)self_; return ucmp_impl(argc, argv, 1, 2, true, "array_intersect_uassoc"); }
+PHPN_BUILTIN(array_udiff_assoc) { (void)self_; return ucmp_impl(argc, argv, 2, 1, false, "array_udiff_assoc"); }
+PHPN_BUILTIN(array_uintersect_assoc) { (void)self_; return ucmp_impl(argc, argv, 2, 1, true, "array_uintersect_assoc"); }
+PHPN_BUILTIN(array_udiff_uassoc) { (void)self_; return ucmp_impl(argc, argv, 2, 2, false, "array_udiff_uassoc"); }
+PHPN_BUILTIN(array_uintersect_uassoc) { (void)self_; return ucmp_impl(argc, argv, 2, 2, true, "array_uintersect_uassoc"); }
 
 /* PHP 8.4: array_find, array_find_key, array_any, array_all — callback(value, key) */
 static Value find_impl(int argc, Value *argv, int mode, const char *fn) {
@@ -2855,13 +2938,13 @@ PHPN_BUILTIN(array_all) { (void)self_; return find_impl(argc, argv, 3, "array_al
 /* array_first() / array_last() (PHP 8.5): the first / last value, null for an empty array */
 PHPN_BUILTIN(array_first) {
     (void)self_; (void)argc;
-    if (ARG(0).t != T_ARRAY) phpn_throwf(&cls_TypeError, "array_first(): Argument #1 ($array) must be of type array, %s given", phpn_type_name(ARG(0)));
+    if (ARG(0).t != T_ARRAY) phpn_throwf(&cls_TypeError, "array_first(): Argument #1 ($array) must be of type array, %s given", phpn_value_name(ARG(0)));
     FOREACH(ARG(0).a, e) return phpn_copy(phpn_deref(e->val));
     return PHPN_NULL;
 }
 PHPN_BUILTIN(array_last) {
     (void)self_; (void)argc;
-    if (ARG(0).t != T_ARRAY) phpn_throwf(&cls_TypeError, "array_last(): Argument #1 ($array) must be of type array, %s given", phpn_type_name(ARG(0)));
+    if (ARG(0).t != T_ARRAY) phpn_throwf(&cls_TypeError, "array_last(): Argument #1 ($array) must be of type array, %s given", phpn_value_name(ARG(0)));
     PArr *a = ARG(0).a;
     for (int64_t i = (int64_t)a->used - 1; i >= 0; i--) if (a->e[i].key.t != T_UNDEF) return phpn_copy(phpn_deref(a->e[i].val));
     return PHPN_NULL;
@@ -2875,7 +2958,7 @@ static int nat_entry_cmp(const void *x, const void *y) {
     return r ? r : (a->h > b->h) - (a->h < b->h); /* stable: original order */
 }
 static Value natsort_impl(Value *ref, bool ci, const char *fn) {
-    if (ref->t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($array) must be of type array, %s given", fn, phpn_type_name(*ref));
+    if (ref->t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($array) must be of type array, %s given", fn, phpn_value_name(*ref));
     PArr *a = ref->a;
     uint32_t n = a->count, k = 0;
     PEntry *v = phpn_alloc(sizeof(PEntry) * (n ? n : 1));
@@ -2896,7 +2979,7 @@ PHPN_BUILTIN_REF(natcasesort) { (void)argc; (void)argv; return natsort_impl(ref,
 
 /* internal array pointer: current(), key(), next(), prev(), reset(), end() */
 static PArr *ptr_arr(Value v, const char *fn) {
-    if (v.t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($array) must be of type array, %s given", fn, phpn_type_name(v));
+    if (v.t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($array) must be of type array, %s given", fn, phpn_value_name(v));
     return v.a;
 }
 static uint32_t ptr_live(PArr *a, uint32_t p) { while (p < a->used && a->e[p].key.t == T_UNDEF) p++; return p; }
@@ -3308,7 +3391,7 @@ PHPN_BUILTIN(spl_object_hash) {
         snprintf(b, sizeof b, "%032llx", (unsigned long long)(uintptr_t)ARG(0).c);
         return phpn_str(b, 32);
     }
-    if (ARG(0).t != T_OBJECT) phpn_throwf(&cls_TypeError, "spl_object_hash(): Argument #1 ($object) must be of type object, %s given", phpn_type_name(ARG(0)));
+    if (ARG(0).t != T_OBJECT) phpn_throwf(&cls_TypeError, "spl_object_hash(): Argument #1 ($object) must be of type object, %s given", phpn_value_name(ARG(0)));
     snprintf(b, sizeof b, "%032x", (unsigned)ARG(0).o->id);
     return phpn_str(b, 32);
 }
@@ -4023,7 +4106,7 @@ static bool ex_valid(const char *s, size_t n) {
 }
 
 Value phpn_extract(Value arr, Value flagsV, Value prefix, PhpnScope *sc) {
-    if (arr.t != T_ARRAY) phpn_throwf(&cls_TypeError, "extract(): Argument #1 ($array) must be of type array, %s given", phpn_type_name(arr));
+    if (arr.t != T_ARRAY) phpn_throwf(&cls_TypeError, "extract(): Argument #1 ($array) must be of type array, %s given", phpn_value_name(arr));
     int64_t flags = phpn_to_int(flagsV);
     if (flags & 256) phpn_throwf(&cls_Error, "extract(): EXTR_REFS is not supported by phpn");
     if (flags < 0 || flags > 6) phpn_throwf(&cls_ValueError, "extract(): Argument #2 ($flags) must be a valid extract type");

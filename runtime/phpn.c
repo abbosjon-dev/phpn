@@ -88,13 +88,49 @@ void phpn_terminate(int code) {
     exit(code);
 }
 
-void phpn_fatal(const char *fmt, ...) {
+static int display_errors_stdout = -1;
+
+static bool display_stdout(void) {
+    if (display_errors_stdout < 0) {
+        const char *e = getenv("PHPN_DISPLAY_ERRORS");
+        display_errors_stdout = e && *e && strcmp(e, "0") != 0;
+    }
+    return display_errors_stdout;
+}
+
+void phpn_print_error(const char *kind, const char *msg, size_t len, const char *file, long line) {
+    if (display_stdout()) {
+        size_t cap = len + strlen(kind) + strlen(file) + 64;
+        char *b = malloc(cap);
+        if (!b) return;
+        int n = snprintf(b, cap, "\n%s: %.*s in %s on line %ld\n", kind, (int)len, msg, file, line);
+        if (n > 0) phpn_write(b, (size_t)n < cap ? (size_t)n : cap - 1);
+        free(b);
+        return;
+    }
     fflush(stdout);
+    fprintf(stderr, "PHP %s:  %.*s in %s on line %ld\n", kind, (int)len, msg, file, line);
+}
+
+void phpn_print_error_loc(const char *kind, const char *msg, size_t len, int loc) {
+    phpn_print_error(kind, msg, len, phpn_files[PHPN_LOC_FILE(loc)], PHPN_LOC_LINE(loc));
+}
+
+void phpn_fatal(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    fputs("PHP Fatal error:  ", stderr);
-    vfprintf(stderr, fmt, ap);
-    fputc('\n', stderr);
+    if (display_stdout()) {
+        char msg[2048];
+        int n = vsnprintf(msg, sizeof msg, fmt, ap);
+        if (n < 0) n = 0;
+        if (n >= (int)sizeof msg) n = (int)sizeof msg - 1;
+        phpn_print_error_loc("Fatal error", msg, (size_t)n, phpn_line);
+    } else {
+        fflush(stdout);
+        fputs("PHP Fatal error:  ", stderr);
+        vfprintf(stderr, fmt, ap);
+        fputc('\n', stderr);
+    }
     va_end(ap);
     phpn_terminate(255);
 }
@@ -108,8 +144,12 @@ void phpn_warn(const char *fmt, ...) {
     if (n < 0) n = 0;
     if (n >= (int)sizeof msg) n = (int)sizeof msg - 1;
     if (phpn_error_dispatch(2, msg, (size_t)n, phpn_line)) return; /* set_error_handler(), @, error_reporting() */
-    fflush(stdout);
-    fprintf(stderr, "PHP Warning:  %s in %s on line %d\n", msg, phpn_files[PHPN_LOC_FILE(phpn_line)], PHPN_LOC_LINE(phpn_line));
+    phpn_print_error_loc("Warning", msg, (size_t)n, phpn_line);
+}
+
+Value phpn_undef_var(const char *name) {
+    phpn_warn("Undefined variable $%s", name);
+    return PHPN_NULL;
 }
 
 void phpn_exit(Value v) {
@@ -255,10 +295,31 @@ Value phpn_key_norm(Value k) {
     case T_NULL: return phpn_str("", 0);
     case T_FLOAT:
         if (!isfinite(k.f)) return phpn_int(0);
+        if (k.f != floor(k.f) && fabs(k.f) < 9.2e18) {
+            char m[96], f[40];
+            phpn_fmt_double(f, k.f, 17);
+            snprintf(m, sizeof m, "Implicit conversion from float %s to int loses precision", f);
+            phpn_error(8192, m);
+        }
         return phpn_int((int64_t)k.f);
-    default:
-        phpn_throwf(&cls_TypeError, "Illegal offset type");
+    case T_RESOURCE: {
+        char m[96];
+        snprintf(m, sizeof m, "Resource ID#%lld used as offset, casting to integer (%lld)", (long long)k.r->id, (long long)k.r->id);
+        phpn_error(2, m);
+        return phpn_int(k.r->id);
     }
+    default:
+        phpn_throwf(&cls_TypeError, "Cannot access offset of type %s on array", phpn_type_name(k));
+    }
+}
+
+/* a key of $a[k]: PHP 8.5 deprecates null there (array functions keep converting it silently) */
+static Value dim_key(Value k) {
+    if (k.t == T_NULL) {
+        phpn_error(8192, "Using null as an array offset is deprecated, use an empty string instead");
+        return phpn_str("", 0);
+    }
+    return phpn_key_norm(k);
 }
 
 /*
@@ -447,8 +508,8 @@ static PEntry *arr_insert(PArr *a, Value k, uint64_t h, Value val) {
     }
     a->used++;
     a->count++;
-    if (k.t == T_INT && (a->next_index == INT64_MIN || k.i >= a->next_index) && k.i < INT64_MAX)
-        a->next_index = k.i + 1;
+    if (k.t == T_INT && (a->next_index == INT64_MIN || k.i >= a->next_index))
+        a->next_index = k.i < INT64_MAX ? k.i + 1 : INT64_MAX; /* PHP: the next free key stays at PHP_INT_MAX */
     return e;
 }
 
@@ -487,8 +548,8 @@ void phpn_arr_set(PArr *a, Value key, Value val) {
 
 void phpn_arr_push(PArr *a, Value val) {
     int64_t k = a->next_index == INT64_MIN ? 0 : a->next_index;
-    if (a->next_index == INT64_MAX)
-        phpn_fatal("Cannot add element to the array as the next element is already occupied");
+    if (k == INT64_MAX && phpn_arr_lookup(a, phpn_int(k)))
+        phpn_throwf(&cls_Error, "Cannot add element to the array as the next element is already occupied");
     Value kv = phpn_int(k);
     arr_insert(a, kv, a->packed && k == (int64_t)a->used ? 0 : hash_int(k), val);
 }
@@ -512,7 +573,7 @@ bool phpn_arr_del(PArr *a, Value key) {
     return true;
 }
 
-void phpn_lit_set(Value *arr, Value key, Value val) { phpn_arr_set(arr->a, key, val); }
+void phpn_lit_set(Value *arr, Value key, Value val) { phpn_arr_set(arr->a, dim_key(key), val); }
 void phpn_lit_push(Value *arr, Value val) { phpn_arr_push(arr->a, val); }
 /* ['name' => v]: a constant string key with its precomputed hash (see phpn_dim_get_k) */
 void phpn_lit_set_k(Value *arr, Value key, uint64_t h, Value val) {
@@ -578,7 +639,7 @@ static void make_writable_array(Value *base);
 Value *phpn_dim_ref(Value *base, Value key) {
     if (base->t == T_OBJECT || base->t == T_STRING) return phpn_dim_w(base, key); /* ArrayAccess: no reference */
     make_writable_array(base);
-    return elem_box(arr_slot_raw(base->a, phpn_key_norm(key)), base->a);
+    return elem_box(arr_slot_raw(base->a, dim_key(key)), base->a);
 }
 
 Value *phpn_dim_append_ref(Value *base) {
@@ -606,7 +667,7 @@ Value phpn_dim_bind(Value *base, Value key, bool has_key, Value *src) {
     }
     make_writable_array(base);
     if (has_key) {
-        Value *slot = arr_slot_raw(base->a, phpn_key_norm(key));
+        Value *slot = arr_slot_raw(base->a, dim_key(key));
         if (slot->t == T_ARRAY && slot->a->rc > 1) slot->a->rc--;
         slot_drop(slot);
         *slot = phpn_mkref(src);
@@ -864,7 +925,7 @@ Value phpn_const_dyn_define(Value name, Value v, bool warn) {
     if (n && s[0] == '\\') { s++; n--; }
     Value b;
     if (const_find(s, n, &b) || memmem(s, n, "::", 2)) {
-        if (warn) phpn_warn("Constant %.*s already defined", (int)n, s);
+        if (warn) phpn_warn("Constant %.*s already defined, this will be an error in PHP 9", (int)n, s);
         return phpn_bool(false);
     }
     for (int i = 0; i < phpn_const_slots_len; i++) {
@@ -907,7 +968,7 @@ static Value dim_get(Value base, Value key, bool quiet) {
         return aa_call(base, "offsetGet", 1, &key);
     }
     if (base.t == T_ARRAY) {
-        Value k = phpn_key_norm(key);
+        Value k = dim_key(key);
         Value *v = phpn_arr_lookup(base.a, k);
         if (v) return *v;
         if (!quiet) warn_undef_key(k);
@@ -916,9 +977,13 @@ static Value dim_get(Value base, Value key, bool quiet) {
     if (base.t == T_STRING) {
         if (key.t != T_INT) {
             int64_t iv; double dv; bool tr;
-            if (key.t == T_STRING && phpn_numeric(key.s->data, key.len, &iv, &dv, &tr) == T_INT && !tr) key = phpn_int(iv);
-            else if (key.t == T_FLOAT || key.t == T_BOOL || key.t == T_NULL) key = phpn_int(phpn_to_int(key));
-            else {
+            if (key.t == T_STRING && phpn_numeric(key.s->data, key.len, &iv, &dv, &tr) == T_INT && (!tr || !quiet)) {
+                if (tr) phpn_warn("Illegal string offset \"%.*s\"", (int)key.len, key.s->data); /* leading-numeric "1x" */
+                key = phpn_int(iv);
+            } else if (key.t == T_FLOAT || key.t == T_BOOL || key.t == T_NULL) {
+                if (!quiet) phpn_warn("String offset cast occurred");
+                key = phpn_int(key.t == T_FLOAT ? (isfinite(key.f) && fabs(key.f) < 9.2e18 ? (int64_t)key.f : 0) : phpn_to_int(key));
+            } else {
                 if (quiet) return PHPN_NULL;
                 phpn_throwf(&cls_TypeError, "Cannot access offset of type %s on string", phpn_type_name(key));
             }
@@ -931,7 +996,7 @@ static Value dim_get(Value base, Value key, bool quiet) {
         }
         return phpn_str(base.s->data + i, 1);
     }
-    if (!quiet) phpn_warn("Trying to access array offset on value of type %s", phpn_type_name(base));
+    if (!quiet) phpn_warn("Trying to access array offset on %s", phpn_value_name(base));
     return PHPN_NULL;
 }
 
@@ -962,9 +1027,13 @@ Value phpn_dim_assign_slow(Value *base, Value key, Value v, bool append) {
         if (key.t == T_INT) i = key.i;
         else {
             int64_t iv; double dv; bool tr;
-            if (key.t == T_STRING && phpn_numeric(key.s->data, key.len, &iv, &dv, &tr) == T_INT && !tr) i = iv;
-            else if (key.t == T_FLOAT || key.t == T_BOOL || key.t == T_NULL) i = phpn_to_int(key);
-            else phpn_throwf(&cls_TypeError, "Cannot access offset of type %s on string", phpn_type_name(key));
+            if (key.t == T_STRING && phpn_numeric(key.s->data, key.len, &iv, &dv, &tr) == T_INT) {
+                if (tr) phpn_warn("Illegal string offset \"%.*s\"", (int)key.len, key.s->data);
+                i = iv;
+            } else if (key.t == T_FLOAT || key.t == T_BOOL || key.t == T_NULL) {
+                phpn_warn("String offset cast occurred");
+                i = key.t == T_FLOAT ? (isfinite(key.f) && fabs(key.f) < 9.2e18 ? (int64_t)key.f : 0) : phpn_to_int(key);
+            } else phpn_throwf(&cls_TypeError, "Cannot access offset of type %s on string", phpn_type_name(key));
         }
         size_t len = base->len;
         if (i < 0) {
@@ -1014,7 +1083,15 @@ Value *phpn_dim_w_slow(Value *base, Value key) {
         }
     }
     make_writable_array(base);
-    return phpn_arr_slot(base->a, phpn_key_norm(key));
+    return phpn_arr_slot(base->a, dim_key(key));
+}
+
+/* $a[k] += v, $a[k]++: a read and a write; a missing key warns as a read does and is then added */
+Value *phpn_dim_rw_slow(Value *base, Value key) {
+    if (base->t != T_ARRAY && base->t != T_NULL) return phpn_dim_w(base, key);
+    Value k = dim_key(key);
+    if (base->t == T_NULL || !phpn_arr_lookup(base->a, k)) warn_undef_key(k);
+    return phpn_dim_w(base, k);
 }
 
 Value *phpn_dim_append_w_slow(Value *base) {
@@ -1050,6 +1127,12 @@ const char *phpn_type_name(Value v) {
     case T_RESOURCE: return v.r->closed ? "resource (closed)" : "resource";
     default: return "Closure";
     }
+}
+
+/* PHP's zend_zval_value_name: like phpn_type_name, but true/false for booleans ("..., true given") */
+const char *phpn_value_name(Value v) {
+    if (v.t == T_BOOL) return v.i ? "true" : "false";
+    return phpn_type_name(v);
 }
 
 bool phpn_truthy_slow(Value v) {
@@ -1140,6 +1223,13 @@ static int64_t dval_to_lval_cap(double d) {
     return (int64_t)d;
 }
 
+/* (int) / (float) of an object (warning), or an object compared with a number (notice): it counts as 1 */
+static void obj_conv_error(int level, Value v, const char *to) {
+    char m[300];
+    snprintf(m, sizeof m, "Object of class %s could not be converted to %s", v.t == T_CLOSURE ? "Closure" : v.o->cls->name, to);
+    phpn_error(level, m);
+}
+
 int64_t phpn_to_int(Value v) {
     switch (v.t) {
     case T_NULL: return 0;
@@ -1154,6 +1244,7 @@ int64_t phpn_to_int(Value v) {
     }
     case T_ARRAY: return v.a->count ? 1 : 0;
     case T_RESOURCE: return v.r->id;
+    case T_OBJECT: case T_CLOSURE: obj_conv_error(2, v, "int"); return 1;
     default: return 1;
     }
 }
@@ -1171,6 +1262,7 @@ double phpn_to_float(Value v) {
         return 0;
     }
     case T_ARRAY: return v.a->count ? 1 : 0;
+    case T_OBJECT: case T_CLOSURE: obj_conv_error(2, v, "float"); return 1;
     default: return 1;
     }
 }
@@ -1544,9 +1636,13 @@ Value phpn_div_slow(Value a, Value b) {
     return phpn_float(phpn_to_float(x) / phpn_to_float(y));
 }
 
+static int64_t int_operand(Value v, const char *op, Value other, bool left);
 Value phpn_mod_slow(Value a, Value b) {
-    NUM_OPERANDS("%");
-    int64_t i = phpn_to_int(x), j = phpn_to_int(y);
+    if ((a.t == T_OBJECT || b.t == T_OBJECT) && phpn_obj_op_hook) {
+        Value r_;
+        if (phpn_obj_op_hook("%", a, b, &r_)) return r_;
+    }
+    int64_t i = int_operand(a, "%", b, true), j = int_operand(b, "%", a, false);
     if (j == 0) phpn_throwf(&cls_DivisionByZeroError, "Modulo by zero");
     if (j == -1) return phpn_int(0);
     return phpn_int(i % j);
@@ -1579,18 +1675,65 @@ Value phpn_pow(Value a, Value b) {
 Value phpn_neg(Value a) { return phpn_mul(a, phpn_int(-1)); }
 Value phpn_plus(Value a) { return phpn_mul(a, phpn_int(1)); }
 
+/* a float with a fractional part used as an int (an operand of %, |, <<, ...): PHP 8.1's deprecation; orig is the
+   operand as written (a numeric string is named as a float-string) */
+void phpn_lossy_int(Value orig, double f) {
+    if (!isfinite(f) || f == floor(f) || fabs(f) >= 9.2233720368547758e18) return;
+    char m[200], d[40];
+    if (orig.t == T_STRING)
+        snprintf(m, sizeof m, "Implicit conversion from float-string \"%.*s\" to int loses precision", (int)(orig.len > 64 ? 64 : orig.len), orig.s->data);
+    else {
+        phpn_fmt_double(d, f, 17);
+        snprintf(m, sizeof m, "Implicit conversion from float %s to int loses precision", d);
+    }
+    phpn_error(8192, m);
+}
+
 static int64_t int_operand(Value v, const char *op, Value other, bool left) {
     Value n = phpn_to_number(v, op, other, left);
-    return n.t == T_INT ? n.i : dval_to_lval(n.f);
+    if (n.t == T_INT) return n.i;
+    phpn_lossy_int(v, n.f);
+    return dval_to_lval(n.f);
 }
 #define INT_OPERANDS(opstr) int64_t x = int_operand(a, opstr, b, true), y = int_operand(b, opstr, a, false);
 
-Value phpn_band_slow(Value a, Value b) { INT_OPERANDS("&"); return phpn_int(x & y); }
-Value phpn_bor_slow(Value a, Value b) { INT_OPERANDS("|"); return phpn_int(x | y); }
-Value phpn_bxor_slow(Value a, Value b) { INT_OPERANDS("^"); return phpn_int(x ^ y); }
+/* string OP string works on the bytes: & and ^ as long as the shorter string, | as long as the longer one */
+static Value str_bitop(Value a, Value b, char op) {
+    size_t la = a.len, lb = b.len, n = op == '|' ? (la > lb ? la : lb) : (la < lb ? la : lb);
+    char *d;
+    Value r = phpn_str_alloc(n, &d);
+    const unsigned char *p = (const unsigned char *)a.s->data, *q = (const unsigned char *)b.s->data;
+    for (size_t i = 0; i < n; i++) {
+        if (op == '|') d[i] = (char)(i >= la ? q[i] : i >= lb ? p[i] : p[i] | q[i]);
+        else d[i] = (char)(op == '&' ? p[i] & q[i] : p[i] ^ q[i]);
+    }
+    return r;
+}
+
+Value phpn_band_slow(Value a, Value b) {
+    if (a.t == T_STRING && b.t == T_STRING) return str_bitop(a, b, '&');
+    INT_OPERANDS("&");
+    return phpn_int(x & y);
+}
+Value phpn_bor_slow(Value a, Value b) {
+    if (a.t == T_STRING && b.t == T_STRING) return str_bitop(a, b, '|');
+    INT_OPERANDS("|");
+    return phpn_int(x | y);
+}
+Value phpn_bxor_slow(Value a, Value b) {
+    if (a.t == T_STRING && b.t == T_STRING) return str_bitop(a, b, '^');
+    INT_OPERANDS("^");
+    return phpn_int(x ^ y);
+}
 Value phpn_bnot(Value a) {
-    if (a.t == T_FLOAT) return phpn_int(~dval_to_lval(a.f));
-    if (a.t != T_INT) phpn_throwf(&cls_TypeError, "Cannot perform bitwise not on %s", phpn_type_name(a));
+    if (a.t == T_FLOAT) { phpn_lossy_int(a, a.f); return phpn_int(~dval_to_lval(a.f)); }
+    if (a.t == T_STRING) {
+        char *d;
+        Value r = phpn_str_alloc(a.len, &d);
+        for (size_t i = 0; i < a.len; i++) d[i] = (char)~a.s->data[i];
+        return r;
+    }
+    if (a.t != T_INT) phpn_throwf(&cls_TypeError, "Cannot perform bitwise not on %s", phpn_value_name(a));
     return phpn_int(~a.i);
 }
 Value phpn_shl_slow(Value a, Value b) {
@@ -1608,10 +1751,14 @@ Value phpn_shr_slow(Value a, Value b) {
 
 /* Perl-style string increment: "a" -> "b", "Az" -> "Ba", "zz" -> "aaa" */
 static Value str_inc(Value v) {
-    if (v.len == 0) return phpn_str("1", 1);
+    if (v.len == 0) {
+        phpn_error(8192, "Increment on non-numeric string is deprecated, use str_increment() instead");
+        return phpn_str("1", 1);
+    }
     int64_t iv; double dv; bool tr;
     int t = phpn_numeric(v.s->data, v.len, &iv, &dv, &tr);
     if (t && !tr) return phpn_add(t == T_INT ? phpn_int(iv) : phpn_float(dv), phpn_int(1));
+    phpn_error(8192, "Increment on non-numeric string is deprecated, use str_increment() instead");
     size_t n = v.len;
     char *d;
     Value r = phpn_str_alloc(n, &d);
@@ -1638,6 +1785,8 @@ Value phpn_inc_slow(Value a) {
     case T_FLOAT: return phpn_float(a.f + 1);
     case T_NULL: return phpn_int(1);
     case T_STRING: return str_inc(a);
+    case T_BOOL: phpn_warn("Increment on type bool has no effect, this will change in the next major version of PHP"); return a;
+    case T_ARRAY: case T_RESOURCE: phpn_throwf(&cls_TypeError, "Cannot increment %s", phpn_value_name(a));
     default: return a;
     }
 }
@@ -1647,12 +1796,19 @@ Value phpn_dec_slow(Value a) {
     case T_INT: return a.i == INT64_MIN ? phpn_float((double)a.i - 1.0) : phpn_int(a.i - 1);
     case T_FLOAT: return phpn_float(a.f - 1);
     case T_STRING: {
-        if (a.len == 0) return phpn_int(-1);
+        if (a.len == 0) {
+            phpn_error(8192, "Decrement on empty string is deprecated as non-numeric");
+            return phpn_int(-1);
+        }
         int64_t iv; double dv; bool tr;
         int t = phpn_numeric(a.s->data, a.len, &iv, &dv, &tr);
         if (t && !tr) return phpn_sub(t == T_INT ? phpn_int(iv) : phpn_float(dv), phpn_int(1));
+        phpn_error(8192, "Decrement on non-numeric string has no effect and is deprecated");
         return a;
     }
+    case T_NULL: phpn_warn("Decrement on type null has no effect, this will change in the next major version of PHP"); return a;
+    case T_BOOL: phpn_warn("Decrement on type bool has no effect, this will change in the next major version of PHP"); return a;
+    case T_ARRAY: case T_RESOURCE: phpn_throwf(&cls_TypeError, "Cannot decrement %s", phpn_value_name(a));
     default: return a;
     }
 }
@@ -1892,6 +2048,8 @@ int phpn_cmp_slow(Value a, Value b) {
     }
     if (a.t == T_OBJECT && b.t == T_STRING && a.o->cls->tostring) return phpn_cmp(phpn_obj_to_str(a), b);
     if (b.t == T_OBJECT && a.t == T_STRING && b.o->cls->tostring) return phpn_cmp(a, phpn_obj_to_str(b));
+    if (a.t == T_OBJECT && bn && !(a.o->cls->flags & CLS_ENUM)) { obj_conv_error(8, a, b.t == T_INT ? "int" : "float"); return cmp_num_num(phpn_int(1), b); }
+    if (b.t == T_OBJECT && an && !(b.o->cls->flags & CLS_ENUM)) { obj_conv_error(8, b, a.t == T_INT ? "int" : "float"); return cmp_num_num(a, phpn_int(1)); }
     if (a.t == T_OBJECT) return 1;
     if (b.t == T_OBJECT) return -1;
     return a.t == T_CLOSURE ? 1 : -1;
@@ -1935,6 +2093,10 @@ bool phpn_loose_eq_slow(Value a, Value b) {
         Value o = a.t == T_OBJECT ? a : b, x = a.t == T_OBJECT ? b : a;
         if (x.t == T_NULL || x.t == T_BOOL) return phpn_truthy(x) == true;
         if (x.t == T_STRING && o.o->cls->tostring) return phpn_loose_eq(phpn_obj_to_str(o), x);
+        if ((x.t == T_INT || x.t == T_FLOAT) && !(o.o->cls->flags & CLS_ENUM)) {
+            obj_conv_error(8, o, x.t == T_INT ? "int" : "float");
+            return x.t == T_INT ? x.i == 1 : x.f == 1.0;
+        }
         return false;
     }
     if (a.t == T_ARRAY || b.t == T_ARRAY) {
@@ -2029,13 +2191,13 @@ Value phpn_closure_bound(PCallFn fn, Value this_, PClass *scope, PClass *called,
 /* Closure::bind() / bindTo() / call(): a copy with another $this and class scope (newScope: an object, a class
    name, or "static" / absent to keep the current scope) */
 Value phpn_closure_rebind(Value cl, Value newThis, Value newScope, bool hasScope) {
-    if (cl.t != T_CLOSURE) phpn_throwf(&cls_TypeError, "Closure::bind(): Argument #1 ($closure) must be of type Closure, %s given", phpn_type_name(cl));
+    if (cl.t != T_CLOSURE) phpn_throwf(&cls_TypeError, "Closure::bind(): Argument #1 ($closure) must be of type Closure, %s given", phpn_value_name(cl));
     PClosure *src = cl.c;
     PClosure *c = phpn_alloc(sizeof(PClosure) + sizeof(Value) * (size_t)src->n);
     memcpy(c, src, sizeof(PClosure) + sizeof(Value) * (size_t)src->n);
     phpn_next_obj_id++;
     if (newThis.t != T_NULL && newThis.t != T_OBJECT)
-        phpn_throwf(&cls_TypeError, "Closure::bindTo(): Argument #1 ($newThis) must be of type ?object, %s given", phpn_type_name(newThis));
+        phpn_throwf(&cls_TypeError, "Closure::bindTo(): Argument #1 ($newThis) must be of type ?object, %s given", phpn_value_name(newThis));
     c->this_ = newThis;
     if (hasScope) {
         if (newScope.t == T_OBJECT) c->scope = newScope.o->cls;
@@ -2085,8 +2247,110 @@ static PCallable method_callable(PClass *cls, Value this_, const char *name, siz
     return r;
 }
 
+/* "self" / "parent" / "static" as the class of a callable: relative to the class of the calling function (PHP
+   deprecates this since 8.2); 0 when the name is none of them */
+static int rel_kind(const char *s, size_t n) {
+    if (n == 4 && strncasecmp(s, "self", 4) == 0) return 1;
+    if (n == 6 && strncasecmp(s, "parent", 6) == 0) return 2;
+    if (n == 6 && strncasecmp(s, "static", 6) == 0) return 3;
+    return 0;
+}
+static PClass *rel_class(int kind, PClass *self, PObj *obj) {
+    if (!self) return NULL;
+    if (kind == 2) return self->parent;
+    if (kind == 3 && obj) return obj->cls;
+    return self;
+}
+static PClass *caller_class(PObj **obj) {
+    const PFrame *f = phpn_depth > 0 ? &phpn_frames[phpn_depth - 1] : NULL;
+    *obj = f ? f->obj : NULL;
+    return f && f->fi && f->fi->cls ? phpn_class_lookup(f->fi->cls, strlen(f->fi->cls), false) : NULL;
+}
+
+/*
+ * The deprecated callable forms "self::m", "parent::m", "static::m", ["self", "m"] (also parent / static) and
+ * [X, "Y::m"]: false for any other value. *cls is the class whose method is called (NULL: none), *this_ the object
+ * (an instance method called from a method of that object). warn: report PHP's deprecation.
+ */
+bool phpn_callable_special(Value v, bool warn, PClass **cls, Value *this_, const char **m, size_t *mn) {
+    static const char *kw[] = {"", "self", "parent", "static"};
+    char msg[512];
+    PObj *obj = NULL;
+    *this_ = PHPN_NULL;
+    if (v.t == T_STRING) {
+        const char *dc = memmem(v.s->data, v.len, "::", 2);
+        int k = dc ? rel_kind(v.s->data, (size_t)(dc - v.s->data)) : 0;
+        if (!k) return false;
+        if (warn) {
+            snprintf(msg, sizeof msg, "Use of \"%s\" in callables is deprecated", kw[k]);
+            phpn_error(8192, msg);
+        }
+        PClass *self = caller_class(&obj);
+        *cls = rel_class(k, self, obj);
+        if (obj) *this_ = phpn_obj_value(obj);
+        *m = dc + 2;
+        *mn = v.len - (size_t)(dc - v.s->data) - 2;
+        return true;
+    }
+    if (v.t != T_ARRAY || v.a->count != 2) return false;
+    Value *a = phpn_arr_lookup(v.a, phpn_int(0)), *b = phpn_arr_lookup(v.a, phpn_int(1));
+    if (!a || !b || b->t != T_STRING || (a->t != T_STRING && a->t != T_OBJECT)) return false;
+    const char *dc = memmem(b->s->data, b->len, "::", 2);
+    int k = a->t == T_STRING ? rel_kind(a->s->data, a->len) : 0;
+    if (!dc && !k) return false;
+    PClass *base;
+    if (k) {
+        if (warn) {
+            snprintf(msg, sizeof msg, "Use of \"%s\" in callables is deprecated", kw[k]);
+            phpn_error(8192, msg);
+        }
+        PClass *self = caller_class(&obj);
+        base = rel_class(k, self, obj);
+        if (obj) *this_ = phpn_obj_value(obj);
+    } else if (a->t == T_OBJECT) {
+        base = a->o->cls;
+        obj = a->o;
+        *this_ = *a;
+    } else {
+        base = phpn_class_lookup(a->s->data, a->len, false);
+        PObj *co = NULL;
+        caller_class(&co);
+        if (co && base && phpn_instanceof_cls(co->cls, base)) { obj = co; *this_ = phpn_obj_value(co); } /* $this of the caller */
+    }
+    *m = b->s->data;
+    *mn = b->len;
+    if (dc) {
+        if (warn && base) {
+            snprintf(msg, sizeof msg, "Callables of the form [\"%s\", \"%.*s\"] are deprecated", base->name, (int)b->len, b->s->data);
+            phpn_error(8192, msg);
+        }
+        size_t cn = (size_t)(dc - b->s->data);
+        int k2 = rel_kind(b->s->data, cn);
+        if (k2) base = rel_class(k2, base, obj);
+        else {
+            PClass *named = phpn_class_lookup(b->s->data, cn, false);
+            PClass *p = base;
+            while (p && p != named) p = p->parent;
+            base = p; /* Y must be X or a parent class of it */
+        }
+        *m = dc + 2;
+        *mn = b->len - cn - 2;
+    }
+    *cls = base;
+    return true;
+}
+
 PCallable phpn_resolve_callable(Value v) {
     PCallable r = {0, 0, 0, PHPN_NULL, 0};
+    {
+        PClass *sc; Value st; const char *sm; size_t smn;
+        if (v.t != T_CLOSURE && v.t != T_OBJECT && phpn_callable_special(v, true, &sc, &st, &sm, &smn)) {
+            if (!sc) phpn_throwf(&cls_Error, "Value not callable");
+            const PMethodInfo *mi = phpn_find_method(sc, sm, smn);
+            if (mi && mi->is_static) st = PHPN_NULL;
+            return method_callable(sc, st, sm, smn);
+        }
+    }
     if (v.t == T_CLOSURE) { r.fn = v.c->fn; r.self = v.c; return r; }
     if (v.t == T_OBJECT) return method_callable(v.o->cls, v, "__invoke", 8);
     if (v.t == T_ARRAY && v.a->count == 2) {
@@ -2129,13 +2393,29 @@ Value phpn_call_value(Value callee, int argc, Value *argv) {
         /* builtin or function by name: dereference references into values */
         for (int i = 0; i < argc; i++) if (argv[i].t == T_REF) argv[i] = phpn_copy(*argv[i].p);
     }
-    return phpn_invoke(c, argc, argv);
+    phpn_icall_depth = -1; /* a call from PHP code */
+    return c.m ? c.m->fn(c.this_, c.called, argc, argv) : c.fn(c.self, argc, argv);
 }
 
+/* a user function: PHP names the call site (phpn_line still points at the caller's statement), unless the runtime
+ * made the call. max -2: no upper limit, but every parameter is required ("exactly"). */
 void phpn_argc_fail(const char *fname, int argc, int min, int max) {
+    const char *how = min == max || max == -2 ? "exactly" : "at least";
+    if (argc < min && phpn_icall_depth >= 0 && (phpn_icall_depth == phpn_depth || phpn_icall_depth == phpn_depth - 1)) /* a closure has pushed its frame */
+        phpn_throwf(&cls_ArgumentCountError, "Too few arguments to function %s(), %d passed and %s %d expected", fname, argc, how, min);
     if (argc < min)
-        phpn_throwf(&cls_ArgumentCountError, "Too few arguments to function %s(), %d passed and %s %d expected",
-                   fname, argc, min == max ? "exactly" : "at least", min);
+        phpn_throwf(&cls_ArgumentCountError, "Too few arguments to function %s(), %d passed in %s on line %d and %s %d expected",
+                   fname, argc, phpn_files[PHPN_LOC_FILE(phpn_line)], PHPN_LOC_LINE(phpn_line), how, min);
+    if (max >= 0 && argc > max)
+        phpn_throwf(&cls_ArgumentCountError, "%s() expects %s %d argument%s, %d given", fname,
+                   min == max ? "exactly" : "at most", max, max == 1 ? "" : "s", argc);
+}
+
+/* a builtin function: "strlen() expects exactly 1 argument, 0 given" */
+void phpn_bargc_fail(const char *fname, int argc, int min, int max) {
+    if (argc < min)
+        phpn_throwf(&cls_ArgumentCountError, "%s() expects %s %d argument%s, %d given", fname,
+                   min == max ? "exactly" : "at least", min, min == 1 ? "" : "s", argc);
     if (max >= 0 && argc > max)
         phpn_throwf(&cls_ArgumentCountError, "%s() expects %s %d argument%s, %d given", fname,
                    min == max ? "exactly" : "at most", max, max == 1 ? "" : "s", argc);
@@ -2163,7 +2443,7 @@ static bool debug_info(PObj *o, PArr **out) {
     if (!m || m->is_static) return false;
     Value r = m->fn(phpn_obj_value(o), o->cls, 0, NULL);
     if (r.t == T_NULL) r = phpn_arr(0);
-    if (r.t != T_ARRAY) phpn_fatal("__debuginfo() must return an array");
+    if (r.t != T_ARRAY) phpn_fatal("__debugInfo() must return an array");
     *out = r.a;
     return true;
 }

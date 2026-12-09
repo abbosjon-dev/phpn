@@ -15,6 +15,8 @@ final class ClassInfo
     public array $directIfaces = [];
     /** @var array<string, ClassInfo> all interfaces (lowercase name => info) */
     public array $allIfaces = [];
+    /** @var array<string, true> lowercase names of abstract trait methods that the class's own methods implement */
+    public array $traitAbstract = [];
 
     /**
      * Instance properties in slot order.
@@ -54,6 +56,11 @@ final class ClassInfo
     public function isInterface(): bool
     {
         return (bool)($this->decl->flags & A\ClassDecl::INTERFACE);
+    }
+
+    public function isTrait(): bool
+    {
+        return (bool)($this->decl->flags & A\ClassDecl::TRAIT);
     }
 
     public function isAbstract(): bool

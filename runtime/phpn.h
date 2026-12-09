@@ -242,6 +242,7 @@ Value phpn_class_const(PClass *cls, const char *name);
 bool phpn_instanceof_cls(PClass *c, PClass *target);
 static inline bool phpn_instanceof(Value v, PClass *target) { return v.t == T_OBJECT && phpn_instanceof_cls(v.o->cls, target); }
 PClass *phpn_class_lookup(const char *name, size_t len, bool fatal);
+bool phpn_callable_special(Value v, bool warn, PClass **cls, Value *this_, const char **m, size_t *mn);
 PClass *phpn_class_of_value(Value v);
 Value phpn_clone(Value v);
 /* clone($obj, ['prop' => $value]) (PHP 8.5): the properties are assigned in the caller's scope after __clone() */
@@ -300,6 +301,8 @@ typedef struct PGen {
     int state;
     bool has_exc, throw_in, moved, scanned;
     bool in_deleg; /* resumed: its delegate runs, it stays at its yield */
+    bool threw;    /* a Fiber that ended with an exception */
+    struct PGen *susp_gen; /* a Fiber suspended inside a generator that runs in it: that generator (for the GC) */
     Value (*body)(struct PGen *g);
     /* a stackless generator (the eval() interpreter's): step(g) runs the body on the caller's stack up to its next
      * yield (true, cur_key/cur_val set) or its end (false, retval set); its frame is the block [sp, stack_top) */
@@ -328,16 +331,25 @@ Value phpn_gen_yield_auto(PGen *g, Value val);
 Value phpn_gen_yield_from(PGen *g, Value src);
 
 /* ---------- type checks ---------- */
-Value phpn_param_slow(Value v, const PType *t, bool strict, const char *fn, int argn, const char *pname);
+Value phpn_param_slow(Value v, const PType *t, bool strict, const char *fn, int argn, const char *pname, int decl);
 Value phpn_ret_slow(Value v, const PType *t, bool strict, const char *fn);
 __attribute__((noreturn)) void phpn_ret_none(const PType *t, const char *fn);
 __attribute__((noreturn)) void phpn_never_returned(const char *fn);
 Value phpn_prop_check(Value v, const PType *t, bool strict, const char *cls, const char *prop);
 bool phpn_is_callable_value(Value v);
-static inline Value phpn_param(Value v, const PType *t, bool strict, const char *fn, int argn, const char *pname) {
+/* decl: the function's location (the TypeError's line, as in PHP), 0 when unknown */
+Value phpn_byref_notice(Value v);
+Value phpn_bcb(Value v, bool nullable, const char *fn, int argn, const char *pname);
+Value phpn_barg_slow(Value v, const PType *t, bool strict, const char *fn, int argn, const char *pname);
+/* an argument of a built-in function (scalar and array parameter types only) */
+static inline Value phpn_barg(Value v, const PType *t, bool strict, const char *fn, int argn, const char *pname) {
+    if (t->mask & (1u << v.t)) return v;
+    return phpn_barg_slow(v, t, strict, fn, argn, pname);
+}
+static inline Value phpn_param(Value v, const PType *t, bool strict, const char *fn, int argn, const char *pname, int decl) {
     if (v.t != T_OBJECT && v.t != T_BOOL && (t->mask & (1u << v.t))) return v;
     if (v.t == T_OBJECT && t->ncls == 1 && t->cls[0] == v.o->cls) return v; /* an object of exactly the declared class */
-    return phpn_param_slow(v, t, strict, fn, argn, pname);
+    return phpn_param_slow(v, t, strict, fn, argn, pname, decl);
 }
 static inline Value phpn_ret(Value v, const PType *t, bool strict, const char *fn) {
     if (v.t != T_OBJECT && v.t != T_BOOL && (t->mask & (1u << v.t))) return v;
@@ -604,6 +616,7 @@ Value phpn_dim_get_quiet(Value base, Value key);
 Value *phpn_dim_w_slow(Value *base, Value key);
 Value phpn_dim_assign_slow(Value *base, Value key, Value v, bool append);
 Value *phpn_dim_append_w_slow(Value *base);
+Value *phpn_dim_rw_slow(Value *base, Value key);
 /* $a[$i] = v: inline for a packed array that needs no copy */
 static inline Value *phpn_dim_w(Value *base, Value key) {
     if (base->t == T_ARRAY && key.t == T_INT) {
@@ -687,6 +700,24 @@ static inline Value *phpn_dim_w_k(Value *base, Value key, uint64_t h) {
     }
     return phpn_dim_w_slow(base, key);
 }
+/* $a[k] += v, $a[k]++ (read and write): a missing key warns before it is added */
+static inline Value *phpn_dim_rw(Value *base, Value key) {
+    if (base->t == T_ARRAY && key.t == T_INT) {
+        PArr *a = base->a;
+        if (a->packed && a->rc == 1 && (uint64_t)key.i < a->used) {
+            Value *v = &a->e[key.i].val;
+            return __builtin_expect(v->t == T_REF, 0) ? v->p : v;
+        }
+    }
+    return phpn_dim_rw_slow(base, key);
+}
+static inline Value *phpn_dim_rw_k(Value *base, Value key, uint64_t h) {
+    if (base->t == T_ARRAY && base->a->rc == 1) {
+        Value *v = phpn_arr_lookup_k(base->a, key, h);
+        if (v) return v;
+    }
+    return phpn_dim_rw_slow(base, key);
+}
 static inline Value phpn_dim_assign_k(Value *base, Value key, uint64_t h, Value v) {
     if (base->t != T_OBJECT) return phpn_assign(phpn_dim_w_k(base, key, h), v);
     return phpn_dim_assign_slow(base, key, v, false);
@@ -709,6 +740,7 @@ Value phpn_to_str(Value v);
 Value phpn_to_number(Value v, const char *op, Value other, bool left);
 int phpn_numeric(const char *s, size_t n, int64_t *iv, double *dv, bool *trailing);
 const char *phpn_type_name(Value v);
+const char *phpn_value_name(Value v);
 size_t phpn_fmt_double(char *buf, double d, int precision);
 /* exact decimal rounding without snprintf/strtod (runtime/phpn.c); the bool functions return false out of range */
 bool phpn_dec_scale_round(double x, int s, uint64_t *out);       /* x * 10^s rounded to an integer, ties to even */
@@ -768,6 +800,7 @@ static inline Value phpn_mod(Value a, Value b) {
 Value phpn_pow(Value a, Value b);
 Value phpn_neg(Value a);
 Value phpn_plus(Value a);
+void phpn_lossy_int(Value orig, double f);
 Value phpn_band_slow(Value a, Value b);
 Value phpn_bor_slow(Value a, Value b);
 Value phpn_bxor_slow(Value a, Value b);
@@ -893,9 +926,21 @@ Value phpn_closure_new(PCallFn fn, const char *name, int n, Value *caps);
 Value phpn_closure_bound(PCallFn fn, Value this_, PClass *scope, PClass *called, int n, Value *caps);
 typedef struct { PCallFn fn; PClosure *self; const PMethodInfo *m; Value this_; PClass *called; } PCallable;
 PCallable phpn_resolve_callable(Value v);
-static inline Value phpn_invoke(PCallable c, int argc, Value *argv) { return c.m ? c.m->fn(c.this_, c.called, argc, argv) : c.fn(c.self, argc, argv); }
+/* a call from the runtime (a builtin calling a callback): the depth it is made at, -1 otherwise. A user function
+ * called with too few arguments then has no call site to name ("1 passed and exactly 2 expected"). */
+extern int phpn_icall_depth;
+static inline Value phpn_invoke(PCallable c, int argc, Value *argv) {
+    phpn_icall_depth = phpn_depth;
+    Value r = c.m ? c.m->fn(c.this_, c.called, argc, argv) : c.fn(c.self, argc, argv);
+    phpn_icall_depth = -1;
+    return r;
+}
 Value phpn_call_value(Value callee, int argc, Value *argv);
 void phpn_argc_fail(const char *fname, int argc, int min, int max);
+void phpn_bargc_fail(const char *fname, int argc, int min, int max);
+static inline void phpn_bargc_check(const char *fname, int argc, int min, int max) {
+    if (__builtin_expect(argc < min || (max >= 0 && argc > max), 0)) phpn_bargc_fail(fname, argc, min, max);
+}
 static inline void phpn_argc_check(const char *fname, int argc, int min, int max) {
     if (__builtin_expect(argc < min || (max >= 0 && argc > max), 0)) phpn_argc_fail(fname, argc, min, max);
 }
@@ -918,6 +963,11 @@ __attribute__((noreturn)) void phpn_terminate(int code);
 extern jmp_buf *phpn_exit_jmp;
 extern int phpn_exit_code;
 void phpn_warn(const char *fmt, ...);
+Value phpn_undef_var(const char *name); /* reading a variable the scope never assigns */
+/* prints an error the way PHP does: "PHP Warning:  msg in f on line n" on stderr (log_errors), or with
+ * PHPN_DISPLAY_ERRORS=1 in the environment "\nWarning: msg in f on line n\n" in the output (display_errors=1) */
+void phpn_print_error(const char *kind, const char *msg, size_t len, const char *file, long line);
+void phpn_print_error_loc(const char *kind, const char *msg, size_t len, int loc);
 void phpn_init(int argc, char **argv);
 Value phpn_argv_value(void);
 __attribute__((noreturn)) void phpn_match_error(Value v);

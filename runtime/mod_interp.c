@@ -921,7 +921,7 @@ static bool intrinsic(Frame *f, Value lc, Value args, Value *out) {
     }
     if (seq(lc, "extract") && na >= 1) {
         Value arr = ev(f, a0);
-        if (arr.t != T_ARRAY) err(&cls_TypeError, "extract(): Argument #1 ($array) must be of type array, %s given", phpn_type_name(arr));
+        if (arr.t != T_ARRAY) err(&cls_TypeError, "extract(): Argument #1 ($array) must be of type array, %s given", phpn_value_name(arr));
         int64_t flags = na > 1 ? phpn_to_int(ev(f, FLD(item(args, 1), Arg, value))) : 0;
         Value prefix = na > 2 ? phpn_to_str(ev(f, FLD(item(args, 2), Arg, value))) : phpn_str("", 0);
         int64_t n = 0;
@@ -1489,7 +1489,7 @@ static Value class_const_fetch(Frame *f, Value n) {
         }
         if (cref.t != T_STRING) {
             Value v = ev(f, cref);
-            if (v.t != T_OBJECT) err(&cls_TypeError, "Cannot use \"::class\" on %s", phpn_type_name(v));
+            if (v.t != T_OBJECT) err(&cls_TypeError, "Cannot use \"::class\" on %s", phpn_value_name(v));
             return phpn_str_cstr(v.o->cls->name);
         }
         return phpn_str_cstr(class_named(f, cref)->name);
@@ -2107,7 +2107,7 @@ static void exec_foreach(Frame *f, Value s) {
         Value *arr = lval(f, subj);
         if (arr->t == T_OBJECT) goto by_value;
         if (arr->t != T_ARRAY) {
-            phpn_warn("foreach() argument must be of type array|object, %s given", phpn_type_name(*arr));
+            phpn_warn("foreach() argument must be of type array|object, %s given", phpn_value_name(*arr));
             return;
         }
         Value vname = FLD(vv, Variable, name);
@@ -4553,7 +4553,7 @@ __attribute__((noinline)) static bool vm_fe_reset_ref(Frame *f, const Ins *pc) {
     }
     vi->kind = 0;
     if (arr->t != T_ARRAY) {
-        phpn_warn("foreach() argument must be of type array|object, %s given", phpn_type_name(*arr));
+        phpn_warn("foreach() argument must be of type array|object, %s given", phpn_value_name(*arr));
         return false;
     }
     vi->kind = 2;
@@ -5404,7 +5404,7 @@ __attribute__((noinline)) static void vm_params(Frame *fr, IFunc *fn, Code *c, i
                         if (!t) t = (const PType *)(intptr_t)1;
                         fn->ptypes[i] = t;
                     }
-                    if (t != (const PType *)(intptr_t)1) v = phpn_param(v, t, false, fn->name, i + 1, p->cname);
+                    if (t != (const PType *)(intptr_t)1) v = phpn_param(v, t, false, fn->name, i + 1, p->cname, 0);
                 }
                 R[p->cv] = v;
             }
@@ -5434,7 +5434,7 @@ static inline bool vm_params_fast(IFunc *fn, Code *c, Value *R, int argc, Value 
         if (v.t == T_REF) v = *v.p;
         if (v.t == T_ARRAY) v.a->rc++;
         const PType *t = c->params[i].type.t == T_STRING ? fn->ptypes[i] : NULL;
-        if (t && t != (const PType *)(intptr_t)1) v = phpn_param(v, t, false, fn->name, i + 1, c->params[i].cname);
+        if (t && t != (const PType *)(intptr_t)1) v = phpn_param(v, t, false, fn->name, i + 1, c->params[i].cname, 0);
         R[c->params[i].cv] = v;
     }
     return true;

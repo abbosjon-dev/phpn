@@ -1,6 +1,6 @@
 <?php
-// Fiber (module 'fiber' in src/Driver.php): phpn has no separate fiber stacks, so a Fiber cannot be started; the
-// class exists for libraries that only ask whether they run inside one (Fiber::getCurrent() is always null).
+// Fiber (module 'fiber' in src/Driver.php): each fiber runs on a stack of its own, switched to as a generator's is
+// (runtime/gen.c, __phpn_fiber()); Fiber::suspend() returns to the code that started or resumed the fiber.
 
 final class FiberError extends Error
 {
@@ -8,60 +8,61 @@ final class FiberError extends Error
 
 final class Fiber
 {
-    private $callback;
+    /** the fiber's PGen (runtime/gen.c): its own stack, as a generator has */
+    private int $h;
 
     public function __construct(callable $callback)
     {
-        $this->callback = $callback;
+        $this->h = __phpn_fiber(0, $this, $callback);
     }
 
     public static function getCurrent(): ?Fiber
     {
-        return null;
+        return __phpn_fiber(7);
     }
 
     public static function suspend(mixed $value = null): mixed
     {
-        throw new FiberError('Cannot suspend outside of fiber');
+        return __phpn_fiber(6, $value);
     }
 
     public function start(mixed ...$args): mixed
     {
-        throw new FiberError('Fibers are not supported by phpn');
+        return __phpn_fiber(1, $this->h, $args);
     }
 
     public function resume(mixed $value = null): mixed
     {
-        throw new FiberError('Cannot resume a fiber that is not suspended');
+        return __phpn_fiber(2, $this->h, $value);
     }
 
     public function throw(Throwable $exception): mixed
     {
-        throw new FiberError('Cannot resume a fiber that is not suspended');
+        return __phpn_fiber(3, $this->h, $exception);
     }
 
     public function getReturn(): mixed
     {
-        throw new FiberError('Cannot get fiber return value: The fiber has not been started');
+        return __phpn_fiber(4, $this->h);
     }
 
     public function isStarted(): bool
     {
-        return false;
+        return __phpn_fiber(5, $this->h) !== 0;
     }
 
     public function isSuspended(): bool
     {
-        return false;
+        return __phpn_fiber(5, $this->h) === 1;
     }
 
     public function isRunning(): bool
     {
-        return false;
+        return __phpn_fiber(5, $this->h) === 2;
     }
 
     public function isTerminated(): bool
     {
-        return false;
+        return __phpn_fiber(5, $this->h) === 3;
     }
 }

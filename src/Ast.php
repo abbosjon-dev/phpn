@@ -244,6 +244,8 @@ final class PropDecl extends Node
 
     /** asymmetric visibility: VIS_* of writes (0 = same as $vis) */
     public int $setVis = 0;
+    /** attributes phpn acts on (#[\Override]): name => Arg[] */
+    public array $attrs = [];
     public bool $final = false;
     public bool $abstract = false;
     /** property hooks: 'get'/'set' => true (their code is a MethodDecl named "$name::get" / "$name::set" in the class) */
@@ -311,6 +313,12 @@ final class ClassDecl extends Stmt
         public array $methods,
         public bool $isPrelude = false,
     ) {}
+}
+
+/** An argument of a built-in function checked against the parameter type PHP declares (made by the compiler) */
+final class BuiltinArg extends Expr
+{
+    public function __construct(public Expr $value, public string $type, public string $fn, public int $pos, public string $param) {}
 }
 
 /** Class reference: a name (incl. self/static/parent) or a dynamic expression */
