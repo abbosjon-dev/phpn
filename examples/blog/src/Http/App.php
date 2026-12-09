@@ -1,0 +1,182 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Blog\Http;
+
+use Blog\Comments;
+use Blog\Config;
+use Blog\Database;
+use Blog\Posts;
+use Blog\RateLimiter;
+use Blog\Users;
+use Blog\View;
+use Phpn\Http\HttpError;
+use Phpn\Http\Request;
+use Phpn\Http\Response;
+
+/**
+ * The application: routes, and what applies to every request — language, sessions, the admin guard, CSRF checks,
+ * error pages and security headers. handle() turns a Request into a Response, with or without a network.
+ */
+final class App
+{
+    public const LOCALES = ['en', 'uz'];
+
+    private Router $router;
+    private Users $users;
+    private View $view;
+
+    public function __construct(public readonly Config $config, public readonly Database $db)
+    {
+        $posts = new Posts($db);
+        $comments = new Comments($db);
+        $limiter = new RateLimiter($db);
+        $this->users = new Users($db);
+        $this->view = new View($config);
+
+        $site = new SiteController($posts, $comments, $limiter, $this->view);
+        $auth = new AuthController($this->users, $limiter, $this->view);
+        $admin = new AdminController($posts, $comments, $this->view);
+        $api = new ApiController($db, $posts, $comments);
+
+        $r = $this->router = new Router();
+        $r->get('/', $site->home(...));
+        $r->get('/posts/{slug}', $site->show(...));
+        $r->post('/posts/{slug}/comments', $site->comment(...));
+        $r->get('/tags/{tag}', $site->tag(...));
+        $r->get('/search', $site->search(...));
+        $r->get('/feed.xml', $site->feed(...));
+        $r->get('/assets/{file}', $site->asset(...));
+        $r->get('/robots.txt', $site->robots(...));
+
+        $r->get('/login', $auth->form(...));
+        $r->post('/login', $auth->login(...));
+        $r->post('/logout', $auth->logout(...));
+
+        $r->get('/admin', $admin->index(...));
+        $r->get('/admin/posts/new', $admin->create(...));
+        $r->post('/admin/posts', $admin->store(...));
+        $r->get('/admin/posts/{id}/edit', $admin->edit(...));
+        $r->post('/admin/posts/{id}', $admin->update(...));
+        $r->post('/admin/posts/{id}/delete', $admin->destroy(...));
+        $r->post('/admin/comments/{id}/delete', $admin->deleteComment(...));
+        $r->post('/admin/preview', $admin->preview(...));
+
+        $r->get('/api/health', $api->health(...));
+        $r->get('/api/posts', $api->index(...));
+        $r->post('/api/posts', $api->store(...));
+        $r->get('/api/posts/{slug}', $api->show(...));
+        $r->put('/api/posts/{slug}', $api->update(...));
+        $r->patch('/api/posts/{slug}', $api->update(...));
+        $r->delete('/api/posts/{slug}', $api->destroy(...));
+    }
+
+    public function handle(Request $request): Response
+    {
+        $c = new Context($request, $this->config, $this->db, $this->users);
+        try {
+            $response = $this->dispatch($c);
+        } catch (HttpError $e) {
+            $response = $this->error($c, $e->getCode() ?: 400, $e->getMessage(), $e->data);
+        } catch (\Throwable $e) {
+            fwrite(STDERR, get_class($e) . ': ' . $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
+            $response = $this->error($c, 500, t('error.server'));
+        }
+        return $this->finish($c, $response);
+    }
+
+    private function dispatch(Context $c): Response
+    {
+        $req = $c->request;
+        $this->chooseLocale($c);
+        if ($c->isApi() && $req->method === 'OPTIONS') {
+            return new Response('', 204, ['Access-Control-Allow-Methods' => 'GET, POST, PUT, PATCH, DELETE',
+                'Access-Control-Allow-Headers' => 'Authorization, Content-Type', 'Access-Control-Max-Age' => '86400']);
+        }
+        [$handler, $params, $allowed] = $this->router->match($req->method, $req->path);
+        if ($handler === null) {
+            if ($allowed) {
+                return $this->error($c, 405, t('error.method'))->header('Allow', implode(', ', $allowed));
+            }
+            if ($req->path !== '/' && str_ends_with($req->path, '/')) {
+                return Response::redirect(rtrim($req->path, '/'), 301);
+            }
+            throw new HttpError(t('error.not_found'), 404);
+        }
+        $c->params = array_map('rawurldecode', $params);
+
+        $admin = $req->path === '/admin' || str_starts_with($req->path, '/admin/');
+        if ($admin && $c->user() === null) {
+            if ($req->method === 'GET') {
+                return Response::redirect('/login?next=' . rawurlencode($req->path), 303);
+            }
+            throw new HttpError(t('error.login_required'), 401);
+        }
+        // forms that change something carry the session's CSRF token (comments are open to everyone and have no
+        // session; the API authenticates with a Bearer token instead of cookies)
+        $protected = !$c->isApi() && !in_array($req->method, ['GET', 'HEAD'], true) && !preg_match('#^/posts/[^/]+/comments$#', $req->path);
+        if ($protected && !$c->validCsrf()) {
+            throw new HttpError(t('error.csrf'), 419);
+        }
+        return $handler($c);
+    }
+
+    /** ?lang=uz switches the language (remembered in a cookie), then the cookie, then Accept-Language */
+    private function chooseLocale(Context $c): void
+    {
+        $asked = $c->request->query['lang'] ?? null;
+        if (is_string($asked) && in_array($asked, self::LOCALES, true)) {
+            locale($asked);
+            $c->cookies[] = "blog_lang=$asked; Path=/; Max-Age=31536000; SameSite=Lax";
+            return;
+        }
+        $cookie = $c->cookie('blog_lang');
+        if ($cookie !== null && in_array($cookie, self::LOCALES, true)) {
+            locale($cookie);
+            return;
+        }
+        $accept = strtolower((string)$c->request->header('accept-language', ''));
+        locale(str_starts_with($accept, 'uz') ? 'uz' : 'en');
+    }
+
+    private function error(Context $c, int $status, string $message, array $data = []): Response
+    {
+        if ($c->isApi() || str_contains((string)$c->request->header('accept', ''), 'application/json')) {
+            $response = Response::json(['error' => $message] + $data, $status);
+            return $status === 401 ? $response->header('WWW-Authenticate', 'Bearer') : $response;
+        }
+        return $this->view->page($c, 'error', ['title' => t('error.title', status: $status), 'status' => $status, 'message' => $message], $status);
+    }
+
+    /** session cookie, CORS for the API, security headers */
+    private function finish(Context $c, Response $response): Response
+    {
+        $session = $c->session();
+        if ($session !== null) {
+            try {
+                $session->save();
+            } catch (\Throwable $e) {
+                fwrite(STDERR, 'session: ' . $e->getMessage() . "\n");
+            }
+            if ($session->sendCookie) {
+                $c->cookies[] = $session->cookie($this->config->secureCookies);
+            }
+        }
+        if ($c->cookies) {
+            $response->headers['Set-Cookie'] = $c->cookies; // several Set-Cookie lines: an array
+        }
+        if ($c->isApi()) {
+            $response->header('Access-Control-Allow-Origin', '*');
+        } elseif (str_starts_with($response->headers['Content-Type'] ?? '', 'text/html')) {
+            $response->header('Content-Security-Policy', "default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self'");
+            $response->header('X-Frame-Options', 'DENY');
+            $response->header('Referrer-Policy', 'same-origin');
+            if ($session !== null) {
+                $response->header('Cache-Control', 'private, no-store');
+            }
+        }
+        $response->header('X-Content-Type-Options', 'nosniff');
+        return $response;
+    }
+}

@@ -48,6 +48,15 @@ Value phpn_get_defined_vars(PhpnScope *sc) {
     for (int i = 0; i < sc->n; i++) {
         if (strcmp(sc->names[i], "this") == 0) continue;
         Value v = phpn_deref(*sc->ptrs[i]);
+        if (!sc->names[i][0]) { /* the variables the scope does not declare (phpn_scope_dynvar): name => reference */
+            if (v.t == T_ARRAY) {
+                FOREACH(v.a, e) {
+                    Value dv = phpn_deref(e->val);
+                    if (dv.t != T_UNDEF) phpn_arr_set(out.a, e->key, phpn_copy(dv));
+                }
+            }
+            continue;
+        }
         if (v.t != T_UNDEF) phpn_arr_set(out.a, phpn_str_cstr(sc->names[i]), phpn_copy(v));
     }
     return out;

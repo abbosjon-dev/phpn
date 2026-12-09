@@ -1,0 +1,68 @@
+<?php
+/**
+ * @var Blog\View $this
+ * @var Blog\Http\Context $c
+ * @var Blog\Post $post
+ * @var list<array{id: int, author: string, body: string, created_at: string}> $comments
+ * @var array{author: string, email: string, body: string} $old
+ * @var array<string, string> $errors
+ */
+$invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid="true" aria-describedby="err-' . $field . '"' : '';
+?>
+<article class="post">
+  <header>
+    <p class="back"><a href="/">← <?= t('post.back') ?></a></p>
+    <h1><?= $this->e($post->title) ?><?php if (!$post->published): ?> <span class="badge draft"><?= t('post.draft') ?></span><?php endif ?></h1>
+    <p class="meta">
+      <time datetime="<?= Blog\Post::iso($post->date()) ?>"><?= $this->date($post->date()) ?></time>
+      <?php if ($post->author !== null): ?> · <?= $this->e(t('post.by', name: $post->author)) ?><?php endif ?>
+      · <?= t('post.minutes', n: $post->minutes()) ?>
+      <?php if ($c->user() !== null): ?> · <a href="/admin/posts/<?= $post->id ?>/edit"><?= t('admin.edit') ?></a><?php endif ?>
+    </p>
+  </header>
+  <div class="prose">
+    <?= $post->html() /* Markdown output is escaped by the renderer */ ?>
+  </div>
+  <p class="tags">
+    <?php foreach ($post->tags as $tag): ?>
+      <a class="tag" href="/tags/<?= $this->e($tag['slug']) ?>">#<?= $this->e($tag['name']) ?></a>
+    <?php endforeach ?>
+  </p>
+</article>
+
+<section class="comments" id="comments">
+  <h2><?= t('comment.heading') ?> <small><?= count($comments) ?></small></h2>
+  <?php foreach ($comments as $comment): ?>
+    <div class="comment" id="comment-<?= $comment['id'] ?>">
+      <p class="who"><strong><?= $this->e($comment['author']) ?></strong> <time><?= $this->date($comment['created_at']) ?></time></p>
+      <div class="prose small"><?= Blog\Markdown::toHtml($comment['body']) ?></div>
+    </div>
+  <?php endforeach ?>
+  <?php if (!$comments): ?>
+    <p class="empty"><?= t('comment.none') ?></p>
+  <?php endif ?>
+
+  <form class="comment-form" method="post" action="/posts/<?= $this->e($post->slug) ?>/comments#comment-form" id="comment-form" novalidate>
+    <h3><?= t('comment.add') ?></h3>
+    <?php if ($errors): ?>
+      <p class="alert" role="alert"><?= t('comment.errors') ?></p>
+    <?php endif ?>
+    <div class="row">
+      <label><?= t('comment.author') ?>
+        <input name="author" maxlength="80" value="<?= $this->e($old['author']) ?>"<?= $invalid('author') ?>>
+        <?php if (isset($errors['author'])): ?><span class="error" id="err-author"><?= $this->e($errors['author']) ?></span><?php endif ?>
+      </label>
+      <label><?= t('comment.email') ?>
+        <input name="email" type="email" maxlength="190" value="<?= $this->e($old['email']) ?>"<?= $invalid('email') ?>>
+        <?php if (isset($errors['email'])): ?><span class="error" id="err-email"><?= $this->e($errors['email']) ?></span><?php endif ?>
+      </label>
+    </div>
+    <label><?= t('comment.body') ?>
+      <textarea name="body" rows="4" maxlength="2000"<?= $invalid('body') ?>><?= $this->e($old['body']) ?></textarea>
+      <?php if (isset($errors['body'])): ?><span class="error" id="err-body"><?= $this->e($errors['body']) ?></span><?php endif ?>
+    </label>
+    <label class="hp" aria-hidden="true">Website <input name="website" tabindex="-1" autocomplete="off"></label>
+    <p class="hint"><?= $this->e(t('comment.hint')) ?></p>
+    <button><?= t('comment.submit') ?></button>
+  </form>
+</section>

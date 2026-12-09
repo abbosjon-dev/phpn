@@ -1,0 +1,56 @@
+# Fly.io configuration of the blog (see README.md, "Deploy to Fly.io"). Run the fly commands from examples/blog:
+#
+#   fly launch --no-deploy --copy-config --name <your-app>     # or keep "phpn-blog" if the name is free
+#   fly volumes create blog_data --size 1 --region fra
+#   fly secrets set API_TOKEN=$(openssl rand -hex 32)
+#   fly deploy --ha=false
+#   fly ssh console --user blog -C "blog seed"                  # demo content and the admin account (optional)
+app = "phpn-blog"
+primary_region = "fra"
+kill_signal = "SIGTERM"
+kill_timeout = "15s"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  HOST = "0.0.0.0"
+  PORT = "8080"
+  # SQLite on the volume below; for PostgreSQL set the DATABASE_URL secret instead (fly secrets set DATABASE_URL=...)
+  DATABASE_URL = "sqlite:/data/blog.db"
+  # behind Fly's proxy: the client address (comment and login rate limits) comes from Fly-Client-IP
+  TRUST_PROXY = "1"
+  SECURE_COOKIES = "1"
+  # set to your domain for absolute links in the RSS feed, e.g. https://phpn-blog.fly.dev
+  # APP_URL = "https://phpn-blog.fly.dev"
+  WEB_CONCURRENCY = "2"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 200
+    hard_limit = 250
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    path = "/api/health"
+    timeout = "5s"
+
+# the SQLite database survives deploys and restarts. A volume belongs to one machine: run exactly one
+# (fly deploy --ha=false); with PostgreSQL the app can scale out
+[[mounts]]
+  source = "blog_data"
+  destination = "/data"
+  initial_size = "1gb"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

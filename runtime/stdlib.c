@@ -3987,7 +3987,30 @@ Value phpn_eval_dyn(Value code, PhpnScope *sc) {
 
 Value (*phpn_eval_hook)(Value code, PhpnScope *sc);
 Value (*phpn_include_file_hook)(Value path, int kind, PhpnScope *sc);
-Value *(*phpn_dynvar_hook)(PhpnScope *sc, const char *name, size_t len, bool create);
+/* variables a compiled scope does not declare (made by extract() for a dynamically included file, or by interpreted
+ * code): the scope's variable named "" holds them (name => reference). CodeGen::collectScope() declares it in every
+ * scope with a dynamic include or eval(), so `extract($data); include $view;` works without the interpreter too */
+Value *phpn_scope_dynvar(PhpnScope *sc, const char *name, size_t len, bool create) {
+    if (!sc || len == 0) return NULL;
+    for (int i = 0; i < sc->n; i++) {
+        if (sc->names[i][0]) continue;
+        Value *tab = sc->ptrs[i];
+        if (tab->t != T_ARRAY) {
+            if (!create) return NULL;
+            *tab = phpn_arr(4);
+        }
+        Value key = phpn_str(name, len);
+        Value *hit = phpn_arr_lookup(tab->a, key);
+        if (hit) return hit; /* a reference: phpn_arr_lookup() gives its box */
+        if (!create) return NULL;
+        Value *box = phpn_box();
+        phpn_arr_set(tab->a, key, phpn_mkref(box));
+        return box;
+    }
+    return NULL;
+}
+
+Value *(*phpn_dynvar_hook)(PhpnScope *sc, const char *name, size_t len, bool create) = phpn_scope_dynvar;
 PClosure *(*phpn_func_hook)(const char *name, size_t len);
 bool (*phpn_class_const_hook)(PClass *cls, const char *name, Value *out);
 

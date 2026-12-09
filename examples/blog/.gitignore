@@ -1,0 +1,5 @@
+/blog
+*.db
+*.db-shm
+*.db-wal
+.env

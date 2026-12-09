@@ -1,0 +1,20 @@
+<?php
+/**
+ * @var Blog\View $this
+ * @var Blog\Post $post
+ */
+?>
+<article class="card">
+  <h2><a href="/posts/<?= $this->e($post->slug) ?>"><?= $this->e($post->title) ?></a></h2>
+  <p class="meta">
+    <time datetime="<?= Blog\Post::iso($post->date()) ?>"><?= $this->date($post->date()) ?></time>
+    · <?= t('post.minutes', n: $post->minutes()) ?>
+    · <?= t('post.comments', n: $post->commentCount) ?>
+  </p>
+  <p class="excerpt"><?= $this->e($post->excerpt()) ?></p>
+  <p class="tags">
+    <?php foreach ($post->tags as $tag): ?>
+      <a class="tag" href="/tags/<?= $this->e($tag['slug']) ?>">#<?= $this->e($tag['name']) ?></a>
+    <?php endforeach ?>
+  </p>
+</article>

@@ -1,0 +1,156 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Blog;
+
+/** Demo content: an admin account, a dozen posts with tags (one of them a draft) and a few comments. */
+final class Seeder
+{
+    public function __construct(private Database $db)
+    {
+    }
+
+    /**
+     * @return array{email: string, password: string, generated: bool, posts: int, comments: int}|null null when the
+     *   database already has posts
+     */
+    public function run(string $email, ?string $password): ?array
+    {
+        if ((int)$this->db->value('SELECT COUNT(*) FROM posts') > 0) {
+            return null;
+        }
+        $generated = $password === null || $password === '';
+        $password = $generated ? rtrim(strtr(base64_encode(random_bytes(12)), '+/', '-_'), '=') : $password;
+        $userId = (new Users($this->db))->save($email, 'Admin', $password);
+
+        $posts = new Posts($this->db);
+        $comments = new Comments($this->db);
+        $now = time();
+        $count = $commentCount = 0;
+        foreach (self::POSTS as $i => [$title, $tags, $body, $published]) {
+            $post = $posts->create(['title' => $title, 'body' => $body, 'tags' => $tags, 'published' => $published], $userId);
+            // spread the dates over the last weeks, newest first
+            $at = gmdate('Y-m-d H:i:s', $now - ($i * 3 + 1) * 86400 - $i * 3700);
+            $this->db->run('UPDATE posts SET published_at = ?, created_at = ?, updated_at = ? WHERE id = ?',
+                [$published ? $at : null, $at, $at, $post->id]);
+            foreach (self::COMMENTS[$i] ?? [] as [$author, $text]) {
+                $id = $comments->add($post, ['author' => $author, 'body' => $text], '127.0.0.1');
+                $this->db->run('UPDATE comments SET created_at = ? WHERE id = ?', [gmdate('Y-m-d H:i:s', strtotime("$at UTC") + 3600 * (++$commentCount % 7 + 1)), $id]);
+            }
+            $count++;
+        }
+        return ['email' => $email, 'password' => $password, 'generated' => $generated, 'posts' => $count, 'comments' => $commentCount];
+    }
+
+    /** title, tags, Markdown body, published */
+    private const POSTS = [
+        ['One binary, zero dependencies', 'phpn, deployment', <<<'MD'
+This blog is a PHP program. It is also a **single native binary**: the PHP source was compiled to C and then to
+machine code, together with the templates, the stylesheet and the translations.
+
+## What is inside
+
+- an HTTP server with keep-alive and several worker processes
+- SQLite (or PostgreSQL, when `DATABASE_URL` says so)
+- sessions, CSRF tokens, password hashing and rate limiting
+- a JSON API next to the HTML pages
+
+Copy it to a server, run `./blog migrate` and `./blog serve`, and that is the whole deployment.
+
+> The best dependency is the one you do not have to install.
+MD, true],
+        ['Writing posts in Markdown', 'markdown, writing', <<<'MD'
+Posts are written in Markdown and rendered to HTML on the server. The renderer is about two hundred lines of
+plain PHP: no library, no extension.
+
+### Supported syntax
+
+1. Headings, paragraphs and *emphasis*
+2. **Bold**, ~~strike-through~~ and `inline code`
+3. Links like [the phpn docs](https://github.com/abbosjon-dev/phpn) and images
+4. Lists, quotes and fenced code blocks
+
+```php
+echo Markdown::toHtml('# Hello **world**');
+```
+
+Raw HTML is escaped, so a post — or a comment — cannot smuggle in a `<script>` tag.
+MD, true],
+        ['Full-text search with SQLite FTS5', 'sqlite, search', <<<'MD'
+The search box uses SQLite's **FTS5** extension when the SQLite library has it. Posts are indexed by triggers,
+results are ranked with `bm25()` and every word matches as a prefix: *compil* finds *compiler* and *compiled*.
+
+Without FTS5 — or on PostgreSQL — the same search falls back to `LIKE` (or `ILIKE`). Slower on a large blog,
+but the results are the same for a small one.
+MD, true],
+        ['Sessions without a framework', 'security, php', <<<'MD'
+Logging in creates a server-side session: the cookie holds a random token, the database holds its SHA-256 hash,
+the user and a CSRF token. Every form that changes something sends the CSRF token back.
+
+- cookies are `HttpOnly` and `SameSite=Lax` (and `Secure` behind HTTPS)
+- passwords are hashed with `password_hash()`
+- failed logins are rate limited per client
+MD, true],
+        ['Pagination that keeps its place', 'php, web', <<<'MD'
+Five posts per page, newest first. The pager keeps the other query values, so page two of a search is still a
+search. Ask for page 999 and you get the last page instead of an empty one.
+MD, true],
+        ['A JSON API next to the HTML', 'api, web', <<<'MD'
+Everything on this site is also available as JSON:
+
+```bash
+curl https://blog.example.com/api/posts
+curl https://blog.example.com/api/posts/a-json-api-next-to-the-html
+```
+
+Writing needs a token: `Authorization: Bearer $API_TOKEN`. Without `API_TOKEN` set, the API is read-only.
+MD, true],
+        ['Comments, validation and rate limits', 'security, web', <<<'MD'
+Anyone can comment. The name and the text are required, the e-mail address is optional, and a client can post
+three comments a minute. A hidden field catches the simplest bots.
+
+When something is wrong, the form comes back with a message next to the field and the text you typed.
+MD, true],
+        ['RSS still matters', 'web, writing', <<<'MD'
+Feed readers never went away. `/feed.xml` lists the twenty newest posts with their full text, tags and dates.
+MD, true],
+        ['Deploying to Fly.io', 'deployment, docker', <<<'MD'
+The Dockerfile builds the binary in one stage and copies it into a slim image in the next. SQLite lives on a Fly
+volume mounted at `/data`; the health check calls `/api/health`.
+
+```bash
+fly launch --no-deploy --copy-config
+fly volumes create blog_data --size 1 --region fra
+fly deploy
+```
+MD, true],
+        ['PostgreSQL when you outgrow one file', 'postgresql, deployment', <<<'MD'
+SQLite is the default and handles a lot of traffic. When several machines need the same data, set
+`DATABASE_URL=postgres://user:password@host:5432/blog` and run the migrations again — the same binary speaks both.
+MD, true],
+        ['Translations', 'i18n, writing', <<<'MD'
+The interface is in English and Uzbek. The texts live in `lang/en.json` and `lang/uz.json` and are compiled
+into the binary; `?lang=uz` switches the language and a cookie remembers it.
+MD, true],
+        ['Hello, world', 'phpn', <<<'MD'
+The first post. Everything starts somewhere.
+MD, true],
+        ['Ideas for the next posts', 'writing', <<<'MD'
+A draft: only signed-in admins see it.
+
+- image uploads
+- scheduled publishing
+MD, false],
+    ];
+
+    /** index of the post => [author, text] */
+    private const COMMENTS = [
+        0 => [['Dilnoza', 'Deployed my own copy in five minutes. The binary is smaller than most Docker base images!'],
+            ['Sam', 'Does it really run with no PHP installed on the server?'],
+            ['Admin', 'Yes — the server only needs the binary (and libpq for PostgreSQL).']],
+        1 => [['Ravi', 'Nice that comments get the same Markdown rules. *Italic* works?']],
+        2 => [['Jonas', 'bm25 ranking with a 5x weight on the title is a good default.']],
+        5 => [['Aziz', 'The API made it easy to write posts from my editor.']],
+    ];
+}

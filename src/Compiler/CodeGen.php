@@ -604,8 +604,9 @@ final class CodeGen
             if ($node instanceof A\CatchClause && $node->var !== null) {
                 $vars[$node->var] = true;
             }
-            if (($node instanceof A\DynInclude || $node instanceof A\DynEval) && in_array('interp', $this->modules, true)) {
-                // the variables the scope does not declare (runtime/stdlib.c phpn_scope_dynvar()), for interpreted code
+            if ($node instanceof A\DynInclude || $node instanceof A\DynEval) {
+                // the variables the scope does not declare (runtime/stdlib.c phpn_scope_dynvar()): made by extract()
+                // for the included file, or by interpreted code
                 $vars[''] = true;
             }
             if ($node instanceof A\Variable) {
@@ -2255,7 +2256,15 @@ final class CodeGen
     {
         $parts = [];
         foreach ($e->vars as $v) {
-            if ($v instanceof A\Variable) {
+            if ($v instanceof A\Variable && $v->name === 'this') {
+                // isset($this): false outside an object (a file included from a function, a static method)
+                $parts[] = match ($this->scope->thisC) {
+                    null => 'false',
+                    'phpn_scope_this(sc)' => '(sc->self.t == T_OBJECT)',
+                    'phpn_closure_this(self_)' => '(self_->this_.t == T_OBJECT)',
+                    default => '(' . $this->scope->thisC . '.t == T_OBJECT)',
+                };
+            } elseif ($v instanceof A\Variable) {
                 $parts[] = '(' . $this->var($v->name) . '.t != T_NULL)';
             } elseif ($v instanceof A\Index && $v->key !== null) {
                 $kc = $this->keyConst($v->key);
@@ -3281,6 +3290,11 @@ final class CodeGen
         if ($outer->cls !== null) {
             $create = "phpn_closure_bound($cname, " . ($bindThis ? $outer->thisC : 'PHPN_NULL') . ', ' . ($outer->scopeExprC ?? "&{$outer->cls->cname}") . ', '
                 . ($outer->calledC ?? 'NULL') . ', ' . count($captures) . ', ' . $this->valueArray($capC) . ')';
+        } elseif ($outer->thisC === 'phpn_scope_this(sc)') {
+            // in a dynamically included file: bound to the includer's $this (when it has one) and class scope, as PHP
+            // does for a closure in a method; the body finds them through the closure (dynScope below)
+            $this_ = $bindThis ? '(sc->self.t == T_OBJECT ? sc->self : PHPN_NULL)' : 'PHPN_NULL';
+            $create = "phpn_closure_bound($cname, $this_, sc->cls, sc->cls, " . count($captures) . ', ' . $this->valueArray($capC) . ')';
         } else {
             $create = "phpn_closure_new($cname, " . $this->cStr($clName) . ', ' . count($captures) . ', ' . $this->valueArray($capC) . ')';
         }

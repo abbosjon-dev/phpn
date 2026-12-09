@@ -1,0 +1,8 @@
+*.db
+*.db-shm
+*.db-wal
+.env
+blog
+README.md
+Dockerfile
+fly.toml

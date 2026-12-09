@@ -172,7 +172,9 @@ Generators: `phpn make:page`, `make:component`, `make:view`, `make:store`, `make
 Full project: [`examples/tasks`](examples/tasks); layout: [Project](docs/project.md).
 
 Examples: [`examples/tasks`](examples/tasks) (app + REST server + tests), [`examples/gallery`](examples/gallery)
-(every widget, light and dark → [Widget gallery](docs/ui/widgets.md#widget-gallery)), single files in [`examples/`](examples).
+(every widget, light and dark → [Widget gallery](docs/ui/widgets.md#widget-gallery)), [`examples/blog`](examples/blog)
+(a plain PHP blog — HTML site, admin, JSON API, SQLite/PostgreSQL, Docker and Fly.io — in one binary →
+[Example app: blog](docs/examples/blog.md)), single files in [`examples/`](examples).
 
 ![Widget gallery](docs/screenshots/gallery.png)
 

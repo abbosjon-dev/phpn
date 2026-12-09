@@ -1,0 +1,154 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Blog;
+
+/**
+ * Schema migrations, in order. Each runs once and is recorded in the `migrations` table; the SQL is written for both
+ * SQLite and PostgreSQL. Add a new one at the end — never change one that has shipped.
+ */
+final class Migrator
+{
+    public function __construct(private Database $db)
+    {
+    }
+
+    /** @return array<string, callable(Database): void> name => migration */
+    private function migrations(): array
+    {
+        return [
+            '001_create_users' => $this->createUsers(...),
+            '002_create_posts' => $this->createPosts(...),
+            '003_create_comments' => $this->createComments(...),
+            '004_create_sessions_and_rate_limits' => $this->createSessions(...),
+            '005_posts_full_text_search' => $this->createSearchIndex(...),
+        ];
+    }
+
+    /** runs the pending migrations; returns their names */
+    public function migrate(): array
+    {
+        $this->db->pdo->exec('CREATE TABLE IF NOT EXISTS migrations (name VARCHAR(190) PRIMARY KEY, ran_at VARCHAR(19) NOT NULL)');
+        $done = array_column($this->db->all('SELECT name FROM migrations'), 'name', 'name');
+        $ran = [];
+        foreach ($this->migrations() as $name => $migration) {
+            if (isset($done[$name])) {
+                continue;
+            }
+            $this->db->transaction(function (Database $db) use ($name, $migration): void {
+                $migration($db);
+                $db->run('INSERT INTO migrations (name, ran_at) VALUES (?, ?)', [$name, Database::now()]);
+            });
+            $ran[] = $name;
+        }
+        return $ran;
+    }
+
+    /** @return array<string, ?string> every migration => when it ran (null: pending) */
+    public function status(): array
+    {
+        $done = $this->db->hasTable('migrations') ? array_column($this->db->all('SELECT name, ran_at FROM migrations'), 'ran_at', 'name') : [];
+        $out = [];
+        foreach (array_keys($this->migrations()) as $name) {
+            $out[$name] = $done[$name] ?? null;
+        }
+        return $out;
+    }
+
+    private function id(): string
+    {
+        return $this->db->driver === 'pgsql' ? 'BIGSERIAL PRIMARY KEY' : 'INTEGER PRIMARY KEY AUTOINCREMENT';
+    }
+
+    private function createUsers(Database $db): void
+    {
+        $db->pdo->exec("CREATE TABLE users (
+            id {$this->id()},
+            email VARCHAR(190) NOT NULL UNIQUE,
+            name VARCHAR(100) NOT NULL,
+            password_hash VARCHAR(255) NOT NULL,
+            created_at VARCHAR(19) NOT NULL
+        )");
+    }
+
+    private function createPosts(Database $db): void
+    {
+        $db->pdo->exec("CREATE TABLE posts (
+            id {$this->id()},
+            user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+            title VARCHAR(200) NOT NULL,
+            slug VARCHAR(220) NOT NULL UNIQUE,
+            body TEXT NOT NULL,
+            published INTEGER NOT NULL DEFAULT 0,
+            published_at VARCHAR(19),
+            created_at VARCHAR(19) NOT NULL,
+            updated_at VARCHAR(19) NOT NULL
+        )");
+        $db->pdo->exec('CREATE INDEX posts_published ON posts (published, published_at)');
+        $db->pdo->exec("CREATE TABLE tags (
+            id {$this->id()},
+            name VARCHAR(50) NOT NULL,
+            slug VARCHAR(60) NOT NULL UNIQUE
+        )");
+        $db->pdo->exec('CREATE TABLE post_tag (
+            post_id BIGINT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+            tag_id BIGINT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+            PRIMARY KEY (post_id, tag_id)
+        )');
+    }
+
+    private function createComments(Database $db): void
+    {
+        $db->pdo->exec("CREATE TABLE comments (
+            id {$this->id()},
+            post_id BIGINT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+            author VARCHAR(80) NOT NULL,
+            email VARCHAR(190),
+            body TEXT NOT NULL,
+            ip VARCHAR(64),
+            created_at VARCHAR(19) NOT NULL
+        )");
+        $db->pdo->exec('CREATE INDEX comments_post ON comments (post_id, created_at)');
+    }
+
+    private function createSessions(Database $db): void
+    {
+        // id: SHA-256 of the cookie value, so a leaked database does not hand out live sessions
+        $db->pdo->exec('CREATE TABLE sessions (
+            id CHAR(64) PRIMARY KEY,
+            user_id BIGINT REFERENCES users(id) ON DELETE CASCADE,
+            csrf CHAR(64) NOT NULL,
+            data TEXT NOT NULL,
+            expires_at BIGINT NOT NULL
+        )');
+        $db->pdo->exec('CREATE TABLE rate_limits (
+            bucket VARCHAR(190) PRIMARY KEY,
+            hits INTEGER NOT NULL,
+            reset_at BIGINT NOT NULL
+        )');
+    }
+
+    /**
+     * SQLite with FTS5: an external-content index over posts (title, body), kept in sync by triggers. Without FTS5
+     * (or on PostgreSQL) nothing is created and search falls back to LIKE / ILIKE.
+     */
+    private function createSearchIndex(Database $db): void
+    {
+        if (!$db->supportsFts5()) {
+            return;
+        }
+        $db->pdo->exec("CREATE VIRTUAL TABLE posts_fts USING fts5(title, body, content='posts', content_rowid='id', tokenize='unicode61 remove_diacritics 2')");
+        $db->pdo->exec("CREATE TRIGGER posts_ai AFTER INSERT ON posts BEGIN
+            INSERT INTO posts_fts (rowid, title, body) VALUES (new.id, new.title, new.body);
+        END");
+        $db->pdo->exec("CREATE TRIGGER posts_ad AFTER DELETE ON posts BEGIN
+            INSERT INTO posts_fts (posts_fts, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
+        END");
+        $db->pdo->exec("CREATE TRIGGER posts_au AFTER UPDATE ON posts BEGIN
+            INSERT INTO posts_fts (posts_fts, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
+            INSERT INTO posts_fts (rowid, title, body) VALUES (new.id, new.title, new.body);
+        END");
+        $db->pdo->exec("INSERT INTO posts_fts (posts_fts) VALUES ('rebuild')");
+    }
+}
