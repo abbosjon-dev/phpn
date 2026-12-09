@@ -301,6 +301,10 @@ typedef struct PGen {
     bool has_exc, throw_in, moved, scanned;
     bool in_deleg; /* resumed: its delegate runs, it stays at its yield */
     Value (*body)(struct PGen *g);
+    /* a stackless generator (the eval() interpreter's): step(g) runs the body on the caller's stack up to its next
+     * yield (true, cur_key/cur_val set) or its end (false, retval set); its frame is the block [sp, stack_top) */
+    bool (*step)(struct PGen *g);
+    void *vm;
     Value this_;
     PClass *called;
     PClosure *closure;
@@ -318,6 +322,7 @@ extern PGen **phpn_gens;
 extern size_t phpn_n_gens;
 extern PClass cls_Generator;
 Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PClass *called, PClosure *closure);
+Value phpn_gen_new_step(bool (*step)(PGen *), int argc, Value *argv, Value this_, PClass *called, PClosure *closure);
 Value phpn_gen_yield(PGen *g, Value key, Value val);
 Value phpn_gen_yield_auto(PGen *g, Value val);
 Value phpn_gen_yield_from(PGen *g, Value src);
