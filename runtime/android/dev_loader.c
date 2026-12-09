@@ -137,6 +137,8 @@ static void stop_payload(void) {
     finished_fn fin = (finished_fn)dlsym(pay_lib, "phpn_dev_finished");
     if (g_queue) FWD(onInputQueueDestroyed, g_act, g_queue);
     if (g_win) FWD(onNativeWindowDestroyed, g_act, g_win);
+    volatile bool *swapping = (volatile bool *)dlsym(pay_lib, "phpn_dev_swapping");
+    if (swapping) *swapping = true; /* its onDestroy must not exit the process when the program finishes */
     if (!(fin && fin())) FWD(onDestroy, g_act); /* the program gets "close" and saves its state */
     for (int i = 0; fin && !fin() && i < 300; i++) usleep(10000);
     if (fin && !fin()) LOGI("hot reload: the previous build is still running after 3 s — starting the new one anyway");

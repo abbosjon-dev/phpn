@@ -155,11 +155,15 @@ static void on_input_destroyed(ANativeActivity *a, AInputQueue *q) {
 
 static void kb_release(void);
 
+/* phpn dev (dev_loader.c) sets this while it swaps builds: the old build is destroyed but the process lives on */
+__attribute__((visibility("default"))) volatile bool phpn_dev_swapping;
+
 static void on_destroy(ANativeActivity *a) {
     (void)a;
     kb_release();
     destroyed = true;
     send_cmd(CMD_DESTROY);
+    if (phpn_dev_swapping) return; /* the program may finish right away (CMD_DESTROY): that must not exit */
     /* if the PHP program has finished, exit the process: the runtime starts from a clean state next launch.
      * _exit: no atexit handlers — a WebView's (platform views) aborts the process when they run while its threads
      * are still up ("pthread_mutex_lock called on a destroyed mutex") */
