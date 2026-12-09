@@ -1029,8 +1029,8 @@ final class Driver
                 file_put_contents($cFile, $src);
                 $objs = $this->runtimeObjects();
                 $flags = $this->baseFlags();
-                if ($this->appOptLevel !== null) {
-                    $flags[1] = $this->appOptLevel;
+                if (($appOpt = $this->webAppOptEnv() ?? $this->appOptLevel) !== null) {
+                    $flags[1] = $appOpt;
                 }
                 if ($this->debug) {
                     $flags[] = '-g';
@@ -1038,9 +1038,24 @@ final class Driver
                 if (!is_dir(dirname($out))) {
                     @mkdir(dirname($out), 0777, true);   // -o dir/app.exe: create dir/ as the linker will not
                 }
-                $cmd = array_merge([$this->cc], $flags, ['-w', '-I', $this->root . '/runtime', $cFile], $objs,
-                    ['-o', $out], $this->linkFlags());
-                $this->run($cmd, 'C compilation failed (this is a phpn bug — please report it with the source file)');
+                $linkOpt = $this->webLinkOptEnv();
+                if ($linkOpt !== null) {
+                    // PHPN_WEB_LINK_OPT: the program's C and the link (wasm-opt) at different levels — two steps
+                    $obj = "$cFile.o";
+                    try {
+                        $this->run(array_merge([$this->cc], $flags, ['-w', '-I', $this->root . '/runtime', '-c', $cFile, '-o', $obj]),
+                            'C compilation failed (this is a phpn bug — please report it with the source file)');
+                        $lflags = $flags;
+                        $lflags[1] = $linkOpt;
+                        $this->run(array_merge([$this->cc], $lflags, [$obj], $objs, ['-o', $out], $this->linkFlags()), 'link failed');
+                    } finally {
+                        @unlink($obj);
+                    }
+                } else {
+                    $cmd = array_merge([$this->cc], $flags, ['-w', '-I', $this->root . '/runtime', $cFile], $objs,
+                        ['-o', $out], $this->linkFlags());
+                    $this->run($cmd, 'C compilation failed (this is a phpn bug — please report it with the source file)');
+                }
                 if ($mode !== null && $mode !== 'asyncify') {
                     $this->webSpill(preg_replace('/\.(html|js)$/i', '.wasm', $out));
                 }
@@ -1213,7 +1228,7 @@ final class Driver
             '-sEXPORTED_RUNTIME_METHODS=FS', '-lidbfs.js',
             '--shell-file', $this->webShell ?? $this->root . '/runtime/web/shell.html', '--pre-js', $this->root . '/runtime/web/pre.js',
             '--pre-js', $this->root . '/runtime/web/ui_extras.js'];
-        if ($this->webShell !== null && !getenv('PHPN_WEB_DEBUG') && ($this->appOptLevel ?? $this->optLevel) !== '-O0') {
+        if ($this->webShell !== null && !getenv('PHPN_WEB_DEBUG') && ($this->webLinkOptEnv() ?? $this->webAppOptEnv() ?? $this->appOptLevel ?? $this->optLevel) !== '-O0') {
             // the page (.html) runs only in the browser: drop the node support code and minify the JS with
             // Closure Compiler (index.js 114 -> ~60 KB); not for phpn dev (-O0), where the link has to be fast
             $f[array_search('-sENVIRONMENT=web,node', $f, true)] = '-sENVIRONMENT=web';
@@ -1295,7 +1310,7 @@ final class Driver
         } catch (\RuntimeException $e) {
             throw new CompileError("$wasm: " . $e->getMessage() . ' (set PHPN_WEB_ASYNC=asyncify to build without --spill-pointers)');
         }
-        $opt = $this->appOptLevel ?? $this->optLevel;
+        $opt = $this->webLinkOptEnv() ?? $this->webAppOptEnv() ?? $this->appOptLevel ?? $this->optLevel;
         $features = ['--mvp-features', '--enable-bulk-memory', '--enable-bulk-memory-opt', '--enable-call-indirect-overlong',
             '--enable-multivalue', '--enable-mutable-globals', '--enable-nontrapping-float-to-int', '--enable-reference-types',
             '--enable-sign-ext', '--enable-exception-handling'];
@@ -1618,12 +1633,44 @@ final class Driver
         return $what === '--libs' ? ['-lpcre2-8'] : [];
     }
 
+    /**
+     * web, for test runs (tests/run.php sets them): PHPN_WEB_APP_OPT — the optimization level of the program's
+     * generated C (the cached runtime objects keep their level), PHPN_WEB_LINK_OPT — the level of the link step
+     * (Binaryen's wasm-opt, also for --spill-pointers). Unset: both follow -O (release builds: -O3).
+     */
+    private function webAppOptEnv(): ?string
+    {
+        return $this->webOptEnv('PHPN_WEB_APP_OPT');
+    }
+
+    private function webLinkOptEnv(): ?string
+    {
+        return $this->webOptEnv('PHPN_WEB_LINK_OPT');
+    }
+
+    private function webOptEnv(string $name): ?string
+    {
+        $v = getenv($name);
+        if ($this->target !== 'web' || $v === false || $v === '') {
+            return null;
+        }
+        if (!preg_match('/^-O[0-3sz]$/', $v)) {
+            throw new CompileError("$name: expected -O0, -O1, -O2, -O3, -Os or -Oz, got $v");
+        }
+        return $v;
+    }
+
     private function cacheDir(): string
     {
         return getenv('PHPN_CACHE') ?: (getenv('XDG_CACHE_HOME') ?: (getenv('HOME') ?: sys_get_temp_dir()) . '/.cache') . '/phpn';
     }
 
-    /** Compiles the runtime files once and caches them */
+    /**
+     * Compiles the runtime files once and caches them: every object on its own (<cache>/runtime-<hash>/<name>.o),
+     * keyed by its source, the runtime headers, the compiler, the target and the flags — so programs with different
+     * modules share the objects they have in common. Parallel builds (tests/run.php -j) wait for each other on a
+     * lock instead of compiling the same object twice.
+     */
     private function runtimeObjects(): array
     {
         $sources = array_values(array_filter(glob($this->root . '/runtime/*.c'),
@@ -1637,34 +1684,43 @@ final class Driver
             $sources[] = $this->root . '/runtime/android/jni_glue.c';
         }
         sort($sources);
-        // generated data headers (runtime/intl/*.h) are part of the object they are included in
-        $headers = [];
-        foreach ($sources as $src) {
-            if (str_contains($src, '/mod_intl') && preg_match_all('/#include "(intl\/\w+\.h)"/', (string)file_get_contents($src), $hm)) {
-                foreach ($hm[1] as $h) {
-                    $headers[] = md5_file($this->root . '/runtime/' . $h);
-                }
-            }
-        }
-        $hash = md5(implode('|', array_merge(
-            array_map('md5_file', $sources),
-            $headers,
-            [md5_file($this->root . '/runtime/phpn.h'), $this->cc, $this->target, isset($this->modules['sign']) ? $this->signMode() : ''],
-            $this->baseFlags(),
-        )));
-        $dir = $this->cacheDir() . "/runtime-$hash";
+        $headers = glob($this->root . '/runtime/*.h');
+        sort($headers);
+        $common = array_merge(array_map('md5_file', $headers), [$this->cc, $this->target], $this->baseFlags());
         $objs = [];
         foreach ($sources as $src) {
+            $key = array_merge([md5_file($src)], $common, $this->srcCflags($src));
+            // generated data headers (runtime/intl/*.h) are part of the object they are included in
+            if (str_contains($src, '/mod_intl') && preg_match_all('/#include "(intl\/\w+\.h)"/', (string)file_get_contents($src), $hm)) {
+                foreach ($hm[1] as $h) {
+                    $key[] = md5_file($this->root . '/runtime/' . $h);
+                }
+            }
+            $dir = $this->cacheDir() . '/runtime-' . md5(implode('|', $key));
             $obj = $dir . '/' . pathinfo($src, PATHINFO_FILENAME) . '.o';
             $objs[] = $obj;
             if (is_file($obj)) {
+                @touch($obj); // in use (CI keeps only the objects its builds touched)
                 continue;
             }
             @mkdir($dir, 0777, true);
-            $tmp = $obj . '.' . getmypid() . '.tmp';
-            $this->run(array_merge([$this->cc], $this->baseFlags(), $this->srcCflags($src), ['-Wall', '-I', $this->root . '/runtime', '-c', $src, '-o', $tmp]),
-                'runtime compilation failed');
-            rename($tmp, $obj);
+            $lock = fopen("$obj.lock", 'c');
+            if ($lock !== false) {
+                flock($lock, LOCK_EX);
+            }
+            try {
+                if (!is_file($obj)) { // another build may have made it while this one waited
+                    $tmp = $obj . '.' . getmypid() . '.tmp';
+                    $this->run(array_merge([$this->cc], $this->baseFlags(), $this->srcCflags($src), ['-Wall', '-I', $this->root . '/runtime', '-c', $src, '-o', $tmp]),
+                        'runtime compilation failed');
+                    rename($tmp, $obj);
+                }
+            } finally {
+                if ($lock !== false) {
+                    flock($lock, LOCK_UN);
+                    fclose($lock);
+                }
+            }
         }
         return $objs;
     }

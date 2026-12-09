@@ -107,7 +107,23 @@ php tests/run.php --target android-x86_64  # NDK x86_64, static binaries run dir
 php tests/run.php --target windows-x64     # wine
 php tests/run.php --target web             # emscripten + node
 php tests/run.php --skip 26,27
+php tests/run.php -j 8                     # 8 tests at a time (default: the number of CPUs; --db runs one at a time)
+php tests/run.php --times                  # the slowest tests at the end
 ```
+
+Tests run in parallel, each in its own child process (`--only NAME`); the output is printed in suite order. The
+slowest tests of the previous run start first (their times are kept in `~/.cache/phpn/test-times-<target>.json`).
+
+Compiled runtime objects are cached in `~/.cache/phpn/runtime-<hash>/` (`$PHPN_CACHE` moves the whole cache),
+one object per key: its source, the runtime headers, the compiler, the target and the flags. Programs with
+different modules share the objects they have in common; parallel builds wait on a lock instead of compiling an
+object twice. Changing a runtime file rebuilds only that object.
+
+The web target builds tests faster than releases: the program's generated C at `-O0` and the link (Binaryen's
+`wasm-opt`, `--spill-pointers`) at `-O1`, while the cached runtime objects keep the release level (`-O3`); node
+runs them with `--liftoff-only`. The environment variables override it — `PHPN_WEB_APP_OPT=-O3
+PHPN_WEB_LINK_OPT=-O3 php tests/run.php --target web` tests release-level builds. `phpn build --target web` is unchanged:
+without these variables, both follow `-O` (default `-O3`).
 
 ## Test kinds (`tests/cases/`)
 
@@ -119,7 +135,10 @@ php tests/run.php --skip 26,27
 | `NAME/main.php` + `ui.txt` | a project (`phpn.json`, `app/`, `views/`) with a headless UI script, against `.expected` |
 | `+ dev.txt` | hot reload: run a second time with state preserved |
 
-A `// phpn-test: native-only` line at the top of a file skips it on other targets.
+A `// phpn-test: native-only` line at the top of a file skips it on other targets. `// phpn-test: serial` marks a
+test that measures time: a parallel run starts it at the end, alone. `// phpn-test: web-release-opt` builds a test
+at the release level on the web target (a limit that depends on it, such as the recursion depth that fits the C
+stack).
 
 `// phpn-test: server router.php` starts a server with real PHP for the test, on a free port, on every target
 (`tests/serve.php`): a `*router.php` script runs under `php -S`, any other script as `php script.php <port>`. The test

@@ -18,6 +18,12 @@ declare(strict_types=1);
  *   php tests/run.php --db pgsql                    # the ORM tests ("phpn-test: db") on PostgreSQL
  *   php tests/run.php --db mysql                    # ... on MySQL / MariaDB
  *   php tests/run.php --db 'pgsql:host=…;dbname=…;user=…;password=…'   # another server (the database is emptied!)
+ *   php tests/run.php -j 8                          # 8 tests at a time (default: the number of CPUs; --db: 1)
+ *   php tests/run.php --times                       # the slowest tests at the end
+ * "phpn-test: serial" in a test's first lines: it measures time, so a parallel run starts it at the end, alone.
+ * Web: the program's C is compiled at -O0 and linked at -O1 (PHPN_WEB_APP_OPT / PHPN_WEB_LINK_OPT override it,
+ * e.g. both -O3 for release-level builds); the runtime objects keep their release level and are cached.
+ * "phpn-test: web-release-opt": this test is built at the release level anyway.
  * Servers: "phpn-test: server X" starts X (in the test's folder) with real PHP — php -S for *router.php, else php X <port>;
  * "phpn-test: phpn-server X" builds X with phpn for the same target and runs it (PORT=<port>). The test gets
  * PHPN_TEST_SERVER (its URL), PHPN_TEST_PORT and PHPN_TEST_CONTROL (tests/serve.php).
@@ -60,17 +66,49 @@ if (($i = array_search('--db', $args, true)) !== false) {
     array_splice($args, $i, 2);
     putenv('PHPN_PDO=' . substr($testDb, 0, strpos($testDb, ':'))); // the DSN comes from the environment: link its driver
 }
+$jobs = null; // -j N: tests run in N child processes (one per test)
+foreach ($args as $i => $a) {
+    if (preg_match('/^-j(\d*)$/', $a, $jm)) {
+        $jobs = max(1, (int)($jm[1] !== '' ? $jm[1] : ($args[$i + 1] ?? 1)));
+        array_splice($args, $i, $jm[1] !== '' ? 1 : 2);
+        break;
+    }
+}
+$times = false;
+if (($i = array_search('--times', $args, true)) !== false) {
+    $times = true;
+    array_splice($args, $i, 1);
+}
+$only = null; // --only NAME: exactly this test (a child of a parallel run; no lint)
+if (($i = array_search('--only', $args, true)) !== false) {
+    $only = $args[$i + 1];
+    array_splice($args, $i, 2);
+}
 $filter = $args[0] ?? '';
+$jobs ??= $testDb !== null || $only !== null ? 1 : cpuCount();
+if ($testDb !== null) {
+    $jobs = 1; // one shared database
+}
 $runner = match ($target) {
     'android-arm64' => 'qemu-aarch64-static ',
     'android-x86_64' => '', // static bionic binaries run directly on x86_64 Linux
     'windows-x64' => 'WINEDEBUG=-all wine ',
-    'web' => 'node ',
+    // V8's baseline compiler only: the optimizing tier spends seconds on the big unoptimized test builds
+    // (PHPN_WEB_LINK_OPT=-O1) and buys nothing for programs that run for a second
+    'web' => 'node --liftoff-only ',
     default => '',
 };
 $exe = match ($target) { 'windows-x64' => '.exe', 'web' => '.js', default => '' };
 if ($target === 'web') {
     putenv('PHPN_WEB_NODE=1'); // node with direct access to the host file system (NODERAWFS)
+    // fast test builds: the program's C at -O0 (~10x faster to compile than -O3 for the big ORM / server tests) and
+    // the link at -O1 (wasm-opt -O3 over an ASYNCIFY module takes 30 s and more); the runtime objects stay -O3.
+    // -O1 for the program's C is no faster than -O3, and with a -O1 link its ASYNCIFY functions get too many locals
+    foreach (['PHPN_WEB_APP_OPT' => '-O0', 'PHPN_WEB_LINK_OPT' => '-O1'] as $k => $v) {
+        if (getenv($k) === false) {
+            putenv("$k=$v");
+        }
+    }
 }
 // UI tests measure text: pin the bundled DejaVu font so widths match on every host (macOS would pick Arial)
 foreach (['PHPN_UI_FONT' => 'DejaVuSans.ttf', 'PHPN_UI_FONT_BOLD' => 'DejaVuSans-Bold.ttf', 'PHPN_UI_FONT_FALLBACK' => 'DejaVuSans.ttf'] as $k => $f) {
@@ -118,6 +156,12 @@ function lintRandomness(string $dir): array
     }
     sort($found);
     return $found;
+}
+
+function cpuCount(): int
+{
+    $n = (int)trim((string)@shell_exec('nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null'));
+    return max(1, $n);
 }
 
 /** --db: drops everything in the test database (real PHP's PDO), so every test starts from an empty one */
@@ -188,11 +232,12 @@ function stopServer(array $s): void
     proc_close($s['proc']);
 }
 
-$tmp = sys_get_temp_dir() . '/phpn-tests-' . getmypid();
+// the children of a parallel run share their parent's directory
+$tmp = $only !== null && getenv('PHPN_TESTS_TMP') ? getenv('PHPN_TESTS_TMP') : sys_get_temp_dir() . '/phpn-tests-' . getmypid();
 @mkdir($tmp);
 
 $pass = $fail = $skip = 0;
-if ($filter === '' && ($shard === null || $shard[0] === 1)) { // a full run, or the first shard of one
+if ($filter === '' && $only === null && ($shard === null || $shard[0] === 1)) { // a full run, or the first shard of one
     foreach (lintRandomness(__DIR__ . '/cases') as $msg) {
         echo "FAIL lint: $msg\n";
         $fail++;
@@ -201,8 +246,82 @@ if ($filter === '' && ($shard === null || $shard[0] === 1)) { // a full run, or 
 if ($shard !== null) {
     $files = array_values(array_filter($files, fn ($k) => $k % $shard[1] === $shard[0] - 1, ARRAY_FILTER_USE_KEY));
 }
+$files = array_values(array_filter($files, function ($f) use ($filter, $only) {
+    $name = testName($f);
+    if ($only !== null) {
+        return $name === $only;
+    }
+    return $filter === '' || ($filter[0] === '^' ? preg_match("/$filter/", $name) : str_contains($name, $filter));
+}));
+$durations = [];
+if ($jobs > 1 && count($files) > 1) {
+    // parallel: every test in its own child process (`--only NAME`), at most $jobs at a time; the slowest of the
+    // previous run start first (<cache>/test-times-<target>.json), the output is printed in suite order
+    $timesFile = (getenv('PHPN_CACHE') ?: (getenv('XDG_CACHE_HOME') ?: (getenv('HOME') ?: sys_get_temp_dir()) . '/.cache') . '/phpn')
+        . "/test-times-$target.json";
+    $prevTimes = json_decode((string)@file_get_contents($timesFile), true);
+    $prevTimes = is_array($prevTimes) ? $prevTimes : [];
+    $childArgs = ['--target', $target];
+    if ($modes !== ['']) {
+        $childArgs = array_merge($childArgs, ['--modes', implode(';', $modes)]);
+    }
+    if ($skipList) {
+        $childArgs = array_merge($childArgs, ['--skip', implode(',', $skipList)]);
+    }
+    putenv("PHPN_TESTS_TMP=$tmp");
+    $queue = $files;
+    usort($queue, fn ($a, $b) => ($prevTimes[testName($b)] ?? PHP_INT_MAX) <=> ($prevTimes[testName($a)] ?? PHP_INT_MAX));
+    // "phpn-test: serial" (a test that measures time): at the end, alone
+    $serialQueue = array_values(array_filter($queue, fn ($f) => str_contains(file_get_contents($f, false, null, 0, 300), 'phpn-test: serial')));
+    $queue = array_values(array_diff($queue, $serialQueue));
+    $running = $done = [];
+    $next = 0; // index of the next test to print
+    while ($queue || $serialQueue || $running) {
+        while (($queue && count($running) < $jobs) || (!$queue && !$running && $serialQueue)) {
+            $f = $queue ? array_shift($queue) : array_shift($serialQueue);
+            $name = testName($f);
+            $log = "$tmp/$name.log";
+            $proc = proc_open(array_merge([PHP_BINARY, __FILE__], $childArgs, ['--only', $name]),
+                [0 => ['file', '/dev/null', 'r'], 1 => ['file', $log, 'w'], 2 => ['file', "$log.err", 'w']], $pipes);
+            $running[$name] = ['proc' => $proc, 'log' => $log, 'start' => microtime(true)];
+        }
+        usleep(20000);
+        foreach ($running as $name => $r) {
+            $st = proc_get_status($r['proc']);
+            if ($st['running']) {
+                continue;
+            }
+            proc_close($r['proc']);
+            $durations[$name] = microtime(true) - $r['start'];
+            $out = (string)file_get_contents($r['log']);
+            $err = trim((string)file_get_contents($r['log'] . '.err'));
+            @unlink($r['log']);
+            @unlink($r['log'] . '.err');
+            if (preg_match('/\n?(\d+) passed, (\d+) failed(?:, (\d+) skipped)?\n*$/', $out, $m, PREG_OFFSET_CAPTURE)) {
+                $pass += (int)$m[1][0];
+                $fail += (int)$m[2][0];
+                $skip += (int)($m[3][0] ?? 0);
+                $out = substr($out, 0, $m[0][1]);
+            } else {
+                $out .= "FAIL $name (the test runner exited with code {$st['exitcode']})\n" . ($err !== '' ? "  $err\n" : '');
+                $fail++;
+            }
+            $done[$name] = rtrim($out, "\n") . "\n";
+            unset($running[$name]);
+        }
+        while ($next < count($files) && isset($done[$name = testName($files[$next])])) {
+            echo $done[$name];
+            unset($done[$name]);
+            $next++;
+        }
+    }
+    @mkdir(dirname($timesFile), 0777, true);
+    @file_put_contents($timesFile, json_encode(array_map(fn ($t) => round($t, 1), array_merge($prevTimes, $durations)), JSON_PRETTY_PRINT));
+    $files = [];
+}
 foreach ($files as $file) {
     $name = testName($file);
+    $started = microtime(true);
     $uiScript = basename($file) === 'main.php' && is_file(dirname($file) . '/ui.txt') ? dirname($file) . '/ui.txt' : null;
     if ($filter !== '' && !($filter[0] === '^' ? preg_match("/$filter/", $name) : str_contains($name, $filter))) {
         continue;
@@ -242,7 +361,11 @@ foreach ($files as $file) {
     }
     $bin = "$tmp/$name$exe";
     $uiFlag = $uiScript !== null ? ' --ui headless' : '';
-    exec(PHP_BINARY . ' ' . escapeshellarg("$root/bin/phpn") . ' build ' . escapeshellarg($file) . $targetFlag . $uiFlag . ' -o ' . escapeshellarg($bin) . ' 2>&1', $buildOut, $buildCode);
+    // web: "phpn-test: web-release-opt" — built at the release level (a test whose limits depend on it, such as
+    // the recursion depth that fits the C stack)
+    $optEnv = $target === 'web' && str_contains(file_get_contents($file, false, null, 0, 300), 'phpn-test: web-release-opt')
+        ? 'PHPN_WEB_APP_OPT= PHPN_WEB_LINK_OPT= ' : '';
+    exec($optEnv . PHP_BINARY . ' ' . escapeshellarg("$root/bin/phpn") . ' build ' . escapeshellarg($file) . $targetFlag . $uiFlag . ' -o ' . escapeshellarg($bin) . ' 2>&1', $buildOut, $buildCode);
     if ($buildCode !== 0) {
         echo "FAIL $name (build)\n  " . implode("\n  ", $buildOut) . "\n";
         $fail++;
@@ -272,15 +395,18 @@ foreach ($files as $file) {
         if (preg_match('/phpn-test: phpn-server (\S+)/', file_get_contents($file, false, null, 0, 200), $sm)) {
             // the test talks to a server compiled with phpn (same target; PORT in its environment, run in the test's folder)
             $srvBin = "$tmp/$name.server$exe";
-            exec(PHP_BINARY . ' ' . escapeshellarg("$root/bin/phpn") . ' build ' . escapeshellarg(dirname($file) . '/' . $sm[1]) . $targetFlag
-                . ' -o ' . escapeshellarg($srvBin) . ' 2>&1', $srvOut, $srvCode);
+            $srvCode = 0;
+            if (!is_file($srvBin)) { // built once, run once per mode
+                exec(PHP_BINARY . ' ' . escapeshellarg("$root/bin/phpn") . ' build ' . escapeshellarg(dirname($file) . '/' . $sm[1]) . $targetFlag
+                    . ' -o ' . escapeshellarg($srvBin) . ' 2>&1', $srvOut, $srvCode);
+            }
             if ($srvCode !== 0) {
                 echo "FAIL $label (server build)\n  " . implode("\n  ", $srvOut) . "\n";
                 $fail++;
                 $srvOut = [];
                 continue;
             }
-            $srvRunner = match ($target) { 'windows-x64' => ['wine'], 'android-arm64' => ['qemu-aarch64-static'], 'web' => ['node'], default => [] };
+            $srvRunner = match ($target) { 'windows-x64' => ['wine'], 'android-arm64' => ['qemu-aarch64-static'], 'web' => ['node', '--liftoff-only'], default => [] };
             $server = startServer(dirname($file) . '/' . $sm[1], "$tmp/$name", $srvBin, $srvRunner);
             $env .= 'PHPN_TEST_SERVER=' . escapeshellarg($server['url']) . ' PHPN_TEST_PORT=' . $server['port'] .
                 ' PHPN_TEST_CONTROL=' . escapeshellarg($server['control']) . ' ';
@@ -312,6 +438,14 @@ foreach ($files as $file) {
         $actual = [];
     }
     $expected = $actual = $buildOut = [];
+    $durations[$name] = microtime(true) - $started;
+}
+if ($times && $durations) {
+    arsort($durations);
+    echo "\nslowest:\n";
+    foreach (array_slice($durations, 0, 15, true) as $name => $sec) {
+        printf("  %6.1f s  %s\n", $sec, $name);
+    }
 }
 echo "\n$pass passed, $fail failed" . ($skip ? ", $skip skipped" : '') . "\n";
 exit($fail ? 1 : 0);

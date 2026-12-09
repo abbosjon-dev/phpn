@@ -1,4 +1,5 @@
 <?php
+// phpn-test: web-release-opt (the depths below are measured against -O3 stack frames)
 // deep recursion in code made at run time, and recursion that crosses between compiled and interpreted functions
 // (depths stay within what the web target's 4 MB C stack holds: about 1000 interpreted calls)
 
