@@ -24,7 +24,9 @@ blog/
 ├── templates/          plain PHP templates (layout, home, post, search, login, admin/)
 ├── public/             style.css, admin.js, favicon.svg (embedded in the binary)
 ├── lang/               en.json, uz.json (embedded in the binary)
-├── Dockerfile, fly.toml
+├── Dockerfile          the container image (tests/blog-docker.sh checks it)
+├── docker/entrypoint.c the image's `blog` command: drops root, then runs the binary
+├── fly.toml            Fly.io (.github/workflows/blog-deploy.yml deploys with it)
 └── .env.example
 ```
 
@@ -84,22 +86,82 @@ both.
 
 ## Docker
 
+From this directory (phpn is fetched from GitHub), or from a phpn checkout with that checkout as phpn:
+
 ```bash
-docker build -t phpn-blog .
-docker run -p 8080:8080 -v blog-data:/data -e API_TOKEN=$(openssl rand -hex 32) phpn-blog
-docker exec -it <container> blog seed
+docker build -t phpn-blog .                                                      # examples/blog
+docker build --build-context phpn=. -t phpn-blog examples/blog                   # repository root (what CI does)
+
+docker volume create blog-data
+docker run --rm -v blog-data:/data phpn-blog migrate                             # the tables (serve --migrate too)
+docker run --rm -v blog-data:/data -e ADMIN_PASSWORD=choose-a-long-one phpn-blog seed   # demo posts + admin
+docker run -d --name blog -p 8080:8080 -v blog-data:/data -e API_TOKEN=$(openssl rand -hex 32) phpn-blog
+curl localhost:8080/api/health
+docker exec blog blog migrate:status                                             # commands in the running container
+echo 'a-long-password' | docker exec -i blog blog user:create you@example.com "Your Name"
 ```
 
-The first stage installs PHP and a C compiler and builds the binary with phpn (fetched from GitHub; use
-`--build-context phpn=/path/to/phpn` for a local checkout). The second is `debian:bookworm-slim` with only the
-shared libraries the binary uses (SQLite, PCRE2, libpq) and the binary itself, running as an unprivileged user. It
-runs pending migrations on start (`blog serve --migrate`), keeps the SQLite database on the `/data` volume and
-checks itself with `blog health`.
+The image (about 55 MB on disk, 15 MB compressed):
+
+- **build stage** (`debian:bookworm-slim`): PHP, gcc and the library headers; `phpn build blog.php` makes the
+  binary, `ldd` lists the shared libraries it needs (SQLite, PCRE2, libpq and libpq's own Kerberos/LDAP/SASL
+  dependencies) and they are copied next to it.
+- **run stage** (`gcr.io/distroless/base-debian12`): glibc, OpenSSL and CA certificates only, no shell or package
+  manager, plus the copied libraries and the binary (`/app/blog`). Templates, CSS and translations are inside it.
+- **user**: the blog always runs as uid 65532. The container starts as root only for `/usr/local/bin/blog`
+  ([docker/entrypoint.c](docker/entrypoint.c), a few lines of C), which hands `/data` and the database files in it
+  to 65532, drops root and runs `/app/blog`. That is what makes a volume that is mounted root-owned (Fly.io does
+  this) usable, and keeps `docker exec <c> blog seed` (root by default) from leaving files the server cannot
+  write. `docker run --user 65532:65532` works too; it skips the hand-over.
+- **data**: `DATABASE_URL=sqlite:/data/blog.db` on the `/data` volume; `blog serve --migrate` (the default command)
+  runs pending migrations before it listens on `0.0.0.0:8080`.
+- **health**: `HEALTHCHECK` runs `/app/blog health` (a request to `/api/health`); `docker stop` sends SIGTERM and
+  the server finishes the requests in progress and exits with 0.
+
+Behind a TLS-intercepting proxy, add `--secret id=ca,src=/path/to/ca.crt` (and `--build-arg HTTPS_PROXY=...`).
+
+### Smoke test
+
+`tests/blog-docker.sh` (from the repository root) checks the image against a real Docker engine: `migrate` and
+`seed` on a named volume, `/`, a post page, `/api/health`, `/feed.xml`, an API write with and without the token,
+that every process in the container runs as 65532, the Docker health check, `docker exec`, data surviving
+`docker restart` and a new container on the same volume, a clean exit on SIGTERM, and a fresh root-owned volume.
+
+```bash
+tests/blog-docker.sh --build                 # builds phpn-blog:test from the checkout, then runs the checks
+tests/blog-docker.sh --image phpn-blog       # checks an image built before
+```
+
+CI runs it on every push (`blog-docker` in `.github/workflows/ci.yml`).
 
 ## Deploy to Fly.io
 
 `fly.toml` is ready: app `phpn-blog` (change it to a name of your own), region `fra`, a volume `blog_data` mounted at
-`/data` for SQLite, and an HTTP health check on `/api/health`. From this directory:
+`/data` for SQLite, and an HTTP health check on `/api/health`.
+
+### From GitHub Actions
+
+`.github/workflows/blog-deploy.yml` runs on demand (Actions, *blog-deploy*, *Run workflow*) and on tags named
+`blog-v*`. It builds the image with phpn from the same commit, runs `tests/blog-docker.sh` against it and then:
+
+- without a `FLY_API_TOKEN` repository secret: stops there (the checked image is kept as a workflow artifact);
+- with it: creates the app if it does not exist yet, validates `fly.toml`, creates the `blog_data` volume once,
+  pushes the checked image to `registry.fly.io` and runs `flyctl deploy --image ... --ha=false`, then waits for
+  `https://<app>.fly.dev/api/health`.
+
+Settings (repository *Settings*, *Secrets and variables*, *Actions*); nothing secret is in the repository:
+
+| Name | Kind | |
+|---|---|---|
+| `FLY_API_TOKEN` | secret | `fly tokens create deploy --app <app>` (or an org token if the workflow creates the app) |
+| `BLOG_API_TOKEN` | secret | optional: becomes the app's `API_TOKEN` secret (API writes) |
+| `BLOG_FLY_APP` | variable | the app name (default `phpn-blog`) |
+| `BLOG_FLY_ORG` | variable | the organization a new app is created in (default `personal`) |
+| `BLOG_APP_URL` | variable | optional: `APP_URL`, absolute links in the RSS feed |
+
+### From your machine
+
+From this directory (flyctl builds the Dockerfile, with phpn from GitHub):
 
 ```bash
 fly launch --no-deploy --copy-config --name your-blog     # creates the app from fly.toml
@@ -109,10 +171,18 @@ fly secrets set APP_URL=https://your-blog.fly.dev         # absolute links in RS
 fly deploy --ha=false                                     # builds the image, migrates on start
 curl https://your-blog.fly.dev/api/health
 
-# the admin account (and optional demo posts); run as the app user so the database files stay writable
-fly ssh console --user blog -C "blog seed"
-# or only an account:
-fly ssh console --user blog -C "sh -c 'BLOG_PASSWORD=choose-a-long-one blog user:create you@example.com You'"
+# the admin account and demo posts (prints a generated password); `blog` drops to the app user by itself
+fly ssh console -C "blog seed"
+# or only an account (the password is read from the terminal)
+fly ssh console --pty -C "blog user:create you@example.com Admin"
+```
+
+To deploy the image built from your own phpn checkout instead, build it locally and push it:
+
+```bash
+docker build --build-context phpn=/path/to/phpn -t registry.fly.io/your-blog:v1 .
+fly auth docker && docker push registry.fly.io/your-blog:v1
+fly deploy --image registry.fly.io/your-blog:v1 --ha=false
 ```
 
 Secrets are passed as environment variables; never put them in `fly.toml`. A volume belongs to one machine, so with

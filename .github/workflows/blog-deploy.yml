@@ -1,0 +1,132 @@
+# The example blog (examples/blog, docs/examples/blog.md) on Fly.io: builds the image from examples/blog/Dockerfile
+# with phpn from this commit, checks it (tests/blog-docker.sh against the running container) and, only when the
+# repository has a FLY_API_TOKEN secret, pushes that image to Fly's registry and deploys it with
+# examples/blog/fly.toml.
+#
+# Without FLY_API_TOKEN the workflow still builds and checks the image (and keeps it as a workflow artifact) and
+# skips the deploy. Nothing secret is stored in the repository:
+#   secrets   FLY_API_TOKEN   a deploy token: fly tokens create deploy --app <app>   (required for the deploy)
+#             BLOG_API_TOKEN  optional; set as the app's API_TOKEN secret (enables API writes)
+#   variables BLOG_FLY_APP    the Fly app (default phpn-blog); created on the first deploy if it does not exist
+#             BLOG_FLY_ORG    the Fly organization the app is created in (default personal)
+#             BLOG_APP_URL    optional; the public URL for absolute links in the RSS feed (APP_URL)
+name: blog-deploy
+on:
+  push:
+    tags: ['blog-v*']
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy to Fly.io after the build (only when the FLY_API_TOKEN secret exists)
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: blog-deploy
+  cancel-in-progress: false
+env:
+  FLYCTL_VERSION: 0.5.27
+jobs:
+  image:
+    name: Build and check the image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      fly: ${{ steps.fly.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and smoke-test (tests/blog-docker.sh)
+        run: bash tests/blog-docker.sh --build --image phpn-blog:ci
+      - name: Save the image
+        run: |
+          docker save phpn-blog:ci | gzip > "$RUNNER_TEMP/phpn-blog.tar.gz"
+          {
+            echo "### Image"
+            echo "phpn-blog:ci, $(docker image inspect phpn-blog:ci --format '{{.Size}}' | awk '{printf "%.1f MB", $1 / 1e6}')"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phpn-blog-image
+          path: ${{ runner.temp }}/phpn-blog.tar.gz
+          retention-days: 7
+      - name: Fly.io configured?
+        id: fly
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          if [ -n "$FLY_API_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "No FLY_API_TOKEN secret: the image is built and checked, the Fly.io deploy is skipped (examples/blog/README.md)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  fly:
+    name: Deploy to Fly.io
+    needs: image
+    if: needs.image.outputs.fly == 'true' && (github.event_name == 'push' || inputs.deploy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: blog
+      url: https://${{ vars.BLOG_FLY_APP || 'phpn-blog' }}.fly.dev
+    env:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      APP: ${{ vars.BLOG_FLY_APP || 'phpn-blog' }}
+      ORG: ${{ vars.BLOG_FLY_ORG || 'personal' }}
+      CONFIG: examples/blog/fly.toml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: phpn-blog-image
+          path: ${{ runner.temp }}
+      - name: flyctl ${{ env.FLYCTL_VERSION }}
+        run: |
+          curl -fsSL https://fly.io/install.sh | sh -s "$FLYCTL_VERSION"
+          echo "$HOME/.fly/bin" >> "$GITHUB_PATH"
+      - name: The app, once
+        run: |
+          if ! flyctl status --app "$APP" > /dev/null 2>&1; then
+            flyctl apps create "$APP" --org "$ORG"
+          fi
+      - name: Validate fly.toml
+        run: flyctl config validate --strict --config "$CONFIG" --app "$APP"
+      - name: The data volume (SQLite), once
+        run: |
+          region=$(sed -n 's/^primary_region = "\(.*\)"/\1/p' "$CONFIG")
+          if [ "$(flyctl volumes list --app "$APP" --json | jq '[.[] | select(.name == "blog_data")] | length')" = 0 ]; then
+            flyctl volumes create blog_data --size 1 --region "$region" --app "$APP" --yes
+          fi
+      # from stdin, so the value never appears in a command line; staged: the deploy below applies it
+      - name: API token secret (staged)
+        env:
+          API_TOKEN: ${{ secrets.BLOG_API_TOKEN }}
+        run: |
+          if [ -n "$API_TOKEN" ]; then printf 'API_TOKEN=%s\n' "$API_TOKEN" | flyctl secrets import --stage --app "$APP"; fi
+      # Fly pulls from its own registry: the image checked in the job above, not a rebuild
+      - name: Push the image to registry.fly.io
+        id: push
+        run: |
+          image="registry.fly.io/$APP:sha-${GITHUB_SHA::12}"
+          docker load < "$RUNNER_TEMP/phpn-blog.tar.gz"
+          docker tag phpn-blog:ci "$image"
+          flyctl auth docker
+          docker push "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - name: Deploy
+        env:
+          IMAGE: ${{ steps.push.outputs.image }}
+          APP_URL: ${{ vars.BLOG_APP_URL }}
+        run: |
+          extra=()
+          if [ -n "$APP_URL" ]; then extra=(--env "APP_URL=$APP_URL"); fi
+          flyctl deploy --config "$CONFIG" --app "$APP" --image "$IMAGE" --ha=false "${extra[@]}"
+      - name: Health
+        run: |
+          for _ in $(seq 1 12); do
+            if curl -fsS "https://$APP.fly.dev/api/health"; then echo; exit 0; fi
+            sleep 10
+          done
+          exit 1

@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# The blog's container image (examples/blog/Dockerfile), end to end against a real Docker engine:
+#
+#   tests/blog-docker.sh --build                  # build phpn-blog:test from this checkout, then check it
+#   tests/blog-docker.sh --image phpn-blog:ci     # check an image built before
+#
+# Checks: `migrate` and `seed` on a named volume, the server answering /, a post page, /api/health, /feed.xml and
+# an API write from the host, every process running as user 65532 (not root), the Docker health check turning
+# healthy, `docker exec <c> blog ...`, data surviving `docker restart` and a new container on the same volume, a
+# clean exit on SIGTERM, and a fresh root-owned volume (the way Fly.io mounts one) being handed to the blog user.
+#
+# Options: --build, --image NAME (default phpn-blog:test), --port N (default 18080; N+1 is used too), --keep
+# (leave the containers and volumes for inspection). BLOG_DOCKER_BUILD_ARGS adds `docker build` arguments, e.g.
+# BLOG_DOCKER_BUILD_ARGS="--network host --build-arg HTTPS_PROXY=$HTTPS_PROXY --secret id=ca,src=/path/ca.crt".
+# Needs docker and curl.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+image=phpn-blog:test
+port=18080
+build=0
+keep=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --build) build=1 ;;
+    --image) image=$2; shift ;;
+    --port) port=$2; shift ;;
+    --keep) keep=1 ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+id=blogtest-$$
+vol=$id-data
+flyvol=$id-fly
+c=$id-web
+fly=$id-fly
+token=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+password=docker-smoke-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')
+tmp=$(mktemp -d)
+passed=0
+
+cleanup() {
+  status=$?
+  if [ $status -ne 0 ]; then
+    for name in "$c" "$fly"; do
+      if docker container inspect "$name" > /dev/null 2>&1; then
+        echo "---- docker logs $name"
+        docker logs --tail 40 "$name" 2>&1 || true
+      fi
+    done
+  fi
+  if [ $keep -eq 0 ]; then
+    docker rm -f "$c" "$fly" > /dev/null 2>&1 || true
+    docker volume rm -f "$vol" "$flyvol" > /dev/null 2>&1 || true
+  else
+    echo "kept: containers $c $fly, volumes $vol $flyvol"
+  fi
+  rm -rf "$tmp"
+  exit $status
+}
+trap cleanup EXIT
+
+ok() { passed=$((passed + 1)); echo "ok $passed - $*"; }
+fail() { echo "not ok - $*" >&2; exit 1; }
+
+# GET (or other method) <url> [curl args...] -> body in $tmp/body, status code in $code
+http() {
+  local url=$1; shift
+  code=$(curl -sS -o "$tmp/body" -w '%{http_code}' "$@" "$url") || code=000
+}
+expect() { # <status> <text in the body> <what>
+  [ "$code" = "$1" ] || fail "$3: HTTP $code, expected $1 ($(head -c 300 "$tmp/body"))"
+  grep -qF -- "$2" "$tmp/body" || fail "$3: the response has no '$2' ($(head -c 300 "$tmp/body"))"
+  ok "$3"
+}
+wait_health() { # <port> <what>
+  for _ in $(seq 1 60); do
+    if curl -fsS -o /dev/null "http://127.0.0.1:$1/api/health" 2> /dev/null; then ok "$2"; return; fi
+    sleep 0.5
+  done
+  fail "$2: /api/health did not answer within 30 s"
+}
+# the user ids of every process in a container (docker top runs ps on the host)
+uids() { docker top "$1" -eo pid,uid,comm | awk 'NR > 1 {print $2}' | sort -u | tr '\n' ' '; }
+
+if [ $build -eq 1 ]; then
+  echo "# docker build -t $image --build-context phpn=$root $root/examples/blog"
+  # shellcheck disable=SC2086 # BLOG_DOCKER_BUILD_ARGS is a list of arguments
+  docker build ${BLOG_DOCKER_BUILD_ARGS:-} --build-context "phpn=$root" -t "$image" "$root/examples/blog"
+fi
+docker image inspect "$image" > /dev/null || fail "no image $image (build it, or pass --build)"
+size=$(docker image inspect "$image" --format '{{.Size}}')
+echo "# image $image: $((size / 1000 / 1000)) MB ($size bytes)"
+[ "$size" -lt 120000000 ] || fail "the image is larger than 120 MB"
+ok "image size $((size / 1000 / 1000)) MB"
+
+docker volume create "$vol" > /dev/null
+
+# ---- migrate and seed on the volume, each in a one-off container
+docker run --rm -v "$vol:/data" "$image" migrate > "$tmp/migrate" 2>&1 || { cat "$tmp/migrate"; fail "blog migrate"; }
+grep -q '^Migrated: ' "$tmp/migrate" || { cat "$tmp/migrate"; fail "blog migrate ran no migration"; }
+ok "blog migrate: $(grep -o '^Migrated: .*' "$tmp/migrate" | tr ',' '\n' | wc -l) migrations"
+docker run --rm -v "$vol:/data" -e ADMIN_PASSWORD="$password" "$image" seed > "$tmp/seed" 2>&1 || { cat "$tmp/seed"; fail "blog seed"; }
+grep -q '^Seeded' "$tmp/seed" || { cat "$tmp/seed"; fail "blog seed did not seed"; }
+ok "blog seed: $(head -1 "$tmp/seed")"
+
+# ---- the server
+docker run -d --name "$c" -p "127.0.0.1:$port:8080" -v "$vol:/data" -e API_TOKEN="$token" "$image" > /dev/null
+wait_health "$port" "server answers /api/health"
+base=http://127.0.0.1:$port
+
+http "$base/api/health"
+expect 200 '"status":"ok"' "GET /api/health"
+grep -qF '"database":"sqlite"' "$tmp/body" || fail "/api/health: not on SQLite"
+posts_before=$(sed -n 's/.*"posts":\([0-9]*\).*/\1/p' "$tmp/body")
+[ "${posts_before:-0}" -gt 0 ] || fail "/api/health: no posts after seed"
+
+http "$base/api/posts?per_page=1"
+expect 200 '"slug"' "GET /api/posts"
+slug=$(grep -o '"slug":"[^"]*"' "$tmp/body" | head -1 | cut -d'"' -f4)
+title=$(grep -o '"title":"[^"]*"' "$tmp/body" | head -1 | cut -d'"' -f4)
+[ -n "$slug" ] || fail "no post slug in /api/posts"
+
+http "$base/"
+expect 200 '</html>' "GET / (home page)"
+grep -qF "/posts/$slug" "$tmp/body" || fail "the home page does not link /posts/$slug"
+
+http "$base/posts/$slug"
+expect 200 "$title" "GET /posts/$slug"
+
+http "$base/feed.xml"
+expect 200 '<rss version="2.0"' "GET /feed.xml"
+grep -qF "/posts/$slug" "$tmp/body" || fail "the feed has no /posts/$slug"
+
+http "$base/assets/style.css"
+expect 200 '{' "GET /assets/style.css (embedded in the binary)"
+
+http "$base/api/posts" -X POST -H 'Content-Type: application/json' -d '{"title":"x"}'
+[ "$code" = 401 ] || fail "POST /api/posts without a token: HTTP $code, expected 401"
+ok "POST /api/posts without a token: 401"
+
+http "$base/api/posts" -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+  -d '{"title":"Written in a container","body":"Stored on the **volume**.","tags":["docker"],"published":true}'
+expect 201 '"slug":"written-in-a-container"' "POST /api/posts with the token: 201"
+
+http "$base/posts/written-in-a-container"
+expect 200 '<strong>volume</strong>' "GET /posts/written-in-a-container"
+
+# ---- not root: the server (and its workers) run as 65532
+[ "$(uids "$c")" = "65532 " ] || fail "processes run as uids $(uids "$c"), expected only 65532"
+ok "every process runs as uid 65532"
+
+# `docker exec` starts as root; /usr/local/bin/blog drops to 65532 before it touches the database
+docker exec "$c" blog migrate:status > "$tmp/status" 2>&1 || { cat "$tmp/status"; fail "docker exec blog migrate:status"; }
+ok "docker exec $c blog migrate:status"
+
+# the image's HEALTHCHECK (blog health)
+for _ in $(seq 1 90); do
+  health=$(docker inspect -f '{{.State.Health.Status}}' "$c")
+  [ "$health" = healthy ] && break
+  [ "$health" = unhealthy ] && fail "docker health check: unhealthy"
+  sleep 1
+done
+[ "$health" = healthy ] || fail "docker health check: still $health after 90 s"
+ok "docker health check: healthy"
+
+# ---- persistence: restart the container, then replace it by a new one on the same volume
+docker restart "$c" > /dev/null
+wait_health "$port" "docker restart: server back"
+http "$base/posts/written-in-a-container"
+expect 200 'Written in a container' "after restart: the post written through the API is there"
+http "$base/api/health"
+expect 200 "\"posts\":$((posts_before + 1))" "after restart: $((posts_before + 1)) posts"
+
+start=$(date +%s)
+docker stop "$c" > /dev/null
+[ "$(docker inspect -f '{{.State.ExitCode}}' "$c")" = 0 ] || fail "SIGTERM: exit code $(docker inspect -f '{{.State.ExitCode}}' "$c")"
+ok "docker stop: clean exit (code 0) in $(( $(date +%s) - start )) s"
+docker rm "$c" > /dev/null
+docker run -d --name "$c" -p "127.0.0.1:$port:8080" -v "$vol:/data" "$image" > /dev/null
+wait_health "$port" "new container on the same volume"
+http "$base/api/posts/written-in-a-container"
+expect 200 '"title":"Written in a container"' "new container: the post is still there"
+docker run --rm -v "$vol:/data" "$image" seed > "$tmp/seed2" 2>&1
+grep -q 'nothing seeded' "$tmp/seed2" || { cat "$tmp/seed2"; fail "second seed should do nothing"; }
+ok "second blog seed: nothing seeded"
+
+# ---- a fresh volume owned by root (as Fly.io mounts one): handed to 65532, migrated on start
+# volume-nocopy: Docker does not copy the image's /data (owned by 65532) into it, the mount point stays root:root 755
+docker volume create "$flyvol" > /dev/null
+flymount="type=volume,src=$flyvol,dst=/data,volume-nocopy"
+if docker run --rm --user 65532:65532 --mount "$flymount" --entrypoint /app/blog "$image" migrate > "$tmp/denied" 2>&1; then
+  fail "the fresh volume should not be writable for 65532 before the hand-over"
+fi
+ok "fresh volume is root-owned: blog migrate as 65532 is refused"
+docker run -d --name "$fly" -p "127.0.0.1:$((port + 1)):8080" --mount "$flymount" "$image" > /dev/null
+wait_health "$((port + 1))" "root-owned fresh volume: server up (migrated on start)"
+http "http://127.0.0.1:$((port + 1))/api/health"
+expect 200 '"posts":0' "root-owned fresh volume: empty database created"
+[ "$(uids "$fly")" = "65532 " ] || fail "fresh volume: processes run as uids $(uids "$fly")"
+ok "root-owned fresh volume: every process runs as uid 65532"
+
+echo "# all $passed checks passed ($image)"

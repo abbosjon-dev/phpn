@@ -4,7 +4,9 @@
 #   fly volumes create blog_data --size 1 --region fra
 #   fly secrets set API_TOKEN=$(openssl rand -hex 32)
 #   fly deploy --ha=false
-#   fly ssh console --user blog -C "blog seed"                  # demo content and the admin account (optional)
+#   fly ssh console -C "blog seed"                              # demo content and the admin account (optional)
+#
+# Or from GitHub Actions: .github/workflows/blog-deploy.yml (needs the FLY_API_TOKEN secret).
 app = "phpn-blog"
 primary_region = "fra"
 kill_signal = "SIGTERM"

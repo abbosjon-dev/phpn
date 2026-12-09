@@ -105,8 +105,43 @@ check. CI runs it on every push.
 
 ## Deploy
 
-`examples/blog/Dockerfile` builds the binary in a first stage and runs it on `debian:bookworm-slim` with only its
-shared libraries; `fly.toml` configures Fly.io (region `fra`, a volume for SQLite, health check on `/api/health`).
-The steps — `fly launch`, `fly volumes create`, `fly secrets set API_TOKEN=...`, `fly deploy` — are in the
+### Container image
+
+`examples/blog/Dockerfile` builds the binary in a `debian:bookworm-slim` stage and runs it on
+`gcr.io/distroless/base-debian12` (glibc, OpenSSL, CA certificates; no shell) with only the shared libraries `ldd`
+lists for it: about 55 MB on disk, 15 MB compressed. The blog runs as uid 65532; the container starts as root only
+so that its `blog` command (`examples/blog/docker/entrypoint.c`) can hand a root-owned volume to that user before it
+drops root. The SQLite database lives on the `/data` volume and `blog serve --migrate` migrates it on start.
+
+```bash
+# from a phpn checkout (phpn from the checkout; `docker build -t phpn-blog .` in examples/blog fetches it from GitHub)
+docker build --build-context phpn=. -t phpn-blog examples/blog
+docker volume create blog-data
+docker run --rm -v blog-data:/data phpn-blog migrate
+docker run --rm -v blog-data:/data -e ADMIN_PASSWORD=choose-a-long-one phpn-blog seed
+docker run -d --name blog -p 8080:8080 -v blog-data:/data -e API_TOKEN=$(openssl rand -hex 32) phpn-blog
+curl localhost:8080/api/health
+```
+
+`tests/blog-docker.sh --build` builds the image and checks it against a real Docker engine: `migrate` and `seed` on
+a volume, `/`, a post page, `/api/health`, `/feed.xml` and an API write from the host, non-root processes, the
+Docker health check, `docker exec`, data surviving `docker restart` and a new container, a clean exit on SIGTERM and a
+fresh root-owned volume. CI runs it on every push (the `blog-docker` job of `.github/workflows/ci.yml`).
+
+### Fly.io
+
+`examples/blog/fly.toml` configures Fly.io (region `fra`, the `blog_data` volume for SQLite, health check on
+`/api/health`). Two ways to deploy:
+
+- **GitHub Actions**: `.github/workflows/blog-deploy.yml` (run it from the Actions tab, or push a `blog-v*` tag)
+  builds the image from the same commit and runs `tests/blog-docker.sh` on it. When the repository has a
+  `FLY_API_TOKEN` secret it then creates the app and the volume if needed, pushes that image to `registry.fly.io`
+  and runs `flyctl deploy --image ... --ha=false`; without the secret it only builds and checks. Optional:
+  the `BLOG_API_TOKEN` secret (the app's `API_TOKEN`) and the `BLOG_FLY_APP`, `BLOG_FLY_ORG`, `BLOG_APP_URL`
+  variables.
+- **By hand**: `fly launch --no-deploy --copy-config`, `fly volumes create blog_data`, `fly secrets set
+  API_TOKEN=...`, `fly deploy --ha=false`, then `fly ssh console -C "blog seed"`.
+
+The exact commands are in the
 [README](https://github.com/abbosjon-dev/phpn/tree/main/examples/blog#deploy-to-flyio). See also
 [Server deploy](../deploy/server.md).

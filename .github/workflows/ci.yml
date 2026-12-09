@@ -83,6 +83,21 @@ jobs:
           node --check editors/vscode/lsp-client.js
           node -e "for (const f of ['package.json', 'language-configuration.json', 'syntaxes/tpl.tmLanguage.json']) JSON.parse(require('fs').readFileSync('editors/vscode/' + f))"
 
+  blog-docker:
+    name: Blog container image (examples/blog/Dockerfile)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # builds the image with phpn from this checkout (--build-context phpn=.), then runs it with a volume:
+      # migrate, seed, /, a post page, /api/health, /feed.xml, an API write, non-root processes, the health
+      # check, restart and a new container on the same volume, SIGTERM, a fresh root-owned volume (as on Fly.io)
+      - name: Build and smoke-test the image
+        run: bash tests/blog-docker.sh --build --image phpn-blog:ci
+      - name: Image size
+        if: always()
+        run: docker image ls phpn-blog:ci
+
   perf:
     name: Performance regression check
     runs-on: ubuntu-24.04
