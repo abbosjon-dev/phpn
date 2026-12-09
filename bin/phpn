@@ -56,7 +56,7 @@ Run and build (defaults to main.php if no file is given):
   phpn test [filter] [-O0]                      Compile and run the project's tests/*Test.php (or tests/*.php)
   phpn serve-web [dir] [--port 8000] [-o dist]  Build for the browser, serve it, rebuild and reload the page on change
   phpn playground [--host H] [--port 8090] [--rate N] [--origin URL] [--run]   Playground service: compile (and run) PHP for the browser playground (docs/tools/playground.md)
-  phpn build <file.php> [-o output] [-O0|-O1|-O2|-O3] [--target native|android-arm64|android-x86_64|windows-x64|web] [--icon icon.png] [--jspi] [--ui x11|headless|win32|cocoa] [--cc compiler] [-v]
+  phpn build <file.php> [-o output] [-d name=value] [-O0|-O1|-O2|-O3] [--target native|android-arm64|android-x86_64|windows-x64|web] [--icon icon.png] [--jspi] [--ui x11|headless|win32|cocoa] [--cc compiler] [-v]
   phpn run --target android-arm64|android-x86_64|windows-x64 <file.php>   (via qemu-aarch64 / directly / wine)
   phpn apk <file.php> [-o app.apk] [--name "App name"]       Android app (ARM64, signed; --target android-x86_64: emulator)
   phpn aab <file.php> [-o app.aab] ...                       App Bundle for Google Play
@@ -887,6 +887,16 @@ if ($cmd === null || in_array($cmd, ['-h', '--help', 'help'], true)) {
 
 $driver = new Driver(dirname(__DIR__));
 
+/** -d name=value: the starting value of an ini setting, as php -d sets it (Driver::$ini) */
+function iniOption(Driver $driver, string $kv): void
+{
+    if (!str_contains($kv, '=')) {
+        fail("-d requires name=value, got: $kv");
+    }
+    [$k, $v] = explode('=', $kv, 2);
+    $driver->ini[trim($k)] = trim($v);
+}
+
 try {
     switch ($cmd) {
         case 'build':
@@ -910,6 +920,10 @@ try {
                     $driver->webIcon = array_shift($args) ?? fail('--icon requires a value');   // web app (PWA) icon
                 } elseif ($a === '--jspi') {
                     $driver->webJspi = true;   // web: JSPI (Chrome 137+), the page falls back to ASYNCIFY elsewhere
+                } elseif ($a === '-d') {
+                    iniOption($driver, array_shift($args) ?? fail('-d requires name=value'));
+                } elseif (str_starts_with($a, '-d') && strlen($a) > 2) {
+                    iniOption($driver, substr($a, 2));
                 } elseif ($file === null) {
                     $file = $a;
                 } else {
@@ -922,11 +936,13 @@ try {
             break;
 
         case 'run':
-            while (in_array($args[0] ?? '', ['--target', '--ui'], true)) {
+            while (in_array($args[0] ?? '', ['--target', '--ui', '-d'], true)) {
                 $opt = array_shift($args);
                 $val = array_shift($args) ?? fail("$opt requires a value");
                 if ($opt === '--target') {
                     $driver->setTarget($val);
+                } elseif ($opt === '-d') {
+                    iniOption($driver, $val);
                 } else {
                     $driver->uiBackend = $val;
                 }

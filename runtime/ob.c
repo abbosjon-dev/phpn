@@ -362,7 +362,7 @@ PHPN_BUILTIN(error_reporting) {
 
 /* ===================== ini_get / ini_set (a few settings) ===================== */
 
-static struct { const char *name; char value[64]; } INI[] = {
+static struct { const char *name; char value[64]; char def[24]; } INI[] = {
     {"display_errors", "1"}, {"error_reporting", "30719"}, {"date.timezone", "UTC"}, {"precision", "14"},
     {"serialize_precision", "-1"}, {"memory_limit", "-1"}, {"max_execution_time", "0"}, {"default_charset", "UTF-8"},
     {"output_buffering", "0"}, {"implicit_flush", "1"}, {"zend.assertions", "-1"}, {"log_errors", "0"},
@@ -370,9 +370,37 @@ static struct { const char *name; char value[64]; } INI[] = {
     {"short_open_tag", "0"}, {"auto_detect_line_endings", "0"}, {"mbstring.language", "neutral"},
     {"session.save_handler", "files"}, {"upload_max_filesize", "2M"}, {"post_max_size", "8M"}, {"allow_url_fopen", "1"},
     {"assert.active", "1"}, {"pcre.backtrack_limit", "1000000"}, {"pcre.jit", "1"}, {"unserialize_max_depth", "4096"},
+    {"zend.exception_ignore_args", "1"}, {"zend.exception_string_param_max_len", "0"}, {"assert.exception", "1"},
+    {"assert.warning", "1"}, {"assert.bail", "0"}, {"assert.callback", ""},
 };
 
+/* the settings phpn's runtime reads: the C variables behind them */
+static void ini_apply(int i) {
+    const char *name = INI[i].name, *val = INI[i].value;
+    bool on = !(val[0] == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0 || strcasecmp(val, "false") == 0
+                || strcasecmp(val, "no") == 0 || strcasecmp(val, "none") == 0);
+    if (strcmp(name, "display_errors") == 0) display_errors = on;
+    else if (strcmp(name, "precision") == 0) phpn_precision = atoi(val);
+    else if (strcmp(name, "serialize_precision") == 0) phpn_serialize_precision = atoi(val);
+    else if (strcmp(name, "zend.exception_ignore_args") == 0) phpn_exception_ignore_args = on;
+    else if (strcmp(name, "zend.exception_string_param_max_len") == 0) phpn_exception_string_param_max_len = atoi(val);
+    else if (strcmp(name, "zend.assertions") == 0) phpn_assertions = atoi(val);
+}
+/* the starting values of the settings the build decides (zend.assertions, see CodeGen) */
+static void ini_init(void) {
+    static bool done;
+    if (done) return;
+    done = true;
+    for (size_t i = 0; i < sizeof INI / sizeof *INI; i++) {
+        if (strcmp(INI[i].name, "zend.exception_ignore_args") == 0) strcpy(INI[i].value, phpn_exception_ignore_args ? "1" : "0");
+        else if (strcmp(INI[i].name, "zend.exception_string_param_max_len") == 0) snprintf(INI[i].value, sizeof INI[i].value, "%d", phpn_exception_string_param_max_len);
+        else if (strcmp(INI[i].name, "zend.assertions") == 0) snprintf(INI[i].value, sizeof INI[i].value, "%d", phpn_assertions);
+        snprintf(INI[i].def, sizeof INI[i].def, "%s", INI[i].value);
+    }
+}
+
 static int ini_find(Value n) {
+    ini_init();
     for (size_t i = 0; i < sizeof INI / sizeof *INI; i++)
         if (strlen(INI[i].name) == n.len && memcmp(INI[i].name, n.s->data, n.len) == 0) return (int)i;
     return -1;
@@ -398,12 +426,20 @@ PHPN_BUILTIN(ini_set) {
     int i = ini_find(n);
     if (i < 0) return FALSE_V;
     Value old = phpn_b_ini_get(NULL, 1, argv);
-    Value v = ARG(1).t == T_BOOL ? phpn_str_cstr(ARG(1).i ? "1" : "") : S(ARG(1));
-    snprintf(INI[i].value, sizeof INI[i].value, "%.*s", (int)v.len, v.s->data);
+    Value v = ARG(1).t == T_BOOL ? phpn_str_cstr(ARG(1).i ? "1" : "") : ARG(1).t == T_NULL ? phpn_str("", 0) : S(ARG(1));
     const char *name = INI[i].name;
-    if (strcmp(name, "display_errors") == 0) {
-        display_errors = !(v.len == 0 || strcmp(INI[i].value, "0") == 0 || strcasecmp(INI[i].value, "off") == 0 || strcasecmp(INI[i].value, "false") == 0);
-    } else if (strcmp(name, "error_reporting") == 0) {
+    if (strcmp(name, "zend.assertions") == 0) {
+        char nb[32];
+        snprintf(nb, sizeof nb, "%.*s", (int)(v.len < 31 ? v.len : 31), v.s->data);
+        if ((phpn_assertions < 0) != (atoi(nb) < 0)) {
+            /* compiled in or out when the program was built, as PHP compiles at startup */
+            phpn_warn("zend.assertions may be completely enabled or disabled only in php.ini");
+            return FALSE_V;
+        }
+    }
+    snprintf(INI[i].value, sizeof INI[i].value, "%.*s", (int)v.len, v.s->data);
+    ini_apply(i);
+    if (strcmp(name, "error_reporting") == 0) {
         phpn_error_level = phpn_to_int(v);
     } else if (strcmp(name, "date.timezone") == 0) {
         Value a[1] = {v};
@@ -411,5 +447,43 @@ PHPN_BUILTIN(ini_set) {
     }
     return old;
 }
-PHPN_BUILTIN(ini_restore) { (void)self_; (void)argc; (void)argv; return PHPN_NULL; }
+static bool ini_on(const char *name) {
+    for (size_t i = 0; i < sizeof INI / sizeof *INI; i++)
+        if (strcmp(INI[i].name, name) == 0) {
+            const char *v = INI[i].value;
+            return !(v[0] == 0 || strcmp(v, "0") == 0 || strcasecmp(v, "off") == 0 || strcasecmp(v, "false") == 0);
+        }
+    return false;
+}
+
+Value phpn_assert(Value cond, Value desc) {
+    if (!ini_on("assert.active")) return phpn_bool(true);
+    static const PFnInfo fi = {"assert", NULL, NULL, 1};
+    Value args[2] = {cond, desc};
+    PHPN_BUILTIN_FRAME(&fi, 2, args);
+    if (desc.t == T_OBJECT && !phpn_instanceof(desc, &cls_Throwable))
+        phpn_throwf(&cls_TypeError, "assert(): Argument #2 ($description) must be of type Throwable|string|null, %s given", phpn_value_name(desc));
+    if (phpn_truthy(cond)) return phpn_bool(true);
+    if (desc.t == T_OBJECT) phpn_throw(desc);
+    Value msg = desc.t == T_NULL ? phpn_str("", 0) : phpn_to_str(desc);
+    if (ini_on("assert.exception")) {
+        PClass *cls = phpn_class_lookup("AssertionError", 14, true);
+        Value a[2] = {msg, phpn_int(1)}; /* code E_ERROR, as PHP */
+        Value ex = phpn_new(cls);
+        if (cls->ctor) cls->ctor(ex, cls, 2, a);
+        phpn_throw(ex);
+    }
+    if (ini_on("assert.warning")) phpn_warn("assert(): %.*s failed", (int)msg.len, desc.t == T_NULL ? "Assertion" : msg.s->data);
+    return phpn_bool(false);
+}
+
+PHPN_BUILTIN(ini_restore) {
+    (void)self_; (void)argc;
+    int i = ini_find(S(ARG(0)));
+    if (i >= 0 && strcmp(INI[i].name, "error_reporting") != 0 && strcmp(INI[i].name, "date.timezone") != 0) {
+        snprintf(INI[i].value, sizeof INI[i].value, "%s", INI[i].def);
+        ini_apply(i);
+    }
+    return PHPN_NULL;
+}
 PHPN_BUILTIN(set_time_limit) { (void)self_; (void)argc; (void)argv; return phpn_bool(true); }

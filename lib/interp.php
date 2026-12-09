@@ -8,6 +8,13 @@ require_once __DIR__ . '/../src/Lexer.php';
 require_once __DIR__ . '/../src/Ast.php';
 require_once __DIR__ . '/../src/Parser.php';
 require_once __DIR__ . '/../src/NameResolver.php';
+require_once __DIR__ . '/../src/Compiler/AstExport.php';
+
+/** the message of a failed assert() without a description in eval()'d code: "assert($a > 0)" */
+function __phpn_interp_assert_text(\Phpn\Ast\Expr $e): string
+{
+    return 'assert(' . \Phpn\Compiler\AstExport::expr($e) . ')';
+}
 
 /**
  * Parses code given to eval() (it starts in PHP mode) and resolves its names (eval()'d code starts in the global

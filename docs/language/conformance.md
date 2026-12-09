@@ -46,21 +46,23 @@ A compile error of phpn is shown the way PHP shows a compile-time fatal error (`
 
 ## Results
 
-php-src 8.6 test files; *before* is the state when the runner was added, *after* the state after the fixes listed
-below. Each rate is pass / (pass + fail); skipped tests are not counted.
+php-src 8.6 test files; *before* is the state when the runner was added, *first fixes* and *now* the states after the
+two rounds of fixes listed below. Each rate is pass / (pass + fail); skipped tests are not counted. The tests run
+counts are those of the last run.
 
-| Directory | Tests run | Before | After |
-|---|---|---|---|
-| `Zend/tests` (with subdirectories) | 5458 | 32.6% | 41.6% |
-| `tests/lang` | 274 | 61.7% | 75.2% |
-| `ext/standard/tests/array` | 816 | 66.3% | 81.9% |
-| `ext/standard/tests/strings` | 681 | 55.8% | 61.2% |
-| `ext/standard/tests/math` | 159 | 49.7% | 65.4% |
-| total | 7388 | 39.9% | 49.6% |
+| Directory | Tests run | Before | First fixes | Now |
+|---|---|---|---|---|
+| `Zend/tests` (with subdirectories) | 5479 | 32.6% | 41.6% | 43.5% |
+| `tests/lang` | 274 | 61.7% | 75.2% | 77.7% |
+| `ext/standard/tests/array` | 816 | 66.3% | 81.9% | 83.1% |
+| `ext/standard/tests/strings` | 681 | 55.8% | 61.2% | 61.7% |
+| `ext/standard/tests/math` | 160 | 49.7% | 65.4% | 76.9% |
+| total | 7410 | 39.9% | 49.6% | 51.5% |
 
-Two subdirectories of `Zend/tests` moved the most: `Zend/tests/fibers` from 0.8% to 37.2% and
-`Zend/tests/attributes` from 25.5% to 41.7%. 388 tests were skipped in both runs (SAPI sections, extensions phpn does
-not have, ini settings it cannot honour).
+In the first round two subdirectories of `Zend/tests` moved the most: `Zend/tests/fibers` from 0.8% to 37.2% and
+`Zend/tests/attributes` from 25.5% to 41.7%. 366 tests are skipped now (SAPI sections, extensions phpn does not have,
+ini settings it cannot honour); the tests that set `zend.assertions`, `zend.exception_ignore_args` or
+`zend.exception_string_param_max_len` run since the second round, as the build takes these settings.
 
 ## What was fixed
 
@@ -90,13 +92,33 @@ The most common causes of failure, fixed together with the runner (each has a di
   whitespace).
 - **Syntax**: the `b"..."` binary string prefix; heredoc bodies that end in blank lines.
 
+The second round (each has a differential test in `tests/cases/83_*.php`):
+
+- **Return by reference**: `function &f()`, methods and closures that return by reference, `$x = &f()`, `return f()`
+  passing a reference on, `&__get` (`$obj->magic[] = 1` and `$x = &$obj->magic` reach the storage `__get` returns;
+  a `__get` that returns by value gives PHP's "Indirect modification" notice) and `foreach (f() as &$v)`, with PHP's
+  notices for values assigned or returned by reference.
+- **Stack traces**: the `args` of each frame and their rendering in `getTraceAsString()` (`zend.exception_ignore_args`,
+  `zend.exception_string_param_max_len`), `[internal function]` frames for callbacks that builtins call, the builtin's
+  own frame (`#0 [internal function]: {closure}(1)`, `#1 file(3): array_map(Object(Closure), Array)`).
+- **assert()**: `zend.assertions` (taken at build time, `-1` compiles assertions out, `0`/`1` switch at run time with
+  PHP's `ini_set()` rules), `AssertionError` with the description or the expression's text, custom exception objects,
+  `assert.exception`/`assert.warning`, assert in `eval()`.
+- **precision / serialize_precision**: `ini_set()` / `ini_get()` / `ini_restore()` of both change `echo`, string
+  conversion, `var_dump`, `var_export`, `json_encode` and `serialize` as in PHP.
+- **Recursion**: `var_dump`, `print_r`, `var_export`, `json_encode` and `count(..., COUNT_RECURSIVE)` of recursive
+  arrays and objects print `*RECURSION*` or give PHP's warning or error.
+- **Builtins called by name**: a builtin called through a string, `call_user_func()` or as a callback with too few
+  arguments throws `ArgumentCountError` ("strlen() expects exactly 1 argument, 0 given").
+
 ## Known gaps
 
 The largest groups of the remaining failures:
 
-- return by reference (`function &f()`), and references inside arrays returned by array functions;
-- stack traces: the arguments of each frame and the `[internal function]` frames of callbacks;
+- lazy objects (`ReflectionClass::newLazyGhost()` / `newLazyProxy()`, 228 tests), `spl_autoload_register()`,
+  `class_alias()` and `debug_print_backtrace()`;
+- references to properties and statics (`$this->a = &$x`, 81 tests) and references in `list()`; references inside
+  arrays returned by array functions;
 - `var_dump` of closures and object ids that differ from PHP's numbering;
-- the `precision` and `serialize_precision` ini settings (phpn always prints floats with PHP's defaults);
-- `assert()` (compiled out, as in production PHP) and tests that inspect the engine itself (opcache, GC counts,
-  memory limits, stack limits).
+- the stack frame of a builtin whose own argument check fails before it calls a callback;
+- tests that inspect the engine itself (opcache, GC counts, memory limits, stack limits).

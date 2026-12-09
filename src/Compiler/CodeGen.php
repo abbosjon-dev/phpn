@@ -180,6 +180,15 @@ final class CodeGen
      * few arguments, ...) throws Error when it runs, as in PHP, instead of failing the build (see LATE_ERRORS)
      */
     public bool $lateErrors = false;
+    /** starting values of ini settings (Driver::$ini) */
+    public array $ini = [];
+    /**
+     * the frames record their arguments, for the "args" of stack traces: zend.exception_ignore_args is off at the start
+     * (Driver::$ini), or the program may turn it off or reads debug_backtrace(). Functions then all take argc/argv
+     * (isArgvFunction()), as PHP shows the arguments that were passed rather than the parameters with their defaults.
+     */
+    private bool $traceArgs = false;
+    private static bool $argvAll = false;
     /** @var string[] package methods compiled as stubs that throw Error ("Class::method(): reason") */
     public array $stubbed = [];
 
@@ -203,6 +212,8 @@ final class CodeGen
         foreach ($this->units as $u) {
             $this->hoist([new A\If_(new A\BoolLit(true), $u->stmts, [], null)]);
         }
+        $this->traceArgs = !self::iniOn($this->ini['zend.exception_ignore_args'] ?? '1') || self::mentionsTraceArgs($program);
+        self::$argvAll = $this->traceArgs;
         $diags = $this->compileDiagnostics($program); // before buildAllClasses() copies trait methods into classes
         $this->buildAllClasses();
 
@@ -276,6 +287,40 @@ final class CodeGen
      * @return string[]
      */
     /** static $a; static $a; in one function: PHP's compile error */
+    /** an ini value that turns a setting on ("1", "On", "yes", "true") */
+    private static function iniOn(string $v): bool
+    {
+        return !in_array(strtolower(trim($v)), ['', '0', 'off', 'false', 'no', 'none'], true);
+    }
+
+    /** the program names zend.exception_ignore_args or calls debug_backtrace() / debug_print_backtrace() */
+    private static function mentionsTraceArgs(mixed $node): bool
+    {
+        if (is_array($node)) {
+            foreach ($node as $n) {
+                if (self::mentionsTraceArgs($n)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (!$node instanceof A\Node) {
+            return false;
+        }
+        if ($node instanceof A\StrLit && $node->value === 'zend.exception_ignore_args') {
+            return true;
+        }
+        if ($node instanceof A\Call && in_array(strtolower(ltrim($node->fallback ?? $node->name, '\\')), ['debug_backtrace', 'debug_print_backtrace'], true)) {
+            return true;
+        }
+        foreach (get_object_vars($node) as $v) {
+            if ((is_array($v) || $v instanceof A\Node) && self::mentionsTraceArgs($v)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private function checkStaticDups(mixed $body): void
     {
         $seen = [];
@@ -537,9 +582,8 @@ final class CodeGen
                 if ($cond) {
                     $this->condFunctions[$lc] = true;
                 }
-                if ($node->byRefReturn && !isset($this->lenientFiles[$node->fileIdx])) {
-                    // package code: compiled as a by-value return (reads through it work, writes do not reach the source)
-                    $this->error('Return by reference is not supported yet', $node);
+                if ($node->byRefReturn) {
+                    self::markRefReturns($node->body);
                 }
                 $this->functions[$lc] = $node;
                 $walk($node->body, true);
@@ -1212,6 +1256,9 @@ final class CodeGen
      */
     private static function isArgvFunction(A\FunctionDecl $fn): bool
     {
+        if (self::$argvAll && !self::containsYield($fn->body)) {
+            return true;
+        }
         foreach ($fn->params as $p) {
             if ($p->variadic && $p->byRef) {
                 return true;
@@ -1251,7 +1298,7 @@ final class CodeGen
         $this->protos[] = "$sig;";
         $this->out = [];
         $this->indent = 1;
-        $this->emitFrame($fn->name);
+        $this->emitFrame($fn->name, args: true);
         $this->emitDeprecated($fn->attrs, 'Function ' . ltrim($fn->name, '\\') . '()');
         [$checks, $args] = $this->dynamicParams($fn->name, $fn->params, true);
         foreach (explode("\n", rtrim($checks)) as $line) {
@@ -2043,9 +2090,6 @@ final class CodeGen
     /** foreach ($arr as $k => &$v): by reference to the elements */
     private function genForeachRef(A\Foreach_ $s): void
     {
-        if (!self::isWritable($s->subject)) {
-            $this->error('Cannot iterate by reference over a temporary expression', $s);
-        }
         if (!($s->valueVar instanceof A\Variable)) {
             $this->error('foreach by reference supports only a simple variable as value', $s);
         }
@@ -2056,7 +2100,9 @@ final class CodeGen
         $vh = $this->scope->vars[$s->valueVar->name]['holder'] ?? null;
         $this->emit('{');
         $this->indent++;
-        $this->emit("Value *$fs = " . $this->lvalPtr($s->subject) . ';');
+        // foreach (f() as &$v): the array f() returned by reference, or a temporary one
+        $this->emit("Value *$fs = " . (self::isWritable($s->subject) ? $this->lvalPtr($s->subject)
+            : (self::isCallExpr($s->subject) ? $this->callRefPtr($s->subject, 0) : 'phpn_retref_box(' . $this->expr($s->subject) . ')')) . ';');
         if ($vh !== null) {
             $this->emit("phpn_ref_release(&$vh);");
         }
@@ -2143,7 +2189,81 @@ final class CodeGen
             }
             return "phpn_dim_ref($base, " . $this->expr($src->key) . ')';
         }
+        if (self::isCallExpr($src)) {
+            // $x = &f(): the storage f() returned by reference (function &f()), or its value in a new box
+            return $this->callRefPtr($src, 1);
+        }
         $this->error('Cannot assign by reference to a temporary expression (use a variable, property or array element)', $at);
+    }
+
+    /**
+     * The storage a call returned by reference (see phpn_retref_take(), $notice is its argument). A call of a function
+     * known to return by value is not looked up at run time (the arguments may have called one that returns by reference)
+     */
+    private function callRefPtr(A\Expr $call, int $notice): string
+    {
+        if ($call instanceof A\Call) {
+            $lc = strtolower(ltrim($call->name, '\\'));
+            if ($call->fallback !== null && !isset($this->functions[$lc])) {
+                $lc = strtolower($call->fallback);
+            }
+            if (!isset($this->functions[$lc]) || !$this->functions[$lc]->byRefReturn) {
+                $t = $this->tmp();
+                return "({ Value $t = " . $this->expr($call) . '; ' . ($notice === 1 ? 'phpn_error(8, "Only variables should be assigned by reference"); '
+                    : ($notice === 2 ? 'phpn_error(8, "Only variable references should be returned by reference"); ' : '')) . "phpn_retref_box($t); })";
+            }
+        }
+        return 'phpn_retref_take(' . $this->expr($call) . ", $notice)";
+    }
+
+    private static function isCallExpr(A\Expr $e): bool
+    {
+        return $e instanceof A\Call || $e instanceof A\CallValue || $e instanceof A\MethodCall || $e instanceof A\StaticCall;
+    }
+
+    /** function &f(): marks its returns (not those of the functions and classes it declares) */
+    private static function markRefReturns(mixed $node): void
+    {
+        if (is_array($node)) {
+            foreach ($node as $n) {
+                self::markRefReturns($n);
+            }
+            return;
+        }
+        if (!$node instanceof A\Node || $node instanceof A\FunctionDecl || $node instanceof A\ClassDecl || $node instanceof A\Closure) {
+            return;
+        }
+        if ($node instanceof A\Return_) {
+            $node->byRef = true;
+        }
+        foreach (get_object_vars($node) as $k => $v) {
+            if ($k !== 'line' && (is_array($v) || $v instanceof A\Node)) {
+                self::markRefReturns($v);
+            }
+        }
+    }
+
+    /**
+     * The storage `return <expr>;` of a function that returns by reference names, when it outlives the call (a
+     * property, a static, a global, an array element, a variable used by reference); null for a plain local variable
+     * (it goes away with the call: a copy in a new box is the same) and for other expressions
+     */
+    private function returnRefPtr(A\Expr $e, A\Node $at): ?string
+    {
+        if ($e instanceof A\Variable) {
+            if ($e->name === 'this') {
+                return null;
+            }
+            $v = $this->scope->vars[$e->name] ?? null;
+            if ($v === null || !(($v['boxed'] ?? false) || str_starts_with($v['ptr'], '&g_') || str_starts_with($v['ptr'], '&s_'))) {
+                return null;
+            }
+            return $this->var($e->name, 'ptr');
+        }
+        if (($e instanceof A\PropFetch && !$e->nullsafe) || $e instanceof A\StaticPropFetch || $e instanceof A\Index) {
+            return $this->refSourcePtr($e, $at);
+        }
+        return null;
     }
 
     /** strlen(...), $obj->m(...), Foo::m(...), $f(...) */
@@ -2162,7 +2282,9 @@ final class CodeGen
             }
             $bn = Builtins::resolve($lc);
             if ($this->builtinMeta($bn) !== null) {
-                return "phpn_closure_new(phpn_b_$bn, " . $this->cStr($bn) . ', 0, NULL)';
+                $this->byNameWrapped[$bn] = true;
+                $this->protos[] = "static Value fa_$bn(PClosure *, int, Value *);";
+                return "phpn_closure_new(fa_$bn, " . $this->cStr($bn) . ', 0, NULL)';
             }
             if (isset(Builtins::REF_FUNCS[$bn])) {
                 return "phpn_closure_new(fwr_$bn, " . $this->cStr($bn) . ', 0, NULL)';
@@ -2287,6 +2409,10 @@ final class CodeGen
             $this->error('A function with return type must return a value' . ($this->scope->retNullable
                 ? ' (did you mean "return null;" instead of "return;"?)' : ''), $s);
         }
+        if ($s->byRef && $e !== null && !$this->scope->isGenerator) {
+            $this->genRefReturn($s, $e);
+            return;
+        }
         if ($e === null) {
             $val = 'PHPN_NULL';
         } elseif ($e instanceof A\Variable && ($this->scope->vars[$e->name]['local'] ?? false)) {
@@ -2304,6 +2430,30 @@ final class CodeGen
             return;
         }
         $this->emit("return $val;");
+    }
+
+    /** return <expr>; in a function that returns by reference: the value, and the storage (see phpn_retref) */
+    private function genRefReturn(A\Return_ $s, A\Expr $e): void
+    {
+        $p = $this->tmp();
+        $t = $this->tmp();
+        $this->emit('{');
+        if (($ptr = $this->returnRefPtr($e, $s)) !== null) {
+            $this->emit("Value *$p = $ptr;");
+            $this->emit("Value $t = " . $this->checkReturn("phpn_copy(*$p)", $e) . ';');
+        } elseif (self::isCallExpr($e)) {
+            // return f(): what f() returned by reference
+            $this->emit("Value *$p = " . $this->callRefPtr($e, 2) . ';');
+            $this->emit("Value $t = " . $this->checkReturn("phpn_copy(*$p)", $e) . ';');
+        } else {
+            if (!($e instanceof A\Variable)) {
+                $this->emit('phpn_error(8, "Only variable references should be returned by reference");');
+            }
+            $this->emit("Value $t = " . $this->checkReturn($this->copyExpr($e), $e) . ';');
+            $this->emit("Value *$p = phpn_retref_box($t);");
+        }
+        $this->unwindTry();
+        $this->emit("return phpn_retref_ret($p, $t); }");
     }
 
     /* ======================= expressions ======================= */
@@ -3345,8 +3495,7 @@ final class CodeGen
             return 'phpn_get_object_vars(' . $this->expr($e->args[0]->value) . ', ' . $this->scopeC() . ')';
         }
         if ($lc === 'assert' && !isset($this->functions[$lc])) {
-            // compiled like production PHP (zend.assertions = -1): the assertion is not evaluated
-            return 'phpn_bool(true)';
+            return $this->assertCall($e);
         }
         if ($lc === 'extension_loaded' && !isset($this->functions[$lc])) {
             if (count($e->args) !== 1 || !($e->args[0]->value instanceof A\StrLit)) {
@@ -3391,6 +3540,25 @@ final class CodeGen
             return $this->builtinCall($bn, $e);
         }
         return $this->undefinedFunction($name, $e);
+    }
+
+    /**
+     * assert(): compiled out as in production PHP (zend.assertions = -1, the default), the assertion not evaluated;
+     * with zend.assertions >= 0 at build time (Driver::$ini), evaluated while zend.assertions is 1. Without a
+     * description the message is the assertion as PHP prints it back: "assert($a > 0)".
+     */
+    private function assertCall(A\Call $e): string
+    {
+        if (!$this->assertionsCompiled()) {
+            return 'phpn_bool(true)';
+        }
+        $args = array_values(array_filter($e->args, fn ($a) => !$a->value instanceof A\DefaultArg));
+        if (!$args || count($args) > 2 || $args[0]->unpack) {
+            $this->checkArity('assert', [1, 2], count($args), $e);
+        }
+        $cond = $this->expr($args[0]->value);
+        $desc = isset($args[1]) ? $this->expr($args[1]->value) : $this->strConst('assert(' . AstExport::expr($args[0]->value) . ')');
+        return "(phpn_assertions > 0 ? phpn_assert($cond, $desc) : phpn_bool(true))";
     }
 
     /** " in <file> on line <n>" of a call, for "Too few arguments to function f(), 0 passed in ... and ..." */
@@ -3603,10 +3771,19 @@ final class CodeGen
         $a = $this->callArgs($e->args);
         if ($a['n'] !== null) {
             $this->checkArity($name, $this->builtinMeta($name), $a['n'], $e);
+            if (($fi = $this->builtinFrameInfo($name)) !== null) {
+                [$ac, $av] = [$this->tmp(), $this->tmp()];
+                return "({ {$a['pre']}int $ac = {$a['argc']}; Value *$av = {$a['argv']}; PHPN_BUILTIN_FRAME(&$fi, $ac, $av); phpn_b_$name(NULL, $ac, $av); })";
+            }
             return self::wrap($a['pre'], "phpn_b_$name(NULL, {$a['argc']}, {$a['argv']})");
         }
         [$min, $max] = $this->builtinMeta($name);
         $t = $this->tmp();
+        if (($fi = $this->builtinFrameInfo($name)) !== null) {
+            $av = $this->tmp();
+            return "({ {$a['pre']}int $t = {$a['argc']}; Value *$av = {$a['argv']}; phpn_bargc_check(\"$name\", $t, $min, $max); "
+                . "PHPN_BUILTIN_FRAME(&$fi, $t, $av); phpn_b_$name(NULL, $t, $av); })";
+        }
         return "({ {$a['pre']}int $t = {$a['argc']}; phpn_bargc_check(\"$name\", $t, $min, $max); phpn_b_$name(NULL, $t, {$a['argv']}); })";
     }
 
@@ -3632,6 +3809,10 @@ final class CodeGen
         if ($refPos === -1) {
             // prefer-ref (sscanf, array_multisort): writable arguments go as T_REF, the others by value
             $a = $this->callArgs($e->args, [], array_fill(0, count($e->args), true));
+            if (($fi = $this->builtinFrameInfo($name)) !== null) {
+                [$ac, $av] = [$this->tmp(), $this->tmp()];
+                return "({ {$a['pre']}int $ac = {$a['argc']}; Value *$av = {$a['argv']}; PHPN_BUILTIN_FRAME(&$fi, $ac, $av); phpn_br_$name(NULL, $ac, $av); })";
+            }
             return self::wrap($a['pre'], "phpn_br_$name(NULL, {$a['argc']}, {$a['argv']})");
         }
         $p = $this->tmp();
@@ -3664,6 +3845,13 @@ final class CodeGen
         $rest = $e->args;
         array_splice($rest, $refPos, 1);
         $a = $this->callArgs($rest);
+        if (($fi = $this->builtinFrameInfo($name)) !== null) {
+            [$ac, $av] = [$this->tmp(), $this->tmp()];
+            // the frame's arguments: the by-reference one at its place (only when they can be shown)
+            $targs = $this->traceArgs ? "phpn_argv_insert($ac, $av, $refPos, $p)" : $av;
+            return "({ {$a['pre']}Value *$p = $ptr; int $ac = {$a['argc']}; Value *$av = {$a['argv']}; "
+                . "PHPN_BUILTIN_FRAME(&$fi, $ac + " . ($this->traceArgs ? 1 : 0) . ", $targs); phpn_br_$name($p, $ac, $av); })";
+        }
         return "({ {$a['pre']}Value *$p = $ptr; phpn_br_$name($p, {$a['argc']}, {$a['argv']}); })";
     }
 
@@ -3772,8 +3960,8 @@ final class CodeGen
 
     private function closureImpl(A\Closure $c): string
     {
-        if ($c->byRefReturn && !isset($this->lenientFiles[$c->fileIdx])) {
-            $this->error('Return by reference is not supported yet', $c);
+        if ($c->byRefReturn) {
+            self::markRefReturns($c->body);
         }
         $id = ++$this->closureN;
         $cname = "cl_$id";
@@ -3839,7 +4027,7 @@ final class CodeGen
         $this->indent = 1;
         $this->emit('(void)self_;');
         $this->emitFrame($clName, $outer->cls?->name(), $bindThis ? '->' : '::',
-            $bindThis ? '(self_->this_.t == T_OBJECT ? self_->this_.o : NULL)' : null);
+            $bindThis ? '(self_->this_.t == T_OBJECT ? self_->this_.o : NULL)' : null, true);
         $errName = $outer->cls !== null ? $outer->cls->name() . '::' . $clName : $clName; // "C::{closure:...}(): Argument #1 ..."
         [$checks, $args] = $this->dynamicParams($errName, $c->params, false);
         foreach (explode("\n", rtrim($checks)) as $line) {
@@ -4048,6 +4236,102 @@ final class CodeGen
             ['};', 'const int phpn_interp_builtins_len = ' . count($rows) . ';']);
     }
 
+    /** @var array<string, string> builtin => its PFnInfo (builtinFrameInfo()) */
+    private array $builtinFrames = [];
+    /** @var ?string[] PFnInfo definitions made while assemble() writes the function table */
+    private ?array $lateFrameDefs = null;
+
+    /**
+     * A builtin that calls back into PHP code (a callable parameter: array_map(), usort(), preg_replace_callback(), ...)
+     * has a frame of its own while it runs, as an internal function has in PHP: a stack trace shows it, and the calls
+     * it makes as "[internal function]". The name of its PFnInfo, or null for the other builtins.
+     */
+    private function builtinFrameInfo(string $name): ?string
+    {
+        if (isset($this->builtinFrames[$name])) {
+            return $this->builtinFrames[$name];
+        }
+        if (in_array($name, ['call_user_func', 'call_user_func_array', 'forward_static_call', 'forward_static_call_array',
+            'is_callable', 'func_get_args'], true) || str_starts_with($name, '__') || !function_exists($name)) {
+            return null;
+        }
+        $calls = false;
+        foreach ((new \ReflectionFunction($name))->getParameters() as $p) {
+            $calls = $calls || str_contains((string)$p->getType(), 'callable');
+        }
+        if (!$calls) {
+            return null;
+        }
+        $fi = 'fib_' . self::mangle($name);
+        $def = "static const PFnInfo $fi = {" . $this->cStr($name) . ', NULL, NULL, 1};';
+        if ($this->lateFrameDefs !== null) {
+            $this->lateFrameDefs[] = $def; // assemble() has emitted the type definitions already
+        } else {
+            $this->typeDefs[] = $def;
+        }
+        return $this->builtinFrames[$name] = $fi;
+    }
+
+    /** @var array<string, true> builtins a first-class callable names (they get an fa_ wrapper, see byNameWrapper()) */
+    private array $byNameWrapped = [];
+
+    /**
+     * The number of arguments PHP accepts for a builtin: from the PHP that runs the compiler when it has the
+     * function (its signature is PHP's own), otherwise phpn's table. [min, max (-1: any)]
+     */
+    private function builtinArity(string $name, array $meta): array
+    {
+        if (!str_starts_with($name, '__') && function_exists($name)) {
+            $rf = new \ReflectionFunction($name);
+            return [$rf->getNumberOfRequiredParameters(), $rf->isVariadic() ? -1 : $rf->getNumberOfParameters()];
+        }
+        return [$meta[0], $meta[1]];
+    }
+
+    /**
+     * fa_<name>: a builtin called by name ('strlen', strlen(...), a callback of array_map()...) checks the number of
+     * arguments as PHP's parameter parsing does (ArgumentCountError); a direct call is checked when it is compiled
+     */
+    private function byNameWrapper(string $display, string $target, array $meta): string
+    {
+        [$min, $max] = $this->builtinArity($display, $meta);
+        $cond = $max >= 0 ? ($min > 0 ? "argc < $min || argc > $max" : "argc > $max") : "argc < $min";
+        $fi = $this->builtinFrameInfo($target);
+        $frame = $fi !== null ? "    PHPN_BUILTIN_FRAME(&$fi, argc, argv);\n" : '';
+        if ($min === 0 && $max < 0) {
+            return "static Value fa_$display(PClosure *self_, int argc, Value *argv) {\n{$frame}    return phpn_b_$target(self_, argc, argv);\n}";
+        }
+        return "static Value fa_$display(PClosure *self_, int argc, Value *argv) {\n"
+            . "    if (__builtin_expect($cond, 0)) phpn_builtin_argc_error(" . $this->cStr($display) . ", argc, $min, $max);\n"
+            . $frame
+            . "    return phpn_b_$target(self_, argc, argv);\n}";
+    }
+
+    /** C statements that set the ini settings the build starts with (Driver::$ini) */
+    private function iniInit(): array
+    {
+        $out = [];
+        if ($this->assertionsCompiled()) {
+            $out[] = 'phpn_assertions = ' . (int)$this->ini['zend.assertions'] . ';';
+        }
+        if (isset($this->ini['zend.exception_ignore_args'])) {
+            $out[] = 'phpn_exception_ignore_args = ' . (self::iniOn($this->ini['zend.exception_ignore_args']) ? 'true' : 'false') . ';';
+        }
+        foreach (['zend.exception_string_param_max_len' => 'phpn_exception_string_param_max_len', 'precision' => 'phpn_precision',
+            'serialize_precision' => 'phpn_serialize_precision'] as $k => $c) {
+            if (isset($this->ini[$k])) {
+                $out[] = "$c = " . (int)$this->ini[$k] . ';';
+            }
+        }
+        return $out;
+    }
+
+    /** zend.assertions >= 0 at the start: assert() is compiled (and zend.assertions can switch it on and off) */
+    private function assertionsCompiled(): bool
+    {
+        return (int)($this->ini['zend.assertions'] ?? -1) >= 0;
+    }
+
     private function assemble(array $mainBody): string
     {
         $src = [];
@@ -4071,8 +4355,10 @@ final class CodeGen
                 $src[] = "static Value fwr_$name(PClosure *self_, int argc, Value *argv) { (void)self_; return phpn_br_$name(NULL, argc, argv); }";
                 continue;
             }
+            [$min, $max] = $this->builtinArity($name, $meta);
             $src[] = "static Value fwr_$name(PClosure *self_, int argc, Value *argv) {\n"
                 . "    (void)self_;\n"
+                . "    if (__builtin_expect(argc < $min" . ($max >= 0 ? " || argc > $max" : '') . ', 0)) phpn_builtin_argc_error(' . $this->cStr($name) . ", argc, $min, $max);\n"
                 . "    Value *ref = argc > $rp ? (argv[$rp].t == T_REF ? argv[$rp].p : &argv[$rp]) : (Value[]){PHPN_NULL};\n"
                 . "    Value *rest = argc > 1 ? phpn_alloc(sizeof(Value) * argc) : NULL;\n"
                 . "    int n = 0;\n"
@@ -4169,6 +4455,8 @@ final class CodeGen
         }
         $src[] = '}';
         $src[] = '';
+        $tableAt = count($src);
+        $this->lateFrameDefs = [];
         $src[] = 'const PFuncEntry phpn_func_table[] = {';
         $count = 0;
         foreach ($this->functions as $lc => $fn) {
@@ -4194,18 +4482,24 @@ final class CodeGen
             $pruned[] = $name;
             return false;
         };
-        foreach ($this->allBuiltins() as $name => $_) {
+        $wrappers = [];
+        foreach ($this->allBuiltins() as $name => $meta) {
+            if ($keep($name) || isset($this->byNameWrapped[$name])) {
+                $wrappers[] = $this->byNameWrapper($name, $name, $meta);
+            }
             if ($keep($name)) {
-                $src[] = '    {' . $this->cStr($name) . ", phpn_b_$name},";
+                $src[] = '    {' . $this->cStr($name) . ", fa_$name},";
                 $count++;
             }
         }
         foreach (Builtins::ALIASES as $alias => $target) {
             if (isset(Builtins::FUNCS[$target]) && $keep($alias)) {
-                $src[] = '    {' . $this->cStr($alias) . ", phpn_b_$target},";
+                $wrappers[] = $this->byNameWrapper($alias, $target, Builtins::FUNCS[$target]);
+                $src[] = '    {' . $this->cStr($alias) . ", fa_$alias},";
                 $count++;
             }
         }
+        array_splice($src, $tableAt, 0, array_merge($this->lateFrameDefs, $wrappers));
         foreach (Builtins::REF_FUNCS as $name => $_) {
             if (!isset($this->functions[$name]) && $keep($name)) {
                 $src[] = '    {' . $this->cStr($name) . ", fwr_$name},";
@@ -4278,6 +4572,9 @@ final class CodeGen
         $src[] = '#endif';
         $src[] = '    phpn_gc_stack_bottom_hint = __builtin_frame_address(0);';
         $src[] = '    phpn_init(argc, argv);';
+        foreach ($this->iniInit() as $l) {
+            $src[] = "    $l";
+        }
         $src[] = '    phpn_register_roots();';
         $src[] = '    phpn_consts_init();';
         $src[] = '    phpn_file = ' . $this->cStr((string)(realpath($this->file) ?: $this->file)) . ';';

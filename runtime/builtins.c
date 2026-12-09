@@ -327,8 +327,8 @@ PHPN_BUILTIN(implode) {
     if (argc == 1) { glue = phpn_str("", 0); arr = ARG(0); }
     else if (ARG(0).t == T_ARRAY) { arr = ARG(0); glue = S(ARG(1)); }
     else { glue = S(ARG(0)); arr = ARG(1); }
-    if (argc == 1 && arr.t != T_ARRAY && arr.t != T_STRING)
-        phpn_throwf(&cls_TypeError, "implode(): Argument #1 ($array) must be of type array, %s given", phpn_value_name(arr));
+    if (argc == 1 && (arr.t == T_OBJECT || arr.t == T_CLOSURE || arr.t == T_RESOURCE))
+        phpn_throwf(&cls_TypeError, "implode(): Argument #1 ($separator) must be of type array|string, %s given", phpn_value_name(arr));
     if (arr.t == T_NULL || (argc == 1 && arr.t != T_ARRAY))
         phpn_throwf(&cls_TypeError, "implode(): If argument #1 ($separator) is of type string, argument #2 ($array) must be of type array, %s given",
                     argc == 1 ? "null" : phpn_value_name(arr));
@@ -1074,6 +1074,23 @@ PHPN_BUILTIN(print_r) {
 
 /* ===================== array functions ===================== */
 
+/* count($a, COUNT_RECURSIVE): an array that contains itself is counted once, with PHP's warning */
+static int64_t count_recursive(PArr *a) {
+    if (!phpn_rec_enter(a)) {
+        phpn_warn("count(): Recursion detected");
+        return 0;
+    }
+    int64_t n = a->count;
+    for (uint32_t i = 0; i < a->used; i++) {
+        PEntry *e = &a->e[i];
+        if (e->key.t == T_UNDEF) continue;
+        Value v = phpn_deref(e->val);
+        if (v.t == T_ARRAY) n += count_recursive(v.a);
+    }
+    phpn_rec_leave(a);
+    return n;
+}
+
 PHPN_BUILTIN(count) {
     (void)self_; (void)argc;
     Value v = ARG(0);
@@ -1083,9 +1100,7 @@ PHPN_BUILTIN(count) {
     }
     if (v.t != T_ARRAY) phpn_throwf(&cls_TypeError, "count(): Argument #1 ($value) must be of type Countable|array, %s given", phpn_value_name(v));
     if (HAS(1) && phpn_to_int(ARG(1)) == 1) {
-        int64_t n = 0;
-        FOREACH(v.a, e) { n++; if (e->val.t == T_ARRAY) { Value a[2] = {e->val, phpn_int(1)}; n += phpn_b_count(NULL, 2, a).i; } }
-        return phpn_int(n);
+        return phpn_int(count_recursive(v.a));
     }
     return phpn_int(v.a->count);
 }
@@ -1826,13 +1841,19 @@ static void vx(Value *out, Value v, int level) {
         phpn_concat_assign(out, phpn_str(buf, (size_t)snprintf(buf, sizeof buf, "%lld", (long long)v.i)));
         return;
     case T_FLOAT: {
-        size_t n = phpn_fmt_double(buf, v.f, 17);
+        size_t n = phpn_fmt_double_prec(buf, v.f, phpn_serialize_precision);
         if (isfinite(v.f) && !memchr(buf, '.', n) && !memchr(buf, 'E', n)) { buf[n++] = '.'; buf[n++] = '0'; }
         phpn_concat_assign(out, phpn_str(buf, n));
         return;
     }
     case T_STRING: vx_str(out, v); return;
-    case T_ARRAY:
+    case T_ARRAY: {
+        PArr *ra = v.a;
+        if (!phpn_rec_enter(ra)) {
+            phpn_concat_assign(out, phpn_str("NULL", 4));
+            phpn_warn("var_export does not handle circular references");
+            return;
+        }
         if (level > 1) { phpn_concat_assign(out, phpn_str("\n", 1)); vx_spaces(out, level - 1); }
         phpn_concat_assign(out, phpn_str("array (\n", 8));
         FOREACH(v.a, e) {
@@ -1843,13 +1864,20 @@ static void vx(Value *out, Value v, int level) {
             vx(out, e->val, level + 2);
             phpn_concat_assign(out, phpn_str(",\n", 2));
         }
+        phpn_rec_leave(ra);
         if (level > 1) vx_spaces(out, level - 1);
         phpn_concat_assign(out, phpn_str(")", 1));
         return;
+    }
     case T_OBJECT: {
         /* \Foo::__set_state(array(...)), (object) array(...) for stdClass, \Enum::Case */
         PObj *o = v.o;
         PClass *c = o->cls;
+        if (!(c->flags & CLS_ENUM) && !phpn_rec_enter(o)) {
+            phpn_concat_assign(out, phpn_str("NULL", 4));
+            phpn_warn("var_export does not handle circular references");
+            return;
+        }
         if (level > 1) { phpn_concat_assign(out, phpn_str("\n", 1)); vx_spaces(out, level - 1); }
         if (c->flags & CLS_ENUM) {
             phpn_concat_assign(out, phpn_str("\\", 1));
@@ -1882,6 +1910,7 @@ static void vx(Value *out, Value v, int level) {
             vx(out, e->val, level + 2);
             phpn_concat_assign(out, phpn_str(",\n", 2));
         }
+        phpn_rec_leave(o);
         if (level > 1) vx_spaces(out, level - 1);
         phpn_concat_assign(out, phpn_str(c == &cls_stdClass ? ")" : "))", c == &cls_stdClass ? 1 : 2));
         return;

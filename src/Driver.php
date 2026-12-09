@@ -20,6 +20,11 @@ final class Driver
     public string $optLevel = '-O2';
     /** optimization level for the generated program C only (runtime objects keep optLevel and stay cached); phpn dev uses -O0 */
     public ?string $appOptLevel = null;
+    /**
+     * Starting values of ini settings (`phpn build -d name=value`), as php.ini sets them: zend.assertions (1 compiles
+     * assert() in), zend.exception_ignore_args, zend.exception_string_param_max_len, precision, serialize_precision
+     */
+    public array $ini = [];
     /** phpn test: always link lib/Test.php (and the server test helpers when the program uses the server) */
     public bool $testMode = false;
     public array $extraCflags = [];
@@ -788,6 +793,7 @@ final class Driver
             $gen->calledByName = $names;
         }
         $gen->lineDirectives = $this->debug;
+        $gen->ini = $this->ini;
         $gen->lateErrors = (bool)getenv('PHPN_LATE_ERRORS');
         foreach ($exp->files as $i => $f) {
             if (isset($this->strictFiles[$f])) {

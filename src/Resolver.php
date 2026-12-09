@@ -217,6 +217,7 @@ final class IncludeExpander
             self::setLine($stmts, $node->line);
             $stmts = $this->expand($stmts, dirname(realpath($file) ?: $file), $file, []);
             $b = new A\IncludeBlock($stmts, null, $file, false, true);
+            $b->evalArg = $node->args[0]->value;
         } catch (CompileError $e) {
             // PHP throws ParseError when the eval runs
             $b = new A\Throw_(new A\New_('ParseError', [new A\Arg(new A\StrLit($e->getMessage()))]));

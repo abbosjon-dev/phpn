@@ -115,7 +115,7 @@ final class ClosureUse extends Node { public function __construct(public string 
 final class Closure extends Expr
 {
     public ?string $returnType = null;
-    /** function &() — compiled as a by-value return in package code, an error elsewhere */
+    /** function &() */
     public bool $byRefReturn = false;
     /** for stack traces: the declaring namespace */
     public string $ns = '';
@@ -185,7 +185,13 @@ final class Goto_ extends Stmt { public function __construct(public string $labe
 final class Label extends Stmt { public function __construct(public string $name) {} }
 final class Break_ extends Stmt { public function __construct(public int $levels = 1) {} }
 final class Continue_ extends Stmt { public function __construct(public int $levels = 1) {} }
-final class Return_ extends Stmt { public function __construct(public ?Expr $expr) {} }
+final class Return_ extends Stmt
+{
+    /** a return of a function that returns by reference (function &f()) */
+    public bool $byRef = false;
+
+    public function __construct(public ?Expr $expr) {}
+}
 
 final class FunctionDecl extends Stmt
 {
@@ -263,7 +269,7 @@ final class MethodDecl extends Node
     public array $attrs = [];
     /** the trait that declares the method (copied into a class): closures in it are named after the trait */
     public ?string $traitName = null;
-    /** function &name() — compiled as a by-value return in package code, an error elsewhere */
+    /** function &name() */
     public bool $byRefReturn = false;
 
     /** @param Param[] $params @param Stmt[]|null $body */
@@ -367,6 +373,8 @@ final class Include_ extends Expr { public function __construct(public Expr $pat
 /** Expanded include: the file's code is inlined (variable scope is shared); $isEval: eval() of a constant string */
 final class IncludeBlock extends Expr
 {
+    /** eval(): the code argument as written (the message of a failed assert(eval(...))) */
+    public ?Expr $evalArg = null;
     /** @param Stmt[] $stmts @param ?int $onceId global flag number for _once */
     public function __construct(public array $stmts, public ?int $onceId, public string $path, public bool $guardOnly = false,
         public bool $isEval = false) {}

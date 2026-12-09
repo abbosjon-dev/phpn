@@ -13,10 +13,32 @@ PFrame phpn_frames[PHPN_MAX_DEPTH];
 int phpn_depth = 0;
 int phpn_icall_depth = -1;
 int phpn_silence = 0;
+/* ini settings (runtime/ob.c): as in the production php.ini; zend.assertions is set by the generated code when the
+ * program is compiled with assertions */
+bool phpn_exception_ignore_args = true;
+int phpn_exception_string_param_max_len = 0;
+int phpn_assertions = -1;
 
 void phpn_depth_overflow(void) {
     phpn_depth = PHPN_MAX_DEPTH - 50; /* room to create the Error object */
     phpn_throwf(&cls_Error, "Maximum call stack size of %d frames reached. Infinite recursion?", PHPN_MAX_DEPTH);
+}
+
+Value *phpn_argv_insert(int argc, const Value *argv, int pos, const Value *v) {
+    Value *r = phpn_alloc(sizeof(Value) * (size_t)(argc + 1));
+    for (int i = 0, k = 0; i <= argc; i++) r[i] = i == pos ? *v : argv[k++];
+    return r;
+}
+
+/* the arguments of a frame, as the "args" of a stack trace */
+static Value frame_args(const PFrame *f) {
+    PArr *a = phpn_arr_new(f->argc > 0 ? (uint32_t)f->argc : 1);
+    for (int i = 0; i < f->argc; i++) {
+        Value v = phpn_deref(f->argv[i]);
+        if (v.t == T_UNDEF) continue; /* a skipped optional argument (named arguments) */
+        phpn_arr_push(a, phpn_copy(v));
+    }
+    return phpn_arr_value(a);
 }
 
 /* An array in PHP getTrace() format from the current call stack */
@@ -24,15 +46,18 @@ Value phpn_build_trace(void) {
     PArr *arr = phpn_arr_new(phpn_depth > 0 ? (uint32_t)phpn_depth : 1);
     for (int i = phpn_depth - 1; i >= 0; i--) {
         PFrame *f = &phpn_frames[i];
-        PArr *e = phpn_arr_new(5);
+        PArr *e = phpn_arr_new(6);
         unsigned loc = (unsigned)f->line;
-        phpn_arr_set(e, phpn_str_cstr("file"), phpn_str_cstr(phpn_files[PHPN_LOC_FILE(loc)]));
-        phpn_arr_set(e, phpn_str_cstr("line"), phpn_int(PHPN_LOC_LINE(loc)));
+        if (!(i > 0 && phpn_frames[i - 1].fi->internal)) { /* called by a builtin: "[internal function]" */
+            phpn_arr_set(e, phpn_str_cstr("file"), phpn_str_cstr(phpn_files[PHPN_LOC_FILE(loc)]));
+            phpn_arr_set(e, phpn_str_cstr("line"), phpn_int(PHPN_LOC_LINE(loc)));
+        }
         phpn_arr_set(e, phpn_str_cstr("function"), phpn_str_cstr(f->fi->fn));
         if (f->fi->cls) {
             phpn_arr_set(e, phpn_str_cstr("class"), phpn_str_cstr(f->fi->cls));
             phpn_arr_set(e, phpn_str_cstr("type"), phpn_str_cstr(f->fi->type));
         }
+        if (!phpn_exception_ignore_args) phpn_arr_set(e, phpn_str_cstr("args"), frame_args(f));
         phpn_arr_push(arr, phpn_arr_value(e));
     }
     return phpn_arr_value(arr);
@@ -45,15 +70,17 @@ Value phpn_debug_backtrace(int options, int limit) {
         PFrame *f = &phpn_frames[i];
         PArr *e = phpn_arr_new(8);
         unsigned loc = (unsigned)f->line;
-        phpn_arr_set(e, phpn_str_cstr("file"), phpn_str_cstr(phpn_files[PHPN_LOC_FILE(loc)]));
-        phpn_arr_set(e, phpn_str_cstr("line"), phpn_int(PHPN_LOC_LINE(loc)));
+        if (!(i > 0 && phpn_frames[i - 1].fi->internal)) {
+            phpn_arr_set(e, phpn_str_cstr("file"), phpn_str_cstr(phpn_files[PHPN_LOC_FILE(loc)]));
+            phpn_arr_set(e, phpn_str_cstr("line"), phpn_int(PHPN_LOC_LINE(loc)));
+        }
         phpn_arr_set(e, phpn_str_cstr("function"), phpn_str_cstr(f->fi->fn));
         if (f->fi->cls) {
             phpn_arr_set(e, phpn_str_cstr("class"), phpn_str_cstr(f->fi->cls));
             if ((options & 1) && f->obj) phpn_arr_set(e, phpn_str_cstr("object"), phpn_obj_value(f->obj));
             phpn_arr_set(e, phpn_str_cstr("type"), phpn_str_cstr(f->fi->type));
         }
-        if (!(options & 2)) phpn_arr_set(e, phpn_str_cstr("args"), phpn_arr(0));
+        if (!(options & 2)) phpn_arr_set(e, phpn_str_cstr("args"), frame_args(f));
         phpn_arr_push(arr, phpn_arr_value(e));
     }
     return phpn_arr_value(arr);
@@ -225,22 +252,37 @@ Value phpn_clone(Value v) {
 
 /* prevent __get/__set recursion: (object, name, kind) tuple */
 typedef struct { PObj *o; const char *name; uint32_t len; int kind; } MagicGuard;
-static MagicGuard magic_guards[64];
+static MagicGuard magic_guards[256];
 int phpn_magic_guards_n = 0;
 #define n_magic_guards phpn_magic_guards_n
 
 static bool guard_active(PObj *o, const char *name, uint32_t len, int kind) {
     for (int i = 0; i < n_magic_guards; i++) {
         MagicGuard *g = &magic_guards[i];
-        if (g->o == o && g->kind == kind && g->len == len && memcmp(g->name, name, len) == 0) return true;
+        if (g->o == o && g->kind == kind && g->len == len && (len == 0 || memcmp(g->name, name, len) == 0)) return true;
     }
     return false;
+}
+
+/* var_dump(), print_r(), var_export(), debug_zval_dump(): an array or object that is being shown already is a recursion.
+ * The entries live with the __get/__set guards, so an exception out of the dump drops them as well */
+#define REC_GUARD_KIND 1000
+bool phpn_rec_enter(const void *p) {
+    if (guard_active((PObj *)p, NULL, 0, REC_GUARD_KIND)) return false;
+    if (n_magic_guards >= 256) return true; /* too deep to track */
+    MagicGuard *g = &magic_guards[n_magic_guards++];
+    g->o = (PObj *)p; g->name = NULL; g->len = 0; g->kind = REC_GUARD_KIND;
+    return true;
+}
+bool phpn_rec_active(const void *p) { return guard_active((PObj *)p, NULL, 0, REC_GUARD_KIND); }
+void phpn_rec_leave(const void *p) {
+    if (n_magic_guards > 0 && magic_guards[n_magic_guards - 1].o == p && magic_guards[n_magic_guards - 1].kind == REC_GUARD_KIND) n_magic_guards--;
 }
 
 /* calls the magic method if it exists and there is no recursion */
 static bool call_magic(PObj *o, const char *mname, int kind, const char *name, uint32_t len, int argc, Value *extra, Value *out) {
     const PMethodInfo *m = phpn_find_method(o->cls, mname, strlen(mname));
-    if (!m || guard_active(o, name, len, kind) || n_magic_guards >= 64) return false;
+    if (!m || guard_active(o, name, len, kind) || n_magic_guards >= 256) return false;
     MagicGuard *g = &magic_guards[n_magic_guards++];
     g->o = o; g->name = name; g->len = len; g->kind = kind;
     Value args[2] = {phpn_str(name, len), argc > 1 ? *extra : PHPN_NULL};
@@ -425,7 +467,65 @@ static Value *prop_w(Value obj, const char *name, uint32_t len, PPropCache *cach
     return phpn_arr_slot(o->dyn, key);
 }
 
+Value *phpn_retref;
+int phpn_retref_depth = -1;
+
+Value *phpn_retref_box(Value v) {
+    Value *b = phpn_box();
+    phpn_box_of(b)->rc = 0;
+    *b = v;
+    return b;
+}
+
+Value *phpn_retref_match(Value v, int depth) {
+    Value *p = phpn_retref;
+    if (!p || phpn_retref_depth != depth + 1) return NULL;
+    phpn_retref = NULL;
+    phpn_retref_depth = -1;
+    if (p->t != v.t || p->len != v.len || p->i != v.i) return NULL; /* not the value this call returned */
+    if (v.t == T_ARRAY && v.a->rc > 1) v.a->rc--; /* the copy that was returned is dropped */
+    return p;
+}
+
+Value *phpn_retref_take(Value v, int notice) {
+    Value *p = phpn_retref_match(v, phpn_depth);
+    if (p) return p;
+    if (notice == 1) phpn_error(8, "Only variables should be assigned by reference");
+    else if (notice == 2) phpn_error(8, "Only variable references should be returned by reference");
+    return phpn_retref_box(v);
+}
+
+/* $o->magic[] = v, &$o->magic: __get for a property that is not there or not accessible. A __get that returns by
+ * reference gives the storage it returned; otherwise the change has no effect, as in PHP */
+static Value *magic_get_w(PObj *o, const char *name, uint32_t len) {
+    Value r;
+    int d = phpn_depth;
+    if (!call_magic(o, "__get", 0, name, len, 1, NULL, &r)) return NULL;
+    Value *p = phpn_retref_match(r, d);
+    if (p) return p;
+    if (r.t != T_OBJECT) {
+        char m[512];
+        snprintf(m, sizeof m, "Indirect modification of overloaded property %s::$%.*s has no effect", o->cls->name, (int)len, name);
+        phpn_error(8, m);
+    }
+    Value *tmp = phpn_alloc(sizeof(Value));
+    *tmp = r;
+    return tmp;
+}
+
 Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
+    if (obj.t == T_OBJECT) {
+        PObj *o = obj.o;
+        int slot;
+        if (!phpn_pc_get(cache, o->cls, &slot) && phpn_find_method(o->cls, "__get", 5)) {
+            int denied;
+            slot = find_prop(o->cls, name, len, scope, &denied);
+            if (slot == -2 || (slot == -1 && !(o->dyn && phpn_arr_lookup(o->dyn, phpn_key_norm(phpn_str(name, len)))))) {
+                Value *p = magic_get_w(o, name, len);
+                if (p) return p;
+            }
+        }
+    }
     return prop_w(obj, name, len, cache, scope, false);
 }
 
@@ -1067,6 +1167,13 @@ void phpn_throw(Value ex) {
     phpn_silence = phpn_try_top->silence;
     n_magic_guards = phpn_try_top->guards; /* an exception out of __get/__set ends its guard */
     PHPN_LONGJMP(phpn_try_top->jb, 1);
+}
+
+void phpn_builtin_argc_error(const char *name, int argc, int min, int max) {
+    bool few = argc < min;
+    int n = few ? min : max;
+    phpn_throwf(&cls_ArgumentCountError, "%s() expects %s %d argument%s, %d given", name,
+                min == max ? "exactly" : few ? "at least" : "at most", n, n == 1 ? "" : "s", argc);
 }
 
 void phpn_throwf(PClass *cls, const char *fmt, ...) {

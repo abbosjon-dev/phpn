@@ -158,7 +158,7 @@ static void ser(Ser *s, Value v) {
     case T_BOOL: sputs(s, v.i ? "b:1;" : "b:0;"); return;
     case T_INT: sputf(s, "i:%lld;", (long long)v.i); return;
     case T_FLOAT: {
-        size_t n = phpn_fmt_double(b, v.f, 17);
+        size_t n = phpn_fmt_double_prec(b, v.f, phpn_serialize_precision);
         sput(s, "d:", 2);
         sput(s, b, n);
         sput(s, ";", 1);
