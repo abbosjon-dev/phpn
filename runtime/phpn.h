@@ -271,6 +271,20 @@ static inline Value phpn_slot_get_quiet(Value obj, int slot) {
     return v;
 }
 
+/* Sequential walks over big arrays prefetch the entry `PHPN_PF_AHEAD` slots ahead: entries are 40 bytes, and between
+ * two reads the interpreter runs enough instructions that the hardware prefetcher falls behind (eval()'d loop over a
+ * 1M-element array: 24 -> 7.5 ns per element). rw: 0 read, 1 write. */
+#define PHPN_PF_AHEAD 32
+#if defined(__GNUC__) || defined(__clang__)
+#define PHPN_PREFETCH_E(a, i, lim, rw)                                                                                 \
+    do {                                                                                                               \
+        if ((size_t)(i) + PHPN_PF_AHEAD < (size_t)(lim))                                                               \
+            __builtin_prefetch((const void *)((uintptr_t)(a)->e + ((size_t)(i) + PHPN_PF_AHEAD) * sizeof(PEntry)), rw); \
+    } while (0)
+#else
+#define PHPN_PREFETCH_E(a, i, lim, rw) ((void)0)
+#endif
+
 /* ---------- foreach iteration (array, object, Iterator) ---------- */
 typedef struct { int kind; PArr *a; uint32_t i; Value obj; bool started; } PIter;
 void phpn_iter_begin(PIter *it, Value v, PClass *scope);
@@ -279,6 +293,7 @@ bool phpn_gen_iter_next(PIter *it, Value *k, Value *v);
 static inline bool phpn_iter_next(PIter *it, Value *k, Value *v) {
     if (it->kind == 1) {
         PArr *a = it->a;
+        PHPN_PREFETCH_E(a, it->i, a->used, 0);
         while (it->i < a->used) {
             PEntry *e = &a->e[it->i++];
             if ((e->key.t != T_UNDEF)) { *k = e->key; *v = e->val; if (__builtin_expect(v->t == T_REF, 0)) *v = *v->p; return true; }

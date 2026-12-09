@@ -1219,9 +1219,15 @@ PHPN_BUILTIN(array_slice) {
     if (len < 0) { len = n - off + len; if (len < 0) len = 0; }
     if (off + len > n) len = n - off;
     Value r = phpn_arr((uint32_t)(len > 0 ? len : 8));
+    if (len <= 0) return r;
+    /* a list without holes: the slice starts at entry `off` (no walk over the entries before it) */
+    uint32_t p = 0;
     int64_t i = 0;
-    FOREACH(a, e) {
-        if (i >= off && i < off + len) {
+    if (a->packed && a->count == a->used) p = (uint32_t)(i = off);
+    for (; p < a->used && i < off + len; p++) {
+        PEntry *e = &a->e[p];
+        if (e->key.t == T_UNDEF) continue;
+        if (i >= off) {
             if (e->key.t == T_INT && !pk) phpn_arr_push(r.a, phpn_copy(phpn_deref(e->val)));
             else phpn_arr_set(r.a, e->key, phpn_copy(phpn_deref(e->val)));
         }
