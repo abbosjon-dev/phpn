@@ -1,0 +1,62 @@
+{
+  "commit": "cbe4e6a5400e31b2849cc41bf24ca6c8f05816ac",
+  "time": "2026-12-09T23:48:53Z",
+  "platforms": {
+    "android": {
+      "name": "Android",
+      "shots": [
+        "gallery-basics-dark",
+        "gallery-basics-light",
+        "gallery-inputs-dark",
+        "gallery-inputs-light",
+        "gallery-lists-dark",
+        "gallery-lists-light",
+        "gallery-overlays-dark",
+        "gallery-overlays-light",
+        "tasks"
+      ]
+    },
+    "ios": {
+      "name": "iOS",
+      "shots": [
+        "gallery-basics-dark",
+        "gallery-basics-light",
+        "gallery-inputs-dark",
+        "gallery-inputs-light",
+        "gallery-lists-dark",
+        "gallery-lists-light",
+        "gallery-overlays-dark",
+        "gallery-overlays-light",
+        "tasks"
+      ]
+    },
+    "web": {
+      "name": "Web",
+      "shots": [
+        "gallery-basics-dark",
+        "gallery-basics-light",
+        "gallery-inputs-dark",
+        "gallery-inputs-light",
+        "gallery-lists-dark",
+        "gallery-lists-light",
+        "gallery-overlays-dark",
+        "gallery-overlays-light",
+        "tasks"
+      ]
+    },
+    "linux": {
+      "name": "Linux (headless)",
+      "shots": [
+        "gallery-basics-dark",
+        "gallery-basics-light",
+        "gallery-inputs-dark",
+        "gallery-inputs-light",
+        "gallery-lists-dark",
+        "gallery-lists-light",
+        "gallery-overlays-dark",
+        "gallery-overlays-light",
+        "tasks"
+      ]
+    }
+  }
+}
