@@ -99,8 +99,9 @@ typedef struct { char *start; size_t size; uint8_t kind; bool marked, aligned; u
  * the kernel supplies on first touch, so growing an array's entry table (a scanned block, which must stay zeroed
  * past its used part) neither copies it nor writes the new capacity; and the mappings of 2 MB and more ask for
  * transparent huge pages, one page fault per 2 MB instead of per 4 KB (filling a 1M-element array: 10k faults less;
- * a page fault costs ~1 us in a VM). */
-#if defined(__linux__) && !defined(__EMSCRIPTEN__) && !defined(PHPN_GC_NO_MMAP)
+ * a page fault costs ~1 us in a VM). Not on Android: there the incremental and generational collectors crashed on
+ * these mappings (arm64, 79_gc_incremental_* / 80_gc_gen_*), so it keeps malloc. */
+#if defined(__linux__) && !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(PHPN_GC_NO_MMAP)
 #define MAP_LARGE ((size_t)256 << 10)
 #define MAP_HUGE_MIN ((size_t)2 << 20)
 static void map_advise(char *p, size_t n) {
