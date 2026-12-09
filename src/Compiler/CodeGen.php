@@ -3502,10 +3502,9 @@ final class CodeGen
      */
     private function checkedBuiltinArgs(string $name, A\Call $e): A\Call
     {
-        // hash_equals(): its parameters are declared string, but it rejects any other type itself (TypeError); round():
-        // the PHP running the compiler may predate the RoundingMode|int mode of PHP 8.4
+        // hash_equals(): its parameters are declared string, but it rejects any other type itself (TypeError)
         if (isset($this->lenientFiles[$e->fileIdx]) || !function_exists($name) || str_starts_with($name, '__')
-            || $name === 'hash_equals' || $name === 'round') {
+            || $name === 'hash_equals') {
             return $e;
         }
         $file = (string)($this->files[$e->fileIdx] ?? '');
@@ -3526,6 +3525,10 @@ final class CodeGen
                     continue;
                 }
                 $types[$i] = [$ts, $p->getName()];
+            }
+            if ($name === 'round') {
+                // the PHP running the compiler may predate the RoundingMode|int mode of PHP 8.4: only $num is checked
+                $types = array_intersect_key($types, [0 => true]);
             }
             $this->builtinArgTypes[$name] = $types;
         }
