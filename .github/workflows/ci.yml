@@ -385,15 +385,34 @@ jobs:
       - uses: mymindstorm/setup-emsdk@v14
         with:
           version: 7.0.3 # = EMSDK_VERSION of tools/playground/Dockerfile (tests/deploy.php checks they match)
+      - uses: actions/cache@v4
+        id: libs-web
+        with:
+          path: |
+            ~/.cache/phpn/web/pcre2
+            ~/.cache/phpn/web/sqlite
+          key: pcre2-10.44-sqlite-3460100-emsdk-7.0.3-${{ hashFiles('tools/build-pcre2-android.sh', 'tools/build-sqlite-android.sh') }}
       - name: PCRE2 and SQLite (wasm)
+        if: steps.libs-web.outputs.cache-hit != 'true'
         env: { PHPN_TARGET: web }
         run: |
           curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz
           bash tools/build-pcre2-android.sh pcre2-10.44
           curl -sSLO https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && unzip -q sqlite-amalgamation-3460100.zip
           bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
+      # compiled runtime objects (one cache entry per object and flags: an older entry still has most of them) and
+      # the previous run's test times (the slowest tests start first)
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/phpn/runtime-*
+            ~/.cache/phpn/test-times-web.json
+          key: runtime-web-emsdk-7.0.3-${{ hashFiles('runtime/**') }}
+          restore-keys: runtime-web-emsdk-7.0.3-
       - name: Tests
-        run: php tests/run.php --target web
+        run: |
+          touch "$RUNNER_TEMP/web-start"
+          php tests/run.php --target web --times # in parallel, one test per CPU
       - name: Playground compile service (sandbox, limits, hostile programs)
         run: php tests/playground.php
       - name: Build the Tasks app
@@ -402,6 +421,12 @@ jobs:
         with:
           name: tasks-web
           path: dist/
+      # the cache keeps only the runtime objects this job used (a build touches every object it links)
+      - name: Prune the runtime object cache
+        run: |
+          find ~/.cache/phpn -mindepth 2 -maxdepth 2 -path '*/runtime-*/*.o' ! -newer "$RUNNER_TEMP/web-start" -delete
+          find ~/.cache/phpn -mindepth 2 -maxdepth 2 -path '*/runtime-*/*.lock' -delete
+          find ~/.cache/phpn -mindepth 1 -maxdepth 1 -name 'runtime-*' -type d -empty -delete
 
   ios:
     name: iOS (Xcode, simulator)

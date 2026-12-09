@@ -1,4 +1,5 @@
 <?php
+// phpn-test: serial (it times concurrent requests)
 // phpn-test: server server.php — http()->async(): concurrent requests (two slow ones finish together), callback
 // order, errors, cancel(), wait(), Pending::all(), the offline queue. Runs on every target: curl_multi on native,
 // worker threads on Windows/Android, the browser fetch() API (without blocking) on web.
