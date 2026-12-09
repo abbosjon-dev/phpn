@@ -17,12 +17,12 @@
 | Reflection | a subset written in PHP: `ReflectionClass` / `ReflectionObject` (names, class relations, `getMethod`, `getConstructor`, `newInstance(Args)`, `newInstanceWithoutConstructor`), `ReflectionProperty`, `ReflectionMethod`, `ReflectionFunction`, `ReflectionParameter` (with constant default values: `null`, booleans, numbers, strings, `[]` and PHP's core constants; other default expressions read as `null`), `ReflectionNamedType` / `ReflectionUnionType` (types as declared, in declaration order), `ReflectionReference`, `ReflectionClass::isInstantiable/isAbstract/isFinal`; no attributes (`getAttributes()` returns `[]`), `ReflectionEnum`, closure scope (`getClosureScopeClass()` returns `null`) or doc comments |
 | return by reference | `function &f()` compiles only in package code, where it returns a copy |
 | `goto` | no jump out of a `finally` block or into a loop/`try` |
-| `Fiber` | `new Fiber` works, `start()` throws `FiberError`; `WeakMap` / `WeakReference` hold strong references |
+| `Fiber` | fibers run on their own stacks (start, suspend, resume, throw, getReturn); the destructors of objects held by a fiber that never finishes are not run, and a WebAssembly build has no fibers (`start()` throws `FiberError`); `WeakMap` / `WeakReference` hold strong references |
 | stack trace | no `[internal function]` frame for calls made from builtin callbacks |
 | type inference | local `int`/`float` only; everything else is a generic `Value` |
 | `unserialize` | an object of a class that is unknown or not in `allowed_classes` becomes `__PHP_Incomplete_Class`, but its private/protected properties lose the `:"Class":private` decoration in `var_dump`; the old `Serializable` interface (`C:` format) is read only through `__unserialize` |
 | `strtotime` | the rarely used `back of` / `front of` forms are not parsed (`false`) |
-| error handler | warnings, `trigger_error` and runtime warnings (`phpn_warn`) reach `set_error_handler`; deprecation notices that the compiler or runtime prints directly do not |
+| error handler | warnings, notices, deprecations and `trigger_error` reach `set_error_handler`; the deprecations PHP raises while compiling (implicitly nullable parameters, `"${var}"` interpolation, `return` in `finally`, ...) are raised when the program starts, before a handler can be set |
 | `DateTimeZone::getLocation` | returns `false` (no zone.tab coordinates) |
 | `BcMath\Number` | an ordinary object for `(bool)` (always `true`, PHP: nonzero) and for `++`/`--`; reflection shows the helper method `__op` |
 | `Uri\Rfc3986\Uri` | the parser is written after RFC 3986 and checked against PHP's results (uriparser); rare normalizations of uriparser may differ (dot segments of relative references, percent-encodings in hosts) |

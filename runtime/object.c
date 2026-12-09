@@ -11,6 +11,7 @@ Value phpn_exception;
 int phpn_line = 0;
 PFrame phpn_frames[PHPN_MAX_DEPTH];
 int phpn_depth = 0;
+int phpn_icall_depth = -1;
 int phpn_silence = 0;
 
 void phpn_depth_overflow(void) {
@@ -158,11 +159,11 @@ Value phpn_enum_arg(Value v, bool int_backed, const char *fn) {
         }
         if (v.t == T_FLOAT && v.f == (double)(int64_t)v.f) return phpn_int((int64_t)v.f);
         if (v.t == T_BOOL) return phpn_int(v.i);
-        phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($value) must be of type int, %s given", fn, phpn_type_name(v));
+        phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($value) must be of type int, %s given", fn, phpn_value_name(v));
     }
     if (v.t == T_STRING) return v;
     if (v.t == T_INT || v.t == T_FLOAT || v.t == T_BOOL) return phpn_to_str(v);
-    phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($value) must be of type string, %s given", fn, phpn_type_name(v));
+    phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($value) must be of type string, %s given", fn, phpn_value_name(v));
 }
 
 void phpn_enum_from_fail(Value v, const char *enum_name) {
@@ -200,7 +201,7 @@ static PObj *reinit_obj; /* clone with / __clone(): readonly properties of this 
 
 Value phpn_clone(Value v) {
     if (v.t != T_OBJECT)
-        phpn_throwf(&cls_TypeError, "clone(): Argument #1 ($object) must be of type object, %s given", phpn_type_name(v));
+        phpn_throwf(&cls_TypeError, "clone(): Argument #1 ($object) must be of type object, %s given", phpn_value_name(v));
     PObj *src = v.o;
     PClass *c = src->cls;
     if (c->flags & CLS_ENUM || c == &cls_Generator) phpn_throwf(&cls_Error, "Trying to clone an uncloneable object of class %s", c->name);
@@ -284,7 +285,7 @@ static int lookup_slot(PObj *o, const char *name, uint32_t len, PPropCache *cach
 }
 
 static Value non_object_read(Value obj, const char *name, uint32_t len, bool quiet) {
-    if (!quiet) phpn_warn("Attempt to read property \"%.*s\" on %s", (int)len, name, phpn_type_name(obj));
+    if (!quiet) phpn_warn("Attempt to read property \"%.*s\" on %s", (int)len, name, phpn_value_name(obj));
     return PHPN_NULL;
 }
 
@@ -390,7 +391,7 @@ static bool check_write(PObj *o, int slot, PClass *scope, bool direct) {
 }
 
 static Value *prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, bool direct) {
-    if (obj.t != T_OBJECT) phpn_throwf(&cls_Error, "Attempt to assign property \"%.*s\" on %s", (int)len, name, phpn_type_name(obj));
+    if (obj.t != T_OBJECT) phpn_throwf(&cls_Error, "Attempt to assign property \"%.*s\" on %s", (int)len, name, phpn_value_name(obj));
     PObj *o = obj.o;
     int slot = lookup_slot(o, name, len, cache, scope);
     if (slot >= 0) {
@@ -414,12 +415,14 @@ static Value *prop_w(Value obj, const char *name, uint32_t len, PPropCache *cach
         if (o->props[slot].t == T_UNDEF) o->props[slot] = PHPN_NULL;
         return &o->props[slot];
     }
-    if (!o->dyn) {
-        if (o->cls != &cls_stdClass)
-            if (!phpn_silence) fprintf(stderr, "PHP Deprecated:  Creation of dynamic property %s::$%.*s is deprecated\n", o->cls->name, (int)len, name);
-        o->dyn = phpn_arr_new(8);
+    Value key = phpn_key_norm(phpn_str(name, len));
+    if (o->cls != &cls_stdClass && (!o->dyn || !phpn_arr_lookup(o->dyn, key))) {
+        char m[512];
+        snprintf(m, sizeof m, "Creation of dynamic property %s::$%.*s is deprecated", o->cls->name, (int)len, name);
+        phpn_error(8192, m);
     }
-    return phpn_arr_slot(o->dyn, phpn_key_norm(phpn_str(name, len)));
+    if (!o->dyn) o->dyn = phpn_arr_new(8);
+    return phpn_arr_slot(o->dyn, key);
 }
 
 Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
@@ -434,6 +437,10 @@ Value *phpn_prop_rw(Value obj, const char *name, uint32_t len, PPropCache *cache
         if (slot >= 0 && obj.o->props[slot].t == T_UNDEF && obj.o->cls->props[slot].type && !(obj.o->cls->props[slot].pflags & PF_HOOKED))
             phpn_throwf(&cls_Error, "Typed property %s::$%s must not be accessed before initialization",
                         obj.o->cls->props[slot].decl->name, obj.o->cls->props[slot].name);
+        /* $o->x .= v, $o->x++ on a property that does not exist: read as null with PHP's warning */
+        if (slot == -1 && !(obj.o->dyn && phpn_arr_lookup(obj.o->dyn, phpn_key_norm(phpn_str(name, len))))
+            && !phpn_find_method(obj.o->cls, "__get", 5))
+            phpn_warn("Undefined property: %s::$%.*s", obj.o->cls->name, (int)len, name);
     }
     return prop_w(obj, name, len, cache, scope, true);
 }
@@ -489,6 +496,32 @@ bool phpn_prop_isset(Value obj, const char *name, uint32_t len, PPropCache *cach
     Value r;
     if (call_magic(o, "__isset", 2, name, len, 1, NULL, &r)) return phpn_truthy(r);
     return false;
+}
+
+/* array_column's read of an object row: a property that exists (null included) seen from outside the class, or what
+ * __get gives when __isset says it exists; false when there is none */
+bool phpn_prop_column(Value obj, const char *name, uint32_t len, Value *out) {
+    PObj *o = obj.o;
+    int denied;
+    int slot = find_prop(o->cls, name, len, NULL, &denied);
+    if (slot >= 0 && !(o->cls->props[slot].pflags & PF_HOOKED)) {
+        if (o->props[slot].t == T_UNDEF) return false;
+        *out = phpn_copy(phpn_deref(o->props[slot]));
+        return true;
+    }
+    if (slot == -1 && o->dyn) {
+        Value *v = phpn_arr_lookup(o->dyn, phpn_key_norm(phpn_str(name, len)));
+        if (v) { *out = phpn_copy(phpn_deref(*v)); return true; }
+    }
+    if (slot >= 0) { /* hooked */
+        if (!phpn_prop_isset(obj, name, len, NULL, NULL)) return false;
+        *out = phpn_prop_get_quiet_slow(obj, name, len, NULL, NULL);
+        return true;
+    }
+    Value r;
+    if (!call_magic(o, "__isset", 2, name, len, 1, NULL, &r) || !phpn_truthy(r)) return false;
+    *out = phpn_prop_get_quiet_slow(obj, name, len, NULL, NULL);
+    return true;
 }
 
 void phpn_prop_unset(Value obj, const char *name, uint32_t len, PClass *scope) {
@@ -557,9 +590,9 @@ bool phpn_prop_value(PObj *o, int i, Value *out) {
 
 Value phpn_clone_with(Value v, Value with, PClass *scope) {
     if (v.t != T_OBJECT)
-        phpn_throwf(&cls_TypeError, "clone(): Argument #1 ($object) must be of type object, %s given", phpn_type_name(v));
+        phpn_throwf(&cls_TypeError, "clone(): Argument #1 ($object) must be of type object, %s given", phpn_value_name(v));
     if (with.t != T_ARRAY)
-        phpn_throwf(&cls_TypeError, "clone(): Argument #2 ($withProperties) must be of type array, %s given", phpn_type_name(with));
+        phpn_throwf(&cls_TypeError, "clone(): Argument #2 ($withProperties) must be of type array, %s given", phpn_value_name(with));
     Value r = phpn_clone(v);
     PObj *saved = reinit_obj;
     reinit_obj = r.o;
@@ -622,7 +655,7 @@ Value phpn_method_call_slow(Value obj, const char *name, uint32_t len, PMethodCa
             return phpn_call_value(phpn_closure_rebind(obj, argv[0], argv[0], true), argc - 1, argv + 1);
         if (obj.t == T_CLOSURE && len == 6 && strncasecmp(name, "bindto", 6) == 0 && argc >= 1)
             return phpn_closure_rebind(obj, argv[0], argc > 1 ? argv[1] : PHPN_NULL, argc > 1);
-        phpn_throwf(&cls_Error, "Call to a member function %.*s() on %s", (int)len, name, phpn_type_name(obj));
+        phpn_throwf(&cls_Error, "Call to a member function %.*s() on %s", (int)len, name, phpn_value_name(obj));
     }
     PObj *o = obj.o;
     const PMethodInfo *m;
@@ -746,7 +779,7 @@ static Value magic_named(const PMethodInfo *magic, Value this_, PClass *cls, con
 
 Value phpn_method_call_named(Value obj, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, int argc, Value *argv,
                              int nn, const char *const *names, Value *nvals) {
-    if (obj.t != T_OBJECT) phpn_throwf(&cls_Error, "Call to a member function %.*s() on %s", (int)len, name, phpn_type_name(obj));
+    if (obj.t != T_OBJECT) phpn_throwf(&cls_Error, "Call to a member function %.*s() on %s", (int)len, name, phpn_value_name(obj));
     PObj *o = obj.o;
     const PMethodInfo *m;
     if (!phpn_mc_get(cache, o->cls, &m)) {
@@ -917,7 +950,7 @@ Value phpn_obj_to_str(Value v) {
     PClass *c = v.o->cls;
     if (!c->tostring) phpn_throwf(&cls_Error, "Object of class %s could not be converted to string", c->name);
     Value s = c->tostring(v, c, 0, NULL);
-    if (s.t != T_STRING) phpn_throwf(&cls_TypeError, "%s::__toString(): Return value must be of type string, %s returned", c->name, phpn_type_name(s));
+    if (s.t != T_STRING) phpn_throwf(&cls_TypeError, "%s::__toString(): Return value must be of type string, %s returned", c->name, phpn_value_name(s));
     return s;
 }
 
@@ -970,7 +1003,7 @@ void phpn_iter_begin(PIter *it, Value v, PClass *scope) {
             return;
         }
         if (v.t == T_NULL) phpn_warn("foreach() argument must be of type array|object, null given");
-        else phpn_warn("foreach() argument must be of type array|object, %s given", phpn_type_name(v));
+        else phpn_warn("foreach() argument must be of type array|object, %s given", phpn_value_name(v));
         return;
     }
 }
@@ -1010,8 +1043,16 @@ static void print_uncaught(Value ex) {
         phpn_try_top = NULL;
         s = phpn_str_cstr(c->name);
     }
-    fprintf(stderr, "PHP Fatal error:  Uncaught %.*s\n  thrown in %.*s on line %lld\n",
-            (int)s.len, s.s->data, (int)file.len, file.s->data, line);
+    size_t mlen = s.len + 32;
+    char *m = malloc(mlen);
+    char *fname = malloc(file.len + 1);
+    if (!m || !fname) return;
+    int n = snprintf(m, mlen, "Uncaught %.*s\n  thrown", (int)s.len, s.s->data);
+    memcpy(fname, file.s->data, file.len);
+    fname[file.len] = 0;
+    phpn_print_error("Fatal error", m, n > 0 ? (size_t)n : 0, fname, (long)line);
+    free(m);
+    free(fname);
 }
 
 void phpn_throw(Value ex) {

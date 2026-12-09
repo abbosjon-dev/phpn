@@ -271,8 +271,7 @@ int phpn_error_dispatch(int level, const char *msg, size_t len, int loc) {
 
 void phpn_error(int level, const char *msg) {
     if (phpn_error_dispatch(level, msg, strlen(msg), phpn_line)) return;
-    fflush(stdout);
-    fprintf(stderr, "PHP %s:  %s in %s on line %d\n", level_name(level), msg, phpn_files[PHPN_LOC_FILE(phpn_line)], PHPN_LOC_LINE(phpn_line));
+    phpn_print_error_loc(level_name(level), msg, strlen(msg), phpn_line);
 }
 
 PHPN_BUILTIN(set_error_handler) {

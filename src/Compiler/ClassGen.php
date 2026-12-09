@@ -32,10 +32,14 @@ trait ClassGen
     {
         $lc = strtolower($d->name);
         if (in_array($lc, ['self', 'static', 'parent', 'closure'], true)) {
-            $this->error("Cannot use '{$d->name}' as class name as it is reserved", $d);
+            $kind = ($d->flags & A\ClassDecl::INTERFACE) ? 'an interface' : (($d->flags & A\ClassDecl::TRAIT) ? 'a trait' : 'a class');
+            $this->error("Cannot use \"{$d->name}\" as $kind name as it is reserved", $d);
         }
         if (isset($this->classes[$lc])) {
-            $this->error("Cannot declare class {$d->name}, because the name is already in use", $d);
+            $prev = $this->classes[$lc]->decl;
+            $kind = ($d->flags & A\ClassDecl::INTERFACE) ? 'interface' : (($d->flags & A\ClassDecl::TRAIT) ? 'trait' : (($d->flags & A\ClassDecl::ENUM) ? 'enum' : 'class'));
+            $where = isset($this->files[$prev->fileIdx]) && $prev->line ? ' (previously declared in ' . $this->files[$prev->fileIdx] . ':' . $prev->line . ')' : '';
+            $this->error("Cannot redeclare $kind {$d->name}$where", $d);
         }
         $this->classes[$lc] = new ClassInfo($d);
     }
@@ -86,7 +90,7 @@ trait ClassGen
                 $this->error("Class {$d->name} cannot extend interface {$p->name()}", $d);
             }
             if ($p->decl->flags & A\ClassDecl::FINAL) {
-                $this->error("Class {$d->name} cannot extend final class {$p->name()}", $d);
+                $this->error("Class {$d->name} cannot extend " . (($p->decl->flags & A\ClassDecl::ENUM) ? 'enum' : 'final class') . " {$p->name()}", $d);
             }
             $this->buildClass($p, $stack);
             $c->parent = $p;
@@ -127,7 +131,7 @@ trait ClassGen
             }
             $own['c:' . $k->name] = true;
             $exC = $c->consts[$k->name] ?? null;
-            if (isset($k->attrs['override']) && ($exC === null || $exC['decl'] === $c || $exC['vis'] === A\Vis::PRIVATE)) {
+            if (isset($k->attrs['override']) && !$c->isTrait() && ($exC === null || $exC['decl'] === $c || $exC['vis'] === A\Vis::PRIVATE)) {
                 $this->error("{$d->name}::{$k->name} has #[\\Override] attribute, but no matching parent constant exists", $k);
             }
             $c->consts[$k->name] = ['decl' => $c, 'node' => $k, 'vis' => $k->vis,
@@ -165,6 +169,9 @@ trait ClassGen
                 }
                 if ($p->vis !== A\Vis::PUBLIC) {
                     $this->error('Property in interface cannot be protected or private', $p);
+                }
+                if (isset($p->attrs['override']) && !$this->ifaceHasProp($c, $p->name)) {
+                    $this->error("{$d->name}::\${$p->name} has #[\\Override] attribute, but no matching parent property exists", $p);
                 }
                 continue; // its hooks are abstract methods of the interface
             }
@@ -217,6 +224,9 @@ trait ClassGen
                     $slot = $i;
                 }
             }
+            if (isset($p->attrs['override']) && $slot === null && !$c->isTrait() && !$this->ifaceHasProp($c, $p->name)) {
+                $this->error("{$d->name}::\${$p->name} has #[\\Override] attribute, but no matching parent property exists", $p);
+            }
             if (!empty($info['virtual']) && $p->default !== null) {
                 // checked after inheritance: hooks added to a parent's backed property keep it backed
                 $this->error("Cannot specify default value for virtual hooked property {$d->name}::\${$p->name}", $p);
@@ -235,7 +245,7 @@ trait ClassGen
             }
             $own['m:' . $lc] = true;
             $ex = $c->methods[$lc] ?? null;
-            if (isset($m->attrs['override'])
+            if (isset($m->attrs['override']) && !$c->isTrait() && !isset($c->traitAbstract[$lc])
                 && ($ex === null || $ex['decl'] === $c || ($ex['vis'] === A\Vis::PRIVATE && !$ex['decl']->isInterface()))) {
                 $this->error("{$d->name}::{$m->name}() has #[\\Override] attribute, but no matching parent method exists", $m);
             }
@@ -257,7 +267,8 @@ trait ClassGen
                 }
             }
             if ($m->abstract && !$c->isInterface() && !$c->isAbstract()) {
-                $this->error("Class {$d->name} contains abstract method ({$m->name}) and must therefore be declared abstract", $m);
+                $this->error(($d->flags & A\ClassDecl::ENUM ? "Enum method {$d->name}::{$m->name}() must not be abstract"
+                    : "Class {$d->name} declares abstract method {$m->name}() and must therefore be declared abstract"), $m);
             }
             if ($m->abstract && $m->vis === A\Vis::PRIVATE) {
                 $this->error("Abstract function {$d->name}::{$m->name}() cannot be declared private", $m);
@@ -294,6 +305,9 @@ trait ClassGen
             }
             if ($missing) {
                 $n = count($missing);
+                if ($d->flags & A\ClassDecl::ENUM) {
+                    $this->error("Enum {$d->name} must implement $n abstract method" . ($n > 1 ? 's' : '') . ' (' . implode(', ', $missing) . ')', $d);
+                }
                 $this->error("Class {$d->name} contains $n abstract method" . ($n > 1 ? 's' : '') .
                     ' and must therefore be declared abstract or implement the remaining method' . ($n > 1 ? 's' : '') . ' (' . implode(', ', $missing) . ')', $d);
             }
@@ -920,7 +934,7 @@ trait ClassGen
         }
         if ($n < $required) {
             $total = count($mi['node']->params);
-            $this->error("Too few arguments to function $display(), $n passed and " .
+            $this->error("Too few arguments to function $display(), $n passed" . $this->passedIn($node) . ' and ' .
                 ($required === $total ? 'exactly' : 'at least') . " $required expected", $node);
         }
     }
@@ -1733,6 +1747,19 @@ trait ClassGen
         return ['methods' => $methods, 'props' => $props, 'consts' => $consts];
     }
 
+    /** an interface of $c declares property $name (an #[\Override] property may implement it) */
+    private function ifaceHasProp(ClassInfo $c, string $name): bool
+    {
+        foreach ($c->allIfaces as $i) {
+            foreach ($i->decl->props as $ip) {
+                if ($ip->name === $name) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private function applyTraits(ClassInfo $c, array $stack): void
     {
         $d = $c->decl;
@@ -1809,6 +1836,9 @@ trait ClassGen
         }
         foreach ($collected as $lc => [$md, $_]) {
             if (isset($ownMethods[$lc])) {
+                if ($md->abstract) {
+                    $c->traitAbstract[$lc] = true; // #[\Override] on the class's method: it implements this one
+                }
                 continue;
             }
             // an abstract trait method must not override a concrete method from the parent class
@@ -1916,7 +1946,7 @@ trait ClassGen
         $isInt = $d->enumType === 'int' ? 'true' : 'false';
         foreach (['from' => false, 'tryfrom' => true] as $n => $try) {
             $this->protos[] = $sig($n) . ';';
-            $b = "    (void)this_; (void)called_;\n    phpn_argc_check(" . $this->cStr($d->name . '::' . ($try ? 'tryFrom' : 'from')) . ", argc, 1, 1);\n"
+            $b = "    (void)this_; (void)called_;\n    phpn_bargc_check(" . $this->cStr($d->name . '::' . ($try ? 'tryFrom' : 'from')) . ", argc, 1, 1);\n"
                 . "    Value v = phpn_enum_arg(argv[0], $isInt, " . $this->cStr($d->name . '::' . ($try ? 'tryFrom' : 'from')) . ");\n";
             foreach ($getters as $g) {
                 $b .= "    if (phpn_strict_eq(v, $g().o->props[1])) return $g();\n";

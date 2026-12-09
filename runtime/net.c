@@ -428,9 +428,8 @@ static void report(int level, Value msg, int loc) {
     int r = phpn_error_dispatch(level, msg.s->data, msg.len, loc); /* set_error_handler(), @, error_reporting() */
     if (r == 2) return;
     if (r == 1) { if (level == 256) phpn_exit(phpn_int(255)); return; }
-    fflush(stdout);
     const char *kind = level == 256 ? "Fatal error" : level == 1024 ? "Notice" : level == 16384 ? "Deprecated" : "Warning";
-    fprintf(stderr, "PHP %s:  %.*s in %s on line %d\n", kind, (int)msg.len, msg.s->data, phpn_files[PHPN_LOC_FILE(loc)], PHPN_LOC_LINE(loc));
+    phpn_print_error_loc(kind, msg.s->data, msg.len, loc);
     if (level == 256) phpn_exit(phpn_int(255));
 }
 
@@ -439,6 +438,8 @@ PHPN_BUILTIN(trigger_error) {
     int level = HAS(1) ? (int)phpn_to_int(ARG(1)) : 1024;
     if (level != 256 && level != 512 && level != 1024 && level != 16384)
         phpn_throwf(&cls_ValueError, "trigger_error(): Argument #2 ($error_level) must be one of E_USER_ERROR, E_USER_WARNING, E_USER_NOTICE, or E_USER_DEPRECATED");
+    if (level == 256)
+        phpn_error(8192, "Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead");
     report(level, ARG(0), phpn_line);
     return phpn_bool(true);
 }
@@ -454,12 +455,12 @@ PHPN_BUILTIN(__warn_caller) {
 PHPN_BUILTIN(is_resource) { (void)self_; (void)argc; return phpn_bool(ARG(0).t == T_RESOURCE && !ARG(0).r->closed); }
 PHPN_BUILTIN(get_resource_type) {
     (void)self_; (void)argc;
-    if (ARG(0).t != T_RESOURCE) phpn_throwf(&cls_TypeError, "get_resource_type(): Argument #1 ($resource) must be of type resource, %s given", phpn_type_name(ARG(0)));
+    if (ARG(0).t != T_RESOURCE) phpn_throwf(&cls_TypeError, "get_resource_type(): Argument #1 ($resource) must be of type resource, %s given", phpn_value_name(ARG(0)));
     return phpn_str_cstr(ARG(0).r->closed ? "Unknown" : ARG(0).r->kind == RES_FILTER ? "stream filter" : "stream");
 }
 PHPN_BUILTIN(get_resource_id) {
     (void)self_; (void)argc;
-    if (ARG(0).t != T_RESOURCE) phpn_throwf(&cls_TypeError, "get_resource_id(): Argument #1 ($resource) must be of type resource, %s given", phpn_type_name(ARG(0)));
+    if (ARG(0).t != T_RESOURCE) phpn_throwf(&cls_TypeError, "get_resource_id(): Argument #1 ($resource) must be of type resource, %s given", phpn_value_name(ARG(0)));
     return phpn_int(ARG(0).r->id);
 }
 PHPN_BUILTIN(getmypid) { (void)self_; (void)argc; (void)argv; return phpn_int((int64_t)getpid()); }

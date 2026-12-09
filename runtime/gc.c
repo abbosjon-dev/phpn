@@ -886,7 +886,15 @@ static void scan_suspended_gens(void) {
             PGen *g = phpn_gens[i];
             if (g->scanned || g->state != 1 /* SUSPENDED */ || !is_marked(g)) continue;
             g->scanned = true;
-            scan_between((char *)g->sp, g->stack_top);
+            if (g->susp_gen) {
+                /* a Fiber suspended inside a generator that runs in it: from that generator's stack down the chain
+                   of the generators that resumed each other, to the fiber's own stack */
+                PGen *x = g->susp_gen;
+                scan_between((char *)g->sp, x->stack_top);
+                for (; x && x != g; x = x->caller_gen)
+                    scan_between((char *)x->caller_sp, x->caller_gen ? x->caller_gen->stack_top : g->stack_top);
+            } else
+                scan_between((char *)g->sp, g->stack_top);
             drain();
             changed = true;
         }

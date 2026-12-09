@@ -152,7 +152,11 @@ function __phpn_exception_string(Throwable $e): string
     }
     $s = '';
     foreach (array_reverse($chain) as $i => $x) {
-        $msg = $x->getMessage() === '' ? '' : ': ' . $x->getMessage();
+        $m = $x->getMessage();
+        if (in_array(get_class($x), ['TypeError', 'ArgumentCountError'], true) && str_contains($m, ', called in ')) {
+            $m .= ' and defined';
+        }
+        $msg = $m === '' ? '' : ': ' . $m;
         $s .= ($i > 0 ? "\n\nNext " : '') . get_class($x) . $msg . ' in ' . $x->getFile() . ':' . $x->getLine()
             . "\nStack trace:\n" . $x->getTraceAsString();
     }

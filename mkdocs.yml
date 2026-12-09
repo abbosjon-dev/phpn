@@ -81,6 +81,7 @@ nav:
       - intl (without ICU): language/intl.md
       - eval() and dynamic include: language/eval-include.md
       - Limitations: language/limitations.md
+      - Conformance (php-src tests): language/conformance.md
   - UI:
       - Templates (.tpl): ui/templates.md
       - Widgets: ui/widgets.md

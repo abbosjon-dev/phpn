@@ -17,13 +17,37 @@ final class Token
     /** source text of the attribute groups (#[...]) right before this token, without the #[ ] (PHP 8.4+ uses some) */
     public array $attrs = [];
 
+    /** keywords PHP's parser names as `token "..."` in syntax errors */
+    private const KEYWORDS = [
+        'abstract', 'and', 'array', 'as', 'break', 'callable', 'case', 'catch', 'class', 'clone', 'const', 'continue',
+        'declare', 'default', 'do', 'echo', 'else', 'elseif', 'empty', 'enddeclare', 'endfor', 'endforeach', 'endif',
+        'endswitch', 'endwhile', 'eval', 'exit', 'die', 'extends', 'final', 'finally', 'fn', 'for', 'foreach', 'function',
+        'global', 'goto', 'if', 'implements', 'include', 'include_once', 'instanceof', 'insteadof', 'interface', 'isset',
+        'list', 'match', 'namespace', 'new', 'or', 'print', 'private', 'protected', 'public', 'readonly', 'require',
+        'require_once', 'return', 'static', 'switch', 'throw', 'trait', 'try', 'unset', 'use', 'var', 'while', 'xor',
+        'yield', '__class__', '__dir__', '__file__', '__function__', '__line__', '__method__', '__namespace__',
+        '__trait__', '__property__', '__halt_compiler',
+    ];
+
+    /** the token as PHP's syntax errors name it: identifier "foo", variable "$x", integer "1", token "," */
     public function describe(): string
     {
+        $v = is_scalar($this->value) ? (string)$this->value : '';
         return match ($this->type) {
             'eof' => 'end of file',
-            'var' => '"$' . $this->value . '"',
-            'interp' => 'string',
-            default => '"' . (is_scalar($this->value) ? (string)$this->value : $this->type) . '"',
+            'var' => 'variable "$' . $v . '"',
+            'interp' => 'token """',
+            'int' => 'integer "' . $v . '"',
+            'float' => 'floating-point number "' . $v . '"',
+            'string' => 'double-quoted string "' . $v . '"',
+            'ident' => match (true) {
+                in_array(strtolower($v), self::KEYWORDS, true) => 'token "' . $v . '"',
+                str_starts_with($v, '\\') => 'fully qualified name "' . $v . '"',
+                str_contains($v, '\\') => 'namespaced name "' . $v . '"',
+                default => 'identifier "' . $v . '"',
+            },
+            'op' => 'token "' . $v . '"',
+            default => '"' . ($v !== '' ? $v : $this->type) . '"',
         };
     }
 }
@@ -114,6 +138,9 @@ final class Lexer
     private const OPS2 = ['==', '!=', '<>', '<=', '>=', '&&', '||', '++', '--', '+=', '-=', '*=', '/=', '.=', '%=',
         '&=', '|=', '^=', '->', '=>', '::', '??', '**', '<<', '>>', '|>'];
     private const OPS1 = '+-*/%.=<>!()[]{},;?:&|^~@';
+
+    /** @var list<array{string, int, string}> deprecations PHP reports while it compiles: [file, line, message] */
+    public static array $deprecations = [];
 
     private int $pos = 0;
     private int $line;
@@ -233,7 +260,7 @@ final class Lexer
         if ($c === '/' && ($s[$this->pos + 1] ?? '') === '*') {
             $end = strpos($s, '*/', $this->pos + 2);
             if ($end === false) {
-                $this->error('Unterminated comment');
+                $this->error('Unterminated comment starting line ' . $this->line);
             }
             $this->line += substr_count($s, "\n", $this->pos, $end - $this->pos);
             $this->pos = $end + 2;
@@ -262,8 +289,12 @@ final class Lexer
             return;
         }
 
-        // identifier / keyword (with namespace prefixes)
-        if ($this->isIdentStart($c) || ($c === '\\' && $this->isIdentStart($s[$this->pos + 1] ?? ''))) {
+        // the binary string prefix b"..." / b'...' / b<<<X: a no-op
+        if (($c === 'b' || $c === 'B') && (($n = $s[$this->pos + 1] ?? '') === '"' || $n === "'" || substr($s, $this->pos + 1, 3) === '<<<')) {
+            $this->pos++;
+            $c = $n === '<' ? '<' : $n;
+        } elseif ($this->isIdentStart($c) || ($c === '\\' && $this->isIdentStart($s[$this->pos + 1] ?? ''))) {
+            // identifier / keyword (with namespace prefixes)
             $name = '';
             if ($c === '\\') { // fully-qualified name (\Foo\Bar) — the leading \ is kept
                 $this->pos++;
@@ -405,6 +436,9 @@ final class Lexer
         }
         $this->pos += strlen($m[0]);
         $txt = str_replace('_', '', $m[0]);
+        if (preg_match('/^0[0-9]+$/', $txt)) {
+            $this->error('Invalid numeric literal'); // an octal literal with an 8 or 9 (019)
+        }
         $num = $txt + 0; // PHP itself returns int or float (on overflow)
         if (preg_match('/[.eE]/', $txt)) {
             $num = (float)$txt;
@@ -512,14 +546,21 @@ final class Lexer
         $closeLineStart = $em[0][1];
         $indent = $em[1][0];
         $body = substr($this->src, $bodyStart, max(0, $closeLineStart - $bodyStart));
-        $body = preg_replace('/\r?\n$/', '', $body);
+        $body = preg_replace('/\r?\n\z/', '', $body);
         if ($indent !== '') {
+            if (str_contains($indent, ' ') && str_contains($indent, "\t")) {
+                $this->error('Invalid indentation - tabs and spaces cannot be mixed');
+            }
             $lines = explode("\n", $body);
             foreach ($lines as &$l) {
                 if (str_starts_with($l, $indent)) {
                     $l = substr($l, strlen($indent));
                 } elseif (trim($l) !== '') {
-                    $this->error('Invalid body indentation level in heredoc');
+                    $ws = strspn($l, " \t");
+                    if ($ws > 0 && str_contains(substr($l, 0, $ws), ' ') !== str_contains($indent, ' ')) {
+                        $this->error('Invalid indentation - tabs and spaces cannot be mixed');
+                    }
+                    $this->error('Invalid body indentation level (expecting an indentation level of at least ' . strlen($indent) . ')');
                 }
             }
             unset($l);
@@ -534,6 +575,17 @@ final class Lexer
         }
     }
 
+    /** UTF-8 bytes of a code point, without rejecting surrogates */
+    private static function utf8(int $cp): string
+    {
+        return match (true) {
+            $cp < 0x80 => chr($cp),
+            $cp < 0x800 => chr(0xC0 | $cp >> 6) . chr(0x80 | $cp & 0x3F),
+            $cp < 0x10000 => chr(0xE0 | $cp >> 12) . chr(0x80 | $cp >> 6 & 0x3F) . chr(0x80 | $cp & 0x3F),
+            default => chr(0xF0 | $cp >> 18) . chr(0x80 | $cp >> 12 & 0x3F) . chr(0x80 | $cp >> 6 & 0x3F) . chr(0x80 | $cp & 0x3F),
+        };
+    }
+
     /**
      * Splits a double-quoted string into parts: ['s', text] or ['e', php-code, line].
      */
@@ -543,7 +595,7 @@ final class Lexer
         $buf = '';
         $n = strlen($raw);
         $i = 0;
-        $curLine = $line;
+        $curLine = $heredoc ? $line + 1 : $line; // a heredoc body starts on the line after <<<
         while ($i < $n) {
             $c = $raw[$i];
             if ($c === '\\' && $i + 1 < $n) {
@@ -562,12 +614,19 @@ final class Lexer
                         $i += 2;
                         continue 2;
                     case 'u':
-                        if (preg_match('/\G\\\\u\{([0-9a-fA-F]+)\}/', $raw, $m, 0, $i)) {
-                            $buf .= mb_chr((int)hexdec($m[1]), 'UTF-8');
-                            $i += strlen($m[0]);
-                            continue 2;
+                        if (($raw[$i + 2] ?? '') !== '{') {
+                            break; // "\u" without "{" stays as it is
                         }
-                        break;
+                        if (!preg_match('/\G\\\\u\{([0-9a-fA-F]+)\}/', $raw, $m, 0, $i)) {
+                            $this->error('Invalid UTF-8 codepoint escape sequence');
+                        }
+                        $cp = hexdec($m[1]);
+                        if ($cp > 0x10FFFF) {
+                            $this->error('Invalid UTF-8 codepoint escape sequence: Codepoint too large');
+                        }
+                        $buf .= self::utf8((int)$cp); // surrogates too (CESU-8), as PHP does
+                        $i += strlen($m[0]);
+                        continue 2;
                     case 'x':
                         if (preg_match('/\G\\\\x([0-9a-fA-F]{1,2})/', $raw, $m, 0, $i)) {
                             $buf .= chr((int)hexdec($m[1]));
@@ -612,6 +671,36 @@ final class Lexer
                 }
                 $parts[] = ['e', $code, $curLine];
                 $i = $j;
+                continue;
+            }
+            if ($c === '$' && ($raw[$i + 1] ?? '') === '{') {
+                // "${name}", "${name[...]}" and "${expr}" (deprecated since PHP 8.2)
+                $depth = 0;
+                $j = $i + 1;
+                while ($j < $n) {
+                    $ch = $raw[$j];
+                    if ($ch === '{') {
+                        $depth++;
+                    } elseif ($ch === '}' && --$depth === 0) {
+                        break;
+                    }
+                    $j++;
+                }
+                $inner = substr($raw, $i + 2, $j - $i - 2);
+                if (preg_match('/^[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*(\[|$)/', $inner)) {
+                    $code = '$' . $inner;
+                    self::$deprecations[] = [$this->file, $curLine, 'Using ${var} in strings is deprecated, use {$var} instead'];
+                } else {
+                    $code = '${' . $inner . '}';
+                    self::$deprecations[] = [$this->file, $curLine,
+                        'Using ${expr} (variable variables) in strings is deprecated, use {${expr}} instead'];
+                }
+                if ($buf !== '') {
+                    $parts[] = ['s', $buf];
+                    $buf = '';
+                }
+                $parts[] = ['e', $code, $curLine];
+                $i = $j + 1;
                 continue;
             }
             if ($c === '{' && ($raw[$i + 1] ?? '') === '$') {

@@ -340,7 +340,7 @@ final class Parser
         if ($this->peek()->type === 'eof' || $this->peek()->type === 'inline_html') {
             return;
         }
-        $this->error("syntax error, unexpected {$this->peek()->describe()}, expecting \";\"");
+        $this->error("syntax error, unexpected {$this->peek()->describe()}");
     }
 
     private function error(string $msg, ?Token $tok = null): never
@@ -1293,7 +1293,7 @@ final class Parser
                     }
                     $v = $this->parseExpr();
                     if (!(self::isLvalue($v) || ($v instanceof A\PropFetch))) {
-                        $this->error('Cannot use isset() on the result of an expression');
+                        $this->error('Cannot use isset() on the result of an expression (you can use "null !== expression" instead)');
                     }
                     $vars[] = $v;
                 } while ($this->acceptOp(','));
@@ -1804,6 +1804,7 @@ final class Parser
                 $default = $this->acceptOp('=') ? $this->parseExpr() : null;
                 $pd = $this->at(new A\PropDecl($pname, $default, $vis, $isStatic, $readonly, $type), $pline);
                 $pd->setVis = $setVis;
+                $pd->attrs = $this->attrsOf($memberTok);
                 $pd->final = in_array('final', $mods, true);
                 $pd->abstract = in_array('abstract', $mods, true) || $isInterface;
                 $props[] = $pd;
@@ -1865,9 +1866,11 @@ final class Parser
                 break;
             }
             $this->p++;
-            if (in_array($m, $mods, true) || (in_array($m, ['public', 'protected', 'private'], true)
-                    && array_intersect($mods, ['public', 'protected', 'private']))) {
+            if (in_array($m, ['public', 'protected', 'private'], true) && array_intersect($mods, ['public', 'protected', 'private'])) {
                 $this->error('Multiple access type modifiers are not allowed');
+            }
+            if (in_array($m, $mods, true)) {
+                $this->error("Multiple $m modifiers are not allowed");
             }
             $mods[] = $m;
         }

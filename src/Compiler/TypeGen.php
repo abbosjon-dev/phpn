@@ -168,6 +168,7 @@ trait TypeGen
     {
         $strict = $this->isStrict($node) ? 'true' : 'false';
         $fn = $this->cStr($fnDisplay);
+        $decl = self::loc($node->fileIdx, $node->line);
         foreach ($params as $i => $p) {
             $ty = $this->typeC($p->type, $p->default instanceof A\NullLit);
             if ($ty === null) {
@@ -178,11 +179,11 @@ trait TypeGen
                 $lv = $this->var($p->name);
                 $k = $this->tmp();
                 $this->emit("for (uint32_t $k = 0; $k < $lv.a->used; $k++) if ($lv.a->e[$k].key.t != T_UNDEF) "
-                    . "$lv.a->e[$k].val = phpn_param($lv.a->e[$k].val, $ty, $strict, $fn, " . ($i + 1) . "+(int)$k, NULL);");
+                    . "$lv.a->e[$k].val = phpn_param($lv.a->e[$k].val, $ty, $strict, $fn, " . ($i + 1) . "+(int)$k, NULL, $decl);");
                 continue;
             }
             $lv = $this->var($p->name);
-            $this->emit("$lv = phpn_param($lv, $ty, $strict, $fn, " . ($i + 1) . ", $name);");
+            $this->emit("$lv = phpn_param($lv, $ty, $strict, $fn, " . ($i + 1) . ", $name, $decl);");
         }
     }
 
@@ -204,6 +205,7 @@ trait TypeGen
             return;
         }
         $this->scope->retType = $this->typeC($type);
+        $this->scope->retNullable = $type[0] === '?' || preg_match('/\b(null|mixed)\b/i', $type) === 1;
     }
 
     /** check the return value */
@@ -211,7 +213,8 @@ trait TypeGen
     {
         $s = $this->scope;
         if ($s->retVoid && $expr !== null) {
-            $this->error('A void function must not return a value', $expr);
+            $this->error('A void function must not return a value' . ($expr instanceof A\NullLit
+                ? ' (did you mean "return;" instead of "return null;"?)' : ''), $expr);
         }
         if ($s->retType === null || $s->isGenerator) {
             return $val;

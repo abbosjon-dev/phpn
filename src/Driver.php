@@ -785,6 +785,7 @@ final class Driver
             $gen->calledByName = $names;
         }
         $gen->lineDirectives = $this->debug;
+        $gen->lateErrors = (bool)getenv('PHPN_LATE_ERRORS');
         foreach ($exp->files as $i => $f) {
             if (isset($this->strictFiles[$f])) {
                 $gen->strictFiles[$i] = true;

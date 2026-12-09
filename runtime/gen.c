@@ -474,3 +474,139 @@ bool phpn_gen_iter_next(PIter *it, Value *k, Value *v) {
     *v = g->cur_val;
     return true;
 }
+
+/* ---------- Fiber (lib/fiber.php) ----------
+ * A fiber is a PGen whose body calls the fiber's callable: it runs on its own stack like a generator, and
+ * Fiber::suspend() switches back to whoever started or resumed it from any depth (also from inside a generator
+ * that runs in the fiber: susp_gen then records that generator, for the GC's scan of the suspended stacks). */
+#define FIBER_STACK_SIZE (1024 * 1024)
+static PGen *cur_fiber;
+
+static Value fiber_body(PGen *g) {
+    return phpn_call_value(g->this_, g->argc, g->argv);
+}
+
+static Value fiber_run(PGen *f) {
+    PGen *prev = cur_fiber;
+    cur_fiber = f;
+    resume_in(f);
+    cur_fiber = prev;
+    if (f->has_exc) {
+        f->has_exc = false;
+        f->threw = true;
+        phpn_throw(f->exception);
+    }
+    return f->state == GEN_DONE ? PHPN_NULL : f->cur_val;
+}
+
+static PGen *fiber_of(Value h) { return (PGen *)(intptr_t)h.i; }
+
+__attribute__((noreturn)) static void fiber_error(const char *msg) {
+    PClass *c = phpn_class_lookup("FiberError", 10, false); /* declared by lib/fiber.php */
+    phpn_throwf(c ? c : &cls_Error, "%s", msg);
+}
+
+PHPN_BUILTIN(__phpn_fiber) {
+    (void)self_;
+    int op = (int)argv[0].i;
+    Value a1 = argc > 1 ? argv[1] : PHPN_NULL, a2 = argc > 2 ? argv[2] : PHPN_NULL;
+    switch (op) {
+    case 0: { /* new: (fiber object, callable) -> handle */
+        PGen *g = phpn_alloc(sizeof(PGen));
+        g->body = fiber_body;
+        g->this_ = a2;
+        g->obj = a1;
+        g->state = GEN_NEW;
+        g->stack = phpn_alloc_atomic(FIBER_STACK_SIZE);
+        g->stack_top = (char *)(((uintptr_t)(g->stack + FIBER_STACK_SIZE)) & ~(uintptr_t)15);
+#if defined(__EMSCRIPTEN__)
+        fiber_error("Fibers are not supported in WebAssembly builds");
+#elif defined(__x86_64__) && defined(_WIN32)
+        void **sp = (void **)g->stack_top;
+        for (int i = 0; i < 5; i++) *--sp = NULL;
+        *--sp = (void *)gen_entry;
+        for (int i = 0; i < 8; i++) *--sp = NULL;
+        sp -= 21;
+        memset(sp, 0, 21 * sizeof(void *));
+        g->sp = sp;
+#elif defined(__x86_64__)
+        void **sp = (void **)g->stack_top;
+        *--sp = NULL;
+        *--sp = (void *)gen_entry;
+        for (int i = 0; i < 6; i++) *--sp = NULL;
+        g->sp = sp;
+#else
+        char *sp = g->stack_top - 160;
+        memset(sp, 0, 160);
+        ((void **)sp)[11] = (void *)gen_entry;
+        g->sp = sp;
+#endif
+        if (phpn_n_gens == cap_gens) {
+            cap_gens = cap_gens ? cap_gens * 2 : 64;
+            phpn_gens = realloc(phpn_gens, cap_gens * sizeof(PGen *));
+        }
+        phpn_gens[phpn_n_gens++] = g;
+        return phpn_int((int64_t)(intptr_t)g); /* the conservative GC sees this as a pointer */
+    }
+    case 1: { /* start(h, args) */
+        PGen *f = fiber_of(a1);
+        if (f->state != GEN_NEW) fiber_error("Cannot start a fiber that has already been started");
+        if (a2.t == T_ARRAY && a2.a->count) {
+            f->argc = (int)a2.a->count;
+            f->argv = phpn_alloc(sizeof(Value) * (size_t)f->argc);
+            int i = 0;
+            for (uint32_t k = 0; k < a2.a->used; k++)
+                if (a2.a->e[k].key.t != T_UNDEF) f->argv[i++] = phpn_copy(phpn_deref(a2.a->e[k].val));
+        }
+        return fiber_run(f);
+    }
+    case 2: case 3: { /* resume(h, value), throw(h, exception) */
+        PGen *f = fiber_of(a1);
+        if (f->state != GEN_SUSPENDED) fiber_error("Cannot resume a fiber that is not suspended");
+        if (op == 2) f->sent = a2;
+        else {
+            f->throw_in = true;
+            f->pending_throw = a2;
+        }
+        return fiber_run(f);
+    }
+    case 4: { /* getReturn(h) */
+        PGen *f = fiber_of(a1);
+        if (f->state == GEN_DONE) {
+            if (!f->threw) return f->retval;
+            fiber_error("Cannot get fiber return value: The fiber threw an exception");
+        }
+        fiber_error(f->state == GEN_NEW ? "Cannot get fiber return value: The fiber has not been started"
+                                        : "Cannot get fiber return value: The fiber has not returned");
+    }
+    case 5: /* status(h): 0 new, 1 suspended, 2 running, 3 terminated */
+        return phpn_int(fiber_of(a1)->state);
+    case 6: { /* suspend(value) */
+        PGen *f = cur_fiber;
+        if (!f) fiber_error("Cannot suspend outside of a fiber");
+        f->cur_val = a1;
+        f->sent = PHPN_NULL;
+        f->state = GEN_SUSPENDED;
+        PGen *in = phpn_cur_gen;
+        PTry *try_top = phpn_try_top;
+        int depth = phpn_depth;
+        f->susp_gen = in != f ? in : NULL;
+        gen_switch_out(f);
+        /* resumed (resume_in() made it the current generator: the code that runs is that of `in`) */
+        f->susp_gen = NULL;
+        phpn_cur_gen = in;
+        phpn_try_top = try_top;
+        phpn_depth = depth;
+        if (f->throw_in) {
+            f->throw_in = false;
+            Value e = f->pending_throw;
+            f->pending_throw = PHPN_NULL;
+            phpn_throw(e);
+        }
+        return f->sent;
+    }
+    case 7: /* getCurrent() */
+        return cur_fiber ? cur_fiber->obj : PHPN_NULL;
+    }
+    return PHPN_NULL;
+}

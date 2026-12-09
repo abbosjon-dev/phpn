@@ -108,7 +108,9 @@ final class Builtins
         'fgetcsv' => [1, 5], 'fputcsv' => [2, 6],
         'array_replace' => [1, -1], 'array_replace_recursive' => [1, -1], 'array_merge_recursive' => [0, -1],
         'array_change_key_case' => [1, 2], 'array_diff_assoc' => [1, -1], 'array_intersect_assoc' => [1, -1],
-        'array_udiff' => [3, -1], 'array_uintersect' => [3, -1], 'array_diff_ukey' => [3, -1], 'array_intersect_ukey' => [3, -1],
+        'array_udiff' => [2, -1], 'array_uintersect' => [2, -1], 'array_diff_ukey' => [2, -1], 'array_intersect_ukey' => [2, -1],
+        'array_diff_uassoc' => [2, -1], 'array_intersect_uassoc' => [2, -1], 'array_udiff_assoc' => [2, -1], 'array_uintersect_assoc' => [2, -1],
+        'array_udiff_uassoc' => [3, -1], 'array_uintersect_uassoc' => [3, -1],
         'array_find' => [2, 2], 'array_find_key' => [2, 2], 'array_any' => [2, 2], 'array_all' => [2, 2],
         'array_first' => [1, 1], 'array_last' => [1, 1], 'fpow' => [2, 2], 'clamp' => [3, 3], 'get_error_handler' => [0, 0], 'get_exception_handler' => [0, 0],
         'current' => [1, 1], 'key' => [1, 1], 'is_countable' => [1, 1], 'is_iterable' => [1, 1], 'is_scalar' => [1, 1],
@@ -131,7 +133,7 @@ final class Builtins
         'php_sapi_name' => [0, 0], 'phpversion' => [0, 1], 'php_uname' => [0, 1], 'gethostname' => [0, 0],
         'error_log' => [1, 4], 'error_reporting' => [0, 1], 'json_validate' => [1, 3],
         // internal: generator operations (for the Generator class in the prelude)
-        '__phpn_gen' => [2, 3],
+        '__phpn_gen' => [2, 3], '__phpn_fiber' => [1, 3],
         // date/time extras, DateTime classes (runtime/datetime.c; classes in lib/DateTime.php)
         'strftime' => [1, 2], 'gmstrftime' => [1, 2], 'date_parse' => [1, 1],
         '__dt_init' => [3, 3], '__dt_error' => [0, 0], '__dt_last_errors' => [0, 0], '__dt_format' => [2, 2], '__dt_modify' => [2, 2],

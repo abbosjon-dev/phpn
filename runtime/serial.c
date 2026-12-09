@@ -429,7 +429,7 @@ PHPN_BUILTIN(unserialize) {
         if (a) {
             if (a->t == T_ARRAY) u.allowed = *a;
             else if (a->t == T_BOOL) u.allowed = *a;
-            else phpn_throwf(&cls_TypeError, "unserialize(): Option \"allowed_classes\" must be an array or of type bool, %s given", phpn_type_name(*a));
+            else phpn_throwf(&cls_TypeError, "unserialize(): Option \"allowed_classes\" must be an array or of type bool, %s given", phpn_value_name(*a));
         }
         Value *md = phpn_arr_lookup(ARG(1).a, phpn_str_cstr("max_depth"));
         if (md) u.max_depth = (int)phpn_to_int(*md);

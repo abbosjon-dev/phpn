@@ -215,6 +215,7 @@ PHPN_BUILTIN_REF(array_multisort) {
     }
     MsCol *cols = phpn_alloc(sizeof(MsCol) * (size_t)total);
     int nc = 0;
+    bool order_open = false, type_open = false; /* may the current array still take an order / a sort type flag */
     for (int i = 0; i < total; i++) {
         Value v = vals[i];
         if (v.t == T_ARRAY) {
@@ -222,14 +223,24 @@ PHPN_BUILTIN_REF(array_multisort) {
             cols[nc].order = 4;
             cols[nc].flags = 0;
             nc++;
+            order_open = type_open = true;
             continue;
         }
-        if (v.t == T_INT && nc > 0 && i > 0) {
-            if (v.i == 3 || v.i == 4) cols[nc - 1].order = (int)v.i;
+        if (v.t == T_INT) {
+            bool *open;
+            switch (v.i & ~8) {
+            case 3: case 4: open = &order_open; break;
+            case 0: case 1: case 2: case 5: case 6: open = &type_open; break;
+            default: phpn_throwf(&cls_ValueError, "array_multisort(): Argument #%d%s must be a valid sort flag", i + 1, i == 0 ? " ($array)" : "");
+            }
+            if (!*open)
+                phpn_throwf(&cls_TypeError, "array_multisort(): Argument #%d%s must be an array or a sort flag that has not already been specified", i + 1, i == 0 ? " ($array)" : "");
+            *open = false;
+            if (open == &order_open) cols[nc - 1].order = (int)v.i;
             else cols[nc - 1].flags = (int)v.i;
             continue;
         }
-        phpn_throwf(&cls_TypeError, "array_multisort(): Argument #%d must be an array or a sort flag", i + 1);
+        phpn_throwf(&cls_TypeError, "array_multisort(): Argument #%d%s must be an array or a sort flag", i + 1, i == 0 ? " ($array)" : "");
     }
     if (nc == 0) return phpn_bool(true);
     uint32_t n = vals[0].a->count;
@@ -273,7 +284,7 @@ PHPN_BUILTIN(iterator_to_array) {
         FOREACH(it.a, e) phpn_arr_push(r.a, e->val);
         return r;
     }
-    if (it.t != T_OBJECT) phpn_throwf(&cls_TypeError, "iterator_to_array(): Argument #1 ($iterator) must be of type Traversable|array, %s given", phpn_type_name(it));
+    if (it.t != T_OBJECT) phpn_throwf(&cls_TypeError, "iterator_to_array(): Argument #1 ($iterator) must be of type Traversable|array, %s given", phpn_value_name(it));
     Value r = phpn_arr(8);
     PIter pi;
     phpn_iter_begin(&pi, it, NULL);
@@ -293,7 +304,7 @@ PHPN_BUILTIN(iterator_count) {
     (void)self_; (void)argc;
     Value it = ARG(0);
     if (it.t == T_ARRAY) return phpn_int(it.a->count);
-    if (it.t != T_OBJECT) phpn_throwf(&cls_TypeError, "iterator_count(): Argument #1 ($iterator) must be of type Traversable|array, %s given", phpn_type_name(it));
+    if (it.t != T_OBJECT) phpn_throwf(&cls_TypeError, "iterator_count(): Argument #1 ($iterator) must be of type Traversable|array, %s given", phpn_value_name(it));
     PIter pi;
     phpn_iter_begin(&pi, it, NULL);
     Value k, v;
@@ -307,7 +318,7 @@ PHPN_BUILTIN(iterator_apply) {
     (void)self_;
     Value it = ARG(0), cb = ARG(1);
     Value args = HAS(2) ? ARG(2) : phpn_arr(0);
-    if (args.t != T_ARRAY) phpn_throwf(&cls_TypeError, "iterator_apply(): Argument #3 ($args) must be of type ?array, %s given", phpn_type_name(args));
+    if (args.t != T_ARRAY) phpn_throwf(&cls_TypeError, "iterator_apply(): Argument #3 ($args) must be of type ?array, %s given", phpn_value_name(args));
     PIter pi;
     phpn_iter_begin(&pi, it, NULL);
     Value k, v;
