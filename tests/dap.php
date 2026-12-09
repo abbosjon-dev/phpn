@@ -79,6 +79,14 @@ function request(string $cmd, array $args = [], float $timeout = 60): array
     throw new RuntimeException("no response to $cmd");
 }
 
+/** a step or continue request: a 'stopped' event still queued from before belongs to an earlier stop, not this one */
+function resume(string $cmd): array
+{
+    global $events;
+    $events = array_values(array_filter($events, fn ($e) => ($e['event'] ?? '') !== 'stopped'));
+    return request($cmd, ['threadId' => 1]);
+}
+
 function waitEvent(string $name, float $timeout = 60): ?array
 {
     global $events;
@@ -157,7 +165,7 @@ try {
     $ev = request('evaluate', ['expression' => '$sum', 'frameId' => $frames[0]['id'], 'context' => 'hover']);
     check('evaluate $sum', ($ev['body']['result'] ?? '') === '5', $ev);
 
-    request('continue', ['threadId' => 1]);
+    resume('continue');
     $st = waitEvent('stopped');
     $frames = topFrame();
     check('continue -> breakpoint at line 24', ($st['body']['reason'] ?? '') === 'breakpoint' && $frames[0]['line'] === 24, $frames[0] ?? null);
@@ -172,11 +180,11 @@ try {
     check('object properties x=3, y=4', ($props['[x]']['value'] ?? '') === '3' && ($props['[y]']['value'] ?? '') === '4', array_map(fn ($v) => $v['value'], $props));
     check('output so far: hello world', str_contains($allOutput(), "hello world\n"), $allOutput());
 
-    request('stepIn', ['threadId' => 1]);
+    resume('stepIn');
     $st = waitEvent('stopped');
     $frames = topFrame();
     check('step in -> Point->len() line 14', ($frames[0]['name'] ?? '') === 'Point->len' && $frames[0]['line'] === 14, $frames[0] ?? null);
-    request('next', ['threadId' => 1]);
+    resume('next');
     waitEvent('stopped');
     $frames = topFrame();
     check('next -> line 15', $frames[0]['line'] === 15, $frames[0]);
@@ -184,16 +192,16 @@ try {
     $locals = vars($scopes[0]['variablesReference']);
     check('locals: $sq = 25, $this = Point#1', ($locals['$sq']['value'] ?? '') === '25' && ($locals['$this']['value'] ?? '') === 'Point#1',
         array_map(fn ($v) => $v['value'], $locals));
-    request('stepOut', ['threadId' => 1]);
+    resume('stepOut');
     waitEvent('stopped');
     $frames = topFrame();
     check('step out -> {main} line 24', ($frames[0]['name'] ?? '') === '{main}' && $frames[0]['line'] === 24, $frames[0] ?? null);
-    request('next', ['threadId' => 1]);
+    resume('next');
     waitEvent('stopped');
     $frames = topFrame();
     check('next -> line 25', $frames[0]['line'] === 25, $frames[0]);
 
-    request('continue', ['threadId' => 1]);
+    resume('continue');
     $ex = waitEvent('exited');
     check('exited with code 0', ($ex['body']['exitCode'] ?? -1) === 0, $ex);
     check('terminated event', waitEvent('terminated', 10) !== null);
