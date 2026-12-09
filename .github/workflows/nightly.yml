@@ -1,0 +1,92 @@
+name: Nightly
+
+# The slow checks that do not run on every push (.github/workflows/ci.yml):
+# - the whole web suite at the release optimisation level (CI builds the test programs at -O0 and links them at -O1),
+# - the whole native suite under PHPN_GC_STRESS=5 and under the generational collector,
+# - a release dry run: .github/workflows/release.yml's build jobs, without publishing (publish only runs for a tag).
+on:
+  schedule:
+    - cron: '17 3 * * *' # 03:17 UTC: evening in the Americas, outside the busy hour at :00
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web-release-opt:
+    name: Tests (Web, -O3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      PHPN_WEB_APP_OPT: -O3
+      PHPN_WEB_LINK_OPT: -O3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2 # the reference PHP the tests compare against
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl, gd
+          coverage: none
+          ini-values: memory_limit=-1
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-dejavu-core
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.3 # = the web job of ci.yml (and EMSDK_VERSION of tools/playground/Dockerfile)
+      # the caches of ci.yml's web job: the same keys, so a nightly run starts from what CI built
+      - uses: actions/cache@v4
+        id: libs-web
+        with:
+          path: |
+            ~/.cache/phpn/web/pcre2
+            ~/.cache/phpn/web/sqlite
+          key: pcre2-10.44-sqlite-3460100-emsdk-7.0.3-${{ hashFiles('tools/build-pcre2-android.sh', 'tools/build-sqlite-android.sh') }}
+      - name: PCRE2 and SQLite (wasm)
+        if: steps.libs-web.outputs.cache-hit != 'true'
+        env: { PHPN_TARGET: web }
+        run: |
+          curl -sSL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz | tar xz
+          bash tools/build-pcre2-android.sh pcre2-10.44
+          curl -sSLO https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && unzip -q sqlite-amalgamation-3460100.zip
+          bash tools/build-sqlite-android.sh sqlite-amalgamation-3460100
+      # the runtime objects keep their release level whatever PHPN_WEB_APP_OPT says, so CI's entries fit; restored
+      # only, so that the -O3 test times do not replace CI's in test-times-web.json
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/phpn/runtime-*
+            ~/.cache/phpn/test-times-web.json
+          key: runtime-web-emsdk-7.0.3-${{ hashFiles('runtime/**') }}
+          restore-keys: runtime-web-emsdk-7.0.3-
+      - name: Tests (PHPN_WEB_APP_OPT=-O3, PHPN_WEB_LINK_OPT=-O3)
+        run: php tests/run.php --target web --times
+
+  native-gc:
+    name: Tests (Linux x86_64, GC stress and generational GC)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2 # the reference PHP the tests compare against
+        with:
+          php-version: '8.6'
+          extensions: mbstring, intl, sqlite3, pdo_sqlite, curl
+          coverage: none
+          ini-values: memory_limit=-1
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpcre2-dev libsqlite3-dev libcurl4-openssl-dev gcc gdb
+      # every test is built once and run once per mode
+      - name: Tests (PHPN_GC_STRESS=5; PHPN_GC=generational)
+        run: php tests/run.php --modes 'PHPN_GC_STRESS=5;PHPN_GC=generational'
+
+  release-dry-run:
+    name: Release dry run
+    uses: ./.github/workflows/release.yml
+    # the most a job of release.yml may ask for: its publish job declares contents: write (and is skipped here, as the
+    # ref is not a tag); its build jobs stay at release.yml's contents: read
+    permissions:
+      contents: write

@@ -36,7 +36,7 @@ PHPN_TARGET=web tools/build-sqlite-android.sh sqlite-amalgamation-3460100
 | Navigation | the browser **Back** button goes back in the app (`back` event) |
 | Database | `db()`, models, migrations — SQLite compiled to wasm; files live in `/data`, which is stored in **IndexedDB** (loaded before `main`, saved while the app is idle and when the page is hidden) |
 | Network | `http()` over the browser's `fetch()` (http:// and https://; JSON, errors, offline cache and queue — stored in IndexedDB), `ws()` over the browser's `WebSocket` (ws:// and wss://) — see [HTTP client](../network/http.md#in-the-browser-target-web) |
-| Language | the whole compiler: classes, exceptions, generators (emscripten fibers), `preg_*`, `json_*`, `mb_*` … |
+| Language | the whole compiler: classes, exceptions, generators and `Fiber` (emscripten fibers), `preg_*`, `json_*`, `mb_*` … |
 
 ## Limitations
 
@@ -206,9 +206,13 @@ generated with fonttools by `tools/subset-fonts.sh` (only needed to change the c
   JSPI) suspends the wasm stack until the promise settles, so the blocking PHP API stays as it is; the body travels
   as bytes (binary-safe). `ws()` keeps a browser `WebSocket` per connection whose events are queued in JavaScript
   and drained by `poll()` every frame.
-- **Generators** run on emscripten fibers with ASYNCIFY. With JSPI each generator body runs in its own suspendable
-  call (`phpn_gen_jspi_start`, a `WebAssembly.promising` export) on its own C stack, and `yield`/resume are
-  suspending imports (`runtime/gen.c`); a switch costs about the same as a fiber switch (~1 µs).
+- **Generators and `Fiber`** run on emscripten fibers with ASYNCIFY. With JSPI each generator or fiber body runs in
+  its own suspendable call (`phpn_gen_jspi_start`, a `WebAssembly.promising` export) on its own C stack, and
+  `yield`/`Fiber::suspend()`/resume are suspending imports (`runtime/gen.c`); a switch costs about the same as a
+  fiber switch (~1 µs). A program that uses `Fiber` is linked with ASYNCIFY. The GC scans the C stack of every
+  suspended fiber and, with ASYNCIFY, the buffer its wasm locals were unwound into; a fiber suspended inside a
+  generator that runs in it keeps that generator's locals in the fiber's buffer and its own in the generator's
+  caller buffer, and both are scanned.
 - Tests: `php tests/run.php --target web` builds every case for node (`-sNODERAWFS`) and compares the output with PHP.
 
 ## Playground

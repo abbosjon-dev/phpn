@@ -125,6 +125,11 @@ runs them with `--liftoff-only`. The environment variables override it — `PHPN
 PHPN_WEB_LINK_OPT=-O3 php tests/run.php --target web` tests release-level builds. `phpn build --target web` is unchanged:
 without these variables, both follow `-O` (default `-O3`).
 
+The nightly workflow (`.github/workflows/nightly.yml`, daily and on demand) runs what is too slow for every push:
+the whole web suite at the release level (`PHPN_WEB_APP_OPT=-O3 PHPN_WEB_LINK_OPT=-O3`), the whole native suite
+under `PHPN_GC_STRESS=5` and under `PHPN_GC=generational`, and a release dry run — it calls
+`.github/workflows/release.yml`, whose build jobs run and whose publish job (tags only) is skipped.
+
 ## Test kinds (`tests/cases/`)
 
 | Form | Compared against |

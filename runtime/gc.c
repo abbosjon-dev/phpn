@@ -1062,12 +1062,12 @@ static void clear_marks(void) {
  * Builds without ASYNCIFY (programs that never block, and --jspi) spill the locals to the C stack instead. */
 static void scan_asyncify_cb(void *begin, void *end) { scan_between((char *)begin, (char *)end); }
 
-static void scan_fiber_buffer(void *fiber) {
+static void scan_fiber_buffer(void *fiber, size_t size) {
     emscripten_fiber_t *f = (emscripten_fiber_t *)fiber;
     if (!f) return;
     char *start = (char *)fiber + sizeof(emscripten_fiber_t);
     char *used = (char *)f->asyncify_data.stack_ptr;
-    if (used > start && used <= start + 64 * 1024) scan_between(start, used);
+    if (used > start && used <= start + size) scan_between(start, used);
 }
 
 /* Defined (by the build) when the .wasm was linked without ASYNCIFY: the build then runs Binaryen's --spill-pointers
@@ -1083,8 +1083,8 @@ static void scan_wasm_locals(void) {
     emscripten_scan_registers(scan_asyncify_cb);
     for (size_t i = 0; i < phpn_n_gens; i++) {
         PGen *g = phpn_gens[i];
-        if (g->state == 1 /* SUSPENDED */) scan_fiber_buffer(g->fiber);
-        if (g->state == 2 /* RUNNING */) scan_fiber_buffer(g->caller_fiber);
+        if (g->state == 1 /* SUSPENDED */) scan_fiber_buffer(g->fiber, g->async_size);
+        if (g->state == 2 /* RUNNING */) scan_fiber_buffer(g->caller_fiber, g->async_size);
     }
 }
 #endif

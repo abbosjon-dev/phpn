@@ -79,7 +79,10 @@ The most common causes of failure, fixed together with the runner (each has a di
   literal PHP's `Error`.
 - **Callbacks**: the deprecated `"self::m"`, `["parent", "m"]` and `[$obj, "Parent::m"]` forms resolve as in PHP;
   a user callback called by a builtin with too few arguments names no call site ("1 passed and exactly 2 expected").
-- **Fibers**: `Fiber` runs on its own stack (start, suspend, resume, throw, getReturn, `Fiber::getCurrent()`).
+- **Fibers**: `Fiber` runs on its own stack (start, suspend, resume, throw, getReturn, `Fiber::getCurrent()`), on every
+  target: the web target switches fibers as it switches generators (emscripten fibers with ASYNCIFY, or JSPI).
+  `tests/cases/83_fiber_web.php` covers nested fibers, exceptions across a suspend, fibers inside generators and
+  generators inside fibers, and collections while fibers are suspended (also under `PHPN_GC_STRESS=5`).
 - **Attributes**: `#[\Override]` on properties, on methods that implement an abstract trait method, and `#[\Deprecated]`
   on traits.
 - **Array functions**: `array_diff_uassoc`, `array_intersect_uassoc`, `array_udiff_assoc`, `array_uintersect_assoc`,
