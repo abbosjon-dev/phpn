@@ -178,5 +178,7 @@ collections free the blocks allocated since the last collection that are already
 ## Exceptions and generators
 
 - Exceptions: `setjmp`/`longjmp`; runtime errors can be caught too.
-- Generators: each runs on its own stack, with assembly context switching (x86_64 SysV, Win64, ARM64).
+- Generators: each runs on its own stack, with assembly context switching (x86_64 SysV, Win64, ARM64). An
+  interpreted generator with no `yield` inside a `try` and no `yield from` is stackless instead (`PGen.step`): its
+  frame is a heap block the GC scans, and it runs on its consumer's stack.
 - Call stack: the `PHPN_FRAME` shadow stack → stack traces.

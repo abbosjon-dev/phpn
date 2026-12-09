@@ -272,6 +272,7 @@ typedef struct Code {
     int ncap;
     int *capcv;          /* closures: the CVs of the captured variables, in the order of the closure's captures */
     bool top;            /* top-level code (runs in the eval() caller's scope) */
+    bool stackless;      /* a generator whose yields all run in its outermost vm_exec(): see vm_gen_step() */
 } Code;
 
 typedef struct VIter {
@@ -1386,6 +1387,8 @@ static Value interp_func_entry(PClosure *self, int argc, Value *argv) {
 static Value vm_invoke(IFunc *fn, Value this_, PClass *cls, PClass *called, PClosure *clo, int argc, Value *argv, PGen *gen);
 static Code *compile_top(Value stmts);
 static Value vm_run_top(Code *c, Frame *fr, PhpnScope *sc);
+static Code *compile_func(IFunc *fn);
+static bool vm_gen_step(PGen *g);
 
 static Value gen_body(PGen *g) {
     PClosure *c = g->closure;
@@ -1415,6 +1418,8 @@ static Value call_ifunc(IFunc *fn, Value this_, PClass *cls, PClass *called, PCl
             Value cv = phpn_closure_bound(interp_func_entry, this_, cls, called, 1, &cap);
             ctx = cv.c;
         }
+        Code *c = fn->code ? fn->code : compile_func(fn);
+        if (c->stackless) return phpn_gen_new_step(vm_gen_step, argc, argv, this_, called, ctx);
         return phpn_gen_new(gen_body, argc, argv, this_, called, ctx);
     }
     return vm_invoke(fn, this_, cls, called, clo, argc, argv, NULL);
@@ -2390,7 +2395,8 @@ static void exec(Frame *f, Value s) {
  * while compiling, temporaries and constants are tagged, see TTAG/KTAG). Conventions: `a` is the destination,
  * `d` a jump target (an instruction index). */
 #define OPS(X)                                                                                                         \
-    X(NOP, 0) X(MOV, 3) X(QGET, 3) X(ASSIGN, 3) X(UNSET, 1) X(UNSET_DIM, 3) X(ISSETV, 3) X(THIS, 1) X(ERR, 0)          \
+    X(NOP, 0) X(MOV, 3) X(MOVS, 0) X(QGET, 3) X(ASSIGN, 3) X(UNSET, 1) X(UNSET_DIM, 3) X(ISSETV, 3) X(THIS, 1)         \
+    X(ERR, 0)                                                                                                          \
     X(ADD, 7) X(SUB, 7) X(MUL, 7) X(DIV, 7) X(MOD, 7) X(POW, 7) X(BAND, 7) X(BOR, 7) X(BXOR, 7) X(SHL, 7) X(SHR, 7)    \
     X(CONCAT, 7) X(EQ, 7) X(NE, 7) X(ID, 7) X(NID, 7) X(LT, 7) X(LE, 7) X(GT, 7) X(GE, 7) X(CMP, 7)                    \
     X(NOT, 3) X(NEG, 3) X(PLUS, 3) X(BNOT, 3) X(BOOL, 3) X(CAST, 3) X(CONCATN, 3)                                      \
@@ -2402,7 +2408,7 @@ static void exec(Frame *f, Value s) {
     X(NEWARR, 1) X(APUSH, 3) X(ASET, 7) X(ASPREAD, 3) X(FDIM, 7) X(FDIMK, 7) X(FDIMQ, 7) X(FDIML, 7) X(ISSETDIM, 7)    \
     X(ADDR_CV, 3) X(ADDR_TMP, 3) X(ADDR_DIM, 7) X(ADDR_APPEND, 3) X(ADDR_PROP, 3) X(ADDR_AST, 1)                       \
     X(STORE, 3) X(STORE_DIM, 7) X(STORE_APPEND, 3) X(ASSIGN_DIM, 7) X(APPEND, 3)                                       \
-    X(FPROP, 3) X(FPROPQ, 3) X(SETPROP, 3) X(SETPROPD, 7) X(ISSETPROP, 3)                                              \
+    X(FPROP, 3) X(FPROPT, 1) X(FPROPQ, 3) X(SETPROP, 3) X(SETPROPD, 7) X(ISSETPROP, 3)                                 \
     X(CALL, 3) X(CALLM, 7) X(CALLS, 3) X(NEWOBJ, 1) X(CTOR, 3) X(CALLV, 7) X(PREP, 5)                                  \
     X(RET, 2) X(AST, 1) X(ASTQ, 1) X(ASTS, 0) X(ECHO, 2)                                                               \
     X(FE_RESET, 2) X(FE_NEXT, 6) X(FE_FREE, 0) X(FE_RESET_REF, 2) X(FE_NEXT_REF, 6) X(FE_UNREF, 1)                     \
@@ -2448,6 +2454,8 @@ typedef struct VSite {
     PMethodCache smc;
     /* PREP: the last method found to take none of the writable arguments by reference */
     const PMethodInfo *noref;
+    /* PREP of a call of a closure value: the function of the last closure found to take none by reference */
+    const void *noref_fn;
     /* new: the constructor last entered directly (difn is its method) */
     PMethodFn ctor;
 } VSite;
@@ -2473,6 +2481,8 @@ typedef struct Comp {
     int try_depth;
     int line;
     int *ns_in;          /* the patch list of the enclosing nullsafe chain, for the base of a fetch or call */
+    bool yield_in_try;   /* a yield inside a try statement (its body runs in a nested vm_exec()) */
+    int label_max;       /* the last instruction index a forward jump was patched to */
 } Comp;
 
 static int emit(Comp *c, int op, int a, int b, int cc, int d) {
@@ -2502,6 +2512,7 @@ static int emit_j(Comp *c, int op, int b, int cc, int *list) {
     return i;
 }
 static void patch(Comp *c, int list, int target) {
+    if (list >= 0 && target > c->label_max) c->label_max = target;
     while (list >= 0) {
         int nx = c->ins[list].d;
         c->ins[list].d = target;
@@ -2701,14 +2712,63 @@ static bool plain_args(Value args, int max) {
     }
     return true;
 }
+/* MOVS: the moves of consecutive arguments in one instruction (p: n pairs of registers, destination first) */
+typedef struct MovPairs { int n, cap; int r[]; } MovPairs;
+
+/* an argument into its slot: the instruction that computed it into a temporary writes the slot instead, and the moves
+ * of variables and constants into consecutive slots become one MOVS */
+static void arg_move(Comp *c, int slot, int r, int start, int *movs) {
+    int last = c->n - 1;
+    if ((r & TTAG) && last >= start && c->label_max < c->n && c->ins[last].a == r) {
+        switch (c->ins[last].op) {
+        case I_FPROP: case I_FPROPT: case I_FPROPQ: case I_FDIM: case I_FDIMK: case I_FDIMQ: case I_FDIML: case I_THIS:
+        case I_QGET: case I_CAST:
+            c->ins[last].a = slot;
+            return;
+        }
+    }
+    if (*movs >= 0 && *movs == last && c->label_max < c->n) {
+        Ins *in = &c->ins[last];
+        MovPairs *mp = in->p;
+        if (in->op == I_MOV) {
+            mp = phpn_alloc_atomic(sizeof(MovPairs) + sizeof(int) * 16);
+            mp->n = 1;
+            mp->cap = 8;
+            mp->r[0] = in->a;
+            mp->r[1] = in->b;
+            in->op = I_MOVS;
+            in->a = in->b = 0;
+            in->p = mp;
+        }
+        if (mp->n == mp->cap) {
+            MovPairs *nm = phpn_alloc_atomic(sizeof(MovPairs) + sizeof(int) * 4 * (size_t)mp->cap);
+            memcpy(nm, mp, sizeof(MovPairs) + sizeof(int) * 2 * (size_t)mp->n);
+            nm->cap = mp->cap * 2;
+            mp = nm;
+            in->p = mp;
+        }
+        mp->r[2 * mp->n] = slot;
+        mp->r[2 * mp->n + 1] = r;
+        mp->n++;
+        in->n = (uint16_t)mp->n;
+        return;
+    }
+    *movs = emit(c, I_MOV, slot, r, 0, 0);
+}
+
 static int c_args(Comp *c, Value args, const Sig *sig) {
     int argc = (int)count_of(args);
     int b = tmp_n(c, argc ? argc : 1);
-    int i = 0;
+    int i = 0, movs = -1;
     EACH(args, a) {
         Value e = FLD(a, Arg, value);
-        if (sig && sig_byref(sig, i) && writable(e)) caddr(c, e, b + i, true);
-        else cx_into(c, e, b + i);
+        if (sig && sig_byref(sig, i) && writable(e)) {
+            caddr(c, e, b + i, true);
+        } else {
+            int start = HERE(c);
+            int r = cx(c, e, b + i);
+            if (r != b + i) arg_move(c, b + i, r, start, &movs);
+        }
         i++;
     }
     return b;
@@ -2918,6 +2978,15 @@ static int cx_prop(Comp *c, Value n, bool quiet) {
     Value nm = FLD(n, PropFetch, name);
     if (nm.t != T_STRING) return cx_ast(c, n, quiet);
     bool ns = flag(FLD(n, PropFetch, nullsafe)), top;
+    Value obj = FLD(n, PropFetch, obj);
+    if (!quiet && !ns && kind(obj) == K_Variable && FLD(obj, Variable, name).t == T_STRING && is_this(FLD(obj, Variable, name))) {
+        /* $this->name: one instruction */
+        c->ns_in = NULL;
+        int o = tmp(c);
+        int i = emit(c, I_FPROPT, o, 0, 0, 0);
+        c->ins[i].p = prop_site(nm);
+        return o;
+    }
     int local;
     int *L = chain_begin(c, n, ns, &local, &top);
     c->ns_in = L;
@@ -3050,6 +3119,41 @@ static int cast_type(Value type) {
 static int cx_assign(Comp *c, Value n, int dst);
 static int cx_incdec(Comp *c, Value n, bool discard);
 
+static bool literal_default(Value d, Value *out);
+/* an array literal of literals (nested ones too), built at compile time */
+static bool const_array(Value n, Value *out, int depth) {
+    Value items = FLD(n, ArrayLit, items);
+    uint32_t cnt = count_of(items);
+    if (depth > 8 || cnt > 256) return false;
+    EACH(items, it) {
+        if (it.t == T_NULL || flag(FLD(it, ArrayItem, unpack))) return false;
+        Value ve = FLD(it, ArrayItem, value), k = FLD(it, ArrayItem, key), kv, v;
+        if (kind(ve) != K_ArrayLit && !literal_default(ve, &v)) return false;
+        if (k.t != T_NULL) {
+            if (!literal_default(k, &kv)) return false;
+            if (kv.t != T_STRING && !(kv.t == T_INT && kv.i > -(1ll << 40) && kv.i < (1ll << 40))) return false;
+        }
+    }
+    Value arr = phpn_arr(cnt ? cnt : 1);
+    EACH(items, it) {
+        Value ve = FLD(it, ArrayItem, value), k = FLD(it, ArrayItem, key), v;
+        if (kind(ve) == K_ArrayLit) {
+            if (!const_array(ve, &v, depth + 1)) return false;
+        } else {
+            literal_default(ve, &v);
+        }
+        if (k.t == T_NULL) {
+            phpn_lit_push(&arr, v);
+        } else {
+            Value kv;
+            literal_default(k, &kv);
+            phpn_lit_set(&arr, kv, v);
+        }
+    }
+    *out = arr;
+    return true;
+}
+
 static int cx(Comp *c, Value n, int dst) {
     int ln = line_of(n);
     if (ln) c->line = ln;
@@ -3087,6 +3191,12 @@ static int cx(Comp *c, Value n, int dst) {
     case K_ArrayLit: {
         Value items = FLD(n, ArrayLit, items);
         EACH(items, it0) if (it0.t == T_NULL) return cx_ast(c, n, false);
+        Value ca;
+        if (const_array(n, &ca, 0)) {
+            /* built once, shared by every evaluation: its reference count is pinned, a write separates a copy */
+            Value slot;
+            return kreg(c, phpn_const_arr(&slot, ca));
+        }
         int o = tmp(c);
         int i = emit(c, I_NEWARR, o, 0, 0, 0);
         uint32_t cnt = count_of(items);
@@ -3262,6 +3372,7 @@ static int cx(Comp *c, Value n, int dst) {
         int v = ve.t == T_NULL ? KNULL(c) : cx(c, ve, -1);
         int k = ke.t == T_NULL ? NOREG : cx(c, ke, -1);
         int o = tmp(c);
+        if (c->try_depth) c->yield_in_try = true;
         int i = emit(c, I_YIELD, o, k, v, 0);
         c->ins[i].n = ve.t != T_NULL && needs_copy(ve);
         return o;
@@ -4004,6 +4115,10 @@ static Code *comp_finish(Comp *c) {
         if (m & 2) in->b = reloc(c, in->b);
         if (m & 4) in->c = reloc(c, in->c);
         if (m & 8) in->d = reloc(c, in->d);
+        if (in->op == I_MOVS) {
+            MovPairs *mp = in->p;
+            for (int k = 0; k < 2 * mp->n; k++) mp->r[k] = reloc(c, mp->r[k]);
+        }
     }
     code->ins = c->ins;
     code->nins = c->n;
@@ -4078,6 +4193,14 @@ __attribute__((noinline)) static Code *compile_func(IFunc *fn) {
         if (vp->byref || vp->variadic || (vp->promote.t == T_INT && vp->promote.i != 0)) code->plain_params = false;
     }
     code->ncap = ncap;
+    if (fn->is_gen && !c->yield_in_try) {
+        code->stackless = true;
+        for (int k = 0; k < code->nins && code->stackless; k++) {
+            const Ins *in = &code->ins[k];
+            if (in->op == I_YIELDFROM || ((in->op == I_AST || in->op == I_ASTQ || in->op == I_ASTS) && has_yield(p_node(in->p))))
+                code->stackless = false;
+        }
+    }
     code->capcv = ncap ? phpn_alloc(sizeof(int) * (size_t)ncap) : NULL;
     for (int k = 0; k < ncap; k++) code->capcv[k] = caps[k];
     fn->code = code;
@@ -4113,7 +4236,12 @@ static Code *compile_top(Value stmts) {
 #define VM_HOT
 #endif
 
-enum { ST_END = 0, ST_RET, ST_LEAVE };
+enum { ST_END = 0, ST_RET, ST_LEAVE, ST_YIELD };
+
+/* A stackless generator (Code.stackless): its frame, registers and iterators live in one block (PGen sp..stack_top,
+ * which the GC scans), and a yield returns from vm_exec() (ST_YIELD) instead of switching stacks: resuming it runs
+ * vm_exec() again from the next instruction, on the consumer's stack. */
+typedef struct VGen { Frame fr; int pc, dst; } VGen;
 
 static int g_lnbase;  /* phpn_line = file << PHPN_LOC_SHIFT | line */
 #define LN() (phpn_line = g_lnbase | pc->line)
@@ -4249,9 +4377,17 @@ __attribute__((noinline)) static bool vm_prep(Frame *f, const Ins *pc, Value *ou
     case PK_CALLV: {
         Value callee = R[pc->c];
         if (callee.t == T_REF) callee = *callee.p;
+        const void *key = NULL;
+        if (callee.t == T_CLOSURE) {
+            key = ifunc_of_closure(callee.c); /* interpreted closures only: a compiled one may be a generic wrapper */
+            if (key && key == s->noref_fn) return false;
+        }
         PCallable cl = phpn_resolve_callable(callee);
         Sig sg = sig_of_callable(cl, callee);
-        if (!sig_need_ref(&sg, s->wmask)) return false;
+        if (!sig_need_ref(&sg, s->wmask)) {
+            s->noref_fn = key;
+            return false;
+        }
         LN();
         Args a = build_args(f, FLD(s->node, CallValue, args), &sg);
         *out = phpn_invoke(cl, a.argc, a.argv);
@@ -4522,6 +4658,11 @@ dispatch:
 
     CASE(NOP) NEXT();
     CASE(MOV) { R[pc->a] = G(pc->b); NEXT(); }
+    CASE(MOVS) {
+        const int *r = ((const MovPairs *)pc->p)->r;
+        for (int k = 0, n = pc->n; k < n; k++, r += 2) R[r[0]] = G(r[1]);
+        NEXT();
+    }
     CASE(QGET) {
         Value v = R[pc->b];
         if (v.t == T_REF) v = *v.p;
@@ -4939,6 +5080,18 @@ dispatch:
         else { LN(); R[pc->a] = phpn_prop_get_slow(obj, s->name, s->len, &s->pc, f->cls); }
         NEXT();
     }
+    CASE(FPROPT) {
+        PropSite *s = pc->p;
+        Value obj = f->this_;
+        int slot;
+        if (obj.t == T_OBJECT && phpn_pc_get(&s->pc, obj.o->cls, &slot) && obj.o->props[slot].t != T_UNDEF) R[pc->a] = obj.o->props[slot];
+        else {
+            LN();
+            if (obj.t != T_OBJECT) err(&cls_Error, "Using $this when not in object context");
+            R[pc->a] = phpn_prop_get_slow(obj, s->name, s->len, &s->pc, f->cls);
+        }
+        NEXT();
+    }
     CASE(FPROPQ) {
         PropSite *s = pc->p;
         Value obj = G(pc->b);
@@ -5140,7 +5293,23 @@ dispatch:
         Value v = G(pc->c);
         if (pc->n && v.t == T_ARRAY) v.a->rc++;
         LN();
-        Value r = pc->b >= 0 ? phpn_gen_yield(f->gen, G(pc->b), v) : phpn_gen_yield_auto(f->gen, v);
+        PGen *g = f->gen;
+        if (g->step) {
+            if (pc->b >= 0) {
+                Value k = G(pc->b);
+                if (k.t == T_INT && k.i > g->largest_key) g->largest_key = k.i;
+                g->cur_key = k;
+            } else {
+                g->cur_key = phpn_int(++g->largest_key);
+            }
+            g->cur_val = v;
+            g->sent = PHPN_NULL;
+            VGen *vg = (VGen *)f;
+            vg->pc = (int)(pc - base) + 1;
+            vg->dst = pc->a;
+            return ST_YIELD;
+        }
+        Value r = pc->b >= 0 ? phpn_gen_yield(g, G(pc->b), v) : phpn_gen_yield_auto(g, v);
         PUT(pc->a, r);
         NEXT();
     }
@@ -5320,6 +5489,61 @@ VM_HOT static Value vm_invoke(IFunc *fn, Value this_, PClass *cls, PClass *calle
     vm_exec(&fr, 0);
     if (depth >= 0) phpn_frame_pop(&depth);
     return fr.ret;
+}
+
+static bool vm_gen_step(PGen *g) {
+    VGen *vg = g->vm;
+    int start = 0;
+    if (!vg) {
+        PClosure *clo = g->closure;
+        IFunc *fn = (IFunc *)(intptr_t)clo->cap[0].i;
+        Code *c = fn->code ? fn->code : compile_func(fn);
+        size_t sz = sizeof(VGen) + sizeof(Value) * (size_t)c->nregs + sizeof(VIter) * (size_t)c->niter;
+        char *blk = phpn_alloc_atomic(sz);
+        memset(blk, 0, sz);
+        vg = (VGen *)blk;
+        Value *R = (Value *)(blk + sizeof(VGen));
+        for (int i = 0; i < c->ncv; i++) R[i].t = T_UNDEF;
+        for (int i = 0, k = c->kbase; i < c->nconst; i++) R[k + i] = c->consts[i];
+        Frame *fr = &vg->fr;
+        fr->this_ = g->this_.t == T_OBJECT ? g->this_ : PHPN_NULL;
+        fr->cls = clo->scope;
+        fr->called = g->called ? g->called : clo->scope;
+        if (!fr->called) fr->called = fr->cls;
+        fr->fn = fn;
+        fr->clo = fn->is_closure ? clo : NULL;
+        fr->gen = g;
+        fr->argc = g->argc;
+        fr->argv = g->argv;
+        fr->ret = PHPN_NULL;
+        fr->code = c;
+        fr->R = R;
+        fr->its = c->niter ? (VIter *)(R + c->nregs) : NULL;
+        g->vm = vg;
+        g->sp = blk;
+        g->stack_top = blk + sz;
+        if (fr->clo) vm_captures(fr, fn, c, fr->clo);
+        vm_params(fr, fn, c, g->argc, g->argv); /* once per generator: vm_params_fast() stays inlined in vm_invoke() */
+    } else {
+        Value sent = g->sent;
+        g->sent = PHPN_NULL;
+        if (vg->dst >= 0) {
+            if (vg->dst < vg->fr.code->ncv) cv_put(vg->fr.R, vg->dst, sent);
+            else vg->fr.R[vg->dst] = sent;
+        }
+        if (g->throw_in) {
+            g->throw_in = false;
+            Value e = g->pending_throw;
+            g->pending_throw = PHPN_NULL;
+            phpn_throw(e);
+        }
+        start = vg->pc;
+    }
+    if (vm_exec(&vg->fr, start) == ST_YIELD) return true;
+    g->retval = vg->fr.ret;
+    g->vm = NULL;
+    g->sp = g->stack_top = NULL;
+    return false;
 }
 
 /* top-level code (eval(), included files) in the scope `sc`: its variables are the scope's; the ones it creates are

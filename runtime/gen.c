@@ -211,9 +211,8 @@ static char *stack_get(void) {
     return phpn_alloc_atomic(GEN_STACK_SIZE);
 }
 
-Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PClass *called, PClosure *closure) {
+static PGen *gen_alloc(int argc, Value *argv, Value this_, PClass *called, PClosure *closure) {
     PGen *g = phpn_alloc(sizeof(PGen));
-    g->body = body;
     g->argc = argc;
     g->argv = argc ? phpn_alloc(sizeof(Value) * (size_t)argc) : NULL;
     for (int i = 0; i < argc; i++) g->argv[i] = phpn_copy(argv[i]);
@@ -223,6 +222,25 @@ Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PC
     g->state = GEN_NEW;
     g->largest_key = -1;
     g->fi = phpn_depth > 0 ? phpn_frames[phpn_depth - 1].fi : NULL;
+    return g;
+}
+
+/* the generator joins the GC's list and gets its Generator object */
+static Value gen_object(PGen *g) {
+    if (phpn_n_gens == cap_gens) {
+        cap_gens = cap_gens ? cap_gens * 2 : 64;
+        phpn_gens = realloc(phpn_gens, cap_gens * sizeof(PGen *));
+    }
+    phpn_gens[phpn_n_gens++] = g;
+    Value obj = phpn_new(&cls_Generator);
+    obj.o->props[0] = phpn_int((int64_t)(intptr_t)g); /* the conservative GC sees this as a pointer */
+    g->obj = obj;
+    return obj;
+}
+
+Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PClass *called, PClosure *closure) {
+    PGen *g = gen_alloc(argc, argv, this_, called, closure);
+    g->body = body;
     g->stack = stack_get();
     g->stack_top = (char *)(((uintptr_t)(g->stack + GEN_STACK_SIZE)) & ~(uintptr_t)15);
 #if defined(__EMSCRIPTEN__) && defined(PHPN_WEB_JSPI)
@@ -254,15 +272,44 @@ Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PC
     ((void **)sp)[11] = (void *)gen_entry; /* x30 (lr) */
     g->sp = sp;
 #endif
-    if (phpn_n_gens == cap_gens) {
-        cap_gens = cap_gens ? cap_gens * 2 : 64;
-        phpn_gens = realloc(phpn_gens, cap_gens * sizeof(PGen *));
+    return gen_object(g);
+}
+
+/* a stackless generator (PGen.step): no stack of its own, its step function runs on the consumer's */
+Value phpn_gen_new_step(bool (*step)(PGen *), int argc, Value *argv, Value this_, PClass *called, PClosure *closure) {
+    PGen *g = gen_alloc(argc, argv, this_, called, closure);
+    g->step = step;
+    return gen_object(g);
+}
+
+/* a stackless generator runs its step on this stack, inside its own try (an exception ends it, as in gen_entry()) */
+static void resume_step(PGen *g) {
+    g->state = GEN_RUNNING;
+    PTry *caller_try = phpn_try_top;
+    int caller_depth = phpn_depth, caller_line = phpn_line;
+    if (g->fi) phpn_frame_push(g->fi, phpn_line);
+    PTry tr;
+    tr.prev = caller_try;
+    tr.depth = phpn_depth;
+    tr.silence = phpn_silence;
+    tr.guards = phpn_magic_guards_n;
+    phpn_try_top = &tr;
+    if (PHPN_SETJMP(tr.jb) == 0) {
+        if (g->step(g)) {
+            g->state = GEN_SUSPENDED;
+        } else {
+            g->state = GEN_DONE;
+            g->cur_key = g->cur_val = PHPN_NULL;
+        }
+    } else {
+        g->exception = phpn_exception;
+        g->has_exc = true;
+        g->state = GEN_DONE;
+        g->cur_key = g->cur_val = PHPN_NULL;
     }
-    phpn_gens[phpn_n_gens++] = g;
-    Value obj = phpn_new(&cls_Generator);
-    obj.o->props[0] = phpn_int((int64_t)(intptr_t)g); /* the conservative GC sees this as a pointer */
-    g->obj = obj;
-    return obj;
+    phpn_try_top = caller_try;
+    phpn_depth = caller_depth;
+    phpn_line = caller_line;
 }
 
 /* Runs g to its next yield. A generator inside `yield from $inner` (g->deleg) is not switched to: its delegate is
@@ -292,6 +339,10 @@ static void resume_in(PGen *g) {
             return;
         }
         /* the delegate finished or threw: g goes on after its yield from */
+    }
+    if (g->step) {
+        resume_step(g);
+        return;
     }
     g->state = GEN_RUNNING;
     g->caller_gen = phpn_cur_gen;

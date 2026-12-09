@@ -228,7 +228,11 @@ register bytecode, which is kept for the life of the program:
   `.` builds one string; calls to functions are resolved once (compiled functions and builtins are called through
   their C entry points, interpreted ones directly).
 - **Fast paths.** Integer and float arithmetic and comparisons, packed-array reads, appends and `foreach`,
-  string-keyed reads with a precomputed hash, and `.=` on a string the variable owns (appended in place).
+  string-keyed reads with a precomputed hash, `.=` on a string the variable owns (appended in place), array
+  literals of constants built once, and call arguments computed straight into their slots.
+- **Generators.** A generator with no `yield` inside a `try` and no `yield from` runs on its consumer's stack (its
+  frame is a heap block; a `yield` returns from the VM loop and resuming re-enters it), with no stack switch; the
+  others run on a stack of their own, as compiled generators do.
 - **Inline caches.** Each property access, method call and static call keeps the slot / method it found for the last
   classes it saw; a method call to an interpreted method skips the C entry point.
 - **Fallback.** The few constructs the bytecode does not cover run in the original AST interpreter, on the same frame.
@@ -248,10 +252,11 @@ is the AST interpreter this replaced):
 
 ![eval() interpreter speed relative to PHP 8.3](../screenshots/interp-speed.png)
 
-Code that is mostly arithmetic, loops, strings and arrays runs as fast as PHP 8.3 or faster. Object-heavy code is
-still about 1.3 times slower than PHP 8.3 (each call sets up a C stack frame and binds its parameters one by one),
-and the Twig template about 1.5 times. Code compiled ahead of time is several times faster than either: use the
-build-time forms (`extra.phpn.eval`, the Twig hook) where they apply.
+Code that is mostly arithmetic, loops, strings and arrays runs as fast as PHP 8.3 or faster. Since this table was
+made, calls, generators and call arguments got faster: object-heavy code and the Twig template now run about as fast
+as PHP 8.6 (see the [performance notes](../internals/performance.md#interpreter-round-generators-and-call-arguments-december-2026)).
+Code compiled ahead of time is several times faster than either: use the build-time forms (`extra.phpn.eval`, the
+Twig hook) where they apply.
 `php bench/interp/run.php` reruns the table; `php bench/interp/chart.php` redraws the chart.
 
 Not supported in interpreted code: compiled traits (a class declared by `eval()` can use traits declared by `eval()`

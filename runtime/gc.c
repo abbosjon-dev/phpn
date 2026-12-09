@@ -884,7 +884,9 @@ static void scan_suspended_gens(void) {
         changed = false;
         for (size_t i = 0; i < phpn_n_gens; i++) {
             PGen *g = phpn_gens[i];
-            if (g->scanned || g->state != 1 /* SUSPENDED */ || !is_marked(g)) continue;
+            /* a stackless generator's frame (sp..stack_top) is scanned while it runs too: it is not on a stack */
+            bool live = g->state == 1 /* SUSPENDED */ || (g->state == 2 /* RUNNING */ && g->step);
+            if (g->scanned || !live || !is_marked(g)) continue;
             g->scanned = true;
             scan_between((char *)g->sp, g->stack_top);
             drain();

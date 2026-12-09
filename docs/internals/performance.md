@@ -555,6 +555,50 @@ left is the interpreter's dispatch on Twig's compiled template code (~22% in `vm
 benchmarks (`bench/programs`) and the other interpreter programs are unchanged within noise; `php bench/regress.php`
 passes.
 
+### Interpreter round: generators and call arguments (December 2026)
+
+A second round on `twig`, the last interpreter benchmark behind PHP 8.6. CPU time in ms, min of 15 interleaved runs
+(the same VM as above, but a less loaded day: every engine is faster than in the table above):
+
+| Program | phpn before | phpn after | PHP 8.6 (no JIT) |
+|---|---:|---:|---:|
+| twig | 191.1 | **155.0** | 163.4 |
+| objects | 74.5 | **69.0** | 69.1 |
+| fib | 15.7 | 15.7 | 23.8 |
+| arrays | 95.1 | 98.8 | 77.8 |
+| loops | 22.9 | 22.9 | 37.1 |
+| strings | 24.6 | 24.4 | 47.2 |
+
+`twig` is now 1.05× faster than PHP 8.6 (it was 1.17× slower). `arrays` runs the same instructions as before
+(callgrind: 862.3 M vs 862.5 M); its min moved within the noise of that program (the medians were 107.8 → 104.5).
+What changed (`runtime/mod_interp.c`, `runtime/gen.c`):
+
+- **Generators without a stack of their own.** Twig renders by yielding: ~200 `yield`s per render. A generator runs
+  on its own C stack, and every resume and every yield was a stack switch whose `ret` the CPU's return predictor
+  cannot follow, which then mispredicts the returns that come after it (a loop over a compiled phpn generator: 65 ns
+  per value, PHP 33). An interpreted generator with no `yield` inside a `try` (whose body runs in a nested
+  `vm_exec()`), no `yield from` and no `yield` in an AST fallback now runs *stackless*: its frame, registers and
+  iterators live in one heap block (scanned by the GC like a suspended generator's stack, also while it runs), a
+  `yield` returns from `vm_exec()` with the position to resume at, and resuming it calls `vm_exec()` again on the
+  consumer's stack (`PGen.step`, `phpn_gen_new_step()`). The others keep their stack. This was ~20 ms of `twig`.
+- **Constant array literals** in interpreted code are built once at compile time and shared (reference count
+  pinned, as in compiled code): Twig passes `[]` to `CoreExtension::getAttribute()` on every attribute access, and
+  each was a new array (allocation and clearing of its entries).
+- **Calls of closure values** (`$f($x)`, `array_map`'s callbacks call back the same way): the check whether the
+  callee takes one of the writable arguments by reference built the callee's signature on every call; the site now
+  remembers the last interpreted closure function found to take none by reference.
+- **Call arguments**: an argument computed by a property or array read (or a cast, `$this`, ...) is written into its
+  argument slot directly instead of through a temporary and a `MOV`, and the moves of consecutive variable and
+  constant arguments are one `MOVS` instruction. `$this->prop` is one instruction (`FPROPT`) instead of `THIS` +
+  `FPROP`. The arguments of Twig's 10-argument `getAttribute()` call took 16 instructions, now 4.
+
+What is left in `twig` is mostly outside the interpreter: `CoreExtension::getAttribute()` (compiled, ~24% with what
+it calls), the array copies PHP makes too (a closure's `use ($context)` copy written to, `$context['_parent'] =
+$context`) and first-touch page faults of the growing GC heap (~7%). Test: `82_interp_fast_paths` (stackless
+generators: keys, `send()`, `throw()`, exceptions, nested and delegating generators, by-reference captures and
+parameters, generators left suspended across collections; constant literals written to; argument order and side
+effects; per-site closure caching).
+
 ## Binary size
 
 A native hello world is **222 KB** on x86-64 Linux (it was 1,000 KB before the December 2026 size work). The
