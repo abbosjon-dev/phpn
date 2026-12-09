@@ -13,6 +13,9 @@ use Phpn\Compiler\CodeGen;
  */
 final class Driver
 {
+    /** the phpn release (bin/phpn --version, the LSP serverInfo, the toolchain archive name) */
+    public const VERSION = '0.1.0';
+
     public string $cc;
     public string $optLevel = '-O2';
     /** optimization level for the generated program C only (runtime objects keep optLevel and stay cached); phpn dev uses -O0 */

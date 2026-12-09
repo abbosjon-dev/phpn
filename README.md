@@ -22,6 +22,7 @@ bin/phpn new my-blog --template blog       # or: chat, crud, api (phpn new --lis
 ```
 
 Requirements: PHP 8.1+, GCC or Clang. Details: [Installation](docs/getting-started.md).
+Releases ship the toolchain as `phpn-<version>.tar.gz`: [Install from a release](docs/install.md) · [Changelog](CHANGELOG.md).
 
 ## Project
 

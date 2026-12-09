@@ -43,6 +43,8 @@ git clone https://github.com/abbosjon-dev/phpn && cd phpn
 bin/phpn doctor            # add --target web, --target android-arm64 ... for other platforms
 ```
 
+Or download a release archive instead of cloning: see [Install from a release](install.md).
+
 ## Console program
 
 ```php

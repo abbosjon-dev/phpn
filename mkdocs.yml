@@ -69,6 +69,7 @@ nav:
       - Examples gallery: gallery.md
   - Getting started:
       - Installation and first program: getting-started.md
+      - Install from a release: install.md
       - Commands (CLI): cli.md
       - Project structure: project.md
   - Tutorials:

@@ -100,7 +100,7 @@ Packages (Packagist, Composer repositories, path and git sources — docs/tools/
   phpn update [vendor/pkg...] [--no-dev]  Newest versions the constraints allow (all, or only the named ones)
   phpn install [--no-dev]                 Install exactly what phpn.lock says (resolves first without a lock)
   phpn outdated [--direct]                Locked packages with newer versions
-  phpn --version                          The PHP version built programs report (PHP_VERSION: 8.6.0)
+  phpn --version                          The phpn release and the PHP version built programs report (8.6.0)
 
 Environment variables:
   CC           C compiler (default: cc)
@@ -876,8 +876,8 @@ function routeListCmd(Driver $driver, array $args): never
 $args = array_slice($argv, 1);
 $cmd = array_shift($args);
 if (in_array($cmd, ['-V', '--version', 'version'], true)) {
-    // the PHP version phpn-built programs report (PHP_VERSION, phpversion(), PHP_VERSION_ID)
-    echo 'phpn (PHP ' . Phpn\Compiler\Builtins::CONSTANTS['PHP_VERSION'][1] . ")\n";
+    // the phpn release, then the PHP version phpn-built programs report (PHP_VERSION, phpversion(), PHP_VERSION_ID)
+    echo 'phpn ' . Driver::VERSION . ' (PHP ' . Phpn\Compiler\Builtins::CONSTANTS['PHP_VERSION'][1] . ")\n";
     exit(0);
 }
 if ($cmd === null || in_array($cmd, ['-h', '--help', 'help'], true)) {

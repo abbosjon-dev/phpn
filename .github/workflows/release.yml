@@ -1,6 +1,8 @@
 name: Release
 
-# Pushing a tag such as v0.3.0 builds the Tasks example for every target and publishes a GitHub release.
+# Pushing a tag such as v0.1.0 publishes a GitHub release with the phpn toolchain (phpn-<version>.tar.gz / .zip, made
+# and checked by tools/release-check.php), the Tasks example built for every target, and SHA256SUMS of every file.
+# The tag must match Phpn\Driver::VERSION and have a section in CHANGELOG.md (its text becomes the release notes).
 on:
   push:
     tags: ['v*']
@@ -10,6 +12,31 @@ permissions:
   contents: write
 
 jobs:
+  toolchain:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2 # runs the phpn compiler (and the release check)
+        with:
+          php-version: '8.6'
+          extensions: mbstring, zip
+          coverage: none
+          ini-values: memory_limit=-1
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc zip
+      - name: Toolchain archives (built, extracted and checked by compiling examples/hello.php)
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag=(--tag "$GITHUB_REF_NAME"); else tag=(); fi
+          php tools/release-check.php -o dist "${tag[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: toolchain
+          path: |
+            dist/phpn-*.tar.gz
+            dist/phpn-*.zip
+
   linux:
     runs-on: ubuntu-24.04
     steps:
@@ -187,7 +214,7 @@ jobs:
             pkg/*.dmg
 
   publish:
-    needs: [linux, windows, macos, android, web, ios]
+    needs: [toolchain, linux, windows, macos, android, web, ios]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     steps:
@@ -203,6 +230,26 @@ jobs:
           php src/bin/phpn release:feed $(ls dist/tasks-linux-x86_64 dist/tasks-windows-x64.exe dist/tasks-macos-arm64 2>/dev/null) \
             --name tasks --version "${GITHUB_REF_NAME#v}" \
             --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" -o dist/feed.json
+      - name: Checksums
+        run: |
+          cd dist
+          rm -f SHA256SUMS
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          cat SHA256SUMS
+      - name: Release notes (the CHANGELOG.md section of this version)
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v h="## [$version]" 'index($0, h) == 1 { on = 1; next } on && /^## \[/ { exit } on' src/CHANGELOG.md > notes.md
+          test -s notes.md || { echo "CHANGELOG.md has no section for $version"; exit 1; }
+          cat >> notes.md <<EOF
+
+          ### Files
+
+          - \`phpn-$version.tar.gz\`, \`phpn-$version.zip\`: the phpn toolchain (needs PHP 8.1+ and a C compiler; see docs/install.md).
+          - \`tasks-*\`: the Tasks example built with phpn for Linux, Windows, macOS, Android, the web (PWA) and iOS (Xcode project, experimental).
+          - \`feed.json\`: the update feed of the Tasks example; \`SHA256SUMS\`: checksums of every file.
+          EOF
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -212,5 +259,5 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" $(find dist -maxdepth 1 -type f) --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$GITHUB_REF_NAME" $(find dist -maxdepth 1 -type f) --repo "$GITHUB_REPOSITORY" --title "phpn $GITHUB_REF_NAME" \
-              --notes "Tasks example built with phpn for Linux, Windows, macOS, Android, the web (PWA) and iOS (Xcode project, experimental)."
+              --notes-file notes.md
           fi

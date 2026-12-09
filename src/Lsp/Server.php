@@ -244,7 +244,7 @@ final class Server
                 'completionProvider' => ['triggerCharacters' => ['>', ':', '$', '{', ' ', '/', '\\'], 'resolveProvider' => false],
                 'signatureHelpProvider' => ['triggerCharacters' => ['(', ','], 'retriggerCharacters' => [',']],
             ],
-            'serverInfo' => ['name' => 'phpn', 'version' => '0.1'],
+            'serverInfo' => ['name' => 'phpn', 'version' => Driver::VERSION],
         ];
     }
 

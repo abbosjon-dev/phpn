@@ -8,7 +8,7 @@ Built programs report themselves as PHP 8.6: `PHP_VERSION` and `phpversion()` ar
 `PHP_MINOR_VERSION` / `PHP_RELEASE_VERSION` are 8 / 6 / 0 and `PHP_VERSION_ID` is `80600`, so version checks in
 libraries (`PHP_VERSION_ID >= 80400`, `version_compare(PHP_VERSION, '8.4', '>=')`) take the newest branch. The string
 has no suffix (`PHP_EXTRA_VERSION` is empty), because `version_compare()` orders `"8.6.0-phpn"` before `"8.6.0"`.
-`phpn --version` prints the same version.
+`phpn --version` prints the same version after the phpn release: `phpn 0.1.0 (PHP 8.6.0)`.
 
 ## PHP versions
 
