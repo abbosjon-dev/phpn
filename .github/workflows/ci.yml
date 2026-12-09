@@ -468,23 +468,20 @@ jobs:
         working-directory: build/ios-tasks
         run: |
           udid=$(xcrun simctl list devices available -j | php -r '$d=json_decode(stream_get_contents(STDIN),true)["devices"];foreach($d as $rt=>$l){if(str_contains($rt,"iOS"))foreach($l as $x)if(preg_match("/^iPhone \\d+ Pro$/",$x["name"])){echo $x["udid"];exit;}}')
+          # right after boot SpringBoard can still be migrating data: a launch then fails with "unknown to FrontBoard"
+          sim_launch() { for t in 1 2 3 4 5 6; do xcrun simctl launch "$@" && return 0; echo "launch failed (try $t)"; sleep 10; done; return 1; }
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
           app=$(find dd/Build/Products -name 'Tasks.app' -maxdepth 3 | head -1)
-          # right after boot, SpringBoard can still be migrating data and not know a just-installed app yet
-          for try in 1 2 3 4 5; do
-            xcrun simctl install "$udid" "$app"
-            xcrun simctl get_app_container "$udid" com.example.tasks >/dev/null 2>&1 && xcrun simctl launch "$udid" com.example.tasks >/dev/null 2>&1 && xcrun simctl terminate "$udid" com.example.tasks && break
-            echo "app not launchable yet (try $try)"; sleep 10
-          done
-          xcrun simctl launch "$udid" com.example.tasks
+          xcrun simctl install "$udid" "$app"
+          sim_launch "$udid" com.example.tasks
           sleep 8
           xcrun simctl io "$udid" screenshot ../../ios-tasks.png
           # scripted input (tools/ios-ui-demo.txt): add three tasks and tick one (screenshot at "mark input"),
           # hold a card mid-swipe (at "mark swipe"), then swipe-delete, wheel scroll, pinch, pull to refresh (at the end)
           xcrun simctl terminate "$udid" com.example.tasks
           SIMCTL_CHILD_PHPN_UI_SCRIPT="$GITHUB_WORKSPACE/tools/ios-ui-demo.txt" \
-            xcrun simctl launch --stderr="$PWD/app-stderr.txt" "$udid" com.example.tasks
+            sim_launch --stderr="$PWD/app-stderr.txt" "$udid" com.example.tasks
           shot_at() { # wait for a line in the app's stderr, then take a screenshot
             for i in $(seq 1 60); do grep -q "$1" app-stderr.txt 2>/dev/null && break; sleep 1; done
             sleep 1
@@ -534,20 +531,16 @@ jobs:
           php "$GITHUB_WORKSPACE/tests/cases/42_fetch_async/server.php" 8765 > server.log 2>&1 &
           for i in $(seq 1 20); do curl -s -o /dev/null http://127.0.0.1:8765/ && break; sleep 0.5; done
           udid=$(xcrun simctl list devices available -j | php -r '$d=json_decode(stream_get_contents(STDIN),true)["devices"];foreach($d as $rt=>$l){if(str_contains($rt,"iOS"))foreach($l as $x)if(preg_match("/^iPhone \\d+ Pro$/",$x["name"])){echo $x["udid"];exit;}}')
+          sim_launch() { for t in 1 2 3 4 5 6; do xcrun simctl launch "$@" && return 0; echo "launch failed (try $t)"; sleep 10; done; return 1; }
           xcrun simctl boot "$udid" 2>/dev/null || true # already booted by the Tasks step
           xcrun simctl bootstatus "$udid" -b
           app=$(find dd/Build/Products -name 'AsyncDemo.app' -maxdepth 3 | head -1)
-          # right after boot, SpringBoard can still be migrating data and not know a just-installed app yet
-          for try in 1 2 3 4 5; do
-            xcrun simctl install "$udid" "$app"
-            xcrun simctl get_app_container "$udid" com.example.asyncdemo >/dev/null 2>&1 && break
-            echo "app not launchable yet (try $try)"; sleep 10
-          done
+          xcrun simctl install "$udid" "$app"
           # tools/ios-async-demo/ui.txt: tap Load (two concurrent requests, 2000 ms and 800 ms), tap Tap while
           # they are in flight, "mark loading" (screenshot 1), then "mark loaded" (screenshot 2)
           SIMCTL_CHILD_PHPN_UI_SCRIPT="$GITHUB_WORKSPACE/tools/ios-async-demo/ui.txt" \
           SIMCTL_CHILD_PHPN_DEMO_SERVER="http://127.0.0.1:8765" \
-            xcrun simctl launch --stderr="$PWD/app-stderr.txt" "$udid" com.example.asyncdemo
+            sim_launch --stderr="$PWD/app-stderr.txt" "$udid" com.example.asyncdemo
           shot_at() { # wait for a line in the app's stderr, then take a screenshot
             for i in $(seq 1 60); do grep -q "$1" app-stderr.txt 2>/dev/null && break; sleep 1; done
             sleep 1
@@ -595,16 +588,12 @@ jobs:
         working-directory: build/ios-pview
         run: |
           udid=$(xcrun simctl list devices available -j | php -r '$d=json_decode(stream_get_contents(STDIN),true)["devices"];foreach($d as $rt=>$l){if(str_contains($rt,"iOS"))foreach($l as $x)if(preg_match("/^iPhone \\d+ Pro$/",$x["name"])){echo $x["udid"];exit;}}')
+          sim_launch() { for t in 1 2 3 4 5 6; do xcrun simctl launch "$@" && return 0; echo "launch failed (try $t)"; sleep 10; done; return 1; }
           xcrun simctl boot "$udid" 2>/dev/null || true # already booted by the Tasks step
           xcrun simctl bootstatus "$udid" -b
           app=$(find dd/Build/Products -name 'PView.app' -maxdepth 3 | head -1)
-          # right after boot, SpringBoard can still be migrating data and not know a just-installed app yet
-          for try in 1 2 3 4 5; do
-            xcrun simctl install "$udid" "$app"
-            xcrun simctl get_app_container "$udid" com.example.pview >/dev/null 2>&1 && break
-            echo "app not launchable yet (try $try)"; sleep 10
-          done
-          SIMCTL_CHILD_PHPN_UI_TRACE=1 xcrun simctl launch --stdout="$PWD/app-stdout.txt" --stderr="$PWD/app-stderr.txt" "$udid" com.example.pview
+          xcrun simctl install "$udid" "$app"
+          SIMCTL_CHILD_PHPN_UI_TRACE=1 sim_launch --stdout="$PWD/app-stdout.txt" --stderr="$PWD/app-stderr.txt" "$udid" com.example.pview
           seen() { grep -qF -- "$1" app-stdout.txt app-stderr.txt 2>/dev/null; }
           wait_seen() { for i in $(seq 1 "$2"); do seen "$1" && return 0; sleep 1; done; return 1; }
           fails=0
@@ -624,7 +613,7 @@ jobs:
           # text input into the WKWebView (tools/pview-input.txt: pview-tap focuses the page's field, pview-type
           # types into the web view's own text input, or inserts into the page when it has no focus)
           SIMCTL_CHILD_PHPN_UI_TRACE=1 SIMCTL_CHILD_PHPN_UI_SCRIPT="$GITHUB_WORKSPACE/tools/pview-input.txt" \
-            xcrun simctl launch --stdout="$PWD/input-stdout.txt" --stderr="$PWD/input-stderr.txt" "$udid" com.example.pview
+            sim_launch --stdout="$PWD/input-stdout.txt" --stderr="$PWD/input-stderr.txt" "$udid" com.example.pview
           for i in $(seq 1 60); do grep -q 'mark typed' input-stderr.txt 2>/dev/null && break; sleep 1; done
           xcrun simctl io "$udid" screenshot ../../ios-pview-typed.png || true
           grep -E 'pview-(tap|type)|typed' input-stderr.txt || true
