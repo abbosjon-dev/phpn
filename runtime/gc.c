@@ -2,7 +2,8 @@
  * phpn memory manager: conservative mark & sweep GC.
  *
  *  - Small blocks (<= 2048 bytes) live in 64 KB pages, by size class.
- *  - Large blocks are separate (malloc), in a list sorted by address.
+ *  - Large blocks are separate (malloc; on Linux, from 256 KB a mapping of their own: see MAP_LARGE), in a list sorted
+ *    by address.
  *  - Roots: registered global variables, the C stack and registers.
  *  - "Atomic" blocks (string bytes, index tables) are not scanned.
  *  - Interior pointers (into the middle of a block) also keep the block alive.
@@ -11,6 +12,9 @@
  *    program allocates. Stores into the heap are tracked with page protection (a virtual-memory write barrier, see
  *    "incremental marking" below), and a short final pause rescans the roots and the pages written meanwhile.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE /* mremap */
+#endif
 #include "phpn.h"
 
 #include <setjmp.h>
@@ -88,7 +92,25 @@ typedef struct Page {
 /* aligned: the block has whole OS pages to itself (it can be write-protected); prot: it is write-protected */
 /* aligned: the block has whole OS pages to itself, so it can be write-protected (incremental marking), grain by
  * grain; gprot: a bit per grain of the block, set while the grain is protected (NULL: none ever was) */
-typedef struct { char *start; size_t size; uint8_t kind; bool marked, aligned; uint64_t *gprot; } Large;
+/* mapped: the block is a mapping of its own (MAP_LARGE), released with munmap and grown with mremap */
+typedef struct { char *start; size_t size; uint8_t kind; bool marked, aligned; uint64_t *gprot; bool mapped; } Large;
+
+/* Linux: big blocks are mappings of their own. A new mapping and the part mremap() adds when it grows are zero pages
+ * the kernel supplies on first touch, so growing an array's entry table (a scanned block, which must stay zeroed
+ * past its used part) neither copies it nor writes the new capacity; and the mappings of 2 MB and more ask for
+ * transparent huge pages, one page fault per 2 MB instead of per 4 KB (filling a 1M-element array: 10k faults less;
+ * a page fault costs ~1 us in a VM). */
+#if defined(__linux__) && !defined(__EMSCRIPTEN__) && !defined(PHPN_GC_NO_MMAP)
+#define MAP_LARGE ((size_t)256 << 10)
+#define MAP_HUGE_MIN ((size_t)2 << 20)
+static void map_advise(char *p, size_t n) {
+#ifdef MADV_HUGEPAGE
+    if (n >= MAP_HUGE_MIN) madvise(p, n, MADV_HUGEPAGE);
+#else
+    (void)p; (void)n;
+#endif
+}
+#endif
 
 /* page address -> Page: two-level radix map over address bits 16..47 (direct indexing, no hashing) */
 #define L2_BITS 16
@@ -299,12 +321,25 @@ static void large_release(Large *l) {
 #ifdef _WIN32
     if (l->aligned) { _aligned_free(l->start); return; }
 #endif
+#ifdef MAP_LARGE
+    if (l->mapped) { munmap(l->start, l->size); return; }
+#endif
     free(l->start);
 }
 
 static void *large_alloc(size_t n, int kind) {
     char *p;
-    bool aligned = false;
+    bool aligned = false, mapped = false;
+#ifdef MAP_LARGE
+    if (n >= MAP_LARGE && !(large_align && kind != K_ATOMIC)) {
+        n = (n + os_page - 1) & ~(os_page - 1);
+        void *m = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m == MAP_FAILED) oom(n);
+        p = m;
+        map_advise(p, n);
+        mapped = true;
+    } else
+#endif
     if (large_align && kind != K_ATOMIC) {
         n = (n + os_page - 1) & ~(os_page - 1);
         void *mem = NULL;
@@ -322,7 +357,7 @@ static void *large_alloc(size_t n, int kind) {
     }
     size_t i = large_search((uintptr_t)p);
     memmove(&larges[i + 1], &larges[i], (n_large - i) * sizeof(Large));
-    larges[i] = (Large){p, n, (uint8_t)kind, false, aligned, NULL};
+    larges[i] = (Large){p, n, (uint8_t)kind, false, aligned, NULL, mapped};
     n_large++;
     if ((uintptr_t)p < heap_lo) heap_lo = (uintptr_t)p;
     if ((uintptr_t)p + n > heap_hi) heap_hi = (uintptr_t)p + n;
@@ -499,15 +534,31 @@ void *phpn_realloc(void *p, size_t n) {
         int at = l->kind;
         bool was_marked = l->marked; /* generational mode: an old block stays old (its holders may not be written) */
         size_t oldsz = l->size;
+        bool mapped = l->mapped;
+#ifdef MAP_LARGE
+        if (!mapped && need >= MAP_LARGE) goto copy; /* becomes a mapping of its own */
+#endif
         size_t i = (size_t)(l - larges);
         memmove(&larges[i], &larges[i + 1], (n_large - i - 1) * sizeof(Large));
         n_large--;
-        char *q = realloc(p, need);
-        if (!q) oom(need);
-        if (at != K_ATOMIC && need > oldsz) memset(q + oldsz, 0, need - oldsz);
+        char *q;
+#ifdef MAP_LARGE
+        if (mapped) {
+            need = (need + os_page - 1) & ~(os_page - 1);
+            void *m = mremap(p, oldsz, need, MREMAP_MAYMOVE); /* the added pages are zero pages */
+            if (m == MAP_FAILED) oom(need);
+            q = m;
+            if (need >= MAP_HUGE_MIN && oldsz < MAP_HUGE_MIN) map_advise(q, need);
+        } else
+#endif
+        {
+            q = realloc(p, need);
+            if (!q) oom(need);
+            if (at != K_ATOMIC && need > oldsz) memset(q + oldsz, 0, need - oldsz);
+        }
         size_t k = large_search((uintptr_t)q);
         memmove(&larges[k + 1], &larges[k], (n_large - k) * sizeof(Large));
-        larges[k] = (Large){q, need, (uint8_t)at, was_marked, false, NULL};
+        larges[k] = (Large){q, need, (uint8_t)at, was_marked, false, NULL, mapped};
         n_large++;
         live_bytes += need - oldsz;
         if ((uintptr_t)q < heap_lo) heap_lo = (uintptr_t)q;

@@ -4944,7 +4944,10 @@ dispatch:
     CASE(ASPREAD) { LN(); phpn_lit_spread(&R[pc->a], G(pc->b)); NEXT(); }
     CASE(FDIM) {
         Value b = G(pc->b), k = G(pc->c);
-        if (b.t == T_ARRAY && k.t == T_INT && b.a->packed && (uint64_t)k.i < b.a->used) R[pc->a] = b.a->e[k.i].val;
+        if (b.t == T_ARRAY && k.t == T_INT && b.a->packed && (uint64_t)k.i < b.a->used) {
+            PHPN_PREFETCH_E(b.a, k.i, b.a->used, 0);
+            R[pc->a] = b.a->e[k.i].val;
+        }
         else { LN(); R[pc->a] = phpn_dim_get_slow(b, k); }
         NEXT();
     }
@@ -5058,6 +5061,7 @@ dispatch:
         if (d->t == T_ARRAY) {
             PArr *a = d->a;
             if (a->packed && a->rc == 1 && a->used < a->cap && (int64_t)a->used == (a->next_index == INT64_MIN ? 0 : a->next_index)) {
+                PHPN_PREFETCH_E(a, a->used, a->cap, 1);
                 PEntry *e = &a->e[a->used];
                 e->key = phpn_int(a->used);
                 e->val = v;
@@ -5222,6 +5226,7 @@ dispatch:
         Value k, v;
         if (vi->it.kind == 1) {
             PArr *a = vi->it.a;
+            PHPN_PREFETCH_E(a, vi->it.i, a->used, 0);
             for (;;) {
                 if (vi->it.i >= a->used) JUMP(pc->d);
                 PEntry *e = &a->e[vi->it.i++];

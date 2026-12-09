@@ -599,6 +599,56 @@ generators: keys, `send()`, `throw()`, exceptions, nested and delegating generat
 parameters, generators left suspended across collections; constant literals written to; argument order and side
 effects; per-site closure caching).
 
+### Interpreter round: arrays (December 2026)
+
+A round on `arrays`, the last interpreter benchmark behind PHP 8.6. CPU time in ms, min of 15 interleaved runs (a
+shared machine with other builds running: compare within a row):
+
+| Program | phpn before | phpn after | PHP 8.6 (no JIT) |
+|---|---:|---:|---:|
+| arrays | 103.3 | **66.5** | 81.3 |
+| twig | 158.5 | 158.9 | 165.1 |
+| objects | 69.5 | 69.5 | 70.5 |
+| fib | 15.5 | 15.3 | 24.4 |
+| loops | 23.0 | 22.9 | 36.9 |
+| strings | 24.6 | 23.8 | 46.3 |
+
+`arrays` is now 1.22× faster than PHP 8.6 (it was 1.27× slower). The interpreter's bytecode for it was already
+tight (4 instructions per iteration of the append and read loops); timing its parts separately showed that the
+time went to memory, not to instructions (ms, one run each, typical):
+
+| Part of `arrays` | phpn before | phpn after | PHP 8.6 |
+|---|---:|---:|---:|
+| `$a[] = $i * 2` (1M appends) | 27.5 | 20.5 | 18.7 |
+| `$sum += $a[$i]` (1M reads) | 20.3 | 7.9 | 8.4 |
+| `foreach ($a as $k => $v)` (1M) | 20.0 | 10.6 | 11.4 |
+| `array_slice($a, 0, 100000)` | 5.5 | 2.1 | 0.8 |
+
+What changed (`runtime/gc.c`, `runtime/phpn.h`, `runtime/mod_interp.c`, `runtime/builtins.c`):
+
+- **Prefetching on sequential walks.** An array entry is 40 bytes (key, value and hash; PHP's packed arrays hold
+  16-byte values only), and between two reads the interpreter runs enough instructions that the hardware prefetcher
+  falls behind: reading a 1M-element array took 24 ns per element against 6.4 ns for a 1,000-element one (the same
+  loop in compiled code: 5.4 vs 3.1 ns). The packed read (`FDIM`), `foreach` by value (`FE_NEXT`, and
+  `phpn_iter_next()` used by compiled `foreach`) and the append fast path now prefetch the entry 32 slots ahead
+  (`PHPN_PREFETCH_E`, only while that is inside the table): 24 → 7.5 ns per element.
+- **Big blocks are mappings of their own (Linux).** A block of 256 KB or more is `mmap`ed instead of `malloc`ed and
+  grows with `mremap`. Growing an entry table used to `memset` the new capacity (a scanned block must stay zeroed
+  past its used part, and libc `realloc` does not zero), which touched twice the memory the array uses; a mapping's
+  new pages are zero pages the kernel supplies on first touch, so the growth neither copies nor writes. Mappings of
+  2 MB and more ask for transparent huge pages (`MADV_HUGEPAGE`): filling a 1M-element array took 10.6k page faults,
+  now 2.5k (a page fault costs about 1 µs on this VM, with memory cgroup accounting). Blocks that must be
+  write-protectable (incremental and generational modes) keep their aligned `malloc` path; other targets keep
+  `malloc`/`realloc`.
+- **`array_slice()` of a list without holes** starts at the offset's entry instead of walking the entries before it.
+
+The remaining difference to PHP is in the `$h[$key] = ($h[$key] ?? 0) + 1` loop with a new key string per iteration
+(14 vs 10 ms): each new string is fresh GC memory, where PHP's reference counting reuses the block it just freed, so
+the hash table's lines are evicted more often. `bench/regress.php` (compiled code): no regression. Test:
+`83_interp_arrays_fast_paths` (appends and reads around the prefetch distance and across table growth, big arrays
+copied, separated, freed and collected, holes and string keys, nested writes, `foreach` mutating its array, element
+references with copies, `array_slice` on lists, lists with holes and hashes).
+
 ## Binary size
 
 A native hello world is **222 KB** on x86-64 Linux (it was 1,000 KB before the December 2026 size work). The
