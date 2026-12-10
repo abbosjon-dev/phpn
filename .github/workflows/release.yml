@@ -233,6 +233,7 @@ jobs:
           PHPN_UPDATE_KEY: ${{ secrets.PHPN_UPDATE_KEY }}
         run: |
           find dist -mindepth 2 -type f -exec mv -t dist {} +   # flatten pkg/ subdirectories
+          find dist -mindepth 1 -type d -empty -delete            # and drop the now empty directories
           php src/bin/phpn release:feed $(ls dist/tasks-linux-x86_64 dist/tasks-windows-x64.exe dist/tasks-macos-arm64 2>/dev/null) \
             --name tasks --version "${GITHUB_REF_NAME#v}" \
             --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" -o dist/feed.json
@@ -240,7 +241,7 @@ jobs:
         run: |
           cd dist
           rm -f SHA256SUMS
-          sha256sum -- * > ../SHA256SUMS
+          find . -maxdepth 1 -type f -printf '%P\0' | sort -z | xargs -0 sha256sum -- > ../SHA256SUMS
           mv ../SHA256SUMS .
           cat SHA256SUMS
       - name: Release notes (the CHANGELOG.md section of this version)
