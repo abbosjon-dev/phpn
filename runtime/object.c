@@ -19,6 +19,8 @@ bool phpn_exception_ignore_args = true;
 int phpn_exception_string_param_max_len = 0;
 int phpn_assertions = -1;
 
+char *phpn_stack_mark = NULL;
+
 void phpn_depth_overflow(void) {
     phpn_depth = PHPN_MAX_DEPTH - 50; /* room to create the Error object */
     phpn_throwf(&cls_Error, "Maximum call stack size of %d frames reached. Infinite recursion?", PHPN_MAX_DEPTH);

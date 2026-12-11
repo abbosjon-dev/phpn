@@ -51,10 +51,32 @@ All notable changes to phpn are documented in this file. The format is based on
   `tests/blog-docker.sh` uploads an image in the container and checks that it survives a restart and a new
   container on the same volume.
 
+### Changed
+
+- Fibers can recurse and suspend much deeper. Web target (ASYNCIFY): a fiber switch unwinds the wasm locals into a
+  scratch buffer sized for the stack beforehand, and a suspended fiber or generator keeps them in a buffer of their
+  own size, instead of two fixed 256 KB (fiber) / 64 KB (generator) buffers; the GC's register scan uses the same
+  scratch buffer instead of `emscripten_scan_registers` and its 64 KB. A fiber that collected garbage at depth used
+  to abort at about 1100 PHP calls; it now goes as deep as its stack and the JavaScript engine's stack allow (about
+  4300 with the default 1 MB, about 7000 with a larger `fiber.stack_size` in node's default engine stack, 28000 with
+  `node --stack-size=4000`). Chains of `yield from` generators no longer abort past about 1600 (now bounded by
+  memory: about 7000). Native targets: a fiber's stack is 8 MB of reserved address space (was 1 MB from the GC heap,
+  which crashed at about 9300 calls; now about 72000 calls, then a catchable `Error`), mapped when the fiber starts
+  and given back (to a pool of 8, else unmapped) when it finishes or is collected: making a fiber is about 4x faster
+  natively and 6x on the web.
+- `fiber.stack_size` ini setting (as in PHP): the size of a fiber's stack, set at build time
+  (`phpn build -d fiber.stack_size=16M`) or with `ini_set()` before the fiber starts; default 8 MB on native
+  targets, 1 MB on the web.
+
 ### Fixed
 
 - Comparing objects with uninitialized typed properties; `__sleep()` naming an uninitialized property (skipped) or a
   missing one (warning).
+- Recursion that uses up the stack of a fiber or a generator throws a catchable `Error` ("Maximum call stack size
+  of N bytes reached. Infinite recursion?", as PHP does in a fiber) instead of crashing (native) or overwriting
+  memory (web); the fiber or generator goes on.
+- Web: fibers dropped while suspended were never collected (their saved wasm locals were scanned as GC roots), so
+  a program that abandoned suspended fibers ran out of memory.
 
 ## [0.1.0] - 2026-12-09
 

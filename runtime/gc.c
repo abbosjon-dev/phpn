@@ -928,6 +928,15 @@ NO_ASAN __attribute__((noinline)) static void scan_stack(void) {
         scan_between((char *)g->caller_sp, g->caller_gen ? g->caller_gen->stack_top : (char *)stack_bottom);
 }
 
+#if defined(__EMSCRIPTEN__) && !defined(PHPN_WEB_JSPI)
+/* ASYNCIFY: the wasm locals a stopped side of a generator or fiber switch keeps in its own buffer */
+static void scan_saved_locals(void *ctx) {
+    extern const int phpn_web_spilled __attribute__((weak));
+    char *lo, *hi;
+    if (!&phpn_web_spilled && phpn_web_ctx_saved(ctx, &lo, &hi)) scan_between(lo, hi);
+}
+#endif
+
 /* scan the stacks of live suspended generators (sitting at a yield) — until a fixed point */
 static void scan_suspended_gens(void) {
     for (size_t i = 0; i < phpn_n_gens; i++) phpn_gens[i]->scanned = false;
@@ -949,6 +958,9 @@ static void scan_suspended_gens(void) {
                     scan_between((char *)x->caller_sp, x->caller_gen ? x->caller_gen->stack_top : g->stack_top);
             } else
                 scan_between((char *)g->sp, g->stack_top);
+#if defined(__EMSCRIPTEN__) && !defined(PHPN_WEB_JSPI)
+            scan_saved_locals(g->fiber); /* its wasm locals (ASYNCIFY), as its stack: only while it is reachable */
+#endif
             drain();
             changed = true;
         }
@@ -958,11 +970,13 @@ static void scan_suspended_gens(void) {
     for (size_t i = 0; i < phpn_n_gens; i++) {
         PGen *g = phpn_gens[i];
         if (is_marked(g) || g == phpn_cur_gen) phpn_gens[j++] = g;
+        else {
 #if defined(__EMSCRIPTEN__) && defined(PHPN_WEB_JSPI)
-        else { void phpn_jspi_gen_free(void *); if (g->state == 1 /* SUSPENDED */) phpn_jspi_gen_free(g); }
-#elif defined(__EMSCRIPTEN__)
-        else { free(g->fiber); free(g->caller_fiber); }
+            void phpn_jspi_gen_free(void *);
+            if (g->state == 1 /* SUSPENDED */) phpn_jspi_gen_free(g);
 #endif
+            phpn_gen_release(g); /* a fiber's stack; with ASYNCIFY, the buffers of its wasm locals */
+        }
     }
     phpn_n_gens = j;
 }
@@ -1114,14 +1128,6 @@ static void clear_marks(void) {
  * Builds without ASYNCIFY (programs that never block, and --jspi) spill the locals to the C stack instead. */
 static void scan_asyncify_cb(void *begin, void *end) { scan_between((char *)begin, (char *)end); }
 
-static void scan_fiber_buffer(void *fiber, size_t size) {
-    emscripten_fiber_t *f = (emscripten_fiber_t *)fiber;
-    if (!f) return;
-    char *start = (char *)fiber + sizeof(emscripten_fiber_t);
-    char *used = (char *)f->asyncify_data.stack_ptr;
-    if (used > start && used <= start + size) scan_between(start, used);
-}
-
 /* Defined (by the build) when the .wasm was linked without ASYNCIFY: the build then runs Binaryen's --spill-pointers
  * (after src/WasmSpill.php), which stores every local that may hold a pointer and is live across a call into the
  * C stack before the call, so the ordinary stack scan sees them and there is nothing to unwind. */
@@ -1131,13 +1137,16 @@ static void scan_wasm_locals(void) {
 #ifdef PHPN_WEB_JSPI
     return; /* always --spill-pointers */
 #endif
+#ifndef PHPN_WEB_JSPI
     if (&phpn_web_spilled) return;
-    emscripten_scan_registers(scan_asyncify_cb);
+    phpn_web_scan_registers(scan_asyncify_cb);
+    /* the callers of the running generators and fibers (a suspended one's own locals are scanned with its stack,
+     * in scan_suspended_gens(), once it is found reachable: as roots they would keep every suspended fiber alive) */
     for (size_t i = 0; i < phpn_n_gens; i++) {
         PGen *g = phpn_gens[i];
-        if (g->state == 1 /* SUSPENDED */) scan_fiber_buffer(g->fiber, g->async_size);
-        if (g->state == 2 /* RUNNING */) scan_fiber_buffer(g->caller_fiber, g->async_size);
+        if (g->state == 2 /* RUNNING */) scan_saved_locals(g->caller_fiber);
     }
+#endif
 }
 #endif
 
