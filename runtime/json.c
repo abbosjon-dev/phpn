@@ -434,6 +434,7 @@ static bool je_array_items(JE *e, PArr *a) {
 
 /* public properties of a plain object, declared ones first, then dynamic ones */
 static bool je_object_props(JE *e, PObj *o) {
+    if (o->lazy) o = phpn_lazy_init(o); /* json_encode() initializes a lazy object (a proxy: its real instance) */
     if (busy_has(e, o)) {
         e->err = JE_RECURSION;
         jo_put(&e->o, "null", 4);
@@ -473,7 +474,7 @@ static bool je_object_props(JE *e, PObj *o) {
 static PClass *json_serializable_class(void) {
     static PClass *c;
     static bool looked;
-    if (!looked) { c = phpn_class_lookup("JsonSerializable", 16, false); looked = true; }
+    if (!looked) { c = phpn_class_find("JsonSerializable", 16); looked = true; }
     return c;
 }
 

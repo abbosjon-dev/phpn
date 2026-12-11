@@ -16,6 +16,12 @@ trait ClassGen
     private array $classes = [];
     /** names of properties with hooks in some class: no compile-time slot access for $this->name */
     private array $hookedProps = [];
+    /**
+     * the program makes lazy objects: $this->prop is not compiled to a direct slot access (a lazy object's properties
+     * are initialized, or forwarded to a proxy's real instance, by the runtime) and promoted constructor parameters
+     * are assigned through it
+     */
+    private bool $lazyObjects = false;
     /** @var string[] class structures and tables */
     private array $classDefs = [];
     /** @var string[] global inline-cache declarations */
@@ -562,6 +568,16 @@ trait ClassGen
         if ($d->flags & A\ClassDecl::ENUM) {
             $flags[] = 'CLS_ENUM';
         }
+        for ($k = $c; $k !== null; $k = $k->parent) {
+            if (isset($k->decl->attrs['allowdynamicproperties'])) {
+                $flags[] = 'CLS_ALLOW_DYN'; // #[\AllowDynamicProperties] (inherited): no deprecation for dynamic properties
+                break;
+            }
+        }
+        $df = (string)($this->files[$d->fileIdx] ?? '');
+        if (str_starts_with($df, dirname(__DIR__, 2) . '/lib/') || $df === dirname(__DIR__) . '/prelude.php') {
+            $flags[] = 'CLS_INTERNAL'; // a class of phpn's prelude or lib: an internal class of PHP
+        }
         $traits = $this->traitTable($d, $m);
         $dtor = $c->methods['__destruct'] ?? null;
         if ($dtor && !$dtor['abstract'] && !str_starts_with((string)($this->files[$dtor['node']->fileIdx] ?? ''), dirname(__DIR__, 2) . '/lib/')) {
@@ -696,7 +712,7 @@ trait ClassGen
         foreach ($m->params as $p) {
             if ($p->promote) {
                 [$slot, $pi] = $c->findProp($p->name, $c);
-                if (!empty($pi['hooks'])) {
+                if (!empty($pi['hooks']) || $this->lazyObjects) {
                     $this->emit('phpn_prop_assign(this_, ' . $this->cStr($p->name) . ', ' . strlen($p->name) . ", NULL, &{$c->cname}, phpn_copy("
                         . $this->var($p->name) . '));');
                 } else {
@@ -1020,7 +1036,7 @@ trait ClassGen
     /** slot known at compile time for $this->x (or null) */
     private function thisSlot(A\PropFetch $e, bool $forWrite): ?int
     {
-        if (!$this->isThis($e->obj) || !is_string($e->name) || $e->nullsafe || !$this->scope->cls || $this->scope->thisC === null) {
+        if ($this->lazyObjects || !$this->isThis($e->obj) || !is_string($e->name) || $e->nullsafe || !$this->scope->cls || $this->scope->thisC === null) {
             return null;
         }
         $f = $this->scope->cls->findProp($e->name, $this->scope->cls);
@@ -1594,13 +1610,13 @@ trait ClassGen
                 $t = $this->tmp();
                 return "({ Value $t = $v; $t.t == T_CLOSURE; })"; // closures are values, not objects of a declared class
             }
-            if (!isset($this->classes[$lc]) && $this->lateNames) {
+            if (!isset($this->classes[$lc]) && ($this->lateNames || $this->lateClasses)) {
                 // a class eval()'d code may declare: looked up when the code runs (false while there is none)
                 $t = $this->tmp();
                 $c = $this->tmp();
                 $n = ltrim($e->class, '\\');
-                return "({ Value $t = $v; PClass *$c = phpn_class_lookup(" . $this->cStr($n) . ', ' . strlen($n)
-                    . ", false); $t.t == T_OBJECT && $c && phpn_instanceof_cls($t.o->cls, $c); })";
+                return "({ Value $t = $v; PClass *$c = phpn_class_find(" . $this->cStr($n) . ', ' . strlen($n)
+                    . "); $t.t == T_OBJECT && $c && phpn_instanceof_cls($t.o->cls, $c); })";
             }
             if (!isset($this->classes[$lc])) {
                 return "((void)$v, false)"; // unknown class: PHP does not error, false
@@ -1609,7 +1625,7 @@ trait ClassGen
         }
         $t = $this->tmp();
         $k = $this->tmp();
-        return "({ Value $t = $v; Value $k = " . $this->expr($e->class) . "; $t.t == T_OBJECT && phpn_instanceof_cls($t.o->cls, phpn_class_of_value($k)); })";
+        return "({ Value $t = $v; Value $k = " . $this->expr($e->class) . "; phpn_instanceof_value($t, $k); })";
     }
 
     private function magicConst(A\MagicConst $e): string

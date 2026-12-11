@@ -207,6 +207,7 @@ final class CodeGen
         // like conditional ones; they never belong to the main scope)
         $this->units = array_values(array_filter($program, fn ($s) => $s instanceof A\IncludeUnit));
         $program = array_values(array_filter($program, fn ($s) => !$s instanceof A\IncludeUnit));
+        $this->classAliases(array_merge($prelude, $program), $program);
         $this->hoist($prelude);
         $this->hoist($program);
         foreach ($this->units as $u) {
@@ -214,6 +215,7 @@ final class CodeGen
         }
         $this->traceArgs = !self::iniOn($this->ini['zend.exception_ignore_args'] ?? '1') || self::mentionsTraceArgs($program);
         self::$argvAll = $this->traceArgs;
+        $this->lazyObjects = self::mentionsLazyObjects($program);
         $diags = $this->compileDiagnostics($program); // before buildAllClasses() copies trait methods into classes
         $this->buildAllClasses();
 
@@ -291,6 +293,172 @@ final class CodeGen
     private static function iniOn(string $v): bool
     {
         return !in_array(strtolower(trim($v)), ['', '0', 'off', 'false', 'no', 'none'], true);
+    }
+
+    /**
+     * class_alias(): a call with constant names (`class_alias('A', 'B')`, `class_alias(A::class, B::class)`) of a class
+     * the program declares makes B a compile-time name of A: `new B`, `B::m()`, `instanceof B`, type declarations,
+     * `extends B` and `catch (B)` name A itself (B::class stays "B", as in PHP). The call still runs, so that names made
+     * at run time (`new $name`, class_exists()) find the alias too. A call with other arguments only works at run time:
+     * then, as with spl_autoload_register() in the program's own code, a class name the program does not declare is
+     * looked up when the code runs (lateClasses) instead of being a build error.
+     * @param A\Stmt[] $all prelude and program
+     * @param A\Stmt[] $program
+     */
+    private function classAliases(array $all, array $program): void
+    {
+        $declared = [];
+        $calls = [];
+        $walk = function (mixed $node) use (&$walk, &$declared, &$calls): void {
+            if (is_array($node)) {
+                foreach ($node as $n) {
+                    $walk($n);
+                }
+                return;
+            }
+            if (!$node instanceof A\Node) {
+                return;
+            }
+            if ($node instanceof A\ClassDecl) {
+                $declared[strtolower($node->name)] = $node->name;
+            } elseif ($node instanceof A\Call && in_array(strtolower(ltrim($node->fallback ?? $node->name, '\\')), ['class_alias', 'spl_autoload_register'], true)) {
+                $calls[] = $node;
+            }
+            foreach (get_object_vars($node) as $v) {
+                if (is_array($v) || $v instanceof A\Node) {
+                    $walk($v);
+                }
+            }
+        };
+        $walk($all);
+        $own = fn (A\Node $n): bool => !isset($this->lenientFiles[$n->fileIdx])
+            && !str_starts_with((string)($this->files[$n->fileIdx] ?? ''), dirname(__DIR__, 2) . '/lib/');
+        $constName = function (?A\Arg $a): ?string {
+            $v = $a?->value;
+            if ($a === null || $a->unpack || $a->name !== null) {
+                return null;
+            }
+            if ($v instanceof A\StrLit) {
+                return ltrim($v->value, '\\');
+            }
+            if ($v instanceof A\ClassConstFetch && is_string($v->class) && strtolower($v->name) === 'class'
+                && !in_array(strtolower($v->class), ['self', 'static', 'parent'], true)) {
+                return ltrim($v->class, '\\');
+            }
+            return null;
+        };
+        $map = [];
+        foreach ($calls as $c) {
+            if (strtolower(ltrim($c->fallback ?? $c->name, '\\')) === 'spl_autoload_register') {
+                $this->lateClasses = $this->lateClasses || $own($c);
+                continue;
+            }
+            $orig = $constName($c->args[0] ?? null);
+            $alias = $constName($c->args[1] ?? null);
+            if ($orig === null || $alias === null) {
+                $this->lateClasses = $this->lateClasses || $own($c);
+                continue;
+            }
+            if (!isset($declared[strtolower($alias)])) {
+                $map[strtolower($alias)] = $orig;
+            }
+        }
+        // an alias of an alias names the class itself
+        foreach ($map as $lc => $orig) {
+            for ($i = 0; $i < 16 && isset($map[strtolower($orig)]); $i++) {
+                $orig = $map[strtolower($orig)];
+            }
+            if (isset($declared[strtolower($orig)])) {
+                $map[$lc] = $declared[strtolower($orig)];
+            } else {
+                unset($map[$lc]);
+                $this->lateClasses = true; // aliases a class the program does not declare: at run time
+            }
+        }
+        if ($map) {
+            $this->renameClassRefs($all, $map);
+        }
+    }
+
+    /** @param array<string, string> $map lowercase alias => class name */
+    private function renameClassRefs(mixed $node, array $map): void
+    {
+        if (is_array($node)) {
+            foreach ($node as $n) {
+                $this->renameClassRefs($n, $map);
+            }
+            return;
+        }
+        if (!$node instanceof A\Node) {
+            return;
+        }
+        $name = fn (string $n): string => $map[strtolower(ltrim($n, '\\'))] ?? $n;
+        $type = fn (?string $t): ?string => $t === null ? null
+            : preg_replace_callback('/[A-Za-z_\x80-\xff\\\\][A-Za-z0-9_\x80-\xff\\\\]*/', fn ($m) => $name($m[0]), $t);
+        switch (true) {
+            case $node instanceof A\ClassDecl:
+                if ($node->parent !== null) {
+                    $node->parent = $name($node->parent);
+                }
+                $node->interfaces = array_map($name, $node->interfaces);
+                break;
+            case $node instanceof A\FunctionDecl:
+            case $node instanceof A\Closure:
+            case $node instanceof A\MethodDecl:
+                $node->returnType = $type($node->returnType);
+                break;
+            case $node instanceof A\ClassConstFetch:
+                if (is_string($node->class) && strtolower($node->name) !== 'class') {
+                    $node->class = $name($node->class);
+                }
+                break;
+            case $node instanceof A\New_:
+            case $node instanceof A\StaticCall:
+            case $node instanceof A\StaticPropFetch:
+            case $node instanceof A\Instanceof_:
+                if (is_string($node->class)) {
+                    $node->class = $name($node->class);
+                }
+                break;
+            case $node instanceof A\CatchClause:
+                $node->types = array_map($name, $node->types);
+                break;
+            case $node instanceof A\Param:
+            case $node instanceof A\PropDecl:
+                $node->type = $type($node->type);
+                break;
+        }
+        foreach (get_object_vars($node) as $k => $v) {
+            if ($k !== 'line' && $k !== 'fileIdx' && (is_array($v) || $v instanceof A\Node)) {
+                $this->renameClassRefs($v, $map);
+            }
+        }
+    }
+
+    /** the program makes lazy objects (ReflectionClass::newLazyGhost() ...): see ClassGen::$lazyObjects */
+    private static function mentionsLazyObjects(mixed $node): bool
+    {
+        if (is_array($node)) {
+            foreach ($node as $n) {
+                if (self::mentionsLazyObjects($n)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (!$node instanceof A\Node) {
+            return false;
+        }
+        if ($node instanceof A\MethodCall && is_string($node->name)
+            && in_array(strtolower($node->name), ['newlazyghost', 'newlazyproxy', 'resetaslazyghost', 'resetaslazyproxy'], true)) {
+            return true;
+        }
+        foreach (get_object_vars($node) as $v) {
+            if ((is_array($v) || $v instanceof A\Node) && self::mentionsLazyObjects($v)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** the program names zend.exception_ignore_args or calls debug_backtrace() / debug_print_backtrace() */
@@ -490,6 +658,11 @@ final class CodeGen
      * linked in only because the program needs it, an unknown name stays a build error: it is most likely a typo.)
      */
     public bool $lateNames = false;
+    /**
+     * class names the program does not declare are looked up when the code runs: the program registers an autoloader
+     * (spl_autoload_register()) or makes class aliases at run time (class_alias() with names not known at build time)
+     */
+    private bool $lateClasses = false;
 
     /**
      * With late names, a class the program does not declare may be declared by eval()'d code: `new X`, `X::m()`,
@@ -2501,7 +2674,7 @@ final class CodeGen
             return $t;
         }
         if (($e instanceof A\New_ || $e instanceof A\StaticCall || $e instanceof A\ClassConstFetch || $e instanceof A\StaticPropFetch
-                || $e instanceof A\Instanceof_) && is_string($e->class) && $this->lateNames) {
+                || $e instanceof A\Instanceof_) && is_string($e->class) && ($this->lateNames || $this->lateClasses)) {
             $e = $this->interpClassRef($e);
         }
         switch (true) {

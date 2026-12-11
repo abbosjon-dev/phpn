@@ -2052,10 +2052,16 @@ int phpn_cmp_slow(Value a, Value b) {
     }
     if (a.t == T_OBJECT && b.t == T_OBJECT) {
         if (a.o == b.o) return 0;
+        if (a.o->lazy || b.o->lazy) { a.o = phpn_lazy_full(a.o); b.o = phpn_lazy_full(b.o); if (a.o == b.o) return 0; }
         int dr;
         if (a.o->cls->n_ifaces && phpn_dt_compare(a, b, &dr)) return dr; /* DateTimeInterface: by instant */
         if (a.o->cls != b.o->cls) return 1;
         for (int i = 0; i < a.o->cls->n_props; i++) {
+            /* uninitialized typed properties: equal when both are, uncomparable (1) otherwise, as in PHP */
+            if (a.o->props[i].t == T_UNDEF || b.o->props[i].t == T_UNDEF) {
+                if (a.o->props[i].t != b.o->props[i].t) return 1;
+                continue;
+            }
             int r = phpn_cmp(a.o->props[i], b.o->props[i]);
             if (r) return r;
         }
@@ -2093,11 +2099,17 @@ bool phpn_loose_eq_slow(Value a, Value b) {
     }
     if (a.t == T_OBJECT && b.t == T_OBJECT) {
         if (a.o == b.o) return true;
+        if (a.o->lazy || b.o->lazy) { a.o = phpn_lazy_full(a.o); b.o = phpn_lazy_full(b.o); if (a.o == b.o) return true; }
         int dr;
         if (a.o->cls->n_ifaces && phpn_dt_compare(a, b, &dr)) return dr == 0; /* DateTimeInterface: by instant */
         if (a.o->cls != b.o->cls) return false;
-        for (int i = 0; i < a.o->cls->n_props; i++)
+        for (int i = 0; i < a.o->cls->n_props; i++) {
+            if (a.o->props[i].t == T_UNDEF || b.o->props[i].t == T_UNDEF) {
+                if (a.o->props[i].t != b.o->props[i].t) return false;
+                continue;
+            }
             if (!phpn_loose_eq(a.o->props[i], b.o->props[i])) return false;
+        }
         if (a.o->dyn || b.o->dyn) {
             if (!a.o->dyn || !b.o->dyn) return false;
             return arrays_loose_eq(a.o->dyn, b.o->dyn);
@@ -2161,7 +2173,7 @@ Value phpn_cast(Value v, int type) {
         if (v.t == T_ARRAY) return v;
         Value r = phpn_arr(8);
         if (v.t == T_OBJECT) {
-            PObj *o = v.o;
+            PObj *o = v.o->lazy ? phpn_lazy_peek(v.o) : v.o; /* not initialized; a proxy's real instance */
             for (int i = 0; i < o->cls->n_props; i++) {
                 const PPropInfo *p = &o->cls->props[i];
                 if (o->props[i].t == T_UNDEF) continue;
@@ -2279,7 +2291,7 @@ static PClass *rel_class(int kind, PClass *self, PObj *obj) {
 static PClass *caller_class(PObj **obj) {
     const PFrame *f = phpn_depth > 0 ? &phpn_frames[phpn_depth - 1] : NULL;
     *obj = f ? f->obj : NULL;
-    return f && f->fi && f->fi->cls ? phpn_class_lookup(f->fi->cls, strlen(f->fi->cls), false) : NULL;
+    return f && f->fi && f->fi->cls ? phpn_class_find(f->fi->cls, strlen(f->fi->cls)) : NULL;
 }
 
 /*
@@ -2537,6 +2549,12 @@ void phpn_var_dump(Value v, int level) {
     }
 }
 
+/* var_dump() of a lazy object: "lazy ghost " / "lazy proxy " before "object(", without initializing it */
+static void dump_lazy_prefix(PObj *o) {
+    if (o->lazy & OBJ_LAZY_PROXY) phpn_write("lazy proxy ", 11);
+    else if (o->lazy & OBJ_LAZY) phpn_write("lazy ghost ", 11);
+}
+
 static void phpn_var_dump_object(PObj *o, int level) {
     char b[64];
     switch (T_OBJECT) {
@@ -2544,6 +2562,17 @@ static void phpn_var_dump_object(PObj *o, int level) {
         PClass *c = o->cls;
         PArr *dbg;
         bool has_dbg = debug_info(o, &dbg);
+        if (o->lazy) dump_lazy_prefix(o);
+        if (!has_dbg && (o->lazy & OBJ_LAZY_INIT)) { /* an initialized proxy shows its real instance */
+            phpn_write("object(", 7); phpn_write(c->name, strlen(c->name));
+            phpn_write(b, (size_t)snprintf(b, sizeof b, ")#%u (1) {\n", o->id));
+            for (int k = 0; k < level + 1; k++) phpn_write(" ", 1);
+            phpn_write("[\"instance\"]=>\n", 15);
+            phpn_var_dump(phpn_obj_value(phpn_lazy_instance(o)), level + 2);
+            if (level > 1) for (int i = 0; i < level - 1; i++) phpn_write(" ", 1);
+            phpn_write("}\n", 2);
+            break;
+        }
         if (c->flags & CLS_ENUM) {
             Value nm = o->props[0];
             phpn_write("enum(", 5); phpn_write(c->name, strlen(c->name)); phpn_write("::", 2);
@@ -2636,6 +2665,13 @@ void phpn_print_r(Value v, int indent, Value *out) {
             outs(out, "\n");
         } else outs(out, " Object\n");
         if (!phpn_rec_enter(o)) { outs(out, " *RECURSION*"); return; }
+        if ((o->lazy & OBJ_LAZY_INIT) && !phpn_find_method(c, "__debugInfo", 11)) { /* an initialized proxy: its instance */
+            outsp(out, indent); outs(out, "(\n"); outsp(out, indent + 4); outs(out, "[instance] => ");
+            phpn_print_r(phpn_obj_value(phpn_lazy_instance(o)), indent + 8, out);
+            outs(out, "\n"); outsp(out, indent); outs(out, ")\n");
+            phpn_rec_leave(o);
+            return;
+        }
         print_r_object(o, indent, out);
         phpn_rec_leave(o);
         return;

@@ -3035,8 +3035,8 @@ PHPN_BUILTIN_REF(end) {
     return phpn_copy(phpn_deref(a->e[p - 1].val));
 }
 
-PHPN_BUILTIN(is_countable) { (void)self_; (void)argc; Value v = ARG(0); return phpn_bool(v.t == T_ARRAY || (v.t == T_OBJECT && phpn_find_method(v.o->cls, "count", 5) && phpn_class_lookup("Countable", 9, false) && phpn_instanceof_cls(v.o->cls, phpn_class_lookup("Countable", 9, false)))); }
-PHPN_BUILTIN(is_iterable) { (void)self_; (void)argc; Value v = ARG(0); PClass *t = v.t == T_OBJECT ? phpn_class_lookup("Traversable", 11, false) : NULL; return phpn_bool(v.t == T_ARRAY || (t && phpn_instanceof_cls(v.o->cls, t))); }
+PHPN_BUILTIN(is_countable) { (void)self_; (void)argc; Value v = ARG(0); return phpn_bool(v.t == T_ARRAY || (v.t == T_OBJECT && phpn_find_method(v.o->cls, "count", 5) && phpn_class_find("Countable", 9) && phpn_instanceof_cls(v.o->cls, phpn_class_find("Countable", 9)))); }
+PHPN_BUILTIN(is_iterable) { (void)self_; (void)argc; Value v = ARG(0); PClass *t = v.t == T_OBJECT ? phpn_class_find("Traversable", 11) : NULL; return phpn_bool(v.t == T_ARRAY || (t && phpn_instanceof_cls(v.o->cls, t))); }
 PHPN_BUILTIN(is_scalar) { (void)self_; (void)argc; uint32_t t = ARG(0).t; return phpn_bool(t == T_INT || t == T_FLOAT || t == T_STRING || t == T_BOOL); }
 
 /* settype($var, "int"): the variable is converted in place */
@@ -3381,8 +3381,8 @@ PHPN_BUILTIN(class_uses) {
     return r;
 }
 
-PHPN_BUILTIN(enum_exists) { (void)self_; (void)argc; Value n = S(ARG(0)); PClass *c = phpn_class_lookup(n.s->data, n.len, false); return phpn_bool(c && (c->flags & CLS_ENUM)); }
-PHPN_BUILTIN(trait_exists) { (void)self_; (void)argc; Value n = S(ARG(0)); PClass *c = phpn_class_lookup(n.s->data, n.len, false); return phpn_bool(c && (c->flags & CLS_TRAIT)); }
+PHPN_BUILTIN(enum_exists) { (void)self_; Value n = S(ARG(0)); PClass *c = argc > 1 && !phpn_truthy(ARG(1)) ? phpn_class_find(n.s->data, n.len) : phpn_class_lookup(n.s->data, n.len, false); return phpn_bool(c && (c->flags & CLS_ENUM)); }
+PHPN_BUILTIN(trait_exists) { (void)self_; Value n = S(ARG(0)); PClass *c = argc > 1 && !phpn_truthy(ARG(1)) ? phpn_class_find(n.s->data, n.len) : phpn_class_lookup(n.s->data, n.len, false); return phpn_bool(c && (c->flags & CLS_TRAIT)); }
 
 PHPN_BUILTIN(spl_object_hash) {
     (void)self_; (void)argc;
@@ -4056,8 +4056,8 @@ Value phpn_eval_dyn(Value code, PhpnScope *sc) {
             if (e->n_classes != k || e->skel_len != sk.len || memcmp(e->skel, sk.s->data, sk.len) != 0) continue;
             /* the same code declaring other class names: those names become aliases of the compiled classes */
             for (int q = 0; q < k; q++) {
-                PClass *cls = phpn_class_lookup(e->classes[q], strlen(e->classes[q]), false);
-                if (cls && !phpn_class_lookup(name[q], nlen[q], false)) phpn_class_alias_add(name[q], nlen[q], cls);
+                PClass *cls = phpn_class_find(e->classes[q], strlen(e->classes[q]));
+                if (cls && !phpn_class_find(name[q], nlen[q])) phpn_class_alias_add(name[q], nlen[q], cls);
             }
             return e->fn(sc);
         }

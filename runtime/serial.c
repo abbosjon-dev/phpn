@@ -99,14 +99,22 @@ static void ser_object(Ser *s, Value v) {
         return;
     }
     m = phpn_find_method(c, "__sleep", 7);
+    Value names = m ? m->fn(v, c, 0, NULL) : PHPN_NULL;
+    if (o->lazy) { /* a lazy object is initialized, unless ReflectionClass::SKIP_INITIALIZATION_ON_SERIALIZE */
+        PLazy *l = (o->lazy & OBJ_LAZY_INIT) ? NULL : phpn_lazy_info(o);
+        o = l && (l->options & 8) ? o : phpn_lazy_init(o);
+    }
     if (m) {
-        Value names = m->fn(v, c, 0, NULL);
         if (names.t != T_ARRAY) {
             warnf("serialize(): __sleep should return an array only containing the names of instance-variables to serialize");
             sputs(s, "N;");
             return;
         }
-        sputf(s, "O:%zu:\"%s\":%u:{", cl, c->name, names.a->count);
+        /* the names that are written: a declared property that is set, or a dynamic one; an uninitialized typed
+         * property is left out silently, anything else with a warning (PHP 8) */
+        uint32_t n_names = names.a->count, k = 0;
+        int *slots = phpn_alloc_atomic(sizeof(int) * (n_names ? n_names : 1));
+        uint32_t cnt = 0;
         FOREACH(names.a, e) {
             Value n = S(e->val);
             int found = -1;
@@ -114,21 +122,26 @@ static void ser_object(Ser *s, Value v) {
                 const PPropInfo *p = &c->props[i];
                 if (p->len == n.len && memcmp(p->name, n.s->data, n.len) == 0 && (p->vis != VIS_PRIVATE || p->decl == c || found < 0)) found = i;
             }
-            if (found >= 0 && o->props[found].t != T_UNDEF) {
-                ser_prop_key(s, &c->props[found]);
-                ser(s, o->props[found]);
-                continue;
-            }
-            Value *dv = o->dyn ? phpn_arr_lookup(o->dyn, n) : NULL;
-            if (dv) { sstr(s, n.s->data, n.len); ser(s, *dv); continue; }
-            if (found >= 0) {
+            int st = -3; /* -3 skip, -2 dynamic, >= 0 slot */
+            if (found >= 0 && o->props[found].t != T_UNDEF) st = found;
+            else if (o->dyn && phpn_arr_lookup(o->dyn, n)) st = -2;
+            else if (!(found >= 0 && c->props[found].type))
                 warnf("serialize(): \"%.*s\" returned as member variable from __sleep() but does not exist", (int)n.len, n.s->data);
-                continue;
+            slots[k++] = st;
+            if (st != -3) cnt++;
+        }
+        sputf(s, "O:%zu:\"%s\":%u:{", cl, c->name, cnt);
+        k = 0;
+        FOREACH(names.a, e) {
+            Value n = S(e->val);
+            int st = slots[k++];
+            if (st >= 0) {
+                ser_prop_key(s, &c->props[st]);
+                ser(s, o->props[st]);
+            } else if (st == -2) {
+                sstr(s, n.s->data, n.len);
+                ser(s, *phpn_arr_lookup(o->dyn, n));
             }
-            warnf("serialize(): \"%.*s\" returned as member variable from __sleep() but does not exist", (int)n.len, n.s->data);
-            sstr(s, n.s->data, n.len);
-            s->counter++;
-            sputs(s, "N;");
         }
         sput(s, "}", 1);
         return;
@@ -293,7 +306,7 @@ static bool uns_array_into(Uns *u, int64_t n, Value *arr, Value obj, PClass *cls
     return expect(u, '}');
 }
 
-static PClass *incomplete_class(void) { return phpn_class_lookup("__PHP_Incomplete_Class", 22, false); }
+static PClass *incomplete_class(void) { return phpn_class_find("__PHP_Incomplete_Class", 22); }
 
 static bool uns(Uns *u, Value *out) {
     if (u->p + 1 >= u->end) return false;

@@ -8,6 +8,18 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Added
 
+- Lazy objects (PHP 8.4): `ReflectionClass::newLazyGhost()`, `newLazyProxy()`, `resetAsLazyGhost()`,
+  `resetAsLazyProxy()`, `initializeLazyObject()`, `markLazyObjectAsInitialized()`, `isUninitializedLazyObject()` and
+  `getLazyInitializer()`, `ReflectionProperty::skipLazyInitialization()`, `setRawValueWithoutLazyInitialization()` and
+  `isLazy()`, with the `SKIP_INITIALIZATION_ON_SERIALIZE` and `SKIP_DESTRUCTOR` options. Proxies forward to their real
+  instance; `var_dump()`, `serialize()`, `json_encode()`, comparisons and clones follow PHP.
+- `spl_autoload_register()`, `spl_autoload_unregister()`, `spl_autoload_functions()`, `spl_autoload_call()`, and the
+  `$autoload` argument of `class_exists()`, `interface_exists()`, `trait_exists()` and `enum_exists()`: loaders run in
+  order for class names that are unknown at compile time (`new $name`, eval'd code, classes an autoloader `eval()`s).
+- `class_alias()`, resolved at compile time for constant arguments (aliases work for `new`, `instanceof`, static calls,
+  type declarations and `extends`), at run time otherwise.
+- `get_mangled_object_vars()`; `#[\AllowDynamicProperties]` turns off the dynamic property deprecation.
+
 #### Example app: blog (`examples/blog`)
 
 - Image uploads in the post editor: `POST /admin/uploads` (multipart/form-data, CSRF protected), with the Markdown
@@ -29,6 +41,11 @@ All notable changes to phpn are documented in this file. The format is based on
 - `tests/blog.php` covers the three features, including the RFC 6238 test vectors and malicious uploads;
   `tests/blog-docker.sh` uploads an image in the container and checks that it survives a restart and a new
   container on the same volume.
+
+### Fixed
+
+- Comparing objects with uninitialized typed properties; `__sleep()` naming an uninitialized property (skipped) or a
+  missing one (warning).
 
 ## [0.1.0] - 2026-12-09
 

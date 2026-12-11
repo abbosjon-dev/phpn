@@ -20,7 +20,7 @@ class ReflectionClass implements Stringable
         if (!class_exists($n) && !interface_exists($n) && !trait_exists($n)) {
             throw new ReflectionException("Class \"$n\" does not exist", -1);
         }
-        $this->name = $n;
+        $this->name = __class_name($n) ?? $n; // the class's own name (not an alias, in the case it was declared)
     }
 
     public function getName(): string
@@ -193,6 +193,80 @@ class ReflectionClass implements Stringable
         return $out;
     }
 
+    /* ---- lazy objects (PHP 8.4; runtime/lazy.c) ---- */
+
+    public const SKIP_INITIALIZATION_ON_SERIALIZE = 8;
+    public const SKIP_DESTRUCTOR = 16;
+
+    private function lazyOptions(int $options, string $fn, int $argn, bool $reset): void
+    {
+        if ($options & ~($reset ? 24 : 8)) {
+            if (!$reset && !($options & ~24)) {
+                throw new ReflectionException("ReflectionClass::$fn(): Argument #$argn (\$options) does not accept ReflectionClass::SKIP_DESTRUCTOR");
+            }
+            throw new ReflectionException("ReflectionClass::$fn(): Argument #$argn (\$options) contains invalid flags");
+        }
+    }
+
+    private function lazyReset(object $object, callable $initializer, int $options, string $fn, bool $proxy): void
+    {
+        $this->lazyOptions($options, $fn, 3, true);
+        if (!$object instanceof $this->name) {
+            throw new TypeError("ReflectionClass::$fn(): Argument #1 (\$object) must be of type {$this->name}, " . get_debug_type($object) . ' given');
+        }
+        $state = __lazy_state($object);
+        if ($state === 1 || $state === 2) {
+            throw new ReflectionException('Object is already lazy');
+        }
+        if (!($options & self::SKIP_DESTRUCTOR) && $state === 0 && method_exists($object, '__destruct')) {
+            $object->__destruct();
+        }
+        __lazy_make($object, $initializer, $options, $proxy, $this->name);
+    }
+
+    public function newLazyGhost(callable $initializer, int $options = 0): object
+    {
+        $this->lazyOptions($options, 'newLazyGhost', 2, false);
+        return __lazy_make($this->name, $initializer, $options, false, $this->name);
+    }
+
+    public function newLazyProxy(callable $factory, int $options = 0): object
+    {
+        $this->lazyOptions($options, 'newLazyProxy', 2, false);
+        return __lazy_make($this->name, $factory, $options, true, $this->name);
+    }
+
+    public function resetAsLazyGhost(object $object, callable $initializer, int $options = 0): void
+    {
+        $this->lazyReset($object, $initializer, $options, 'resetAsLazyGhost', false);
+    }
+
+    public function resetAsLazyProxy(object $object, callable $factory, int $options = 0): void
+    {
+        $this->lazyReset($object, $factory, $options, 'resetAsLazyProxy', true);
+    }
+
+    public function initializeLazyObject(object $object): object
+    {
+        return __lazy_init($object, false);
+    }
+
+    public function markLazyObjectAsInitialized(object $object): object
+    {
+        return __lazy_init($object, true);
+    }
+
+    public function isUninitializedLazyObject(object $object): bool
+    {
+        $state = __lazy_state($object);
+        return $state === 1 || $state === 2;
+    }
+
+    public function getLazyInitializer(object $object): ?callable
+    {
+        return __lazy_initializer($object);
+    }
+
     public function newInstance(mixed ...$args): object
     {
         $c = $this->name;
@@ -252,6 +326,19 @@ class ReflectionProperty implements Stringable
         $this->class = is_object($class) ? get_class($class) : ltrim($class, '\\');
         if (!property_exists($this->object ?? $this->class, $property)) {
             throw new ReflectionException("Property {$this->class}::\$$property does not exist");
+        }
+        if (property_exists($this->class, $property)) {
+            // a declared property: as the class sees it (a private property of a parent class is not one of its own)
+            $found = false;
+            foreach (__class_members($this->class)['props'] ?? [] as [$n, $vis, $static, $decl]) {
+                if ($n === $property) {
+                    [$found, $this->vis, $this->static, $this->class] = [true, $vis, $static, $decl];
+                    break;
+                }
+            }
+            if (!$found) {
+                throw new ReflectionException("Property {$this->class}::\$$property does not exist");
+            }
         }
         $this->name = $property;
     }
@@ -322,6 +409,50 @@ class ReflectionProperty implements Stringable
 
     public function setAccessible(bool $accessible): void
     {
+    }
+
+    /** lazy objects (PHP 8.4): the property is not initialized by the initializer; it gets its default value */
+    public function skipLazyInitialization(object $object): void
+    {
+        $this->lazyProp($object, 'skipLazyInitialization', 0, null);
+    }
+
+    public function setRawValueWithoutLazyInitialization(object $object, mixed $value): void
+    {
+        $this->lazyProp($object, 'setRawValueWithoutLazyInitialization', 1, $value);
+    }
+
+    public function isLazy(object $object): bool
+    {
+        return !$this->isStaticProp() && __lazy_prop($object, $this->class, $this->name, 2, null) === 1;
+    }
+
+    private function isStaticProp(): bool
+    {
+        if ($this->static) {
+            return true;
+        }
+        foreach (__class_members($this->class)['props'] ?? [] as [$n, , $static]) {
+            if ($n === $this->name) {
+                return $static;
+            }
+        }
+        return false;
+    }
+
+    private function lazyProp(object $object, string $fn, int $op, mixed $value): void
+    {
+        $what = "{$this->class}::\${$this->name}";
+        if ($this->isStaticProp()) {
+            throw new ReflectionException("Cannot use $fn() on static property $what");
+        }
+        $r = __lazy_prop($object, $this->class, $this->name, $op, $value);
+        if ($r === -1) {
+            throw new ReflectionException("Cannot use $fn() on dynamic property $what");
+        }
+        if ($r === -2) {
+            throw new ReflectionException("Cannot use $fn() on virtual property $what");
+        }
     }
 
     public function __toString(): string
@@ -739,6 +870,50 @@ class ReflectionMethod extends ReflectionFunctionAbstract
 
     public function setAccessible(bool $accessible): void
     {
+    }
+
+    /** lazy objects (PHP 8.4): the property is not initialized by the initializer; it gets its default value */
+    public function skipLazyInitialization(object $object): void
+    {
+        $this->lazyProp($object, 'skipLazyInitialization', 0, null);
+    }
+
+    public function setRawValueWithoutLazyInitialization(object $object, mixed $value): void
+    {
+        $this->lazyProp($object, 'setRawValueWithoutLazyInitialization', 1, $value);
+    }
+
+    public function isLazy(object $object): bool
+    {
+        return !$this->isStaticProp() && __lazy_prop($object, $this->class, $this->name, 2, null) === 1;
+    }
+
+    private function isStaticProp(): bool
+    {
+        if ($this->static) {
+            return true;
+        }
+        foreach (__class_members($this->class)['props'] ?? [] as [$n, , $static]) {
+            if ($n === $this->name) {
+                return $static;
+            }
+        }
+        return false;
+    }
+
+    private function lazyProp(object $object, string $fn, int $op, mixed $value): void
+    {
+        $what = "{$this->class}::\${$this->name}";
+        if ($this->isStaticProp()) {
+            throw new ReflectionException("Cannot use $fn() on static property $what");
+        }
+        $r = __lazy_prop($object, $this->class, $this->name, $op, $value);
+        if ($r === -1) {
+            throw new ReflectionException("Cannot use $fn() on dynamic property $what");
+        }
+        if ($r === -2) {
+            throw new ReflectionException("Cannot use $fn() on virtual property $what");
+        }
     }
 
     /**

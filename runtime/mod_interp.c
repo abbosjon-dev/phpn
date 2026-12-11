@@ -576,7 +576,7 @@ static const PType *build_type(Value type, PClass *self, bool null_default) {
         else if (!strcasecmp(p, "object")) mask |= TY_OBJECT | TY_CLOSURE;
         else if (!strcasecmp(p, "iterable")) {
             mask |= TY_ARRAY;
-            if (ncls < 8) cls[ncls++] = phpn_class_lookup("Traversable", 11, false);
+            if (ncls < 8) cls[ncls++] = phpn_class_find("Traversable", 11);
         } else if (!strcasecmp(p, "closure")) mask |= TY_CLOSURE;
         else if (!strcasecmp(p, "self") || !strcasecmp(p, "static")) {
             if (!self) return NULL;
@@ -587,7 +587,7 @@ static const PType *build_type(Value type, PClass *self, bool null_default) {
         } else if (!strcasecmp(p, "never")) {
             mask |= TY_MIXED;
         } else {
-            PClass *c = phpn_class_lookup(p, strlen(p), false);
+            PClass *c = phpn_class_find(p, strlen(p));
             if (!c) return NULL; /* unknown class: not checked */
             if (ncls < 8) cls[ncls++] = c;
         }
@@ -1534,7 +1534,7 @@ static bool instance_of(Frame *f, Value v, Value cref) {
     if (cref.t == T_STRING) {
         PClass *c;
         if (seqi(cref, "self") || seqi(cref, "static") || seqi(cref, "parent")) c = class_named(f, cref);
-        else c = phpn_class_lookup(cref.s->data, cref.len, false);
+        else c = phpn_class_find(cref.s->data, cref.len);
         if (!c) return false;
         if (v.t == T_CLOSURE) return strcasecmp(c->name, "Closure") == 0;
         return phpn_instanceof(v, c);
@@ -1542,7 +1542,7 @@ static bool instance_of(Frame *f, Value v, Value cref) {
     Value cv = ev(f, cref);
     PClass *c;
     if (cv.t == T_OBJECT) c = cv.o->cls;
-    else if (cv.t == T_STRING) c = phpn_class_lookup(cv.s->data, cv.len, false);
+    else if (cv.t == T_STRING) c = phpn_class_find(cv.s->data, cv.len);
     else err(&cls_Error, "Class name must be a valid object or a string");
     return c && phpn_instanceof(v, c);
 }
@@ -2199,7 +2199,7 @@ static void run_finally(Frame *f, Value fin) {
 
 static bool catch_matches(Value types, Value ex) {
     EACH(types, t) {
-        PClass *c = phpn_class_lookup(t.s->data, t.len, false);
+        PClass *c = phpn_class_find(t.s->data, t.len);
         if (c && phpn_instanceof(ex, c)) return true;
     }
     return false;
@@ -5794,7 +5794,7 @@ static PClass *declare_class(Frame *f, Value decl) {
     if (dflags & 32) err(&cls_Error, "eval(): enums are not supported by the interpreter (%s)", cstr(name));
     const char *cname = name.len > 0 && memchr(name.s->data, 0, name.len) ? cdup(name.s->data, strlen(name.s->data)) : cstr(name);
     size_t cnlen = strlen(cname);
-    if (phpn_class_lookup(cname, cnlen, false)) err(&cls_Error, "Cannot declare class %s, because the name is already in use", cname);
+    if (phpn_class_find(cname, cnlen)) err(&cls_Error, "Cannot declare class %s, because the name is already in use", cname);
     IClass *ic = phpn_alloc(sizeof(IClass));
     keep_alive(ic);
     PClass *c = &ic->cls;
@@ -6004,11 +6004,11 @@ static void hoist(Frame *f, Value stmts) {
         if (kind(s2) != K_ClassDecl || side_get(s2, TAG_DECLARED)) continue;
         bool ready = true;
         Value parent = FLD(s2, ClassDecl, parent);
-        if (parent.t == T_STRING && !phpn_class_lookup(parent.s->data, parent.len, false)) ready = false;
-        EACH(FLD(s2, ClassDecl, interfaces), in) if (!phpn_class_lookup(in.s->data, in.len, false)) ready = false;
-        EACH(FLD(s2, ClassDecl, traits), tn) if (!phpn_class_lookup(tn.s->data, tn.len, false)) ready = false;
+        if (parent.t == T_STRING && !phpn_class_find(parent.s->data, parent.len)) ready = false;
+        EACH(FLD(s2, ClassDecl, interfaces), in) if (!phpn_class_find(in.s->data, in.len)) ready = false;
+        EACH(FLD(s2, ClassDecl, traits), tn) if (!phpn_class_find(tn.s->data, tn.len)) ready = false;
         Value name = FLD(s2, ClassDecl, name);
-        if (ready && !phpn_class_lookup(name.s->data, name.len, false)) declare_class(f, s2);
+        if (ready && !phpn_class_find(name.s->data, name.len)) declare_class(f, s2);
     }
 }
 
@@ -6114,12 +6114,12 @@ void phpn_interp_init(void) {
     for (int k = 1; k < K_COUNT; k++) {
         char nm[64];
         snprintf(nm, sizeof nm, "Phpn\\Ast\\%s", kind_names[k]);
-        PClass *c = phpn_class_lookup(nm, strlen(nm), false);
+        PClass *c = phpn_class_find(nm, strlen(nm));
         if (!c) phpn_fatal("eval() interpreter: class %s is missing", nm);
         kind_cls[k] = c;
         c->flags |= k << KIND_SHIFT;
     }
-    PClass *node = phpn_class_lookup("Phpn\\Ast\\Node", 13, false);
+    PClass *node = phpn_class_find("Phpn\\Ast\\Node", 13);
     F_line = -1;
     for (int i = 0; node && i < node->n_props; i++) if (!strcmp(node->props[i].name, "line")) F_line = i;
 #define X(c, f)                                                                                                        \

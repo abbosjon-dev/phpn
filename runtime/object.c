@@ -127,6 +127,31 @@ void phpn_class_alias_add(const char *name, size_t len, PClass *cls) {
     n_class_aliases++;
 }
 
+static PClass *class_find(const char *name, size_t len);
+
+/* class_alias($class, $alias, $autoload = true): another name for a class (aliases with names known at build time
+ * are resolved by the compiler as well, see CodeGen::classAliases()) */
+PHPN_BUILTIN(class_alias) {
+    (void)self_;
+    Value cn = argv[0].t == T_STRING ? argv[0] : phpn_to_str(argv[0]);
+    Value an = argv[1].t == T_STRING ? argv[1] : phpn_to_str(argv[1]);
+    bool load = argc < 3 || phpn_truthy(argv[2]);
+    PClass *c = load ? phpn_class_lookup(cn.s->data, cn.len, false) : phpn_class_find(cn.s->data, cn.len);
+    if (!c) {
+        phpn_warn("Class \"%.*s\" not found", (int)cn.len, cn.s->data);
+        return phpn_bool(false);
+    }
+    const char *a = an.s->data;
+    size_t alen = an.len;
+    if (alen && *a == '\\') { a++; alen--; }
+    if (class_find(a, alen)) {
+        phpn_warn("Cannot redeclare class %.*s", (int)alen, a);
+        return phpn_bool(false);
+    }
+    phpn_class_alias_add(a, alen, c);
+    return phpn_bool(true);
+}
+
 /* lookup caches: direct-mapped, one pointer per slot (written and read whole, so threads see an old or a new entry),
    verified by name on every hit; only found entries are stored */
 #define LOOKUP_CACHE 4096
@@ -138,8 +163,8 @@ static inline uint32_t name_hash_ci(const char *s, size_t len, uint32_t h) {
     return h;
 }
 
-PClass *phpn_class_lookup(const char *name, size_t len, bool fatal) {
-    if (len && name[0] == '\\') { name++; len--; }
+/* the classes compiled into the program, and those declared at run time (aliases, eval()'d classes) */
+static PClass *class_find(const char *name, size_t len) {
     uint32_t slot = name_hash_ci(name, len, 2166136261u) & (LOOKUP_CACHE - 1);
     PClass *hit = __atomic_load_n(&class_cache[slot], __ATOMIC_RELAXED);
     if (hit && strncasecmp(hit->name, name, len) == 0 && hit->name[len] == 0) return hit;
@@ -153,8 +178,174 @@ PClass *phpn_class_lookup(const char *name, size_t len, bool fatal) {
     }
     for (int i = 0; i < n_class_aliases; i++)
         if (class_aliases[i].len == len && strncasecmp(class_aliases[i].name, name, len) == 0) return class_aliases[i].cls;
-    if (fatal) phpn_throwf(&cls_Error, "Class \"%.*s\" not found", (int)len, name);
     return NULL;
+}
+
+/* ---- spl_autoload_register(): the loaders run, in order, for a class name that is not known (classes are
+ * resolved at compile time; this covers names made at run time: new $name, class_exists(), eval()'d code) ---- */
+static Value autoloaders; /* list of callables (T_NULL: none registered yet) */
+static struct { const char *name; size_t len; } autoloading[64];
+static int n_autoloading;
+
+static bool valid_class_name(const char *s, size_t n) {
+    if (!n) return false;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ch = (unsigned char)s[i];
+        if (!(ch == '_' || ch == '\\' || ch >= 0x80 || (ch >= '0' && ch <= '9') || ((ch | 0x20) >= 'a' && (ch | 0x20) <= 'z'))) return false;
+    }
+    return true;
+}
+
+static PClass *autoload(const char *name, size_t len) {
+    if (autoloaders.t != T_ARRAY || !autoloaders.a->count || !valid_class_name(name, len)) return NULL;
+    for (int i = 0; i < n_autoloading; i++) /* a loader that needs the class it is loading: not again */
+        if (autoloading[i].len == len && strncasecmp(autoloading[i].name, name, len) == 0) return NULL;
+    if (n_autoloading >= 64) return NULL;
+    Value nm = phpn_str(name, len);
+    autoloading[n_autoloading].name = nm.s->data;
+    autoloading[n_autoloading].len = len;
+    n_autoloading++;
+    PArr *loaders = autoloaders.a;
+    loaders->rc++; /* a loader may (un)register loaders: the list as it was */
+    PClass *c = NULL;
+    PTry tr;
+    PHPN_TRY(tr);
+    if (PHPN_SETJMP(tr.jb) == 0) {
+        for (uint32_t i = 0; i < loaders->used && !c; i++) {
+            if (loaders->e[i].key.t == T_UNDEF) continue;
+            Value arg = nm;
+            phpn_call_value(loaders->e[i].val, 1, &arg);
+            c = class_find(name, len);
+        }
+        phpn_try_top = tr.prev;
+    } else {
+        phpn_try_top = tr.prev;
+        loaders->rc--;
+        n_autoloading--;
+        phpn_throw(phpn_exception);
+    }
+    loaders->rc--;
+    n_autoloading--;
+    return c;
+}
+
+PClass *phpn_class_find(const char *name, size_t len) {
+    if (len && name[0] == '\\') { name++; len--; }
+    return class_find(name, len);
+}
+
+PClass *phpn_class_lookup(const char *name, size_t len, bool fatal) {
+    if (len && name[0] == '\\') { name++; len--; }
+    PClass *c = class_find(name, len);
+    if (!c && autoloaders.t == T_ARRAY) c = autoload(name, len);
+    if (!c && fatal) phpn_throwf(&cls_Error, "Class \"%.*s\" not found", (int)len, name);
+    return c;
+}
+
+/* two callables that name the same function or method (spl_autoload_register() keeps one of each) */
+static bool same_callable(Value a, Value b) {
+    if (a.t == T_STRING && b.t == T_STRING) {
+        const char *x = a.s->data, *y = b.s->data;
+        size_t xn = a.len, yn = b.len;
+        if (xn && *x == '\\') { x++; xn--; }
+        if (yn && *y == '\\') { y++; yn--; }
+        return xn == yn && strncasecmp(x, y, xn) == 0;
+    }
+    if (a.t == T_ARRAY && b.t == T_ARRAY && a.a->count == 2 && b.a->count == 2) {
+        Value *a0 = phpn_arr_lookup(a.a, phpn_int(0)), *a1 = phpn_arr_lookup(a.a, phpn_int(1));
+        Value *b0 = phpn_arr_lookup(b.a, phpn_int(0)), *b1 = phpn_arr_lookup(b.a, phpn_int(1));
+        if (!a0 || !a1 || !b0 || !b1) return false;
+        Value x0 = phpn_deref(*a0), y0 = phpn_deref(*b0);
+        bool same0 = (x0.t == T_OBJECT && y0.t == T_OBJECT && x0.o == y0.o) || (x0.t == T_STRING && y0.t == T_STRING && same_callable(x0, y0));
+        return same0 && same_callable(phpn_deref(*a1), phpn_deref(*b1));
+    }
+    if (a.t == T_CLOSURE && b.t == T_CLOSURE) return a.c == b.c;
+    if (a.t == T_OBJECT && b.t == T_OBJECT) return a.o == b.o;
+    return false;
+}
+
+static bool autoload_find(Value f, uint32_t *at) {
+    if (autoloaders.t != T_ARRAY) return false;
+    PArr *a = autoloaders.a;
+    for (uint32_t i = 0; i < a->used; i++)
+        if (a->e[i].key.t != T_UNDEF && same_callable(a->e[i].val, f)) { *at = i; return true; }
+    return false;
+}
+
+PHPN_BUILTIN(spl_autoload_register) {
+    (void)self_;
+    Value f = argc > 0 ? argv[0] : PHPN_NULL;
+    if (f.t == T_NULL) f = phpn_str_cstr("spl_autoload");
+    else if (!phpn_is_callable_value(f)) {
+        if (f.t == T_STRING && !memmem(f.s->data, f.len, "::", 2))
+            phpn_throwf(&cls_TypeError, "spl_autoload_register(): Argument #1 ($callback) must be a valid callback or null, function \"%.*s\" "
+                        "not found or invalid function name", (int)f.len, f.s->data);
+        phpn_throwf(&cls_TypeError, "spl_autoload_register(): Argument #1 ($callback) must be a valid callback or null, no array or string given");
+    }
+    if (argc > 1 && !phpn_truthy(argv[1]))
+        phpn_error(8, "spl_autoload_register(): Argument #2 ($do_throw) has been ignored, spl_autoload_register() will always throw");
+    bool prepend = argc > 2 && phpn_truthy(argv[2]);
+    if (autoloaders.t != T_ARRAY) {
+        static bool rooted;
+        if (!rooted) { phpn_gc_add_root(&autoloaders, sizeof(Value)); rooted = true; }
+        autoloaders = phpn_arr(4);
+    }
+    uint32_t at;
+    if (autoload_find(f, &at)) return phpn_bool(true);
+    phpn_sep(&autoloaders);
+    Value nl = phpn_arr(autoloaders.a->count + 1);
+    if (prepend) phpn_arr_push(nl.a, phpn_copy(f));
+    for (uint32_t i = 0; i < autoloaders.a->used; i++)
+        if (autoloaders.a->e[i].key.t != T_UNDEF) phpn_arr_push(nl.a, autoloaders.a->e[i].val);
+    if (!prepend) phpn_arr_push(nl.a, phpn_copy(f));
+    autoloaders = nl;
+    return phpn_bool(true);
+}
+
+PHPN_BUILTIN(spl_autoload_unregister) {
+    (void)self_; (void)argc;
+    uint32_t at;
+    if (!autoload_find(argv[0], &at)) return phpn_bool(false);
+    Value nl = phpn_arr(autoloaders.a->count);
+    for (uint32_t i = 0; i < autoloaders.a->used; i++)
+        if (i != at && autoloaders.a->e[i].key.t != T_UNDEF) phpn_arr_push(nl.a, autoloaders.a->e[i].val);
+    autoloaders = nl;
+    return phpn_bool(true);
+}
+
+PHPN_BUILTIN(spl_autoload_functions) {
+    (void)self_; (void)argc; (void)argv;
+    if (autoloaders.t != T_ARRAY) return phpn_arr(0);
+    return phpn_copy(autoloaders);
+}
+
+PHPN_BUILTIN(spl_autoload_call) {
+    (void)self_; (void)argc;
+    Value n = argv[0].t == T_STRING ? argv[0] : phpn_to_str(argv[0]);
+    const char *s = n.s->data;
+    size_t len = n.len;
+    if (len && *s == '\\') { s++; len--; }
+    if (!class_find(s, len)) autoload(s, len);
+    return PHPN_NULL;
+}
+
+/* the default loader (spl_autoload_register() without a callback): PHP includes <class>.inc / <class>.php from the
+ * include path; a compiled program has its classes already, so it finds nothing */
+static Value autoload_exts;
+PHPN_BUILTIN(spl_autoload) { (void)self_; (void)argc; (void)argv; return PHPN_NULL; }
+PHPN_BUILTIN(spl_autoload_extensions) {
+    (void)self_;
+    if (autoload_exts.t != T_STRING) { phpn_gc_add_root(&autoload_exts, sizeof(Value)); autoload_exts = phpn_str_cstr(".inc,.php"); }
+    if (argc > 0 && argv[0].t != T_NULL) autoload_exts = argv[0].t == T_STRING ? argv[0] : phpn_to_str(argv[0]);
+    return autoload_exts;
+}
+
+bool phpn_instanceof_value(Value v, Value cls) {
+    if (v.t != T_OBJECT) return false;
+    if (cls.t == T_OBJECT) return phpn_instanceof_cls(v.o->cls, cls.o->cls);
+    if (cls.t != T_STRING) phpn_throwf(&cls_Error, "Class name must be a valid object or a string");
+    PClass *c = phpn_class_find(cls.s->data, cls.len);
+    return c && phpn_instanceof_cls(v.o->cls, c);
 }
 
 PClass *phpn_class_of_value(Value v) {
@@ -230,6 +421,10 @@ Value phpn_clone(Value v) {
     if (v.t != T_OBJECT)
         phpn_throwf(&cls_TypeError, "clone(): Argument #1 ($object) must be of type object, %s given", phpn_value_name(v));
     PObj *src = v.o;
+    if (__builtin_expect(src->lazy != 0, 0)) {
+        Value r;
+        if (phpn_lazy_clone(src, &r)) return r;
+    }
     PClass *c = src->cls;
     if (c->flags & CLS_ENUM || c == &cls_Generator) phpn_throwf(&cls_Error, "Trying to clone an uncloneable object of class %s", c->name);
     PObj *o = phpn_alloc(sizeof(PObj) + sizeof(Value) * (size_t)c->n_props);
@@ -326,6 +521,45 @@ static int lookup_slot(PObj *o, const char *name, uint32_t len, PPropCache *cach
     return slot;
 }
 
+static bool hook_active(PObj *o, const PPropInfo *p);
+
+/* the object a property access on a lazy object works on. An uninitialized object is initialized for a lazy
+ * property, or for a name it does not declare that no magic method handles; a property that is not lazy (skipped,
+ * set without initialization) and a hooked one (its hook runs first) are accessed as they are. An initialized proxy
+ * forwards everything to its real instance. */
+Value phpn_lazy_target(Value obj, const char *name, uint32_t len, PClass *scope, int kind) {
+    PObj *o = obj.o;
+    if (!(o->lazy & OBJ_LAZY) || (o->lazy & OBJ_LAZY_RUNNING)) {
+        if (o->lazy & OBJ_LAZY_INIT) {
+            PObj *t = phpn_lazy_init(o);
+            if (t != o) {
+                Value tv = phpn_obj_value(t);
+                return t->lazy ? phpn_lazy_target(tv, name, len, scope, kind) : tv;
+            }
+        }
+        return obj;
+    }
+    PLazy *l = phpn_lazy_info(o);
+    if (!l) return obj;
+    int denied;
+    int slot = find_prop(o->cls, name, len, scope, &denied);
+    if (slot == -2) slot = denied;
+    if (slot >= 0) {
+        const PPropInfo *p = &o->cls->props[slot];
+        if (!l->lazy[slot]) return obj;
+        if ((p->pflags & PF_HOOKED) && !hook_active(o, p)) return obj;
+    } else {
+        static const char *const magic[] = {"__get", "__set", "__isset", "__unset"};
+        const char *m = magic[kind & 3];
+        if (phpn_find_method(o->cls, m, strlen(m)) && !guard_active(o, name, len, kind & 3)) return obj;
+    }
+    PObj *t = phpn_lazy_init(o);
+    return phpn_obj_value(t);
+}
+
+#define LAZY_FIX(obj, name, len, scope, kind) \
+    do { if ((obj).t == T_OBJECT && __builtin_expect((obj).o->lazy != 0, 0)) (obj) = phpn_lazy_target(obj, name, len, scope, kind); } while (0)
+
 static Value non_object_read(Value obj, const char *name, uint32_t len, bool quiet) {
     if (!quiet) phpn_warn("Attempt to read property \"%.*s\" on %s", (int)len, name, phpn_value_name(obj));
     return PHPN_NULL;
@@ -358,6 +592,7 @@ static Value hooked_get(Value obj, int slot, bool *raw) {
 
 static Value prop_get(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, bool quiet) {
     if (obj.t != T_OBJECT) return non_object_read(obj, name, len, quiet);
+    LAZY_FIX(obj, name, len, scope, 0);
     PObj *o = obj.o;
     int slot;
     if (!phpn_pc_get(cache, o->cls, &slot)) {
@@ -458,7 +693,7 @@ static Value *prop_w(Value obj, const char *name, uint32_t len, PPropCache *cach
         return &o->props[slot];
     }
     Value key = phpn_key_norm(phpn_str(name, len));
-    if (o->cls != &cls_stdClass && (!o->dyn || !phpn_arr_lookup(o->dyn, key))) {
+    if (o->cls != &cls_stdClass && !(o->cls->flags & CLS_ALLOW_DYN) && (!o->dyn || !phpn_arr_lookup(o->dyn, key))) {
         char m[512];
         snprintf(m, sizeof m, "Creation of dynamic property %s::$%.*s is deprecated", o->cls->name, (int)len, name);
         phpn_error(8192, m);
@@ -514,6 +749,7 @@ static Value *magic_get_w(PObj *o, const char *name, uint32_t len) {
 }
 
 Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
+    LAZY_FIX(obj, name, len, scope, 0);
     if (obj.t == T_OBJECT) {
         PObj *o = obj.o;
         int slot;
@@ -531,6 +767,7 @@ Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache,
 
 /* $o->p += 1, $o->p++, $o->p .= 's': a read, then a direct write (hooked properties are compiled as get + assign) */
 Value *phpn_prop_rw(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
+    LAZY_FIX(obj, name, len, scope, 0);
     if (obj.t == T_OBJECT) {
         int denied, slot;
         if (!phpn_pc_get(cache, obj.o->cls, &slot)) slot = find_prop(obj.o->cls, name, len, scope, &denied);
@@ -546,6 +783,7 @@ Value *phpn_prop_rw(Value obj, const char *name, uint32_t len, PPropCache *cache
 }
 
 Value phpn_prop_assign(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, Value v) {
+    LAZY_FIX(obj, name, len, scope, 1);
     if (obj.t == T_OBJECT) {
         int denied, slot;
         if (!phpn_pc_get(cache, obj.o->cls, &slot)) slot = find_prop(obj.o->cls, name, len, scope, &denied);
@@ -579,6 +817,7 @@ Value phpn_prop_assign(Value obj, const char *name, uint32_t len, PPropCache *ca
 
 bool phpn_prop_isset(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
     if (obj.t != T_OBJECT) return false;
+    LAZY_FIX(obj, name, len, scope, 2);
     PObj *o = obj.o;
     int denied;
     int slot = find_prop(o->cls, name, len, scope, &denied);
@@ -601,6 +840,7 @@ bool phpn_prop_isset(Value obj, const char *name, uint32_t len, PPropCache *cach
 /* array_column's read of an object row: a property that exists (null included) seen from outside the class, or what
  * __get gives when __isset says it exists; false when there is none */
 bool phpn_prop_column(Value obj, const char *name, uint32_t len, Value *out) {
+    LAZY_FIX(obj, name, len, NULL, 2);
     PObj *o = obj.o;
     int denied;
     int slot = find_prop(o->cls, name, len, NULL, &denied);
@@ -626,6 +866,7 @@ bool phpn_prop_column(Value obj, const char *name, uint32_t len, Value *out) {
 
 void phpn_prop_unset(Value obj, const char *name, uint32_t len, PClass *scope) {
     if (obj.t != T_OBJECT) return;
+    LAZY_FIX(obj, name, len, scope, 3);
     PObj *o = obj.o;
     int denied;
     int slot = find_prop(o->cls, name, len, scope, &denied);
@@ -651,6 +892,7 @@ void phpn_prop_unset(Value obj, const char *name, uint32_t len, PClass *scope) {
 /* Iterate over the properties visible from scope (foreach, get_object_vars: get hooks are called, virtual properties
  * without one are skipped), or over all of them (raw values; virtual properties have none) */
 void phpn_obj_props_each(Value obj, PClass *scope, bool all, void (*cb)(void *ctx, Value key, Value val, int vis, PClass *decl), void *ctx) {
+    if (obj.o->lazy) obj = phpn_obj_value(all ? phpn_lazy_peek(obj.o) : phpn_lazy_init(obj.o));
     PObj *o = obj.o;
     PClass *c = o->cls;
     for (int i = 0; i < c->n_props; i++) {
