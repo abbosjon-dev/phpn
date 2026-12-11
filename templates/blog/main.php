@@ -1,20 +1,13 @@
 <?php
-// __APP_TITLE__ — reader app for the blog's JSON API.  phpn run  |  phpn build --target web -o dist/index.html  |  phpn apk
-// Start the server first: phpn run server.php (the app reads http://127.0.0.1:8080, or BLOG_SERVER)
 
-use App\Stores\BlogStore;
-use Phpn\App;
+// __APP_TITLE__ — a blog compiled by phpn into one native binary.
+//
+//   phpn build            # -> ./__APP_NAME__
+//   ./__APP_NAME__        # migrates blog.db, creates the first admin, serves http://127.0.0.1:8080
+//   ./__APP_NAME__ help   # the other commands
+//
+// Code: src/ (namespace App), HTML: templates/, CSS: public/, texts: lang/*.json. See README.md.
 
-$app = new App(
-    title: '__APP_TITLE__',
-    width: 420,
-    height: 760,
-    theme: Theme(primary: '#0F766E', radius: 12),
-);
+declare(strict_types=1);
 
-$app->provide(new BlogStore());
-
-$app->route('/', 'pages/Home');
-$app->route('/post/{slug}', 'pages/Post');
-
-$app->run();
+exit(App\Cli::main($argv));

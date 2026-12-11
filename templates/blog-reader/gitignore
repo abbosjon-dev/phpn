@@ -1,0 +1,7 @@
+/build/
+/vendor/
+/dist/
+*.db
+*.apk
+*.aab
+.env

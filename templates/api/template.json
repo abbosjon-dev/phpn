@@ -6,5 +6,9 @@
         "curl localhost:8080/api/projects",
         "curl -H 'Authorization: Bearer dev-token' -d '{\"name\": \"Launch\"}' localhost:8080/api/projects",
         "phpn test"
-    ]
+    ],
+    "platforms": {
+        "native": "phpn build server.php",
+        "windows": "phpn build server.php --target windows-x64"
+    }
 }

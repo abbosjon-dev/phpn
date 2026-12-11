@@ -75,7 +75,7 @@ nav:
       - Project structure: project.md
   - Tutorials:
       - Your first blog: tutorials/first-blog.md
-      - Blog: tutorials/blog.md
+      - Blog with a reader app: tutorials/blog.md
       - Chat: tutorials/chat.md
       - Admin panel (make:crud): tutorials/crud.md
   - Language:

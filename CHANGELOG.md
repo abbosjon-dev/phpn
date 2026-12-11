@@ -31,13 +31,25 @@ All notable changes to phpn are documented in this file. The format is based on
 - `get_mangled_object_vars()`; `#[\AllowDynamicProperties]` turns off the dynamic property deprecation.
 
 - `phpn new blog <dir> [--name "Title"] [--lang en,uz] [--no-docker]`: a small starter blog based on `examples/blog`
-  (template in `templates/blog-starter/`) — posts list and pages, admin login, create / edit / delete posts, SQLite
+  (template in `templates/blog/`) — posts list and pages, admin login, create / edit / delete posts, SQLite
   with migrations, sessions and CSRF checks, layout templates, English and Uzbek texts, a Dockerfile (distroless,
   non-root), a README and `tests/BlogTest.php`. `phpn build && ./<dir>` runs it; the first start creates the
   database, an admin account (password printed) and a welcome post. `phpn new --help` lists the options.
 - Tutorial [Your first blog](docs/tutorials/first-blog.md): install, `phpn new blog`, run, add a field, add a page,
   ship the binary, Docker image, Android (ARM64) build. `tests/scaffold-blog.php` checks the generated project over
   HTTP and applies the tutorial's steps (`--docker`: also builds and checks the image).
+- Interactive `phpn new`: on a terminal, without a directory, it asks for the project directory, the template (a
+  numbered list with descriptions), the languages (templates with `lang/`), a Dockerfile and the target platforms,
+  shows a summary and asks before creating anything. Plain line input (numbers or names, Enter for the default), so
+  it works in any console, Windows included. Nothing is asked when stdin is not a terminal, when `CI` is set or with
+  `--no-interaction` / `-n`; `--interactive` / `-i` asks anyway (answers piped in).
+- `phpn new` options for every template: `--lang en,uz` (blank, blog), `--docker` (the `phpn deploy:docker`
+  Dockerfile for the templates without their own), `--platform native,web,android,...` (build commands in the next
+  steps; each `template.json` lists its platforms).
+- `phpn new --list` prints every template with its description (wrapped) and the old names that still work.
+- `tests/scaffold-new.php`: template names and notices, the options, the questions (piped and on a pseudo-terminal),
+  and every template created, built with `phpn build` and started (servers answer `GET /up`, the blog serves its
+  home page).
 
 #### Example app: blog (`examples/blog`)
 
@@ -62,6 +74,11 @@ All notable changes to phpn are documented in this file. The format is based on
   container on the same volume.
 
 ### Changed
+
+- Template names: `blog` is now the blog in one native binary (the starter that `phpn new blog <dir>` makes, which
+  was also `--template blog-starter`; that name still works). The framework-style blog with the reader app (Markdown,
+  tags, comments, RSS, a JSON API and a native app) is now `--template blog-reader`. `--template blog` and
+  `--template blog-starter` print a one-line note about the change.
 
 - Fibers can recurse and suspend much deeper. Web target (ASYNCIFY): a fiber switch unwinds the wasm locals into a
   scratch buffer sized for the stack beforehand, and a suspended fiber or generator keeps them in a buffer of their

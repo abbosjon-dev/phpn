@@ -18,7 +18,8 @@ bin/phpn run examples/tasks/server.php     # server (http://localhost:8080)
 bin/phpn apk examples/tasks/main.php       # Android APK
 bin/phpn build examples/tasks --target web -o dist/index.html   # browser (WebAssembly)
 bin/phpn new my-app                        # new project
-bin/phpn new my-blog --template blog       # or: chat, crud, api (phpn new --list)
+bin/phpn new blog my-blog                  # a blog in one binary; other templates: phpn new --list
+bin/phpn new                               # on a terminal: asks for the directory, template, languages, ...
 ```
 
 Requirements: PHP 8.1+, GCC or Clang. Details: [Installation](docs/getting-started.md).

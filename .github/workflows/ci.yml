@@ -55,7 +55,7 @@ jobs:
         run: |
           phpn="$GITHUB_WORKSPACE/bin/phpn"
           php "$phpn" new --list
-          for t in blank blog chat crud api; do
+          for t in blank blog-reader chat crud api; do
             echo "::group::template $t"
             php "$phpn" new "$RUNNER_TEMP/tpl/$t" --template "$t"
             (cd "$RUNNER_TEMP/tpl/$t" && php "$phpn" test && php "$phpn" build server.php -o "$RUNNER_TEMP/tpl/$t-server")
@@ -64,6 +64,8 @@ jobs:
           cd "$RUNNER_TEMP/tpl/crud"
           php "$phpn" make:crud Customer name:string email:email 'phone:string?' vip:boolean 'since:date?'
           php "$phpn" test Customer
+      - name: phpn new (template names, the questions on a terminal, every template built and started)
+        run: php tests/scaffold-new.php
       - name: Deploy generators and phpn deploy (simulated server)
         run: php tests/deploy.php
       - name: Developer tools (language server, debugger, profiler, doctor)

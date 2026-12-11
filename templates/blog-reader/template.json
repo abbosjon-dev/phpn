@@ -1,0 +1,16 @@
+{
+    "description": "Blog with a reader app: server-rendered HTML (markdown posts, tags, comments, admin, pagination, RSS), a JSON API and a native reader app (desktop, web, Android)",
+    "next": [
+        "phpn migrate --seed        # demo posts",
+        "phpn run server.php        # http://localhost:8080  (admin: /admin, admin / secret)",
+        "phpn run                   # the reader app (uses the server's /api)",
+        "phpn test"
+    ],
+    "platforms": {
+        "native": "phpn build main.php && phpn build server.php",
+        "windows": "phpn build main.php --target windows-x64",
+        "web": "phpn serve-web             # http://localhost:8000",
+        "android": "phpn apk main.php",
+        "ios": "phpn ios main.php          # on a Mac"
+    }
+}

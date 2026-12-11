@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * `phpn new blog <dir>` end to end: scaffolds the starter blog (templates/blog-starter/) into a temporary directory,
+ * `phpn new blog <dir>` end to end: scaffolds the starter blog (templates/blog/) into a temporary directory,
  * builds it with `phpn build`, starts the binary on a free port and checks the pages, the login, creating / editing /
  * deleting a post and the language switch over HTTP; runs the project's `phpn test`; then applies the steps of
  * docs/tutorials/first-blog.md ("add tags", "add a page") exactly as the tutorial shows them, rebuilds, and checks

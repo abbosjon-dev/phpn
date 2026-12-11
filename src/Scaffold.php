@@ -7,8 +7,9 @@ namespace Phpn;
 /**
  * Project generators:
  *   phpn new <name>               new project (main.php, server.php, routes/, config/, app/, views/, lang/)
- *   phpn new <name> --template X  new project from templates/X/ (blog, chat, crud, api); phpn new --list
- *   phpn new blog <dir> [--name "My blog"] [--lang en,uz] [--no-docker]   starter blog: templates/blog-starter/
+ *   phpn new <name> --template X  new project from templates/X/ (blog, blog-reader, chat, crud, api); phpn new --list
+ *   phpn new blog <dir> [--name "My blog"] [--lang en,uz] [--no-docker]   starter blog: templates/blog/
+ *   phpn new                      on a terminal: asks for the directory, template, languages, Docker and platforms
  *   phpn make:crud Product name:string price:decimal ...   resource: migration, model, factory, API, app pages, test
  *   phpn make:page <Name>         views/pages/Name.tpl
  *   phpn make:component <Name>    views/components/Name.tpl
@@ -25,13 +26,28 @@ namespace Phpn;
 final class Scaffold
 {
     /** the starter generated below; the other templates are the directories in templates/ */
-    public const BLANK = 'App + server starter: a counter page, a hello API and a test';
+    public const BLANK = 'App + server starter: a counter page, a hello API, en/uz texts and a test';
 
-    /** @return array<string, string> template name -> description (phpn new --list) */
+    /** old template names that still work: old name => current name */
+    public const ALIASES = ['blog-starter' => 'blog'];
+
+    /** the platforms a template.json can list ("platforms": {"<platform>": "next-step command"}), as phpn doctor names them */
+    public const PLATFORMS = [
+        'native' => 'this computer (a native binary)',
+        'windows' => 'Windows (x64 .exe, cross-compiled)',
+        'web' => 'the browser (WebAssembly)',
+        'android' => 'Android',
+        'ios' => 'iOS (an Xcode project; builds on a Mac)',
+    ];
+
+    /** @return array<string, string> template name -> description (phpn new --list): blank, the blogs, then the rest by name */
     public static function templates(): array
     {
         $out = ['blank' => self::BLANK];
-        foreach (glob(self::templateDir() . '/*/template.json') ?: [] as $f) {
+        $files = glob(self::templateDir() . '/*/template.json') ?: [];
+        $key = fn (string $f): array => [!str_starts_with(basename(dirname($f)), 'blog'), basename(dirname($f))];
+        usort($files, fn ($a, $b) => $key($a) <=> $key($b));
+        foreach ($files as $f) {
             $out[basename(dirname($f))] = (string)(json_decode((string)file_get_contents($f), true)['description'] ?? '');
         }
         return $out;
@@ -42,31 +58,129 @@ final class Scaffold
         return dirname(__DIR__) . '/templates';
     }
 
-    /** template.json of a template ([] for blank): description, crud (make:crud specs run after copying), next (commands to show) */
+    /** the current name of a template ('blog-starter' -> 'blog'); unknown names are returned as they are */
+    public static function canonical(string $template): string
+    {
+        return self::ALIASES[$template] ?? $template;
+    }
+
+    /**
+     * template.json of a template: description, crud (make:crud specs run after copying), next (commands to show),
+     * platforms (platform => the command that builds for it), docker (true: the template has its own Dockerfile).
+     */
     public static function templateInfo(string $template): array
     {
+        $template = self::canonical($template);
+        if ($template === 'blank') {
+            return ['description' => self::BLANK,
+                'next' => ['phpn run              # app', 'phpn run server.php   # server'],
+                'platforms' => self::appPlatforms()];
+        }
         $f = self::templateDir() . "/$template/template.json";
         return is_file($f) ? (array)json_decode((string)file_get_contents($f), true) : [];
     }
 
+    /** the platform commands of a template with an app (main.php) and a server (server.php) */
+    private static function appPlatforms(): array
+    {
+        return [
+            'native' => 'phpn build main.php && phpn build server.php',
+            'windows' => 'phpn build main.php --target windows-x64',
+            'web' => 'phpn serve-web             # http://localhost:8000',
+            'android' => 'phpn apk main.php',
+            'ios' => 'phpn ios main.php          # on a Mac',
+        ];
+    }
+
+    /** @return list<string> the platforms a template builds for (the first is the default) */
+    public static function platforms(string $template): array
+    {
+        return array_keys(self::templateInfo($template)['platforms'] ?? ['native' => '']);
+    }
+
+    /** @return list<string> the languages a template has texts for (lang/*.json); [] if it has none */
+    public static function languages(string $template): array
+    {
+        $template = self::canonical($template);
+        if ($template === 'blank') {
+            return ['en', 'uz'];
+        }
+        return array_map(fn ($f) => basename($f, '.json'), glob(self::templateDir() . "/$template/lang/*.json") ?: []);
+    }
+
+    /** whether a template exists (blank, a directory in templates/ or an old name) */
+    public static function exists(string $template): bool
+    {
+        $template = self::canonical($template);
+        return $template === 'blank' || (preg_match('/^[a-z][a-z0-9_-]*$/', $template) && is_file(self::templateDir() . "/$template/template.json"));
+    }
+
     /**
-     * New project. blank: generated here; any other template: templates/<name>/ copied with __APP_NAME__ (directory
-     * name, lowercase) and __APP_TITLE__ replaced, gitignore renamed to .gitignore, then its make:crud specs run.
+     * New project. blank: generated here; blog: blog() below; any other template: templates/<name>/ copied with
+     * __APP_NAME__ (directory name, lowercase) and __APP_TITLE__ replaced, gitignore renamed to .gitignore, then its
+     * make:crud specs run.
+     * @param ?list<string> $locales the lang/*.json files to keep (null: all the template has)
+     * @param ?bool $docker true: a Dockerfile (the blog's own, or the one `phpn deploy:docker` writes); null: the
+     *                      template's default (the blog: yes, the others: no)
      * @return list<string> created files
      */
-    public static function project(string $dir, string $template = 'blank'): array
+    public static function project(string $dir, string $template = 'blank', ?array $locales = null, ?bool $docker = null): array
     {
-        if ($template === self::BLOG_STARTER) {
-            return self::blog($dir);
+        $template = self::canonical($template);
+        if ($template === self::BLOG) {
+            return self::blog($dir, null, $locales ?? self::blogLocales(), $docker ?? true);
+        }
+        if (!self::exists($template)) {
+            throw new CompileError("unknown template: $template (phpn new --list: " . implode(', ', array_keys(self::templates())) . ')');
         }
         if (file_exists($dir) && (scandir($dir) ?: []) !== ['.', '..']) {
             throw new CompileError("$dir already exists and is not empty");
         }
+        $skip = null;
+        if ($locales !== null) {
+            $available = self::languages($template);
+            if (!$available) {
+                throw new CompileError("--lang: the $template template has no translations (lang/)");
+            }
+            $locales = self::checkLocales($locales, $available);
+            $skip = static fn (string $rel): bool => preg_match('#^lang/([a-z_]+)\.json$#', $rel, $m) === 1 && !in_array($m[1], $locales, true);
+        }
         $name = basename($dir);
         $title = ucfirst(str_replace(['-', '_'], ' ', $name));
-        if ($template !== 'blank') {
-            return self::copyTemplate($template, $dir, strtolower($name), $title);
+        $out = $template !== 'blank'
+            ? self::copyTemplate($template, $dir, strtolower($name), $title, [], $skip)
+            : self::blank($dir, $name, $title, $skip);
+        if ($docker) {
+            if (!is_file("$dir/server.php")) {
+                throw new CompileError("--docker: the $template template has no server.php");
+            }
+            require_once __DIR__ . '/Deploy.php';
+            // debian: links whatever the server needs (curl, PostgreSQL ...) without compiling it first
+            foreach (Deploy::docker(Deploy::project("$dir/server.php"), ['base' => 'debian']) as $rel => $content) {
+                self::write("$dir/$rel", $content);
+                $out[] = "$dir/$rel";
+            }
         }
+        return $out;
+    }
+
+    /** @param list<string> $locales @param list<string> $available @return list<string> trimmed, lowercase, unique */
+    private static function checkLocales(array $locales, array $available): array
+    {
+        $locales = array_values(array_unique(array_filter(array_map('strtolower', array_map('trim', $locales)), 'strlen')));
+        if (!$locales || array_diff($locales, $available)) {
+            throw new CompileError('--lang: a comma-separated list of ' . implode(', ', $available) . ' (got: ' . (implode(',', $locales) ?: 'nothing') . ')');
+        }
+        return $locales;
+    }
+
+    /**
+     * the blank template (generated here)
+     * @param ?callable(string): bool $skip files not to write
+     * @return list<string> created files
+     */
+    private static function blank(string $dir, string $name, string $title, ?callable $skip): array
+    {
         $files = [
             'phpn.json' => json_encode([
                 'name' => 'app/' . strtolower($name),
@@ -327,17 +441,20 @@ final class Scaffold
         ];
         $out = [];
         foreach ($files as $rel => $content) {
+            if ($skip !== null && $skip($rel)) {
+                continue;
+            }
             self::write("$dir/$rel", $content);
             $out[] = "$dir/$rel";
         }
         return $out;
     }
 
-    /** the template of `phpn new blog <dir>` (templates/blog-starter/) */
-    public const BLOG_STARTER = 'blog-starter';
+    /** the starter blog: `phpn new blog <dir>`, --template blog (templates/blog/; it was called blog-starter) */
+    public const BLOG = 'blog';
 
     /**
-     * phpn new blog <dir>: a small blog in one native binary (templates/blog-starter/): posts, admin login and
+     * phpn new blog <dir>: a small blog in one native binary (templates/blog/): posts, admin login and
      * editor, SQLite, translations, a Dockerfile and a test.
      * @param ?string $title   the site title (--name; default: from the directory name)
      * @param list<string> $locales  the lang/*.json files to keep (--lang en,uz); the first is the default language
@@ -357,11 +474,7 @@ final class Scaffold
         if (trim($title) === '' || preg_match('/[\x00-\x1f\x7f]/', $title)) {
             throw new CompileError('--name: a title on one line');
         }
-        $available = self::blogLocales();
-        $locales = array_values(array_unique(array_map('strtolower', array_map('trim', $locales))));
-        if (!$locales || array_diff($locales, $available)) {
-            throw new CompileError('--lang: a comma-separated list of ' . implode(', ', $available) . ' (got: ' . (implode(',', $locales) ?: 'nothing') . ')');
-        }
+        $locales = self::checkLocales($locales, self::blogLocales());
         $skip = static function (string $rel) use ($locales, $docker): bool {
             if (preg_match('#^lang/([a-z_]+)\.json$#', $rel, $m)) {
                 return !in_array($m[1], $locales, true);
@@ -369,13 +482,13 @@ final class Scaffold
             return !$docker && in_array($rel, ['Dockerfile', '.dockerignore'], true);
         };
         $vars = ['__APP_LOCALE__' => $locales[0], '__APP_LANGS__' => implode(', ', $locales)];
-        return self::copyTemplate(self::BLOG_STARTER, $dir, $name, $title, $vars, $skip);
+        return self::copyTemplate(self::BLOG, $dir, $name, $title, $vars, $skip);
     }
 
-    /** @return list<string> the languages the starter blog has texts for (templates/blog-starter/lang/*.json) */
+    /** @return list<string> the languages the starter blog has texts for (templates/blog/lang/*.json) */
     public static function blogLocales(): array
     {
-        return array_map(fn ($f) => basename($f, '.json'), glob(self::templateDir() . '/' . self::BLOG_STARTER . '/lang/*.json') ?: []);
+        return self::languages(self::BLOG);
     }
 
     /**

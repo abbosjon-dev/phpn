@@ -1,4 +1,4 @@
-# Tutorial: a blog
+# Tutorial: a blog with a reader app
 
 Build a blog with server-rendered HTML pages — Markdown posts, tags, comments, an admin area, pagination and an RSS
 feed — and a native reader app (desktop, Android, web) that reads the same posts through a JSON API. Everything is
@@ -14,7 +14,7 @@ PHP, compiled by phpn into one server binary and one app.
 ## 1. Create the project
 
 ```bash
-phpn new myblog --template blog
+phpn new myblog --template blog-reader
 cd myblog
 phpn migrate --seed        # blog.db: a welcome post, 11 demo posts, tags, comments, one draft
 phpn run server.php        # http://localhost:8080

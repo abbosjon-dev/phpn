@@ -305,5 +305,5 @@ member leaves when its connection closes.
 
 Windows servers run a single process, so they have no hub. The web target has no server.
 
-See also: the [chat template](../cli.md) (`phpn new chat --template chat`), [WebSocket](../network/websocket.md) for
+See also: the [chat template](../cli.md) (`phpn new mychat --template chat`), [WebSocket](../network/websocket.md) for
 raw WebSocket routes, and [Background jobs](queue-jobs.md).

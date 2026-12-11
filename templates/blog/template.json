@@ -1,9 +1,14 @@
 {
-    "description": "Blog: server-rendered HTML (markdown posts, tags, comments, admin, pagination, RSS) + a native reader app",
+    "description": "Blog in one native binary (the default blog; phpn new blog <dir>): posts, admin login and editor, SQLite, en/uz, Dockerfile",
     "next": [
-        "phpn migrate --seed        # demo posts",
-        "phpn run server.php        # http://localhost:8080  (admin: /admin, admin / secret)",
-        "phpn run                   # the reader app (uses the server's /api)",
-        "phpn test"
-    ]
+        "phpn build                 # one binary, named after the directory",
+        "./__APP_NAME__",
+        "                           # http://127.0.0.1:8080 (the admin password is printed on the first start)",
+        "phpn test                  # tests/BlogTest.php"
+    ],
+    "docker": true,
+    "platforms": {
+        "native": "phpn build                 # ./__APP_NAME__",
+        "android": "phpn build --target android-arm64 -o __APP_NAME__-arm64   # a static ARM64 binary"
+    }
 }

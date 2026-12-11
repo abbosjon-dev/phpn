@@ -123,11 +123,15 @@ cd counter && ../bin/phpn serve-web                          # a UI app with hot
 A blog in one native binary, ready to run: `phpn new blog myblog && cd myblog && phpn build && ./myblog`
 ([tutorial](tutorials/first-blog.md)).
 
-Start from a template instead of an empty project: `phpn new --list` shows them, `phpn new my-blog --template blog` creates one (`blank`, `blog`, `chat`, `crud`, `api`).
+Start from a template instead of an empty project: `phpn new --list` shows them with a description each, and
+`phpn new my-chat --template chat` creates one (`blank`, `blog`, `blog-reader`, `api`, `chat`, `crud`). On a terminal,
+`phpn new` on its own asks for the directory, the template, the languages, Docker and the target platforms
+([`phpn new`](cli.md#phpn-new)). Note: `--template blog` is the blog in one binary (the same as `phpn new blog`); the
+blog with a reader app is `--template blog-reader`.
 
 - First steps: [Your first blog](tutorials/first-blog.md) — `phpn new blog myblog`: a blog in one native binary, from
   install to Docker
-- Tutorials: [Blog](tutorials/blog.md) · [Chat](tutorials/chat.md) · [Admin panel (make:crud)](tutorials/crud.md)
+- Tutorials: [Blog with a reader app](tutorials/blog.md) · [Chat](tutorials/chat.md) · [Admin panel (make:crud)](tutorials/crud.md)
 - [Project structure](project.md) — how a full app is organized
 - [Templates](ui/templates.md) — `.tpl` syntax
 - [Server](server/server.md) — `server.php`, controllers; [Routing](server/routing.md), [Configuration](server/config.md)

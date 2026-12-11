@@ -443,11 +443,11 @@ curl http://127.0.0.1:8081/health
 **The browser.** `--target web` compiles PHP to WebAssembly, but a browser cannot listen on a port, so the blog's
 server has no web build: [the web target](../platforms/web.md) is for apps and programs. Browsers are the blog's
 clients. For a native reader app (desktop, Android, web) next to a blog server, see the
-[blog template tutorial](blog.md) (`phpn new myblog --template blog`).
+[blog with a reader app tutorial](blog.md) (`phpn new myblog --template blog-reader`).
 
 ## Next
 
-- [Tutorial: a blog with a reader app](blog.md) — the `blog` template: Markdown, comments, RSS, an API and an app
+- [Tutorial: a blog with a reader app](blog.md) — the `blog-reader` template: Markdown, comments, RSS, an API and an app
 - [examples/blog](https://github.com/abbosjon-dev/phpn/tree/main/examples/blog) — the full version of this starter:
   search, comments, rate limits, PostgreSQL, a JSON API, Fly.io deployment
 - [Commands](../cli.md) · [Deploying a server](../deploy/server.md) · [Platforms](../platforms/android.md)

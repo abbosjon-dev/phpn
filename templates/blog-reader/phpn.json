@@ -1,0 +1,6 @@
+{
+    "name": "app/__APP_NAME__",
+    "description": "__APP_TITLE__: a blog (server-rendered HTML + JSON API) and a reader app",
+    "autoload": {"psr-4": {"App\\": "app/"}},
+    "require": {}
+}

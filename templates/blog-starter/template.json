@@ -1,9 +1,0 @@
-{
-    "description": "Starter blog (phpn new blog <dir>): posts, admin login and editor, SQLite, en/uz, Dockerfile; one native binary",
-    "next": [
-        "phpn build                 # one binary, named after the directory",
-        "./__APP_NAME__",
-        "                           # http://127.0.0.1:8080 (the admin password is printed on the first start)",
-        "phpn test                  # tests/BlogTest.php"
-    ]
-}

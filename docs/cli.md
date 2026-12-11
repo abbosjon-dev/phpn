@@ -2,10 +2,11 @@
 
 | Command | Purpose |
 |---|---|
+| `phpn new` | On a terminal: asks for the directory, template, languages, Docker and target platforms → [`phpn new`](#phpn-new) |
 | `phpn new <name>` | New project: `main.php`, `server.php`, `routes/`, `config/`, `app/`, `views/`, `lang/`, `.env.example` → [Project](project.md) |
-| `phpn new <name> --template <t>` | Start from a template: `blank`, `blog`, `chat`, `crud`, `api`, `blog-starter` (the same as `phpn new blog`) → [Tutorials](tutorials/blog.md) |
-| `phpn new blog <dir> [--name "My blog"] [--lang en,uz] [--no-docker]` | Starter blog in one native binary: posts, admin login and editor, SQLite, layout templates, `lang/en.json` + `lang/uz.json`, `Dockerfile`, `README.md`, `tests/BlogTest.php`; `phpn build && ./<dir>` runs it → [Your first blog](tutorials/first-blog.md) |
-| `phpn new --list` | List the templates |
+| `phpn new <name> --template <t>` | Start from a template: `blank`, `blog`, `blog-reader`, `api`, `chat`, `crud` → [Templates](#templates) |
+| `phpn new blog <dir> [--name "My blog"] [--lang en,uz] [--no-docker]` | The blog in one native binary (the same as `--template blog`): posts, admin login and editor, SQLite, layout templates, `lang/en.json` + `lang/uz.json`, `Dockerfile`, `README.md`, `tests/BlogTest.php`; `phpn build && ./<dir>` runs it → [Your first blog](tutorials/first-blog.md) |
+| `phpn new --list` | The templates, with a one-line description each |
 | `phpn new --help` | The options of `phpn new` |
 | `phpn make:crud <Model> field:type ...` | Migration, model, factory, controller, API routes, list and form pages, test (types: `string`, `email`, `text`, `integer`, `decimal`, `boolean`, `date`; `?` = nullable) → [Admin panel](tutorials/crud.md) |
 | `phpn make:page <Name>` | `views/pages/Name.tpl` |
@@ -70,6 +71,90 @@
 | `phpn install [--no-dev]` | Install exactly what `phpn.lock` says (resolves first when there is no lock or `phpn.json` changed) |
 | `phpn outdated [--direct]` | Locked packages that have newer versions |
 | `phpn --version` | The phpn release and the PHP version built programs report: `phpn 0.1.0 (PHP 8.6.0)` |
+
+## `phpn new`
+
+```bash
+phpn new                                   # on a terminal: asks (see below)
+phpn new my-app                            # blank: an app (main.php) and a server (server.php)
+phpn new my-api --template api             # any template: phpn new --list
+phpn new blog my-blog                      # the blog in one native binary (= --template blog)
+phpn new my-app --lang uz --docker --platform native,web,android
+```
+
+### Templates
+
+`phpn new --list` prints them with the description from each `templates/<name>/template.json`:
+
+| Template | What it makes | Tutorial |
+|---|---|---|
+| `blank` (default) | An app and a server: a counter page, a hello API, `lang/en.json` + `lang/uz.json`, a test | [Project](project.md) |
+| `blog` | A blog in one native binary: posts, admin login and editor, SQLite, en/uz, `Dockerfile`; `phpn build && ./<dir>` | [Your first blog](tutorials/first-blog.md) |
+| `blog-reader` | A blog with a reader app: server-rendered HTML (Markdown posts, tags, comments, admin, pagination, RSS), a JSON API and a native reader app (desktop, web, Android) | [Blog with a reader app](tutorials/blog.md) |
+| `api` | A JSON-only server: resources, form request validation, token auth, tests | |
+| `chat` | Real-time rooms over the Pusher-protocol WebSocket, a browser page and a chat app | [Chat](tutorials/chat.md) |
+| `crud` | An admin app over a JSON API; `phpn make:crud` adds resources | [Admin panel](tutorials/crud.md) |
+
+!!! note "Renamed templates"
+
+    `blog` used to be the framework-style blog with a reader app; that one is now `blog-reader`, and `blog` is
+    the starter that `phpn new blog <dir>` makes (it was also called `blog-starter`, which still works). Using
+    `--template blog` or `--template blog-starter` prints a one-line note about this on stderr.
+
+### Options
+
+| Option | |
+|---|---|
+| `-t`, `--template <t>` | The template (default `blank`) |
+| `--lang en,uz` | The languages to keep (`lang/*.json`; templates that have translations: `blank`, `blog`); the first is the blog's default language |
+| `--docker` / `--no-docker` | A `Dockerfile` and `.dockerignore`. The blog has its own (on by default); for the other templates `--docker` writes the one [`phpn deploy:docker`](deploy/server.md) makes (Debian base, `server.php`) |
+| `--platform native,web,...` | Adds the build commands for these platforms to the next steps (`native`, `windows`, `web`, `android`, `ios`; each template lists the ones it supports in `template.json`; the blog: `native`, `android`; `api`: `native`, `windows`) |
+| `--name "My blog"` | The blog's site title (default: from the directory name) |
+| `-i`, `--interactive` | Ask even when stdin is not a terminal (answers can be piped in) |
+| `-n`, `--no-interaction` | Never ask: a missing directory is an error |
+
+### Interactive mode
+
+When `phpn new` runs on a terminal (stdin and stdout) without a directory — `phpn new`, `phpn new --template chat`,
+or `phpn new blog` — it asks for what the command line did not give, then shows a summary and asks before creating
+anything:
+
+```
+$ phpn new
+Create a new phpn project. Press Enter to keep the default in [brackets].
+Project directory [my-app]: shop
+
+Templates:
+   1) blank        App + server starter: a counter page, a hello API, en/uz texts and a test
+   2) blog         Blog in one native binary (the default blog; phpn new blog <dir>): ...
+   ...
+Template (number or name) [blank]: 6
+Add a Dockerfile (container image of the server)? [y/N]: y
+
+Target platforms:
+   1) native    this computer (a native binary)
+   2) windows   Windows (x64 .exe, cross-compiled)
+   3) web       the browser (WebAssembly)
+   4) android   Android
+   5) ios       iOS (an Xcode project; builds on a Mac)
+Platforms (numbers or names, comma-separated) [native]: 1,3,4
+
+  directory  shop
+  template   crud
+  docker     yes
+  platforms  native,web,android
+Create the project? [Y/n]:
+```
+
+Templates with translations also ask for the languages (`en,uz`). Choices are numbers or names; Enter keeps the
+default; a wrong answer is asked again. The prompts read plain lines from stdin, so they work in any console,
+Windows included. Nothing is asked when stdin is not a terminal (pipes, scripts), when `CI` is set, or with
+`--no-interaction`: then `phpn new` without a directory fails as before. `--interactive` asks anyway, which lets a
+script pipe the answers in:
+
+```bash
+printf 'shop\ncrud\ny\n1,3\n\n' | phpn new --interactive
+```
 
 ## `build` / `run` options
 

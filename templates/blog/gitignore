@@ -1,7 +1,6 @@
-/build/
-/vendor/
-/dist/
+/__APP_NAME__
+/__APP_NAME__-*
 *.db
-*.apk
-*.aab
+*.db-shm
+*.db-wal
 .env
