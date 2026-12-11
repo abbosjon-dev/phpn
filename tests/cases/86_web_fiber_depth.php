@@ -2,6 +2,7 @@
 // phpn-test: ini fiber.stack_size=16M
 // phpn-test: web-release-opt (the depths below are measured against -O3 frames)
 // phpn-test: web-node-flags --stack-size=4000 --wasm-stack-switching-stack-size=4000
+// phpn-test: skip-mode PHPN_GC_STRESS (12000 frames with an array each: GC stress collects at every 5th allocation)
 // (node's default engine stack, as a browser's, holds about 8000 such PHP calls; with JSPI a fiber runs on a stack
 // of its own, sized by the second flag)
 // Deep recursion inside fibers: suspended 12000 PHP calls deep (on the web target with ASYNCIFY every wasm frame of

@@ -31,6 +31,8 @@ declare(strict_types=1);
  * "phpn-test: web-release-opt": this test is built at the release level anyway.
  * "phpn-test: web-node-flags --stack-size=4000": node flags for this test (web; e.g. a deeper JavaScript stack).
  * "phpn-test: web-env PHPN_WEB_STACK_PROBE=0": environment variables of the run (web).
+ * "phpn-test: skip-mode PHPN_GC_STRESS": with --modes, the modes that set that variable are skipped for this test
+ * (a test too slow for them; GC stress is covered by the others).
  * "phpn-test: web-asyncify": the ASYNCIFY build whatever --web-async says; "phpn-test: web-only": web target only.
  * Servers: "phpn-test: server X" starts X (in the test's folder) with real PHP — php -S for *router.php, else php X <port>;
  * "phpn-test: phpn-server X" builds X with phpn for the same target and runs it (PORT=<port>). The test gets
@@ -530,6 +532,12 @@ foreach ($files as $file) {
     }
     foreach ($modes as $mode) {
         $label = count($modes) > 1 ? "$name [$mode]" : $name;
+        if ($mode !== '' && preg_match('/phpn-test: skip-mode (\w+)/', file_get_contents($file, false, null, 0, 600), $sm)
+            && preg_match('/(^|\s)' . preg_quote($sm[1], '/') . '=/', $mode)) {
+            echo "skip $label (skip-mode {$sm[1]})\n";
+            $skip++;
+            continue;
+        }
         $env = $uiScript !== null ? 'PHPN_UI_SCRIPT=' . escapeshellarg($uiScript) . ' ' : '';
         foreach (preg_split('/\s+/', $mode, -1, PREG_SPLIT_NO_EMPTY) as $kv) { // KEY=value, as given
             [$k, $v] = explode('=', $kv, 2) + [1 => ''];

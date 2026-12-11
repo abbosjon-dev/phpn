@@ -155,6 +155,11 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Fixed
 
+- `Phpn\Crypt` with a key generated into the database (no `APP_KEY`): when the raw key began or ended with a space,
+  tab, newline or NUL byte (about one key in twenty), the encrypter trimmed it and used another key, so `v1.` payloads
+  and values signed with `Security` did not verify.
+- `tests/run.php`: the marker `phpn-test: skip-mode VAR` skips the `--modes` that set VAR for one test
+  (`86_web_fiber_depth` under `PHPN_GC_STRESS`, which no longer fits the 600 s run timeout).
 - Arrays that contain themselves through a reference: `serialize()` recursed without end (a crash) and now writes
   PHP's `R:` back-references, which `unserialize()` turns back into references; `array_walk_recursive()` and
   comparisons of such arrays throw PHP's errors instead of crashing; sorting (`sort()`, `natcasesort()`, `usort()`,

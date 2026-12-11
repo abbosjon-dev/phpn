@@ -330,7 +330,9 @@ final class Crypt
         }
         $key = class_exists('Phpn\\Security') ? (string)\call_user_func(['Phpn\\Security', 'key']) : (AppKey::current() ?? '');
         if (self::$encrypter === null || self::$forKey !== $key) {
-            self::$encrypter = $key === '' ? Encrypter::fromEnv() : new Encrypter($key, AppKey::previous());
+            // Security::key() is the raw key (random bytes when it was generated): passed as "base64:..." so that
+            // AppKey::decode() does not trim a leading or trailing space, tab or NUL byte off it
+            self::$encrypter = $key === '' ? Encrypter::fromEnv() : new Encrypter('base64:' . base64_encode($key), AppKey::previous());
             self::$forKey = $key;
         }
         return self::$encrypter;
