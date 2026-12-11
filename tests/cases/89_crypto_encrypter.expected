@@ -1,0 +1,50 @@
+format: v2: length 83 payload=true plain=false
+decrypt: JBSWY3DPEHPK3PXP
+fresh nonce: true
+other context: Phpn\DecryptException
+no context: Phpn\DecryptException
+changed: Phpn\DecryptException
+not a payload: Phpn\DecryptException
+other key: Phpn\DecryptException
+NULL
+bool(true)
+string(0) ""
+old payload with the rotated keys: JBSWY3DPEHPK3PXP, needs rotation: true
+rotated: needs rotation false, the old key alone: NULL, the new key alone: JBSWY3DPEHPK3PXP
+signed: 42.s--lZdBWzpgKnNzE51cgFgF7V5q5r9BSQIhAJQHCDY8
+string(2) "42"
+NULL
+NULL
+NULL
+string(2) "42"
+NULL
+with dots: a.b.c
+url: https://blog.test/unsubscribe?id=7&list=news&expires=2000000000&signature=WZl6pwCmTpT9uYBRi0Xo2IdiYDjk1SeID4DvxXQH99c
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+bool(false)
+no expiry: /download/report.pdf?signature=wFcFdZ8apF9ltN81SQchc3mOMBvbVwmlgWgZ0K4ql0M
+derived: 5df3da10e2275578c961c1d3f893058b61297148a90c5562403b9588016394b7
+generate: base64:<44 chars> raw 32 bytes
+raw key: a long raw key, used as it is
+APP_KEY is empty (phpn key:generate makes a key)
+APP_KEY: "base64:" is not followed by base64 data (phpn key:generate makes a key)
+APP_KEY is not set: run `phpn key:generate` (or set APP_KEY=base64:... in the environment)
+bool(true)
+bool(true)
+Crypt: JBSWY3DPEHPK3PXP round trip NULL
+Crypt::decryptString: laravel style
+Crypt::use: same as $a
+empty APP_KEY filled: true
+kept: true
+rotated: true
+rotated again: true
+APP_NAME=Test
+APP_KEY=<k3>
+DEBUG=1
+APP_PREVIOUS_KEYS=<k2>,<k1>
+new file: base64:abc=
+APP_KEY=base64:abc=

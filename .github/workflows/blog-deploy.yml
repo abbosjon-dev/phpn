@@ -7,6 +7,8 @@
 # skips the deploy. Nothing secret is stored in the repository:
 #   secrets   FLY_API_TOKEN   a deploy token: fly tokens create deploy --app <app>   (required for the deploy)
 #             BLOG_API_TOKEN  optional; set as the app's API_TOKEN secret (enables API writes)
+#             BLOG_APP_KEY    optional; set as the app's APP_KEY secret (blog key:generate --show). Without it, an app
+#                             that has no APP_KEY yet gets a generated one (never printed); an existing one is kept
 #   variables BLOG_FLY_APP    the Fly app (default phpn-blog); created on the first deploy if it does not exist
 #             BLOG_FLY_ORG    the Fly organization the app is created in (default personal)
 #             BLOG_APP_URL    optional; the public URL for absolute links in the RSS feed (APP_URL)
@@ -105,6 +107,17 @@ jobs:
           API_TOKEN: ${{ secrets.BLOG_API_TOKEN }}
         run: |
           if [ -n "$API_TOKEN" ]; then printf 'API_TOKEN=%s\n' "$API_TOKEN" | flyctl secrets import --stage --app "$APP"; fi
+      # the application key (2FA secrets, session cookies): the image refuses to start without it. Replacing it
+      # with a new value needs a key rotation (examples/blog/README.md), so an existing key is only changed via BLOG_APP_KEY
+      - name: Application key secret (staged)
+        env:
+          APP_KEY: ${{ secrets.BLOG_APP_KEY }}
+        run: |
+          if [ -n "$APP_KEY" ]; then
+            printf 'APP_KEY=%s\n' "$APP_KEY" | flyctl secrets import --stage --app "$APP"
+          elif ! flyctl secrets list --app "$APP" --json | jq -e '.[] | select(.Name == "APP_KEY" or .name == "APP_KEY")' > /dev/null; then
+            printf 'APP_KEY=base64:%s\n' "$(openssl rand -base64 32)" | flyctl secrets import --stage --app "$APP"
+          fi
       # Fly pulls from its own registry: the image checked in the job above, not a rebuild
       - name: Push the image to registry.fly.io
         id: push

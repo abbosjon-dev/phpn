@@ -122,6 +122,7 @@ final class Scaffold
      * @param ?list<string> $locales the lang/*.json files to keep (null: all the template has)
      * @param ?bool $docker true: a Dockerfile (the blog's own, or the one `phpn deploy:docker` writes); null: the
      *                      template's default (the blog: yes, the others: no)
+     * Every project gets a .env with a new application key (APP_KEY); .gitignore keeps it out of git.
      * @return list<string> created files
      */
     public static function project(string $dir, string $template = 'blank', ?array $locales = null, ?bool $docker = null): array
@@ -190,11 +191,13 @@ final class Scaffold
             ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n",
             '.gitignore' => "/build/\n/vendor/\n*.db\n*.apk\n*.aab\n.env\n",
             '.env.example' => <<<ENV
-                # copy to .env (not committed): read when the program starts; real environment variables win
+                # copy to .env (not committed; phpn new put a new APP_KEY there): read when the program starts; real environment variables win
                 APP_NAME="$title"
                 APP_ENV=local
                 APP_DEBUG=true
                 APP_URL=http://localhost:8080
+                # the application key: encryption (Crypt), signed cookies and URLs. phpn key:generate makes one
+                APP_KEY=
                 # PHPN_DB=app.db   (a path or a DSN: pgsql:host=...;dbname=...; overrides new Server(db: ...))
 
                 ENV,
@@ -428,7 +431,7 @@ final class Scaffold
                 | `main.php` | app: App, stores, page routes |
                 | `server.php` | server: global middleware, middleware groups, database |
                 | `routes/web.php`, `routes/api.php` | server routes -> controllers (`api.php` under `/api`) |
-                | `config/` | `config('app.name')`; values from `.env` via `env()` (copy `.env.example` to `.env`) |
+                | `config/` | `config('app.name')`; values from `.env` via `env()` (copy `.env.example` to `.env`; `phpn new` put a new `APP_KEY` there) |
                 | `app/` | PHP classes (`App\\` namespace): Models, Stores, Controllers, Http/Middleware |
                 | `views/pages`, `views/components` | UI templates (.tpl) |
                 | `views/web` | HTML templates (server) |
@@ -447,7 +450,28 @@ final class Scaffold
             self::write("$dir/$rel", $content);
             $out[] = "$dir/$rel";
         }
-        return $out;
+        return self::envFile($dir, $out);
+    }
+
+    /**
+     * .env of a new project: a new APP_KEY ("base64:" + 32 random bytes, the format phpn key:generate writes), readable
+     * only by the owner; the other settings keep their defaults until copied from .env.example. Inserted into $files
+     * before .env.example.
+     * @param list<string> $files
+     * @return list<string>
+     */
+    private static function envFile(string $dir, array $files): array
+    {
+        require_once dirname(__DIR__) . '/lib/Crypt.php';
+        $env = "$dir/.env";
+        if (!is_file($env)) {
+            self::write($env, "# not committed (.gitignore); settings from .env.example go here. Real environment variables win.\n"
+                . "# APP_KEY: the application key (phpn key:generate) — keep it secret, and keep it: what it encrypted needs it\n");
+        }
+        \Phpn\AppKey::writeEnv($env);
+        $at = array_search("$dir/.env.example", $files, true);
+        array_splice($files, $at === false ? 0 : (int)$at, 0, [$env]);
+        return array_values(array_unique($files));
     }
 
     /** the starter blog: `phpn new blog <dir>`, --template blog (templates/blog/; it was called blog-starter) */
@@ -532,7 +556,7 @@ final class Scaffold
                 $out[] = "$dir/$rel";
             }
         }
-        return array_values(array_unique($out));
+        return self::envFile($dir, array_values(array_unique($out)));
     }
 
     /**

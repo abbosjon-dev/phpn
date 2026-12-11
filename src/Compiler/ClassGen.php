@@ -979,7 +979,8 @@ trait ClassGen
     private function newExpr(A\New_ $e): string
     {
         $o = $this->tmp();
-        $line = 'phpn_line = ' . CodeGen::loc($e->fileIdx, $e->line) . ';';
+        // in the library files that stand in for PHP's C functions the object (an exception) gets the caller's line
+        $line = $this->isInternalFile($e->fileIdx) ? '' : 'phpn_line = ' . CodeGen::loc($e->fileIdx, $e->line) . ';';
         if (is_string($e->class)) {
             $info = $this->resolveClassName($e->class, $e);
             if ($info !== null) {

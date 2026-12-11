@@ -7,7 +7,8 @@ declare(strict_types=1);
  * builds it with `phpn build`, starts the binary on a free port and checks the pages, the login, creating / editing /
  * deleting a post and the language switch over HTTP; runs the project's `phpn test`; then applies the steps of
  * docs/tutorials/first-blog.md ("add tags", "add a page") exactly as the tutorial shows them, rebuilds, and checks
- * the migration, the new field and the new page on the same database.
+ * the migration, the new field and the new page on the same database. Also the application key: .env with a new
+ * APP_KEY, the signed session cookie, and no start in production without the key.
  *
  *   php tests/scaffold-blog.php              # about a minute (three builds)
  *   php tests/scaffold-blog.php --docker     # also `docker build` the generated Dockerfile and check the container
@@ -250,6 +251,13 @@ $dir = "$tmp/myblog";
 check('phpn new blog myblog', $code === 0 && has($out, 'Blog created: myblog', 'src/Http/App.php', 'templates/layout.php', 'lang/uz.json',
     'Dockerfile', 'tests/BlogTest.php', 'Next steps:', 'phpn build', './myblog', 'docs/tutorials/first-blog.md'), $out);
 check('the output matches the tutorial', has($doc, ...array_map('rtrim', array_filter(explode("\n", $out), fn ($l) => trim($l) !== ''))), $out);
+$envFile = (string)@file_get_contents("$dir/.env");
+$uzEnv = (string)@file_get_contents("$tmp/uzblog/.env");
+check('.env with a new APP_KEY (owner-only), ignored by git', preg_match('~^APP_KEY=(base64:[A-Za-z0-9+/]{43}=)$~m', $envFile, $km) === 1
+    && strlen(base64_decode(substr($km[1], 7))) === 32 && (fileperms("$dir/.env") & 0777) === 0600
+    && preg_match('~^\.env$~m', (string)file_get_contents("$dir/.gitignore")) === 1 && preg_match('~^\.env$~m', (string)file_get_contents("$dir/.dockerignore")) === 1
+    && preg_match('~^APP_KEY=$~m', (string)file_get_contents("$dir/.env.example")) === 1, $envFile);
+check('every project gets its own key', preg_match('~^APP_KEY=(\S+)$~m', $uzEnv, $um) === 1 && $um[1] !== ($km[1] ?? ''), $uzEnv);
 [$code, $out] = phpn($tmp, 'new', 'blog', 'myblog');
 check('a second time: not empty, refused', $code !== 0 && has($out, 'not empty'), $out);
 
@@ -262,6 +270,14 @@ if (!is_file("$dir/myblog")) {
 [$code, $out] = run(["$dir/myblog", 'help'], $dir);
 check('./myblog help', $code === 0 && has($out, 'serve', 'migrate', 'user:create', 'health'), $out);
 
+// a directory whose .env has no key (proc_open drops empty variables, and without a .env here the binary would read
+// the project's): production refuses to start, before it touches the database
+@mkdir("$tmp/nokey");
+file_put_contents("$tmp/nokey/.env", "APP_ENV=production\n");
+[$code, $out] = run(["$dir/myblog", 'serve', '--port', '1'], "$tmp/nokey");
+check('APP_ENV=production without APP_KEY: refuses to start', $code === 1 && has($out, 'APP_KEY is not set (APP_ENV=production)') && !is_file("$tmp/nokey/blog.db"), $out);
+[$code, $out] = run(["$dir/myblog", 'key:generate', '--show'], $dir);
+check('./myblog key:generate --show', $code === 0 && preg_match('~^base64:[A-Za-z0-9+/]{43}=$~', trim($out)) === 1 && trim($out) !== ($km[1] ?? ''), $out);
 $log = startServer("$dir/myblog", $dir, ['ADMIN_PASSWORD' => '']);
 check('./myblog: migrates, creates the admin (generated password), listens', $log !== null
     && has($log, 'Migrated: 001_create_users, 002_create_posts, 003_create_sessions', 'Admin account: admin@example.com / password: ', 'Listening on http://127.0.0.1:'), (string)$log);
@@ -296,6 +312,14 @@ $r = http('POST', '/login', ['email' => 'admin@example.com', 'password' => $pass
 check('login without the CSRF token: 419', $r['status'] === 419);
 $r = http('POST', '/login', ['_token' => $token, 'email' => 'admin@example.com', 'password' => $password]);
 check('login -> /admin', $r['status'] === 303 && location($r) === '/admin', $r['body']);
+$signed = $jar['session'] ?? '';
+check('the session cookie is signed with APP_KEY', preg_match('~^[a-f0-9]{64}\.[A-Za-z0-9_-]{43}$~', $signed) === 1, $signed);
+$jar['session'] = substr($signed, 0, 65) . strrev(substr($signed, 65));
+$tampered = http('GET', '/admin')['status'];
+$jar['session'] = substr($signed, 0, 64);
+$bare = http('GET', '/admin')['status'];
+$jar['session'] = $signed;
+check('a wrong signature or the bare token: not signed in', $tampered === 303 && $bare === 303, "$tampered $bare");
 $r = http('GET', '/admin');
 $token = csrf($r['body']);
 check('admin: the posts table, welcome flash', $r['status'] === 200 && has($r['body'], 'Welcome back, Admin!', 'Hello, world', 'href="/admin/posts/new"') && $token !== '');
@@ -378,7 +402,7 @@ if (in_array('--docker', $args, true)) {
         $c = 'phpn-scaffold-blog-' . getmypid();
         $containers[] = $c;
         $port = freePort();
-        [$code, $out] = run(['docker', 'run', '-d', '--name', $c, '-p', "127.0.0.1:$port:8080", '-v', "$c-data:/data", $image], $dir);
+        [$code, $out] = run(['docker', 'run', '-d', '--name', $c, '-p', "127.0.0.1:$port:8080", '-v', "$c-data:/data", '-e', 'APP_KEY=' . ($km[1] ?? ''), $image], $dir);
         $ok = false;
         for ($i = 0; $i < 100 && !$ok; $i++) {
             usleep(100000);

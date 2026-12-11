@@ -6,6 +6,7 @@
 //   EmailVerification::send($user);  middleware 'verified';  EmailVerification::routes($server)  — e-mail verification
 //   TwoFactor::enable($user) -> secret, otpauth:// URI, recovery codes;  TwoFactor::confirm($user, $code)  — TOTP 2FA
 //
+// Encryption with the application key (Crypt, Encrypter): lib/Crypt.php.
 // Tables (created on first use): password_reset_tokens (email, token, created_at), two_factor_auth (user_id, ...).
 // The users table needs an integer "email_verified_at" column (nullable) for e-mail verification.
 // Docs: docs/server/auth.md
@@ -14,61 +15,6 @@ namespace Phpn;
 
 use Phpn\Http\Request;
 use Phpn\Http\Response;
-
-/**
- * Symmetric encryption with the application key (APP_KEY): HMAC-SHA256 in counter mode + an HMAC-SHA256 tag
- * (encrypt-then-MAC). Used for two-factor secrets at rest; the runtime has no AES, so this is built from HMAC only.
- */
-final class Crypt
-{
-    /** "v1.<base64>" — nonce (16 bytes) + ciphertext + tag (32 bytes) */
-    public static function encrypt(string $plain): string
-    {
-        $nonce = random_bytes(16);
-        $ct = self::stream($nonce, $plain);
-        return 'v1.' . base64_encode($nonce . $ct . hash_hmac('sha256', $nonce . $ct, self::subkey('mac'), true));
-    }
-
-    /** the plain text, or null when the data was changed or made with another key */
-    public static function decrypt(string $data): ?string
-    {
-        if (!str_starts_with($data, 'v1.')) {
-            return null;
-        }
-        $raw = base64_decode(substr($data, 3), true);
-        if (!is_string($raw) || strlen($raw) < 48) {
-            return null;
-        }
-        $nonce = substr($raw, 0, 16);
-        $ct = substr($raw, 16, strlen($raw) - 48);
-        $tag = substr($raw, -32);
-        if (!hash_equals(hash_hmac('sha256', $nonce . $ct, self::subkey('mac'), true), $tag)) {
-            return null;
-        }
-        return self::stream($nonce, $ct);
-    }
-
-    private static function subkey(string $purpose): string
-    {
-        return hash_hmac('sha256', "phpn-crypt-$purpose", Security::key(), true);
-    }
-
-    /** XOR with the keystream HMAC(key, nonce || counter) */
-    private static function stream(string $nonce, string $data): string
-    {
-        $key = self::subkey('enc');
-        $out = '';
-        $n = strlen($data);
-        for ($block = 0; $block * 32 < $n; $block++) {
-            $ks = hash_hmac('sha256', $nonce . $block, $key, true);
-            $len = min(32, $n - $block * 32);
-            for ($i = 0; $i < $len; $i++) {
-                $out .= chr(ord($data[$block * 32 + $i]) ^ ord($ks[$i]));
-            }
-        }
-        return $out;
-    }
-}
 
 /**
  * Signed URLs: links that cannot be changed (HMAC-SHA256 with the application key) and may expire.
@@ -125,7 +71,12 @@ final class URL
         $params = $r->query;
         $sig = $params['signature'] ?? null;
         unset($params['signature']);
-        if (!is_string($sig) || !hash_equals(self::signature('/' . ltrim($r->path, '/'), $params), $sig)) {
+        $path = '/' . ltrim($r->path, '/');
+        $ok = false;
+        foreach (Security::keys() as $key) { // APP_KEY, then APP_PREVIOUS_KEYS: links made before a key rotation stay valid
+            $ok = $ok || (is_string($sig) && hash_equals(self::signature($path, $params, $key), $sig));
+        }
+        if (!$ok) {
             return 'invalid';
         }
         if (isset($params['expires']) && (int)$params['expires'] < self::now()) {
@@ -144,10 +95,10 @@ final class URL
         return $next($r);
     }
 
-    private static function signature(string $path, array $params): string
+    private static function signature(string $path, array $params, ?string $key = null): string
     {
         ksort($params);
-        return hash_hmac('sha256', 'phpn-url|' . $path . '?' . http_build_query($params), Security::key());
+        return hash_hmac('sha256', 'phpn-url|' . $path . '?' . http_build_query($params), $key ?? Security::key());
     }
 
     /** tests: the clock (Model::$now when set) */
@@ -606,7 +557,7 @@ final class TwoFactor
         self::forget($user);
         \db()->from(self::$table)->insert([
             'user_id' => $user->id,
-            'secret' => Crypt::encrypt($secret),
+            'secret' => Crypt::encrypt($secret, 'two_factor_auth.secret'),
             'recovery_codes' => json_encode(array_map(fn (string $c) => hash('sha256', $c), $codes)),
             'confirmed_at' => null,
             'last_step' => null,
@@ -689,7 +640,7 @@ final class TwoFactor
     public static function secret(Model $user): ?string
     {
         $row = self::row($user);
-        return $row === null ? null : Crypt::decrypt((string)$row['secret']);
+        return $row === null ? null : Crypt::decrypt((string)$row['secret'], 'two_factor_auth.secret');
     }
 
     /**
@@ -712,7 +663,7 @@ final class TwoFactor
 
     private static function checkTotp(Model $user, array $row, string $code): ?int
     {
-        $secret = Crypt::decrypt((string)$row['secret']);
+        $secret = Crypt::decrypt((string)$row['secret'], 'two_factor_auth.secret');
         if ($secret === null) {
             return null;
         }

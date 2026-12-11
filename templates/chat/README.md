@@ -25,7 +25,7 @@ phpn test
 | `server.php` | the server |
 | `routes/api.php`, `routes/web.php` | HTTP routes (`phpn route:list`); `api.php` is under `/api` |
 | `routes/channels.php` | who may join which channel, and the member info presence shares |
-| `config/app.php`, `.env.example` | settings (copy `.env.example` to `.env`) |
+| `config/app.php`, `.env.example` | settings (copy `.env.example` to `.env`; `phpn new` put a new `APP_KEY` there) |
 | `app/Controllers/ChatController.php` | rooms and messages; `broadcast(new MessageSent($message))->toOthers()` |
 | `app/Events/` | `MessageSent` (presence channel), `RoomCreated` (public channel) |
 | `app/Models/` | `Room` (has many messages), `Message` |

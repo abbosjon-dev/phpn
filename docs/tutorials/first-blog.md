@@ -54,6 +54,7 @@ phpn new blog myblog
 ```
 Blog created: myblog
   .dockerignore
+  .env
   .env.example
   Dockerfile
   README.md
@@ -75,6 +76,7 @@ Blog created: myblog
   src/Http/Router.php
   src/Http/Session.php
   src/Http/SiteController.php
+  src/Keys.php
   src/Migrator.php
   src/Post.php
   src/Posts.php
@@ -115,7 +117,8 @@ What is where:
 |---|---|
 | `main.php` | the entry point: `exit(App\Cli::main($argv));` |
 | `phpn.json` | the project: classes `App\...` in `src/`, and the templates to compile in |
-| `src/Cli.php` | the commands of the binary: `serve` (the default), `migrate`, `user:create`, `health` |
+| `src/Cli.php` | the commands of the binary: `serve` (the default), `migrate`, `user:create`, `key:generate`, `health` |
+| `src/Keys.php` | the application key (`APP_KEY` in `.env`) that signs the session cookie |
 | `src/Migrator.php` | the database schema, one migration per change |
 | `src/Post.php`, `src/Posts.php` | a post; loading, validating and saving posts |
 | `src/Http/App.php` | the routes, plus what every request goes through: language, login guard, CSRF check, error pages |
@@ -161,14 +164,17 @@ Usage: myblog [command]
   migrate      run the pending database migrations
   user:create <email> [name]
                create an admin, or set a new password (read from ADMIN_PASSWORD or the terminal)
+  key:generate [--show]
+               write a new application key (APP_KEY) to .env when it has none; --show only prints one
   health [--port 8080]
                exit 0 when the server on this machine answers /health (container health checks)
 
 Settings come from the environment or a .env file: BLOG_TITLE, DATABASE_PATH (blog.db), HOST, PORT,
-ADMIN_EMAIL, ADMIN_PASSWORD, SECURE_COOKIES, LOG_REQUESTS.
+ADMIN_EMAIL, ADMIN_PASSWORD, SECURE_COOKIES, LOG_REQUESTS, APP_KEY, APP_ENV.
 ```
 
-Copy `.env.example` to `.env` to change the title, the port or the database file. While you edit code, `phpn dev`
+Copy lines from `.env.example` to `.env` to change the title, the port or the database file. `phpn new` created
+`.env` with a new application key (`APP_KEY`, which signs the session cookie); `.gitignore` keeps it out of git. While you edit code, `phpn dev`
 rebuilds and restarts the server on every save; stop `./myblog` first (Ctrl+C), since both use port 8080.
 
 The project comes with tests. They build the app and call it directly, with an in-memory database:
@@ -369,7 +375,7 @@ ldd myblog
 	/lib64/ld-linux-x86-64.so.2 (0x00007f837f1d3000)
 ```
 
-Copy `myblog` to the server and start it with `HOST=0.0.0.0` (or behind a reverse proxy, which is where HTTPS
+Copy `myblog` to the server and start it with `HOST=0.0.0.0` and the `APP_KEY` from your `.env` (or behind a reverse proxy, which is where HTTPS
 belongs: then also set `SECURE_COOKIES=1`). For a service that restarts with the machine, see
 [Deploying a server: systemd](../deploy/server.md#systemd-your-own-server).
 
@@ -380,9 +386,12 @@ the two libraries it needs into a distroless image that runs as an unprivileged 
 
 ```bash
 docker build -t myblog .
-docker run -d --name myblog -p 8080:8080 -v myblog-data:/data myblog
+docker run -d --name myblog -p 8080:8080 -v myblog-data:/data -e APP_KEY=$(sed -n 's/^APP_KEY=//p' .env) myblog
 docker logs myblog
 ```
+
+The image runs with `APP_ENV=production`, so it does not start without `APP_KEY`; here it gets the key from `.env`
+(the `.dockerignore` keeps `.env` itself out of the image).
 
 ```
 Migrated: 001_create_users, 002_create_posts, 003_create_sessions, 004_add_tags_to_posts

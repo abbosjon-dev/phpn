@@ -3,7 +3,8 @@
 # image (glibc and CA certificates, no shell, no package manager), about 40 MB in all.
 #
 #   docker build -t phpn-blog examples/blog
-#   docker run -d -p 8080:8080 -v blog-data:/data -e API_TOKEN=change-me phpn-blog
+#   docker run --rm phpn-blog key:generate --show          # the application key (APP_KEY): keep it, do not lose it
+#   docker run -d -p 8080:8080 -v blog-data:/data -e APP_KEY=base64:... -e API_TOKEN=change-me phpn-blog
 #   docker exec <container> blog seed
 #
 # phpn itself comes from GitHub. To build with a local checkout instead (what CI does):
@@ -51,8 +52,10 @@ COPY --from=build --chown=65532:65532 /out/data /data
 WORKDIR /data
 # SQLite and the uploaded images on the volume by default; set DATABASE_URL=postgres://... to use PostgreSQL instead
 # (the images stay in UPLOAD_DIR: with several machines, mount shared storage there)
+# APP_ENV=production: the server refuses to start without APP_KEY (set it with -e or as a Fly secret)
 ENV HOST=0.0.0.0 \
     PORT=8080 \
+    APP_ENV=production \
     DATABASE_URL=sqlite:/data/blog.db \
     UPLOAD_DIR=/data/uploads \
     HOME=/data

@@ -76,7 +76,8 @@ hotp (RFC 4226): 755224 287082 359152 969429 338314 254676 287922 162583 399871 
 verify now: 58907520 -30s: 58907519 -60s: null replay: null spaces: ok junk: null
 uri: otpauth://totp/Tasks%20App%3Aann%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=Tasks%20App
 secret: 32 chars, base32=yes
-crypt: JBSWY3DPEHPK3PXP tampered=NULL fresh nonce=yes
+crypt: JBSWY3DPEHPK3PXP tampered=NULL fresh nonce=yes format=v2: other context=NULL
+v1: legacy secret needs rotation=true, rotated=legacy secret, signed=7
 == two-factor login
 setup: secret=32 uri=otpauth://totp/Tasks%3Aann%40example.com?secret=<secret>&issuer=Tasks codes=8 format=ok
 stored: secret encrypted=yes codes hashed=yes

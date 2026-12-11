@@ -9,6 +9,7 @@ use App\Database;
 use App\Posts;
 use App\Users;
 use App\View;
+use Phpn\Encrypter;
 use Phpn\Http\HttpError;
 use Phpn\Http\Request;
 use Phpn\Http\Response;
@@ -26,7 +27,8 @@ final class App
     private Users $users;
     private View $view;
 
-    public function __construct(public readonly Config $config, public readonly Database $db)
+    /** @param Encrypter $encrypter the application key (APP_KEY): signs the session cookie */
+    public function __construct(public readonly Config $config, public readonly Database $db, private Encrypter $encrypter)
     {
         $posts = new Posts($db);
         $this->users = new Users($db);
@@ -61,7 +63,7 @@ final class App
 
     public function handle(Request $request): Response
     {
-        $c = new Context($request, $this->config, $this->db, $this->users);
+        $c = new Context($request, $this->config, $this->db, $this->users, $this->encrypter);
         try {
             $response = $this->dispatch($c);
         } catch (HttpError $e) {

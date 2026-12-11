@@ -87,13 +87,21 @@ final class Driver
         'view' => ['title' => 'declarative UI (.tpl)', 'detect' => '/Phpn\\\\(View|App|Store)\\b|\\bextends\\s+Store\\b/', 'lib' => ['lib/View.php', 'lib/Style.php', 'lib/StyleRules.php', 'lib/App.php', 'lib/kit_view.php'],
             'requires' => ['ui', 'kit', 'url', 'i18n']],
         'web' => ['title' => 'db() and server helpers', 'detect' => '/Phpn\\\\(Web|Server|Model|Migration|FormRequest|Schema|Blueprint|Factory|Seeder|Auth|Mail|Route|Collection|JsonResource|ResourceCollection)\\b|\\b(db|abort)\\s*\\(/', 'lib' => ['lib/Web.php', 'lib/Model.php', 'lib/Collection.php', 'lib/Resource.php', 'lib/Schema.php', 'lib/Factory.php', 'lib/Server.php', 'lib/Auth.php', 'lib/kit_web.php', 'lib/Mail.php', 'lib/AuthExtra.php', 'lib/kit_auth.php'],
-            'requires' => ['http', 'kit', 'pdo', 'pdo_sqlite', 'password']],
+            'requires' => ['http', 'kit', 'pdo', 'pdo_sqlite', 'password', 'crypt']],
         // exec() / system() / passthru() with their by-reference parameters (the runtime part: __exec in runtime/stdlib.c)
         // bearer(): the Bearer token of the current request (lib/kit_bearer.php); skipped when the program has its own bearer()
         'bearer' => ['title' => 'bearer() helper', 'detect' => '/(?<![\\w$>:])(?<!function )bearer\\s*\\(/', 'lib' => ['lib/kit_bearer.php'], 'requires' => ['http', 'web']],
         'shell' => ['title' => 'shell commands', 'detect' => '/(?<![\\w$>:\\\\])(?<!function )(exec|system|passthru)\\s*\\(/', 'lib' => ['lib/shell.php']],
         // password_hash() / password_verify() (bcrypt; crypt() and hash_equals() are in the runtime)
         'password' => ['title' => 'password hashing', 'detect' => '/\\bpassword_(hash|verify|needs_rehash|get_info|algos)\\s*\\(/', 'lib' => ['lib/password.php']],
+        // symmetric cryptography in portable C (runtime/mod_crypto.c: ChaCha20, XSalsa20, Poly1305, AES) for every target:
+        // ext/sodium's secret-key functions (lib/sodium.php), openssl_encrypt() / openssl_decrypt() for AES (lib/openssl.php)
+        // and Phpn\Crypt\Encrypter (lib/Crypt.php: APP_KEY, versioned payloads, key rotation, signed values) — docs/server/security.md
+        'crypto' => ['title' => 'symmetric cryptography (C)', 'detect' => '/(?!)/', 'c' => ['mod_crypto.c']],
+        'sodium' => ['title' => 'sodium (secret-key functions)', 'detect' => '/\\bsodium_\\w+\\s*\\(|\\bSodiumException\\b/', 'lib' => ['lib/sodium.php'], 'requires' => ['crypto']],
+        'openssl' => ['title' => 'openssl_encrypt() / openssl_decrypt() (AES)', 'detect' => '/\\bopenssl_(encrypt|decrypt|cipher_iv_length|cipher_key_length|random_pseudo_bytes|get_cipher_methods|error_string|digest)\\s*\\(/',
+            'lib' => ['lib/openssl.php'], 'requires' => ['crypto']],
+        'crypt' => ['title' => 'encryption with the application key (Phpn\\Crypt)', 'detect' => '/Phpn\\\\(Crypt|Encrypter|AppKey)\\b|Phpn\\\\Crypt\\\\/', 'lib' => ['lib/Crypt.php'], 'requires' => ['sodium', 'url']],
         // https:// on Android/Windows (and on native with PHPN_TLS=mbedtls): tools/build-mbedtls.sh
         'tls' => ['title' => 'TLS (mbedTLS)', 'detect' => '/(?!)/', 'c' => ['mod_tls.c'], 'native_only' => true, 'requires' => ['fetch_thread'],
             'android' => ['dir' => 'mbedtls', 'a' => 'libmbedtls_all.a', 'script' => 'tools/build-mbedtls.sh <mbedtls-source>']],

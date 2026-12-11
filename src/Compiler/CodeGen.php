@@ -1923,12 +1923,13 @@ final class CodeGen
     private array $internalFiles = [];
 
     /**
-     * The library files that stand in for classes PHP implements in C (lib/fiber.php): their statements do not set
+     * The library files that stand in for classes and functions PHP implements in C (lib/fiber.php, lib/sodium.php,
+     * lib/openssl.php): their statements do not set
      * the current line, so an error they raise names the caller's file and line, as an internal method's does.
      */
     private function isInternalFile(int $fileIdx): bool
     {
-        return $this->internalFiles[$fileIdx] ??= str_ends_with((string)($this->files[$fileIdx] ?? ''), '/lib/fiber.php')
+        return $this->internalFiles[$fileIdx] ??= preg_match('#/lib/(fiber|sodium|openssl)\.php$#', (string)($this->files[$fileIdx] ?? '')) === 1
             && str_starts_with((string)$this->files[$fileIdx], dirname(__DIR__, 2) . '/');
     }
 

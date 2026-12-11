@@ -15,6 +15,9 @@ namespace App;
  *   ADMIN_PASSWORD   its password; generated and printed on the first start when empty
  *   SECURE_COOKIES   1: mark cookies Secure (behind HTTPS)
  *   LOG_REQUESTS     0: no request log
+ *   APP_KEY          the application key: signs the session cookie (phpn new wrote one into .env)
+ *   APP_PREVIOUS_KEYS  keys APP_KEY replaced, comma-separated: their cookies stay valid until removed
+ *   APP_ENV          production: no start without APP_KEY (the Docker image); otherwise a missing key is generated
  */
 final class Config
 {
@@ -27,6 +30,10 @@ final class Config
         public readonly string $adminPassword = '',
         public readonly bool $secureCookies = false,
         public readonly bool $logRequests = true,
+        public readonly string $appKey = '',
+        /** @var list<string> */
+        public readonly array $previousKeys = [],
+        public readonly bool $production = false,
     ) {
     }
 
@@ -42,6 +49,9 @@ final class Config
             adminPassword: self::env('ADMIN_PASSWORD', ''),
             secureCookies: self::env('SECURE_COOKIES', '0') === '1',
             logRequests: self::env('LOG_REQUESTS', '1') === '1',
+            appKey: trim(self::env('APP_KEY', '')),
+            previousKeys: array_values(array_filter(array_map('trim', explode(',', self::env('APP_PREVIOUS_KEYS', ''))), fn (string $k) => $k !== '')),
+            production: self::env('APP_ENV', '') === 'production',
         );
     }
 

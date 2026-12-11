@@ -6,6 +6,7 @@
 tasks/
 ├── phpn.json                 name, autoload: {"psr-4": {"App\\": "app/"}}
 ├── .env.example              copy to .env: APP_NAME, APP_URL, secrets (read by env())
+├── .env                      not committed: APP_KEY (written by phpn new / phpn key:generate) and local values
 ├── main.php                  app: App, stores, page routes
 ├── server.php                server: database, global middleware, middleware groups
 ├── routes/

@@ -7,6 +7,7 @@
 //   $server->get('/me', [MeController::class, 'show'], middleware: ['auth', 'throttle:60,1']);   — middleware
 //   <form method="post">{csrf}...</form>  +  $server->middleware('csrf')                       — CSRF
 //   password reset, signed URLs, e-mail verification, two-factor: lib/AuthExtra.php; e-mail: lib/Mail.php
+//   encryption, signed cookies, APP_KEY rotation: lib/Crypt.php (Crypt, Encrypter, AppKey); Cookie::attachSigned()
 //
 // Storage: the default database (db()). Tables are created on first use when missing:
 //   sessions (id, user_id, payload, last_activity), personal_access_tokens (...), rate_limits (...), phpn_secrets (...).
@@ -64,7 +65,7 @@ final class RequestContext
     }
 }
 
-/** secrets: the application key (APP_KEY) used to sign session cookies */
+/** secrets: the application key (APP_KEY) used to sign session cookies; APP_PREVIOUS_KEYS are still accepted */
 final class Security
 {
     /** trust X-Forwarded-For / X-Forwarded-Proto (only behind your own reverse proxy) */
@@ -80,9 +81,9 @@ final class Security
         if (self::$key !== '') {
             return self::$key;
         }
-        $env = (string)getenv('APP_KEY');
+        $env = trim((string)getenv('APP_KEY'));
         if ($env !== '') {
-            return self::$key = str_starts_with($env, 'base64:') ? (string)base64_decode(substr($env, 7)) : $env;
+            return self::$key = AppKey::decode($env);
         }
         $db = \db();
         if (!Schema::hasTable('phpn_secrets')) {
@@ -109,6 +110,22 @@ final class Security
     public static function sign(string $data): string
     {
         return hash_hmac('sha256', $data, self::key());
+    }
+
+    /** whether $signature is sign($data) with APP_KEY or one of APP_PREVIOUS_KEYS (sessions survive a key rotation) */
+    public static function verify(string $data, string $signature): bool
+    {
+        $ok = false;
+        foreach (self::keys() as $key) {
+            $ok = $ok || hash_equals(hash_hmac('sha256', $data, $key), $signature);
+        }
+        return $ok;
+    }
+
+    /** @return list<string> the raw keys: the current one, then APP_PREVIOUS_KEYS (newest first) */
+    public static function keys(): array
+    {
+        return array_merge([self::key()], array_map(fn (string $k) => AppKey::decode($k), AppKey::previous()));
     }
 
     /** a random string of $bytes * 2 hex characters */
@@ -180,7 +197,7 @@ final class Session
     {
         $r = RequestContext::$request;
         $raw = $r === null ? null : (Cookie::parse((string)$r->header('cookie', ''))[self::$cookie] ?? null);
-        if ($raw !== null && preg_match('/^([0-9a-f]{40})\.([0-9a-f]{64})$/', $raw, $m) && hash_equals(Security::sign($m[1]), $m[2])) {
+        if ($raw !== null && preg_match('/^([0-9a-f]{40})\.([0-9a-f]{64})$/', $raw, $m) && Security::verify($m[1], $m[2])) {
             $row = self::readRow(hash('sha256', $m[1]));
             if ($row !== null && $row[1] >= time() - self::$lifetime * 60) {
                 $this->id = $m[1];
@@ -484,6 +501,32 @@ final class Cookie
         $have = $res->headers['Set-Cookie'] ?? null;
         $res->headers['Set-Cookie'] = $have === null ? $c : array_merge((array)$have, [$c]);
         return $res;
+    }
+
+    /** a cookie the client can read but not change: "value.<signature>" (Crypt::sign(), purpose "cookie:<name>") */
+    public static function attachSigned(Response $res, string $name, string $value, int $seconds = 0, array $o = []): Response
+    {
+        return self::attach($res, $name, Crypt::sign($value, "cookie:$name"), $seconds, $o);
+    }
+
+    /** the value of a signed cookie, or $default when it is missing or was changed */
+    public static function getSigned(string $name, ?string $default = null): ?string
+    {
+        $raw = self::get($name);
+        return $raw === null ? $default : (Crypt::unsign($raw, "cookie:$name") ?? $default);
+    }
+
+    /** a cookie the client can neither read nor change (Crypt::encrypt(), context "cookie:<name>") */
+    public static function attachEncrypted(Response $res, string $name, string $value, int $seconds = 0, array $o = []): Response
+    {
+        return self::attach($res, $name, Crypt::encrypt($value, "cookie:$name"), $seconds, $o);
+    }
+
+    /** the value of an encrypted cookie, or $default when it is missing, was changed or another key made it */
+    public static function getEncrypted(string $name, ?string $default = null): ?string
+    {
+        $raw = self::get($name);
+        return $raw === null ? $default : (Crypt::decrypt($raw, "cookie:$name") ?? $default);
     }
 }
 

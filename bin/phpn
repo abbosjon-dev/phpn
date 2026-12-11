@@ -28,6 +28,9 @@ Project:
   phpn make:middleware <Name>   app/Http/Middleware/Name.php (a static handle() around the request)
   phpn route:list [dir|server.php] [--json] [--method=GET] [--name=x] [--path=x]
                                 List the server's routes (server.php, routes/web.php, routes/api.php)
+  phpn key:generate [--show] [--force] [--rotate] [--env FILE]
+                                APP_KEY=base64:... in the project's .env (encryption, signed cookies and links);
+                                --rotate keeps the old key in APP_PREVIOUS_KEYS, --show only prints a new key
   phpn make:migration <name>    database/migrations/<date>_<name>.php  (runs once when the database opens)
   phpn migrate [dir] [--db path]           Run pending migrations (db: PHPN_DB, server.php db: '...', or app.db)
   phpn migrate:rollback [dir] [--db path] [--step=N]  Undo the last batch (or the last N migrations): down()
@@ -201,6 +204,53 @@ function entry(?string $file): string
         return "$dir/main.php";
     }
     return $file;
+}
+
+/**
+ * phpn key:generate [--show] [--force] [--rotate] [--env FILE]: APP_KEY in .env (the project's, else the current
+ * directory's). An APP_KEY that is already set is kept unless --force (data encrypted with it is lost) or --rotate
+ * (it moves to APP_PREVIOUS_KEYS, so old payloads, cookies and links still work until they are re-encrypted).
+ */
+function keyGenerateCmd(array $args): void
+{
+    require_once __DIR__ . '/../lib/Crypt.php';
+    $show = $force = $rotate = false;
+    $env = null;
+    while ($args) {
+        $a = array_shift($args);
+        match (true) {
+            $a === '--show' => $show = true,
+            $a === '--force' => $force = true,
+            $a === '--rotate' => $rotate = true,
+            $a === '--env' => $env = array_shift($args) ?? fail('--env requires a file'),
+            str_starts_with($a, '--env=') => $env = substr($a, 6),
+            default => fail("phpn key:generate: unknown argument $a (phpn key:generate [--show] [--force] [--rotate] [--env FILE])"),
+        };
+    }
+    if ($show) {
+        echo Phpn\AppKey::generate(), "\n";
+        return;
+    }
+    if ($env === null) {
+        $dir = getcwd();
+        while (!is_file("$dir/phpn.json") && dirname($dir) !== $dir) {
+            $dir = dirname($dir);
+        }
+        $env = (is_file("$dir/phpn.json") ? $dir : getcwd()) . '/.env';
+    }
+    $before = is_file($env) ? (string)file_get_contents($env) : '';
+    Phpn\AppKey::writeEnv($env, null, $force, $rotate);
+    $changed = (string)@file_get_contents($env) !== $before;
+    if (!$changed) {
+        echo "APP_KEY is already set in $env (--rotate: a new key, the old one kept in APP_PREVIOUS_KEYS; --force: replace it)\n";
+        return;
+    }
+    echo ($rotate && preg_match('/^APP_PREVIOUS_KEYS=/m', (string)file_get_contents($env))
+        ? "New APP_KEY in $env; the old key is now in APP_PREVIOUS_KEYS (remove it once old data is re-encrypted)"
+        : "APP_KEY set in $env") . "\n";
+    if (!is_file(dirname($env) . '/.gitignore') || !preg_match('/^\/?\.env$/m', (string)file_get_contents(dirname($env) . '/.gitignore'))) {
+        echo "Keep .env out of version control (add it to .gitignore).\n";
+    }
 }
 
 /** the nearest directory containing phpn.json */
@@ -1133,6 +1183,9 @@ try {
         case 'migrate:refresh':
         case 'db:seed':
             migrateCmd($driver, $cmd, $args);
+        case 'key:generate':
+            keyGenerateCmd($args);
+            exit(0);
         case 'route:list':
             routeListCmd($driver, $args);
         case 'queue:work':

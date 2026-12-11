@@ -7,6 +7,7 @@ namespace App\Http;
 use App\Config;
 use App\Database;
 use App\Users;
+use Phpn\Encrypter;
 use Phpn\Http\Request;
 
 /** One request: its input, route parameters, cookies, session and signed-in user. */
@@ -27,6 +28,7 @@ final class Context
         public readonly Config $config,
         private Database $db,
         private Users $users,
+        private Encrypter $encrypter,
     ) {
     }
 
@@ -57,7 +59,7 @@ final class Context
     {
         if (!$this->sessionLoaded) {
             $this->sessionLoaded = true;
-            $this->session = Session::load($this->db, $this->cookie(Session::COOKIE));
+            $this->session = Session::load($this->db, $this->encrypter, $this->cookie(Session::COOKIE));
         }
         return $this->session;
     }
@@ -65,7 +67,7 @@ final class Context
     /** the session, started when there is none yet */
     public function startSession(): Session
     {
-        return $this->session() ?? ($this->session = Session::start($this->db));
+        return $this->session() ?? ($this->session = Session::start($this->db, $this->encrypter));
     }
 
     /** @return array{id: int, email: string, name: string}|null the signed-in admin */

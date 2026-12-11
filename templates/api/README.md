@@ -30,7 +30,7 @@ curl -X PATCH -H 'Authorization: Bearer dev-token' -d '{"done": true}' localhost
 | `app/Http/Resources/` | `ProjectResource`, `TaskResource` (`Phpn\JsonResource`): model → JSON; `whenLoaded()` / `whenCounted()` only show what was eager loaded, `::collection($page)` adds `links` and `meta` |
 | `app/Http/Requests/` | `ProjectRequest`, `TaskRequest`: rules (POST requires the name / title, PATCH takes any subset) |
 | `routes/api.php` | the endpoints (`phpn route:list`), all under `/api` |
-| `config/app.php`, `.env.example` | settings (copy `.env.example` to `.env`) |
+| `config/app.php`, `.env.example` | settings (copy `.env.example` to `.env`; `phpn new` put a new `APP_KEY` there) |
 | `app/Http/Middleware/RequireToken.php` | `Authorization: Bearer <API_TOKEN>` (default `dev-token` — set your own) |
 | `app/Controllers/` | `ProjectController`, `TaskController`: return resources (POST: `->response(201)`) |
 | `tests/ApiTest.php` | the API, in-process (query counts included) |
