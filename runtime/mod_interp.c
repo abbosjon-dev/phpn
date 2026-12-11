@@ -100,12 +100,13 @@ FIELDS(X)
 #undef X
 static int F_line;
 
-#define FLD(n, c, f) ((n).o->props[F_##c##_##f])
+/* a slot may hold a reference (compiled code that passed the property to a by-reference parameter) */
+#define FLD(n, c, f) (*phpn_pslot(&(n).o->props[F_##c##_##f]))
 #define KIND_SHIFT 20
 static PClass *kind_cls[K_COUNT];
 
 static inline int kind(Value v) { return v.t == T_OBJECT ? (v.o->cls->flags >> KIND_SHIFT) & 0xff : K_NONE; }
-static inline int line_of(Value n) { return n.t == T_OBJECT ? (int)n.o->props[F_line].i : 0; }
+static inline int line_of(Value n) { return n.t == T_OBJECT ? (int)phpn_pval(n.o->props[F_line]).i : 0; }
 static inline bool isnull(Value v) { return v.t == T_NULL; }
 static inline bool flag(Value v) { return v.t == T_BOOL ? v.i != 0 : phpn_truthy(v); }
 
@@ -1300,7 +1301,7 @@ static void collect_free(Value node, Value out, Value params) {
     if (node.t != T_OBJECT || k == K_NONE) return;
     PClass *c = node.o->cls;
     for (int i = 0; i < c->n_props; i++) {
-        Value v = node.o->props[i];
+        Value v = phpn_pval(node.o->props[i]);
         if (v.t == T_OBJECT || v.t == T_ARRAY) collect_free(v, out, params);
     }
 }
@@ -1318,7 +1319,7 @@ static bool has_yield(Value node) {
     if (node.t != T_OBJECT || k == K_NONE) return false;
     PClass *c = node.o->cls;
     for (int i = 0; i < c->n_props; i++) {
-        Value v = node.o->props[i];
+        Value v = phpn_pval(node.o->props[i]);
         if ((v.t == T_OBJECT || v.t == T_ARRAY) && has_yield(v)) return true;
     }
     return false;
@@ -4218,7 +4219,7 @@ static void collect_cvs(Comp *c, Value node) {
     }
     PClass *cl = node.o->cls;
     for (int i = 0; i < cl->n_props; i++) {
-        Value v = node.o->props[i];
+        Value v = phpn_pval(node.o->props[i]);
         if (v.t == T_OBJECT || v.t == T_ARRAY) collect_cvs(c, v);
     }
 }
@@ -6173,7 +6174,7 @@ static void intern_tree(Value node) {
     }
     PClass *c = node.o->cls;
     for (int i = 0; i < c->n_props; i++) {
-        Value v = node.o->props[i];
+        Value v = phpn_pval(node.o->props[i]);
         if (v.t == T_OBJECT || v.t == T_ARRAY) intern_tree(v);
     }
 }

@@ -116,14 +116,86 @@ void phpn_print_error_loc(const char *kind, const char *msg, size_t len, int loc
     phpn_print_error(kind, msg, len, phpn_files[PHPN_LOC_FILE(loc)], PHPN_LOC_LINE(loc));
 }
 
+/* The name of an anonymous class is "class@anonymous" NUL "file:line$n" (as in PHP); C code sees the part before NUL.
+ * If p is such a name (the name of a class), the length of the whole name; otherwise 0 */
+size_t phpn_anon_name_len(const char *p) {
+    size_t n = strlen(p);
+    if (n < 10 || memcmp(p + n - 10, "@anonymous", 10) != 0) return 0;
+    for (int k = 0; k < phpn_class_table_len; k++)
+        if (phpn_class_table[k].cls && phpn_class_table[k].cls->name == p) return n + 1 + strlen(p + n + 1);
+    return 0;
+}
+
+/* vsnprintf() that writes the whole name of an anonymous class given to %s (it has a NUL inside); returns the length
+ * written (at most cap - 1) */
+int phpn_vfmt(char *buf, size_t cap, const char *fmt, va_list ap) {
+    size_t o = 0;
+    char spec[32];
+    for (const char *f = fmt; *f && o + 1 < cap; ) {
+        if (*f != '%') { buf[o++] = *f++; continue; }
+        const char *st = f++;
+        if (*f == '%') { buf[o++] = '%'; f++; continue; }
+        int star[2], ns = 0;
+        while (strchr("-+ #0'", *f) && *f) f++;
+        if (*f == '*') { star[ns++] = va_arg(ap, int); f++; } else while (*f >= '0' && *f <= '9') f++;
+        if (*f == '.') { f++; if (*f == '*') { star[ns++] = va_arg(ap, int); f++; } else while (*f >= '0' && *f <= '9') f++; }
+        int lng = 0; /* 1 l, 2 ll / j / z / t, 3 L, -1 h / hh */
+        for (;;) {
+            if (*f == 'l') lng = lng ? 2 : 1;
+            else if (*f == 'j' || *f == 'z' || *f == 't') lng = 2;
+            else if (*f == 'L') lng = 3;
+            else if (*f == 'h') lng = -1;
+            else break;
+            f++;
+        }
+        char conv = *f ? *f++ : 0;
+        size_t sl = (size_t)(f - st);
+        if (sl >= sizeof spec || !conv) break;
+        memcpy(spec, st, sl);
+        spec[sl] = 0;
+        size_t room = cap - o;
+        int w = 0;
+#define FMT_(V) (ns == 2 ? snprintf(buf + o, room, spec, star[0], star[1], V) : ns == 1 ? snprintf(buf + o, room, spec, star[0], V) \
+                 : snprintf(buf + o, room, spec, V))
+        switch (conv) {
+        case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': case 'c':
+            if (lng == 2) w = FMT_(va_arg(ap, long long));
+            else if (lng == 1) w = FMT_(va_arg(ap, long));
+            else w = FMT_(va_arg(ap, int));
+            break;
+        case 'f': case 'F': case 'g': case 'G': case 'e': case 'E': case 'a': case 'A':
+            if (lng == 3) w = FMT_(va_arg(ap, long double));
+            else w = FMT_(va_arg(ap, double));
+            break;
+        case 'p': w = FMT_(va_arg(ap, void *)); break;
+        case 's': {
+            const char *a = va_arg(ap, const char *);
+            size_t full = a && ns == 0 && sl == 2 ? phpn_anon_name_len(a) : 0;
+            if (full) {
+                if (full > room - 1) full = room - 1;
+                memcpy(buf + o, a, full);
+                w = (int)full;
+            } else {
+                w = FMT_(a);
+            }
+            break;
+        }
+        default: w = 0; break;
+        }
+#undef FMT_
+        if (w < 0) w = 0;
+        o += (size_t)w < room ? (size_t)w : room - 1;
+    }
+    buf[o < cap ? o : cap - 1] = 0;
+    return (int)(o < cap ? o : cap - 1);
+}
+
 void phpn_fatal(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     if (display_stdout()) {
         char msg[2048];
-        int n = vsnprintf(msg, sizeof msg, fmt, ap);
-        if (n < 0) n = 0;
-        if (n >= (int)sizeof msg) n = (int)sizeof msg - 1;
+        int n = phpn_vfmt(msg, sizeof msg, fmt, ap);
         phpn_print_error_loc("Fatal error", msg, (size_t)n, phpn_line);
     } else {
         fflush(stdout);
@@ -139,10 +211,8 @@ void phpn_warn(const char *fmt, ...) {
     char msg[2048];
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(msg, sizeof msg, fmt, ap);
+    int n = phpn_vfmt(msg, sizeof msg, fmt, ap);
     va_end(ap);
-    if (n < 0) n = 0;
-    if (n >= (int)sizeof msg) n = (int)sizeof msg - 1;
     if (phpn_error_dispatch(2, msg, (size_t)n, phpn_line)) return; /* set_error_handler(), @, error_reporting() */
     phpn_print_error_loc("Warning", msg, (size_t)n, phpn_line);
 }
@@ -638,6 +708,16 @@ static Value *elem_box(Value *slot, PArr *a) {
 
 static void make_writable_array(Value *base);
 
+void phpn_arr_took_refs(PArr *r, PArr *from) {
+    if (!from->refs) return;
+    r->refs = true;
+    if (from->rc > 1) for (uint32_t i = 0; i < r->used; i++) {
+        if (r->e[i].key.t != T_UNDEF && r->e[i].val.t == T_REF) { PBox *b = phpn_box_of(r->e[i].val.p); if (b) b->rc++; }
+    }
+}
+
+Value *phpn_arr_elem_box(PArr *a, Value key) { return elem_box(arr_slot_raw(a, phpn_key_norm(key)), a); }
+
 Value *phpn_dim_ref(Value *base, Value key) {
     if (base->t == T_OBJECT || base->t == T_STRING) return phpn_dim_w(base, key); /* ArrayAccess: no reference */
     make_writable_array(base);
@@ -701,6 +781,9 @@ Value *phpn_slot_ref(Value *slot, const PPropInfo *ty) {
         if (b) phpn_box_add_ty(b, ty);
         return slot->p;
     }
+    Value out;
+    if (slot->t == T_UNDEF && ty && ty->ty && !phpn_type_accepts(PHPN_NULL, ty->ty, true, &out))
+        phpn_throwf(&cls_Error, "Cannot access uninitialized non-nullable property %s::$%s by reference", ty->decl->name, ty->name);
     PBox *b = phpn_alloc(sizeof(PBox));
     b->magic = PHPN_BOX_MAGIC;
     b->rc = 1; /* the slot */
@@ -748,6 +831,27 @@ static Value ref_check1(const PPropInfo *p, Value cur, Value v, bool strict, int
     if (phpn_type_accepts(v, p->ty, strict, &out)) return out;
     phpn_throwf(&cls_TypeError, "Cannot assign %s to reference held by property %s::$%s of type %s", phpn_value_name(v),
                 p->decl->name, p->name, p->ty->name);
+}
+
+Value phpn_prop_incdec_chk(Value *p, Value old, Value v, int strict, int op, const PPropInfo *info) {
+    if (!info) { /* a static property: the class that has this slot */
+        for (int k = 0; k < phpn_class_table_len && !info; k++) {
+            PClass *c = phpn_class_table[k].cls;
+            for (int i = 0; c && i < c->n_statics; i++) {
+                Value *s = c->statics[i].slot;
+                if (s && (s == p || (s->t == T_REF && s->p == p))) { info = c->statics[i].info; break; }
+            }
+        }
+    }
+    if (!info || !info->ty) return v;
+    Value out;
+    if (old.t == T_INT && v.t == T_FLOAT && !phpn_type_accepts(v, info->ty, true, &out)) {
+        bool inc = op == 1;
+        phpn_throwf(&cls_TypeError, "Cannot %s property %s::$%s of type %s past its %s value", inc ? "increment" : "decrement",
+                    info->decl->name, info->name, info->ty->name, inc ? "maximal" : "minimal");
+    }
+    if (strict == PHPN_STRICT_CUR) strict = phpn_files_strict[PHPN_LOC_FILE(phpn_line)];
+    return phpn_prop_check(v, info->ty, strict != 0, info->decl->name, info->name);
 }
 
 Value phpn_ref_check(PBox *b, Value v, int strict, int op) {
@@ -884,7 +988,7 @@ void phpn_variadic_push(Value *arr, Value v) {
         }
         return;
     }
-    phpn_arr_push(arr->a, phpn_copy(v));
+    phpn_arr_push(arr->a, phpn_copy(phpn_deref(v))); /* an argument passed by reference to a by-value parameter */
 }
 
 PHPN_BUILTIN(__named_bag) {
@@ -2095,17 +2199,26 @@ static int cmp_num_str(Value n, Value s) {
     return cmp_strings(phpn_to_str(n), s);
 }
 
+/* comparing an array that contains itself (through a reference): PHP's error instead of an endless recursion */
+static void cmp_rec_enter(PArr *a) {
+    if (!phpn_rec_enter(a)) phpn_throwf(&cls_Error, "Nesting level too deep - recursive dependency?");
+}
+
 static int cmp_arrays(PArr *a, PArr *b) {
+    if (a == b) return 0;
     if (a->count != b->count) return a->count < b->count ? -1 : 1;
+    if (a->refs) cmp_rec_enter(a);
+    int r = 0;
     for (uint32_t i = 0; i < a->used; i++) {
         PEntry *e = &a->e[i];
         if ((e->key.t == T_UNDEF)) continue;
         Value *o = phpn_arr_lookup(b, e->key);
-        if (!o) return 1;
-        int r = phpn_cmp(phpn_deref(e->val), *o);
-        if (r) return r;
+        if (!o) { r = 1; break; }
+        r = phpn_cmp(phpn_deref(e->val), *o);
+        if (r) break;
     }
-    return 0;
+    if (a->refs) phpn_rec_leave(a);
+    return r;
 }
 
 int phpn_cmp_slow(Value a, Value b) {
@@ -2156,14 +2269,18 @@ int phpn_cmp_slow(Value a, Value b) {
 }
 
 static bool arrays_loose_eq(PArr *a, PArr *b) {
+    if (a == b) return true;
     if (a->count != b->count) return false;
+    if (a->refs) cmp_rec_enter(a);
+    bool eq = true;
     for (uint32_t i = 0; i < a->used; i++) {
         PEntry *e = &a->e[i];
         if ((e->key.t == T_UNDEF)) continue;
         Value *o = phpn_arr_lookup(b, e->key);
-        if (!o || !phpn_loose_eq(phpn_deref(e->val), *o)) return false;
+        if (!o || !phpn_loose_eq(phpn_deref(e->val), *o)) { eq = false; break; }
     }
-    return true;
+    if (a->refs) phpn_rec_leave(a);
+    return eq;
 }
 
 bool phpn_loose_eq_slow(Value a, Value b) {
@@ -2227,14 +2344,18 @@ bool phpn_strict_eq_slow(Value a, Value b) {
         PArr *x = a.a, *y = b.a;
         if (x == y) return true;
         if (x->count != y->count) return false;
+        if (x->refs) cmp_rec_enter(x);
         uint32_t i = 0, j = 0;
+        bool eq;
         for (;;) {
             while (i < x->used && (x->e[i].key.t == T_UNDEF)) i++;
             while (j < y->used && (y->e[j].key.t == T_UNDEF)) j++;
-            if (i >= x->used || j >= y->used) return i >= x->used && j >= y->used;
-            if (!key_eq(x->e[i].key, y->e[j].key) || !phpn_strict_eq(phpn_deref(x->e[i].val), phpn_deref(y->e[j].val))) return false;
+            if (i >= x->used || j >= y->used) { eq = i >= x->used && j >= y->used; break; }
+            if (!key_eq(x->e[i].key, y->e[j].key) || !phpn_strict_eq(phpn_deref(x->e[i].val), phpn_deref(y->e[j].val))) { eq = false; break; }
             i++; j++;
         }
+        if (x->refs) phpn_rec_leave(x);
+        return eq;
     }
     case T_OBJECT: return a.o == b.o;
     case T_RESOURCE: return a.r == b.r;
@@ -2480,7 +2601,7 @@ PCallable phpn_resolve_callable(Value v) {
         if (dc) return method_callable(phpn_class_lookup(s, (size_t)(dc - s), true), PHPN_NULL, dc + 2, n - (size_t)(dc - s) - 2);
         for (int i = 0; i < phpn_func_table_len; i++) {
             const char *name = phpn_func_table[i].name;
-            if (strlen(name) == n && strncasecmp(name, s, n) == 0) { r.fn = phpn_func_table[i].fn; return r; }
+            if (strlen(name) == n && strncasecmp(name, s, n) == 0) { r.fn = phpn_func_table[i].fn; r.refs = phpn_func_table[i].refs; return r; }
         }
         PClosure *ic = phpn_func_hook ? phpn_func_hook(s, n) : NULL;
         if (ic) { r.fn = ic->fn; r.self = ic; return r; }
@@ -2501,7 +2622,7 @@ PCallable phpn_resolve_callable(Value v) {
 
 Value phpn_call_value(Value callee, int argc, Value *argv) {
     PCallable c = phpn_resolve_callable(callee);
-    if (callee.t != T_CLOSURE && !c.m) {
+    if (callee.t != T_CLOSURE && !c.m && !c.refs) {
         /* builtin or function by name: dereference references into values */
         for (int i = 0; i < argc; i++) if (argv[i].t == T_REF) argv[i] = phpn_copy(*argv[i].p);
     }
@@ -2649,7 +2770,7 @@ static void phpn_var_dump_object(PObj *o, int level) {
         bool has_dbg = debug_info(o, &dbg);
         if (o->lazy) dump_lazy_prefix(o);
         if (!has_dbg && (o->lazy & OBJ_LAZY_INIT)) { /* an initialized proxy shows its real instance */
-            phpn_write("object(", 7); phpn_write(c->name, strlen(c->name));
+            phpn_write("object(", 7); phpn_write(c->name, phpn_cname_len(c->name));
             phpn_write(b, (size_t)snprintf(b, sizeof b, ")#%u (1) {\n", o->id));
             for (int k = 0; k < level + 1; k++) phpn_write(" ", 1);
             phpn_write("[\"instance\"]=>\n", 15);
@@ -2669,7 +2790,7 @@ static void phpn_var_dump_object(PObj *o, int level) {
         }
         if (has_dbg) {
             int n = snprintf(b, sizeof b, ")#%u (%u) {\n", o->id, dbg->count);
-            phpn_write("object(", 7); phpn_write(c->name, strlen(c->name)); phpn_write(b, (size_t)n);
+            phpn_write("object(", 7); phpn_write(c->name, phpn_cname_len(c->name)); phpn_write(b, (size_t)n);
             dump_entries(dbg, level);
             break;
         }
@@ -2684,7 +2805,7 @@ static void phpn_var_dump_object(PObj *o, int level) {
         for (int i = 0; i < c->n_props; i++) if (o->props[i].t != T_UNDEF) cnt++;
         if (o->dyn) cnt += o->dyn->count;
         int n = snprintf(b, sizeof b, ")#%u (%u) {\n", o->id, cnt);
-        phpn_write("object(", 7); phpn_write(c->name, strlen(c->name)); phpn_write(b, (size_t)n);
+        phpn_write("object(", 7); phpn_write(c->name, phpn_cname_len(c->name)); phpn_write(b, (size_t)n);
         for (int i = 0; i < c->n_props; i++) {
             const PPropInfo *p = &c->props[i];
             if (o->props[i].t == T_UNDEF && (!p->type || (p->pflags & PF_VIRTUAL))) continue; /* unset() untyped property: not shown, like PHP */
@@ -2743,7 +2864,7 @@ void phpn_print_r(Value v, int indent, Value *out) {
     if (v.t == T_OBJECT) {
         PObj *o = v.o;
         PClass *c = o->cls;
-        outs(out, c->name);
+        outs(out, c->name); /* an anonymous class: the part before NUL, as in PHP */
         if (c->flags & CLS_ENUM) {
             outs(out, " Enum");
             if (c->n_props > 1) { outs(out, ":"); outs(out, o->props[1].t == T_INT ? "int" : "string"); }

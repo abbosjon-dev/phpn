@@ -1589,7 +1589,7 @@ final class Parser
         if ($this->acceptKw('class')) {
             // anonymous class: named "class@anonymous" (the part after NUL is only for internal disambiguation)
             $args = $this->isOp('(') ? $this->parseArgs() : [];
-            $decl = $this->parseClass("class@anonymous\0" . $this->file . ':' . $line . '#' . ($this->file === "eval()'d code" ? ++self::$evalAnonCount : ++$this->anonCount));
+            $decl = $this->parseClass("class@anonymous\0" . $this->file . ':' . $line . '$' . dechex($this->file === "eval()'d code" ? self::$evalAnonCount++ : $this->anonCount++));
             // PHP: "ParentClass@anonymous" or "Interface@anonymous" or "class@anonymous"
             $base = $decl->parent ?? ($decl->interfaces[0] ?? 'class');
             $decl->name = ltrim($base, '\\') . '@anonymous' . substr($decl->name, strlen('class@anonymous'));

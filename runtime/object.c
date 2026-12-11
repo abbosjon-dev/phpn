@@ -180,6 +180,11 @@ static PClass *class_find(const char *name, size_t len) {
     }
     for (int i = 0; i < n_class_aliases; i++)
         if (class_aliases[i].len == len && strncasecmp(class_aliases[i].name, name, len) == 0) return class_aliases[i].cls;
+    if (memchr(name, 0, len)) /* the whole name of an anonymous class (get_class()) */
+        for (int i = 0; i < phpn_class_table_len; i++) {
+            PClass *c = phpn_class_table[i].cls;
+            if (c && phpn_anon_name_len(c->name) == len && memcmp(c->name, name, len) == 0) return c;
+        }
     return NULL;
 }
 
@@ -356,7 +361,7 @@ PClass *phpn_class_of_value(Value v) {
     phpn_throwf(&cls_Error, "Cannot use value of type %s as class name", phpn_type_name(v));
 }
 
-Value phpn_class_name(PClass *c) { return phpn_str_cstr(c->name); }
+Value phpn_class_name(PClass *c) { return phpn_str(c->name, phpn_cname_len(c->name)); }
 
 /* ===================== object creation ===================== */
 
@@ -449,24 +454,36 @@ Value phpn_clone(Value v) {
 
 /* prevent __get/__set recursion: (object, name, kind) tuple */
 typedef struct { PObj *o; const char *name; uint32_t len; int kind; } MagicGuard;
-static MagicGuard magic_guards[256];
+#define MAGIC_GUARDS_MAX 1024
+static MagicGuard magic_guards[MAGIC_GUARDS_MAX];
 int phpn_magic_guards_n = 0;
 #define n_magic_guards phpn_magic_guards_n
 
+#define REC_GUARD_KIND 1000
+/* a lazy proxy and its real instance share their __get/__set/__isset/__unset guards (as in PHP) */
+static PObj *guard_owner(PObj *o, int kind) {
+    return kind != REC_GUARD_KIND && (o->lazy & OBJ_LAZY_PROXY) ? phpn_lazy_peek(o) : o;
+}
 static bool guard_active(PObj *o, const char *name, uint32_t len, int kind) {
+    PObj *ow = NULL;
     for (int i = 0; i < n_magic_guards; i++) {
         MagicGuard *g = &magic_guards[i];
-        if (g->o == o && g->kind == kind && g->len == len && (len == 0 || memcmp(g->name, name, len) == 0)) return true;
+        if (g->kind != kind || g->len != len || (len != 0 && memcmp(g->name, name, len) != 0)) continue;
+        if (g->o == o) return true;
+        if (kind != REC_GUARD_KIND) {
+            if (!ow) ow = guard_owner(o, kind);
+            if (guard_owner(g->o, kind) == ow) return true;
+        }
     }
     return false;
 }
 
 /* var_dump(), print_r(), var_export(), debug_zval_dump(): an array or object that is being shown already is a recursion.
  * The entries live with the __get/__set guards, so an exception out of the dump drops them as well */
-#define REC_GUARD_KIND 1000
 bool phpn_rec_enter(const void *p) {
     if (guard_active((PObj *)p, NULL, 0, REC_GUARD_KIND)) return false;
-    if (n_magic_guards >= 256) return true; /* too deep to track */
+    /* too deep to track: shown as a recursion, so that a cycle longer than the table cannot dump forever */
+    if (n_magic_guards >= MAGIC_GUARDS_MAX) return false;
     MagicGuard *g = &magic_guards[n_magic_guards++];
     g->o = (PObj *)p; g->name = NULL; g->len = 0; g->kind = REC_GUARD_KIND;
     return true;
@@ -479,7 +496,7 @@ void phpn_rec_leave(const void *p) {
 /* calls the magic method if it exists and there is no recursion */
 static bool call_magic(PObj *o, const char *mname, int kind, const char *name, uint32_t len, int argc, Value *extra, Value *out) {
     const PMethodInfo *m = phpn_find_method(o->cls, mname, strlen(mname));
-    if (!m || guard_active(o, name, len, kind) || n_magic_guards >= 256) return false;
+    if (!m || guard_active(o, name, len, kind) || n_magic_guards >= MAGIC_GUARDS_MAX) return false;
     MagicGuard *g = &magic_guards[n_magic_guards++];
     g->o = o; g->name = name; g->len = len; g->kind = kind;
     Value args[2] = {phpn_str(name, len), argc > 1 ? *extra : PHPN_NULL};
@@ -546,6 +563,19 @@ static bool hook_active(PObj *o, const PPropInfo *p);
 Value phpn_lazy_target(Value obj, const char *name, uint32_t len, PClass *scope, int kind) {
     PObj *o = obj.o;
     if (!(o->lazy & OBJ_LAZY) || (o->lazy & OBJ_LAZY_RUNNING)) {
+        if ((o->lazy & OBJ_LAZY_INIT) && (o->lazy & OBJ_LAZY_PROXY)) {
+            /* an initialized proxy: a name its class does not declare (or that the scope may not see) goes to the
+             * proxy's own magic method, unless that method is already running for the name (on the proxy or on the
+             * real instance: the access then reads the real instance, GH-18038 / GH-21478) */
+            int denied;
+            int slot = find_prop(o->cls, name, len, scope, &denied);
+            if (slot < 0) {
+                static const char *const magic[] = {"__get", "__set", "__isset", "__unset"};
+                const char *m = magic[kind & 3];
+                if (phpn_find_method(o->cls, m, strlen(m)) && !guard_active(o, name, len, kind & 3)) return obj;
+                if (kind == 4 && phpn_find_method(o->cls, "__isset", 7) && !guard_active(o, name, len, 2)) return obj;
+            }
+        }
         if (o->lazy & OBJ_LAZY_INIT) {
             PObj *t = phpn_lazy_init(o);
             if (t != o) {
@@ -568,6 +598,8 @@ Value phpn_lazy_target(Value obj, const char *name, uint32_t len, PClass *scope,
         static const char *const magic[] = {"__get", "__set", "__isset", "__unset"};
         const char *m = magic[kind & 3];
         if (phpn_find_method(o->cls, m, strlen(m)) && !guard_active(o, name, len, kind & 3)) return obj;
+        /* kind 4: a quiet read (isset($o->p['k']), ??), which asks __isset first */
+        if (kind == 4 && phpn_find_method(o->cls, "__isset", 7) && !guard_active(o, name, len, 2)) return obj;
     }
     PObj *t = phpn_lazy_init(o);
     return phpn_obj_value(t);
@@ -606,9 +638,19 @@ static Value hooked_get(Value obj, int slot, bool *raw) {
     return PHPN_NULL;
 }
 
+/* __get for a property that is missing or inaccessible. In a quiet read (isset(), ??, empty()) __isset runs first,
+ * as in PHP: when it says false, __get is not called and the value is null */
+static bool magic_get(PObj *o, const char *name, uint32_t len, bool quiet, Value *r) {
+    if (quiet) {
+        Value isset;
+        if (call_magic(o, "__isset", 2, name, len, 1, NULL, &isset) && !phpn_truthy(isset)) { *r = PHPN_NULL; return true; }
+    }
+    return call_magic(o, "__get", 0, name, len, 1, NULL, r);
+}
+
 static Value prop_get(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, bool quiet) {
     if (obj.t != T_OBJECT) return non_object_read(obj, name, len, quiet);
-    LAZY_FIX(obj, name, len, scope, 0);
+    LAZY_FIX(obj, name, len, scope, quiet ? 4 : 0);
     PObj *o = obj.o;
     int slot;
     if (!phpn_pc_get(cache, o->cls, &slot)) {
@@ -616,7 +658,7 @@ static Value prop_get(Value obj, const char *name, uint32_t len, PPropCache *cac
         slot = find_prop(o->cls, name, len, scope, &denied);
         if (slot == -2) {
             Value r;
-            if (call_magic(o, "__get", 0, name, len, 1, NULL, &r)) return r;
+            if (magic_get(o, name, len, quiet, &r)) return r;
             deny_prop(o->cls, denied);
         }
         if (slot >= 0 && !(o->cls->props[slot].pflags & PF_HOOKED)) phpn_pc_set(cache, o->cls, slot);
@@ -640,7 +682,7 @@ static Value prop_get(Value obj, const char *name, uint32_t len, PPropCache *cac
         if (v) return *v;
     }
     Value r;
-    if (call_magic(o, "__get", 0, name, len, 1, NULL, &r)) return r;
+    if (magic_get(o, name, len, quiet, &r)) return r;
     if (!quiet) phpn_warn("Undefined property: %s::$%.*s", o->cls->name, (int)len, name);
     return PHPN_NULL;
 }
@@ -783,11 +825,15 @@ Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache,
 }
 
 /* $o->p += 1, $o->p++, $o->p .= 's': a read, then a direct write (hooked properties are compiled as get + assign) */
+const PPropInfo *phpn_rw_prop;
+
 Value *phpn_prop_rw(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
     LAZY_FIX(obj, name, len, scope, 0);
+    phpn_rw_prop = NULL;
     if (obj.t == T_OBJECT) {
         int denied, slot;
         if (!phpn_pc_get(cache, obj.o->cls, &slot)) slot = find_prop(obj.o->cls, name, len, scope, &denied);
+        if (slot >= 0) phpn_rw_prop = &obj.o->cls->props[slot];
         if (slot >= 0 && obj.o->props[slot].t == T_UNDEF && obj.o->cls->props[slot].type && !(obj.o->cls->props[slot].pflags & PF_HOOKED))
             phpn_throwf(&cls_Error, "Typed property %s::$%s must not be accessed before initialization",
                         obj.o->cls->props[slot].decl->name, obj.o->cls->props[slot].name);
@@ -863,6 +909,7 @@ static int ref_slot(PObj *o, const char *name, uint32_t len, PPropCache *cache, 
 
 Value *phpn_prop_ref(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
     if (obj.t != T_OBJECT) phpn_throwf(&cls_Error, "Attempt to modify property \"%.*s\" on %s", (int)len, name, phpn_value_name(obj));
+    LAZY_FIX(obj, name, len, scope, 0); /* a lazy property is initialized first */
     PObj *o = obj.o;
     bool magic;
     int slot = ref_slot(o, name, len, cache, scope, &magic);
@@ -892,6 +939,7 @@ Value *phpn_prop_ref(Value obj, const char *name, uint32_t len, PPropCache *cach
 }
 
 bool phpn_obj_ref_begin(Value obj, PClass *scope, PObjRefIter *st) {
+    if (obj.o->lazy) obj.o = phpn_lazy_init(obj.o); /* foreach by reference initializes a lazy object */
     PClass *c = obj.o->cls;
     st->pos = 0;
     st->iter = c == &cls_Generator || phpn_find_method(c, "getIterator", 11) || (phpn_find_method(c, "valid", 5) && phpn_find_method(c, "current", 7));
@@ -906,7 +954,7 @@ Value *phpn_obj_ref_next(Value obj, PObjRefIter *st, PClass *scope, Value *key) 
         return phpn_retref_box(phpn_copy(v));
     }
     uint32_t *pos = &st->pos;
-    PObj *o = obj.o;
+    PObj *o = obj.o->lazy ? phpn_lazy_init(obj.o) : obj.o; /* a proxy: its real instance */
     PClass *c = o->cls;
     while (*pos < (uint32_t)c->n_props) {
         int i = (int)(*pos)++;
@@ -933,6 +981,7 @@ Value *phpn_obj_ref_next(Value obj, PObjRefIter *st, PClass *scope, Value *key) 
 
 Value phpn_prop_bind(Value obj, const char *name, uint32_t len, PClass *scope, Value *src, bool strict) {
     if (obj.t != T_OBJECT) phpn_throwf(&cls_Error, "Attempt to modify property \"%.*s\" on %s", (int)len, name, phpn_value_name(obj));
+    LAZY_FIX(obj, name, len, scope, 1);
     PObj *o = obj.o;
     int denied;
     int slot = find_prop(o->cls, name, len, scope, &denied);
@@ -1416,6 +1465,17 @@ static Value *static_slot(PClass *cls, const char *name, PClass *scope) {
 
 Value *phpn_static_prop(PClass *cls, const char *name, PClass *scope) { return phpn_pslot(static_slot(cls, name, scope)); }
 
+void phpn_static_uninit(Value *p) {
+    for (int k = 0; k < phpn_class_table_len; k++) {
+        PClass *c = phpn_class_table[k].cls;
+        for (int i = 0; c && i < c->n_statics; i++)
+            if (c->statics[i].slot == p)
+                phpn_throwf(&cls_Error, "Typed static property %s::$%s must not be accessed before initialization",
+                            c->statics[i].decl->name, c->statics[i].name);
+    }
+    phpn_throwf(&cls_Error, "Typed static property must not be accessed before initialization");
+}
+
 const PPropInfo *phpn_static_info(PClass *cls, const char *name) {
     for (int i = 0; i < cls->n_statics; i++)
         if (strcmp(cls->statics[i].name, name) == 0) return cls->statics[i].info;
@@ -1586,9 +1646,9 @@ void phpn_throwf(PClass *cls, const char *fmt, ...) {
     char buf[1024];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(buf, sizeof buf, fmt, ap);
+    int n = phpn_vfmt(buf, sizeof buf, fmt, ap);
     va_end(ap);
-    Value msg = phpn_str_cstr(buf);
+    Value msg = phpn_str(buf, (size_t)n);
     Value ex = phpn_new(cls);
     if (cls->ctor) cls->ctor(ex, cls, 1, &msg);
     phpn_throw(ex);

@@ -223,6 +223,17 @@ final class CodeGen
         foreach ($this->classes as $ci) {
             $this->prepassRefs($ci->decl->methods);
         }
+        // by-reference builtins the program may call by name ($f = 'sort'; $f($a)): their by-reference positions
+        foreach (Builtins::REF_FUNCS as $name => $meta) {
+            if ($this->calledByName === null || isset($this->calledByName[$name])) {
+                $rp = $meta[2] ?? 0;
+                // (not the variadic ones, sscanf() and array_multisort(): every later argument of every call through
+                // a value would be passed by reference)
+                if ($rp !== -1) {
+                    $this->closureRefPos[$rp] = true;
+                }
+            }
+        }
         // main (global) scope
         $mainBody = $this->withTypeRetry('main', function () use ($program, $diags): array {
             $this->scope = new Scope('main', 'main');
@@ -977,6 +988,16 @@ final class CodeGen
                     }
                 }
             }
+            if ($node instanceof A\Call && $this->genRefParams) {
+                $pos = $this->genRefParams[strtolower(ltrim($node->name, '\\'))]
+                    ?? ($node->fallback !== null ? $this->genRefParams[strtolower(ltrim($node->fallback, '\\'))] ?? null : null);
+                foreach ($pos ?? [] as $i => $_) {
+                    $arg = $node->args[$i] ?? null;
+                    if ($arg instanceof A\Arg && $arg->name === null && $arg->value instanceof A\Variable) {
+                        $refs[$arg->value->name] = true;
+                    }
+                }
+            }
             if ($node instanceof A\Foreach_ && $node->byRef && $node->valueVar instanceof A\Variable) {
                 $refs[$node->valueVar->name] = true;
             }
@@ -1280,6 +1301,30 @@ final class CodeGen
     /** Variables used by reference (across all functions/methods/closures) — computed up front for globals */
     private function prepassRefs(array $program): void
     {
+        // generator functions with by-reference parameters: the variables passed to them are boxed (collectScope), so
+        // the generator can keep the reference after the call returns
+        $gens = function (mixed $node) use (&$gens): void {
+            if (is_array($node)) {
+                array_walk($node, $gens);
+                return;
+            }
+            if (!$node instanceof A\Node) {
+                return;
+            }
+            if ($node instanceof A\FunctionDecl && self::containsYield($node->body)) {
+                foreach ($node->params as $i => $p) {
+                    if ($p->byRef && !$p->variadic) {
+                        $this->genRefParams[strtolower(ltrim($node->name, '\\'))][$i] = true;
+                    }
+                }
+            }
+            foreach (get_object_vars($node) as $k => $v) {
+                if ($k !== 'line' && (is_array($v) || $v instanceof A\Node)) {
+                    $gens($v);
+                }
+            }
+        };
+        $gens($program);
         $main = $this->collectScope($program);
         foreach ($main['refs'] as $n => $_) {
             $this->boxedGlobals[$n] = true;
@@ -1295,6 +1340,13 @@ final class CodeGen
             $body = null;
             if ($node instanceof A\FunctionDecl || $node instanceof A\MethodDecl) {
                 $body = $node->body;
+                if ($node instanceof A\FunctionDecl) { // 'f' called by name: $f($x) passes $x by reference
+                    foreach ($node->params as $i => $p) {
+                        if ($p->byRef && !$p->variadic) {
+                            $this->closureRefPos[$i] = true;
+                        }
+                    }
+                }
             } elseif ($node instanceof A\Closure && !$node->isArrow) {
                 $body = $node->body;
                 foreach ($node->params as $i => $p) {
@@ -1322,8 +1374,11 @@ final class CodeGen
 
     /** @var array<string, true> use (&$x) variables of the current closure */
     private array $closureByRef = [];
+    /** @var array<string, array<int, true>> generator functions => their by-reference parameter positions */
+    private array $genRefParams = [];
 
-    /** @var array<int, true> positions that are by-reference parameters in some closure */
+    /** @var array<int, true> positions that are by-reference parameters in some closure, function or by-reference
+     * builtin called by name ([-1]: from this position on, every argument) — a call through a value passes them as T_REF */
     private array $closureRefPos = [];
 
     private function bindStatic(string $name, string $fnKey): void
@@ -1400,13 +1455,9 @@ final class CodeGen
         $this->typedParamsEnd($typedParams);
         $this->setReturnType($fn->returnType, $fn->name, $fn);
         if (self::containsYield($fn->body)) {
-            foreach ($fn->params as $p) {
-                if ($p->byRef) {
-                    $this->error('By-reference parameters in generators are not supported yet', $p);
-                }
-            }
             $gb = 'gb_' . self::mangle($lc);
-            $vals = array_map(fn ($p) => $this->var($p->name), $fn->params);
+            // a by-reference parameter: the generator gets a reference to the caller's storage (phpn_gen_refarg)
+            $vals = array_map(fn ($p) => $p->byRef ? 'phpn_gen_refarg(v_' . self::mangle($p->name) . ')' : $this->var($p->name), $fn->params);
             $this->out = array_values(array_filter($this->out, fn ($l) => !preg_match('/^\s*Value v_\w+ = PHPN_NULL;$/', $l)));
             $this->emit("return phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', PHPN_NULL, NULL, NULL);');
             $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
@@ -1829,8 +1880,9 @@ final class CodeGen
             return true;
         }
         return match (true) {
-            $e instanceof A\Index => self::isPure($e->base) && self::isPure($e->key),
-            $e instanceof A\PropFetch => self::isPure($e->obj) && is_string($e->name),
+            // reading an element or a property can run code (offsetGet(), __get(), a get hook, a lazy object's
+            // initializer) or warn (an undefined key or property): `$a->x + $b->y` reads $a->x first
+            $e instanceof A\Index, $e instanceof A\PropFetch => false,
             $e instanceof A\StaticPropFetch, $e instanceof A\ClassConstFetch => is_string($e->class),
             $e instanceof A\Instanceof_ => self::isPure($e->expr),
             // `/ % << >>` may throw (division by zero, negative shift) — order matters
@@ -2060,7 +2112,13 @@ final class CodeGen
             case $s instanceof A\StaticVar:
                 foreach ($s->vars as [$name, $init]) {
                     $c = $this->var($name);
-                    $val = $init !== null ? $this->constExpr($init) : 'PHPN_NULL';
+                    try {
+                        $val = $init !== null ? $this->constExpr($init) : 'PHPN_NULL';
+                    } catch (CompileError) {
+                        // PHP 8.3+: any expression, evaluated when the statement first runs
+                        $this->emit("if (!{$c}_init) { Value st_ = " . $this->copyExpr($init) . "; {$c}_init = true; $c = st_; }");
+                        continue;
+                    }
                     $this->emit("if (!{$c}_init) { {$c}_init = true; $c = $val; }");
                 }
                 return;
@@ -2212,8 +2270,9 @@ final class CodeGen
         $this->emit('for (;;) {');
         $this->indent++;
         if ($s->cond) {
-            $last = array_pop($s->cond);
-            foreach ($s->cond as $e) {
+            $conds = $s->cond; // not the node's own array: a function body may be generated twice (NumGen)
+            $last = array_pop($conds);
+            foreach ($conds as $e) {
                 $this->emit($this->exprStmt($e) . ';');
             }
             $this->emit('if (!(' . $this->cond($last) . ')) break;');
@@ -3029,6 +3088,11 @@ final class CodeGen
         if ($e instanceof A\PropFetch) {
             return $this->propFetch($e, true);
         }
+        if ($e instanceof A\StaticPropFetch) { // an uninitialized typed static property reads as null
+            $sp = $this->tmp();
+            return $this->unknownClassLenient($e, fn () => "({ Value *$sp = " . $this->staticPropPtr($e, 0, true)
+                . "; {$sp}->t == T_UNDEF ? PHPN_NULL : *$sp; })");
+        }
         return $this->expr($e);
     }
 
@@ -3067,7 +3131,9 @@ final class CodeGen
                 $o = $this->tmp();
                 $parts[] = "({ Value $o = " . $this->quiet($v->obj) . "; {$pre}phpn_prop_isset($o, $n, $len, NULL, " . $this->scopeC() . '); })';
             } elseif ($v instanceof A\StaticPropFetch) {
-                $parts[] = '(' . $this->expr($v) . '.t != T_NULL)';
+                $sp = $this->tmp();
+                $parts[] = $this->unknownClassLenient($v, fn () => "({ Value *$sp = " . $this->staticPropPtr($v, 0, true)
+                    . "; {$sp}->t != T_NULL && {$sp}->t != T_UNDEF; })");
             } else {
                 $this->error('Cannot use isset() on the result of an expression (you can use "null !== expression" instead)', $v);
             }
@@ -3584,7 +3650,25 @@ final class CodeGen
             $lv = $this->var($a->target->name);
             return "({ Value $r = $rhs; $lv = $fn($lv, $r); })";
         }
+        $info = $this->typedPropInfoC($a->target);
+        if ($info !== null) { // a typed property checks the result
+            return "({ Value $r = $rhs; Value *$p = " . $ptr() . "; *$p = phpn_pchk($p, $fn(*$p, $r), $strict, $info); })";
+        }
         return "({ Value $r = $rhs; Value *$p = " . $ptr() . "; *$p = phpn_rchk($p, $fn(*$p, $r), $strict); })";
+    }
+
+    /**
+     * For a read-modify-write of a property (after propPtr / lvalPtr of it): the C expression of its PPropInfo* for
+     * phpn_pchk() / phpn_pchk_op() ('NULL': a static property found at run time), null when the target is no property
+     */
+    private function typedPropInfoC(A\Expr $target): ?string
+    {
+        return match (true) {
+            $target instanceof A\PropFetch => ($slot = $this->thisSlot($target, true)) !== null
+                ? '&' . $this->scope->thisC . ".o->cls->props[$slot]" : 'phpn_rw_prop',
+            $target instanceof A\StaticPropFetch => $this->staticPropInfo($target),
+            default => null,
+        };
     }
 
     private function incDec(A\IncDec $e): string
@@ -3606,6 +3690,12 @@ final class CodeGen
         // a reference bound to a typed property: an int that overflows is an error
         $op = $e->inc ? 1 : 2;
         $strict = $this->isStrict($e) ? 'true' : 'false';
+        $info = $this->typedPropInfoC($e->target); // the typed property itself (phpn_pchk_op)
+        if ($info !== null) {
+            $t = $this->tmp();
+            return "({ Value *$p = $ptr; Value $t = *$p; *$p = phpn_pchk_op($p, $t, $fn($t), $strict, $op, $info); "
+                . ($e->prefix ? "*$p" : $t) . '; })';
+        }
         if ($e->prefix) {
             return "({ Value *$p = $ptr; *$p = phpn_rchk_op($p, $fn(*$p), $strict, $op); })";
         }
@@ -4217,6 +4307,8 @@ final class CodeGen
         $extraC = array_slice($ordered, $k);
 
         $final = [];
+        // a generator keeps its by-reference arguments: array elements become references (boxes), defaults get a box
+        $gen = isset($this->genRefParams[strtolower(ltrim($fn->name, '\\'))]);
         foreach ($fn->params as $i => $p) {
             if ($p->variadic) {
                 $t = $this->tmp();
@@ -4230,12 +4322,13 @@ final class CodeGen
             if (isset($refs[$i])) {
                 $r = $refs[$i];
                 // a property or a static property becomes a reference (a typed property keeps checking the writes)
-                $final[] = ($r instanceof A\PropFetch && !$r->nullsafe) || $r instanceof A\StaticPropFetch
+                $final[] = ($r instanceof A\PropFetch && !$r->nullsafe) || $r instanceof A\StaticPropFetch || ($gen && $r instanceof A\Index)
                     ? $this->refSourcePtr($r, $r) : $this->lvalPtr($r);
             } elseif (isset($cvals[$i])) {
                 $final[] = $cvals[$i];
             } elseif ($p->byRef) {
-                $final[] = '(Value[]){' . ($p->default !== null ? $this->constExpr($p->default) : 'PHPN_NULL') . '}';
+                $dv = $p->default !== null ? $this->constExpr($p->default) : 'PHPN_NULL';
+                $final[] = $gen ? "phpn_retref_box($dv)" : '(Value[]){' . $dv . '}';
             } else {
                 $final[] = $this->constExpr($p->default);
             }
@@ -4347,6 +4440,11 @@ final class CodeGen
         $this->setReturnType($c->returnType, $errName, $c);
         $closureBody = $c->isArrow ? [new A\Return_($c->arrowExpr)] : $c->body;
         if (self::containsYield($closureBody)) {
+            foreach ($c->params as $p) {
+                if ($p->byRef) { // the caller's variable is not known to outlive the call (functions: prepassRefs)
+                    $this->error('By-reference parameters in generator closures are not supported yet', $p);
+                }
+            }
             $gb = "gbc_$id";
             $vals = array_map(fn ($p) => $this->var($p->name), $c->params);
             $this->emit("return phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', self_->this_, self_->called, self_);');
@@ -4772,7 +4870,7 @@ final class CodeGen
         $src[] = 'const PFuncEntry phpn_func_table[] = {';
         $count = 0;
         foreach ($this->functions as $lc => $fn) {
-            $src[] = '    {' . $this->cStr($lc) . ', fw_' . self::mangle($lc) . '},';
+            $src[] = '    {' . $this->cStr($lc) . ', fw_' . self::mangle($lc) . ', true},';
             $count++;
         }
         // builtins callable by name: all of them, or (the usual case) only those whose name the sources mention other
@@ -4814,12 +4912,12 @@ final class CodeGen
         array_splice($src, $tableAt, 0, array_merge($this->lateFrameDefs, $wrappers));
         foreach (Builtins::REF_FUNCS as $name => $_) {
             if (!isset($this->functions[$name]) && $keep($name)) {
-                $src[] = '    {' . $this->cStr($name) . ", fwr_$name},";
+                $src[] = '    {' . $this->cStr($name) . ", fwr_$name, true},";
                 $count++;
             }
         }
         if ($count === 0) {
-            $src[] = '    {NULL, NULL},';
+            $src[] = '    {NULL, NULL, false},';
         }
         $src[] = '};';
         $src[] = "const int phpn_func_table_len = $count;";

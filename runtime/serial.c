@@ -31,7 +31,8 @@ static void warnf(const char *fmt, ...) {
 
 /* ===================== serialize ===================== */
 
-typedef struct { Value out; PObj **objs; int64_t *ids; size_t n, cap; int64_t counter; } Ser;
+/* objs: the objects and the reference boxes already written, with their numbers (for r: and R:) */
+typedef struct { Value out; const void **objs; int64_t *ids; size_t n, cap; int64_t counter; } Ser;
 
 static void sput(Ser *s, const char *p, size_t n) { phpn_str_append_own(&s->out, p, n); }
 static void sputs(Ser *s, const char *p) { sput(s, p, strlen(p)); }
@@ -73,7 +74,9 @@ static void ser_prop_key(Ser *s, const PPropInfo *p) {
 
 static void ser_array_body(Ser *s, PArr *a) {
     sputf(s, "%u:{", a->count);
-    FOREACH(a, e) {
+    for (uint32_t i = 0; i < a->used; i++) { /* the elements as stored: a reference is written once, then as R: */
+        PEntry *e = &a->e[i];
+        if (e->key.t == T_UNDEF) continue;
         if (e->key.t == T_INT) sputf(s, "i:%lld;", (long long)e->key.i);
         else sstr(s, e->key.s->data, e->key.len);
         ser(s, e->val);
@@ -137,7 +140,7 @@ static void ser_object(Ser *s, Value v) {
             int st = slots[k++];
             if (st >= 0) {
                 ser_prop_key(s, &c->props[st]);
-                ser(s, phpn_pval(o->props[st]));
+                ser(s, o->props[st]);
             } else if (st == -2) {
                 sstr(s, n.s->data, n.len);
                 ser(s, *phpn_arr_lookup(o->dyn, n));
@@ -153,9 +156,11 @@ static void ser_object(Ser *s, Value v) {
     for (int i = 0; i < c->n_props; i++) {
         if (o->props[i].t == T_UNDEF) continue;
         ser_prop_key(s, &c->props[i]);
-        ser(s, phpn_pval(o->props[i]));
+        ser(s, o->props[i]);
     }
-    if (o->dyn) FOREACH(o->dyn, e) {
+    if (o->dyn) for (uint32_t i = 0; i < o->dyn->used; i++) {
+        PEntry *e = &o->dyn->e[i];
+        if (e->key.t == T_UNDEF) continue;
         if (e->key.t == T_INT) sputf(s, "i:%lld;", (long long)e->key.i);
         else sstr(s, e->key.s->data, e->key.len);
         ser(s, e->val);
@@ -163,9 +168,31 @@ static void ser_object(Ser *s, Value v) {
     sput(s, "}", 1);
 }
 
+static void ser_remember(Ser *s, const void *p) {
+    if (s->n == s->cap) {
+        s->cap = s->cap ? s->cap * 2 : 16;
+        s->objs = phpn_realloc(s->objs, s->cap * sizeof(void *));
+        s->ids = phpn_realloc(s->ids, s->cap * sizeof(int64_t));
+    }
+    s->objs[s->n] = p;
+    s->ids[s->n++] = s->counter;
+}
+
 static void ser(Ser *s, Value v) {
     char b[64];
     s->counter++;
+    bool is_ref = v.t == T_REF;
+    if (is_ref) {
+        /* a reference: written once, then R:n (like PHP's var_hash; a reference to an object counts as the object) */
+        Value *p = v.p;
+        v = *p;
+        if (v.t != T_OBJECT) {
+            for (size_t i = 0; i < s->n; i++) {
+                if (s->objs[i] == p) { s->counter--; sputf(s, "R:%lld;", (long long)s->ids[i]); return; }
+            }
+            ser_remember(s, p);
+        }
+    }
     switch (v.t) {
     case T_NULL: case T_UNDEF: sputs(s, "N;"); return;
     case T_BOOL: sputs(s, v.i ? "b:1;" : "b:0;"); return;
@@ -181,15 +208,13 @@ static void ser(Ser *s, Value v) {
     case T_ARRAY: sput(s, "a:", 2); ser_array_body(s, v.a); return;
     case T_OBJECT: {
         for (size_t i = 0; i < s->n; i++) {
-            if (s->objs[i] == v.o) { sputf(s, "r:%lld;", (long long)s->ids[i]); return; }
+            if (s->objs[i] == v.o) {
+                if (is_ref) s->counter--;
+                sputf(s, is_ref ? "R:%lld;" : "r:%lld;", (long long)s->ids[i]);
+                return;
+            }
         }
-        if (s->n == s->cap) {
-            s->cap = s->cap ? s->cap * 2 : 16;
-            s->objs = phpn_realloc(s->objs, s->cap * sizeof(PObj *));
-            s->ids = phpn_realloc(s->ids, s->cap * sizeof(int64_t));
-        }
-        s->objs[s->n] = v.o;
-        s->ids[s->n++] = s->counter;
+        ser_remember(s, v.o);
         ser_object(s, v);
         return;
     }
@@ -210,6 +235,9 @@ PHPN_BUILTIN(serialize) {
 typedef struct {
     const char *p, *start, *end;
     Value *vals; size_t n, cap; /* values by number, for r:/R: */
+    /* per value number: the box that R: made of it, and where the value was stored (R: makes that slot a reference) */
+    Value **boxes;
+    struct ULoc { PArr *a; PObj *o; Value key; int slot; } *locs;
     Value allowed; /* T_BOOL or T_ARRAY of lowercase names */
     int depth, max_depth;
     Value *wakeups; size_t nw, capw;
@@ -228,7 +256,11 @@ static void push_val(Uns *u, Value v) {
     if (u->n == u->cap) {
         u->cap = u->cap ? u->cap * 2 : 32;
         u->vals = phpn_realloc(u->vals, u->cap * sizeof(Value));
+        u->boxes = phpn_realloc(u->boxes, u->cap * sizeof(Value *));
+        u->locs = phpn_realloc(u->locs, u->cap * sizeof(struct ULoc));
     }
+    u->boxes[u->n] = NULL;
+    u->locs[u->n] = (struct ULoc){NULL, NULL, PHPN_NULL, -1};
     u->vals[u->n++] = v;
 }
 
@@ -268,8 +300,20 @@ static bool uns_array_into(Uns *u, int64_t n, Value *arr, Value obj, PClass *cls
         if (*u->p == 'i' && u->p[1] == ':') { u->p += 2; int64_t ki; if (!rd_int(u, &ki, ';')) return false; k = phpn_int(ki); }
         else if (*u->p == 's' && u->p[1] == ':') { u->p += 2; if (!rd_str(u, &k) || !expect(u, ';')) return false; }
         else return false;
+        size_t id = u->n;
         if (!uns(u, &v)) return false;
-        if (arr) { phpn_arr_set(arr->a, phpn_key_norm(k), v); continue; }
+        bool fresh = u->n > id; /* a new value (not R:): it is stored here */
+        if (fresh && u->boxes[id]) { /* R: made it a reference while it was being read (a recursive array) */
+            *u->boxes[id] = v;
+            v = phpn_mkref(phpn_ref_hold(u->boxes[id]));
+        }
+        if (arr) {
+            k = phpn_key_norm(k);
+            phpn_arr_set(arr->a, k, v);
+            if (v.t == T_REF) arr->a->refs = true;
+            else if (fresh) u->locs[id] = (struct ULoc){arr->a, NULL, k, -1};
+            continue;
+        }
         /* object property: "\0Class\0name" (private), "\0*\0name" (protected), "name" */
         Value ks = S(k);
         const char *name = ks.s->data;
@@ -296,10 +340,16 @@ static bool uns_array_into(Uns *u, int64_t n, Value *arr, Value obj, PClass *cls
             const PPropInfo *pp = &cls->props[s];
             if (pp->len == len && memcmp(pp->name, name, len) == 0) { slot = s; break; }
         }
-        if (slot >= 0) obj.o->props[slot] = v;
-        else {
+        if (slot >= 0) {
+            obj.o->props[slot] = v;
+            if (v.t == T_REF) { PBox *b = phpn_box_of(v.p); if (b) phpn_box_add_ty(b, &cls->props[slot]); }
+            else if (fresh) u->locs[id] = (struct ULoc){NULL, obj.o, PHPN_NULL, slot};
+        } else {
             if (!obj.o->dyn) obj.o->dyn = phpn_arr_new(8);
-            phpn_arr_set(obj.o->dyn, phpn_key_norm(phpn_str(name, len)), v);
+            Value dk = phpn_key_norm(phpn_str(name, len));
+            phpn_arr_set(obj.o->dyn, dk, v);
+            if (v.t == T_REF) obj.o->dyn->refs = true;
+            else if (fresh) u->locs[id] = (struct ULoc){obj.o->dyn, NULL, dk, -1};
         }
         phpn_silence--;
     }
@@ -358,7 +408,20 @@ static bool uns(Uns *u, Value *out) {
         int64_t i;
         if (!rd_int(u, &i, ';') || i < 1 || (size_t)i > u->n) return false;
         *out = u->vals[i - 1];
-        if (t == 'r') push_val(u, *out);
+        if (t == 'r') { push_val(u, *out); return true; }
+        /* R:n: a reference to value n — the slot that holds it becomes a reference, shared with this one */
+        size_t j = (size_t)(i - 1);
+        if (!u->boxes[j]) {
+            struct ULoc *l = &u->locs[j];
+            if (l->o) u->boxes[j] = phpn_slot_ref(&l->o->props[l->slot], &l->o->cls->props[l->slot]);
+            else if (l->a) u->boxes[j] = phpn_arr_elem_box(l->a, l->key);
+            else { /* not stored yet (being read, or the top-level value): its slot takes the box when it is stored */
+                u->boxes[j] = phpn_box();
+                *u->boxes[j] = *out;
+                phpn_box_of(u->boxes[j])->rc = 0;
+            }
+        }
+        *out = phpn_mkref(phpn_ref_hold(u->boxes[j]));
         return true;
     }
     case 'E': {
@@ -436,7 +499,7 @@ static bool uns(Uns *u, Value *out) {
 PHPN_BUILTIN(unserialize) {
     (void)self_;
     Value s = S(ARG(0));
-    Uns u = {s.s->data, s.s->data, s.s->data + s.len, NULL, 0, 0, phpn_bool(true), 0, 0, NULL, 0, 0};
+    Uns u = {s.s->data, s.s->data, s.s->data + s.len, NULL, 0, 0, NULL, NULL, phpn_bool(true), 0, 0, NULL, 0, 0};
     if (HAS(1) && ARG(1).t == T_ARRAY) {
         Value *a = phpn_arr_lookup(ARG(1).a, phpn_str_cstr("allowed_classes"));
         if (a) {
@@ -465,7 +528,7 @@ PHPN_BUILTIN(unserialize) {
 
 /* a large constant array literal, compiled as its serialized form (scalars and arrays only) */
 Value phpn_const_blob(const char *p, size_t n) {
-    Uns u = {p, p, p + n, NULL, 0, 0, phpn_bool(false), 0, 4096, NULL, 0, 0};
+    Uns u = {p, p, p + n, NULL, 0, 0, NULL, NULL, phpn_bool(false), 0, 4096, NULL, 0, 0};
     Value out;
     if (!uns(&u, &out) || u.p != u.end) phpn_throwf(&cls_Error, "phpn: invalid constant array");
     return out;

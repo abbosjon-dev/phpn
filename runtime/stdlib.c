@@ -1666,27 +1666,43 @@ PHPN_BUILTIN_REF(array_splice) {
     Value removed = phpn_arr((uint32_t)(len > 0 ? len : 1));
     PArr *r = phpn_arr_new(a->count);
     int64_t i = 0;
-    FOREACH(a, e) {
+    FOREACH_RAW(a, e) {
         if (i == off && argc > 2) {
-            Value rep = argv[2];
+            Value rep = argv[2].t == T_OBJECT ? phpn_cast(argv[2], T_ARRAY) : argv[2]; /* (array) $obj */
             if (rep.t == T_ARRAY) { FOREACH(rep.a, re) phpn_arr_push(r, phpn_copy(re->val)); }
             else phpn_arr_push(r, phpn_copy(rep));
         }
-        if (i >= off && i < off + len) phpn_arr_push(removed.a, e->val);
+        if (i >= off && i < off + len) phpn_arr_push(removed.a, phpn_copy(phpn_deref(e->val)));
         else if (e->key.t == T_INT) phpn_arr_push(r, e->val);
         else phpn_arr_set(r, e->key, e->val);
         i++;
     }
     if (off >= n && argc > 2) {
-        Value rep = argv[2];
+        Value rep = argv[2].t == T_OBJECT ? phpn_cast(argv[2], T_ARRAY) : argv[2];
         if (rep.t == T_ARRAY) { FOREACH(rep.a, re) phpn_arr_push(r, phpn_copy(re->val)); }
         else phpn_arr_push(r, phpn_copy(rep));
     }
+    phpn_arr_took_refs(r, a);
     *ref = phpn_arr_value(r);
     return removed;
 }
 
 PHPN_BUILTIN_REF(array_walk) {
+    if (ref->t == T_OBJECT) {
+        /* an object: its properties, by reference (deprecated in PHP 8.6) */
+        phpn_error(8192, "array_walk(): Passing an object for argument #1 $array to array_walk() is deprecated, call get_object_vars() first instead");
+        PCallable ocb = phpn_resolve_callable(argv[0]);
+        Value obj = *ref;
+        PObjRefIter st;
+        phpn_obj_ref_begin(obj, NULL, &st);
+        Value key;
+        Value *slot;
+        while ((slot = phpn_obj_ref_next(obj, &st, NULL, &key))) {
+            Value args[3] = {phpn_mkref(slot), key, argc > 1 ? argv[1] : PHPN_NULL};
+            phpn_invoke(ocb, argc > 1 ? 3 : 2, args);
+        }
+        return phpn_bool(true);
+    }
     if (ref->t != T_ARRAY) phpn_throwf(&cls_TypeError, "array_walk(): Argument #1 ($array) must be of type array");
     phpn_sep(ref);
     PCallable cb = phpn_resolve_callable(argv[0]);
@@ -2748,7 +2764,9 @@ static Value walk_arg(Value cbv, PCallable cb, Value *slot) {
 
 static void walk_rec(Value cbv, PCallable cb, Value *arr, int argc, Value *argv) {
     phpn_sep(arr);
-    PArr *a = arr->a;
+    PArr *a = arr->a, *guard = a;
+    /* an array that contains itself (through a reference) */
+    if (!phpn_rec_enter(guard)) phpn_throwf(&cls_Error, "Recursion detected");
     for (uint32_t i = 0; i < a->used; i++) {
         if (a->e[i].key.t == T_UNDEF) continue;
         Value *slot = &a->e[i].val;
@@ -2758,6 +2776,7 @@ static void walk_rec(Value cbv, PCallable cb, Value *arr, int argc, Value *argv)
         phpn_invoke(cb, argc > 1 ? 3 : 2, args);
         a = arr->a;
     }
+    phpn_rec_leave(guard);
 }
 
 PHPN_BUILTIN_REF(array_walk_recursive) {
@@ -2954,7 +2973,7 @@ PHPN_BUILTIN(array_last) {
 static int nat_ci;
 static int nat_entry_cmp(const void *x, const void *y) {
     const PEntry *a = x, *b = y;
-    int r = natcmp(S(a->val), S(b->val), nat_ci != 0);
+    int r = natcmp(S(phpn_deref(a->val)), S(phpn_deref(b->val)), nat_ci != 0);
     return r ? r : (a->h > b->h) - (a->h < b->h); /* stable: original order */
 }
 static Value natsort_impl(Value *ref, bool ci, const char *fn) {
@@ -2962,7 +2981,7 @@ static Value natsort_impl(Value *ref, bool ci, const char *fn) {
     PArr *a = ref->a;
     uint32_t n = a->count, k = 0;
     PEntry *v = phpn_alloc(sizeof(PEntry) * (n ? n : 1));
-    FOREACH(a, e) { v[k] = *e; v[k].h = k; k++; }
+    FOREACH_RAW(a, e) { v[k] = *e; v[k].h = k; k++; } /* as stored: a reference stays one */
     int saved = nat_ci;
     nat_ci = ci;
     qsort(v, n, sizeof(PEntry), nat_entry_cmp);
@@ -2970,6 +2989,7 @@ static Value natsort_impl(Value *ref, bool ci, const char *fn) {
     PArr *r = phpn_arr_new(n);
     for (uint32_t i = 0; i < n; i++) phpn_arr_set(r, v[i].key, phpn_copy(v[i].val));
     phpn_free(v);
+    phpn_arr_took_refs(r, a);
     if (a->rc > 1) a->rc--;
     *ref = phpn_arr_value(r);
     return phpn_bool(true);
