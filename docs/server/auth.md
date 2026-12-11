@@ -145,7 +145,8 @@ password_needs_rehash($hash, PASSWORD_DEFAULT);                // after a cost c
   `ValueError`, `password_verify()` returns false for `$argon2…` hashes (`password_get_info()` still describes them).
 - `crypt()` supports the bcrypt formats only (`$2y$`, `$2a$`, `$2b$`); other salts return `"*0"`.
 - Also available: `random_bytes()` / `random_int()` (the OS CSPRNG: `/dev/urandom`, `getentropy()` on the web,
-  `arc4random` on Apple, `RtlGenRandom` on Windows), `bin2hex()`, `hash_hmac()` (md5, sha1, sha256), `hash_equals()`.
+  `arc4random` on Apple, `RtlGenRandom` on Windows), `bin2hex()`, `hash_hmac()` (md5, sha1, sha256, sha384, sha512),
+  `hash_equals()`, and encryption → [Encryption and the application key](security.md).
 
 `auth()->verify()` / `attempt()` re-hash a password on login when `password_needs_rehash()` says so.
 
@@ -220,9 +221,12 @@ gets no cookie.
 | `Session::$cookie`, `$path`, `$sameSite` | `phpn_session`, `/`, `Lax` | |
 | `Session::$secure` | null | null — `Secure` only on HTTPS requests (see `Security::$trustProxies`) |
 
-**The signing key** is `APP_KEY` from the environment (a long random string, or `base64:…`). Without it a key is
-generated once and stored in the table `phpn_secrets`, so all worker processes and restarts share it. Set `APP_KEY`
-in production.
+**The signing key** is `APP_KEY` from the environment (`base64:…` from `phpn key:generate`, or a long random string).
+Without it a key is generated once and stored in the table `phpn_secrets`, so all worker processes and restarts share
+it. Set `APP_KEY` in production. Keys listed in `APP_PREVIOUS_KEYS` still verify cookies and signed URLs while you
+rotate the key ([Encryption and the application key](security.md#key-rotation)). Other cookies:
+`Cookie::attachSigned($res, 'name', $value)` / `Cookie::getSigned($req, 'name')` and `Cookie::attachEncrypted()` /
+`getEncrypted()`.
 
 ## CSRF
 
@@ -487,9 +491,9 @@ on routes that need it (or on every route of an app that offers 2FA).
 
 Details:
 
-- Secrets are 160-bit, base32; stored encrypted with the application key (`Phpn\Crypt`: HMAC-SHA256 in counter mode
-  plus an HMAC-SHA256 tag — the runtime has no AES). Changing `APP_KEY` makes stored secrets unreadable (users must set
-  2FA up again).
+- Secrets are 160-bit, base32; stored encrypted with the application key (`Phpn\Crypt`: XChaCha20-Poly1305, bound to
+  the column → [Encryption](security.md)). Secrets of the earlier `v1.` format still decrypt. Changing `APP_KEY`
+  without keeping the old one in `APP_PREVIOUS_KEYS` makes stored secrets unreadable (users must set 2FA up again).
 - Codes are checked for the current 30-second step ±`TwoFactor::$window` (1) with `hash_equals()`; each step works
   **once** (`last_step` — a code seen by someone else cannot be replayed, also not for `confirm()`).
 - 8 recovery codes (`a1b2c-d3e4f`), stored as SHA-256, each usable once.
@@ -524,7 +528,8 @@ test('token login', function () {
 - **HTTPS**: tokens and session cookies are bearer credentials; serve over TLS (a reverse proxy in front of phpn).
   Behind your own proxy set `Security::$trustProxies = true` so `X-Forwarded-Proto` marks cookies `Secure` and
   `X-Forwarded-For` gives the client IP for `throttle`. Never enable it without a proxy that overwrites those headers.
-- **APP_KEY**: set it in production (`openssl rand -hex 32`); changing it logs every session out.
+- **APP_KEY**: set it in production (`phpn key:generate --show`); changing it logs every session out unless the old key
+  stays in `APP_PREVIOUS_KEYS` for a while ([key rotation](security.md#key-rotation)).
 - **Passwords**: bcrypt cost 12 (the default) takes ~200 ms per hash — throttle login and register routes (`throttle:10,1,login`).
   Unknown emails take as long as wrong passwords (a dummy hash is verified), so response times do not reveal accounts.
 - **Tokens** are stored hashed and compared in constant time; `logout()` deletes the token used; give tokens

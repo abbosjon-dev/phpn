@@ -581,6 +581,7 @@ Value phpn_str(const char *s, size_t n);
 Value phpn_str_cstr(const char *s);
 Value phpn_str_alloc(size_t n, char **out); /* writable string of length n */
 void phpn_os_random(void *buf, size_t n); /* OS CSPRNG (throws Exception on failure) */
+void phpn_sha512(const unsigned char *m, size_t n, unsigned char out[64], int sha384); /* runtime/sys.c */
 static inline const char *phpn_sdata(Value v) { return v.s->data; }
 
 /* ---------- arrays ---------- */

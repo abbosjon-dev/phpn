@@ -5,10 +5,11 @@ declare(strict_types=1);
 namespace Blog;
 
 use Blog\Http\App;
+use Phpn\AppKey;
 use Phpn\Http\Request;
 use Phpn\Http\Server;
 
-/** The command line: ./blog serve | migrate | seed | user:create | health */
+/** The command line: ./blog serve | migrate | seed | user:create | key:generate | health */
 final class Cli
 {
     private const USAGE = <<<'TXT'
@@ -25,9 +26,14 @@ final class Cli
           user:2fa-off <email>   turn off two-factor authentication of an account (lost authenticator and codes)
           2fa:code <secret> [--time T] [--digits N]
                                  the TOTP code of a Base32 secret now (or at Unix time T), to check an authenticator
+          key:generate [--show] [--force] [--rotate]
+                                 write a new application key (APP_KEY) to .env; --show only prints one, --rotate
+                                 replaces the key and keeps the old one in APP_PREVIOUS_KEYS
+          secrets:reencrypt      encrypt the stored 2FA secrets with the current APP_KEY (after a key rotation)
           health [--port 8080]   exit 0 when the server on this machine answers /api/health (container checks)
 
         Database: DATABASE_URL (default sqlite:blog.db), e.g. sqlite:/data/blog.db or postgres://user:pass@host/blog
+        Key: APP_KEY (required with APP_ENV=production; generated into .env in development), APP_PREVIOUS_KEYS
 
         TXT;
 
@@ -45,6 +51,8 @@ final class Cli
                 'user:create' => self::createUser($args),
                 'user:2fa-off' => self::twoFactorOff($args),
                 '2fa:code' => self::totpCode($args),
+                'key:generate' => self::keyGenerate($args),
+                'secrets:reencrypt' => self::reencrypt(),
                 'health' => self::health($args),
                 'help', '--help', '-h' => self::help(0),
                 default => self::help(1, "Unknown command: $command\n\n"),
@@ -87,16 +95,17 @@ final class Cli
         $host = (string)self::option($args, 'host', self::env('HOST', '127.0.0.1'));
         $port = (int)self::option($args, 'port', self::env('PORT', '8080'));
         $workers = max(1, (int)self::option($args, 'workers', self::env('WEB_CONCURRENCY', '1')));
+        $encrypter = Keys::encrypter($config); // before the fork: every worker uses the same key
         if (in_array('--migrate', $args, true)) {
-            self::runMigrations(new Database($config->databaseUrl));
+            self::runMigrations(new Database($config->databaseUrl), $config);
         }
 
         $server = new Server();
         $server->log = self::env('LOG_REQUESTS', '1') === '1';
         // each worker process opens its own database connection (after the fork)
         $app = null;
-        $server->use(static function (Request $r) use (&$app, $config) {
-            $app ??= new App($config, new Database($config->databaseUrl));
+        $server->use(static function (Request $r) use (&$app, $config, $encrypter) {
+            $app ??= new App($config, new Database($config->databaseUrl), $encrypter);
             return $app->handle($r);
         });
         $server->listen($host, $port, onReady: static function (string $address) use ($workers, $config): void {
@@ -108,13 +117,14 @@ final class Cli
 
     private static function migrate(): int
     {
-        self::runMigrations(new Database(Config::fromEnv()->databaseUrl));
+        $config = Config::fromEnv();
+        self::runMigrations(new Database($config->databaseUrl), $config);
         return 0;
     }
 
-    private static function runMigrations(Database $db): void
+    private static function runMigrations(Database $db, Config $config): void
     {
-        $ran = (new Migrator($db))->migrate();
+        $ran = (new Migrator($db, Keys::optional($config)))->migrate();
         echo $ran ? 'Migrated: ' . implode(', ', $ran) . "\n" : "Nothing to migrate.\n";
         if (in_array('005_posts_full_text_search', $ran, true)) {
             echo $db->fullText() ? "Search: SQLite FTS5\n" : "Search: LIKE (no FTS5 in this SQLite / PostgreSQL)\n";
@@ -169,6 +179,38 @@ final class Cli
         }
         (new TwoFactor($db))->disable($user['id']);
         echo "Two-factor authentication of {$user['email']} is off.\n";
+        return 0;
+    }
+
+    private static function keyGenerate(array $args): int
+    {
+        $key = AppKey::generate();
+        if (in_array('--show', $args, true)) {
+            echo "$key\n";
+            return 0;
+        }
+        $file = getcwd() . '/.env';
+        $had = is_file($file) && preg_match('/^[ \t]*APP_KEY[ \t]*=[ \t]*[^\s#]/m', (string)file_get_contents($file));
+        $rotate = in_array('--rotate', $args, true);
+        $written = AppKey::writeEnv($file, $key, in_array('--force', $args, true), $rotate);
+        if ($written !== $key) {
+            fwrite(STDERR, "$file already has an APP_KEY: kept it (--rotate makes a new one and keeps the old one in APP_PREVIOUS_KEYS)\n");
+            return 1;
+        }
+        echo ($had ? ($rotate ? 'New APP_KEY written, the old one moved to APP_PREVIOUS_KEYS' : 'APP_KEY replaced') : 'APP_KEY written')
+            . " in $file" . ($rotate ? ": run ./blog secrets:reencrypt next" : '') . "\n";
+        return 0;
+    }
+
+    private static function reencrypt(): int
+    {
+        $config = Config::fromEnv();
+        $db = new Database($config->databaseUrl);
+        [$plain, $rotated] = $db->transaction(fn (Database $db): array => TwoFactor::encryptStored($db, Keys::encrypter($config)));
+        echo "2FA secrets: $rotated re-encrypted with the current key" . ($plain ? ", $plain encrypted" : '') . ".\n";
+        if ($config->previousKeys !== []) {
+            echo "Once every server runs with the new key, APP_PREVIOUS_KEYS can be removed (old session cookies then stop working).\n";
+        }
         return 0;
     }
 

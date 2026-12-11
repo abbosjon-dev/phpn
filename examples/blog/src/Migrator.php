@@ -4,13 +4,16 @@ declare(strict_types=1);
 
 namespace Blog;
 
+use Phpn\Encrypter;
+
 /**
  * Schema migrations, in order. Each runs once and is recorded in the `migrations` table; the SQL is written for both
  * SQLite and PostgreSQL. Add a new one at the end — never change one that has shipped.
  */
 final class Migrator
 {
-    public function __construct(private Database $db)
+    /** @param ?Encrypter $encrypter the application key: 009 encrypts the 2FA secrets stored before it */
+    public function __construct(private Database $db, private ?Encrypter $encrypter = null)
     {
     }
 
@@ -26,6 +29,7 @@ final class Migrator
             '006_create_uploads' => $this->createUploads(...),
             '007_create_drafts' => $this->createDrafts(...),
             '008_two_factor_auth' => $this->addTwoFactor(...),
+            '009_encrypt_totp_secrets' => $this->encryptTotpSecrets(...),
         ];
     }
 
@@ -203,5 +207,21 @@ final class Migrator
             created_at VARCHAR(19) NOT NULL
         )");
         $db->pdo->exec('CREATE INDEX recovery_codes_user ON recovery_codes (user_id, code_hash)');
+    }
+
+    /** users.totp_secret holds "v2:..." payloads (APP_KEY) instead of the plain Base32 secret */
+    private function encryptTotpSecrets(Database $db): void
+    {
+        if ($db->driver === 'pgsql') {
+            $db->pdo->exec('ALTER TABLE users ALTER COLUMN totp_secret TYPE TEXT');
+        }
+        $plain = (int)$db->value("SELECT COUNT(*) FROM users WHERE totp_secret IS NOT NULL AND totp_secret <> ''");
+        if ($plain === 0) {
+            return;
+        }
+        if ($this->encrypter === null) {
+            throw new \RuntimeException("APP_KEY is not set: it is needed to encrypt the 2FA secrets of $plain account(s)");
+        }
+        TwoFactor::encryptStored($db, $this->encrypter);
     }
 }

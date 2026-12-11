@@ -8,6 +8,8 @@
 # an API write from the host, every process running as user 65532 (not root), the Docker health check turning
 # healthy, `docker exec <c> blog ...`, data surviving `docker restart` and a new container on the same volume, a
 # clean exit on SIGTERM, and a fresh root-owned volume (the way Fly.io mounts one) being handed to the blog user.
+# The application key: the image runs with APP_ENV=production, so the server refuses to start without APP_KEY;
+# `blog key:generate --show` in the image makes one, which every container below gets with -e APP_KEY.
 # Image uploads: logging in to the admin, uploading a PNG (stored in /data/uploads on the volume, served back with
 # its type), an SVG being refused, and the image surviving the restart and the new container.
 #
@@ -40,6 +42,7 @@ flyvol=$id-fly
 c=$id-web
 fly=$id-fly
 token=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+appkey=
 password=docker-smoke-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')
 tmp=$(mktemp -d)
 passed=0
@@ -101,8 +104,18 @@ ok "image size $((size / 1000 / 1000)) MB"
 
 docker volume create "$vol" > /dev/null
 
+# ---- the application key: required in production (the image's APP_ENV)
+appkey=$(docker run --rm "$image" key:generate --show)
+[[ "$appkey" =~ ^base64:[A-Za-z0-9+/]{43}=$ ]] || fail "blog key:generate --show: '$appkey'"
+ok "blog key:generate --show in the image"
+if docker run --rm -v "$vol:/data" "$image" serve > "$tmp/nokey" 2>&1; then
+  fail "the server started without APP_KEY"
+fi
+grep -q 'APP_KEY is not set (APP_ENV=production): refusing to start' "$tmp/nokey" || { cat "$tmp/nokey"; fail "no APP_KEY: wrong message"; }
+ok "without APP_KEY the server refuses to start (production)"
+
 # ---- migrate and seed on the volume, each in a one-off container
-docker run --rm -v "$vol:/data" "$image" migrate > "$tmp/migrate" 2>&1 || { cat "$tmp/migrate"; fail "blog migrate"; }
+docker run --rm -v "$vol:/data" -e APP_KEY="$appkey" "$image" migrate > "$tmp/migrate" 2>&1 || { cat "$tmp/migrate"; fail "blog migrate"; }
 grep -q '^Migrated: ' "$tmp/migrate" || { cat "$tmp/migrate"; fail "blog migrate ran no migration"; }
 ok "blog migrate: $(grep -o '^Migrated: .*' "$tmp/migrate" | tr ',' '\n' | wc -l) migrations"
 docker run --rm -v "$vol:/data" -e ADMIN_PASSWORD="$password" "$image" seed > "$tmp/seed" 2>&1 || { cat "$tmp/seed"; fail "blog seed"; }
@@ -110,7 +123,7 @@ grep -q '^Seeded' "$tmp/seed" || { cat "$tmp/seed"; fail "blog seed did not seed
 ok "blog seed: $(head -1 "$tmp/seed")"
 
 # ---- the server
-docker run -d --name "$c" -p "127.0.0.1:$port:8080" -v "$vol:/data" -e API_TOKEN="$token" "$image" > /dev/null
+docker run -d --name "$c" -p "127.0.0.1:$port:8080" -v "$vol:/data" -e API_TOKEN="$token" -e APP_KEY="$appkey" "$image" > /dev/null
 wait_health "$port" "server answers /api/health"
 base=http://127.0.0.1:$port
 
@@ -211,7 +224,7 @@ docker stop "$c" > /dev/null
 [ "$(docker inspect -f '{{.State.ExitCode}}' "$c")" = 0 ] || fail "SIGTERM: exit code $(docker inspect -f '{{.State.ExitCode}}' "$c")"
 ok "docker stop: clean exit (code 0) in $(( $(date +%s) - start )) s"
 docker rm "$c" > /dev/null
-docker run -d --name "$c" -p "127.0.0.1:$port:8080" -v "$vol:/data" "$image" > /dev/null
+docker run -d --name "$c" -p "127.0.0.1:$port:8080" -v "$vol:/data" -e APP_KEY="$appkey" "$image" > /dev/null
 wait_health "$port" "new container on the same volume"
 http "$base/api/posts/written-in-a-container"
 expect 200 '"title":"Written in a container"' "new container: the post is still there"
@@ -230,7 +243,7 @@ if docker run --rm --user 65532:65532 --mount "$flymount" --entrypoint /app/blog
   fail "the fresh volume should not be writable for 65532 before the hand-over"
 fi
 ok "fresh volume is root-owned: blog migrate as 65532 is refused"
-docker run -d --name "$fly" -p "127.0.0.1:$((port + 1)):8080" --mount "$flymount" "$image" > /dev/null
+docker run -d --name "$fly" -p "127.0.0.1:$((port + 1)):8080" --mount "$flymount" -e APP_KEY="$appkey" "$image" > /dev/null
 wait_health "$((port + 1))" "root-owned fresh volume: server up (migrated on start)"
 http "http://127.0.0.1:$((port + 1))/api/health"
 expect 200 '"posts":0' "root-owned fresh volume: empty database created"

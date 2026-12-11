@@ -14,6 +14,7 @@ use Blog\TwoFactor;
 use Blog\Uploads;
 use Blog\Users;
 use Blog\View;
+use Phpn\Encrypter;
 use Phpn\Http\HttpError;
 use Phpn\Http\Request;
 use Phpn\Http\Response;
@@ -32,13 +33,14 @@ final class App
     private Users $users;
     private View $view;
 
-    public function __construct(public readonly Config $config, public readonly Database $db)
+    /** @param Encrypter $encrypter the application key (APP_KEY): 2FA secrets, the session cookie */
+    public function __construct(public readonly Config $config, public readonly Database $db, private Encrypter $encrypter)
     {
         $posts = new Posts($db);
         $comments = new Comments($db);
         $limiter = new RateLimiter($db);
         $uploads = new Uploads($db, $config->uploadDir, $config->uploadMaxBytes);
-        $twoFactor = new TwoFactor($db);
+        $twoFactor = new TwoFactor($db, $encrypter);
         $this->users = new Users($db);
         $this->view = new View($config);
 
@@ -94,7 +96,7 @@ final class App
 
     public function handle(Request $request): Response
     {
-        $c = new Context($request, $this->config, $this->db, $this->users);
+        $c = new Context($request, $this->config, $this->db, $this->users, $this->encrypter);
         try {
             $response = $this->dispatch($c);
         } catch (HttpError $e) {

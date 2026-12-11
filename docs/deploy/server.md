@@ -36,7 +36,8 @@ Containers use it as their `HEALTHCHECK`, so the image needs no `curl`.
 | `PORT` | listening port (wins over `new Server(port: ...)`) |
 | `PHPN_DB` | database: a SQLite path or a DSN (`pgsql:host=...;dbname=...`) — wins over `new Server(db: ...)` |
 | `PHPN_WORKERS` | worker processes (wins over `new Server(workers: ...)`) |
-| `APP_KEY` | secret for sessions and tokens ([Authentication](../server/auth.md)) |
+| `APP_KEY` | the application key: sessions, signed cookies and URLs, encryption (`phpn key:generate --show`; [Encryption](../server/security.md)) |
+| `APP_PREVIOUS_KEYS` | keys `APP_KEY` replaced, still accepted while you rotate ([key rotation](../server/security.md#key-rotation)) |
 
 Relative SQLite paths are relative to the working directory: `/data` in the Docker image, `shared/` with systemd.
 

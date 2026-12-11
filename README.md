@@ -32,6 +32,7 @@ Backend and logic are plain PHP. Screens are `.tpl` templates in `views/`.
 my-app/
 ├── phpn.json          autoload: {"psr-4": {"App\\": "app/"}}
 ├── .env.example       copy to .env: per-machine values and secrets (env())
+├── .env               not committed: APP_KEY (phpn new / phpn key:generate) and local values
 ├── main.php           app: App, stores, page routes
 ├── server.php         server: database, global middleware
 ├── routes/            web.php (HTML), api.php (JSON, under /api)

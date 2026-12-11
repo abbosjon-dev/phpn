@@ -18,6 +18,12 @@ namespace Blog;
  *   UPLOAD_DIR       where uploaded images are stored (default: uploads, next to the working directory; /data/uploads
  *                    in the container image)
  *   UPLOAD_MAX_MB    the largest image accepted, in megabytes (default 5)
+ *   APP_KEY          the application key ("base64:" + 32 random bytes; `./blog key:generate`): encrypts the 2FA secrets
+ *                    and signs the session cookie. Required with APP_ENV=production; in development one is generated
+ *                    into .env when it is missing
+ *   APP_PREVIOUS_KEYS  keys APP_KEY replaced, comma-separated, newest first: still accepted while data is re-encrypted
+ *                    (`./blog secrets:reencrypt`, see README.md "Key rotation")
+ *   APP_ENV          production (the container image) or development (default)
  */
 final class Config
 {
@@ -33,6 +39,10 @@ final class Config
         public readonly bool $secureCookies = false,
         public readonly string $uploadDir = 'uploads',
         public readonly int $uploadMaxBytes = 5 * 1048576,
+        public readonly string $appKey = '',
+        /** @var list<string> */
+        public readonly array $previousKeys = [],
+        public readonly bool $production = false,
     ) {
     }
 
@@ -54,6 +64,9 @@ final class Config
             secureCookies: $env('SECURE_COOKIES') !== '' ? $env('SECURE_COOKIES') === '1' : str_starts_with($appUrl, 'https://'),
             uploadDir: rtrim($env('UPLOAD_DIR', 'uploads'), '/') ?: '/',
             uploadMaxBytes: (int)round(max(0.01, min(100.0, (float)$env('UPLOAD_MAX_MB', '5'))) * 1048576),
+            appKey: trim($env('APP_KEY')),
+            previousKeys: array_values(array_filter(array_map('trim', explode(',', $env('APP_PREVIOUS_KEYS'))), fn (string $k) => $k !== '')),
+            production: strtolower($env('APP_ENV')) === 'production',
         );
     }
 

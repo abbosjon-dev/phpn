@@ -1453,8 +1453,10 @@ PHPN_BUILTIN(hash) {
     Value algo = S(ARG(0)), s = S(ARG(1));
     bool raw = HAS(2) && phpn_truthy(ARG(2));
     const unsigned char *p = (const unsigned char *)s.s->data;
-    unsigned char d[32];
+    unsigned char d[64];
     if (strcasecmp(algo.s->data, "md5") == 0) { md5(p, s.len, d); return hexout(d, 16, raw); }
+    if (strcasecmp(algo.s->data, "sha512") == 0) { phpn_sha512(p, s.len, d, 0); return hexout(d, 64, raw); }
+    if (strcasecmp(algo.s->data, "sha384") == 0) { phpn_sha512(p, s.len, d, 1); return hexout(d, 48, raw); }
     if (strcasecmp(algo.s->data, "sha1") == 0) { sha1(p, s.len, d); return hexout(d, 20, raw); }
     if (strcasecmp(algo.s->data, "sha256") == 0) { sha256(p, s.len, d); return hexout(d, 32, raw); }
     if (strcasecmp(algo.s->data, "xxh128") == 0) { xxh128_digest(p, s.len, d); return hexout(d, 16, raw); }
@@ -1512,28 +1514,35 @@ PHPN_BUILTIN(random_bytes) {
     return r;
 }
 
-/* hash_hmac(algo, data, key, binary = false): md5, sha1, sha256 */
+static void sha512_full(const unsigned char *p, size_t n, unsigned char *d) { phpn_sha512(p, n, d, 0); }
+static void sha384_full(const unsigned char *p, size_t n, unsigned char *d) { phpn_sha512(p, n, d, 1); }
+
+/* hash_hmac(algo, data, key, binary = false): md5, sha1, sha256, sha384, sha512 */
 PHPN_BUILTIN(hash_hmac) {
     (void)self_;
     Value algo = S(ARG(0)), msg = S(ARG(1)), key = S(ARG(2));
     bool raw = HAS(3) && phpn_truthy(ARG(3));
     void (*h)(const unsigned char *, size_t, unsigned char *);
-    size_t dl;
+    size_t dl, bl = 64;
     if (strcasecmp(algo.s->data, "sha256") == 0) { h = sha256; dl = 32; }
     else if (strcasecmp(algo.s->data, "sha1") == 0) { h = sha1; dl = 20; }
     else if (strcasecmp(algo.s->data, "md5") == 0) { h = md5; dl = 16; }
+    else if (strcasecmp(algo.s->data, "sha512") == 0) { h = sha512_full; dl = 64; bl = 128; }
+    else if (strcasecmp(algo.s->data, "sha384") == 0) { h = sha384_full; dl = 48; bl = 128; }
     else phpn_throwf(&cls_ValueError, "hash_hmac(): Argument #1 ($algo) must be a valid cryptographic hashing algorithm");
-    unsigned char k[64] = {0}, d[32];
-    if (key.len > 64) h((const unsigned char *)key.s->data, key.len, k);
-    else memcpy(k, key.s->data, key.len);
+    unsigned char k[128] = {0}, d[64];
+    if (key.len > bl) {
+        h((const unsigned char *)key.s->data, key.len, k);
+        memset(k + dl, 0, sizeof k - dl); /* sha384 computes 64 bytes */
+    } else memcpy(k, key.s->data, key.len);
     size_t n = msg.len > dl ? msg.len : dl;
-    unsigned char *buf = malloc(64 + n);
-    for (int i = 0; i < 64; i++) buf[i] = k[i] ^ 0x36;
-    memcpy(buf + 64, msg.s->data, msg.len);
-    h(buf, 64 + msg.len, d);
-    for (int i = 0; i < 64; i++) buf[i] = k[i] ^ 0x5c;
-    memcpy(buf + 64, d, dl);
-    h(buf, 64 + dl, d);
+    unsigned char *buf = malloc(bl + n);
+    for (size_t i = 0; i < bl; i++) buf[i] = k[i] ^ 0x36;
+    memcpy(buf + bl, msg.s->data, msg.len);
+    h(buf, bl + msg.len, d);
+    for (size_t i = 0; i < bl; i++) buf[i] = k[i] ^ 0x5c;
+    memcpy(buf + bl, d, dl);
+    h(buf, bl + dl, d);
     free(buf);
     return hexout(d, dl, raw);
 }

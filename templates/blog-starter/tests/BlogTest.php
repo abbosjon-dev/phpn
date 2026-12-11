@@ -7,6 +7,8 @@ use App\Http\App;
 use App\Migrator;
 use App\Posts;
 use App\Users;
+use Phpn\AppKey;
+use Phpn\Encrypter;
 use Phpn\Http\Request;
 use Phpn\Http\Response;
 
@@ -16,7 +18,7 @@ function blog(): App
     $db = new Database(':memory:');
     (new Migrator($db))->migrate();
     (new Users($db))->save('admin@example.com', 'Admin', 'secret-password');
-    return new App(new Config(title: 'Test blog'), $db);
+    return new App(new Config(title: 'Test blog'), $db, new Encrypter(AppKey::generate()));
 }
 
 /** the "name=value" of a response's Set-Cookie header */

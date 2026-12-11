@@ -14,7 +14,7 @@ use Phpn\Http\Response;
 
 /**
  * /admin/security: two-factor authentication of the signed-in user. Setting it up: a new secret is kept in the
- * session (shown as a QR code and as text) until a code from the authenticator app proves it, then it is stored
+ * session (encrypted with APP_KEY; shown as a QR code and as text) until a code from the authenticator app proves it, then it is stored
  * and ten recovery codes are shown once — in the answer to that POST, so they are never written anywhere in plain
  * text. Turning it off and new recovery codes need the password.
  */
@@ -31,7 +31,7 @@ final class SecurityController
     public function show(Context $c, array $errors = [], int $status = 200, ?array $codes = null): Response
     {
         $user = $c->user();
-        $secret = $c->startSession()->get(self::SETUP);
+        $secret = $this->twoFactor->openSetup($user['id'], $c->startSession()->get(self::SETUP));
         $uri = is_string($secret) ? Totp::uri($secret, $user['email'], $c->config->title) : null;
         return $this->view->page($c, 'admin/security', [
             'title' => t('security.title'),
@@ -49,7 +49,7 @@ final class SecurityController
     public function setup(Context $c): Response
     {
         if (!$this->twoFactor->enabled($c->user()['id'])) {
-            $c->startSession()->set(self::SETUP, Totp::secret());
+            $c->startSession()->set(self::SETUP, $this->twoFactor->sealSetup($c->user()['id'], Totp::secret()));
         }
         return Response::redirect('/admin/security#setup', 303);
     }
@@ -65,8 +65,8 @@ final class SecurityController
     public function enable(Context $c): Response
     {
         $user = $c->user();
-        $secret = $c->session()?->get(self::SETUP);
-        if (!is_string($secret) || $this->twoFactor->enabled($user['id'])) {
+        $secret = $this->twoFactor->openSetup($user['id'], $c->session()?->get(self::SETUP));
+        if ($secret === null || $this->twoFactor->enabled($user['id'])) {
             return Response::redirect('/admin/security', 303);
         }
         if (($limited = $this->limited($c, 'totp-setup:' . $user['id'])) !== null) {

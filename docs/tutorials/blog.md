@@ -27,7 +27,7 @@ myblog/
 ├── server.php                  the server: database, CORS, health check
 ├── routes/web.php              pages, admin, RSS
 ├── routes/api.php              JSON for the app (under /api)
-├── config/app.php, .env.example  settings (copy .env.example to .env)
+├── config/app.php, .env.example  settings (copy to .env; phpn new put an APP_KEY there)
 ├── main.php                    the reader app
 ├── app/Models/                 Post, Tag, Comment
 ├── app/Controllers/            BlogController, AdminController, FeedController, ApiController

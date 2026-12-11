@@ -60,8 +60,38 @@ All notable changes to phpn are documented in this file. The format is based on
 - `tests/blog.php` covers the three features, including the RFC 6238 test vectors and malicious uploads;
   `tests/blog-docker.sh` uploads an image in the container and checks that it survives a restart and a new
   container on the same volume.
+- Symmetric cryptography on every target (native, Windows, Android, web) without libsodium or OpenSSL, in portable C
+  (`runtime/mod_crypto.c`: ChaCha20, XChaCha20, XSalsa20, Poly1305, AES with AES-NI or a constant-time table scan,
+  GHASH): ext/sodium's secret-key functions — `sodium_crypto_secretbox()` / `_open()`,
+  `sodium_crypto_aead_xchacha20poly1305_ietf_*`, `sodium_crypto_aead_chacha20poly1305(_ietf)_*`,
+  `sodium_crypto_aead_aes256gcm_*`, `sodium_crypto_auth()` / `_verify()`, `sodium_crypto_stream(_xchacha20)*`,
+  `sodium_memcmp()`, `sodium_compare()`, `sodium_increment()`, `sodium_add()`, `sodium_memzero()`,
+  `sodium_bin2hex()` / `hex2bin()`, `sodium_bin2base64()` / `base642bin()`, `sodium_pad()` / `unpad()`, the
+  `*_keygen()` functions, `SodiumException` and the `SODIUM_*` constants — and `openssl_encrypt()` /
+  `openssl_decrypt()` for AES-128/192/256 in GCM (tag, AAD, tag length), CBC, CTR and ECB, with
+  `openssl_cipher_iv_length()`, `openssl_cipher_key_length()`, `openssl_get_cipher_methods()`, `openssl_digest()`,
+  `openssl_random_pseudo_bytes()` and the `OPENSSL_*` flags. Results, exceptions and warnings match PHP byte for
+  byte, checked with the official test vectors (`tests/cases/89_crypto_*`).
+- `hash()` and `hash_hmac()` with `sha384` and `sha512`.
+- The application key: `phpn key:generate [--show] [--force] [--rotate] [--env FILE]` writes `APP_KEY=base64:...`
+  into the project's `.env`; `phpn new` gives every new project (all templates and `phpn new blog`) a `.env` with a
+  new key. `Phpn\Encrypter` (versioned `v2:` payloads: XChaCha20-Poly1305 with a key id and an authenticated
+  context), key rotation through `APP_PREVIOUS_KEYS` (`needsRotation()`, `rotate()`), signed values (`sign()` /
+  `unsign()`) and signed URLs (`signUrl()` / `verifyUrl()`); `Phpn\AppKey`; `Cookie::attachSigned()` /
+  `getSigned()` and `attachEncrypted()` / `getEncrypted()`. Docs: [Encryption and the application key](docs/server/security.md).
+- The example blog encrypts `users.totp_secret` with `APP_KEY` (bound to the user; migration
+  `009_encrypt_totp_secrets` encrypts the plain secrets of earlier versions), signs the session cookie, has
+  `./blog key:generate` and `./blog secrets:reencrypt` (key rotation), refuses to start with `APP_ENV=production`
+  (the container image) without `APP_KEY` and generates one into `.env` in development. The starter blog of
+  `phpn new blog` signs its session cookie the same way.
 
 ### Changed
+
+- `Phpn\Crypt` encrypts with XChaCha20-Poly1305 (`v2:` payloads) instead of HMAC-SHA-256 in counter mode; `v1.`
+  payloads still decrypt and report `needsRotation()`. Two-factor secrets of `Phpn\TwoFactor` are bound to their
+  column. Session cookies and signed URLs verify against `APP_PREVIOUS_KEYS` too.
+- Deploying `examples/blog` needs `APP_KEY` (`fly secrets set APP_KEY=...`, or the `BLOG_APP_KEY` secret of the
+  deploy workflow; without it the workflow generates one for an app that has none).
 
 - Fibers can recurse and suspend much deeper. Web target (ASYNCIFY): a fiber switch unwinds the wasm locals into a
   scratch buffer sized for the stack beforehand, and a suspended fiber or generator keeps them in a buffer of their

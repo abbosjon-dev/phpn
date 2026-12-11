@@ -359,9 +359,14 @@ static void sha512_block(uint64_t h[8], const unsigned char *p) {
     h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
 }
 
-static void sha512(const unsigned char *m, size_t n, unsigned char out[64]) {
-    uint64_t h[8] = {0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL, 0x3c6ef372fe94f82bULL, 0xa54ff53a5f1d36f1ULL,
-                     0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL, 0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL};
+/* SHA-512 (sha384: its other initial values, the first 48 bytes of the output are the digest); hash(), hash_hmac() */
+void phpn_sha512(const unsigned char *m, size_t n, unsigned char out[64], int sha384) {
+    static const uint64_t iv512[8] = {0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL, 0x3c6ef372fe94f82bULL, 0xa54ff53a5f1d36f1ULL,
+                                      0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL, 0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL};
+    static const uint64_t iv384[8] = {0xcbbb9d5dc1059ed8ULL, 0x629a292a367cd507ULL, 0x9159015a3070dd17ULL, 0x152fecd8f70e5939ULL,
+                                      0x67332667ffc00b31ULL, 0x8eb44a8768581511ULL, 0xdb0c2e0d64f98fa7ULL, 0x47b5481dbefa4fa4ULL};
+    uint64_t h[8];
+    memcpy(h, sha384 ? iv384 : iv512, sizeof h);
     size_t i = 0;
     for (; i + 128 <= n; i += 128) sha512_block(h, m + i);
     unsigned char buf[256];
@@ -377,6 +382,8 @@ static void sha512(const unsigned char *m, size_t n, unsigned char out[64]) {
     for (int j = 0; j < 8; j++)
         for (int k = 0; k < 8; k++) out[j * 8 + k] = (unsigned char)(h[j] >> (56 - 8 * k));
 }
+
+static void sha512(const unsigned char *m, size_t n, unsigned char out[64]) { phpn_sha512(m, n, out, 0); }
 
 /* ---------- Ed25519 verification (TweetNaCl) ---------- */
 

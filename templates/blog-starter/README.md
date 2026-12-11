@@ -24,17 +24,23 @@ Other commands: `./__APP_NAME__ help`.
 | `./__APP_NAME__` or `./__APP_NAME__ serve --port 9000` | migrate, create the first admin if there is none, serve |
 | `./__APP_NAME__ migrate` | run the pending migrations only |
 | `ADMIN_PASSWORD=... ./__APP_NAME__ user:create you@example.com "Your name"` | add an admin, or set a new password |
+| `./__APP_NAME__ key:generate [--show]` | write an application key to `.env` (`--show`: only print a new one) |
 | `./__APP_NAME__ health` | exit 0 when the local server answers `/health` |
 
 Settings come from the environment or a `.env` file (see `.env.example`): `BLOG_TITLE`, `DATABASE_PATH`, `HOST`,
-`PORT`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `SECURE_COOKIES`, `LOG_REQUESTS`.
+`PORT`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `SECURE_COOKIES`, `LOG_REQUESTS`, `APP_KEY`, `APP_PREVIOUS_KEYS`, `APP_ENV`.
+
+`APP_KEY` signs the session cookie. `phpn new` wrote one into `.env` (which is not committed: keep the key out of
+git). With `APP_ENV=production`, as in the Docker image, the blog does not start without it; otherwise a missing key
+is generated into `.env` with a warning. To change the key, put the old one in `APP_PREVIOUS_KEYS` while the
+sessions it signed should stay valid.
 
 ## Files
 
 ```
 main.php                  the entry point: App\Cli::main($argv)
 phpn.json                 the project: namespace App => src/, templates compiled into the binary
-src/Cli.php               the commands (serve, migrate, user:create, health)
+src/Cli.php               the commands (serve, migrate, user:create, key:generate, health)
 src/Config.php            settings from the environment / .env
 src/Database.php          SQLite through PDO
 src/Migrator.php          the schema, one migration per change
@@ -43,7 +49,8 @@ src/Users.php             admin accounts (password_hash)
 src/View.php, Assets.php  rendering templates; CSS and icons served from the binary
 src/Http/App.php          the routes, language, login guard, CSRF checks, error pages
 src/Http/*Controller.php  the pages: site, login, admin
-src/Http/Session.php      sessions in the database
+src/Http/Session.php      sessions in the database (the cookie signed with APP_KEY)
+src/Keys.php              the application key: required in production, generated in development
 templates/                layout.php, home.php, post.php, login.php, error.php, admin/posts.php, admin/form.php
 public/                   style.css, favicon.svg
 lang/                     the texts: one JSON file per language (?lang=xx switches)
@@ -60,9 +67,12 @@ phpn test
 
 ```bash
 docker build -t __APP_NAME__ .
-docker run -d --name __APP_NAME__ -p 8080:8080 -v __APP_NAME__-data:/data __APP_NAME__
+docker run -d --name __APP_NAME__ -p 8080:8080 -v __APP_NAME__-data:/data -e APP_KEY=$(sed -n 's/^APP_KEY=//p' .env) __APP_NAME__
 docker logs __APP_NAME__     # the admin password
 ```
+
+The image runs with `APP_ENV=production`: pass `APP_KEY` (here the one from `.env`) and keep using the same key, or
+every session ends.
 
 The database lives on the `/data` volume. Set `ADMIN_PASSWORD` (`-e ADMIN_PASSWORD=...`) to choose the first
 admin's password instead of a generated one, and `SECURE_COOKIES=1` behind HTTPS.

@@ -77,6 +77,7 @@ Found by sweeping the repository and a list of about 500 common functions; every
 | `each` | not implemented |
 | `spl_autoload_register` | classes the program declares are resolved at compile time, so loaders run only for names that are unknown at run time (`new $name`, `class_exists()`, `spl_autoload_call()`, eval'd code, or a static reference to a class the program does not declare, which the loader must `eval()` or `class_alias()`); `spl_autoload()` itself loads no files |
 | `class_alias` | constant arguments are resolved at compile time; the warning for a name that is already declared does not include the previous declaration's file and line |
-| `image*` (GD), `gmp_*`, `sodium_*`, `mail`, `pcntl_signal`, `disk_free_space`, `link` | extensions not available |
+| `image*` (GD), `gmp_*`, `mail`, `pcntl_signal`, `disk_free_space`, `link` | extensions not available |
+| `sodium_crypto_box*`, `sodium_crypto_sign*`, `sodium_crypto_kx*`, `sodium_crypto_pwhash*`, `sodium_crypto_generichash*`, `openssl_pkey_*`, `openssl_sign`, `openssl_x509_*` | only the secret-key functions of sodium and AES of OpenSSL are implemented → [Encryption](../server/security.md) |
 | `UConverter`, `ResourceBundle` | not implemented; the rest of intl (including `IntlBreakIterator` without dictionaries and `Spoofchecker`) works without ICU, with generated tables and a few documented differences → [intl](intl.md#differences-from-icu) |
 | `get_class_methods` | returns public methods only (the calling scope is not taken into account) |

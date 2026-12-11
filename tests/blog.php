@@ -5,7 +5,8 @@ declare(strict_types=1);
 /**
  * End-to-end test of examples/blog: builds the binary, migrates and seeds a temporary SQLite database, starts the
  * server on a free port and checks the site, the admin (image uploads, autosave, two-factor authentication), the
- * API, the RSS feed and the health check over HTTP.
+ * API, the RSS feed and the health check over HTTP; also the application key (APP_KEY: encrypted 2FA secrets, signed
+ * session cookies, key rotation, no start in production without it).
  *
  *   php tests/blog.php                       # SQLite (builds the binary: about a minute)
  *   php tests/blog.php --bin /path/to/blog   # an existing binary
@@ -52,10 +53,11 @@ function has(string $hay, string ...$needles): bool
     return true;
 }
 
-/** runs the blog binary with $env added to the environment: [exit code, output] */
+/** runs the blog binary with $env added to the environment, in $GLOBALS['cwd'] (default: the temporary directory): [exit code, output] */
 function blog(string $bin, array $env, string ...$args): array
 {
-    $p = proc_open([$bin, ...$args], [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $env + getenv());
+    $p = proc_open([$bin, ...$args], [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes,
+        $GLOBALS['cwd'] ?? $GLOBALS['tmp'], $env + getenv());
     $out = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
     return [proc_close($p), $out];
 }
@@ -76,7 +78,11 @@ if ($bin === null) {
 $adminEmail = 'editor@example.com';
 $adminPassword = 'correct horse battery';
 $apiToken = 'test-token-' . bin2hex(random_bytes(8));
+$appKey = 'base64:' . base64_encode(random_bytes(32));
 $env = [
+    'APP_KEY' => $appKey,
+    'APP_PREVIOUS_KEYS' => '',
+    'APP_ENV' => 'development',
     'DATABASE_URL' => "sqlite:$tmp/blog.db",
     'ADMIN_EMAIL' => $adminEmail,
     'ADMIN_PASSWORD' => $adminPassword,
@@ -95,18 +101,44 @@ check('blog help', $code === 0 && has($out, 'serve', 'migrate', 'seed', 'user:cr
 [$code, $out] = blog($bin, $env, 'frobnicate');
 check('unknown command: exit 1', $code === 1 && has($out, 'Unknown command'));
 [$code, $out] = blog($bin, $env, 'migrate');
-check('migrate', $code === 0 && has($out, '001_create_users', '005_posts_full_text_search', '006_create_uploads', '007_create_drafts', '008_two_factor_auth'), $out);
+check('migrate', $code === 0 && has($out, '001_create_users', '005_posts_full_text_search', '006_create_uploads', '007_create_drafts', '008_two_factor_auth',
+    '009_encrypt_totp_secrets') && !str_contains($out, 'warning'), $out);
 $fts = str_contains($out, 'FTS5');
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate again: nothing to do', $code === 0 && has($out, 'Nothing to migrate'), $out);
 [$code, $out] = blog($bin, $env, 'migrate:status');
-check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 8, $out);
+check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 9, $out);
 [$code, $out] = blog($bin, $env, 'seed');
 check('seed', $code === 0 && has($out, 'Seeded 13 posts', $adminEmail) && !str_contains($out, $adminPassword), $out);
 [$code, $out] = blog($bin, $env, 'seed');
 check('seed again: nothing seeded', $code === 0 && has($out, 'already has posts'), $out);
 [$code, $out] = blog($bin, $env + ['BLOG_PASSWORD' => 'short'], 'user:create', 'x@example.com');
 check('user:create: password too short', $code === 1 && has($out, 'at least 8'), $out);
+
+// ---- the application key
+[$code, $out] = blog($bin, $env, 'key:generate', '--show');
+check('key:generate --show: base64: + 32 bytes, nothing written', $code === 0 && preg_match('~^base64:[A-Za-z0-9+/]{43}=\n$~', $out) === 1
+    && strlen(base64_decode(substr(trim($out), 7))) === 32 && !is_file("$tmp/.env"), $out);
+$prodEnv = ['APP_ENV' => 'production', 'APP_KEY' => ''] + $env;
+[$code, $out] = blog($bin, $prodEnv, 'serve', '--port', '1');
+check('production without APP_KEY: serve refuses to start', $code === 1 && has($out, 'APP_KEY is not set', 'refusing to start') && !is_file("$tmp/.env"), $out);
+@mkdir("$tmp/dev");
+$cwd = "$tmp/dev";
+[$code, $out] = blog($bin, ['APP_KEY' => '', 'DATABASE_URL' => "sqlite:$tmp/dev/dev.db"] + $env, 'migrate');
+$devEnv = (string)@file_get_contents("$tmp/dev/.env");
+check('development without APP_KEY: a key is generated into .env, with a warning', $code === 0 && has($out, 'warning: APP_KEY was not set', 'Migrated:')
+    && preg_match('~^APP_KEY=base64:[A-Za-z0-9+/]{43}=$~m', $devEnv) === 1 && (fileperms("$tmp/dev/.env") & 0777) === 0600, $out . $devEnv);
+[$code, $out] = blog($bin, ['APP_KEY' => '', 'DATABASE_URL' => "sqlite:$tmp/dev/dev.db"] + $env, 'migrate');
+check('... and used from then on (no new key)', $code === 0 && !str_contains($out, 'warning') && file_get_contents("$tmp/dev/.env") === $devEnv, $out);
+[$code, $out] = blog($bin, ['APP_KEY' => ''] + $env, 'key:generate');
+check('key:generate keeps an existing key', $code === 1 && has($out, 'already has an APP_KEY') && file_get_contents("$tmp/dev/.env") === $devEnv, $out);
+[$code, $out] = blog($bin, ['APP_KEY' => ''] + $env, 'key:generate', '--rotate');
+$rotated = (string)file_get_contents("$tmp/dev/.env");
+preg_match('~^APP_KEY=(.*)$~m', $devEnv, $m1);
+preg_match('~^APP_KEY=(.*)$~m', $rotated, $m2);
+check('key:generate --rotate: new key, the old one in APP_PREVIOUS_KEYS', $code === 0 && has($out, 'secrets:reencrypt')
+    && ($m2[1] ?? '') !== ($m1[1] ?? '') && str_contains($rotated, 'APP_PREVIOUS_KEYS=' . ($m1[1] ?? '-')), $out . $rotated);
+$cwd = null;
 
 // ---- TOTP: RFC 6238 appendix B test vectors (SHA-1, the 20-byte ASCII key "12345678901234567890", 8 digits),
 // computed by the compiled Blog\Totp (`blog 2fa:code`) and by totp() of this test, which logs in with it below
@@ -363,6 +395,13 @@ check('login -> 303 /admin, new session id (no fixation)', $r['status'] === 303 
     && ($jar['blog_session'] ?? '') !== '' && $jar['blog_session'] !== $guestSession);
 $r = http('GET', '/admin');
 check('admin: lists drafts too, welcome message', $r['status'] === 200 && has($r['body'], 'Ideas for the next posts', 'Draft', 'Welcome back, Admin!', 'Recent comments'));
+$signed = $jar['blog_session'] ?? '';
+check('session cookie: the token, signed with APP_KEY', preg_match('~^[a-f0-9]{64}\.[A-Za-z0-9_-]{43}$~', $signed) === 1, $signed);
+$tampered = substr($signed, 0, 64) . '.' . strrev(substr($signed, 65));
+$raw = substr($signed, 0, 64);
+check('session cookie: a wrong signature or the bare token is no session', http('GET', '/admin', null, ['Cookie' => "blog_session=$tampered"], false)['status'] === 303
+    && http('GET', '/admin', null, ['Cookie' => "blog_session=$raw"], false)['status'] === 303
+    && http('GET', '/admin', null, ['Cookie' => "blog_session=$signed"], false)['status'] === 200);
 $token = csrf($r['body']);
 check('admin: CSRF token rotated at login', $token !== '' && $token !== csrf(http('GET', '/login', null, [], false)['body']));
 $r = http('GET', '/posts/ideas-for-the-next-posts');
@@ -573,6 +612,9 @@ preg_match_all('~<li><code>([a-z2-9]{5}-[a-z2-9]{5})</code></li>~', $r['body'], 
 $codes = $m[1];
 check('set-up: the right code turns 2FA on, 10 recovery codes shown', $r['status'] === 200 && count(array_unique($codes)) === 10
     && has($r['body'], 'Two-factor authentication is on.', '2FA on'), substr($r['body'], 0, 400));
+$stored = (string)(new PDO("sqlite:$tmp/blog.db"))->query('SELECT totp_secret FROM users WHERE totp_secret IS NOT NULL')->fetchColumn();
+check('the TOTP secret is stored encrypted (APP_KEY)', str_starts_with($stored, 'v2:') && !str_contains($stored, $secret)
+    && !str_contains(file_get_contents("$tmp/blog.db") . @file_get_contents("$tmp/blog.db-wal"), $secret), $stored);
 check('recovery codes are shown once (only in the answer)', !str_contains(http('GET', '/admin/security')['body'], $codes[0] ?? '-'));
 $pdo = new PDO("sqlite:$tmp/blog.db");
 $hashes = $pdo->query('SELECT code_hash FROM recovery_codes')->fetchAll(PDO::FETCH_COLUMN);
@@ -717,6 +759,48 @@ check('asset: unknown -> 404', http('GET', '/assets/../blog.db')['status'] === 4
 $log = (string)file_get_contents("$tmp/server.log");
 check('server log: no PHP warnings or errors', !preg_match('/Warning|Fatal|Error:/', $log), $log);
 
+proc_terminate($server);
+proc_close($server);
+$server = null;
+
+// ---- 2FA secrets from before migration 009 (plain) are encrypted; key rotation
+$legacyEnv = ['DATABASE_URL' => "sqlite:$tmp/legacy.db"] + $env;
+blog($bin, $legacyEnv, 'migrate');
+blog($bin, $legacyEnv, 'seed');
+$legacySecret = base32_encode(random_bytes(20));
+$lpdo = new PDO("sqlite:$tmp/legacy.db");
+$lpdo->exec("UPDATE users SET totp_secret = '$legacySecret' WHERE email = '$adminEmail'");
+$lpdo->exec("DELETE FROM migrations WHERE name = '009_encrypt_totp_secrets'");
+[$code, $out] = blog($bin, ['APP_ENV' => 'production', 'APP_KEY' => ''] + $legacyEnv, 'migrate');
+check('migration 009 without APP_KEY (production): fails, nothing changed', $code === 1 && has($out, 'APP_KEY is not set', '2FA secrets of 1 account')
+    && $lpdo->query('SELECT totp_secret FROM users WHERE totp_secret IS NOT NULL')->fetchColumn() === $legacySecret, $out);
+[$code, $out] = blog($bin, $legacyEnv, 'migrate');
+$enc = (string)$lpdo->query('SELECT totp_secret FROM users WHERE totp_secret IS NOT NULL')->fetchColumn();
+check('migration 009 encrypts the plain secrets', $code === 0 && has($out, '009_encrypt_totp_secrets') && str_starts_with($enc, 'v2:') && !str_contains($enc, $legacySecret), $out . $enc);
+$newKey = 'base64:' . base64_encode(random_bytes(32));
+[$code, $out] = blog($bin, ['APP_KEY' => $newKey] + $legacyEnv, 'secrets:reencrypt');
+check('secrets:reencrypt with a new key but without the old one: error, nothing changed', $code === 1 && has($out, 'does not decrypt')
+    && $lpdo->query('SELECT totp_secret FROM users WHERE totp_secret IS NOT NULL')->fetchColumn() === $enc, $out);
+$rotEnv = ['APP_KEY' => $newKey, 'APP_PREVIOUS_KEYS' => $appKey] + $legacyEnv;
+[$code, $out] = blog($bin, $rotEnv, 'secrets:reencrypt');
+$enc2 = (string)$lpdo->query('SELECT totp_secret FROM users WHERE totp_secret IS NOT NULL')->fetchColumn();
+check('key rotation: secrets:reencrypt with APP_PREVIOUS_KEYS', $code === 0 && has($out, '1 re-encrypted', 'APP_PREVIOUS_KEYS can be removed')
+    && str_starts_with($enc2, 'v2:') && $enc2 !== $enc, $out);
+[$code, $out] = blog($bin, $rotEnv, 'secrets:reencrypt');
+check('... a second run has nothing to do', $code === 0 && has($out, '0 re-encrypted'), $out);
+$probe = stream_socket_server('tcp://127.0.0.1:0');
+$port = (int)substr((string)stream_socket_get_name($probe, false), strrpos((string)stream_socket_get_name($probe, false), ':') + 1);
+fclose($probe);
+$server = proc_open([$bin, 'serve', '--port', (string)$port], [0 => ['file', '/dev/null', 'r'], 1 => ['file', "$tmp/legacy.log", 'w'],
+    2 => ['file', "$tmp/legacy.log", 'a']], $pipes, $tmp, ['APP_KEY' => $newKey] + $legacyEnv + getenv());
+for ($i = 0; $i < 200 && !($c = @stream_socket_client("tcp://127.0.0.1:$port", $en, $es, 0.2)); $i++) {
+    usleep(50000);
+}
+$jar = [];
+$r = $login();
+$r2 = $code2fa(totp($legacySecret, time()));
+check('after the rotation (new key only): the migrated secret signs in with 2FA', header_of($r, 'location') === '/login/2fa'
+    && $r2['status'] === 303 && http('GET', '/admin')['status'] === 200, (string)@file_get_contents("$tmp/legacy.log"));
 proc_terminate($server);
 proc_close($server);
 $server = null;

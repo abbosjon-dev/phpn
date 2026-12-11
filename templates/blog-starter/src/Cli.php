@@ -5,10 +5,11 @@ declare(strict_types=1);
 namespace App;
 
 use App\Http\App;
+use Phpn\AppKey;
 use Phpn\Http\Request;
 use Phpn\Http\Server;
 
-/** The command line: ./__APP_NAME__ [serve] | migrate | user:create | health */
+/** The command line: ./__APP_NAME__ [serve] | migrate | user:create | key:generate | health */
 final class Cli
 {
     private const USAGE = <<<'TXT'
@@ -19,11 +20,13 @@ final class Cli
           migrate      run the pending database migrations
           user:create <email> [name]
                        create an admin, or set a new password (read from ADMIN_PASSWORD or the terminal)
+          key:generate [--show]
+                       write a new application key (APP_KEY) to .env when it has none; --show only prints one
           health [--port 8080]
                        exit 0 when the server on this machine answers /health (container health checks)
 
         Settings come from the environment or a .env file: BLOG_TITLE, DATABASE_PATH (blog.db), HOST, PORT,
-        ADMIN_EMAIL, ADMIN_PASSWORD, SECURE_COOKIES, LOG_REQUESTS.
+        ADMIN_EMAIL, ADMIN_PASSWORD, SECURE_COOKIES, LOG_REQUESTS, APP_KEY, APP_ENV.
 
         TXT;
 
@@ -40,6 +43,7 @@ final class Cli
                 'serve' => self::serve($args),
                 'migrate' => self::migrate(),
                 'user:create' => self::createUser($args),
+                'key:generate' => self::keyGenerate($args),
                 'health' => self::health($args),
                 'help', '-h' => self::help(0),
                 default => self::help(1, "Unknown command: $command\n\n"),
@@ -79,13 +83,14 @@ final class Cli
     private static function serve(array $args): int
     {
         $config = Config::fromEnv();
+        $encrypter = Keys::encrypter($config);
         $db = new Database($config->databasePath);
         self::runMigrations($db);
         self::firstAdmin($config, $db);
 
         $host = self::option($args, 'host', $config->host);
         $port = (int)self::option($args, 'port', (string)$config->port);
-        $app = new App($config, $db);
+        $app = new App($config, $db, $encrypter);
         $server = new Server();
         $server->log = $config->logRequests;
         $server->use(static fn (Request $r) => $app->handle($r));
@@ -142,6 +147,19 @@ final class Cli
         (new Migrator($db))->migrate();
         $id = (new Users($db))->save($email, $args[1] ?? 'Admin', $password);
         echo "User #$id ($email) saved.\n";
+        return 0;
+    }
+
+    private static function keyGenerate(array $args): int
+    {
+        if (in_array('--show', $args, true)) {
+            echo AppKey::generate(), "\n";
+            return 0;
+        }
+        $file = getcwd() . '/.env';
+        $before = is_file($file) ? (string)file_get_contents($file) : '';
+        AppKey::writeEnv($file);
+        self::say($before !== (string)file_get_contents($file) ? "APP_KEY written to $file" : "$file already has an APP_KEY: kept it");
         return 0;
     }
 

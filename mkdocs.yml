@@ -119,6 +119,7 @@ nav:
       - API resources: server/resources.md
       - Query builder: server/query-builder.md
       - Authentication and security: server/auth.md
+      - Encryption and the application key: server/security.md
       - Background jobs (queue): server/queue-jobs.md
       - Task scheduler: server/scheduler.md
       - Broadcasting (real-time events): server/broadcasting.md

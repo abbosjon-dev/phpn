@@ -2,7 +2,7 @@
 
 | Command | Purpose |
 |---|---|
-| `phpn new <name>` | New project: `main.php`, `server.php`, `routes/`, `config/`, `app/`, `views/`, `lang/`, `.env.example` → [Project](project.md) |
+| `phpn new <name>` | New project: `main.php`, `server.php`, `routes/`, `config/`, `app/`, `views/`, `lang/`, `.env.example`, `.env` with a new `APP_KEY` → [Project](project.md) |
 | `phpn new <name> --template <t>` | Start from a template: `blank`, `blog`, `chat`, `crud`, `api`, `blog-starter` (the same as `phpn new blog`) → [Tutorials](tutorials/blog.md) |
 | `phpn new blog <dir> [--name "My blog"] [--lang en,uz] [--no-docker]` | Starter blog in one native binary: posts, admin login and editor, SQLite, layout templates, `lang/en.json` + `lang/uz.json`, `Dockerfile`, `README.md`, `tests/BlogTest.php`; `phpn build && ./<dir>` runs it → [Your first blog](tutorials/first-blog.md) |
 | `phpn new --list` | List the templates |
@@ -33,6 +33,7 @@
 | `phpn queue:retry <id\|all>` / `queue:forget <id\|all>` | Put failed jobs back on their queue / delete them |
 | `phpn queue:clear [--queue=x]` | Delete the waiting jobs of a queue |
 | `phpn schedule:run` | Run the scheduled tasks due now (from the system cron, every minute) → [Scheduler](server/scheduler.md) |
+| `phpn key:generate [--show] [--force] [--rotate] [--env FILE]` | Write a new application key (`APP_KEY=base64:…`) into the project's `.env` (an existing key is kept; `--rotate` moves it to `APP_PREVIOUS_KEYS`, `--force` replaces it; `--show` only prints a key) → [Encryption](server/security.md#the-application-key) |
 | `phpn schedule:work` / `schedule:list` | Run the scheduler every minute in the foreground / list tasks and their next run |
 | `phpn run [file.php] [args]` | Compile and run (defaults to `main.php`) |
 | `phpn build [file.php] -o <name>` | Build a binary (`--target web` → `.html` + `.js` + `.wasm`, see [Web](platforms/web.md)) |
@@ -135,5 +136,7 @@
 | `PHPN_UI_SCALE`, `PHPN_UI_SCRIPT`, `PHPN_UI_FONT` | UI scale, headless script, font |
 | `PHPN_COLOR=1`, `NO_COLOR` | Colored error output |
 | `PORT`, `PHPN_DB`, `PHPN_WORKERS` | Server port, database and worker count at run time → [Server deploy](deploy/server.md#environment) |
+| `APP_KEY`, `APP_PREVIOUS_KEYS` | The application key (sessions, signed cookies and URLs, `Phpn\Crypt`) and the keys it replaced, at run time → [Encryption](server/security.md) |
+| `PHPN_CRYPTO_SOFT=1` | Use the portable AES code even where the CPU has AES-NI (tests) |
 | `PHPN_SSH`, `PHPN_SCP` | Commands used by `phpn deploy` (`ssh -p 2222 -i key`) |
 | `PHPN_UPDATE_KEY` | Secret key for `release:feed` (instead of `--key`) |

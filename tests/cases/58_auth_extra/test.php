@@ -245,9 +245,20 @@ echo 'verify now: ', Totp::verify($s, $code, 1, $now), ' -30s: ', Totp::verify($
 echo 'uri: ', Totp::uri($s, 'ann@example.com', 'Tasks App'), "\n";
 echo 'secret: ', strlen(Totp::secret()), ' chars, base32=', preg_match('/^[A-Z2-7]{32}$/', Totp::secret()) ? 'yes' : 'no', "\n";
 $enc = Crypt::encrypt('JBSWY3DPEHPK3PXP');
-$raw = base64_decode(substr($enc, 3));
-$bad = 'v1.' . base64_encode(substr($raw, 0, 20) . chr(ord($raw[20]) ^ 1) . substr($raw, 21));
-echo 'crypt: ', Crypt::decrypt($enc), ' tampered=', var_export(Crypt::decrypt($bad), true), ' fresh nonce=', Crypt::encrypt('x') !== Crypt::encrypt('x') ? 'yes' : 'no', "\n";
+$bad = substr($enc, 0, 20) . ($enc[20] === 'A' ? 'B' : 'A') . substr($enc, 21);
+echo 'crypt: ', Crypt::decrypt($enc), ' tampered=', var_export(Crypt::decrypt($bad), true), ' fresh nonce=', Crypt::encrypt('x') !== Crypt::encrypt('x') ? 'yes' : 'no',
+    ' format=', substr($enc, 0, 3), ' other context=', var_export(Crypt::decrypt(Crypt::encrypt('x', 'a'), 'b'), true), "\n";
+// a payload of the earlier format (v1: HMAC-SHA-256 in counter mode) still decrypts, and asks to be rotated
+$key = Phpn\Security::key();
+$nonce = str_repeat("\1", 16);
+$ks = hash_hmac('sha256', $nonce . '0', hash_hmac('sha256', 'phpn-crypt-enc', $key, true), true);
+$ct = '';
+foreach (str_split('legacy secret') as $i => $ch) {
+    $ct .= chr(ord($ch) ^ ord($ks[$i]));
+}
+$v1 = 'v1.' . base64_encode($nonce . $ct . hash_hmac('sha256', $nonce . $ct, hash_hmac('sha256', 'phpn-crypt-mac', $key, true), true));
+echo 'v1: ', Crypt::decrypt($v1), ' needs rotation=', var_export(Crypt::encrypter()->needsRotation($v1), true),
+    ', rotated=', Crypt::decrypt(Crypt::encrypter()->rotate($v1)), ', signed=', Crypt::unsign(Crypt::sign('7', 'p'), 'p'), "\n";
 
 echo "== two-factor login\n";
 RateLimiter::flush();
@@ -259,7 +270,7 @@ echo 'setup: secret=', strlen($setup['secret']), ' uri=', preg_replace('/secret=
     ' format=', preg_match('/^[0-9a-f]{5}-[0-9a-f]{5}$/', $setup['recovery_codes'][0]) ? 'ok' : 'bad', "\n";
 $secret = $setup['secret'];
 $row = db()->sql('SELECT * FROM two_factor_auth')[0];
-echo 'stored: secret encrypted=', str_starts_with($row['secret'], 'v1.') && !str_contains($row['secret'], $secret) ? 'yes' : 'no',
+echo 'stored: secret encrypted=', str_starts_with($row['secret'], 'v2:') && !str_contains($row['secret'], $secret) ? 'yes' : 'no',
     ' codes hashed=', str_contains($row['recovery_codes'], $setup['recovery_codes'][0]) ? 'no' : 'yes', "\n";
 echo 'enabled before confirm: ', var_export(TwoFactor::enabled($ann), true), "\n";
 show('confirm (wrong)', req('POST', '/user/two-factor/confirm', ['code' => '000000']));

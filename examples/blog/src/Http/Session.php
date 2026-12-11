@@ -5,15 +5,20 @@ declare(strict_types=1);
 namespace Blog\Http;
 
 use Blog\Database;
+use Phpn\Encrypter;
 
 /**
- * Server-side sessions in the database. The cookie holds a random token; the table stores its SHA-256, the user
- * and the CSRF token. Every process of a multi-process server sees the same sessions.
+ * Server-side sessions in the database. The cookie holds a random token, signed with the application key
+ * ("<token>.<HMAC>", APP_KEY); the table stores the token's SHA-256, the user and the CSRF token. A cookie whose
+ * signature is wrong is ignored before the database is asked. Every process of a multi-process server sees the same
+ * sessions.
  */
 final class Session
 {
     public const COOKIE = 'blog_session';
     public const LIFETIME = 14 * 24 * 3600;
+    /** the purpose the cookie is signed for (a signature of another cookie does not fit) */
+    private const PURPOSE = 'blog_session';
 
     /** whether the row must be written at the end of the request */
     public bool $dirty = false;
@@ -24,6 +29,7 @@ final class Session
     /** @param array<string, mixed> $data */
     private function __construct(
         private Database $db,
+        private Encrypter $encrypter,
         public string $token,
         public ?int $userId,
         public string $csrf,
@@ -32,8 +38,9 @@ final class Session
     }
 
     /** the session of the request's cookie, or null when there is none (or it expired) */
-    public static function load(Database $db, ?string $token): ?self
+    public static function load(Database $db, Encrypter $encrypter, ?string $cookie): ?self
     {
+        $token = $cookie !== null ? $encrypter->unsign($cookie, self::PURPOSE) : null;
         if ($token === null || !preg_match('/^[a-f0-9]{64}$/', $token)) {
             return null;
         }
@@ -42,12 +49,12 @@ final class Session
             return null;
         }
         $data = json_decode((string)$row['data'], true);
-        return new self($db, $token, $row['user_id'] !== null ? (int)$row['user_id'] : null, (string)$row['csrf'], is_array($data) ? $data : []);
+        return new self($db, $encrypter, $token, $row['user_id'] !== null ? (int)$row['user_id'] : null, (string)$row['csrf'], is_array($data) ? $data : []);
     }
 
-    public static function start(Database $db): self
+    public static function start(Database $db, Encrypter $encrypter): self
     {
-        $s = new self($db, bin2hex(random_bytes(32)), null, bin2hex(random_bytes(32)), []);
+        $s = new self($db, $encrypter, bin2hex(random_bytes(32)), null, bin2hex(random_bytes(32)), []);
         $s->dirty = $s->sendCookie = true;
         return $s;
     }
@@ -144,7 +151,7 @@ final class Session
     /** the Set-Cookie header value */
     public function cookie(bool $secure): string
     {
-        $value = $this->destroyed ? '' : $this->token;
+        $value = $this->destroyed ? '' : $this->encrypter->sign($this->token, self::PURPOSE);
         $age = $this->destroyed ? 0 : self::LIFETIME;
         return self::COOKIE . "=$value; Path=/; Max-Age=$age; HttpOnly; SameSite=Lax" . ($secure ? '; Secure' : '');
     }

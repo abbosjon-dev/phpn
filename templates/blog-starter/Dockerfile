@@ -3,7 +3,8 @@
 # distroless image (glibc, no shell, no package manager) as an unprivileged user.
 #
 #   docker build -t __APP_NAME__ .
-#   docker run -d --name __APP_NAME__ -p 8080:8080 -v __APP_NAME__-data:/data __APP_NAME__
+#   docker run -d --name __APP_NAME__ -p 8080:8080 -v __APP_NAME__-data:/data -e APP_KEY=$(sed -n 's/^APP_KEY=//p' .env) __APP_NAME__
+#                                     # APP_ENV=production below: no start without APP_KEY
 #   docker logs __APP_NAME__          # the admin password, on the first start
 #
 # phpn comes from GitHub. To build with a local checkout instead: docker build --build-context phpn=/path/to/phpn ...
@@ -40,6 +41,7 @@ COPY --from=build --chown=65532:65532 /out/data /data
 WORKDIR /data
 ENV HOST=0.0.0.0 \
     PORT=8080 \
+    APP_ENV=production \
     DATABASE_PATH=/data/blog.db
 EXPOSE 8080
 VOLUME ["/data"]

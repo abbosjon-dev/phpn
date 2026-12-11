@@ -78,8 +78,13 @@ file's contents, compiled into the binary.
 
 ### Security
 
-- **Sessions**: a random token in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` behind HTTPS); the database keeps
-  its SHA-256, the user and a CSRF token. Logging in issues a new token (no session fixation).
+- **Sessions**: a random token in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` behind HTTPS), signed with the
+  application key; the database keeps its SHA-256, the user and a CSRF token. Logging in issues a new token (no
+  session fixation).
+- **Application key** (`APP_KEY`, `./blog key:generate`): encrypts the 2FA secrets and signs the session cookie
+  with `Phpn\Encrypter` ([Security](../server/security.md)). The container image (`APP_ENV=production`) refuses to
+  start without it; in development a missing key is generated into `.env`. `APP_PREVIOUS_KEYS` and `./blog
+  secrets:reencrypt` rotate it (examples/blog/README.md, *Key rotation*).
 - **CSRF**: every `POST` outside the API needs the session's token (`_token` field or `X-CSRF-Token` header) —
   otherwise `419`. Public comment forms need no session.
 - **Rate limits** in the database, shared by all worker processes: comments (`COMMENT_LIMIT`) and failed logins.
@@ -89,7 +94,7 @@ file's contents, compiled into the binary.
   stored under random names in `UPLOAD_DIR`, served only by name from the `uploads` table with the stored type,
   `nosniff` and a sandboxing CSP. phpn has no image library, so there are no thumbnails: images are kept as
   uploaded and scaled with CSS.
-- **Two-factor authentication**: TOTP codes cannot be replayed (the used time step is stored), recovery codes are
+- **Two-factor authentication**: the secret is stored encrypted (XChaCha20-Poly1305, bound to the user), TOTP codes cannot be replayed (the used time step is stored), recovery codes are
   SHA-256 hashes used once, the code step allows 5 tries per 5 minutes, and the password step rotates the session
   token. Turning 2FA off needs the password.
 
@@ -129,16 +134,17 @@ drops root. The SQLite database lives on the `/data` volume and `blog serve --mi
 # from a phpn checkout (phpn from the checkout; `docker build -t phpn-blog .` in examples/blog fetches it from GitHub)
 docker build --build-context phpn=. -t phpn-blog examples/blog
 docker volume create blog-data
+key=$(docker run --rm phpn-blog key:generate --show)   # APP_KEY: keep it with your secrets
 docker run --rm -v blog-data:/data phpn-blog migrate
 docker run --rm -v blog-data:/data -e ADMIN_PASSWORD=choose-a-long-one phpn-blog seed
-docker run -d --name blog -p 8080:8080 -v blog-data:/data -e API_TOKEN=$(openssl rand -hex 32) phpn-blog
+docker run -d --name blog -p 8080:8080 -v blog-data:/data -e APP_KEY="$key" -e API_TOKEN=$(openssl rand -hex 32) phpn-blog
 curl localhost:8080/api/health
 ```
 
 `tests/blog-docker.sh --build` builds the image and checks it against a real Docker engine: `migrate` and `seed` on
 a volume, `/`, a post page, `/api/health`, `/feed.xml` and an API write from the host, non-root processes, the
 Docker health check, `docker exec`, data surviving `docker restart` and a new container, a clean exit on SIGTERM and a
-fresh root-owned volume. CI runs it on every push (the `blog-docker` job of `.github/workflows/ci.yml`).
+fresh root-owned volume, and that the server refuses to start without `APP_KEY`. CI runs it on every push (the `blog-docker` job of `.github/workflows/ci.yml`).
 
 ### Fly.io
 
@@ -149,10 +155,11 @@ fresh root-owned volume. CI runs it on every push (the `blog-docker` job of `.gi
   builds the image from the same commit and runs `tests/blog-docker.sh` on it. When the repository has a
   `FLY_API_TOKEN` secret it then creates the app and the volume if needed, pushes that image to `registry.fly.io`
   and runs `flyctl deploy --image ... --ha=false`; without the secret it only builds and checks. Optional:
-  the `BLOG_API_TOKEN` secret (the app's `API_TOKEN`) and the `BLOG_FLY_APP`, `BLOG_FLY_ORG`, `BLOG_APP_URL`
+  the `BLOG_API_TOKEN` and `BLOG_APP_KEY` secrets (the app's `API_TOKEN` and `APP_KEY`; an app without `APP_KEY`
+  gets a generated one) and the `BLOG_FLY_APP`, `BLOG_FLY_ORG`, `BLOG_APP_URL`
   variables.
 - **By hand**: `fly launch --no-deploy --copy-config`, `fly volumes create blog_data`, `fly secrets set
-  API_TOKEN=...`, `fly deploy --ha=false`, then `fly ssh console -C "blog seed"`.
+  APP_KEY=base64:$(openssl rand -base64 32) API_TOKEN=...`, `fly deploy --ha=false`, then `fly ssh console -C "blog seed"`.
 
 The exact commands are in the
 [README](https://github.com/abbosjon-dev/phpn/tree/main/examples/blog#deploy-to-flyio). See also
