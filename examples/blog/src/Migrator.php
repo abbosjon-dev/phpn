@@ -30,6 +30,7 @@ final class Migrator
             '007_create_drafts' => $this->createDrafts(...),
             '008_two_factor_auth' => $this->addTwoFactor(...),
             '009_encrypt_totp_secrets' => $this->encryptTotpSecrets(...),
+            '010_upload_variants' => $this->addUploadVariants(...),
         ];
     }
 
@@ -223,5 +224,11 @@ final class Migrator
             throw new \RuntimeException("APP_KEY is not set: it is needed to encrypt the 2FA secrets of $plain account(s)");
         }
         TwoFactor::encryptStored($db, $this->encrypter);
+    }
+
+    private function addUploadVariants(Database $db): void
+    {
+        // the widths of an upload's resized copies, comma-separated ("400,1200"; empty: none)
+        $db->pdo->exec("ALTER TABLE uploads ADD COLUMN variants VARCHAR(100) NOT NULL DEFAULT ''");
     }
 }

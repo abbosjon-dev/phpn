@@ -131,6 +131,7 @@ final class SiteController
             'title' => $post->title,
             'description' => $post->excerpt(160),
             'post' => $post,
+            'body' => $this->uploads->responsive($post->html()), // uploaded images with their resized copies (srcset)
             'comments' => $this->comments->forPost($post->id),
             'old' => $old + ['author' => '', 'email' => '', 'body' => ''],
             'errors' => $errors,

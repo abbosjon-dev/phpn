@@ -128,7 +128,8 @@ final class AdminController
         $markdown = "![{$u['original']}]($url)";
         if ($json) {
             return Response::json(['name' => $u['name'], 'url' => $url, 'markdown' => $markdown, 'alt' => $u['original'],
-                'width' => $u['width'], 'height' => $u['height'], 'size' => $u['size'], 'type' => $u['mime']], 201)->header('Location', $url);
+                'width' => $u['width'], 'height' => $u['height'], 'size' => $u['size'], 'type' => $u['mime'],
+                'variants' => array_map(static fn (string $v): string => "/uploads/$v", $u['variants'])], 201)->header('Location', $url);
         }
         $c->session()?->flash(t('upload.done', markdown: $markdown));
         return Response::redirect($back . '#images', 303);

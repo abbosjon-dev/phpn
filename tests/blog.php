@@ -102,7 +102,7 @@ check('blog help', $code === 0 && has($out, 'serve', 'migrate', 'seed', 'user:cr
 check('unknown command: exit 1', $code === 1 && has($out, 'Unknown command'));
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate', $code === 0 && has($out, '001_create_users', '005_posts_full_text_search', '006_create_uploads', '007_create_drafts', '008_two_factor_auth',
-    '009_encrypt_totp_secrets') && !str_contains($out, 'warning'), $out);
+    '009_encrypt_totp_secrets', '010_upload_variants') && !str_contains($out, 'warning'), $out);
 $fts = str_contains($out, 'FTS5');
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate again: nothing to do', $code === 0 && has($out, 'Nothing to migrate'), $out);
@@ -541,7 +541,7 @@ $r = http('POST', '/admin/posts', ['_token' => $token, 'title' => 'Post with pic
 $picEdit = header_of($r, 'location');
 $picId = (int)(preg_match('~/admin/posts/(\d+)/edit~', $picEdit, $m) ? $m[1] : 0);
 $r = http('GET', '/posts/post-with-pictures', null, [], false);
-check('post with uploaded images: <img> on the public page', $r['status'] === 200 && has($r['body'], '<img src="' . $pngUrl . '" alt="My photo 1" loading="lazy">'));
+check('post with uploaded images: <img> on the public page, with its size', $r['status'] === 200 && has($r['body'], '<img src="' . $pngUrl . '" width="64" height="40" alt="My photo 1" loading="lazy">'));
 $r = http('GET', $picEdit);
 check('editor lists the post\'s images with their Markdown', substr_count($r['body'], 'class="link insert-image"') === 2 && has($r['body'], basename($pngUrl), $plainName, 'width="64" height="40"'));
 $r = $upload('later.png', 'image/png', png(5, 5), ['post' => (string)$picId]);
@@ -552,6 +552,78 @@ $r = http('POST', "/admin/posts/$picId/delete", ['_token' => $token]);
 clearstatcache();
 check('deleting the post deletes its images (rows and files)', $r['status'] === 303 && count(glob("$uploads/*")) === $before - 3
     && !is_file("$uploads/" . basename($pngUrl)) && http('GET', $pngUrl, null, [], false)['status'] === 404 && http('GET', $laterUrl, null, [], false)['status'] === 404);
+
+// ---- resized copies (phpn's GD functions): upright from EXIF, no metadata, srcset, deleted with the post
+if (!function_exists('imagecreatetruecolor')) {
+    echo "skip resized copies (this PHP has no GD to make the test images)\n";
+} else {
+    require_once "$root/tests/cases/inc/exif_jpeg.php";
+    // 2600 x 1400 as stored, left half red and right half blue; EXIF says "rotate 90 degrees clockwise" (6), plus
+    // a camera make and model that must not reach the copies
+    $photo = imagecreatetruecolor(2600, 1400);
+    imagefilledrectangle($photo, 0, 0, 1299, 1399, imagecolorallocate($photo, 220, 30, 30));
+    imagefilledrectangle($photo, 1300, 0, 2599, 1399, imagecolorallocate($photo, 30, 30, 220));
+    ob_start();
+    imagejpeg($photo, null, 80);
+    $jpegData = exif_jpeg((string)ob_get_clean(), [0x112 => [3, 6], 0x10F => [2, 'TestCam'], 0x110 => [2, 'Model T']]);
+    $r = $upload('Holiday.jpg', 'image/jpeg', $jpegData);
+    $j = json_decode($r['body'], true) ?? [];
+    $photoUrl = $j['url'] ?? '/uploads/none.jpg';
+    $base = substr(basename($photoUrl), 0, 32);
+    check('upload a 2600x1400 JPEG with EXIF Orientation 6: upright size 1400x2600, copies 400 and 1200 wide', $r['status'] === 201
+        && $j['width'] === 1400 && $j['height'] === 2600 && ($j['variants'] ?? []) === ["/uploads/$base-400.jpg", "/uploads/$base-1200.jpg"], $r['body']);
+    $copies = [];
+    foreach ([400 => 743, 1200 => 2229] as $w => $h) {
+        $r = http('GET', "/uploads/$base-$w.jpg", null, [], false);
+        $size = @getimagesizefromstring($r['body']);
+        $img = @imagecreatefromstring($r['body']);
+        $top = $img ? imagecolorsforindex($img, imagecolorat($img, intdiv($w, 2), 20)) : [];
+        $bottom = $img ? imagecolorsforindex($img, imagecolorat($img, intdiv($w, 2), $h - 20)) : [];
+        $copies[$w] = $r['status'] === 200 && header_of($r, 'content-type') === 'image/jpeg' && str_contains((string)header_of($r, 'cache-control'), 'immutable')
+            && $size !== false && $size[0] === $w && $size[1] === $h
+            && !str_contains($r['body'], 'Exif') && !str_contains($r['body'], 'TestCam') // metadata stripped
+            && ($top['red'] ?? 0) > 180 && ($top['blue'] ?? 255) < 80 && ($bottom['blue'] ?? 0) > 180 && ($bottom['red'] ?? 255) < 80; // turned clockwise
+    }
+    check('GET /uploads/<name>-400.jpg and -1200.jpg: upright, scaled, without EXIF', !in_array(false, $copies, true), json_encode($copies));
+    check('the original is kept as uploaded (with its EXIF)', http('GET', $photoUrl, null, [], false)['body'] === $jpegData);
+    // a PNG with transparency keeps it in its copy
+    $logo = imagecreatetruecolor(900, 300);
+    imagealphablending($logo, false);
+    imagefilledrectangle($logo, 0, 0, 899, 299, imagecolorallocatealpha($logo, 0, 0, 0, 127));
+    imagefilledrectangle($logo, 300, 100, 599, 199, imagecolorallocate($logo, 0, 160, 80));
+    imagesavealpha($logo, true);
+    ob_start();
+    imagepng($logo);
+    $r = $upload('logo.png', 'image/png', (string)ob_get_clean());
+    $j = json_decode($r['body'], true) ?? [];
+    $logoUrl = $j['url'] ?? '/uploads/none.png';
+    $logoBase = substr(basename($logoUrl), 0, 32);
+    $copy = http('GET', "/uploads/$logoBase-400.png", null, [], false);
+    $img = @imagecreatefromstring($copy['body']);
+    check('PNG: one copy (400 wide, 133 high), transparency kept', ($j['variants'] ?? []) === ["/uploads/$logoBase-400.png"] && $copy['status'] === 200
+        && ord($copy['body'][25] ?? "\0") === 6 && $img && imagesx($img) === 400 && imagesy($img) === 133
+        && imagecolorsforindex($img, imagecolorat($img, 5, 5))['alpha'] === 127 && imagecolorsforindex($img, imagecolorat($img, 200, 66))['green'] > 140, $r['body']);
+    $bad = [];
+    foreach (["$base-800.jpg", "$logoBase-1200.png", "$base-400.png", "$base-0400.jpg", "$base-400.jpg.part", str_repeat('b', 32) . '-400.jpg'] as $n) {
+        $bad[$n] = http('GET', "/uploads/$n", null, [], false)['status'];
+    }
+    check('copies that do not exist -> 404', array_unique(array_values($bad)) === [404], json_encode($bad));
+
+    // the post page: srcset with the copies, the 1200 copy as src, the upright size
+    $r = http('POST', '/admin/posts', ['_token' => $token, 'title' => 'Responsive pictures', 'body' => "![Holiday]($photoUrl)\n\n![Logo]($logoUrl)", 'published' => '1']);
+    $respId = (int)(preg_match('~/admin/posts/(\d+)/edit~', header_of($r, 'location'), $m) ? $m[1] : 0);
+    $r = http('GET', '/posts/responsive-pictures', null, [], false);
+    check('post page: <img> with srcset, sizes, width and height', has($r['body'],
+        "<img src=\"/uploads/$base-1200.jpg\" srcset=\"/uploads/$base-400.jpg 400w, /uploads/$base-1200.jpg 1200w\" sizes=\"",
+        'width="1400" height="2600" alt="Holiday"',
+        "<img src=\"/uploads/$logoBase-400.png\" srcset=\"/uploads/$logoBase-400.png 400w, $logoUrl 900w\""), $r['body']);
+    check('editor lists the images by their smallest copy', has(http('GET', "/admin/posts/$respId/edit")['body'], "/uploads/$base-400.jpg", "/uploads/$logoBase-400.png"));
+    $files = count(glob("$uploads/*"));
+    http('POST', "/admin/posts/$respId/delete", ['_token' => $token]);
+    clearstatcache();
+    check('deleting the post deletes the images and their copies', count(glob("$uploads/*")) === $files - 5 && glob("$uploads/$base*") === [] && glob("$uploads/$logoBase*") === []
+        && http('GET', "/uploads/$base-400.jpg", null, [], false)['status'] === 404);
+}
 
 // ---- autosave
 $draft = ['title' => 'Half-written', 'slug' => '', 'tags' => 'wip', 'body' => "Autosaved **text** <b>", 'post' => 'new'];

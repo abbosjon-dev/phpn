@@ -8,6 +8,21 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Added
 
+- Image processing, a GD-compatible subset linked only when used ([docs](docs/language/image.md)):
+  `imagecreatefromstring/jpeg/png/gif/bmp/tga`, `imagecreatetruecolor`, `imagecreate`, `imagesx/imagesy`,
+  `imagecopyresampled` (libgd's resampler, pixel-identical to PHP's GD), `imagecopyresized`, `imagecopy`, `imagecrop`,
+  `imagescale`, `imagerotate`, `imageflip`, `imagefilter` (negate, grayscale, brightness, contrast),
+  `imagecolorallocate(alpha)` and the other color functions, `imagecolorat`, `imagesetpixel`, `imagefill`,
+  `imagefilledrectangle`, `imagerectangle`, `imageline`, `imagealphablending`, `imagesavealpha`,
+  `imagecolortransparent`, `imagejpeg/png/gif/bmp` to a file, a stream or the output. Codecs: the vendored stb_image /
+  stb_image_write and a GIF writer, so it builds on Linux, macOS, Windows, Android and WebAssembly. No WebP or AVIF
+  (`imagewebp()` does not exist, as in a PHP build whose GD has no libwebp).
+- `getimagesize()`, `getimagesizefromstring()` (JPEG, PNG, GIF, BMP, WebP), `image_type_to_mime_type()`,
+  `image_type_to_extension()`, `exif_imagetype()` and a minimal `exif_read_data()` (JPEG: IFD0, Exif and GPS tags such
+  as `Orientation`).
+- examples/blog: uploaded JPEG and PNG images get 400 and 1200 pixel wide copies, turned upright from the EXIF
+  orientation and without metadata, served through `srcset` with `width` / `height` on post pages and deleted with
+  the post (migration `010_upload_variants`).
 - References to object properties and static properties: `$r = &$obj->p`, `$obj->p = &$x`, `$x = &Cls::$s`,
   `Cls::$s = &$x` (`self::`, `static::`, `parent::`), references to elements of array properties
   (`$r = &$obj->arr['k']`), `foreach ($obj->arr as &$v)`, `foreach ($obj as &$v)` over an object's properties,

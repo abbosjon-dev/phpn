@@ -7,7 +7,7 @@ A small but complete blog written in plain PHP 8.6 (no framework) and compiled b
 - admin login (`password_hash()`, server-side sessions in the database, signed `HttpOnly` / `SameSite` cookies, CSRF
   tokens on every form) with a post editor and a live Markdown preview
 - image uploads in the editor (JPEG, PNG, WebP, GIF checked by their bytes; random file names; served with their
-  type and a year of caching), autosaved drafts with a restore prompt, and two-factor authentication (TOTP with a
+  type and a year of caching; resized, upright copies without metadata, served through `srcset`), autosaved drafts with a restore prompt, and two-factor authentication (TOTP with a
   QR code, recovery codes; the secrets encrypted with the application key)
 - pagination, full-text search (SQLite FTS5 when available, `LIKE` / `ILIKE` otherwise), tag pages, RSS 2.0
 - JSON API: `/api/posts`, `/api/posts/{slug}`, Bearer-token writes, `/api/health`
@@ -125,8 +125,14 @@ normally and the editor shows the Markdown to paste.
   `Cache-Control: public, max-age=31536000, immutable`, an `ETag`, `nosniff` and a sandboxing CSP.
 - An image belongs to the post it was uploaded for (images uploaded for a new post are attached when the post is
   saved and uses them) and is deleted, file and row, with the post.
-- No resizing: phpn has no image library (GD), so images are stored as uploaded and scaled by CSS. Upload images
-  at the size you want to show.
+- Resized copies: JPEG and PNG images wider than 400 or 1200 pixels get `<name>-400.<ext>` and
+  `<name>-1200.<ext>`, made with the GD functions (phpn's built-in image module; on PHP, ext/gd). They are turned
+  upright from the EXIF orientation, scaled with area averaging and re-encoded without metadata (no EXIF, no GPS
+  position; JPEG quality 82, PNG with its transparency). Post pages show `/uploads/<name>-1200.jpg` with a `srcset`
+  of the copies, `sizes`, and the upright `width` / `height`, so the browser loads the smallest sharp copy and the
+  page does not jump. The copies are listed in the `variants` column, served like the original, and deleted with it.
+  The original is kept and served as uploaded. GIF (animations) and WebP are not resized, because phpn reads no WebP.
+  Images over 40 megapixels are not decoded.
 
 **Autosave.** Every 5 seconds (when something changed), when a field loses focus and when the tab is hidden, the
 editor posts its fields to `POST /admin/drafts` (CSRF header) and shows *Draft saved at 14:03:21*. Opening the
@@ -168,7 +174,8 @@ Errors are JSON: `401` without a valid token, `404`, `422 {"error": "Validation 
 `php tests/blog.php` (from the repository root) builds the binary, migrates and seeds a temporary database, starts
 the server on a free port and checks the pages, search, comments, login and CSRF, the admin, the API, RSS and the
 health check over HTTP. That includes uploads (every accepted type, malicious files such as SVG, HTML, polyglots
-and oversized or traversal-named files being refused, caching headers, deletion with the post), autosave and its
+and oversized or traversal-named files being refused, caching headers, deletion with the post, the resized copies:
+EXIF orientation applied, metadata stripped, PNG transparency kept, `srcset` on the post page), autosave and its
 restore prompt, and two-factor authentication: the RFC 6238 test vectors, enrolment, login with a code and with
 recovery codes, replay, rate limiting and turning it off. The application key: the secret stored encrypted, signed
 session cookies (a wrong signature or a bare token is no session), no start in production without `APP_KEY`, a key
@@ -219,7 +226,7 @@ Behind a TLS-intercepting proxy, add `--secret id=ca,src=/path/to/ca.crt` (and `
 `tests/blog-docker.sh` (from the repository root) checks the image against a real Docker engine: `migrate` and
 `seed` on a named volume, `/`, a post page, `/api/health`, `/feed.xml`, an API write with and without the token,
 that every process in the container runs as 65532, the Docker health check, `docker exec`, an image upload through
-the admin (and an SVG refused), data and images surviving `docker restart` and a new container on the same volume,
+the admin (and an SVG refused, and a wider PNG getting its resized copy), data and images surviving `docker restart` and a new container on the same volume,
 a clean exit on SIGTERM, and a fresh root-owned volume.
 
 ```bash

@@ -316,9 +316,25 @@ $info = match (true) {
 $name = bin2hex(random_bytes(16)) . '.' . $ext;                             // never the uploaded name
 ```
 
-`GET /uploads/{name}` answers only names that match `^[a-f0-9]{32}\.(jpg|png|webp|gif)$` and are in the `uploads`
-table, with the stored type, `Cache-Control: public, max-age=31536000, immutable` and `X-Content-Type-Options:
-nosniff`. phpn has no image library (GD), so the example stores images as uploaded and scales them with CSS.
+`GET /uploads/{name}` answers only names that match `^[a-f0-9]{32}\.(jpg|png|webp|gif)$` (or a resized copy
+`<name>-400.jpg` listed in the row's `variants`) and are in the `uploads` table, with the stored type,
+`Cache-Control: public, max-age=31536000, immutable` and `X-Content-Type-Options: nosniff`.
+
+JPEG and PNG uploads also get resized copies, made with the same GD functions as in PHP (phpn has them built in, see
+[Images](../language/image.md)):
+
+```php
+$img = @imagecreatefromstring($data);                                         // false: keep the original only
+$img = self::upright($img, self::orientation($path));                         // EXIF Orientation: imagerotate/imageflip
+foreach ([400, 1200] as $vw) {
+    if ($vw < imagesx($img)) {
+        imagejpeg(imagescale($img, $vw), $this->path(self::variantName($name, $vw)), 82);   // no EXIF in the copy
+    }
+}
+```
+
+The post page then gets `<img src="/uploads/<name>-1200.jpg" srcset="... 400w, ... 1200w" sizes="..." width height>`
+(`Uploads::responsive()`).
 
 ![The editor with an uploaded image](../screenshots/blog-editor-image.png)
 
