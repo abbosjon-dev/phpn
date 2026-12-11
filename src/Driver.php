@@ -156,6 +156,13 @@ final class Driver
         // bcadd() ... bcround() and BcMath\Number (ext/bcmath): lib/bcmath.php, runtime/mod_bcmath.c
         'bcmath' => ['title' => 'bcmath', 'detect' => '/\\bbc(add|sub|mul|div|mod|divmod|pow|powmod|sqrt|comp|scale|floor|ceil|round)\\s*\\(|\\bBcMath\\\\/',
             'lib' => ['lib/bcmath.php'], 'c' => ['mod_bcmath.c'], 'requires' => ['std_new']],
+        // getimagesize(), image_type_to_*(), exif_imagetype(), exif_read_data(): header parsing in PHP (lib/imageinfo.php)
+        'imageinfo' => ['title' => 'image sizes and EXIF', 'detect' => '/(?<![\\w$>:\\\\])(?<!function )(getimagesize|getimagesizefromstring|image_type_to_mime_type|image_type_to_extension|exif_imagetype|exif_read_data)\\s*\\(/',
+            'lib' => ['lib/imageinfo.php']],
+        // the GD-compatible image functions (lib/gd.php; pixels and codecs in runtime/mod_gd.c: stb_image, stb_image_write)
+        'gd' => ['title' => 'image processing (GD subset)',
+            'detect' => '/(?<![\\w$>:\\\\])(?<!function )(image(?:create\\w*|sx|sy|istruecolor|palettetotruecolor|color\\w+|setpixel|filledrectangle|rectangle|line|fill|alphablending|savealpha|interlace|copy|copyresampled|copyresized|flip|rotate|crop|scale|filter|jpeg|png|gif|bmp|destroy|types)|gd_info)\\s*\\(|\\bGdImage\\b/',
+            'lib' => ['lib/gd.php'], 'c' => ['mod_gd.c']],
         // Uri\Rfc3986\Uri, Uri\WhatWg\Url and their builders (ext/uri, PHP 8.5): lib/uri.php
         'uri' => ['title' => 'Uri\\Rfc3986 and Uri\\WhatWg', 'detect' => '/\\bUri\\\\(Rfc3986|WhatWg|UriComparisonMode|UriException|UriError|InvalidUriException)\\b/',
             'lib' => ['lib/uri.php'], 'requires' => ['url']],

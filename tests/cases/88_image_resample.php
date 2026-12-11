@@ -1,0 +1,101 @@
+<?php
+// Resampling, copying, cropping, flipping, rotating, scaling and filters (lib/gd.php, runtime/mod_gd.c). The
+// resampler is libgd's, so the pixels must be identical to PHP's GD: they are compared through their MD5.
+
+function pixels(GdImage $im): string
+{
+    $s = '';
+    for ($y = 0; $y < imagesy($im); $y++) {
+        for ($x = 0; $x < imagesx($im); $x++) {
+            $s .= pack('N', imagecolorat($im, $x, $y));
+        }
+    }
+    return md5($s);
+}
+
+// a test picture with every channel and alpha changing
+$im = imagecreatetruecolor(97, 61);
+imagealphablending($im, false);
+for ($y = 0; $y < 61; $y++) {
+    for ($x = 0; $x < 97; $x++) {
+        imagesetpixel($im, $x, $y, (($x * $y + $y) % 128) << 24 | (($x * 5) % 256) << 16 | (($y * 7) % 256) << 8 | (($x * $y) % 256));
+    }
+}
+echo 'source ', pixels($im), "\n";
+
+foreach ([[40, 25], [13, 9], [97, 61], [150, 90], [33, 61], [1, 1], [400, 3]] as [$w, $h]) {
+    $t = imagecreatetruecolor($w, $h);
+    imagealphablending($t, false);
+    imagecopyresampled($t, $im, 0, 0, 0, 0, $w, $h, 97, 61);
+    echo "resampled {$w}x{$h} ", pixels($t), "\n";
+    $t = imagecreatetruecolor($w, $h);
+    imagefilledrectangle($t, 0, 0, $w, $h, 0x204060);
+    imagecopyresampled($t, $im, 3, 2, 5, 4, $w - 3, $h - 2, 80, 50); // blended over the background
+    echo "  part, blended ", pixels($t), "\n";
+}
+$t = imagecreatetruecolor(30, 30);
+imagecopyresized($t, $im, 0, 0, 0, 0, 30, 30, 97, 61);
+echo 'resized ', pixels($t), "\n";
+$t = imagecreatetruecolor(200, 150);
+imagecopyresized($t, $im, 10, 10, 20, 20, 180, 130, 40, 30);
+echo 'resized up ', pixels($t), "\n";
+$t = imagecreatetruecolor(30, 30);
+imagecopy($t, $im, 5, 5, 10, 10, 40, 40);
+echo 'copy ', pixels($t), "\n";
+
+// crop (pixels outside the source stay black), flip, rotate by multiples of 90 degrees
+foreach ([['x' => 3, 'y' => 4, 'width' => 20, 'height' => 10], ['x' => 90, 'y' => 55, 'width' => 20, 'height' => 10], ['x' => -4, 'y' => -2, 'width' => 8, 'height' => 8]] as $r) {
+    $c = imagecrop($im, $r);
+    echo 'crop ', imagesx($c), 'x', imagesy($c), ' ', pixels($c), "\n";
+}
+foreach ([IMG_FLIP_HORIZONTAL, IMG_FLIP_VERTICAL, IMG_FLIP_BOTH] as $mode) {
+    $c = imagecrop($im, ['x' => 0, 'y' => 0, 'width' => 97, 'height' => 61]);
+    imageflip($c, $mode);
+    echo "flip $mode ", pixels($c), "\n";
+}
+foreach ([0, 90, 180, 270, -90, 450, 360] as $a) {
+    $r = imagerotate($im, $a, 0);
+    echo "rotate $a ", imagesx($r), 'x', imagesy($r), ' ', pixels($r), "\n";
+}
+// other angles: the size of the result (GD's bounding box) and the middle pixel, roughly
+$sq = imagecreatetruecolor(100, 50);
+imagefilledrectangle($sq, 0, 0, 99, 49, 0xff8000);
+foreach ([10, -10, 30, 45, 123.5, -200] as $a) {
+    $r = imagerotate($sq, $a, 0x0000ff);
+    $mid = imagecolorsforindex($r, imagecolorat($r, intdiv(imagesx($r), 2), intdiv(imagesy($r), 2)));
+    $corner = imagecolorat($r, 0, 0);
+    echo "rotate $a ", imagesx($r), 'x', imagesy($r), ' middle ', $mid['red'] > 240 && abs($mid['green'] - 128) < 4 && $mid['blue'] < 8 ? 'orange' : 'other',
+        ' corner ', $corner === 0x0000ff ? 'background' : 'other', "\n";
+}
+
+// imagescale: sizes (a negative side keeps the aspect ratio, by integer division), nearest neighbour exactly
+$big = imagecreatetruecolor(1001, 751);
+foreach ([[400, -1], [-1, 300], [10, 20], [1, -1], [2000, -1], [0, 5]] as [$w, $h]) {
+    try {
+        $s = imagescale($big, $w, $h);
+        echo "scale $w,$h ", imagesx($s), 'x', imagesy($s), "\n";
+    } catch (ValueError $e) {
+        echo "scale $w,$h ", $e->getMessage(), "\n";
+    }
+}
+echo 'scale nearest ', pixels(imagescale($im, 194, 122, IMG_NEAREST_NEIGHBOUR)), "\n";
+// shrinking a two-color picture: the halves keep their colors, the seam is in between
+$two = imagecreatetruecolor(400, 200);
+imagefilledrectangle($two, 0, 0, 199, 199, 0xff0000);
+imagefilledrectangle($two, 200, 0, 399, 199, 0x0000ff);
+$s = imagescale($two, 100);
+echo 'scale halves ', imagesx($s), 'x', imagesy($s), ' ', sprintf('%06x %06x', imagecolorat($s, 10, 25), imagecolorat($s, 90, 25)), "\n";
+$s = imagescale($two, 800);
+echo 'scale up ', imagesx($s), 'x', imagesy($s), ' ', sprintf('%06x %06x', imagecolorat($s, 10, 25), imagecolorat($s, 790, 25)), "\n";
+
+// filters
+foreach (['negate' => [IMG_FILTER_NEGATE], 'grayscale' => [IMG_FILTER_GRAYSCALE], 'brightness' => [IMG_FILTER_BRIGHTNESS, 40],
+    'darker' => [IMG_FILTER_BRIGHTNESS, -70], 'contrast' => [IMG_FILTER_CONTRAST, -30], 'contrast2' => [IMG_FILTER_CONTRAST, 50]] as $name => $args) {
+    $c = imagecrop($im, ['x' => 3, 'y' => 4, 'width' => 40, 'height' => 30]);
+    var_dump(imagefilter($c, ...$args));
+    echo "filter $name ", pixels($c), "\n";
+    $c = imagecrop($im, ['x' => 3, 'y' => 4, 'width' => 40, 'height' => 30]);
+    imagealphablending($c, false);
+    imagefilter($c, ...$args);
+    echo "  without blending ", pixels($c), "\n";
+}

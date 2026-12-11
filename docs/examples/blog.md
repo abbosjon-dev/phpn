@@ -87,8 +87,9 @@ file's contents, compiled into the binary.
 - **Markdown** escapes raw HTML and allows only `http(s)`, `mailto` and relative link targets.
 - **Uploads**: only JPEG, PNG, WebP and GIF, recognised by their first bytes (SVG, HTML and polyglots are refused);
   stored under random names in `UPLOAD_DIR`, served only by name from the `uploads` table with the stored type,
-  `nosniff` and a sandboxing CSP. phpn has no image library, so there are no thumbnails: images are kept as
-  uploaded and scaled with CSS.
+  `nosniff` and a sandboxing CSP. JPEG and PNG images also get 400 and 1200 pixel wide copies
+  (phpn's [GD functions](../language/image.md)): upright from the EXIF orientation, without metadata, shown through
+  `srcset` with their `width` and `height`.
 - **Two-factor authentication**: TOTP codes cannot be replayed (the used time step is stored), recovery codes are
   SHA-256 hashes used once, the code step allows 5 tries per 5 minutes, and the password step rotates the session
   token. Turning 2FA off needs the password.

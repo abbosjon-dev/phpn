@@ -9,7 +9,8 @@
 # healthy, `docker exec <c> blog ...`, data surviving `docker restart` and a new container on the same volume, a
 # clean exit on SIGTERM, and a fresh root-owned volume (the way Fly.io mounts one) being handed to the blog user.
 # Image uploads: logging in to the admin, uploading a PNG (stored in /data/uploads on the volume, served back with
-# its type), an SVG being refused, and the image surviving the restart and the new container.
+# its type), a wider PNG getting a resized copy (phpn's image module, in the distroless image), an SVG being
+# refused, and the images surviving the restart and the new container.
 #
 # Options: --build, --image NAME (default phpn-blog:test), --port N (default 18080; N+1 is used too), --keep
 # (leave the containers and volumes for inspection). BLOG_DOCKER_BUILD_ARGS adds `docker build` arguments, e.g.
@@ -184,6 +185,15 @@ type=$(curl -sS -o "$tmp/image" -w '%{content_type}' "$base$upload_url")
 ok "GET $upload_url: the same bytes, image/png"
 upload "$base" admin@example.com "$password" "$tmp/evil.svg" image/png
 expect 422 'Only JPEG, PNG, WebP and GIF' "upload an SVG: refused (422)"
+# a 600x20 PNG: wider than 400, so it gets a 400x13 copy
+printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAlgAAAAUCAIAAADeAdS1AAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAXElEQVR42u3VQREAMAjAsDFLeEItorDBHYmEfhpZ/QDgqi8BAEYIAEYIAEYIAEYIAEYIAEYIAEYIAEYIAEYIAEYIAEYIAEYIAEYIAEYIAEYIAEYIAEYIAEYIAPsNyoYBjRE+BGIAAAAASUVORK5CYII=' | base64 -d > "$tmp/wide.png"
+upload "$base" admin@example.com "$password" "$tmp/wide.png" image/png
+expect 201 '"variants":["/uploads/' "upload a 600 px wide PNG: 201 with a resized copy"
+copy_url=$(grep -o '"variants":\["[^"]*"' "$tmp/body" | cut -d'"' -f4)
+type=$(curl -sS -o "$tmp/copy" -w '%{content_type}' "$base$copy_url")
+size=$(od -An -tu1 -j16 -N8 "$tmp/copy" | tr -s ' ' | sed 's/^ //')
+[ "$type" = image/png ] && [ "$size" = '0 0 1 144 0 0 0 13' ] || fail "GET $copy_url: type $type, IHDR size bytes $size (want 400x13)"
+ok "GET $copy_url: a 400x13 PNG"
 
 # the image's HEALTHCHECK (blog health)
 for _ in $(seq 1 90); do
@@ -205,6 +215,9 @@ expect 200 "\"posts\":$((posts_before + 1))" "after restart: $((posts_before + 1
 http "$base$upload_url"
 [ "$code" = 200 ] && cmp -s "$tmp/body" "$tmp/pixel.png" || fail "after restart: GET $upload_url: HTTP $code"
 ok "after restart: the uploaded image is there"
+http "$base$copy_url"
+[ "$code" = 200 ] && cmp -s "$tmp/body" "$tmp/copy" || fail "after restart: GET $copy_url: HTTP $code"
+ok "after restart: the resized copy is there"
 
 start=$(date +%s)
 docker stop "$c" > /dev/null

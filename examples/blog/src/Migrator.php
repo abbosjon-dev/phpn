@@ -26,6 +26,7 @@ final class Migrator
             '006_create_uploads' => $this->createUploads(...),
             '007_create_drafts' => $this->createDrafts(...),
             '008_two_factor_auth' => $this->addTwoFactor(...),
+            '009_upload_variants' => $this->addUploadVariants(...),
         ];
     }
 
@@ -203,5 +204,11 @@ final class Migrator
             created_at VARCHAR(19) NOT NULL
         )");
         $db->pdo->exec('CREATE INDEX recovery_codes_user ON recovery_codes (user_id, code_hash)');
+    }
+
+    private function addUploadVariants(Database $db): void
+    {
+        // the widths of an upload's resized copies, comma-separated ("400,1200"; empty: none)
+        $db->pdo->exec("ALTER TABLE uploads ADD COLUMN variants VARCHAR(100) NOT NULL DEFAULT ''");
     }
 }

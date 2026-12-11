@@ -83,7 +83,7 @@ $savedAt = $draft !== null ? $this->date($draft['saved_at']) . ', ' . substr($dr
   <ul class="image-list" id="image-list">
     <?php foreach ($images as $img): $md = '![' . $img['original'] . '](/uploads/' . $img['name'] . ')'; ?>
       <li>
-        <img src="/uploads/<?= $this->e($img['name']) ?>" alt="<?= $this->e($img['original']) ?>" width="<?= $img['width'] ?>" height="<?= $img['height'] ?>" loading="lazy">
+        <img src="/uploads/<?= $this->e($img['thumb']) ?>" alt="<?= $this->e($img['original']) ?>" width="<?= $img['width'] ?>" height="<?= $img['height'] ?>" loading="lazy">
         <span><strong><?= $this->e($img['original']) ?></strong><br><small class="muted"><?= $img['width'] ?>×<?= $img['height'] ?> · <?= $this->e(t('upload.kb', n: max(1, (int)round($img['size'] / 1024)))) ?></small>
           <code><?= $this->e($md) ?></code></span>
         <button type="button" class="link insert-image" data-markdown="<?= $this->e($md) ?>" hidden><?= t('upload.insert') ?></button>

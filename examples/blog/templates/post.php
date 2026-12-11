@@ -3,6 +3,7 @@
  * @var Blog\View $this
  * @var Blog\Http\Context $c
  * @var Blog\Post $post
+ * @var string $body the post's HTML, uploaded images with srcset
  * @var list<array{id: int, author: string, body: string, created_at: string}> $comments
  * @var array{author: string, email: string, body: string} $old
  * @var array<string, string> $errors
@@ -21,7 +22,7 @@ $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid
     </p>
   </header>
   <div class="prose">
-    <?= $post->html() /* Markdown output is escaped by the renderer */ ?>
+    <?= $body /* Markdown output is escaped by the renderer */ ?>
   </div>
   <p class="tags">
     <?php foreach ($post->tags as $tag): ?>
