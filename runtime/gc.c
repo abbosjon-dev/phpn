@@ -1206,6 +1206,12 @@ static void release_deferred(void) {
     n_deferred = 0;
 }
 
+/* lazy objects (lazy.c): the record of a live lazy object is marked (an ephemeron: the table does not keep the
+ * object alive) */
+static bool lazy_marked(void *p) { return is_marked(p); }
+static void lazy_mark_one(void *p) { mark_word((uintptr_t)p); drain_serial(); }
+static void lazy_mark(void) { phpn_lazy_gc_mark(lazy_marked, lazy_mark_one); }
+
 /* "resurrect" garbage objects that have __destruct and queue them */
 static void queue_finalizers(void) {
     size_t j = 0;
@@ -1233,7 +1239,10 @@ static void finish_collection(double t0, int kind) {
     drain();
 #endif
     scan_suspended_gens();
+    lazy_mark();
     queue_finalizers();
+    lazy_mark();
+    phpn_lazy_gc_sweep(lazy_marked);
 
     double t_mark = now_secs();
     phpn_gc_freed_last = sweep(gen_on());
@@ -1753,7 +1762,10 @@ static void collect_minor(void) {
     }
     drain_serial();
     scan_suspended_gens();
+    lazy_mark();
     queue_finalizers();
+    lazy_mark();
+    phpn_lazy_gc_sweep(lazy_marked);
     double t_mark = now_secs();
     sweep_young();
     protect_pass(false); /* after the sweep: what it freed does not count as old */
@@ -1994,6 +2006,7 @@ void phpn_gc_register_finalizer(PObj *o) {
 }
 
 static void call_dtor(PObj *o) {
+    if (o->lazy) return; /* an uninitialized lazy object, or a proxy (the real instance has its own destructor) */
     const PMethodInfo *m = phpn_find_method(o->cls, "__destruct", 10);
     if (m && m->fn) m->fn(phpn_obj_value(o), o->cls, 0, NULL);
 }

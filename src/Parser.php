@@ -220,7 +220,7 @@ final class Parser
                     continue;
                 }
                 $short = strtolower(ltrim($name, '\\'));
-                if (in_array($short, ['deprecated', 'nodiscard', 'override'], true)) {
+                if (in_array($short, ['deprecated', 'nodiscard', 'override', 'allowdynamicproperties'], true)) {
                     $out[$short] = $v instanceof A\Call ? $v->args : [];
                 }
             }

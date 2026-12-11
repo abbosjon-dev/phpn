@@ -27,7 +27,7 @@
 | `BcMath\Number` | an ordinary object for `(bool)` (always `true`, PHP: nonzero) and for `++`/`--`; reflection shows the helper method `__op` |
 | `Uri\Rfc3986\Uri` | the parser is written after RFC 3986 and checked against PHP's results (uriparser); rare normalizations of uriparser may differ (dot segments of relative references, percent-encodings in hosts) |
 | `Uri\WhatWg\Url` | domains go through lower-casing and Punycode only, without the UTS #46 mapping tables (fullwidth and compatibility characters, `xn--` labels that decode to mapped characters are accepted as they are); the `context` of a validation error can differ from PHP's (lexbor) for IPv4 and whitespace errors; the withers follow the URL Standard's setters but are not checked for every case; `UrlPercentEncodingMode` exists without functions that use it |
-| lazy objects | PHP 8.4's `ReflectionClass::newLazyGhost()` / `newLazyProxy()` are not implemented |
+| lazy objects | ghosts and proxies (`newLazyGhost()`, `newLazyProxy()`, `resetAsLazy*()`, `initializeLazyObject()`, `markLazyObjectAsInitialized()`, `ReflectionProperty::skipLazyInitialization()` / `setRawValueWithoutLazyInitialization()`) work; a program that uses them reads `$this->x` through the runtime instead of a direct slot access; magic method guards are not shared between a proxy and its real instance; `ReflectionClass::__toString()` does not show lazy state |
 | `#[\NoDiscard]` | the warning is given for calls of functions, static methods and methods on a receiver whose class is known at compile time (`$this`, a typed parameter, `new C`); a call through a variable or an untyped receiver gives none |
 | partial application | the closure's parameters are named `$__pfa_p0`, ... for positional placeholders (Reflection shows these names, and the closure cannot be called with named arguments for them) |
 | attributes | only `#[\Deprecated]`, `#[\NoDiscard]` and `#[\Override]` (on methods and constants) have an effect; `#[\Deprecated]` takes literal strings; `#[\Override]` on properties is not checked |
@@ -73,7 +73,9 @@ Found by sweeping the repository and a list of about 500 common functions; every
 | `proc_open`, `proc_close`, `proc_get_status`, `proc_terminate` | use `exec`, `shell_exec`, `popen` or `pcntl_fork` |
 | `metaphone` | not implemented |
 | `opcache_*` | no php.ini; `ini_get`/`ini_set` know a small table (`display_errors`, `error_reporting`, `date.timezone`, `precision`, `memory_limit`, ...) and return `false` for other names |
-| `spl_autoload_register`, `each` | not implemented (`spl_autoload_register` is unnecessary: classes are resolved at compile time) |
+| `each` | not implemented |
+| `spl_autoload_register` | classes the program declares are resolved at compile time, so loaders run only for names that are unknown at run time (`new $name`, `class_exists()`, `spl_autoload_call()`, eval'd code, or a static reference to a class the program does not declare, which the loader must `eval()` or `class_alias()`); `spl_autoload()` itself loads no files |
+| `class_alias` | constant arguments are resolved at compile time; the warning for a name that is already declared does not include the previous declaration's file and line |
 | `image*` (GD), `gmp_*`, `sodium_*`, `mail`, `pcntl_signal`, `disk_free_space`, `link` | extensions not available |
 | `UConverter`, `ResourceBundle` | not implemented; the rest of intl (including `IntlBreakIterator` without dictionaries and `Spoofchecker`) works without ICU, with generated tables and a few documented differences → [intl](intl.md#differences-from-icu) |
 | `get_class_methods` | returns public methods only (the calling scope is not taken into account) |

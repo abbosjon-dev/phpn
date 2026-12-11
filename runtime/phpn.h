@@ -102,7 +102,9 @@ enum { CLS_ABSTRACT = 1, CLS_INTERFACE = 2, CLS_FINAL = 4, CLS_ENUM = 8, CLS_TRA
        /* set by phpn_new() on the first instance: the class can be instantiated; it implements Throwable */
        CLS_NEW_CHECKED = 1 << 10, CLS_THROWABLE = 1 << 11,
        /* __destruct declared by the program (not phpn's lib): phpn_discard() checks for it */
-       CLS_EAGER_DTOR = 1 << 12 };
+       CLS_EAGER_DTOR = 1 << 12,
+       /* #[\AllowDynamicProperties] on the class or a parent; a class of phpn's prelude or lib (internal in PHP) */
+       CLS_ALLOW_DYN = 1 << 15, CLS_INTERNAL = 1 << 16 }; /* (1 << 13: CLS_INTERP, runtime/mod_interp.c) */
 
 typedef Value (*PMethodFn)(Value self, PClass *called, int argc, Value *argv);
 /* type descriptor (runtime/types.c) */
@@ -151,7 +153,39 @@ struct PClass {
     const char *const *traits; int n_traits; /* the traits the declaration uses (class_uses()) */
 };
 
-struct PObj { PClass *cls; uint32_t id; PArr *dyn; Value props[]; };
+/* lazy: OBJ_LAZY* flags of a lazy object (PHP 8.4, runtime/lazy.c); in the padding after id, so PObj keeps its size */
+struct PObj { PClass *cls; uint32_t id; uint32_t lazy; PArr *dyn; Value props[]; };
+
+/* ---------- lazy objects (runtime/lazy.c) ----------
+ * An uninitialized lazy object (ghost or proxy) has OBJ_LAZY set and its lazy properties are T_UNDEF, so the inline
+ * fast paths of the generated code fall through to the runtime, which initializes the object first. An initialized
+ * proxy (OBJ_LAZY_INIT) keeps all its slots T_UNDEF and the runtime forwards every property access to the real
+ * instance. */
+enum { OBJ_LAZY = 1, OBJ_LAZY_PROXY = 2, OBJ_LAZY_INIT = 4, OBJ_LAZY_RUNNING = 8 };
+typedef struct PLazy {
+    Value init;      /* the initializer (ghost) or factory (proxy) */
+    Value inst;      /* an initialized proxy: the real instance */
+    int options;     /* ReflectionClass::SKIP_* */
+    uint32_t n_lazy; /* slots still lazy; 0: the object is no longer lazy */
+    uint8_t lazy[];  /* per slot: 1 when the property is lazy */
+} PLazy;
+PLazy *phpn_lazy_info(PObj *o);
+/* initializes a lazy object: the object whose properties to use (the object itself, or the real instance of a proxy) */
+PObj *phpn_lazy_init(PObj *o);
+/* without initializing: the real instance of an initialized proxy, the object itself otherwise */
+PObj *phpn_lazy_peek(PObj *o);
+/* the real instance of an initialized proxy (itself perhaps a proxy: var_dump() shows each level), else o */
+PObj *phpn_lazy_instance(PObj *o);
+/* a property access on a lazy object (kind 0 read, 1 write, 2 isset, 3 unset): the object to access, after
+ * initializing it when the access needs that (runtime/object.c) */
+Value phpn_lazy_target(Value obj, const char *name, uint32_t len, PClass *scope, int kind);
+/* clone of a lazy object (initializes it): true with *out set when it is a proxy (a new proxy of a clone of the instance) */
+bool phpn_lazy_clone(PObj *src, Value *out);
+static inline PObj *phpn_lazy_full(PObj *o) { return __builtin_expect(o->lazy != 0, 0) ? phpn_lazy_init(o) : o; }
+/* the garbage collector: marks the data of the lazy objects that are alive (until nothing changes), then forgets the
+ * dead ones (sweep) */
+void phpn_lazy_gc_mark(bool (*marked)(void *), void (*mark)(void *));
+void phpn_lazy_gc_sweep(bool (*marked)(void *));
 
 /* the result of an expression statement is dropped (`$fail('msg');`, `Route::resource(...)->only(...);`, `new X;`):
  * PHP calls the object's __destruct right away when that was its last reference; a collection tells (gc.c) */
@@ -241,7 +275,12 @@ Value *phpn_static_prop(PClass *cls, const char *name, PClass *scope);
 Value phpn_class_const(PClass *cls, const char *name);
 bool phpn_instanceof_cls(PClass *c, PClass *target);
 static inline bool phpn_instanceof(Value v, PClass *target) { return v.t == T_OBJECT && phpn_instanceof_cls(v.o->cls, target); }
+/* a class by name; one that is not known runs the spl_autoload_register() loaders first */
 PClass *phpn_class_lookup(const char *name, size_t len, bool fatal);
+/* a class by name, without autoloading (instanceof, class_exists($n, false), phpn's own classes) */
+PClass *phpn_class_find(const char *name, size_t len);
+/* $v instanceof $cls with a class name or object made at run time: false for an unknown class (no autoloading) */
+bool phpn_instanceof_value(Value v, Value cls);
 bool phpn_callable_special(Value v, bool warn, PClass **cls, Value *this_, const char **m, size_t *mn);
 PClass *phpn_class_of_value(Value v);
 Value phpn_clone(Value v);

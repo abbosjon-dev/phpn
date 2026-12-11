@@ -4,6 +4,27 @@ All notable changes to phpn are documented in this file. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and phpn follows [Semantic Versioning](https://semver.org/)
 (before 1.0, a minor version may change behaviour).
 
+## [Unreleased]
+
+### Added
+
+- Lazy objects (PHP 8.4): `ReflectionClass::newLazyGhost()`, `newLazyProxy()`, `resetAsLazyGhost()`,
+  `resetAsLazyProxy()`, `initializeLazyObject()`, `markLazyObjectAsInitialized()`, `isUninitializedLazyObject()` and
+  `getLazyInitializer()`, `ReflectionProperty::skipLazyInitialization()`, `setRawValueWithoutLazyInitialization()` and
+  `isLazy()`, with the `SKIP_INITIALIZATION_ON_SERIALIZE` and `SKIP_DESTRUCTOR` options. Proxies forward to their real
+  instance; `var_dump()`, `serialize()`, `json_encode()`, comparisons and clones follow PHP.
+- `spl_autoload_register()`, `spl_autoload_unregister()`, `spl_autoload_functions()`, `spl_autoload_call()`, and the
+  `$autoload` argument of `class_exists()`, `interface_exists()`, `trait_exists()` and `enum_exists()`: loaders run in
+  order for class names that are unknown at compile time (`new $name`, eval'd code, classes an autoloader `eval()`s).
+- `class_alias()`, resolved at compile time for constant arguments (aliases work for `new`, `instanceof`, static calls,
+  type declarations and `extends`), at run time otherwise.
+- `get_mangled_object_vars()`; `#[\AllowDynamicProperties]` turns off the dynamic property deprecation.
+
+### Fixed
+
+- Comparing objects with uninitialized typed properties; `__sleep()` naming an uninitialized property (skipped) or a
+  missing one (warning).
+
 ## [0.1.0] - 2026-12-09
 
 The first release. `phpn --version` prints `phpn 0.1.0 (PHP 8.6.0)`: the phpn release, then the PHP version that

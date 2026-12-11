@@ -467,7 +467,8 @@ Value phpn_assert(Value cond, Value desc) {
     if (desc.t == T_OBJECT) phpn_throw(desc);
     Value msg = desc.t == T_NULL ? phpn_str("", 0) : phpn_to_str(desc);
     if (ini_on("assert.exception")) {
-        PClass *cls = phpn_class_lookup("AssertionError", 14, true);
+        PClass *cls = phpn_class_find("AssertionError", 14);
+        if (!cls) phpn_throwf(&cls_Error, "Class \"AssertionError\" not found");
         Value a[2] = {msg, phpn_int(1)}; /* code E_ERROR, as PHP */
         Value ex = phpn_new(cls);
         if (cls->ctor) cls->ctor(ex, cls, 2, a);

@@ -979,6 +979,14 @@ PHPN_BUILTIN(__class_members) {
     return r;
 }
 
+/* __class_name($class): the declared name of a class (through an alias, in its declared case), null when unknown */
+PHPN_BUILTIN(__class_name) {
+    (void)self_; (void)argc;
+    Value n = S(ARG(0));
+    PClass *c = phpn_class_lookup(n.s->data, n.len, false);
+    return c ? phpn_str_cstr(c->name) : PHPN_NULL;
+}
+
 /* __class_flags($class): the CLS_* flags of a class (lib/reflection.php), -1 when there is no such class */
 PHPN_BUILTIN(__class_flags) {
     (void)self_; (void)argc;
@@ -998,14 +1006,19 @@ PHPN_BUILTIN(property_exists) {
     return phpn_bool(false);
 }
 
-PHPN_BUILTIN(class_exists) { (void)self_; (void)argc; Value n = S(ARG(0)); PClass *c = phpn_class_lookup(n.s->data, n.len, false); return phpn_bool(c && !(c->flags & (CLS_INTERFACE | CLS_TRAIT))); }
-PHPN_BUILTIN(interface_exists) { (void)self_; (void)argc; Value n = S(ARG(0)); PClass *c = phpn_class_lookup(n.s->data, n.len, false); return phpn_bool(c && (c->flags & CLS_INTERFACE)); }
+/* class_exists($name, $autoload = true) & co.: the spl_autoload_register() loaders run for an unknown name */
+static PClass *exists_lookup(int argc, Value *argv) {
+    Value n = S(ARG(0));
+    return argc > 1 && !phpn_truthy(ARG(1)) ? phpn_class_find(n.s->data, n.len) : phpn_class_lookup(n.s->data, n.len, false);
+}
+PHPN_BUILTIN(class_exists) { (void)self_; PClass *c = exists_lookup(argc, argv); return phpn_bool(c && !(c->flags & (CLS_INTERFACE | CLS_TRAIT))); }
+PHPN_BUILTIN(interface_exists) { (void)self_; PClass *c = exists_lookup(argc, argv); return phpn_bool(c && (c->flags & CLS_INTERFACE)); }
 
 PHPN_BUILTIN(is_a) {
     (void)self_;
     Value v = ARG(0);
     Value cn = S(ARG(1));
-    PClass *target = phpn_class_lookup(cn.s->data, cn.len, false);
+    PClass *target = phpn_class_find(cn.s->data, cn.len); /* no autoloading for the class asked about, as in PHP */
     if (!target) return phpn_bool(false);
     if (v.t == T_OBJECT) return phpn_bool(phpn_instanceof_cls(v.o->cls, target));
     if (v.t == T_STRING && HAS(2) && phpn_truthy(ARG(2))) { PClass *c = phpn_class_lookup(v.s->data, v.len, false); return phpn_bool(c && phpn_instanceof_cls(c, target)); }
@@ -1015,9 +1028,17 @@ PHPN_BUILTIN(is_a) {
 PHPN_BUILTIN(is_subclass_of) {
     (void)self_; (void)argc;
     Value cn = S(ARG(1));
-    PClass *target = phpn_class_lookup(cn.s->data, cn.len, false);
+    PClass *target = phpn_class_find(cn.s->data, cn.len); /* no autoloading for the class asked about, as in PHP */
     PClass *c = ARG(0).t == T_OBJECT ? ARG(0).o->cls : (ARG(0).t == T_STRING ? phpn_class_lookup(ARG(0).s->data, ARG(0).len, false) : NULL);
     return phpn_bool(c && target && c != target && phpn_instanceof_cls(c, target));
+}
+
+/* the properties with mangled names ("\0Class\0name", "\0*\0name"), as the (array) cast gives them */
+PHPN_BUILTIN(get_mangled_object_vars) {
+    (void)self_; (void)argc;
+    if (ARG(0).t != T_OBJECT)
+        phpn_throwf(&cls_TypeError, "get_mangled_object_vars(): Argument #1 ($object) must be of type object, %s given", phpn_value_name(ARG(0)));
+    return phpn_cast(ARG(0), T_ARRAY);
 }
 
 PHPN_BUILTIN(spl_object_id) {
@@ -1876,9 +1897,9 @@ static void vx(Value *out, Value v, int level) {
         return;
     }
     case T_OBJECT: {
-        /* \Foo::__set_state(array(...)), (object) array(...) for stdClass, \Enum::Case */
-        PObj *o = v.o;
-        PClass *c = o->cls;
+        /* \Foo::__set_state(array(...)), (object) array(...) for stdClass, \Enum::Case; a lazy object is initialized */
+        PObj *o = v.o->lazy ? phpn_lazy_init(v.o) : v.o;
+        PClass *c = v.o->cls;
         if (!(c->flags & CLS_ENUM) && !phpn_rec_enter(o)) {
             phpn_concat_assign(out, phpn_str("NULL", 4));
             phpn_warn("var_export does not handle circular references");

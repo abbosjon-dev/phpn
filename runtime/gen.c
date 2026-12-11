@@ -558,7 +558,7 @@ static Value fiber_run(PGen *f) {
 static PGen *fiber_of(Value h) { return (PGen *)(intptr_t)h.i; }
 
 __attribute__((noreturn)) static void fiber_error(const char *msg) {
-    PClass *c = phpn_class_lookup("FiberError", 10, false); /* declared by lib/fiber.php */
+    PClass *c = phpn_class_find("FiberError", 10); /* declared by lib/fiber.php */
     phpn_throwf(c ? c : &cls_Error, "%s", msg);
 }
 
