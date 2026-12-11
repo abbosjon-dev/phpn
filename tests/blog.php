@@ -107,7 +107,7 @@ $fts = str_contains($out, 'FTS5');
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate again: nothing to do', $code === 0 && has($out, 'Nothing to migrate'), $out);
 [$code, $out] = blog($bin, $env, 'migrate:status');
-check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 9, $out);
+check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 10, $out);
 [$code, $out] = blog($bin, $env, 'seed');
 check('seed', $code === 0 && has($out, 'Seeded 13 posts', $adminEmail) && !str_contains($out, $adminPassword), $out);
 [$code, $out] = blog($bin, $env, 'seed');
