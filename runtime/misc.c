@@ -354,7 +354,7 @@ PHPN_BUILTIN(get_class_vars) {
     for (int i = 0; i < c->n_statics; i++) {
         const PStaticInfo *s = &c->statics[i];
         if (s->vis != VIS_PUBLIC) continue;
-        phpn_arr_set(r.a, phpn_str_cstr(s->name), s->slot->t == T_UNDEF ? PHPN_NULL : *s->slot);
+        phpn_arr_set(r.a, phpn_str_cstr(s->name), s->slot->t == T_UNDEF ? PHPN_NULL : phpn_copy(phpn_pval(*s->slot)));
     }
     return r;
 }

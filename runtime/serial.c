@@ -116,7 +116,7 @@ static void ser_object(Ser *s, Value v) {
             }
             if (found >= 0 && o->props[found].t != T_UNDEF) {
                 ser_prop_key(s, &c->props[found]);
-                ser(s, o->props[found]);
+                ser(s, phpn_pval(o->props[found]));
                 continue;
             }
             Value *dv = o->dyn ? phpn_arr_lookup(o->dyn, n) : NULL;
@@ -140,7 +140,7 @@ static void ser_object(Ser *s, Value v) {
     for (int i = 0; i < c->n_props; i++) {
         if (o->props[i].t == T_UNDEF) continue;
         ser_prop_key(s, &c->props[i]);
-        ser(s, o->props[i]);
+        ser(s, phpn_pval(o->props[i]));
     }
     if (o->dyn) FOREACH(o->dyn, e) {
         if (e->key.t == T_INT) sputf(s, "i:%lld;", (long long)e->key.i);

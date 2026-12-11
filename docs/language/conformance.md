@@ -120,8 +120,8 @@ The largest groups of the remaining failures:
 
 - lazy objects (`ReflectionClass::newLazyGhost()` / `newLazyProxy()`, 228 tests), `spl_autoload_register()`,
   `class_alias()` and `debug_print_backtrace()`;
-- references to properties and statics (`$this->a = &$x`, 81 tests) and references in `list()`; references inside
-  arrays returned by array functions;
+- references inside arrays returned by array functions; references to properties in generators' by-reference
+  parameters and in property hooks;
 - `var_dump` of closures and object ids that differ from PHP's numbering;
 - the stack frame of a builtin whose own argument check fails before it calls a callback;
 - tests that inspect the engine itself (opcache, GC counts, memory limits, stack limits).

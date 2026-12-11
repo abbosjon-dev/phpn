@@ -64,6 +64,7 @@ static const char *const kind_names[] = {
 #define FIELDS(X)                                                                                                      \
     X(IntLit, value) X(FloatLit, value) X(StrLit, value) X(BoolLit, value) X(Interp, parts) X(Variable, name)           \
     X(VarVar, name) X(Index, base) X(Index, key) X(ArrayItem, key) X(ArrayItem, value) X(ArrayItem, unpack)             \
+    X(ArrayItem, byRef)                                                                                                \
     X(ArrayLit, items) X(Assign, target) X(Assign, value) X(Assign, op) X(Binary, op) X(Binary, left)                  \
     X(Binary, right) X(Unary, op) X(Unary, expr) X(Cast, type) X(Cast, expr) X(IncDec, target) X(IncDec, inc)           \
     X(IncDec, prefix) X(Ternary, cond) X(Ternary, then) X(Ternary, else) X(Arg, value) X(Arg, unpack) X(Arg, name)      \
@@ -279,7 +280,9 @@ typedef struct VIter {
     PIter it;
     Value *ref;          /* foreach by reference: the array being iterated */
     uint32_t pos;
-    int kind;            /* 0 none, 1 by value, 2 by reference */
+    int kind;            /* 0 none, 1 by value, 2 by reference, 3 an object by reference */
+    Value obj;           /* kind 3: the object */
+    PObjRefIter *oi;     /* kind 3: its property walk */
 } VIter;
 
 typedef struct Frame {
@@ -384,7 +387,16 @@ static void intern_field(Value *slot) {
 
 static void intern_tree(Value node);
 
+/* a variable bound to a reference (a box) counts in the box's PBox::rc, so that a copy of an array keeps sharing an
+ * element the variable references; unset() gives the count back (never the last one: bindings made elsewhere, such as
+ * by-reference arguments, are not counted) */
+static inline void ref_unbind(Value *box) {
+    PBox *b = phpn_box_of(box);
+    if (b && b->rc > 1) b->rc--;
+}
+
 static void var_bind(Frame *f, Value name, Value *box) {
+    phpn_ref_hold(box);
     int ci = cv_of(f, name);
     if (ci >= 0) {
         f->R[ci] = phpn_mkref(box);
@@ -473,10 +485,12 @@ static void var_unset(Frame *f, Value name) {
     if (ci >= 0) {
         Value *r = &f->R[ci];
         if (r->t == T_ARRAY && r->a->rc > 1) r->a->rc--;
+        if (r->t == T_REF) ref_unbind(r->p);
         r->t = T_UNDEF;
     }
     for (int i = f->nv - 1; i >= 0; i--) {
         if (f->vn[i].s == name.s) {
+            ref_unbind(f->vb[i]);
             f->vn[i] = f->vn[f->nv - 1];
             f->vb[i] = f->vb[f->nv - 1];
             f->nv--;
@@ -1720,7 +1734,7 @@ static Value ev_quiet(Frame *f, Value n) {
         PClass *cls = class_ref(f, FLD(n, StaticPropFetch, class));
         Value name = FLD(n, StaticPropFetch, name);
         for (int i = 0; i < cls->n_statics; i++)
-            if (seq(name, cls->statics[i].name)) return *cls->statics[i].slot;
+            if (seq(name, cls->statics[i].name)) return phpn_pval(*cls->statics[i].slot);
         return PHPN_NULL;
     }
     default: return ev(f, n);
@@ -1771,11 +1785,25 @@ static Value ev_incdec(Frame *f, Value n) {
     return prefix ? nv : old;
 }
 
+static bool list_has_ref(Value list);
+static void destructure_ref(Frame *f, Value target, Value *src);
+
 static Value ev_assign(Frame *f, Value n) {
     Value t = FLD(n, Assign, target);
     Value opv = FLD(n, Assign, op);
     Value ve = FLD(n, Assign, value);
     if (opv.t == T_NULL) {
+        if (kind(t) == K_ArrayLit && list_has_ref(t)) {
+            int ks = kind(ve);
+            Value *src;
+            if (ks == K_Variable || ks == K_Index || ks == K_PropFetch || ks == K_StaticPropFetch || ks == K_VarVar) src = lval(f, ve);
+            else {
+                src = phpn_box();
+                *src = ev_copy(f, ve);
+            }
+            destructure_ref(f, t, src);
+            return *src;
+        }
         if (kind(t) == K_ArrayLit) {
             Value v = ev(f, ve);
             assign_to(f, t, v);
@@ -1836,7 +1864,8 @@ static void assign_to(Frame *f, Value t, Value v) {
     case K_Variable: {
         Value name = FLD(t, Variable, name);
         if (is_this(name)) err(&cls_Error, "Cannot re-assign $this");
-        phpn_assign(var_lval(f, name), v);
+        Value *d = var_lval(f, name);
+        phpn_assign(d, phpn_rchk(d, v, PHPN_STRICT_CUR)); /* a reference bound to a typed property */
         return;
     }
     case K_Index: {
@@ -1913,6 +1942,24 @@ static Value *lval(Frame *f, Value n) {
     return b;
 }
 
+/* the storage `&expr` names: a property or a static property becomes a reference (a box) */
+static Value *ref_lval(Frame *f, Value n) {
+    if (kind(n) == K_PropFetch) {
+        if (flag(FLD(n, PropFetch, nullsafe))) err(&cls_Error, "Cannot take reference of a nullsafe chain");
+        Value obj = ev(f, FLD(n, PropFetch, obj));
+        Value nmv = FLD(n, PropFetch, name);
+        Value name = prop_name(f, nmv);
+        return phpn_prop_ref(obj, name.s->data, name.len, nmv.t == T_STRING ? pcache(n) : NULL, f->cls);
+    }
+    if (kind(n) == K_StaticPropFetch) {
+        PClass *cls = class_ref(f, FLD(n, StaticPropFetch, class));
+        return phpn_slot_ref(phpn_static_prop_raw(cls, cstr(FLD(n, StaticPropFetch, name)), f->cls, true), NULL);
+    }
+    return lval(f, n); /* an array element: bound directly (docs/language/limitations.md) */
+}
+
+static Value bind_to(Frame *f, Value t, Value *src);
+
 static Value ev_assign_ref(Frame *f, Value n) {
     Value t = FLD(n, AssignRef, target), s = FLD(n, AssignRef, source);
     int ks = kind(s);
@@ -1921,15 +1968,63 @@ static Value ev_assign_ref(Frame *f, Value n) {
         assign_to(f, t, v);
         return v;
     }
-    Value *src = lval(f, s);
+    return bind_to(f, t, ref_lval(f, s));
+}
+
+static bool list_has_ref(Value list) {
+    EACH(FLD(list, ArrayLit, items), it) {
+        if (it.t == T_NULL) continue;
+        if (flag(FLD(it, ArrayItem, byRef))) return true;
+        Value v = FLD(it, ArrayItem, value);
+        if (kind(v) == K_ArrayLit && list_has_ref(v)) return true;
+    }
+    return false;
+}
+
+/* `[&$a, 'k' => &$obj->p] = $src`: the elements named by reference become references (boxes) bound to the targets */
+static void destructure_ref(Frame *f, Value target, Value *src) {
+    int64_t idx = 0;
+    EACH(FLD(target, ArrayLit, items), it) {
+        if (it.t == T_NULL) { idx++; continue; }
+        Value k = FLD(it, ArrayItem, key);
+        Value key = k.t != T_NULL ? ev(f, k) : phpn_int(idx);
+        idx++;
+        Value v = FLD(it, ArrayItem, value);
+        if (flag(FLD(it, ArrayItem, byRef))) bind_to(f, v, phpn_dim_ref(src, key));
+        else if (kind(v) == K_ArrayLit && list_has_ref(v)) destructure_ref(f, v, phpn_dim_w(src, key));
+        else {
+            Value el = src->t == T_ARRAY || src->t == T_OBJECT || src->t == T_STRING ? phpn_dim_get(*src, key) : PHPN_NULL;
+            assign_to(f, v, phpn_copy(el));
+        }
+    }
+}
+
+/* binds the target `t` (a variable, property, static property, array element or a list) to the storage `src` */
+static Value bind_to(Frame *f, Value t, Value *src) {
     if (kind(t) == K_Variable) {
         var_bind(f, FLD(t, Variable, name), src);
         return *src;
     }
-    if (kind(t) == K_StaticPropFetch || kind(t) == K_PropFetch || kind(t) == K_Index) {
-        /* references stored in properties / array elements: a copy (the two do not stay linked) */
-        assign_to(f, t, phpn_copy(*src));
+    if (kind(t) == K_ArrayLit) {
+        destructure_ref(f, t, src);
         return *src;
+    }
+    if (kind(t) == K_PropFetch) {
+        if (flag(FLD(t, PropFetch, nullsafe))) err(&cls_Error, "Can't use nullsafe operator in write context");
+        Value obj = ev(f, FLD(t, PropFetch, obj));
+        Value name = prop_name(f, FLD(t, PropFetch, name));
+        return phpn_prop_bind(obj, name.s->data, name.len, f->cls, src, false);
+    }
+    if (kind(t) == K_StaticPropFetch) {
+        PClass *cls = class_ref(f, FLD(t, StaticPropFetch, class));
+        phpn_slot_bind(phpn_static_prop_raw(cls, cstr(FLD(t, StaticPropFetch, name)), f->cls, true), src, NULL, false);
+        return *src;
+    }
+    if (kind(t) == K_Index) {
+        Value key = FLD(t, Index, key);
+        Value kv = key.t == T_NULL ? PHPN_NULL : ev(f, key);
+        Value *bp = lval(f, FLD(t, Index, base));
+        return phpn_dim_bind(bp, kv, key.t != T_NULL, src);
     }
     err(&cls_Error, "Cannot assign by reference to this expression");
 }
@@ -2117,24 +2212,44 @@ static void exec_foreach(Frame *f, Value s) {
     Value subj = FLD(s, Foreach_, subject);
     Value kv = FLD(s, Foreach_, keyVar), vv = FLD(s, Foreach_, valueVar);
     Value body = FLD(s, Foreach_, body);
-    if (flag(FLD(s, Foreach_, byRef))) {
-        if (kind(vv) != K_Variable) err(&cls_Error, "foreach by reference supports only a simple variable as value");
+    bool by_ref = flag(FLD(s, Foreach_, byRef)) || (kind(vv) == K_ArrayLit && list_has_ref(vv));
+    if (by_ref) {
         Value *arr = lval(f, subj);
-        if (arr->t == T_OBJECT) goto by_value;
+        if (arr->t == T_OBJECT) { /* the properties become references */
+            Value obj = *arr, k;
+            PObjRefIter st;
+            phpn_obj_ref_begin(obj, f->cls, &st);
+            Value *r;
+            while ((r = phpn_obj_ref_next(obj, &st, f->cls, &k))) {
+                bind_to(f, vv, r);
+                if (kv.t != T_NULL) assign_to(f, kv, k);
+                exec_list(f, body);
+                if (loop_done(f)) break;
+            }
+            return;
+        }
         if (arr->t != T_ARRAY) {
             phpn_warn("foreach() argument must be of type array|object, %s given", phpn_value_name(*arr));
             return;
         }
-        Value vname = FLD(vv, Variable, name);
+        Value vname = kind(vv) == K_Variable ? FLD(vv, Variable, name) : PHPN_NULL;
         for (uint32_t i = 0; arr->t == T_ARRAY && i < arr->a->used; i++) {
             phpn_sep(arr);
             if (arr->a->e[i].key.t == T_UNDEF) continue;
+            if (kind(vv) != K_Variable) {
+                Value key = arr->a->e[i].key;
+                bind_to(f, vv, phpn_dim_ref(arr, key));
+                if (kv.t != T_NULL) assign_to(f, kv, key);
+                exec_list(f, body);
+                if (loop_done(f)) break;
+                continue;
+            }
             if (kv.t != T_NULL) assign_to(f, kv, arr->a->e[i].key);
             var_bind(f, vname, &arr->a->e[i].val);
             exec_list(f, body);
             if (loop_done(f)) break;
         }
-        Value *last = var_find(f, vname);
+        Value *last = vname.t == T_NULL ? NULL : var_find(f, vname);
         if (last) { /* after the loop the variable is an independent copy */
             Value *nb = phpn_box();
             *nb = phpn_copy(*last);
@@ -2142,7 +2257,6 @@ static void exec_foreach(Frame *f, Value s) {
         }
         return;
     }
-by_value:;
     Value sv = ev(f, subj);
     PIter it;
     Value k, v;
@@ -3624,6 +3738,7 @@ static int cx_assign(Comp *c, Value n, int dst) {
         if (tk == K_Variable || !(tk == K_Index || tk == K_PropFetch || tk == K_StaticPropFetch || tk == K_VarVar || tk == K_ArrayLit))
             return cx_ast(c, n, false);
         if (tk == K_PropFetch && flag(FLD(t, PropFetch, nullsafe))) return cx_ast(c, n, false);
+        if (tk == K_ArrayLit && list_has_ref(t)) return cx_ast(c, n, false);
         int v = cx(c, ve, -1);
         if (tk == K_ArrayLit) {
             cstore(c, t, v, false);
@@ -4006,6 +4121,7 @@ static void cs(Comp *c, Value s) {
         Value vv = FLD(s, Foreach_, valueVar);
         if (flag(FLD(s, Foreach_, byRef)) && !(kind(vv) == K_Variable && FLD(vv, Variable, name).t == T_STRING && !is_this(FLD(vv, Variable, name))))
             goto fallback;
+        if (kind(vv) == K_ArrayLit && list_has_ref(vv)) goto fallback;
         c_foreach(c, s);
         break;
     }
@@ -4272,7 +4388,7 @@ __attribute__((noinline)) static Value v_undef(Frame *f, int x, const Ins *pc) {
 
 static inline void cv_put(Value *R, int x, Value v) {
     Value *d = &R[x];
-    if (d->t == T_REF) d = d->p;
+    if (d->t == T_REF) { d = d->p; v = phpn_rchk(d, v, PHPN_STRICT_CUR); } /* a reference bound to a typed property */
     if (d->t == T_ARRAY && d->a->rc > 1) d->a->rc--;
     *d = v;
 }
@@ -4563,7 +4679,9 @@ __attribute__((noinline)) static bool vm_fe_reset_ref(Frame *f, const Ins *pc) {
     Value *arr = f->R[pc->b].p;
     if (arr->t == T_OBJECT) {
         vi->kind = 3;
-        phpn_iter_begin(&vi->it, *arr, f->cls);
+        vi->obj = *arr;
+        vi->oi = phpn_alloc(sizeof(PObjRefIter));
+        phpn_obj_ref_begin(*arr, f->cls, vi->oi);
         return true;
     }
     vi->kind = 0;
@@ -4582,14 +4700,18 @@ __attribute__((noinline)) static bool vm_fe_next_ref(Frame *f, const Ins *pc) {
     Value *R = f->R;
     int ncv = f->code->ncv;
     if (vi->kind == 3) {
-        Value k, v;
+        Value k;
         LN();
-        if (!phpn_iter_next(&vi->it, &k, &v)) return false;
+        Value *r = phpn_obj_ref_next(vi->obj, vi->oi, f->cls, &k);
+        if (!r) return false;
+        Value *d = &R[pc->c];
+        if (d->t == T_ARRAY && d->a->rc > 1) d->a->rc--;
+        if (d->t == T_REF) ref_unbind(d->p); /* the previous property */
+        *d = phpn_mkref(phpn_ref_hold(r));
         if (pc->b >= 0) {
             if (pc->b < ncv) cv_put(R, pc->b, k);
             else R[pc->b] = k;
         }
-        cv_put(R, pc->c, phpn_copy(v));
         return true;
     }
     if (vi->kind != 2) return false;
@@ -4605,7 +4727,8 @@ __attribute__((noinline)) static bool vm_fe_next_ref(Frame *f, const Ins *pc) {
         }
         Value *d = &R[pc->c];
         if (d->t == T_ARRAY && d->a->rc > 1) d->a->rc--;
-        *d = e->val.t == T_REF ? e->val : phpn_mkref(&e->val); /* an element that is a reference: share its box */
+        if (d->t == T_REF) ref_unbind(d->p); /* the previous element */
+        *d = e->val.t == T_REF ? phpn_mkref(phpn_ref_hold(e->val.p)) : phpn_mkref(&e->val); /* an element that is a reference: share its box */
         return true;
     }
     return false;
@@ -4613,7 +4736,8 @@ __attribute__((noinline)) static bool vm_fe_next_ref(Frame *f, const Ins *pc) {
 
 static inline void vm_fe_free(Frame *f, int it) {
     VIter *vi = &f->its[it];
-    if (vi->kind == 1 || vi->kind == 3) phpn_iter_end(&vi->it);
+    if (vi->kind == 1) phpn_iter_end(&vi->it);
+    if (vi->kind == 3 && vi->oi->iter) phpn_iter_end(&vi->oi->it);
     vi->kind = 0;
 }
 
@@ -4696,6 +4820,7 @@ dispatch:
         else {
             Value *r = &R[pc->a];
             if (r->t == T_ARRAY && r->a->rc > 1) r->a->rc--;
+            if (r->t == T_REF) ref_unbind(r->p);
             r->t = T_UNDEF;
         }
         NEXT();
@@ -4902,7 +5027,7 @@ dispatch:
         if (obj.t == T_OBJECT && phpn_pc_get(&s->pc, obj.o->cls, &slot) && !obj.o->cls->props[slot].readonly
             && !obj.o->cls->props[slot].ty) {
             Value *d = &obj.o->props[slot];
-            if (d->t == T_INT && d->i != ((pc->n & 1) ? INT64_MAX : INT64_MIN)) {
+            if (d->t == T_INT && d->i != ((pc->n & 1) ? INT64_MAX : INT64_MIN)) { /* (a reference: T_REF, the slow path) */
                 Value old = *d;
                 d->i += (pc->n & 1) ? 1 : -1;
                 if (pc->a >= 0) PUT(pc->a, (pc->n & 2) ? *d : old);
@@ -4961,7 +5086,7 @@ dispatch:
         Value b = G(pc->b), k = G(pc->c);
         if (b.t == T_ARRAY && k.t == T_INT && b.a->packed && (uint64_t)k.i < b.a->used) {
             PHPN_PREFETCH_E(b.a, k.i, b.a->used, 0);
-            R[pc->a] = b.a->e[k.i].val;
+            R[pc->a] = phpn_deref(b.a->e[k.i].val);
         }
         else { LN(); R[pc->a] = phpn_dim_get_slow(b, k); }
         NEXT();
@@ -4975,7 +5100,7 @@ dispatch:
     }
     CASE(FDIMQ) {
         Value b = G(pc->b), k = G(pc->c);
-        if (b.t == T_ARRAY && k.t == T_INT && b.a->packed && (uint64_t)k.i < b.a->used) R[pc->a] = b.a->e[k.i].val;
+        if (b.t == T_ARRAY && k.t == T_INT && b.a->packed && (uint64_t)k.i < b.a->used) R[pc->a] = phpn_deref(b.a->e[k.i].val);
         else { LN(); R[pc->a] = phpn_dim_get_quiet(b, k); }
         NEXT();
     }
@@ -5059,7 +5184,8 @@ dispatch:
         Value k = G(pc->b), v = G(pc->c);
         if (pc->n && v.t == T_ARRAY) v.a->rc++;
         Value *d = cv_ptr(R, pc->a);
-        if (d->t == T_ARRAY && k.t == T_INT && d->a->packed && d->a->rc == 1 && (uint64_t)k.i < d->a->used) {
+        if (d->t == T_ARRAY && k.t == T_INT && d->a->packed && d->a->rc == 1 && (uint64_t)k.i < d->a->used
+            && d->a->e[k.i].val.t != T_REF) {
             Value *e = &d->a->e[k.i].val;
             if (e->t == T_ARRAY && e->a->rc > 1) e->a->rc--;
             *e = v;
@@ -5095,7 +5221,7 @@ dispatch:
         PropSite *s = pc->p;
         Value obj = G(pc->b);
         int slot;
-        if (obj.t == T_OBJECT && phpn_pc_get(&s->pc, obj.o->cls, &slot) && obj.o->props[slot].t != T_UNDEF) R[pc->a] = obj.o->props[slot];
+        if (obj.t == T_OBJECT && phpn_pc_get(&s->pc, obj.o->cls, &slot) && obj.o->props[slot].t != T_UNDEF) R[pc->a] = phpn_pval(obj.o->props[slot]);
         else { LN(); R[pc->a] = phpn_prop_get_slow(obj, s->name, s->len, &s->pc, f->cls); }
         NEXT();
     }
@@ -5103,7 +5229,7 @@ dispatch:
         PropSite *s = pc->p;
         Value obj = f->this_;
         int slot;
-        if (obj.t == T_OBJECT && phpn_pc_get(&s->pc, obj.o->cls, &slot) && obj.o->props[slot].t != T_UNDEF) R[pc->a] = obj.o->props[slot];
+        if (obj.t == T_OBJECT && phpn_pc_get(&s->pc, obj.o->cls, &slot) && obj.o->props[slot].t != T_UNDEF) R[pc->a] = phpn_pval(obj.o->props[slot]);
         else {
             LN();
             if (obj.t != T_OBJECT) err(&cls_Error, "Using $this when not in object context");
@@ -5130,7 +5256,8 @@ dispatch:
             if (pi->ty) v = phpn_prop_check(v, pi->ty, pi->strict, pi->decl->name, pi->name);
             Value *d = &obj.o->props[slot];
             if (d->t == T_UNDEF) *d = PHPN_NULL;
-            phpn_assign(d, v);
+            d = phpn_pslot(d);
+            phpn_assign(d, phpn_rchk(d, v, false));
         } else {
             phpn_prop_assign(obj, s->name, s->len, &s->pc, f->cls, v);
         }
@@ -5256,6 +5383,7 @@ dispatch:
             if (!phpn_iter_next(&vi->it, &k, &v)) JUMP(pc->d);
         }
         if (pc->b >= 0) PUT(pc->b, k);
+        if (v.t == T_REF) v = *v.p; /* an element that is a reference: its value */
         if (v.t == T_ARRAY) v.a->rc++;
         PUT(pc->c, v);
         NEXT();
@@ -5274,6 +5402,7 @@ dispatch:
         if (r->t == T_REF) {
             Value v = *r->p;
             if (v.t == T_ARRAY) v.a->rc++;
+            ref_unbind(r->p);
             *r = v;
         }
         NEXT();

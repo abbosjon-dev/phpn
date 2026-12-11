@@ -193,7 +193,8 @@ trait ClassGen
             }
             if ($p->static) {
                 $c->statics[$p->name] = ['name' => $p->name, 'vis' => $p->vis, 'decl' => $c, 'default' => $p->default,
-                    'cvar' => 'sp_' . self::mangle($d->name) . '_' . self::mangle($p->name), 'setVis' => $p->setVis];
+                    'cvar' => 'sp_' . self::mangle($d->name) . '_' . self::mangle($p->name), 'setVis' => $p->setVis,
+                    'type' => $p->type];
                 continue;
             }
             $info = ['name' => $p->name, 'vis' => $p->vis, 'decl' => $c, 'default' => $p->default,
@@ -524,7 +525,16 @@ trait ClassGen
         $staticRows = [];
         foreach ($c->statics as $name => $s) {
             $sv = !empty($s['setVis']) && $s['setVis'] !== $s['vis'] ? $s['setVis'] : 0;
-            $staticRows[] = '{' . $this->cStr((string)$name) . ", &{$s['cvar']}, {$s['vis']}, &{$s['decl']->cname}, $sv}";
+            if (($s['type'] ?? null) !== null && $s['decl'] === $c) {
+                // a typed static property: its type, for the references bound to it (PBox::ty)
+                $tyC = $this->withClassScope($c, fn () => $this->typeC($s['type']));
+                $strictP = isset($this->strictFiles[$c->decl->fileIdx]) ? 'true' : 'false';
+                $this->protos[] = "static const PPropInfo spi_{$s['cvar']};";
+                $this->classDefs[] = "static const PPropInfo spi_{$s['cvar']} = {" . $this->cStr((string)$name) . ', ' . strlen((string)$name)
+                    . ", {$s['vis']}, &{$c->cname}, false, " . $this->cStr($s['type']) . ", $tyC, $strictP, 0, 0, NULL, NULL};";
+            }
+            $info = ($s['type'] ?? null) !== null ? "&spi_{$s['cvar']}" : 'NULL';
+            $staticRows[] = '{' . $this->cStr((string)$name) . ", &{$s['cvar']}, {$s['vis']}, &{$s['decl']->cname}, $sv, $info}";
         }
         $constRows = [];
         foreach ($c->consts as $name => $k) {
@@ -776,6 +786,10 @@ trait ClassGen
         // ($refPos[-1]: position of a variadic by-reference parameter, it and all the following arguments)
         $argC = function (int $i, A\Expr $x) use ($refPos): string {
             if ((isset($refPos[$i]) || (isset($refPos[-1]) && $i >= $refPos[-1])) && self::isWritable($x)) {
+                // a property or a static property becomes a reference (a typed property keeps checking the writes)
+                if (($x instanceof A\PropFetch && !$x->nullsafe) || $x instanceof A\StaticPropFetch) {
+                    return 'phpn_mkref(' . $this->refSourcePtr($x, $x) . ')';
+                }
                 return 'phpn_mkref(' . $this->lvalPtr($x) . ')';
             }
             return $this->expr($x);
@@ -1077,7 +1091,8 @@ trait ClassGen
         }
         $slot = $this->thisSlot($e, true);
         if ($slot !== null) {
-            return '&' . $this->scope->thisC . ".o->props[$slot]";
+            // the slot, or the box of a property that is a reference
+            return 'phpn_pslot(&' . $this->scope->thisC . ".o->props[$slot])";
         }
         [$pre, $n, $len] = $this->propName($e->name);
         $cache = is_string($e->name) ? $this->newCache('PPropCache') : 'NULL';
@@ -1521,12 +1536,47 @@ trait ClassGen
             . ', ' . $this->thisOrNull() . ", $argc, $argv)");
     }
 
-    /** Pointer to a static property (Value*) */
+    /** Pointer to a static property (Value*): its storage (the box of a static property that is a reference) */
     /** $write: 0 read, 1 assignment, 2 other writes (++, [] =, by reference: "indirect" for set visibility) */
     private function staticPropPtr(A\StaticPropFetch $e, int $write = 0): string
     {
+        $p = $this->staticPropRaw($e, $write);
+        return str_starts_with($p, '&') ? "phpn_pslot($p)" : $p;
+    }
+
+    /** the slot of a static property itself (Value*), for `&Cls::$s` and `Cls::$s = &$x`: a reference is not followed */
+    private function staticPropSlot(A\StaticPropFetch $e): string
+    {
+        return $this->staticPropRaw($e, 2, true);
+    }
+
+    /**
+     * The PPropInfo* (C) of a typed static property, 'NULL' for an untyped one; with $withType, also its declared
+     * type and the class that declares it ([info, type, decl]) when the class is known at compile time
+     */
+    private function staticPropInfo(A\StaticPropFetch $e, bool $withType = false): string|array
+    {
+        if (is_string($e->class)) {
+            $info = $this->resolveClassName($e->class, $e);
+            if ($info !== null) {
+                $s = $info->statics[$e->name] ?? null;
+                $c = ($s['type'] ?? null) !== null ? "&spi_{$s['cvar']}" : 'NULL';
+                return $withType ? [$c, $s['type'] ?? null, $s['decl'] ?? null] : $c;
+            }
+            $c = 'phpn_static_info(' . $this->calledC($e) . ', ' . $this->cStr($e->name) . ')';
+            return $withType ? [$c, null, null] : $c;
+        }
+        return $withType ? ['NULL', null, null] : 'NULL';
+    }
+
+    /** $slot: the slot itself (otherwise a run-time lookup gives the storage a reference points to) */
+    private function staticPropRaw(A\StaticPropFetch $e, int $write = 0, bool $slot = false): string
+    {
         $tail = $write ? ', ' . ($write === 1 ? 'true' : 'false') : '';
         $fn = $write ? 'phpn_static_prop_w' : 'phpn_static_prop';
+        if ($slot) {
+            [$fn, $tail] = ['phpn_static_prop_raw', ', true'];
+        }
         if (is_string($e->class)) {
             $info = $this->resolveClassName($e->class, $e);
             if ($info !== null) {
@@ -1535,7 +1585,7 @@ trait ClassGen
                     $this->error('Cannot access ' . A\Vis::name($s['vis']) . " property {$info->name()}::\${$e->name}", $e);
                 }
                 if ($write && !empty($s['setVis']) && !ClassInfo::canAccess($s['setVis'], $s['decl'], $this->scope->cls)) {
-                    return "phpn_static_prop_w(&{$info->cname}, " . $this->cStr($e->name) . ', ' . $this->scopeC() . "$tail)";
+                    return "$fn(&{$info->cname}, " . $this->cStr($e->name) . ', ' . $this->scopeC() . "$tail)";
                 }
                 return '&' . $s['cvar'];
             }

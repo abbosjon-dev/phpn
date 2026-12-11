@@ -231,3 +231,5 @@ Value phpn_prop_check(Value v, const PType *t, bool strict, const char *cls, con
     if (check(v, t, strict, &out)) return out;
     phpn_throwf(&cls_TypeError, "Cannot assign %s to property %s::$%s of type %s", phpn_value_name(v), cls, prop, t->name);
 }
+
+bool phpn_type_accepts(Value v, const PType *t, bool strict, Value *out) { return check(v, t, strict, out); }
