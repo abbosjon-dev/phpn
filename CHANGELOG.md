@@ -4,6 +4,19 @@ All notable changes to phpn are documented in this file. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and phpn follows [Semantic Versioning](https://semver.org/)
 (before 1.0, a minor version may change behaviour).
 
+## [Unreleased]
+
+### Added
+
+- `phpn new blog <dir> [--name "Title"] [--lang en,uz] [--no-docker]`: a small starter blog based on `examples/blog`
+  (template in `templates/blog-starter/`) — posts list and pages, admin login, create / edit / delete posts, SQLite
+  with migrations, sessions and CSRF checks, layout templates, English and Uzbek texts, a Dockerfile (distroless,
+  non-root), a README and `tests/BlogTest.php`. `phpn build && ./<dir>` runs it; the first start creates the
+  database, an admin account (password printed) and a welcome post. `phpn new --help` lists the options.
+- Tutorial [Your first blog](docs/tutorials/first-blog.md): install, `phpn new blog`, run, add a field, add a page,
+  ship the binary, Docker image, Android (ARM64) build. `tests/scaffold-blog.php` checks the generated project over
+  HTTP and applies the tutorial's steps (`--docker`: also builds and checks the image).
+
 ## [0.1.0] - 2026-12-09
 
 The first release. `phpn --version` prints `phpn 0.1.0 (PHP 8.6.0)`: the phpn release, then the PHP version that

@@ -180,4 +180,5 @@ The backend and all logic are PHP. A `.tpl` file only describes the screen struc
 | Platforms | Linux x86_64, Android ARM64 (APK/AAB), Windows x64, macOS, iOS (Xcode project), Web (WebAssembly, PWA) → [Platforms](platforms/linux.md) |
 | Tools | `phpn new`, `make:*`, `phpn dev` / `serve-web` (hot reload), `phpn test`, `phpn migrate`, precise errors, PSR-4, VS Code → [Commands](cli.md) |
 
-Next: [Installation and first program](getting-started.md).
+Next: [Installation and first program](getting-started.md), then [your first blog](tutorials/first-blog.md) —
+`phpn new blog myblog`, a server in one binary, step by step.

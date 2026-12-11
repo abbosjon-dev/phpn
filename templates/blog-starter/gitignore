@@ -1,0 +1,6 @@
+/__APP_NAME__
+/__APP_NAME__-*
+*.db
+*.db-shm
+*.db-wal
+.env

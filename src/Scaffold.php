@@ -8,6 +8,7 @@ namespace Phpn;
  * Project generators:
  *   phpn new <name>               new project (main.php, server.php, routes/, config/, app/, views/, lang/)
  *   phpn new <name> --template X  new project from templates/X/ (blog, chat, crud, api); phpn new --list
+ *   phpn new blog <dir> [--name "My blog"] [--lang en,uz] [--no-docker]   starter blog: templates/blog-starter/
  *   phpn make:crud Product name:string price:decimal ...   resource: migration, model, factory, API, app pages, test
  *   phpn make:page <Name>         views/pages/Name.tpl
  *   phpn make:component <Name>    views/components/Name.tpl
@@ -55,6 +56,9 @@ final class Scaffold
      */
     public static function project(string $dir, string $template = 'blank'): array
     {
+        if ($template === self::BLOG_STARTER) {
+            return self::blog($dir);
+        }
         if (file_exists($dir) && (scandir($dir) ?: []) !== ['.', '..']) {
             throw new CompileError("$dir already exists and is not empty");
         }
@@ -329,14 +333,67 @@ final class Scaffold
         return $out;
     }
 
-    /** @return list<string> created files */
-    private static function copyTemplate(string $template, string $dir, string $name, string $title): array
+    /** the template of `phpn new blog <dir>` (templates/blog-starter/) */
+    public const BLOG_STARTER = 'blog-starter';
+
+    /**
+     * phpn new blog <dir>: a small blog in one native binary (templates/blog-starter/): posts, admin login and
+     * editor, SQLite, translations, a Dockerfile and a test.
+     * @param ?string $title   the site title (--name; default: from the directory name)
+     * @param list<string> $locales  the lang/*.json files to keep (--lang en,uz); the first is the default language
+     * @param bool $docker     false: no Dockerfile / .dockerignore (--no-docker)
+     * @return list<string> created files
+     */
+    public static function blog(string $dir, ?string $title = null, array $locales = ['en', 'uz'], bool $docker = true): array
+    {
+        if (file_exists($dir) && (scandir($dir) ?: []) !== ['.', '..']) {
+            throw new CompileError("$dir already exists and is not empty");
+        }
+        $name = strtolower(basename($dir));
+        if (!preg_match('/^[a-z0-9][a-z0-9._-]*$/', $name)) {
+            throw new CompileError("$dir: the directory name becomes the binary's name: use letters, digits, '.', '-' and '_'");
+        }
+        $title ??= ucfirst(str_replace(['-', '_'], ' ', basename($dir)));
+        if (trim($title) === '' || preg_match('/[\x00-\x1f\x7f]/', $title)) {
+            throw new CompileError('--name: a title on one line');
+        }
+        $available = self::blogLocales();
+        $locales = array_values(array_unique(array_map('strtolower', array_map('trim', $locales))));
+        if (!$locales || array_diff($locales, $available)) {
+            throw new CompileError('--lang: a comma-separated list of ' . implode(', ', $available) . ' (got: ' . (implode(',', $locales) ?: 'nothing') . ')');
+        }
+        $skip = static function (string $rel) use ($locales, $docker): bool {
+            if (preg_match('#^lang/([a-z_]+)\.json$#', $rel, $m)) {
+                return !in_array($m[1], $locales, true);
+            }
+            return !$docker && in_array($rel, ['Dockerfile', '.dockerignore'], true);
+        };
+        $vars = ['__APP_LOCALE__' => $locales[0], '__APP_LANGS__' => implode(', ', $locales)];
+        return self::copyTemplate(self::BLOG_STARTER, $dir, $name, $title, $vars, $skip);
+    }
+
+    /** @return list<string> the languages the starter blog has texts for (templates/blog-starter/lang/*.json) */
+    public static function blogLocales(): array
+    {
+        return array_map(fn ($f) => basename($f, '.json'), glob(self::templateDir() . '/' . self::BLOG_STARTER . '/lang/*.json') ?: []);
+    }
+
+    /**
+     * @param array<string, string> $extra more placeholders
+     * @param ?callable(string): bool $skip files (relative paths in the template) not to copy
+     * @return list<string> created files
+     */
+    private static function copyTemplate(string $template, string $dir, string $name, string $title, array $extra = [], ?callable $skip = null): array
     {
         $src = self::templateDir() . "/$template";
         if (!preg_match('/^[a-z][a-z0-9_-]*$/', $template) || !is_file("$src/template.json")) {
             throw new CompileError("unknown template: $template (phpn new --list: " . implode(', ', array_keys(self::templates())) . ')');
         }
-        $vars = ['__APP_NAME__' => $name, '__APP_TITLE__' => $title];
+        // the title as it is (Markdown, comments) and escaped for a PHP '...' string, a JSON "..." string and .env
+        $vars = $extra + ['__APP_NAME__' => $name, '__APP_TITLE__' => $title,
+            '__APP_TITLE_PHP__' => addcslashes($title, "'\\"),
+            '__APP_TITLE_JSON__' => substr((string)json_encode($title, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 1, -1),
+            '__APP_TITLE_ENV__' => addcslashes($title, '"\\$')];
         $out = [];
         $it = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($src, \FilesystemIterator::SKIP_DOTS));
         $files = [];
@@ -345,7 +402,7 @@ final class Scaffold
         }
         sort($files);
         foreach ($files as $rel) {
-            if ($rel === 'template.json') {
+            if ($rel === 'template.json' || ($skip !== null && $skip($rel))) {
                 continue;
             }
             $content = (string)file_get_contents("$src/$rel");
