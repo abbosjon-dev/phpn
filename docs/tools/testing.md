@@ -143,7 +143,8 @@ under `PHPN_GC_STRESS=5` and under `PHPN_GC=generational`, and a release dry run
 A `// phpn-test: native-only` line at the top of a file skips it on other targets. `// phpn-test: serial` marks a
 test that measures time: a parallel run starts it at the end, alone. `// phpn-test: web-release-opt` builds a test
 at the release level on the web target (a limit that depends on it, such as the recursion depth that fits the C
-stack).
+stack). `// phpn-test: web-node-flags --stack-size=4000` adds node flags for the test on the web target (the rest
+of the line), e.g. a deeper JavaScript engine stack than a browser's for a test that recurses deeper than it holds.
 
 `// phpn-test: server router.php` starts a server with real PHP for the test, on a free port, on every target
 (`tests/serve.php`): a `*router.php` script runs under `php -S`, any other script as `php script.php <port>`. The test

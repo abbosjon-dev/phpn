@@ -24,6 +24,7 @@ declare(strict_types=1);
  * Web: the program's C is compiled at -O0 and linked at -O1 (PHPN_WEB_APP_OPT / PHPN_WEB_LINK_OPT override it,
  * e.g. both -O3 for release-level builds); the runtime objects keep their release level and are cached.
  * "phpn-test: web-release-opt": this test is built at the release level anyway.
+ * "phpn-test: web-node-flags --stack-size=4000": node flags for this test (web; e.g. a deeper JavaScript stack).
  * Servers: "phpn-test: server X" starts X (in the test's folder) with real PHP — php -S for *router.php, else php X <port>;
  * "phpn-test: phpn-server X" builds X with phpn for the same target and runs it (PORT=<port>). The test gets
  * PHPN_TEST_SERVER (its URL), PHPN_TEST_PORT and PHPN_TEST_CONTROL (tests/serve.php).
@@ -431,7 +432,13 @@ foreach ($files as $file) {
             $env .= 'PHPN_TEST_SERVER=' . escapeshellarg($server['url']) . ' PHPN_TEST_PORT=' . $server['port'] .
                 ' PHPN_TEST_CONTROL=' . escapeshellarg($server['control']) . ' ';
         }
-        exec($cd . $env . $runner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
+        // web: "phpn-test: web-node-flags X" — node flags for this test (e.g. --stack-size=4000: a deeper JavaScript
+        // engine stack than a browser's, for a test that recurses deeper than ~8000 PHP calls)
+        $testRunner = $runner;
+        if ($target === 'web' && preg_match('/phpn-test: web-node-flags ([^\r\n]+)/', file_get_contents($file, false, null, 0, 400), $nm)) {
+            $testRunner .= trim($nm[1]) . ' ';
+        }
+        exec($cd . $env . $testRunner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
         if ($server !== null) {
             stopServer($server);
         }

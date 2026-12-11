@@ -101,15 +101,130 @@ EMSCRIPTEN_KEEPALIVE void phpn_gen_jspi_start(PGen *g) {
     phpn_gen_entry_jspi();
 }
 #elif defined(__EMSCRIPTEN__)
-/* WebAssembly: emscripten fibers (needs -sASYNCIFY); sp/caller_sp only keep stack addresses for the GC */
+/* WebAssembly: emscripten fibers (needs -sASYNCIFY); sp/caller_sp only keep stack addresses for the GC.
+ * A switch unwinds every wasm frame of the side that stops (its locals) into an ASYNCIFY buffer, and the side
+ * that runs next is rewound from its own. The unwinding writes into one shared scratch buffer, made large enough
+ * for the stack being unwound beforehand (an overflow traps in the middle of the unwinding, which nothing can
+ * recover from); the side that runs next then copies those locals into the stopped side's own buffer, which is
+ * just as large as they are. So a fiber can be suspended at any depth the engine's own stack allows, and a
+ * suspended generator keeps a few hundred bytes of locals instead of two fixed 64 KB buffers. */
 #include <emscripten/fiber.h>
 #include <emscripten/stack.h>
-#define ASYNC_STACK_SIZE (64 * 1024)
-/* a Fiber's: the locals of every wasm frame between the fiber's entry and its Fiber::suspend() are unwound into it,
- * and fibers suspend from deeper in a call chain than generators yield (a garbage collection then unwinds into
- * emscripten's own -sASYNCIFY_STACK_SIZE buffer, which keeps the depth to about 1500 PHP calls) */
-#define FIBER_ASYNC_SIZE (256 * 1024)
-#else
+typedef struct { emscripten_fiber_t f; char *buf; size_t cap; } PCtx;
+#endif
+
+#if defined(__EMSCRIPTEN__) && !defined(PHPN_WEB_JSPI)
+static char *scratch;
+static size_t scratch_cap;
+static PCtx *unwound;  /* the side whose locals are in scratch, until the side that runs next saves them */
+static size_t frame_bytes = 512; /* unwound bytes per PHP call: the largest seen, at least this */
+
+/* scratch large enough to unwind the current stack: its PHP calls (an upper bound: the frames of the sides
+ * stopped below it count too) at the largest size per call seen so far, twice its C stack (the -O0 builds keep
+ * most locals there as well) and a margin for the frames that are not PHP calls */
+static void scratch_reserve(void) {
+    uintptr_t base = emscripten_stack_get_base(), sp = emscripten_stack_get_current();
+    size_t c = base > sp ? (size_t)(base - sp) : 0;
+    size_t need = (size_t)(phpn_depth + 16) * frame_bytes * 2 + 2 * c + 256 * 1024;
+    if (need <= scratch_cap) return;
+    need += need / 2;
+    free(scratch);
+    scratch = malloc(need);
+    if (!scratch) {
+        fputs("phpn: out of memory for the wasm stack of a fiber switch\n", stderr);
+        abort();
+    }
+    scratch_cap = need;
+}
+
+/* the side that runs now saves the locals of the side that stopped (in scratch) into that side's own buffer */
+static void ctx_land(void) {
+    PCtx *c = unwound;
+    if (!c) return;
+    unwound = NULL;
+    size_t used = (size_t)((char *)c->f.asyncify_data.stack_ptr - scratch);
+    if (used > c->cap) {
+        free(c->buf);
+        c->cap = used + used / 4 + 256;
+        c->buf = malloc(c->cap);
+        if (!c->buf) {
+            fputs("phpn: out of memory for the wasm locals of a stopped fiber\n", stderr);
+            abort();
+        }
+    }
+    memcpy(c->buf, scratch, used);
+    c->f.asyncify_data.stack_ptr = c->buf + used;
+    c->f.asyncify_data.stack_limit = c->buf + c->cap;
+    if (phpn_depth >= 32 && used / (size_t)phpn_depth > frame_bytes) frame_bytes = used / (size_t)phpn_depth;
+}
+
+static void ctx_swap(PCtx *from, PCtx *to) {
+    scratch_reserve();
+    /* the stack it runs on (a fiber suspended inside a generator that runs in it stops on that generator's stack):
+     * set again when it is resumed */
+    from->f.stack_base = (void *)emscripten_stack_get_base();
+    from->f.stack_limit = (void *)emscripten_stack_get_end();
+    from->f.asyncify_data.stack_ptr = scratch;
+    from->f.asyncify_data.stack_limit = scratch + scratch_cap;
+    unwound = from;
+    emscripten_fiber_swap(&from->f, &to->f);
+    ctx_land();
+}
+
+static PCtx *ctx_new(void) {
+    PCtx *c = calloc(1, sizeof(PCtx));
+    if (!c) {
+        fputs("phpn: out of memory for a fiber\n", stderr);
+        abort();
+    }
+    return c;
+}
+
+static void ctx_free(void *p) {
+    PCtx *c = p;
+    if (!c) return;
+    free(c->buf);
+    free(c);
+}
+
+bool phpn_web_ctx_saved(void *p, char **lo, char **hi) {
+    PCtx *c = p;
+    if (!c || !c->buf) return false;
+    char *used = (char *)c->f.asyncify_data.stack_ptr;
+    if (used <= c->buf || used > c->buf + c->cap) return false;
+    *lo = c->buf;
+    *hi = used;
+    return true;
+}
+
+/* The GC's register scan: the current side switches to a small scanner fiber, which scans the locals unwound into
+ * scratch and switches back (the current side is then rewound from scratch, so nothing is copied). */
+static PCtx scan_self, scan_ctx;
+static void (*scan_fn)(void *, void *);
+#define SCAN_STACK (64 * 1024)
+#define SCAN_ASYNC 4096
+static void scan_entry(void *arg) {
+    (void)arg;
+    for (;;) {
+        scan_fn(scratch, scan_self.f.asyncify_data.stack_ptr);
+        scan_ctx.f.asyncify_data.stack_ptr = scan_ctx.buf;
+        scan_ctx.f.asyncify_data.stack_limit = scan_ctx.buf + SCAN_ASYNC;
+        emscripten_fiber_swap(&scan_ctx.f, &scan_self.f);
+    }
+}
+void phpn_web_scan_registers(void (*scan)(void *begin, void *end)) {
+    if (!scan_ctx.buf) {
+        char *cstack = malloc(SCAN_STACK);
+        scan_ctx.buf = malloc(SCAN_ASYNC);
+        if (!cstack || !scan_ctx.buf) abort();
+        emscripten_fiber_init(&scan_ctx.f, scan_entry, NULL, cstack, SCAN_STACK, scan_ctx.buf, SCAN_ASYNC);
+    }
+    scan_fn = scan;
+    scratch_reserve();
+    emscripten_fiber_init_from_current_context(&scan_self.f, scratch, scratch_cap);
+    emscripten_fiber_swap(&scan_self.f, &scan_ctx.f);
+}
+#elif !defined(__EMSCRIPTEN__) && !defined(__x86_64__) && !defined(__aarch64__)
 #error "phpn generators are not supported on this architecture yet"
 #endif
 
@@ -128,13 +243,13 @@ static __attribute__((noinline)) void gen_switch_out(PGen *g) {
 /* to the generator (from = caller) or back to the caller (from = generator) */
 static void gen_switch_in(PGen *g) {
     g->caller_sp = (void *)emscripten_stack_get_current();
-    emscripten_fiber_init_from_current_context((emscripten_fiber_t *)g->caller_fiber,
-        (char *)g->caller_fiber + sizeof(emscripten_fiber_t), g->async_size);
-    emscripten_fiber_swap((emscripten_fiber_t *)g->caller_fiber, (emscripten_fiber_t *)g->fiber);
+    PCtx *c = g->caller_fiber;
+    emscripten_fiber_init_from_current_context(&c->f, c->buf, c->cap);
+    ctx_swap(c, g->fiber);
 }
 static void gen_switch_out(PGen *g) {
     g->sp = (void *)emscripten_stack_get_current();
-    emscripten_fiber_swap((emscripten_fiber_t *)g->fiber, (emscripten_fiber_t *)g->caller_fiber);
+    ctx_swap(g->fiber, g->caller_fiber);
 }
 #else
 void phpn_ctx_switch(void **save_sp, void *new_sp);
@@ -143,7 +258,40 @@ void phpn_ctx_switch(void **save_sp, void *new_sp);
 #endif
 
 #define GEN_STACK_SIZE (256 * 1024)
+/* the reserve below the stack overflow check's floor (see phpn_stack_mark): room for the builtins a PHP function
+ * calls, and for making the Error */
+static size_t stack_reserve(size_t size) {
+    size_t r = size / 16;
+    return r < 16 * 1024 ? 16 * 1024 : r > 256 * 1024 ? 256 * 1024 : r;
+}
 enum { GEN_NEW = 0, GEN_SUSPENDED, GEN_RUNNING, GEN_DONE };
+#define MARK_STEP (4 * 1024)
+
+/* a PHP call below phpn_stack_mark (phpn_frame_push()): the mark goes MARK_STEP lower, or the stack is used up */
+void phpn_stack_deeper(void) {
+    PGen *g = phpn_cur_gen;
+    if (!g || g->step || !g->stack || g->mark != phpn_stack_mark) return; /* not on a stack of its own */
+#if defined(__EMSCRIPTEN__)
+    char *sp = (char *)emscripten_stack_get_current();
+#else
+    char *sp = (char *)__builtin_frame_address(0);
+#endif
+    if (sp >= g->floor) {
+        char *m = sp - MARK_STEP;
+        g->mark = phpn_stack_mark = m > g->floor ? m : g->floor;
+        return;
+    }
+    /* used up: the Error is made in the reserve below the floor, with the check off meanwhile */
+    phpn_stack_mark = NULL;
+    char buf[160];
+    snprintf(buf, sizeof buf, "Maximum call stack size of %zu bytes reached. Infinite recursion?",
+             (size_t)(g->stack_top - g->floor));
+    Value msg = phpn_str_cstr(buf);
+    Value ex = phpn_new(&cls_Error);
+    if (cls_Error.ctor) cls_Error.ctor(ex, &cls_Error, 1, &msg);
+    phpn_stack_mark = g->mark;
+    phpn_throw(ex);
+}
 
 PGen *phpn_cur_gen = NULL;
 
@@ -159,6 +307,7 @@ __attribute__((noinline)) void gen_entry(void) {
 #elif defined(__EMSCRIPTEN__)
 static void gen_entry(void *arg) {
     (void)arg;
+    ctx_land(); /* the side that started it stopped just now */
 #else
 static void gen_entry(void) {
 #endif
@@ -242,20 +391,19 @@ static Value gen_object(PGen *g) {
     return obj;
 }
 
-Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PClass *called, PClosure *closure) {
-    PGen *g = gen_alloc(argc, argv, this_, called, closure);
-    g->body = body;
-    g->stack = stack_get();
-    g->stack_top = (char *)(((uintptr_t)(g->stack + GEN_STACK_SIZE)) & ~(uintptr_t)15);
+/* g->stack (size bytes) set up to start gen_entry() on the first switch to it */
+static void stack_init(PGen *g, size_t size) {
+    g->stack_size = size;
+    g->stack_top = (char *)(((uintptr_t)(g->stack + size)) & ~(uintptr_t)15);
+    g->floor = g->stack + stack_reserve(size);
+    g->mark = g->stack_top - MARK_STEP;
 #if defined(__EMSCRIPTEN__) && defined(PHPN_WEB_JSPI)
-    g->sp = g->stack_top;
+    g->sp = g->stack_top; /* its body starts in its own JSPI-suspendable call */
 #elif defined(__EMSCRIPTEN__)
-    /* fiber struct + asyncify buffer in one malloc block (not scanned: the spilled pointers live on the C stack) */
-    g->async_size = ASYNC_STACK_SIZE;
-    g->fiber = malloc(sizeof(emscripten_fiber_t) + ASYNC_STACK_SIZE);
-    g->caller_fiber = malloc(sizeof(emscripten_fiber_t) + ASYNC_STACK_SIZE);
-    emscripten_fiber_init((emscripten_fiber_t *)g->fiber, gen_entry, NULL, g->stack, GEN_STACK_SIZE,
-        (char *)g->fiber + sizeof(emscripten_fiber_t), ASYNC_STACK_SIZE);
+    /* the two sides' fiber structs (their locals' buffers grow as needed, see ctx_land()) */
+    g->fiber = ctx_new();
+    g->caller_fiber = ctx_new();
+    emscripten_fiber_init(&((PCtx *)g->fiber)->f, gen_entry, NULL, g->stack, (size_t)(g->stack_top - g->stack), NULL, 0);
     g->sp = g->stack_top;
 #elif defined(__x86_64__) && defined(_WIN32)
     void **sp = (void **)g->stack_top;
@@ -277,6 +425,13 @@ Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PC
     ((void **)sp)[11] = (void *)gen_entry; /* x30 (lr) */
     g->sp = sp;
 #endif
+}
+
+Value phpn_gen_new(Value (*body)(PGen *), int argc, Value *argv, Value this_, PClass *called, PClosure *closure) {
+    PGen *g = gen_alloc(argc, argv, this_, called, closure);
+    g->body = body;
+    g->stack = stack_get();
+    stack_init(g, GEN_STACK_SIZE);
     return gen_object(g);
 }
 
@@ -356,16 +511,22 @@ static void resume_in(PGen *g) {
     phpn_try_top = g->try_top;
     phpn_cur_gen = g;
     if (g->fi) phpn_frame_push(g->fi, phpn_line);
+    char *caller_mark = phpn_stack_mark;
+    phpn_stack_mark = g->mark;
     gen_switch_in(g);
     /* the generator yielded or finished */
+    phpn_stack_mark = caller_mark;
     phpn_cur_gen = g->caller_gen;
     g->try_top = phpn_try_top;
     phpn_try_top = caller_try;
     phpn_depth = caller_depth;
     phpn_line = caller_line;
+    if (g->state == GEN_DONE) {
 #ifndef __EMSCRIPTEN__
-    if (g->state == GEN_DONE) stack_put(g);
+        if (!g->own_stack) stack_put(g);
 #endif
+        phpn_gen_release(g);
+    }
 }
 
 static void resume(PGen *g) {
@@ -535,8 +696,106 @@ bool phpn_gen_iter_next(PIter *it, Value *k, Value *v) {
  * A fiber is a PGen whose body calls the fiber's callable: it runs on its own stack like a generator, and
  * Fiber::suspend() switches back to whoever started or resumed it from any depth (also from inside a generator
  * that runs in the fiber: susp_gen then records that generator, for the GC's scan of the suspended stacks). */
-#define FIBER_STACK_SIZE (1024 * 1024)
+/* fiber.stack_size (ini, as in PHP): a fiber's stack; 0 = the default. Native targets reserve it as address space
+ * (pages are only used as the stack grows into them), so the default is as large as a main thread's stack: PHP
+ * calls run on it. WebAssembly has no such reservation: the whole stack is allocated, and a fiber with ASYNCIFY
+ * also keeps the wasm locals of its suspended calls in a buffer of their size (see ctx_land()). */
+size_t phpn_fiber_stack_size = 0;
+#if defined(__EMSCRIPTEN__)
+#define FIBER_STACK_DEFAULT (1024 * 1024)
+#else
+#define FIBER_STACK_DEFAULT (8 * 1024 * 1024)
+#endif
+#define FIBER_STACK_MIN (64 * 1024)
 static PGen *cur_fiber;
+
+#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
+/* a fiber's stack, outside the GC heap (its used part is scanned from sp, as a generator's); the lowest page is a
+ * guard page on native targets */
+static char *stack_map(size_t size) {
+#if defined(__EMSCRIPTEN__)
+    return malloc(size);
+#elif defined(_WIN32)
+    char *p = VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    DWORD old;
+    if (p) VirtualProtect(p, 4096, PAGE_NOACCESS, &old);
+    return p;
+#else
+#ifndef MAP_NORESERVE
+#define MAP_NORESERVE 0
+#endif
+    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) return NULL;
+    mprotect(p, (size_t)sysconf(_SC_PAGESIZE), PROT_NONE);
+    return p;
+#endif
+}
+
+static void stack_unmap(char *p, size_t size) {
+#if defined(__EMSCRIPTEN__)
+    (void)size;
+    free(p);
+#elif defined(_WIN32)
+    (void)size;
+    VirtualFree(p, 0, MEM_RELEASE);
+#else
+    munmap(p, size);
+#endif
+}
+
+#ifndef __EMSCRIPTEN__
+/* the stacks of finished or collected fibers, kept for the next ones (a fiber per task makes many) */
+#define FIBER_POOL 8
+static struct { char *p; size_t size; } fiber_pool[FIBER_POOL];
+static int n_fiber_pool;
+#endif
+
+static char *fiber_stack_get(size_t size) {
+#ifndef __EMSCRIPTEN__
+    for (int i = n_fiber_pool - 1; i >= 0; i--)
+        if (fiber_pool[i].size == size) {
+            char *p = fiber_pool[i].p;
+            fiber_pool[i] = fiber_pool[--n_fiber_pool];
+            return p;
+        }
+#endif
+    return stack_map(size);
+}
+
+void phpn_gen_release(PGen *g) {
+    /* The part of the stack that was used is cleared before the memory is used again (malloc() does not clear it,
+     * and a pooled stack is not mapped afresh), or the GC's scan of the next stack made there could find this one's
+     * stale pointers in the slots its frames leave unset and keep its garbage alive (a dropped suspended fiber its
+     * suspended successor, and so on). Native generator stacks are already back in their pool (stack_put()). */
+    if (g->stack && g->mark) {
+        memset(g->mark, 0, (size_t)(g->stack_top - g->mark)); /* where its PHP calls went */
+        g->mark = NULL;
+    }
+    if (g->own_stack && g->stack) {
+#ifndef __EMSCRIPTEN__
+        if (n_fiber_pool < FIBER_POOL) {
+            fiber_pool[n_fiber_pool].p = g->stack;
+            fiber_pool[n_fiber_pool++].size = g->stack_size;
+        } else
+#endif
+            stack_unmap(g->stack, g->stack_size);
+        g->stack = g->stack_top = NULL;
+        g->floor = NULL;
+        g->own_stack = false;
+    }
+#if defined(__EMSCRIPTEN__) && !defined(PHPN_WEB_JSPI)
+    ctx_free(g->fiber);
+    ctx_free(g->caller_fiber);
+    g->fiber = g->caller_fiber = NULL;
+#endif
+}
 
 static Value fiber_body(PGen *g) {
     return phpn_call_value(g->this_, g->argc, g->argv);
@@ -567,44 +826,12 @@ PHPN_BUILTIN(__phpn_fiber) {
     int op = (int)argv[0].i;
     Value a1 = argc > 1 ? argv[1] : PHPN_NULL, a2 = argc > 2 ? argv[2] : PHPN_NULL;
     switch (op) {
-    case 0: { /* new: (fiber object, callable) -> handle */
+    case 0: { /* new: (fiber object, callable) -> handle; its stack is made by start() */
         PGen *g = phpn_alloc(sizeof(PGen));
         g->body = fiber_body;
         g->this_ = a2;
         g->obj = a1;
         g->state = GEN_NEW;
-        g->stack = phpn_alloc_atomic(FIBER_STACK_SIZE);
-        g->stack_top = (char *)(((uintptr_t)(g->stack + FIBER_STACK_SIZE)) & ~(uintptr_t)15);
-#if defined(__EMSCRIPTEN__) && defined(PHPN_WEB_JSPI)
-        g->sp = g->stack_top; /* its body starts in its own JSPI-suspendable call, as a generator's */
-#elif defined(__EMSCRIPTEN__)
-        /* an emscripten fiber, as a generator (phpn_gen_new()): freed with the PGen by the GC (scan_suspended_gens()) */
-        g->async_size = FIBER_ASYNC_SIZE;
-        g->fiber = malloc(sizeof(emscripten_fiber_t) + FIBER_ASYNC_SIZE);
-        g->caller_fiber = malloc(sizeof(emscripten_fiber_t) + FIBER_ASYNC_SIZE);
-        emscripten_fiber_init((emscripten_fiber_t *)g->fiber, gen_entry, NULL, g->stack, FIBER_STACK_SIZE,
-            (char *)g->fiber + sizeof(emscripten_fiber_t), FIBER_ASYNC_SIZE);
-        g->sp = g->stack_top;
-#elif defined(__x86_64__) && defined(_WIN32)
-        void **sp = (void **)g->stack_top;
-        for (int i = 0; i < 5; i++) *--sp = NULL;
-        *--sp = (void *)gen_entry;
-        for (int i = 0; i < 8; i++) *--sp = NULL;
-        sp -= 21;
-        memset(sp, 0, 21 * sizeof(void *));
-        g->sp = sp;
-#elif defined(__x86_64__)
-        void **sp = (void **)g->stack_top;
-        *--sp = NULL;
-        *--sp = (void *)gen_entry;
-        for (int i = 0; i < 6; i++) *--sp = NULL;
-        g->sp = sp;
-#else
-        char *sp = g->stack_top - 160;
-        memset(sp, 0, 160);
-        ((void **)sp)[11] = (void *)gen_entry;
-        g->sp = sp;
-#endif
         if (phpn_n_gens == cap_gens) {
             cap_gens = cap_gens ? cap_gens * 2 : 64;
             phpn_gens = realloc(phpn_gens, cap_gens * sizeof(PGen *));
@@ -622,6 +849,12 @@ PHPN_BUILTIN(__phpn_fiber) {
             for (uint32_t k = 0; k < a2.a->used; k++)
                 if (a2.a->e[k].key.t != T_UNDEF) f->argv[i++] = phpn_copy(phpn_deref(a2.a->e[k].val));
         }
+        size_t size = phpn_fiber_stack_size ? phpn_fiber_stack_size : FIBER_STACK_DEFAULT;
+        if (size < FIBER_STACK_MIN) size = FIBER_STACK_MIN;
+        f->stack = fiber_stack_get(size);
+        if (!f->stack) fiber_error("Fiber stack allocate failed: out of memory");
+        f->own_stack = true;
+        stack_init(f, size);
         return fiber_run(f);
     }
     case 2: case 3: { /* resume(h, value), throw(h, exception) */
@@ -655,8 +888,10 @@ PHPN_BUILTIN(__phpn_fiber) {
         PTry *try_top = phpn_try_top;
         int depth = phpn_depth;
         f->susp_gen = in != f ? in : NULL;
+        char *mark = phpn_stack_mark;
         gen_switch_out(f);
         /* resumed (resume_in() made it the current generator: the code that runs is that of `in`) */
+        phpn_stack_mark = mark;
         f->susp_gen = NULL;
         phpn_cur_gen = in;
         phpn_try_top = try_top;

@@ -331,11 +331,27 @@ typedef struct PGen {
     Value cur_key, cur_val, sent, retval, exception, pending_throw, obj;
     int64_t largest_key;
     const struct PFnInfo_ *fi; /* for stack traces: the generator function */
+    char *floor;       /* the stack overflow check's limit on its stack (see phpn_stack_mark) */
+    char *mark;        /* phpn_stack_mark while it runs: lowered towards floor as its calls go deeper */
+    size_t stack_size; /* the size of its stack */
+    bool own_stack;    /* a Fiber's: mapped (or malloc'd) by runtime/gen.c, released by phpn_gen_release() */
 #ifdef __EMSCRIPTEN__
-    void *fiber, *caller_fiber; /* emscripten_fiber_t: WebAssembly has no stack switching in assembly */
-    unsigned async_size;        /* the size of the ASYNCIFY buffer after each of them (a Fiber's is larger) */
+    /* ASYNCIFY: the two sides of the switch (runtime/gen.c PCtx: an emscripten_fiber_t and the buffer that keeps
+     * the wasm locals of that side while it is stopped); WebAssembly has no stack switching in assembly */
+    void *fiber, *caller_fiber;
 #endif
 } PGen;
+/* the ini setting fiber.stack_size in bytes (0: the default of the target, runtime/gen.c) */
+extern size_t phpn_fiber_stack_size;
+/* the GC drops a garbage generator or fiber: what runtime/gen.c allocated outside the GC heap for it */
+void phpn_gen_release(PGen *g);
+#if defined(__EMSCRIPTEN__) && !defined(PHPN_WEB_JSPI)
+/* ASYNCIFY: unwinds the wasm stack and calls scan() on the buffer that holds every wasm local (the GC's
+ * replacement for emscripten_scan_registers(), whose buffer has a fixed size); and the locals a stopped side of a
+ * generator or fiber switch keeps in its own buffer (false when it holds none) */
+void phpn_web_scan_registers(void (*scan)(void *begin, void *end));
+bool phpn_web_ctx_saved(void *ctx, char **lo, char **hi);
+#endif
 extern PGen *phpn_cur_gen;
 extern PGen **phpn_gens;
 extern size_t phpn_n_gens;
@@ -404,9 +420,24 @@ typedef struct { const PFnInfo *fi; int line; PObj *obj; /* $this of a method (d
 extern PFrame phpn_frames[PHPN_MAX_DEPTH];
 extern int phpn_depth;
 __attribute__((noreturn)) void phpn_depth_overflow(void);
+/* Stack overflow check: while a Fiber or a generator runs on its own stack, a PHP call below phpn_stack_mark calls
+ * phpn_stack_deeper() (runtime/gen.c), which moves the mark down as the calls go deeper, down to the stack's floor:
+ * its lowest address plus a reserve (for builtins and for making the Error). A call below the floor throws
+ * "Maximum call stack size of N bytes reached" (as PHP does in a fiber whose fiber.stack_size is used up) instead
+ * of crashing. NULL on the main stack, where PHPN_MAX_DEPTH applies. The mark also records how deep a stack was
+ * used (WebAssembly clears that part when the stack is given back, see stack_unmap()). */
+extern char *phpn_stack_mark;
+void phpn_stack_deeper(void);
+#if defined(__EMSCRIPTEN__)
+uintptr_t emscripten_stack_get_current(void);
+#define PHPN_STACK_LOW() (phpn_stack_mark && emscripten_stack_get_current() < (uintptr_t)phpn_stack_mark)
+#else
+#define PHPN_STACK_LOW() ((uintptr_t)__builtin_frame_address(0) < (uintptr_t)phpn_stack_mark)
+#endif
 static inline int phpn_frame_push(const PFnInfo *fi, int line) {
     int d = phpn_depth;
     if (__builtin_expect(d >= PHPN_MAX_DEPTH, 0)) phpn_depth_overflow();
+    if (__builtin_expect(PHPN_STACK_LOW(), 0)) phpn_stack_deeper();
     phpn_frames[d].fi = fi;
     phpn_frames[d].line = line;
     phpn_frames[d].obj = NULL;

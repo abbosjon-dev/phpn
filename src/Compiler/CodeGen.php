@@ -4323,7 +4323,18 @@ final class CodeGen
                 $out[] = "$c = " . (int)$this->ini[$k] . ';';
             }
         }
+        if (isset($this->ini['fiber.stack_size'])) {
+            $out[] = 'phpn_fiber_stack_size = ' . self::iniBytes($this->ini['fiber.stack_size']) . ';';
+        }
         return $out;
+    }
+
+    /** a size setting ("8M", "512K", "1G" or bytes) in bytes, as PHP reads it */
+    private static function iniBytes(string $v): int
+    {
+        $n = (float)$v;
+        $n *= match (strtolower(substr(rtrim($v), -1))) { 'k' => 1024, 'm' => 1024 ** 2, 'g' => 1024 ** 3, default => 1 };
+        return max(0, (int)$n);
     }
 
     /** zend.assertions >= 0 at the start: assert() is compiled (and zend.assertions can switch it on and off) */

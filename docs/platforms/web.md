@@ -48,6 +48,43 @@ PHPN_TARGET=web tools/build-sqlite-android.sh sqlite-amalgamation-3460100
   `http()->get('/api/...')` (no base URL) to avoid both.
 - Processes (`pcntl_fork`), `exec()` and the multi-process server do not exist in the browser.
 - The output is about 6.7 MB of `.wasm` (≈2.4 MB with gzip, less with brotli — enable compression on the server).
+- Recursion depth is bounded by the JavaScript engine's stack, which the page cannot change (see below).
+
+### Fiber and generator depth
+
+A fiber has a C stack of `fiber.stack_size` bytes (the PHP ini setting; 1 MB by default on the web, where the
+whole stack is allocated: `phpn build -d fiber.stack_size=8M`, or `ini_set('fiber.stack_size', '8M')` before the
+fiber starts); a generator has 256 KB. A PHP call that would go below the stack's floor (its size less a reserve
+of 1/16, at most 256 KB, for builtins) throws a catchable `Error` — "Maximum call stack size of N bytes reached.
+Infinite recursion?", as PHP throws in a fiber whose stack is used up — instead of overwriting memory, and the
+fiber or generator goes on. With ASYNCIFY nothing else limits how deep a fiber can be suspended: the wasm locals
+of a fiber's calls are unwound into a scratch buffer sized for the stack beforehand and kept in a buffer of
+their own size while the fiber is suspended (in 0.1.0 two fixed 256 KB buffers, and a collection unwound into a
+64 KB one: a fiber that collected garbage about 1100 PHP calls deep aborted the program).
+
+What remains is the engine's own stack, which every recursion in the browser shares, inside a fiber or not:
+about 7000 calls of a small PHP function in Chrome and node (984 KB), more in Firefox and Safari. Deeper, the
+engine throws a `RangeError` that ends the program. With ASYNCIFY a fiber's calls are on that stack only while it
+runs (a resumed fiber is rewound onto an otherwise empty one); with JSPI each fiber runs on a stack of its own of
+the same size. Measured with a release build (`-O3`) of a function that recurses and suspends at the bottom, the
+deepest depth that works:
+
+| | before | now |
+|---|---:|---:|
+| ASYNCIFY, node defaults, a collection at the bottom | 1075 (aborts deeper) | 4295 (`fiber.stack_size` 1 MB: `Error` deeper) |
+| ASYNCIFY, node defaults, no collection | 4588 (overwrites memory deeper) | 4686 (`Error` deeper) |
+| ASYNCIFY, `fiber.stack_size=64M`, node defaults | 4588 | 6931 (the engine's stack) |
+| ASYNCIFY, `fiber.stack_size=64M`, `node --stack-size=4000` | 4588 | 28405 |
+| JSPI, node 24 defaults | — | 3808 (`fiber.stack_size` 1 MB) |
+| JSPI, `fiber.stack_size=64M`, `--stack-size=4000 --wasm-stack-switching-stack-size=4000` | — | 36116 |
+| native (x86-64 Linux), default `fiber.stack_size` | 9273 (crashes deeper) | 72523 (8 MB: `Error` deeper) |
+
+A suspended generator keeps a few hundred bytes of wasm locals instead of two 64 KB buffers, so a chain of
+`yield from` generators is now bounded by memory (256 KB of C stack each, in the 2 GB of a wasm32 heap: about
+7000; it aborted past about 1600 before). Tests run with `-O0` program code and `--liftoff-only` use far more
+engine stack per call (about 1000 calls in a fiber); the depth tests (`tests/cases/86_web_fiber_depth*.php`:
+12000 calls, 200 fibers suspended at once, 2500 nested `yield from` generators, a used-up stack) are built at
+`-O3` (`phpn-test: web-release-opt`) and run with `--stack-size=4000` (`phpn-test: web-node-flags`).
 
 ## Installable app (PWA), offline
 
@@ -209,10 +246,15 @@ generated with fonttools by `tools/subset-fonts.sh` (only needed to change the c
 - **Generators and `Fiber`** run on emscripten fibers with ASYNCIFY. With JSPI each generator or fiber body runs in
   its own suspendable call (`phpn_gen_jspi_start`, a `WebAssembly.promising` export) on its own C stack, and
   `yield`/`Fiber::suspend()`/resume are suspending imports (`runtime/gen.c`); a switch costs about the same as a
-  fiber switch (~1 µs). A program that uses `Fiber` is linked with ASYNCIFY. The GC scans the C stack of every
-  suspended fiber and, with ASYNCIFY, the buffer its wasm locals were unwound into; a fiber suspended inside a
-  generator that runs in it keeps that generator's locals in the fiber's buffer and its own in the generator's
-  caller buffer, and both are scanned.
+  fiber switch (~1 µs). A program that uses `Fiber` is linked with ASYNCIFY. With ASYNCIFY a switch unwinds the
+  wasm frames of the side that stops into one shared scratch buffer, made large enough beforehand (an overflow
+  would trap halfway through the unwinding), and the side that runs next copies them into the stopped side's own
+  buffer, sized to what was unwound; the GC's register scan does the same through a small scanner fiber instead of
+  `emscripten_scan_registers` (whose 64 KB buffer limited the depth at which a collection could run). The GC scans
+  the C stack of every suspended fiber that is reachable and, with ASYNCIFY, its saved wasm locals; a fiber
+  suspended inside a generator that runs in it keeps that generator's locals in the fiber's buffer and its own in
+  the generator's caller buffer, and both are scanned. A fiber's stack is freed when it finishes or is collected
+  (the part that was used is cleared first, so the next stack made there holds no stale pointers).
 - Tests: `php tests/run.php --target web` builds every case for node (`-sNODERAWFS`) and compares the output with PHP.
 
 ## Playground

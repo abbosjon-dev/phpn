@@ -371,8 +371,21 @@ static struct { const char *name; char value[64]; char def[24]; } INI[] = {
     {"session.save_handler", "files"}, {"upload_max_filesize", "2M"}, {"post_max_size", "8M"}, {"allow_url_fopen", "1"},
     {"assert.active", "1"}, {"pcre.backtrack_limit", "1000000"}, {"pcre.jit", "1"}, {"unserialize_max_depth", "4096"},
     {"zend.exception_ignore_args", "1"}, {"zend.exception_string_param_max_len", "0"}, {"assert.exception", "1"},
-    {"assert.warning", "1"}, {"assert.bail", "0"}, {"assert.callback", ""},
+    {"assert.warning", "1"}, {"assert.bail", "0"}, {"assert.callback", ""}, {"fiber.stack_size", ""},
 };
+
+/* "8M", "512K", "1G" or bytes, as PHP reads a size setting */
+static size_t ini_bytes(const char *v) {
+    char *end;
+    double n = strtod(v, &end);
+    while (*end == ' ') end++;
+    switch (*end) {
+    case 'k': case 'K': n *= 1024; break;
+    case 'm': case 'M': n *= 1024 * 1024; break;
+    case 'g': case 'G': n *= 1024.0 * 1024 * 1024; break;
+    }
+    return n > 0 ? (size_t)n : 0;
+}
 
 /* the settings phpn's runtime reads: the C variables behind them */
 static void ini_apply(int i) {
@@ -385,6 +398,7 @@ static void ini_apply(int i) {
     else if (strcmp(name, "zend.exception_ignore_args") == 0) phpn_exception_ignore_args = on;
     else if (strcmp(name, "zend.exception_string_param_max_len") == 0) phpn_exception_string_param_max_len = atoi(val);
     else if (strcmp(name, "zend.assertions") == 0) phpn_assertions = atoi(val);
+    else if (strcmp(name, "fiber.stack_size") == 0) phpn_fiber_stack_size = ini_bytes(val);
 }
 /* the starting values of the settings the build decides (zend.assertions, see CodeGen) */
 static void ini_init(void) {
@@ -395,6 +409,8 @@ static void ini_init(void) {
         if (strcmp(INI[i].name, "zend.exception_ignore_args") == 0) strcpy(INI[i].value, phpn_exception_ignore_args ? "1" : "0");
         else if (strcmp(INI[i].name, "zend.exception_string_param_max_len") == 0) snprintf(INI[i].value, sizeof INI[i].value, "%d", phpn_exception_string_param_max_len);
         else if (strcmp(INI[i].name, "zend.assertions") == 0) snprintf(INI[i].value, sizeof INI[i].value, "%d", phpn_assertions);
+        else if (strcmp(INI[i].name, "fiber.stack_size") == 0 && phpn_fiber_stack_size)
+            snprintf(INI[i].value, sizeof INI[i].value, "%zu", phpn_fiber_stack_size);
         snprintf(INI[i].def, sizeof INI[i].def, "%s", INI[i].value);
     }
 }
