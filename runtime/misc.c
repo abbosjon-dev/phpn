@@ -198,7 +198,7 @@ static int ms_cmp_one(Value a, Value b, int flags) {
 static int ms_cmp(const void *pa, const void *pb) {
     uint32_t a = *(const uint32_t *)pa, b = *(const uint32_t *)pb;
     for (int c = 0; c < ms_ncols; c++) {
-        int r = ms_cmp_one(ms_vals[c][a], ms_vals[c][b], ms_cols[c].flags);
+        int r = ms_cmp_one(phpn_deref(ms_vals[c][a]), phpn_deref(ms_vals[c][b]), ms_cols[c].flags);
         if (r) return ms_cols[c].order == 3 ? -r : r;
     }
     return a < b ? -1 : a > b; /* stable */
@@ -252,7 +252,7 @@ PHPN_BUILTIN_REF(array_multisort) {
         rows[c] = phpn_alloc(sizeof(Value) * (n ? n : 1));
         keys[c] = phpn_alloc(sizeof(Value) * (n ? n : 1));
         uint32_t k = 0;
-        FOREACH(a.a, e) { rows[c][k] = e->val; keys[c][k] = e->key; k++; }
+        FOREACH_RAW(a.a, e) { rows[c][k] = e->val; keys[c][k] = e->key; k++; } /* a reference stays one */
     }
     uint32_t *idx = phpn_alloc_atomic(sizeof(uint32_t) * (n ? n : 1));
     for (uint32_t i = 0; i < n; i++) idx[i] = i;
@@ -267,6 +267,7 @@ PHPN_BUILTIN_REF(array_multisort) {
             if (k.t == T_STRING) phpn_arr_set(out.a, k, rows[c][idx[i]]);
             else phpn_arr_push(out.a, rows[c][idx[i]]);
         }
+        phpn_arr_took_refs(out.a, cols[c].col->a);
         phpn_assign(cols[c].col, out);
     }
     return phpn_bool(true);

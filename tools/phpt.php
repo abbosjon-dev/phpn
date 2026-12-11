@@ -20,6 +20,9 @@ declare(strict_types=1);
  * a compile-time fatal error ("Fatal error: <message> in <file> on line <n>").
  * The reference PHP runs every test as well (with run-tests.php's ini settings): "ref" counts the tests it passes,
  * so the phpn rate can be read against what PHP 8.6 itself passes with this checkout.
+ * Limits: a program (phpn's or the reference PHP's) that runs past --timeout (10 s), writes more than --max-output
+ * bytes to stdout/stderr (16 MB, $PHPN_PHPT_MAX_OUTPUT) or a file larger than --max-file (256 MB, $PHPN_PHPT_MAX_FILE)
+ * is killed, and the test fails with "timeout" / "output limit". The temporary directory goes when the run ends.
  * Never run against a php-src checkout you do not trust: its test files are executed.
  */
 
@@ -63,7 +66,8 @@ const UNSUPPORTED_SECTIONS = [
 $args = array_slice($argv, 1);
 $opt = ['j' => max(1, (int)(trim((string)@shell_exec('nproc')) ?: 4)), 'src' => getenv('PHPN_PHP_SRC') ?: '',
     'json' => null, 'filter' => null, 'v' => false, 'timeout' => 10, 'report' => null, 'group' => false, 'ref' => true,
-    'one' => null, 'tmp' => null, 'O' => '-O1', 'failures' => true, 'resume' => false];
+    'one' => null, 'tmp' => null, 'O' => '-O1', 'failures' => true, 'resume' => false,
+    'max-output' => (int)(getenv('PHPN_PHPT_MAX_OUTPUT') ?: 16 << 20), 'max-file' => (int)(getenv('PHPN_PHPT_MAX_FILE') ?: 256 << 20)];
 $paths = [];
 while ($args) {
     $a = array_shift($args);
@@ -73,6 +77,8 @@ while ($args) {
         '--json' => $opt['json'] = array_shift($args),
         '--filter' => $opt['filter'] = array_shift($args),
         '--timeout' => $opt['timeout'] = (int)array_shift($args),
+        '--max-output' => $opt['max-output'] = (int)array_shift($args),
+        '--max-file' => $opt['max-file'] = (int)array_shift($args),
         '--report' => $opt['report'] = array_shift($args),
         '--group' => $opt['group'] = true,
         '--no-ref' => $opt['ref'] = false,
@@ -85,9 +91,14 @@ while ($args) {
     };
 }
 
+// a test program's output (stdout + stderr) and the files it writes are capped: past either it is killed and fails
+define('MAX_OUTPUT', max(1024, $opt['max-output']));
+define('MAX_FILE', max(1 << 20, $opt['max-file']));
+
 function usage(string $msg): never
 {
-    fwrite(STDERR, "$msg\nusage: php tools/phpt.php --src <php-src> [-j N] [--json out.json] [--filter re] [-v] [--no-ref] <dirs or .phpt files>\n"
+    fwrite(STDERR, "$msg\nusage: php tools/phpt.php --src <php-src> [-j N] [--json out.json] [--filter re] [-v] [--no-ref]\n"
+        . "         [--timeout S] [--max-output BYTES] [--max-file BYTES] <dirs or .phpt files>\n"
         . "       php tools/phpt.php --report out.json [--group]\n");
     exit(2);
 }
@@ -131,6 +142,24 @@ if ($opt['filter'] !== null) {
 
 $tmp = $opt['tmp'] ?? sys_get_temp_dir() . '/phpn-phpt-' . getmypid();
 @mkdir($tmp, 0777, true);
+// the binaries and the workers' results go when the run ends, also on Ctrl-C / kill (a --tmp given stays)
+$running = [];
+register_shutdown_function(function () use ($tmp, $opt, &$running): void {
+    foreach ($running as $r) {
+        if (is_resource($r['p'])) {
+            proc_terminate($r['p'], 9);
+        }
+    }
+    if ($opt['tmp'] === null) {
+        removeTree($tmp);
+    }
+});
+if (function_exists('pcntl_async_signals')) {
+    pcntl_async_signals(true);
+    foreach ([SIGINT, SIGTERM, SIGHUP] as $sig) {
+        pcntl_signal($sig, fn () => exit(130));
+    }
+}
 $results = [];
 // --json: every result is also appended to <json>.partial as it comes in; --resume skips the tests already there
 $partial = $opt['json'] !== null ? $opt['json'] . '.partial' : null;
@@ -146,14 +175,14 @@ if ($partial !== null && $opt['resume'] && is_file($partial)) {
 }
 $results = array_values($results);
 $queue = $files;
-$running = [];
 $total = count($files);
 $done = 0;
 $start = microtime(true);
 while ($queue || $running) {
     while ($queue && count($running) < $opt['j']) {
         $f = array_shift($queue);
-        $cmd = [PHP_BINARY, __FILE__, '--one', $f, '--src', $opt['src'], '--tmp', $tmp, '--timeout', (string)$opt['timeout'], $opt['O']];
+        $cmd = [PHP_BINARY, __FILE__, '--one', $f, '--src', $opt['src'], '--tmp', $tmp, '--timeout', (string)$opt['timeout'], $opt['O'],
+            '--max-output', (string)MAX_OUTPUT, '--max-file', (string)MAX_FILE];
         if (!$opt['ref']) {
             $cmd[] = '--no-ref';
         }
@@ -193,13 +222,26 @@ while ($queue || $running) {
 if (stream_isatty(STDERR)) {
     fwrite(STDERR, "\n");
 }
-@rmdir($tmp);
 usort($results, fn ($a, $b) => strcmp($a['file'], $b['file']));
 if ($opt['json'] !== null) {
     file_put_contents($opt['json'], json_encode($results, JSON_PRETTY_PRINT | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES));
     @unlink($partial);
 }
 report($results, $opt);
+
+function removeTree(string $dir): void
+{
+    if (!is_dir($dir) || is_link($dir)) {
+        @unlink($dir);
+        return;
+    }
+    foreach (scandir($dir) ?: [] as $f) {
+        if ($f !== '.' && $f !== '..') {
+            removeTree("$dir/$f");
+        }
+    }
+    @rmdir($dir);
+}
 
 function relName(string $f, string $src): string
 {
@@ -332,12 +374,21 @@ function iniIgnored(string $k): bool
     return false;
 }
 
-/** runs a command with a timeout; stdout and stderr together (as run-tests.php captures them) */
+/**
+ * Runs a command with a timeout; stdout and stderr together (as run-tests.php captures them), at most MAX_OUTPUT
+ * bytes of it: past the limit or the timeout the program is killed. On Linux and macOS it also runs under
+ * `ulimit -f` (MAX_FILE), so a runaway program cannot fill the disk with a file either (it gets SIGXFSZ).
+ * @return array{0: string, 1: int, 2: ?string, 3: int} output, exit code, why it was stopped (null: it was not), signal
+ */
 function runCmd(array $cmd, string $cwd, ?string $stdin, array $env, int $timeout): array
 {
+    if (PHP_OS_FAMILY !== 'Windows' && is_executable('/bin/sh')) {
+        // 512-byte blocks (POSIX; bash counts 1024-byte ones, a looser limit)
+        $cmd = ['/bin/sh', '-c', 'ulimit -f ' . max(1, intdiv(MAX_FILE, 512)) . ' 2>/dev/null; exec "$@"', 'sh', ...$cmd];
+    }
     $p = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, $cwd, $env);
     if (!$p) {
-        return ['', -1, false];
+        return ['', -1, 'could not start', 0];
     }
     if ($stdin !== null) {
         fwrite($pipes[0], $stdin);
@@ -346,18 +397,19 @@ function runCmd(array $cmd, string $cwd, ?string $stdin, array $env, int $timeou
     stream_set_blocking($pipes[1], false);
     $out = '';
     $t0 = microtime(true);
-    $timedOut = false;
+    $stopped = null;
     while (true) {
         $r = [$pipes[1]];
         $w = $e = null;
-        if (stream_select($r, $w, $e, 0, 100000)) {
+        if (@stream_select($r, $w, $e, 0, 100000)) {
             $chunk = fread($pipes[1], 65536);
-            if ($chunk === '' && feof($pipes[1])) {
+            if (($chunk === '' || $chunk === false) && feof($pipes[1])) {
                 break;
             }
             $out .= $chunk;
-            if (strlen($out) > 8 << 20) { // runaway output
-                $timedOut = true;
+            if (strlen($out) > MAX_OUTPUT) {
+                $stopped = 'output limit (more than ' . MAX_OUTPUT . ' bytes)';
+                $out = substr($out, 0, MAX_OUTPUT);
                 break;
             }
         }
@@ -365,11 +417,11 @@ function runCmd(array $cmd, string $cwd, ?string $stdin, array $env, int $timeou
             break;
         }
         if (microtime(true) - $t0 > $timeout) {
-            $timedOut = true;
+            $stopped = "timeout ({$timeout} s)";
             break;
         }
     }
-    if ($timedOut) {
+    if ($stopped !== null) {
         proc_terminate($p, 9);
     }
     fclose($pipes[1]);
@@ -384,7 +436,10 @@ function runCmd(array $cmd, string $cwd, ?string $stdin, array $env, int $timeou
         usleep(10000);
     }
     $c = proc_close($p);
-    return [$out, $code ?? $c, $timedOut, $signal];
+    if ($stopped === null && $signal === 25) { // SIGXFSZ: a file grew past MAX_FILE
+        $stopped = 'output limit (a file of more than ' . MAX_FILE . ' bytes)';
+    }
+    return [$out, $code ?? $c, $stopped, $signal];
 }
 
 function refArgs(array $ini): array
@@ -554,17 +609,17 @@ function runOne(string $file, array $opt): array
     }
     if ($out === null) {
         $env['PHPN_DISPLAY_ERRORS'] = '1';
-        [$out, $code, $timedOut, $signal] = runCmd([$bin, ...$argv], $dir, $stdin, $env, $opt['timeout']);
+        [$out, $code, $stopped, $signal] = runCmd([$bin, ...$argv], $dir, $stdin, $env, $opt['timeout']);
         @unlink($bin);
-        if ($timedOut) {
-            $res['reason'] = 'timeout or runaway output';
+        if ($stopped !== null) {
+            $res['reason'] = $stopped;
         } elseif ($signal) {
             $res['reason'] = 'crashed (signal ' . $signal . ')';
         }
     }
     cleanUp($t, $file, $ini, $env);
     @unlink($php);
-    if (matches($t, $out)) {
+    if (($stopped ?? null) === null && matches($t, $out)) {
         $res['status'] = 'PASS';
         return $res;
     }

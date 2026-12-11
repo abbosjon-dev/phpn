@@ -22,6 +22,9 @@ declare(strict_types=1);
  *   php tests/run.php --db 'pgsql:host=…;dbname=…;user=…;password=…'   # another server (the database is emptied!)
  *   php tests/run.php -j 8                          # 8 tests at a time (default: the number of CPUs; --db: 1)
  *   php tests/run.php --times                       # the slowest tests at the end
+ *   php tests/run.php --max-output 1000000 --timeout 60   # a test program writing more (bytes; default 16 MB,
+ *                                                   # PHPN_TEST_MAX_OUTPUT) or running longer (s; default 600,
+ *                                                   # PHPN_TEST_TIMEOUT) is killed and fails ("output limit", "timeout")
  * "phpn-test: serial" in a test's first lines: it measures time, so a parallel run starts it at the end, alone.
  * Web: the program's C is compiled at -O0 and linked at -O1 (PHPN_WEB_APP_OPT / PHPN_WEB_LINK_OPT override it,
  * e.g. both -O3 for release-level builds); the runtime objects keep their release level and are cached.
@@ -93,6 +96,20 @@ if (($i = array_search('--browser', $args, true)) !== false) {
     $browser = true;
     array_splice($args, $i, 1);
 }
+// --max-output N (bytes; PHPN_TEST_MAX_OUTPUT): a test program writing more is killed and fails with "output limit";
+// --timeout S (PHPN_TEST_TIMEOUT): one that runs longer is killed and fails with "timeout"
+$maxOutput = (int)(getenv('PHPN_TEST_MAX_OUTPUT') ?: 16 << 20);
+if (($i = array_search('--max-output', $args, true)) !== false) {
+    $maxOutput = (int)$args[$i + 1];
+    array_splice($args, $i, 2);
+}
+$runTimeout = (int)(getenv('PHPN_TEST_TIMEOUT') ?: 600);
+if (($i = array_search('--timeout', $args, true)) !== false) {
+    $runTimeout = (int)$args[$i + 1];
+    array_splice($args, $i, 2);
+}
+putenv("PHPN_TEST_MAX_OUTPUT=$maxOutput"); // the children of a parallel run
+putenv("PHPN_TEST_TIMEOUT=$runTimeout");
 $times = false;
 if (($i = array_search('--times', $args, true)) !== false) {
     $times = true;
@@ -196,6 +213,82 @@ function lintRandomness(string $dir): array
     return $found;
 }
 
+/**
+ * Runs a shell command like exec() (stdout as lines, trailing whitespace of each line dropped; stderr discarded), but
+ * with at most $maxBytes of output and $timeout seconds: past either the program is killed and $limit says why.
+ * The command's last program should be started with `exec`, so that the kill reaches it rather than a shell.
+ * @return array{0: string[], 1: int, 2: ?string}
+ */
+function runCapped(string $cmd, int $maxBytes, int $timeout): array
+{
+    $p = proc_open($cmd, [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+    if (!is_resource($p)) {
+        return [[], -1, 'could not start'];
+    }
+    stream_set_blocking($pipes[1], false);
+    $out = '';
+    $limit = null;
+    $t0 = microtime(true);
+    while (true) {
+        $r = [$pipes[1]];
+        $w = $e = null;
+        if (@stream_select($r, $w, $e, 0, 200000)) {
+            $chunk = fread($pipes[1], 1 << 16);
+            if (($chunk === '' || $chunk === false) && feof($pipes[1])) {
+                break;
+            }
+            $out .= $chunk;
+            if (strlen($out) > $maxBytes) {
+                $limit = 'output limit: more than ' . $maxBytes . ' bytes';
+                break;
+            }
+        } elseif (feof($pipes[1])) {
+            break;
+        }
+        if (microtime(true) - $t0 > $timeout) {
+            $limit = "timeout: more than {$timeout} s";
+            break;
+        }
+    }
+    if ($limit !== null) {
+        proc_terminate($p, 9);
+        $out = substr($out, 0, $maxBytes);
+    }
+    fclose($pipes[1]);
+    $code = -1;
+    for ($i = 0; $i < 500; $i++) {
+        $st = proc_get_status($p);
+        if (!$st['running']) {
+            $code = $st['exitcode'];
+            break;
+        }
+        usleep(10000);
+    }
+    $c = proc_close($p);
+    if ($code === -1) {
+        $code = $c;
+    }
+    $lines = $out === '' ? [] : explode("\n", $out);
+    if ($lines && end($lines) === '') {
+        array_pop($lines);
+    }
+    return [array_map(fn ($l) => rtrim($l, " \t\n\r\v\f"), $lines), $code, $limit];
+}
+
+function removeTree(string $dir): void
+{
+    if (!is_dir($dir) || is_link($dir)) {
+        @unlink($dir);
+        return;
+    }
+    foreach (scandir($dir) ?: [] as $f) {
+        if ($f !== '.' && $f !== '..') {
+            removeTree("$dir/$f");
+        }
+    }
+    @rmdir($dir);
+}
+
 function cpuCount(): int
 {
     $n = (int)trim((string)@shell_exec('nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null'));
@@ -273,6 +366,16 @@ function stopServer(array $s): void
 // the children of a parallel run share their parent's directory
 $tmp = $only !== null && getenv('PHPN_TESTS_TMP') ? getenv('PHPN_TESTS_TMP') : sys_get_temp_dir() . '/phpn-tests-' . getmypid();
 @mkdir($tmp);
+if ($only === null && !getenv('PHPN_TESTS_KEEP')) {
+    // the test binaries and outputs go when the run ends (PHPN_TESTS_KEEP=1 keeps them), also on Ctrl-C / kill
+    register_shutdown_function(fn () => removeTree($tmp));
+    if (function_exists('pcntl_async_signals')) {
+        pcntl_async_signals(true);
+        foreach ([SIGINT, SIGTERM, SIGHUP] as $sig) {
+            pcntl_signal($sig, fn () => exit(130));
+        }
+    }
+}
 
 $pass = $fail = $skip = 0;
 if ($filter === '' && $only === null && ($shard === null || $shard[0] === 1)) { // a full run, or the first shard of one
@@ -400,7 +503,13 @@ foreach ($files as $file) {
         $expected = file(__DIR__ . "/cases/$name.expected", FILE_IGNORE_NEW_LINES);
         $expCode = 0;
     } else {
-        exec(escapeshellarg(phpnRefPhp()) . ' -d xdebug.mode=off -d display_errors=stderr ' . testIni($file) . escapeshellarg($file) . ' 2>/dev/null', $expected, $expCode);
+        [$expected, $expCode, $refLimit] = runCapped('exec ' . escapeshellarg(phpnRefPhp()) . ' -d xdebug.mode=off -d display_errors=stderr '
+            . testIni($file) . escapeshellarg($file), $maxOutput, $runTimeout);
+        if ($refLimit !== null) {
+            echo "FAIL $name (reference PHP: $refLimit; it was stopped)\n";
+            $fail++;
+            continue;
+        }
     }
     $bin = "$tmp/$name$exe";
     $uiFlag = $uiScript !== null ? ' --ui headless' : '';
@@ -476,16 +585,19 @@ foreach ($files as $file) {
                 $testRunner = "$k=" . escapeshellarg($v) . ' ' . $testRunner;
             }
         }
-        exec($cd . $env . $testRunner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
+        [$actual, $actCode, $limit] = runCapped($cd . 'exec env ' . $env . $testRunner . escapeshellarg($bin), $maxOutput, $runTimeout);
         if ($server !== null) {
             stopServer($server);
         }
         if ($devScript !== null && $actCode === 0) {
             $env2 = str_replace('PHPN_UI_SCRIPT=' . escapeshellarg($uiScript), 'PHPN_UI_SCRIPT=' . escapeshellarg($devScript), $env);
-            $actual[] = '--- reload ---';
-            exec($cd . $env2 . $runner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
+            [$more, $actCode, $limit] = runCapped($cd . 'exec env ' . $env2 . $runner . escapeshellarg($bin), $maxOutput, $runTimeout);
+            $actual = array_merge($actual, ['--- reload ---'], $more);
         }
-        if ($expected === $actual && $expCode === $actCode) {
+        if ($limit !== null) {
+            echo "FAIL $label ($limit; the program was stopped)\n";
+            $fail++;
+        } elseif ($expected === $actual && $expCode === $actCode) {
             echo "ok   $label\n";
             $pass++;
         } else {

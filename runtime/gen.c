@@ -500,6 +500,7 @@ PGen **phpn_gens = NULL;
 size_t phpn_n_gens = 0;
 static size_t cap_gens = 0;
 
+static void gen_release_args(PGen *g);
 #if defined(__EMSCRIPTEN__) && defined(PHPN_WEB_JSPI)
 void phpn_gen_entry_jspi(void);
 #define gen_entry phpn_gen_entry_jspi
@@ -530,6 +531,7 @@ static void gen_entry(void) {
     phpn_try_top = NULL;
     g->state = GEN_DONE;
     g->cur_key = g->cur_val = PHPN_NULL;
+    gen_release_args(g);
     gen_switch_out(g);
     abort(); /* never returns here */
 }
@@ -565,6 +567,16 @@ static char *stack_get(void) {
     }
 #endif
     return phpn_alloc_atomic(GEN_STACK_SIZE);
+}
+
+/* a finished generator lets go of its by-reference arguments (their references count one holder less, as in PHP) */
+static void gen_release_args(PGen *g) {
+    for (int i = 0; i < g->argc; i++)
+        if (g->argv[i].t == T_REF) {
+            PBox *b = phpn_box_of(g->argv[i].p);
+            if (b && b->rc > 0) b->rc--;
+            g->argv[i] = PHPN_NULL;
+        }
 }
 
 static PGen *gen_alloc(int argc, Value *argv, Value this_, PClass *called, PClosure *closure) {
@@ -663,12 +675,14 @@ static void resume_step(PGen *g) {
         } else {
             g->state = GEN_DONE;
             g->cur_key = g->cur_val = PHPN_NULL;
+            gen_release_args(g);
         }
     } else {
         g->exception = phpn_exception;
         g->has_exc = true;
         g->state = GEN_DONE;
         g->cur_key = g->cur_val = PHPN_NULL;
+        gen_release_args(g);
     }
     phpn_try_top = caller_try;
     phpn_depth = caller_depth;

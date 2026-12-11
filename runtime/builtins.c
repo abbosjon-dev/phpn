@@ -875,7 +875,7 @@ PHPN_BUILTIN(get_class) {
     (void)self_; (void)argc;
     if (ARG(0).t == T_CLOSURE) return phpn_str("Closure", 7);
     if (ARG(0).t != T_OBJECT) phpn_throwf(&cls_TypeError, "get_class(): Argument #1 ($object) must be of type object, %s given", phpn_value_name(ARG(0)));
-    return phpn_str_cstr(ARG(0).o->cls->name);
+    return phpn_class_name(ARG(0).o->cls);
 }
 
 PHPN_BUILTIN(get_parent_class) {
@@ -935,21 +935,39 @@ PHPN_BUILTIN(__class_members) {
     if (!c) return PHPN_NULL;
     Value props = phpn_arr(8), methods = phpn_arr(8);
     char *seen_m = calloc((size_t)c->n_methods + 1, 1);
+    /* the default values of the properties (an object's slots before its constructor) */
+    /* in a scratch object: the init_props of an eval()'d class finds its class through the object */
+    PObj *scratch = phpn_alloc(sizeof(PObj) + sizeof(Value) * (size_t)(c->n_props ? c->n_props : 1));
+    scratch->cls = c;
+    Value *defs = scratch->props;
+    for (int i = 0; i < c->n_props; i++) defs[i].t = T_UNDEF;
+    if (c->init_props) c->init_props(defs);
     for (PClass *lvl = c; lvl; lvl = lvl->parent) {
         for (int i = 0; i < c->n_props; i++) {
             const PPropInfo *p = &c->props[i];
             if (p->decl != lvl || (p->vis == VIS_PRIVATE && lvl != c)) continue;
-            Value row = phpn_arr(4);
+            /* [name, visibility, static, declaring class, type, readonly, has default, default, set visibility, flags] */
+            Value row = phpn_arr(10);
             phpn_arr_push(row.a, phpn_str(p->name, p->len)); phpn_arr_push(row.a, phpn_int(p->vis));
             phpn_arr_push(row.a, phpn_bool(false)); phpn_arr_push(row.a, phpn_str_cstr(lvl->name));
+            phpn_arr_push(row.a, p->type ? phpn_str_cstr(p->type) : PHPN_NULL); phpn_arr_push(row.a, phpn_bool(p->readonly));
+            bool has_def = defs[i].t != T_UNDEF && !(p->pflags & PF_VIRTUAL);
+            phpn_arr_push(row.a, phpn_bool(has_def)); phpn_arr_push(row.a, has_def ? phpn_copy(phpn_pval(defs[i])) : PHPN_NULL);
+            phpn_arr_push(row.a, phpn_int(p->set_vis)); phpn_arr_push(row.a, phpn_int(p->pflags));
             phpn_arr_push(props.a, row);
         }
         for (int i = 0; i < c->n_statics; i++) {
             const PStaticInfo *p = &c->statics[i];
             if (p->decl != lvl || (p->vis == VIS_PRIVATE && lvl != c)) continue;
-            Value row = phpn_arr(4);
+            Value row = phpn_arr(10);
             phpn_arr_push(row.a, phpn_str_cstr(p->name)); phpn_arr_push(row.a, phpn_int(p->vis));
             phpn_arr_push(row.a, phpn_bool(true)); phpn_arr_push(row.a, phpn_str_cstr(lvl->name));
+            phpn_arr_push(row.a, p->info && p->info->type ? phpn_str_cstr(p->info->type) : PHPN_NULL);
+            phpn_arr_push(row.a, phpn_bool(false));
+            /* a static property: its current value stands for the default */
+            Value sv = p->slot ? phpn_pval(*p->slot) : (Value){.t = T_UNDEF};
+            phpn_arr_push(row.a, phpn_bool(sv.t != T_UNDEF)); phpn_arr_push(row.a, sv.t != T_UNDEF ? phpn_copy(sv) : PHPN_NULL);
+            phpn_arr_push(row.a, phpn_int(p->set_vis)); phpn_arr_push(row.a, phpn_int(0));
             phpn_arr_push(props.a, row);
         }
         for (int i = 0; i < c->n_methods; i++) {
@@ -1629,7 +1647,7 @@ static int sort_flag_cmp(int64_t flags, Value x, Value y) {
 }
 
 static int sort_cmp(SortCtx *c, PEntry *a, PEntry *b) {
-    Value x = c->by_key ? a->key : a->val, y = c->by_key ? b->key : b->val;
+    Value x = c->by_key ? a->key : phpn_deref(a->val), y = c->by_key ? b->key : phpn_deref(b->val);
     int r;
     if (c->mode == 1) {
         Value args[2] = {phpn_copy(x), phpn_copy(y)};
@@ -1697,7 +1715,7 @@ static void do_sort(Value *ref, const char *fn, SortCtx c, bool keep_keys) {
     PEntry *tmp = phpn_alloc(sizeof(PEntry) * (n ? n : 1));
     uint32_t k = 0;
     bool all_int = c.mode == 0 && c.flags == 0;
-    FOREACH(a, e) {
+    FOREACH_RAW(a, e) { /* the elements as stored: a reference stays one */
         v[k++] = *e;
         if ((c.by_key ? e->key.t : e->val.t) != T_INT) all_int = false;
     }
@@ -1709,6 +1727,7 @@ static void do_sort(Value *ref, const char *fn, SortCtx c, bool keep_keys) {
         else phpn_arr_push(r, v[i].val);
     }
     phpn_free(v); phpn_free(tmp);
+    phpn_arr_took_refs(r, a);
     if (a->rc > 1) a->rc--;
     *ref = phpn_arr_value(r);
 }
@@ -1743,11 +1762,12 @@ PHPN_BUILTIN_REF(shuffle) {
     PArr *a = ref->a;
     uint32_t n = a->count, k = 0;
     Value *v = phpn_alloc(sizeof(Value) * (n ? n : 1));
-    FOREACH(a, e) v[k++] = e->val;
+    FOREACH_RAW(a, e) v[k++] = e->val;
     for (int64_t i = (int64_t)n - 1; i > 0; i--) { int64_t j = rand_range(0, i); Value t = v[i]; v[i] = v[j]; v[j] = t; }
     PArr *r = phpn_arr_new(n);
     for (uint32_t i = 0; i < n; i++) phpn_arr_push(r, v[i]);
     phpn_free(v);
+    phpn_arr_took_refs(r, a);
     if (a->rc > 1) a->rc--;
     *ref = phpn_arr_value(r);
     return phpn_bool(true);
@@ -1793,10 +1813,11 @@ PHPN_BUILTIN_REF(array_shift) {
     Value first = PHPN_NULL;
     bool got = false;
     PArr *r = phpn_arr_new(a->count);
-    FOREACH(a, e) {
-        if (!got) { first = phpn_deref(e->val); got = true; continue; }
+    FOREACH_RAW(a, e) {
+        if (!got) { first = phpn_copy(phpn_deref(e->val)); got = true; continue; }
         if (e->key.t == T_INT) phpn_arr_push(r, e->val); else phpn_arr_set(r, e->key, e->val);
     }
+    phpn_arr_took_refs(r, a);
     *ref = phpn_arr_value(r);
     return first;
 }
@@ -1806,7 +1827,8 @@ PHPN_BUILTIN_REF(array_unshift) {
     PArr *a = ref->a;
     PArr *r = phpn_arr_new(a->count + (uint32_t)argc);
     for (int i = 0; i < argc; i++) phpn_arr_push(r, phpn_copy(argv[i]));
-    FOREACH(a, e) { if (e->key.t == T_INT) phpn_arr_push(r, e->val); else phpn_arr_set(r, e->key, e->val); }
+    FOREACH_RAW(a, e) { if (e->key.t == T_INT) phpn_arr_push(r, e->val); else phpn_arr_set(r, e->key, e->val); }
+    phpn_arr_took_refs(r, a);
     *ref = phpn_arr_value(r);
     return phpn_int(r->count);
 }

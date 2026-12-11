@@ -111,6 +111,26 @@ The second round (each has a differential test in `tests/cases/83_*.php`):
   conversion, `var_dump`, `var_export`, `json_encode` and `serialize` as in PHP.
 - **Recursion**: `var_dump`, `print_r`, `var_export`, `json_encode` and `count(..., COUNT_RECURSIVE)` of recursive
   arrays and objects print `*RECURSION*` or give PHP's warning or error.
+- **Arrays that contain themselves** (`$a[] = &$a`): the sort functions keep the reference, `serialize()` writes
+  `R:` back-references (and `unserialize()` rebuilds references from `R:`), `array_walk_recursive()` throws "Recursion
+  detected", comparisons (`==`, `===`, `<=>`) throw "Nesting level too deep - recursive dependency?".
+- **By-reference functions called by name**: `$f = 'sort'; $f($a)` and `$g($x)` for a user function `g(&$x)` pass the
+  variable by reference.
+- **Typed properties**: `++`/`--` and compound assignments (`+=`, `*=`, ...) check the property's type (`TypeError`
+  "Cannot increment property A::$i of type int past its maximal value", "Cannot assign float to property ..."), also
+  on static properties; an int default of a `float` property is a float; a typed static property without a default is
+  uninitialized until assigned ("Typed static property A::$s must not be accessed before initialization", `isset()` /
+  `??` see it as unset, `$r = &A::$s` gives "Cannot access uninitialized non-nullable property ... by reference").
+- **Property reads with magic methods**: operands such as `$a->x + $b->y` and `[$a->k => $b->v]` are read left to
+  right (their `__get` calls run in that order); `isset()`, `empty()` and `??` on a missing property call `__isset`
+  first and `__get` only when it returns true; the `__get` / `__set` recursion guards of a lazy proxy and its real
+  instance are shared, and a proxy whose real instance has no such property runs its own magic method.
+- **Static variables with any initializer** (PHP 8.3): `static $x = f();` runs the initializer when the statement is
+  first reached.
+- **Generators with by-reference parameters**: `function g(&$x) { ... yield ... }` changes the caller's variable,
+  array element or property as it runs, also after the function that called it returned.
+- **`ReflectionProperty::__toString()`**, `array_walk()` over an object (PHP's deprecation, by reference),
+  `array_splice()` with an object as the replacement, `foreach` by reference over a lazy object.
 - **Builtins called by name**: a builtin called through a string, `call_user_func()` or as a callback with too few
   arguments throws `ArgumentCountError` ("strlen() expects exactly 1 argument, 0 given").
 
@@ -118,10 +138,12 @@ The second round (each has a differential test in `tests/cases/83_*.php`):
 
 The largest groups of the remaining failures:
 
-- lazy objects (`ReflectionClass::newLazyGhost()` / `newLazyProxy()`, 228 tests), `spl_autoload_register()`,
-  `class_alias()` and `debug_print_backtrace()`;
-- references inside arrays returned by array functions; references to properties in generators' by-reference
-  parameters and in property hooks;
+- lazy objects (`ReflectionClass::newLazyGhost()` / `newLazyProxy()`: 195 of 228 tests pass; the rest test when
+  destructors run or `debug_zval_dump()`), `spl_autoload_register()`, `class_alias()` and `debug_print_backtrace()`;
+- references inside arrays returned by array functions; yield by reference (`function &g()`); by-reference parameters
+  of generator methods and closures; references to properties in property hooks;
+- compile-time checks of property declarations (an invalid default value or type, an incompatible redeclaration in a
+  subclass) that PHP reports as fatal errors;
 - `var_dump` of closures and object ids that differ from PHP's numbering;
 - the stack frame of a builtin whose own argument check fails before it calls a callback;
 - tests that inspect the engine itself (opcache, GC counts, memory limits, stack limits).

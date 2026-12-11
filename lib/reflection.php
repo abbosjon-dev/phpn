@@ -457,7 +457,42 @@ class ReflectionProperty implements Stringable
 
     public function __toString(): string
     {
-        return "Property [ public \${$this->name} ]\n";
+        foreach (__class_members($this->class)['props'] ?? [] as $row) {
+            if ($row[0] !== $this->name || $row[3] !== $this->class) {
+                continue;
+            }
+            [, $vis, $static, , $type, $readonly, $hasDefault, $default, $setVis, $flags] = $row + [4 => null, false, false, null, 0, 0];
+            // private(set) makes a property final
+            $s = 'Property [ ' . ($setVis === 4 ? 'final ' : '') . [1 => 'public ', 2 => 'protected ', 4 => 'private '][$vis];
+            $s .= [2 => 'protected(set) ', 4 => 'private(set) '][$setVis] ?? '';
+            $s .= ($static ? 'static ' : '') . ($readonly ? 'readonly ' : '') . (($flags & 4) ? 'virtual ' : '');
+            $s .= ($type !== null ? "$type " : '') . '$' . $this->name;
+            if ($hasDefault) {
+                $s .= ' = ' . self::defaultString($default);
+            }
+            if ($flags & 3) {
+                $s .= ' {' . (($flags & 1) ? ' get;' : '') . (($flags & 2) ? ' set;' : '') . ' }';
+            }
+            return "$s ]\n";
+        }
+        return "Property [ <dynamic> public \${$this->name} ]\n";
+    }
+
+    /** a default value as ReflectionProperty::__toString() shows it */
+    private static function defaultString(mixed $v): string
+    {
+        if (is_array($v)) {
+            $list = array_is_list($v);
+            $parts = [];
+            foreach ($v as $k => $x) {
+                $parts[] = ($list ? '' : (is_int($k) ? $k : var_export($k, true)) . ' => ') . self::defaultString($x);
+            }
+            return '[' . implode(', ', $parts) . ']';
+        }
+        if (is_object($v)) {
+            return $v instanceof UnitEnum ? get_class($v) . '::' . $v->name : 'object(' . get_class($v) . ')';
+        }
+        return $v === null ? 'NULL' : var_export($v, true);
     }
 }
 

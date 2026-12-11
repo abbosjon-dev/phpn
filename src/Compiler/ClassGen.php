@@ -471,7 +471,9 @@ trait ClassGen
             }
             $this->staticDecls[$s['cvar']] = "static Value {$s['cvar']};";
             $this->gcRoots[] = $s['cvar'];
-            $val = $s['default'] ? $this->withClassScope($c, fn () => $this->constExpr($s['default'])) : 'PHPN_NULL';
+            // a typed static property without a default value starts uninitialized (phpn_static_init_chk)
+            $val = $s['default'] ? self::floatDefault($s['type'] ?? null, $this->withClassScope($c, fn () => $this->constExpr($s['default'])))
+                : (($s['type'] ?? null) !== null ? '(Value){.t = T_UNDEF}' : 'PHPN_NULL');
             $this->classInit[] = "    {$s['cvar']} = $val;";
         }
 
@@ -508,7 +510,7 @@ trait ClassGen
                 $val = '(Value){.t = T_UNDEF}';
             } elseif ($p['default'] !== null) {
                 $decl = $p['decl'];
-                $val = $this->withClassScope($decl, fn () => $this->constExpr($p['default']));
+                $val = self::floatDefault($p['type'], $this->withClassScope($decl, fn () => $this->constExpr($p['default'])));
             } else {
                 $val = $p['type'] !== null ? '(Value){.t = T_UNDEF}' : 'PHPN_NULL';
             }
@@ -706,6 +708,11 @@ trait ClassGen
         $this->emitParamChecks($m->params, $display, $m);
         $this->setReturnType($m->returnType, $display, $m);
         if (self::containsYield($m->body)) {
+            foreach ($m->params as $p) {
+                if ($p->byRef) { // the caller's variable is not known to outlive the call (functions: prepassRefs)
+                    $this->error('By-reference parameters in generator methods are not supported yet', $p);
+                }
+            }
             $gb = 'gb_' . self::mangle($d = $c->name()) . '_' . self::mangle(strtolower($m->name));
             $vals = array_map(fn ($p) => $this->var($p->name), $m->params);
             $this->emit("return phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', '
@@ -801,7 +808,7 @@ trait ClassGen
         // argument for a by-reference (&) parameter: pass the caller's storage via T_REF
         // ($refPos[-1]: position of a variadic by-reference parameter, it and all the following arguments)
         $argC = function (int $i, A\Expr $x) use ($refPos): string {
-            if ((isset($refPos[$i]) || (isset($refPos[-1]) && $i >= $refPos[-1])) && self::isWritable($x)) {
+            if ((isset($refPos[$i]) || (isset($refPos[-1]) && $i >= $refPos[-1])) && self::isWritable($x) && self::refableArg($x)) {
                 // a property or a static property becomes a reference (a typed property keeps checking the writes)
                 if (($x instanceof A\PropFetch && !$x->nullsafe) || $x instanceof A\StaticPropFetch) {
                     return 'phpn_mkref(' . $this->refSourcePtr($x, $x) . ')';
@@ -836,6 +843,15 @@ trait ClassGen
                 . $this->expr($a->value) . '); ';
         }
         return ['pre' => $pre, 'lead' => $lead, 'argc' => "(int)$arr.a->count", 'argv' => "phpn_args_buf($arr)", 'n' => null];
+    }
+
+    /** an argument that can be passed by reference: not an element of a temporary (`f()[0]` is passed by value) */
+    private static function refableArg(A\Expr $x): bool
+    {
+        while ($x instanceof A\Index) {
+            $x = $x->base;
+        }
+        return $x instanceof A\Variable || $x instanceof A\PropFetch || $x instanceof A\StaticPropFetch;
     }
 
     /** Positions of by-reference parameters by method name (across all classes) */
@@ -1555,10 +1571,37 @@ trait ClassGen
 
     /** Pointer to a static property (Value*): its storage (the box of a static property that is a reference) */
     /** $write: 0 read, 1 assignment, 2 other writes (++, [] =, by reference: "indirect" for set visibility) */
-    private function staticPropPtr(A\StaticPropFetch $e, int $write = 0): string
+    /** the default value of a property of type float (not int): an int default is stored as a float, as in PHP */
+    private static function floatDefault(?string $type, string $val): string
+    {
+        if ($type === null) {
+            return $val;
+        }
+        $parts = array_map(fn ($t) => strtolower(trim($t, " ?()\\")), preg_split('/[|&]/', $type));
+        if (!in_array('float', $parts, true) || in_array('int', $parts, true) || in_array('mixed', $parts, true)) {
+            return $val;
+        }
+        return "({ Value d_ = $val; d_.t == T_INT ? phpn_float((double)d_.i) : d_; })";
+    }
+
+    /** $quiet: for isset() / ?? (an uninitialized typed property stays T_UNDEF) */
+    private function staticPropPtr(A\StaticPropFetch $e, int $write = 0, bool $quiet = false): string
     {
         $p = $this->staticPropRaw($e, $write);
-        return str_starts_with($p, '&') ? "phpn_pslot($p)" : $p;
+        if ($quiet) {
+            return str_starts_with($p, '&') ? "phpn_pslot($p)" : $p;
+        }
+        if (str_starts_with($p, '&')) {
+            $p = "phpn_pslot($p)";
+            [, $type] = $this->staticPropInfo($e, true);
+            $s = is_string($e->class) ? $this->resolveClassName($e->class, $e)?->statics[$e->name] ?? null : null;
+            if ($write === 1 || $type === null || ($s['default'] ?? null) !== null) {
+                return $p; // initialized, or written
+            }
+            return "phpn_static_init_chk($p)";
+        }
+        // a run-time lookup: reads and read-modify-writes of a typed static property need it initialized
+        return $write === 1 ? $p : "phpn_static_init_chk($p)";
     }
 
     /** the slot of a static property itself (Value*), for `&Cls::$s` and `Cls::$s = &$x`: a reference is not followed */
@@ -2070,10 +2113,11 @@ trait ClassGen
         $this->indent = 1;
         $names = [];
         foreach ($params as $i => $p) {
-            if ($p->byRef) {
-                $this->error('By-reference parameters in generators are not supported yet', $p);
-            }
             $names[] = $p->name;
+            if ($p->byRef && !$p->variadic) { // phpn_mkref() of the caller's storage (genFunction)
+                $this->emit('Value *' . $this->bindRefParam($p->name) . " = g_->argv[$i].t == T_REF ? g_->argv[$i].p : &g_->argv[$i];");
+                continue;
+            }
             $this->emit('Value ' . $this->bindLocal($p->name) . " = g_->argv[$i];");
         }
         foreach ($captures as $i => $n) {

@@ -155,6 +155,35 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Fixed
 
+- Arrays that contain themselves through a reference: `serialize()` recursed without end (a crash) and now writes
+  PHP's `R:` back-references, which `unserialize()` turns back into references; `array_walk_recursive()` and
+  comparisons of such arrays throw PHP's errors instead of crashing; sorting (`sort()`, `natcasesort()`, `usort()`,
+  ...), `shuffle()`, `array_multisort()`, `array_shift()`, `array_unshift()` and `array_splice()` keep the references
+  of the array's elements.
+- A by-reference builtin or function called by name (`$f = 'sort'; $f($a);`) got a copy of its argument.
+- Dumps of a reference cycle longer than the recursion guard table are cut with `*RECURSION*` instead of running on.
+- `tests/run.php` and `tools/phpt.php` stop a test program that writes more than 16 MB of output (`--max-output`) or
+  runs too long (`--timeout`), report it as "output limit" / "timeout", cap the size of files a .phpt test writes
+  (`--max-file`) and remove their temporary directories when they end.
+- Typed properties: `++`/`--` past the int range and compound assignments (`$o->i += 1.5`) on a typed property that
+  is not a reference now throw PHP's `TypeError` (also for static properties); an int default of a `float` property
+  is a float; a typed static property without a default is uninitialized ("must not be accessed before
+  initialization") instead of null.
+- Generator functions with by-reference parameters compile (they were a compile error) and keep the caller's
+  variable by reference.
+- `static $x = expr;` with a non-constant initializer (PHP 8.3) compiles and runs the initializer once.
+- Anonymous classes have PHP's whole name (`class@anonymous`, NUL, file, line) in `get_class()`, `::class`,
+  `var_dump()` and error messages.
+- Property reads in one expression (`$a->x + $b->y`) run their `__get` calls left to right; `isset()` / `??` /
+  `empty()` call `__isset` before `__get`; lazy proxies share the magic method guards with their real instance and
+  run their own `__get`/`__set` for properties the real instance lacks; `foreach` by reference and `array_walk()`
+  initialize a lazy object; `array_walk()` over an object gives PHP's deprecation and passes the properties by
+  reference; `array_splice()` takes an object replacement as its properties; `ReflectionProperty::__toString()`.
+  php-src `Zend/tests/lazy_objects`: 177 -> 195 of 228 tests pass.
+- A `for` loop whose function body is generated twice (numeric specialization) lost its condition the second time;
+  an argument passed by reference to a variadic by-value parameter stayed a reference in the array; the eval()
+  interpreter read an AST property that compiled code had made a reference as null.
+
 - Comparing objects with uninitialized typed properties; `__sleep()` naming an uninitialized property (skipped) or a
   missing one (warning).
 - Recursion that uses up the stack of a fiber or a generator throws a catchable `Error` ("Maximum call stack size
