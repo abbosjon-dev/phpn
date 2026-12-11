@@ -1,0 +1,6011 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A compiler that turns PHP code into native programs">
+      
+      
+      
+      
+        <link rel="prev" href="../modules/">
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/logo.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Performance - phpn</title>
+      
+    
+    
+  
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+  
+  <style>
+    .md-header__topic:first-child .md-ellipsis::after {
+      content: "v0.1";
+      margin-left: .5rem; padding: .1rem .4rem; border-radius: .3rem; vertical-align: .1rem;
+      font-size: .6rem; font-weight: 600; letter-spacing: .02em;
+      background: var(--md-primary-bg-color--light); color: var(--md-primary-fg-color);
+      background: color-mix(in srgb, var(--md-primary-bg-color) 85%, transparent);
+    }
+  </style>
+  
+
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/extra.css">
+    
+      <link rel="stylesheet" href="../../assets/playground/playground.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="deep-purple" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#performance" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="phpn" class="md-header__button md-logo" aria-label="phpn" data-md-component="logo">
+      
+  <img src="../../assets/logo.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            phpn
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Performance
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="deep-purple" data-md-color-accent="indigo"  aria-label="Dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="deep-purple" data-md-color-accent="indigo"  aria-label="Light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+          <a href="javascript:void(0)" class="md-search__icon md-icon" title="Share" aria-label="Share" data-clipboard data-clipboard-text="" data-md-component="search-share" tabindex="-1">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9a3 3 0 0 0-3 3 3 3 0 0 0 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.15c-.05.21-.08.43-.08.66 0 1.61 1.31 2.91 2.92 2.91s2.92-1.3 2.92-2.91A2.92 2.92 0 0 0 18 16.08"/></svg>
+          </a>
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/abbosjon-dev/phpn" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    abbosjon-dev/phpn
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="phpn" class="md-nav__button md-logo" aria-label="phpn" data-md-component="logo">
+      
+  <img src="../../assets/logo.svg" alt="logo">
+
+    </a>
+    phpn
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/abbosjon-dev/phpn" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    abbosjon-dev/phpn
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Try it
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Try it
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../playground/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Playground
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../gallery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Examples gallery
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/blog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Example app: blog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation and first program
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install from a release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Commands (CLI)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../project/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project structure
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorials
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Tutorials
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/first-blog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Your first blog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/blog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Blog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/chat/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Chat
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/crud/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Admin panel (make:crud)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Language
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Language
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/php/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    PHP support
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/stdlib/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standard library
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/intl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    intl (without ICU)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/eval-include/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    eval() and dynamic include
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/limitations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/conformance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Conformance (php-src tests)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UI
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    UI
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Templates (.tpl)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/widgets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Widgets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/styles/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Styles
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/state/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State and stores
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/forms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/navigation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Navigation and animation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/gestures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Gestures
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/i18n/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Internationalization (i18n)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/notifications/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Notifications
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/platform-views/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platform views (web view, video, map)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/text-input/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Text input and IME
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/accessibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Accessibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/rtl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Right to left
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/phpn-ui/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Low level (Phpn\Ui)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Network
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Network
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/http/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTTP client
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/queue/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Offline queue
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/sync/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Offline-first sync
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/websocket/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    WebSocket
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/tls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTTPS (TLS)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Server
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    server.php
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/routing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Routing and middleware
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/config/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration (config, .env)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/http-server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTTP server (PHP API)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/database/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Database
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/relations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Relations and eager loading
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/model-features/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Scopes, soft deletes and serialization
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/collections/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Collections
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/pagination/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pagination
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API resources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/query-builder/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Query builder
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/auth/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Authentication and security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/queue-jobs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Background jobs (queue)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/scheduler/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task scheduler
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/broadcasting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Broadcasting (real-time events)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/push/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Push notifications
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/mail/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mail
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Platforms
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/linux/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Linux
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/android/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Android
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/windows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Windows
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/macos/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    macOS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/ios/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    iOS (experimental)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/web/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Web (WebAssembly)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platform-screenshots/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Screenshots (every platform)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deploy
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Deploy
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Servers (Docker, systemd, SSH)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/playground/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The playground service
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/stores/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    App stores and desktop packages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/updates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Automatic updates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tools
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Tools
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/hot-reload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Hot reload
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/testing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/errors/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Errors and stack traces
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/packages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Packages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/editor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Editor and CI
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/lsp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Language server
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/debugging/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Debugging
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/profiling/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Profiling and doctor
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/playground/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Playground service
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_12" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_12" id="__nav_12_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Internals
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Internals
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../runtime/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Runtime
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../modules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Modules
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#running-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running it
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#programs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Programs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#engines" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Engines
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#method" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Method
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#machine" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Machine
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#results" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Results
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Results">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#previous-run-php-836" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Previous run: PHP 8.3.6
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#profiling-round-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Profiling round (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#string-regex-and-json-work-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        String, regex and JSON work (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#second-performance-round-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Second performance round (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#webassembly-without-asyncify-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        WebAssembly without ASYNCIFY (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#third-performance-round-gc-pauses-regex-webassembly-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Third performance round: GC pauses, regex, WebAssembly (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#incremental-gc-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Incremental GC (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#generational-gc-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Generational GC (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#size-and-interpreter-speed-round-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Size and interpreter speed round (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#interpreter-round-generators-and-call-arguments-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Interpreter round: generators and call arguments (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#interpreter-round-arrays-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Interpreter round: arrays (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#binary-size" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Binary size
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#performance-regression-check-in-ci" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Performance regression check in CI
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reading-the-numbers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reading the numbers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#caveats" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Caveats
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fixes-made-while-building-the-suite" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fixes made while building the suite
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Fixes made while building the suite">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#string-regex-and-json-work" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        String, regex and JSON work
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ui-rendering" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        UI rendering
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="UI rendering">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-problem" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The problem
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#what-changed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What changed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#results_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Results
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#checking-the-pixels" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Checking the pixels
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#running-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running it
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#programs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Programs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#engines" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Engines
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#method" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Method
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#machine" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Machine
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#results" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Results
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Results">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#previous-run-php-836" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Previous run: PHP 8.3.6
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#profiling-round-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Profiling round (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#string-regex-and-json-work-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        String, regex and JSON work (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#second-performance-round-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Second performance round (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#webassembly-without-asyncify-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        WebAssembly without ASYNCIFY (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#third-performance-round-gc-pauses-regex-webassembly-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Third performance round: GC pauses, regex, WebAssembly (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#incremental-gc-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Incremental GC (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#generational-gc-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Generational GC (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#size-and-interpreter-speed-round-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Size and interpreter speed round (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#interpreter-round-generators-and-call-arguments-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Interpreter round: generators and call arguments (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#interpreter-round-arrays-december-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Interpreter round: arrays (December 2026)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#binary-size" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Binary size
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#performance-regression-check-in-ci" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Performance regression check in CI
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reading-the-numbers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reading the numbers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#caveats" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Caveats
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fixes-made-while-building-the-suite" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fixes made while building the suite
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Fixes made while building the suite">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#string-regex-and-json-work" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        String, regex and JSON work
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ui-rendering" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        UI rendering
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="UI rendering">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-problem" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The problem
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#what-changed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What changed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#results_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Results
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#checking-the-pixels" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Checking the pixels
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="performance">Performance<a class="headerlink" href="#performance" title="Permanent link">&para;</a></h1>
+<p>How fast is a phpn binary compared with running the same file with <code>php</code>? The suite in
+<a href="https://github.com/abbosjon-dev/phpn/tree/main/bench"><code>bench/</code></a> answers this with eleven small programs.
+Short version: phpn is <strong>4.5–5× faster on function calls and numeric loops</strong>, <strong>about 3× faster on objects and
+method calls</strong>, about <strong>1.4–2× faster on arrays, formatting, JSON and an ORM-like workload</strong>, and <strong>about as fast as
+PHP (0.8–1.4×) on code that is mostly string, regex and SQLite work done by builtins and libraries</strong>. Overall
+(geometric mean) phpn -O2 is <strong>2.0× faster than PHP 8.6</strong> and 1.6× faster than PHP 8.6 with the tracing JIT. The
+WebAssembly build is slower than native PHP.</p>
+<p><img alt="Benchmark chart" src="../../screenshots/bench.png" /></p>
+<h2 id="running-it">Running it<a class="headerlink" href="#running-it" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>php<span class="w"> </span>bench/run.php<span class="w">                    </span><span class="c1"># all programs, all engines found, 5 runs each</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>php<span class="w"> </span>bench/run.php<span class="w"> </span>--runs<span class="w"> </span><span class="m">9</span><span class="w"> </span>--chart<span class="w">   </span><span class="c1"># + docs/screenshots/bench.png (needs php-gd)</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>php<span class="w"> </span>bench/run.php<span class="w"> </span>--only<span class="w"> </span>fib,json<span class="w"> </span>--engines<span class="w"> </span>php,phpn-O2
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>php<span class="w"> </span>bench/run.php<span class="w"> </span>--no-wasm<span class="w">          </span><span class="c1"># skip WebAssembly (each wasm build takes 10–20 s)</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>php<span class="w"> </span>bench/run.php<span class="w"> </span>--chart-only<span class="w">       </span><span class="c1"># redraw the chart from bench/results.json</span>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>php<span class="w"> </span>bench/regress.php<span class="w">                </span><span class="c1"># the CI regression check (see below)</span>
+</code></pre></div>
+<p>The runner writes a markdown table to stdout and the raw numbers (every run, build time, binary size)
+to <code>bench/results.json</code>.</p>
+<h2 id="programs">Programs<a class="headerlink" href="#programs" title="Permanent link">&para;</a></h2>
+<p>Each program ends by printing a checksum line. The runner first runs every engine once and compares
+its stdout with <code>php program.php</code>; a mismatch is reported and marked in the table. All results below
+produced identical output on all engines.</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th>What it exercises</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>fib</code></td>
+<td>recursive function calls: <code>fib(32)</code> five times</td>
+</tr>
+<tr>
+<td><code>mandelbrot</code></td>
+<td>nested loops, float arithmetic (600×400, 200 iterations)</td>
+</tr>
+<tr>
+<td><code>strings</code></td>
+<td><code>.=</code> in a loop, <code>explode</code>, <code>strtoupper</code>, <code>str_replace</code>, <code>sprintf</code>, <code>md5</code>, <code>implode</code>, <code>crc32</code></td>
+</tr>
+<tr>
+<td><code>arrays</code></td>
+<td>300k ints: <code>sort</code>, assoc counting, <code>ksort</code>/<code>arsort</code>, <code>array_map</code>/<code>filter</code>/<code>unique</code>, <code>usort</code> with a closure</td>
+</tr>
+<tr>
+<td><code>binary_trees</code></td>
+<td>object allocation and method calls (classic binary-trees, depth 15)</td>
+</tr>
+<tr>
+<td><code>oop</code></td>
+<td>interface dispatch over two classes, getters, property updates, typed parameters, static properties</td>
+</tr>
+<tr>
+<td><code>format</code></td>
+<td><code>number_format</code>, <code>sprintf('%10.3f…')</code>, <code>str_pad</code>, <code>htmlspecialchars</code>, interpolation, <code>$row['key']</code> reads, <code>implode</code> of floats</td>
+</tr>
+<tr>
+<td><code>regex</code></td>
+<td><code>preg_match</code>, <code>preg_match_all</code>, <code>preg_replace</code>, <code>preg_split</code>, <code>preg_replace_callback</code> over a 120k-line log</td>
+</tr>
+<tr>
+<td><code>json</code></td>
+<td><code>json_encode</code> / <code>json_decode</code> (arrays and objects) of 20k records, five rounds</td>
+</tr>
+<tr>
+<td><code>sqlite</code></td>
+<td>PDO + SQLite in memory: 100k prepared inserts in a transaction, aggregates, 50k lookups</td>
+</tr>
+<tr>
+<td><code>orm</code></td>
+<td>ORM-like workload with a large live heap (~200 MB): 20k customer and 80k order objects with line arrays in identity maps, queries with closures (<code>array_filter</code>, <code>usort</code>, <code>array_map</code>), updates over 6 rounds</td>
+</tr>
+<tr>
+<td><code>service</code></td>
+<td>a server-like run: a 150k-product catalog and 30k sessions stay live while 50k short requests build arrays, objects and strings that die at the end of each request (the garbage collector benchmark for the generational mode)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="engines">Engines<a class="headerlink" href="#engines" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Engine</th>
+<th>Command</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PHP</td>
+<td><code>php program.php</code> (CLI, opcache off — the CLI default)</td>
+</tr>
+<tr>
+<td>PHP + JIT</td>
+<td><code>php -d opcache.enable_cli=1 -d opcache.jit=tracing -d opcache.jit_buffer_size=64M program.php</code></td>
+</tr>
+<tr>
+<td>phpn -O2</td>
+<td><code>phpn build program.php -O2</code> (the default level), then <code>./program</code></td>
+</tr>
+<tr>
+<td>phpn -O3</td>
+<td><code>phpn build program.php -O3</code></td>
+</tr>
+<tr>
+<td>phpn wasm</td>
+<td><code>phpn build program.php --target web</code> (<code>-O3</code>, the web default), run with <code>node</code> (<code>PHPN_WEB_NODE=1</code>)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="method">Method<a class="headerlink" href="#method" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Wall time is the <strong>median</strong> of N runs (N = 7 below). Runs are interleaved round-robin across engines
+  (php, jit, O2, O3, wasm, php, jit, …), so background load hits every engine alike.</li>
+<li>Wall time, user+sys CPU time and <strong>peak RSS</strong> are measured per process by
+  <a href="https://github.com/abbosjon-dev/phpn/tree/main/bench/tools/measure.c"><code>bench/tools/measure.c</code></a>
+  (<code>fork</code> + <code>exec</code> + <code>wait4</code> rusage). Startup is included: about 15 ms for <code>php</code>, under 1 ms for a phpn
+  binary, about 20 ms for <code>node</code>.</li>
+<li>Build time is not included in the run time (it is stored in <code>results.json</code>: about 0.5 s per program
+  natively with the runtime objects cached, 2.5 s for the SQLite one, 10–20 s for wasm).</li>
+<li>One warm-up run per engine (the correctness check) is not counted.</li>
+</ul>
+<h2 id="machine">Machine<a class="headerlink" href="#machine" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CPU</td>
+<td>Intel Xeon @ 2.10 GHz, 4 vCPUs (KVM virtual machine, shared with other builds)</td>
+</tr>
+<tr>
+<td>Memory</td>
+<td>15 GB</td>
+</tr>
+<tr>
+<td>OS</td>
+<td>Linux 6.18 x86_64 (Ubuntu 24.04 userland)</td>
+</tr>
+<tr>
+<td>PHP</td>
+<td>8.6.0 NTS CLI built from source (<code>-O2</code>, default flags), OPcache with the tracing JIT</td>
+</tr>
+<tr>
+<td>C compiler</td>
+<td>GCC 13.3.0</td>
+</tr>
+<tr>
+<td>node / emscripten</td>
+<td>node 22.23, emcc 7.0.1</td>
+</tr>
+</tbody>
+</table>
+<h2 id="results">Results<a class="headerlink" href="#results" title="Permanent link">&para;</a></h2>
+<p><code>php bench/run.php --runs 7 --chart</code> with PHP 8.6.0 as the reference (December 2026). Wall time, median of 7 runs
+(ratio vs PHP without JIT; &gt;1 is faster than PHP). The VM was shared with other builds during this run, so the
+milliseconds are higher than in the PHP 8.3 run below; the ratios come from interleaved runs and are what to
+compare:</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th style="text-align: right;">PHP 8.6.0</th>
+<th style="text-align: right;">PHP + JIT</th>
+<th style="text-align: right;">phpn -O2</th>
+<th style="text-align: right;">phpn -O3</th>
+<th style="text-align: right;">phpn wasm (node)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>fib</td>
+<td style="text-align: right;">716 ms</td>
+<td style="text-align: right;">272 ms (2.6×)</td>
+<td style="text-align: right;">154 ms (<strong>4.6×</strong>)</td>
+<td style="text-align: right;">133 ms (5.4×)</td>
+<td style="text-align: right;">502 ms (1.4×)</td>
+</tr>
+<tr>
+<td>mandelbrot</td>
+<td style="text-align: right;">489 ms</td>
+<td style="text-align: right;">344 ms (1.4×)</td>
+<td style="text-align: right;">99 ms (<strong>4.9×</strong>)</td>
+<td style="text-align: right;">108 ms (4.5×)</td>
+<td style="text-align: right;">205 ms (2.4×)</td>
+</tr>
+<tr>
+<td>oop</td>
+<td style="text-align: right;">528 ms</td>
+<td style="text-align: right;">247 ms (2.1×)</td>
+<td style="text-align: right;">170 ms (<strong>3.1×</strong>)</td>
+<td style="text-align: right;">160 ms (3.3×)</td>
+<td style="text-align: right;">657 ms (0.80×)</td>
+</tr>
+<tr>
+<td>binary_trees</td>
+<td style="text-align: right;">989 ms</td>
+<td style="text-align: right;">721 ms (1.4×)</td>
+<td style="text-align: right;">324 ms (<strong>3.1×</strong>)</td>
+<td style="text-align: right;">335 ms (3.0×)</td>
+<td style="text-align: right;">730 ms (1.4×)</td>
+</tr>
+<tr>
+<td>orm</td>
+<td style="text-align: right;">1758 ms</td>
+<td style="text-align: right;">1726 ms (1.0×)</td>
+<td style="text-align: right;">892 ms (<strong>2.0×</strong>)</td>
+<td style="text-align: right;">924 ms (1.9×)</td>
+<td style="text-align: right;">1715 ms (1.0×)</td>
+</tr>
+<tr>
+<td>arrays</td>
+<td style="text-align: right;">575 ms</td>
+<td style="text-align: right;">528 ms (1.1×)</td>
+<td style="text-align: right;">344 ms (<strong>1.7×</strong>)</td>
+<td style="text-align: right;">329 ms (1.7×)</td>
+<td style="text-align: right;">759 ms (0.76×)</td>
+</tr>
+<tr>
+<td>json</td>
+<td style="text-align: right;">583 ms</td>
+<td style="text-align: right;">580 ms (1.0×)</td>
+<td style="text-align: right;">351 ms (<strong>1.7×</strong>)</td>
+<td style="text-align: right;">300 ms (1.9×)</td>
+<td style="text-align: right;">600 ms (0.97×)</td>
+</tr>
+<tr>
+<td>format</td>
+<td style="text-align: right;">374 ms</td>
+<td style="text-align: right;">356 ms (1.1×)</td>
+<td style="text-align: right;">262 ms (<strong>1.4×</strong>)</td>
+<td style="text-align: right;">266 ms (1.4×)</td>
+<td style="text-align: right;">485 ms (0.77×)</td>
+</tr>
+<tr>
+<td>strings</td>
+<td style="text-align: right;">324 ms</td>
+<td style="text-align: right;">268 ms (1.2×)</td>
+<td style="text-align: right;">238 ms (<strong>1.4×</strong>)</td>
+<td style="text-align: right;">246 ms (1.3×)</td>
+<td style="text-align: right;">400 ms (0.81×)</td>
+</tr>
+<tr>
+<td>regex</td>
+<td style="text-align: right;">358 ms</td>
+<td style="text-align: right;">322 ms (1.1×)</td>
+<td style="text-align: right;">317 ms (<strong>1.1×</strong>)</td>
+<td style="text-align: right;">302 ms (1.2×)</td>
+<td style="text-align: right;">1291 ms (0.28×)</td>
+</tr>
+<tr>
+<td>sqlite</td>
+<td style="text-align: right;">458 ms</td>
+<td style="text-align: right;">500 ms (0.92×)</td>
+<td style="text-align: right;">555 ms (<strong>0.83×</strong>)</td>
+<td style="text-align: right;">476 ms (0.96×)</td>
+<td style="text-align: right;">1164 ms (0.39×)</td>
+</tr>
+<tr>
+<td><strong>geometric mean</strong></td>
+<td style="text-align: right;">1.0×</td>
+<td style="text-align: right;"><strong>1.29×</strong></td>
+<td style="text-align: right;"><strong>2.01×</strong></td>
+<td style="text-align: right;"><strong>2.09×</strong></td>
+<td style="text-align: right;"><strong>0.86×</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Peak RSS:</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th style="text-align: right;">PHP 8.6.0</th>
+<th style="text-align: right;">PHP + JIT</th>
+<th style="text-align: right;">phpn -O2</th>
+<th style="text-align: right;">phpn -O3</th>
+<th style="text-align: right;">phpn wasm (node)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>fib</td>
+<td style="text-align: right;">31.4 MB</td>
+<td style="text-align: right;">35.0 MB</td>
+<td style="text-align: right;">3.1 MB</td>
+<td style="text-align: right;">3.1 MB</td>
+<td style="text-align: right;">46.3 MB</td>
+</tr>
+<tr>
+<td>mandelbrot</td>
+<td style="text-align: right;">31.1 MB</td>
+<td style="text-align: right;">35.0 MB</td>
+<td style="text-align: right;">3.1 MB</td>
+<td style="text-align: right;">3.2 MB</td>
+<td style="text-align: right;">47.5 MB</td>
+</tr>
+<tr>
+<td>binary_trees</td>
+<td style="text-align: right;">42.2 MB</td>
+<td style="text-align: right;">46.7 MB</td>
+<td style="text-align: right;">42.8 MB</td>
+<td style="text-align: right;">42.9 MB</td>
+<td style="text-align: right;">101.6 MB</td>
+</tr>
+<tr>
+<td>oop</td>
+<td style="text-align: right;">31.3 MB</td>
+<td style="text-align: right;">35.7 MB</td>
+<td style="text-align: right;">3.6 MB</td>
+<td style="text-align: right;">3.6 MB</td>
+<td style="text-align: right;">50.6 MB</td>
+</tr>
+<tr>
+<td>orm</td>
+<td style="text-align: right;">194.5 MB</td>
+<td style="text-align: right;">198.9 MB</td>
+<td style="text-align: right;">213.1 MB</td>
+<td style="text-align: right;">211.1 MB</td>
+<td style="text-align: right;">285.3 MB</td>
+</tr>
+<tr>
+<td>arrays</td>
+<td style="text-align: right;">67.0 MB</td>
+<td style="text-align: right;">71.3 MB</td>
+<td style="text-align: right;">83.9 MB</td>
+<td style="text-align: right;">84.2 MB</td>
+<td style="text-align: right;">172.9 MB</td>
+</tr>
+<tr>
+<td>format</td>
+<td style="text-align: right;">70.6 MB</td>
+<td style="text-align: right;">74.8 MB</td>
+<td style="text-align: right;">77.2 MB</td>
+<td style="text-align: right;">77.4 MB</td>
+<td style="text-align: right;">141.0 MB</td>
+</tr>
+<tr>
+<td>json</td>
+<td style="text-align: right;">146.6 MB</td>
+<td style="text-align: right;">150.8 MB</td>
+<td style="text-align: right;">197.7 MB</td>
+<td style="text-align: right;">197.1 MB</td>
+<td style="text-align: right;">215.7 MB</td>
+</tr>
+<tr>
+<td>strings</td>
+<td style="text-align: right;">148.0 MB</td>
+<td style="text-align: right;">152.1 MB</td>
+<td style="text-align: right;">102.6 MB</td>
+<td style="text-align: right;">102.8 MB</td>
+<td style="text-align: right;">151.5 MB</td>
+</tr>
+<tr>
+<td>regex</td>
+<td style="text-align: right;">167.2 MB</td>
+<td style="text-align: right;">171.4 MB</td>
+<td style="text-align: right;">216.8 MB</td>
+<td style="text-align: right;">216.9 MB</td>
+<td style="text-align: right;">335.8 MB</td>
+</tr>
+<tr>
+<td>sqlite</td>
+<td style="text-align: right;">34.8 MB</td>
+<td style="text-align: right;">39.0 MB</td>
+<td style="text-align: right;">50.2 MB</td>
+<td style="text-align: right;">50.4 MB</td>
+<td style="text-align: right;">180.1 MB</td>
+</tr>
+</tbody>
+</table>
+<p><code>sqlite</code> is the one program near or below 1× in this run; it was 1.3× in the PHP 8.3 run below and moves the most
+between runs (most of its time is in SQLite itself, the same C code for every engine).</p>
+<h3 id="previous-run-php-836">Previous run: PHP 8.3.6<a class="headerlink" href="#previous-run-php-836" title="Permanent link">&para;</a></h3>
+<p><code>php bench/run.php --runs 7 --chart</code> with PHP 8.3.6 (December 2026, after the second performance round). Wall time, median of 7
+runs (ratio vs PHP without JIT; &gt;1 is faster than PHP):</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th style="text-align: right;">PHP 8.3.6</th>
+<th style="text-align: right;">PHP + JIT</th>
+<th style="text-align: right;">phpn -O2</th>
+<th style="text-align: right;">phpn -O3</th>
+<th style="text-align: right;">phpn wasm (node)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>fib</td>
+<td style="text-align: right;">664 ms</td>
+<td style="text-align: right;">180 ms (3.7×)</td>
+<td style="text-align: right;">98 ms (<strong>6.8×</strong>)</td>
+<td style="text-align: right;">88 ms (7.6×)</td>
+<td style="text-align: right;">365 ms (1.8×)</td>
+</tr>
+<tr>
+<td>mandelbrot</td>
+<td style="text-align: right;">312 ms</td>
+<td style="text-align: right;">159 ms (2.0×)</td>
+<td style="text-align: right;">67 ms (<strong>4.6×</strong>)</td>
+<td style="text-align: right;">69 ms (4.5×)</td>
+<td style="text-align: right;">148 ms (2.1×)</td>
+</tr>
+<tr>
+<td>oop</td>
+<td style="text-align: right;">459 ms</td>
+<td style="text-align: right;">200 ms (2.3×)</td>
+<td style="text-align: right;">118 ms (<strong>3.9×</strong>)</td>
+<td style="text-align: right;">109 ms (4.2×)</td>
+<td style="text-align: right;">501 ms (0.92×)</td>
+</tr>
+<tr>
+<td>binary_trees</td>
+<td style="text-align: right;">649 ms</td>
+<td style="text-align: right;">556 ms (1.2×)</td>
+<td style="text-align: right;">209 ms (<strong>3.1×</strong>)</td>
+<td style="text-align: right;">208 ms (3.1×)</td>
+<td style="text-align: right;">661 ms (0.98×)</td>
+</tr>
+<tr>
+<td>arrays</td>
+<td style="text-align: right;">457 ms</td>
+<td style="text-align: right;">402 ms (1.1×)</td>
+<td style="text-align: right;">248 ms (<strong>1.8×</strong>)</td>
+<td style="text-align: right;">236 ms (1.9×)</td>
+<td style="text-align: right;">607 ms (0.75×)</td>
+</tr>
+<tr>
+<td>json</td>
+<td style="text-align: right;">393 ms</td>
+<td style="text-align: right;">379 ms (1.0×)</td>
+<td style="text-align: right;">261 ms (<strong>1.5×</strong>)</td>
+<td style="text-align: right;">249 ms (1.6×)</td>
+<td style="text-align: right;">444 ms (0.89×)</td>
+</tr>
+<tr>
+<td>format</td>
+<td style="text-align: right;">268 ms</td>
+<td style="text-align: right;">243 ms (1.1×)</td>
+<td style="text-align: right;">191 ms (<strong>1.4×</strong>)</td>
+<td style="text-align: right;">181 ms (1.5×)</td>
+<td style="text-align: right;">337 ms (0.80×)</td>
+</tr>
+<tr>
+<td>sqlite</td>
+<td style="text-align: right;">379 ms</td>
+<td style="text-align: right;">337 ms (1.1×)</td>
+<td style="text-align: right;">301 ms (<strong>1.3×</strong>)</td>
+<td style="text-align: right;">290 ms (1.3×)</td>
+<td style="text-align: right;">1093 ms (0.35×)</td>
+</tr>
+<tr>
+<td>regex</td>
+<td style="text-align: right;">291 ms</td>
+<td style="text-align: right;">253 ms (1.1×)</td>
+<td style="text-align: right;">247 ms (<strong>1.2×</strong>)</td>
+<td style="text-align: right;">248 ms (1.2×)</td>
+<td style="text-align: right;">1135 ms (0.26×)</td>
+</tr>
+<tr>
+<td>strings</td>
+<td style="text-align: right;">214 ms</td>
+<td style="text-align: right;">210 ms (1.0×)</td>
+<td style="text-align: right;">181 ms (<strong>1.2×</strong>)</td>
+<td style="text-align: right;">170 ms (1.3×)</td>
+<td style="text-align: right;">341 ms (0.63×)</td>
+</tr>
+<tr>
+<td><strong>geometric mean</strong></td>
+<td style="text-align: right;">1.0×</td>
+<td style="text-align: right;"><strong>1.42×</strong></td>
+<td style="text-align: right;"><strong>2.19×</strong></td>
+<td style="text-align: right;"><strong>2.29×</strong></td>
+<td style="text-align: right;"><strong>0.79×</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Peak RSS:</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th style="text-align: right;">PHP 8.3.6</th>
+<th style="text-align: right;">PHP + JIT</th>
+<th style="text-align: right;">phpn -O2</th>
+<th style="text-align: right;">phpn -O3</th>
+<th style="text-align: right;">phpn wasm (node)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>fib</td>
+<td style="text-align: right;">31.8 MB</td>
+<td style="text-align: right;">35.2 MB</td>
+<td style="text-align: right;">3.1 MB</td>
+<td style="text-align: right;">3.2 MB</td>
+<td style="text-align: right;">46.2 MB</td>
+</tr>
+<tr>
+<td>mandelbrot</td>
+<td style="text-align: right;">31.7 MB</td>
+<td style="text-align: right;">35.1 MB</td>
+<td style="text-align: right;">3.0 MB</td>
+<td style="text-align: right;">3.1 MB</td>
+<td style="text-align: right;">47.1 MB</td>
+</tr>
+<tr>
+<td>binary_trees</td>
+<td style="text-align: right;">43.7 MB</td>
+<td style="text-align: right;">47.2 MB</td>
+<td style="text-align: right;">42.5 MB</td>
+<td style="text-align: right;">42.7 MB</td>
+<td style="text-align: right;">99.9 MB</td>
+</tr>
+<tr>
+<td>oop</td>
+<td style="text-align: right;">32.1 MB</td>
+<td style="text-align: right;">35.6 MB</td>
+<td style="text-align: right;">3.6 MB</td>
+<td style="text-align: right;">3.7 MB</td>
+<td style="text-align: right;">50.7 MB</td>
+</tr>
+<tr>
+<td>arrays</td>
+<td style="text-align: right;">67.8 MB</td>
+<td style="text-align: right;">71.4 MB</td>
+<td style="text-align: right;">83.6 MB</td>
+<td style="text-align: right;">84.1 MB</td>
+<td style="text-align: right;">176.3 MB</td>
+</tr>
+<tr>
+<td>format</td>
+<td style="text-align: right;">72.1 MB</td>
+<td style="text-align: right;">75.6 MB</td>
+<td style="text-align: right;">78.6 MB</td>
+<td style="text-align: right;">78.7 MB</td>
+<td style="text-align: right;">140.3 MB</td>
+</tr>
+<tr>
+<td>json</td>
+<td style="text-align: right;">147.7 MB</td>
+<td style="text-align: right;">151.3 MB</td>
+<td style="text-align: right;">196.2 MB</td>
+<td style="text-align: right;">196.2 MB</td>
+<td style="text-align: right;">215.5 MB</td>
+</tr>
+<tr>
+<td>strings</td>
+<td style="text-align: right;">148.8 MB</td>
+<td style="text-align: right;">152.3 MB</td>
+<td style="text-align: right;">102.1 MB</td>
+<td style="text-align: right;">102.1 MB</td>
+<td style="text-align: right;">149.7 MB</td>
+</tr>
+<tr>
+<td>regex</td>
+<td style="text-align: right;">168.1 MB</td>
+<td style="text-align: right;">171.4 MB</td>
+<td style="text-align: right;">216.4 MB</td>
+<td style="text-align: right;">216.4 MB</td>
+<td style="text-align: right;">357.8 MB</td>
+</tr>
+<tr>
+<td>sqlite</td>
+<td style="text-align: right;">35.9 MB</td>
+<td style="text-align: right;">39.1 MB</td>
+<td style="text-align: right;">50.2 MB</td>
+<td style="text-align: right;">50.3 MB</td>
+<td style="text-align: right;">194.4 MB</td>
+</tr>
+</tbody>
+</table>
+<p>The previous run (first profiling round) had phpn -O2 at 2.00× and wasm at 0.79× in geometric mean. Several
+programs that were not touched in this round (<code>fib</code>, <code>oop</code>, <code>regex</code>) moved by 10–35% between the two runs: the VM
+was shared with other heavy jobs, so the before → after numbers of <a href="#second-performance-round-december-2026">the second round</a>
+come from interleaved A/B runs and instruction counts, not from comparing these tables.</p>
+<p>Single numbers move by ±5–10% between runs on this shared VM (PHP's own <code>strings</code> time went 173 → 197 ms between
+two runs an hour apart); compare ratios measured in the same run rather than milliseconds across runs.</p>
+<h3 id="profiling-round-december-2026">Profiling round (December 2026)<a class="headerlink" href="#profiling-round-december-2026" title="Permanent link">&para;</a></h3>
+<p>The slowest programs relative to PHP were profiled (<code>phpn profile</code> for the PHP-level picture, callgrind on the
+<code>-O2</code> binaries for the runtime). Two programs were added to the suite because the eight existing ones did not cover
+what real code spends its time on: <code>oop</code> (method calls through an interface, property access, typed parameters) and
+<code>format</code> (number formatting and keyed row arrays, as in any report or HTML page). <code>format</code> was 1.7× <strong>slower</strong>
+than PHP.</p>
+<p>Before → after for phpn -O2, both measured in back-to-back runs of the same suite (<code>--runs 7</code>; the "before" run
+used the previous commit with the two new programs copied in):</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th style="text-align: right;">phpn -O2 before</th>
+<th style="text-align: right;">after</th>
+<th style="text-align: right;">vs PHP before</th>
+<th style="text-align: right;">vs PHP after</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>format</td>
+<td style="text-align: right;">382 ms</td>
+<td style="text-align: right;">168 ms</td>
+<td style="text-align: right;">0.61×</td>
+<td style="text-align: right;"><strong>1.39×</strong></td>
+</tr>
+<tr>
+<td>oop</td>
+<td style="text-align: right;">205 ms</td>
+<td style="text-align: right;">106 ms</td>
+<td style="text-align: right;">1.64×</td>
+<td style="text-align: right;"><strong>3.16×</strong></td>
+</tr>
+<tr>
+<td>binary_trees</td>
+<td style="text-align: right;">267 ms</td>
+<td style="text-align: right;">164 ms</td>
+<td style="text-align: right;">2.39×</td>
+<td style="text-align: right;"><strong>3.85×</strong></td>
+</tr>
+<tr>
+<td>arrays</td>
+<td style="text-align: right;">261 ms</td>
+<td style="text-align: right;">210 ms</td>
+<td style="text-align: right;">1.50×</td>
+<td style="text-align: right;"><strong>1.82×</strong></td>
+</tr>
+<tr>
+<td>fib</td>
+<td style="text-align: right;">100 ms</td>
+<td style="text-align: right;">92 ms</td>
+<td style="text-align: right;">4.56×</td>
+<td style="text-align: right;">4.99×</td>
+</tr>
+<tr>
+<td>json</td>
+<td style="text-align: right;">245 ms</td>
+<td style="text-align: right;">261 ms</td>
+<td style="text-align: right;">1.39×</td>
+<td style="text-align: right;">1.32×</td>
+</tr>
+<tr>
+<td>strings</td>
+<td style="text-align: right;">157 ms</td>
+<td style="text-align: right;">170 ms</td>
+<td style="text-align: right;">1.10×</td>
+<td style="text-align: right;">1.16×</td>
+</tr>
+<tr>
+<td>mandelbrot</td>
+<td style="text-align: right;">65 ms</td>
+<td style="text-align: right;">67 ms</td>
+<td style="text-align: right;">4.54×</td>
+<td style="text-align: right;">4.49×</td>
+</tr>
+<tr>
+<td>regex</td>
+<td style="text-align: right;">226 ms</td>
+<td style="text-align: right;">227 ms</td>
+<td style="text-align: right;">1.00×</td>
+<td style="text-align: right;">1.01×</td>
+</tr>
+<tr>
+<td>sqlite</td>
+<td style="text-align: right;">277 ms</td>
+<td style="text-align: right;">273 ms</td>
+<td style="text-align: right;">0.99×</td>
+<td style="text-align: right;">0.98×</td>
+</tr>
+<tr>
+<td><strong>geometric mean</strong></td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;"><strong>1.60×</strong></td>
+<td style="text-align: right;"><strong>2.00×</strong></td>
+</tr>
+</tbody>
+</table>
+<p><code>json</code>, <code>strings</code>, <code>mandelbrot</code>, <code>regex</code> and <code>sqlite</code> did not change: an interleaved A/B of the old and new binaries
+(7 runs each, CPU time) gave <code>json</code> 242 → 239 ms, <code>strings</code> 154 → 155 ms, <code>mandelbrot</code> 64 → 65 ms; the differences
+in the table are machine noise.</p>
+<p>What the profiles showed and what changed:</p>
+<table>
+<thead>
+<tr>
+<th>Hot spot (callgrind share)</th>
+<th>Change</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>format</code>: 51% in glibc <code>printf_fp</code>/<code>strtod</code> multi-precision code, called by <code>number_format</code>, <code>round()</code>, <code>sprintf('%.3f')</code> and float-to-string</td>
+<td><strong>Exact decimal formatting with 128-bit integers.</strong> A double is m·2^q, so x·10^s = m·5^s·2^(q+s) is an exact integer product and shift; rounding it (ties to even) gives exactly the digits of <code>printf("%.*f")</code> / <code>"%.*e"</code>, and n/10^k for n ≤ 2^53, k ≤ 22 is exactly what <code>strtod</code> returns. Used by <code>sprintf</code> <code>%f</code>/<code>%F</code>, <code>number_format</code>, <code>round()</code> and the shortest round-trip float conversion; out-of-range values fall back to <code>snprintf</code>/<code>strtod</code>. Checked identical to glibc on 5M random doubles × 25 precisions (random bits, prices, ties such as <code>x.125</code>/<code>x.005</code>, values next to powers of ten).</td>
+<td><code>runtime/phpn.c</code></td>
+</tr>
+<tr>
+<td><code>round()</code> / <code>number_format()</code> pre-rounded with two <code>snprintf("%.15e")</code> + <code>strtod</code>, and disagreed with PHP on values like <code>round(9.995, 2)</code> (PHP: 10, phpn: 9.99)</td>
+<td><strong>PHP's own <code>_php_math_round</code> algorithm</strong> (pre-rounding to 15 significant digits only when the value has more digits than a double guarantees), with no string conversion. Compared with PHP's <code>round()</code> on 400k random values and places −4…6: identical. <code>number_format</code> builds its result in one buffer instead of one string per digit.</td>
+<td><code>runtime/builtins.c</code></td>
+</tr>
+<tr>
+<td><code>format</code>, <code>oop</code>: <code>$row['price']</code> normalized the key (is it <code>"123"</code>?) and hashed it on every access</td>
+<td><strong>Constant string keys</strong>: the compiler hashes each literal key once at startup (<code>KH[]</code> next to the string constants <code>K[]</code>) and emits <code>phpn_dim_get_k</code> / <code>phpn_dim_w_k</code> / <code>phpn_isset_dim_k</code> / <code>phpn_lit_set_k</code>, which probe the hash table directly and compare the key by pointer first. Integer-like literals (<code>'12'</code>) keep the generic path.</td>
+<td><code>src/Compiler/CodeGen.php</code>, <code>runtime/phpn.h</code></td>
+</tr>
+<tr>
+<td>all hash arrays: FNV-1a (one multiply per byte)</td>
+<td>String keys hashed 8 bytes per step with a final avalanche. Iteration order is the insertion order and never depended on the hash.</td>
+<td><code>runtime/phpn.c</code></td>
+</tr>
+<tr>
+<td><code>oop</code>: 33% in <code>strncasecmp</code>, <code>resolve_method</code>, <code>phpn_method_call</code> — the call site <code>$s-&gt;area()</code> alternates between <code>Circle</code> and <code>Rect</code>, and the one-entry inline cache missed every time</td>
+<td><strong>Polymorphic inline caches</strong> (4 classes per call site, for methods and properties) and an inline fast path in the generated code: a cached instance method is called directly, a cached property slot is read directly. Method lookup compares the first letter before <code>strlen</code> + <code>strncasecmp</code>.</td>
+<td><code>runtime/phpn.h</code>, <code>runtime/object.c</code></td>
+</tr>
+<tr>
+<td><code>oop</code>, <code>binary_trees</code>: every object parameter/return type (<code>Shape $s</code>, <code>?Node</code>, <code>static</code>) went through the generic type check (class and interface walk)</td>
+<td>An object of exactly the declared class passes inline; other positive object checks are remembered in a small cache keyed by (type, class) — the answer depends only on the class. <code>phpn_argc_check</code> and <code>===</code> got inline fast paths; <code>$x === null</code> is one compare.</td>
+<td><code>runtime/phpn.h</code>, <code>runtime/types.c</code></td>
+</tr>
+<tr>
+<td><code>binary_trees</code>: <code>new</code> checked enum/trait/interface/abstract and walked the parents for <code>Throwable</code> on every allocation</td>
+<td>Checked once per class (flags <code>CLS_NEW_CHECKED</code>, <code>CLS_THROWABLE</code>).</td>
+<td><code>runtime/object.c</code></td>
+</tr>
+<tr>
+<td><code>arrays</code>: <code>sort()</code> of 300k ints called the generic comparator through a pointer for each of the ~5M comparisons</td>
+<td>The merge sort has an int-only variant with the comparison inlined (same algorithm and tie rule, so the same order; also skips the merge when two halves are already in order). <code>usort</code> reads an int callback result without <code>phpn_to_int</code>; <code>array_unique</code> uses an int value as its key without the string round trip.</td>
+<td><code>runtime/builtins.c</code></td>
+</tr>
+<tr>
+<td><code>format</code>: <code>htmlspecialchars</code> appended byte by byte; <code>sprintf('%x')</code> called <code>snprintf</code></td>
+<td>Runs of plain ASCII are copied at once (a string with nothing to escape is returned as is); <code>%x</code>/<code>%X</code>/<code>%o</code>/<code>%u</code> are formatted directly.</td>
+<td><code>runtime/stdlib.c</code>, <code>runtime/builtins.c</code></td>
+</tr>
+</tbody>
+</table>
+<p>Two differences from PHP found on the way were fixed: <code>round()</code>/<code>number_format()</code> on values such as 9.995 or 8.325
+(pre-rounding, above) and <code>sprintf('%f', -0.0)</code>, which PHP prints without the sign. New tests
+<code>72_float_formatting</code> (formatting and rounding across ties, carries, signs and the fallback limits) and
+<code>73_fast_paths</code> (constant keys incl. <code>'12'</code>, copy-on-write, <code>ArrayAccess</code>; polymorphic call sites with more classes
+than cache entries, <code>__call</code>, private method precedence; object type errors; <code>===</code> on every type pair; int and
+mixed sorts; <code>array_unique</code>) cover the new paths.</p>
+<p>What did not change: <code>regex</code>, <code>json</code>, <code>strings</code> and <code>sqlite</code> spend their time in PCRE2, SQLite, the allocator and
+the GC (callgrind: <code>sqlite3VdbeExec</code> 37% of <code>sqlite</code>, <code>pcre2_jit_match</code> and JIT code ~35% of <code>regex</code>, GC marking
+9–17% of the others), so compiling the PHP around them better gains little there.</p>
+<h3 id="string-regex-and-json-work-december-2026">String, regex and JSON work (December 2026)<a class="headerlink" href="#string-regex-and-json-work-december-2026" title="Permanent link">&para;</a></h3>
+<p>Before → after for phpn -O2, from the previous <code>results.json</code> and this one (CPU-time ratios are less
+noisy than wall time on this VM):</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th style="text-align: right;">phpn wall</th>
+<th style="text-align: right;">ratio vs PHP (wall)</th>
+<th style="text-align: right;">ratio vs PHP (CPU)</th>
+<th style="text-align: right;">phpn peak RSS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>strings</td>
+<td style="text-align: right;">258 → 215 ms</td>
+<td style="text-align: right;">0.87× → 1.1×</td>
+<td style="text-align: right;">0.87× → 1.09×</td>
+<td style="text-align: right;">181 → 130 MB</td>
+</tr>
+<tr>
+<td>regex</td>
+<td style="text-align: right;">412 → 282 ms</td>
+<td style="text-align: right;">0.69× → 0.97×</td>
+<td style="text-align: right;">0.69× → 0.96×</td>
+<td style="text-align: right;">301 → 210 MB</td>
+</tr>
+<tr>
+<td>json</td>
+<td style="text-align: right;">555 → 358 ms</td>
+<td style="text-align: right;">0.68× → 1.3×</td>
+<td style="text-align: right;">0.69× → 1.41×</td>
+<td style="text-align: right;">330 → 195 MB</td>
+</tr>
+</tbody>
+</table>
+<h3 id="second-performance-round-december-2026">Second performance round (December 2026)<a class="headerlink" href="#second-performance-round-december-2026" title="Permanent link">&para;</a></h3>
+<p>Targets: the programs that barely beat PHP (<code>json</code> 1.32×, <code>strings</code> 1.16×, <code>regex</code> 1.01×, <code>sqlite</code> 0.98×) and the
+wasm build. Because single runs on this shared VM moved by ±20% (see above), each change was checked with
+<strong>instruction counts</strong> (callgrind, deterministic) and <strong>interleaved A/B runs</strong> of the old and new binaries
+(11 runs each, median CPU time, PHP in the same loop):</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th style="text-align: right;">Ir before</th>
+<th style="text-align: right;">Ir after</th>
+<th style="text-align: right;">phpn CPU before → after</th>
+<th style="text-align: right;">PHP CPU (same run)</th>
+<th style="text-align: right;">ratio vs PHP before → after</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>json</td>
+<td style="text-align: right;">2.69 G</td>
+<td style="text-align: right;">1.83 G (−32%)</td>
+<td style="text-align: right;">295 → 258 ms</td>
+<td style="text-align: right;">434 ms</td>
+<td style="text-align: right;">1.47× → <strong>1.68×</strong></td>
+</tr>
+<tr>
+<td>strings</td>
+<td style="text-align: right;">1.44 G</td>
+<td style="text-align: right;">1.25 G (−13%)</td>
+<td style="text-align: right;">187 → 160 ms</td>
+<td style="text-align: right;">209 ms</td>
+<td style="text-align: right;">1.12× → <strong>1.31×</strong></td>
+</tr>
+<tr>
+<td>sqlite</td>
+<td style="text-align: right;">3.84 G</td>
+<td style="text-align: right;">3.72 G (−3%)</td>
+<td style="text-align: right;">299 → 304 ms</td>
+<td style="text-align: right;">291 ms</td>
+<td style="text-align: right;">0.97× → 0.96× (noise)</td>
+</tr>
+<tr>
+<td>regex</td>
+<td style="text-align: right;">2.34 G</td>
+<td style="text-align: right;">2.33 G (0%)</td>
+<td style="text-align: right;">253 → 278 ms</td>
+<td style="text-align: right;">283 ms</td>
+<td style="text-align: right;">1.12× → 1.02× (noise)</td>
+</tr>
+</tbody>
+</table>
+<p><code>bench/regress.php</code> (CPU-time speed-up over PHP, median of 5): json 1.29× → 1.58×, strings 1.13× → 1.16–1.26×,
+regex 1.01×, the other programs unchanged within noise.</p>
+<p>What changed:</p>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Change</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>json_encode</code></td>
+<td>Rewritten around one growable output buffer (no intermediate strings, no per-token append calls). Strings are scanned 8 bytes at a time (SWAR test for <code>"</code>, <code>\</code>, <code>/</code>, control bytes and bytes ≥ 0x80) and plain runs are copied at once; object keys of the same layout hit a 64-entry cache of their escaped form (with the <code>":"</code>). Floats are written by the shortest round-trip formatter straight into the buffer; short results are trimmed to an exact-size copy.</td>
+<td><code>runtime/json.c</code></td>
+</tr>
+<tr>
+<td><code>json_decode</code></td>
+<td>One-pass recursive-descent parser over the input (no token copies): strings without escapes are validated with a SWAR pass and copied once; object keys are predicted (the next key of the previous object with the same shape) or interned in a 128-slot table with their hash precomputed, and members are inserted straight into a hash table created with the final size; arrays are created packed with their final size; integers up to 18 digits and simple decimals are parsed without <code>strtod</code>.</td>
+<td><code>runtime/json.c</code></td>
+</tr>
+<tr>
+<td>JSON semantics</td>
+<td>The rewrite follows PHP's ext/json exactly (it replaced code that handled a subset): every <code>JSON_*</code> flag of PHP 8.3 (<code>HEX_*</code>, <code>NUMERIC_CHECK</code>, <code>PARTIAL_OUTPUT_ON_ERROR</code>, <code>PRESERVE_ZERO_FRACTION</code>, <code>UNESCAPED_LINE_TERMINATORS</code>, <code>INVALID_UTF8_IGNORE/SUBSTITUTE</code>, <code>BIGINT_AS_STRING</code>, <code>OBJECT_AS_ARRAY</code>, <code>THROW_ON_ERROR</code>), all error codes 1–11 in PHP's precedence (scanner errors before syntax errors, depth errors, recursion, INF/NAN, unsupported types, invalid property names, lone surrogates), <code>JsonSerializable</code>, enums, <code>json_validate</code>.</td>
+<td><code>runtime/json.c</code>, <code>src/Compiler/Builtins.php</code></td>
+</tr>
+<tr>
+<td><code>.=</code> chains</td>
+<td><code>$s .= a . b . c</code> reserves the room for all parts once (integers formatted on the stack) instead of one append per part.</td>
+<td><code>runtime/phpn.c</code></td>
+</tr>
+<tr>
+<td><code>str_replace</code></td>
+<td>Match positions are collected first, then the result is allocated with its exact size and filled in one pass (no doubling buffer). One-byte needles go straight to <code>memchr</code>.</td>
+<td><code>runtime/builtins.c</code></td>
+</tr>
+<tr>
+<td><code>explode</code></td>
+<td>One-byte separators: the pieces are counted with <code>memchr</code> and the array is created with its final size.</td>
+<td><code>runtime/builtins.c</code></td>
+</tr>
+<tr>
+<td><code>implode</code></td>
+<td>Arrays of strings and ints: exact length first, then one allocation and one copy (ints formatted in place).</td>
+<td><code>runtime/builtins.c</code></td>
+</tr>
+<tr>
+<td><code>strtoupper</code> / <code>strtolower</code></td>
+<td>8 bytes per step (SWAR range test); a string with nothing to change is returned as is (strings are immutable; PHP 8 does the same).</td>
+<td><code>runtime/builtins.c</code></td>
+</tr>
+<tr>
+<td>PCRE2</td>
+<td>Already in place: JIT (<code>pcre2_jit_match</code> for non-UTF patterns), a 512-entry compiled-pattern cache plus a last-pattern shortcut, a shared JIT stack. New: <code>preg_replace</code> reuses the pattern's match data instead of creating and freeing one per call; <code>preg_replace_callback</code> keeps a spare one per pattern (a callback that re-enters with the same pattern gets its own); named-group keys are created once per pattern; <code>preg_match_all</code> (PATTERN_ORDER) appends to the group arrays directly instead of looking each one up per match. Subjects were already matched in place (no copy).</td>
+<td><code>runtime/regex.c</code></td>
+</tr>
+<tr>
+<td>SQLite</td>
+<td>Connections are opened with <code>SQLITE_OPEN_NOMUTEX</code> (a connection is only used by the thread that opened it), which removes a mutex lock/unlock pair around every API call (~3% of <code>sqlite</code>'s instructions).</td>
+<td><code>runtime/mod_sqlite.c</code></td>
+</tr>
+</tbody>
+</table>
+<p>Micro-benchmark of the changed builtins (instruction counts, same program built by the previous commit and by this
+one): <code>explode</code> −29%, <code>preg_match_all</code> with named groups −25%, <code>str_replace</code> −21%, <code>implode</code> −18%,
+<code>preg_replace</code> in a loop −11%; the whole program −20%.</p>
+<p>Where the rest of the time goes, and why <code>regex</code> and <code>sqlite</code> did not move: <code>regex</code> spends 35% in PCRE2's JIT code,
+18% in the <code>sprintf</code> calls that build its input, 14% in array inserts (1.3M <code>preg_split</code> pieces) and 6% in the GC;
+<code>sqlite</code> spends 37% in <code>sqlite3VdbeExec</code> (the <code>WHERE cat = ?</code> queries scan the table) and most of the rest in
+SQLite's b-tree code. The GC was left as it is: its 32 MB minimum threshold already keeps collections to 1–4 per
+program, and raising it trades directly against peak RSS, which is already above PHP's for <code>json</code> and <code>regex</code>.</p>
+<p>WebAssembly: the build already uses <code>-O3</code> (clang and wasm-opt) and emscripten's default dlmalloc (the GC takes
+2 MB chunks from it and does its own small-object allocation, so the libc allocator is off the hot path).
+<code>-sMALLOC=mimalloc</code> made the <code>.wasm</code> 8% bigger with no consistent speed-up on <code>json</code>/<code>strings</code> (A/B under node,
+5 runs: json 518 → 664 ms CPU, strings 418 → 342 ms), so it was not adopted. <code>regex</code> stays at about 0.26× PHP in
+wasm because PCRE2 has no JIT there (its interpreter is ~4× slower than the JIT code) and <code>sqlite</code> at about 0.35×
+because SQLite itself runs about 3× slower as wasm; the JSON and string changes carry over (wasm <code>json</code> CPU 583 →
+489 ms).</p>
+<p>Tests: <code>74_json_flags</code> (every flag on strings with all bytes and the Unicode edge cases, numbers, errors and their
+precedence, partial output, depth limits, big ints, <code>JsonSerializable</code>/enums/recursion, invalid UTF-8 with
+IGNORE/SUBSTITUTE, round trips of large documents and long strings) and <code>75_string_regex_fastpaths</code> (case mapping
+of every byte and around the 8-byte steps, <code>str_replace</code>/<code>explode</code>/<code>implode</code> edge cases and big inputs, named
+groups in both match orders, re-entrant <code>preg_replace_callback</code>, empty matches, UTF-8 patterns). Two differences
+from PHP found on the way were fixed: <code>var_export</code> of <code>PHP_INT_MIN</code>, of strings with NUL bytes and of integer-like
+property names; <code>int ** int</code> overflow now follows PHP's algorithm (the float result could differ in the last bit).
+On Windows (mingw), <code>10 ** -n</code> goes through mingw's <code>pow()</code>, whose result can differ from glibc's in the last bit;
+that is a property of the C library, not of phpn's formatting.</p>
+<h3 id="webassembly-without-asyncify-december-2026">WebAssembly without ASYNCIFY (December 2026)<a class="headerlink" href="#webassembly-without-asyncify-december-2026" title="Permanent link">&para;</a></h3>
+<p>None of the benchmark programs can block, so they are now linked without ASYNCIFY (with <code>--spill-pointers</code> for
+the GC and WebAssembly exception handling for <code>setjmp</code>). <code>php bench/run.php --engines php,wasm --runs 5</code>, once with
+<code>PHPN_WEB_ASYNC=asyncify</code> (the former build) and once with the default, wall time (median of 5, node 22):</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th style="text-align: right;">ASYNCIFY</th>
+<th style="text-align: right;">no ASYNCIFY</th>
+<th style="text-align: right;">speed-up</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>fib</td>
+<td style="text-align: right;">438 ms</td>
+<td style="text-align: right;">318 ms</td>
+<td style="text-align: right;">1.38×</td>
+</tr>
+<tr>
+<td>mandelbrot</td>
+<td style="text-align: right;">202 ms</td>
+<td style="text-align: right;">130 ms</td>
+<td style="text-align: right;">1.55×</td>
+</tr>
+<tr>
+<td>binary_trees</td>
+<td style="text-align: right;">998 ms</td>
+<td style="text-align: right;">962 ms</td>
+<td style="text-align: right;">1.04×</td>
+</tr>
+<tr>
+<td>arrays</td>
+<td style="text-align: right;">708 ms</td>
+<td style="text-align: right;">619 ms</td>
+<td style="text-align: right;">1.14×</td>
+</tr>
+<tr>
+<td>sqlite</td>
+<td style="text-align: right;">1214 ms</td>
+<td style="text-align: right;">749 ms</td>
+<td style="text-align: right;">1.62×</td>
+</tr>
+<tr>
+<td>strings</td>
+<td style="text-align: right;">339 ms</td>
+<td style="text-align: right;">289 ms</td>
+<td style="text-align: right;">1.17×</td>
+</tr>
+<tr>
+<td>regex</td>
+<td style="text-align: right;">1380 ms</td>
+<td style="text-align: right;">955 ms</td>
+<td style="text-align: right;">1.44×</td>
+</tr>
+<tr>
+<td>json</td>
+<td style="text-align: right;">657 ms</td>
+<td style="text-align: right;">550 ms</td>
+<td style="text-align: right;">1.19×</td>
+</tr>
+<tr>
+<td><strong>vs PHP (geometric mean)</strong></td>
+<td style="text-align: right;"><strong>0.56×</strong></td>
+<td style="text-align: right;"><strong>0.74×</strong></td>
+<td style="text-align: right;"><strong>1.33×</strong></td>
+</tr>
+</tbody>
+</table>
+<p><code>binary_trees</code> gains least: it is dominated by allocation and collection, and the spilled pointers add stores
+before every call. An unsafe build without ASYNCIFY and without spilling is about 1.8× faster than ASYNCIFY, so the
+spilling gives back part of the gain. Sizes: −3% for the programs, +3% with SQLite (<code>sqlite</code> used to need
+ASYNCIFY because <code>PDOStatement</code> iteration was a generator). Apps that block can use <code>--jspi</code>: 1.07–1.58× (about
+1.28× in geometric mean) over ASYNCIFY on the same programs (node 24, CPU time).</p>
+<p>Binary size: about 400 KB (-O2) / 445 KB (-O3) per program, 590 KB with SQLite; wasm about 780 KB
+with <code>-O3</code> (715 KB with <code>-Oz</code>; + JS glue), 2.9 MB with SQLite.</p>
+<h3 id="third-performance-round-gc-pauses-regex-webassembly-december-2026">Third performance round: GC pauses, regex, WebAssembly (December 2026)<a class="headerlink" href="#third-performance-round-gc-pauses-regex-webassembly-december-2026" title="Permanent link">&para;</a></h3>
+<p><img alt="Before and after: GC pauses, regex, WebAssembly" src="../../screenshots/perf-round3.png" /></p>
+<p>Throughput of the benchmark suite is unchanged: speed-up over PHP in CPU time, geometric mean of the 11 programs,
+2.14× before and 2.08× after (interleaved runs, best of 11, on a busy VM where single programs moved by up to
+±20% between rounds; <code>binary_trees</code> and <code>orm</code>, the two that looked slower, measured the same in longer A/B runs:
+21 runs 227 vs 227 ms and 15 runs 773 vs 823 ms median CPU, and callgrind counts the same instructions).</p>
+<p><strong>GC pauses.</strong> <code>PHPN_GC_STATS=1</code> now also prints the median and 99th percentile pause and the marking time. A new
+program, <code>orm</code>, keeps a large live heap (about 200 MB of objects and arrays) so the pauses are long enough to
+matter. Changes in <code>runtime/gc.c</code>:</p>
+<ul>
+<li><em>Parallel marking</em> (native targets): helper threads mark with their own mark stacks and share work through a
+  pool; big arrays are split into pieces so they spread over the threads (see <a href="../runtime/#memory">Runtime</a>). Heaps
+  under 8 MB and busy machines stay on one thread.</li>
+<li>A prefetch queue in the marking loop.</li>
+</ul>
+<p>Tried and dropped: transparent huge pages for the 2 MB heap chunks (<code>madvise(MADV_HUGEPAGE)</code>). Page faults went
+down 2–5× (<code>orm</code> 56.7k → 11.7k), but the run time did not improve, and some runs of <code>orm</code> spent 0.2–0.5 s more in
+the kernel zeroing huge pages (<code>clear_page_erms</code> under <code>do_huge_pmd_anonymous_page</code> in <code>perf</code>), so the slow runs
+got slower.</p>
+<p>Pause times on the 4-CPU VM while it was otherwise lightly loaded (interleaved runs of the old and new binaries
+with <code>PHPN_GC_STATS=1</code>; the ranges cover several rounds of runs):</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th style="text-align: right;">max pause before → after</th>
+<th style="text-align: right;">p50 pause before → after</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>orm</td>
+<td style="text-align: right;">72–100 → <strong>30–41 ms</strong></td>
+<td style="text-align: right;">17–27 → <strong>8–11 ms</strong></td>
+</tr>
+<tr>
+<td>json</td>
+<td style="text-align: right;">13–19 → <strong>6–7 ms</strong></td>
+<td style="text-align: right;">12 → <strong>5 ms</strong></td>
+</tr>
+<tr>
+<td>regex</td>
+<td style="text-align: right;">11–16 → <strong>7 ms</strong></td>
+<td style="text-align: right;"></td>
+</tr>
+<tr>
+<td>arrays</td>
+<td style="text-align: right;">4–5.5 → <strong>2.7 ms</strong></td>
+<td style="text-align: right;"></td>
+</tr>
+<tr>
+<td>binary_trees</td>
+<td style="text-align: right;">1.7–3.6 → <strong>1.3–1.5 ms</strong></td>
+<td style="text-align: right;"></td>
+</tr>
+<tr>
+<td>format</td>
+<td style="text-align: right;">4.5–9 → about the same</td>
+<td style="text-align: right;"></td>
+</tr>
+</tbody>
+</table>
+<p>The CPU time spent in the collector is the same with 1 or 4 threads (±10%, the noise of this VM), and the
+single-threaded marking executes 1.3% fewer instructions than before (callgrind, <code>orm</code>).</p>
+<p>The gain depends on idle CPUs. With the VM busy (load 4–6 on 4 CPUs from other jobs, median of 7 interleaved runs,
+<code>PHPN_GC_THREADS=4</code> forcing the helpers):</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th style="text-align: right;">max pause: before / after (default) / after, 4 threads</th>
+<th style="text-align: right;">p50 pause: before / after (default) / after, 4 threads</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>orm</td>
+<td style="text-align: right;">79.6 / 81.0 / 83.1 ms</td>
+<td style="text-align: right;">14.7 / 23.4 / 19.7 ms</td>
+</tr>
+<tr>
+<td>json</td>
+<td style="text-align: right;">16.3 / 18.5 / 21.1 ms</td>
+<td style="text-align: right;">12.8 / 13.8 / 17.2 ms</td>
+</tr>
+<tr>
+<td>regex</td>
+<td style="text-align: right;">15.6 / 11.9 / 18.7 ms</td>
+<td style="text-align: right;">2.4 / 2.4 / 3.0 ms</td>
+</tr>
+<tr>
+<td>binary_trees</td>
+<td style="text-align: right;">1.7 / 1.7 / 4.2 ms</td>
+<td style="text-align: right;">1.0 / 1.0 / 1.1 ms</td>
+</tr>
+</tbody>
+</table>
+<p>(the default then still started helpers at that load; it no longer does), and with load 10–15 the helpers made
+the <code>json</code> pauses 1.7× longer: a helper that loses its CPU in the middle of
+the marking holds up the whole round. So the collector only uses helpers when the machine is idle enough: it reads
+<code>/proc/loadavg</code> at each collection, keeps one CPU spare, and stays on one thread when the one-minute load is at
+least the number of CPUs minus one. On a busy machine the pauses are those of the single-threaded collector.
+Incremental or generational collection would cut the pauses further but needs a write barrier; the incremental
+mode below gets one from the MMU instead of the generated code.</p>
+<p><strong>Regex.</strong></p>
+<ul>
+<li>Patterns without capture groups that are a literal or one character class (<code>/GET/</code>, <code>/\d+/</code>, <code>/[a-z_]+/i</code>,
+  <code>/\s/u</code> ...) are matched without PCRE2 (<code>memchr</code>/<code>memcmp</code>, a 256-bit class table).</li>
+<li>With <code>/u</code> the subject is checked for valid UTF-8 once per call and PCRE2 then runs with <code>PCRE2_NO_UTF_CHECK</code>.
+  Before, PCRE2 re-checked the subject from the current offset at every match, so <code>preg_match_all('/\w+/u')</code>
+  and <code>preg_replace</code> over a 400 KB subject were quadratic: 13 s → 6.6 ms (PHP: 4 ms) and 4.0 s → 1.7 ms.</li>
+<li>PCRE2's JIT was already on for every native target (Linux, macOS, Windows, Android); WebAssembly and iOS have
+  none.</li>
+<li>The compiled-pattern cache is 4-way set-associative with 1024 entries and LRU replacement (was 512 entries,
+  one per hash value, so two patterns used in turn whose hashes collided were compiled again on every call).</li>
+<li><code>preg_match('/GET/', $line)</code> in a loop (3M calls): 0.20 → 0.145 s CPU, the same as PHP. A call without
+  <code>$matches</code> no longer builds the match array.</li>
+<li>Fixed on the way (differences from PHP): <code>preg_match</code> with invalid UTF-8 now sets <code>$matches</code> to <code>[]</code>,
+  <code>preg_match_all</code> returns <code>false</code> on a matching error, <code>preg_split</code> returns <code>false</code> and <code>preg_replace</code> <code>null</code>.</li>
+</ul>
+<p><strong>WebAssembly.</strong></p>
+<ul>
+<li>ASYNCIFY builds now also use WebAssembly exception handling for <code>setjmp</code>/<code>longjmp</code> (<code>-sSUPPORT_LONGJMP=wasm</code>;
+  the ASYNCIFY pass of the emscripten in use, 7.0, handles it): a generator with <code>try</code>/<code>yield</code> in a loop runs
+  22% faster (0.206 → 0.160 s CPU), the bench programs built with ASYNCIFY are within noise, and the JS glue
+  loses the <code>invoke_*</code> trampolines. <code>examples/tasks</code>: <code>index.wasm</code> 14,300,528 → 14,243,747 bytes,
+  <code>index.js</code> 71,045 → 69,012 bytes (gzip: 4,399,535 → 4,392,728 and 26,610 → 26,045); <code>WebAssembly.compile</code>
+  time the same within noise. The app was checked in Chrome (load, add a task).</li>
+<li>Tried and not adopted: <code>-flto</code> (+9% <code>.wasm</code>, no measurable speed-up); <code>-sASYNCIFY_REMOVE=["sqlite3*"]</code>
+  (ASYNCIFY build of <code>sqlite</code> 1.5× faster and 15% smaller, but <code>examples/tasks</code>, with its database in a file,
+  then traps at startup). Closure Compiler already minifies the JS of page builds.</li>
+<li>Size: the programs without ASYNCIFY are unchanged (+0.7%, the new regex code). Most of a large app's <code>.wasm</code> is
+  its own compiled PHP: in <code>examples/tasks</code>, 9.6 of the 13.1 MB of code are compiled library methods, SQLite is
+  0.9 MB and the runtime builtins 0.44 MB. Dropping methods whose name is never called anywhere would save only
+  ~0.4 MB (a rough estimate), and the builtins are all reachable through the function table used by dynamic
+  calls (<code>$f()</code>, <code>call_user_func</code>), so neither was done.</li>
+</ul>
+<h3 id="incremental-gc-december-2026">Incremental GC (December 2026)<a class="headerlink" href="#incremental-gc-december-2026" title="Permanent link">&para;</a></h3>
+<p><code>PHPN_GC=incremental</code> (or phpn.json <code>"gc": "incremental"</code>) marks the heap in short steps between allocations,
+with a write barrier made of page protection: the scanned heap is write-protected in 16 KB grains and the first
+store into a grain traps and marks it dirty, so stores cost nothing in the generated code and the conservative
+scanning stays as it is. The design, the knobs and the limits are in <a href="../runtime/#incremental-mode">Runtime: incremental mode</a>.</p>
+<p><img alt="Before and after: incremental GC" src="../../screenshots/gc-incremental.png" /></p>
+<p>Median of 7 interleaved runs of each program and mode (4-CPU VM, load 1–4 from other jobs; <code>PHPN_GC_STATS=1</code>;
+"before" is the runtime before this change, which is also what <code>PHPN_GC=stw</code>, the default, still is):</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th style="text-align: right;">max pause: before / stw / incremental</th>
+<th style="text-align: right;">p99 pause</th>
+<th style="text-align: right;">total GC time</th>
+<th style="text-align: right;">CPU time</th>
+<th style="text-align: right;">peak RSS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>orm</td>
+<td style="text-align: right;">35.1 / 36.4 / <strong>3.0 ms</strong></td>
+<td style="text-align: right;">35.1 → <strong>0.94 ms</strong></td>
+<td style="text-align: right;">71 → 130 ms</td>
+<td style="text-align: right;">0.76 → 0.83 s</td>
+<td style="text-align: right;">211 → 260 MB</td>
+</tr>
+<tr>
+<td>json</td>
+<td style="text-align: right;">7.6 / 7.8 / <strong>1.4 ms</strong></td>
+<td style="text-align: right;">7.6 → <strong>0.59 ms</strong></td>
+<td style="text-align: right;">23 → 51 ms</td>
+<td style="text-align: right;">0.27 → 0.28 s</td>
+<td style="text-align: right;">196 → 220 MB</td>
+</tr>
+<tr>
+<td>strings</td>
+<td style="text-align: right;">4.8 / 4.7 / <strong>0.9 ms</strong></td>
+<td style="text-align: right;">4.8 → <strong>0.90 ms</strong></td>
+<td style="text-align: right;">5.7 → 10.7 ms</td>
+<td style="text-align: right;">0.18 → 0.19 s</td>
+<td style="text-align: right;">102 → 115 MB</td>
+</tr>
+<tr>
+<td>regex</td>
+<td style="text-align: right;">6.1 / 6.7 / 5.8 ms</td>
+<td style="text-align: right;">6.1 → 5.8 ms</td>
+<td style="text-align: right;">11 → 12 ms</td>
+<td style="text-align: right;">0.27 → 0.32 s</td>
+<td style="text-align: right;">217 → 234 MB</td>
+</tr>
+<tr>
+<td>format</td>
+<td style="text-align: right;">3.2 / 3.0 / 3.1 ms</td>
+<td style="text-align: right;">3.2 → 3.1 ms</td>
+<td style="text-align: right;">8.2 → 14.6 ms</td>
+<td style="text-align: right;">0.21 → 0.23 s</td>
+<td style="text-align: right;">78 → 82 MB</td>
+</tr>
+<tr>
+<td>arrays</td>
+<td style="text-align: right;">2.7 / 2.5 / 3.8 ms</td>
+<td style="text-align: right;">2.7 → 3.8 ms</td>
+<td style="text-align: right;">6.8 → 12.4 ms</td>
+<td style="text-align: right;">0.26 → 0.30 s</td>
+<td style="text-align: right;">84 → 139 MB</td>
+</tr>
+<tr>
+<td>binary_trees</td>
+<td style="text-align: right;">1.4 / 1.5 / 1.3 ms</td>
+<td style="text-align: right;">1.4 → 1.3 ms</td>
+<td style="text-align: right;">12.6 → 14.1 ms</td>
+<td style="text-align: right;">0.24 → 0.25 s</td>
+<td style="text-align: right;">43 → 42 MB</td>
+</tr>
+</tbody>
+</table>
+<p>On the run before (load 5–8, so the stop-the-world collector marked on one thread) the same binaries gave
+<code>orm</code> 82 → 3.8 ms, <code>json</code> 18.6 → 1.9 ms, <code>strings</code> 7.2 → 0.7 ms max pause: the incremental pauses do not depend on
+idle CPUs. In <code>orm</code> (200 MB live) a cycle is ~360 steps of at most ~1 ms and a final pause of ~1–3 ms, with ~16k
+barrier traps; the total GC time is higher than with parallel marking but lower than single-threaded marking.</p>
+<p>Where it does not help: programs that allocate a few very large arrays (<code>arrays</code>, <code>regex</code>) must finish the cycle
+before the big block is handed out, so their longest pause stays about the same, and the peak heap grows
+(the cycle runs while the program keeps allocating, and starts early to make up for it). Heaps whose whole
+collection takes less than <code>PHPN_GC_PAUSE</code> (4 ms) are collected stop-the-world after the first cycle, so small
+programs (<code>binary_trees</code>) pay almost nothing. Because the trade-off (pauses vs. 5–25% more peak memory (65% in <code>arrays</code>) and
+up to 2× the GC CPU time) depends on the program, the default stays stop-the-world; servers and UI apps with a
+large live heap are the programs that should turn it on.</p>
+<p>Tried along the way: rescanning whole large arrays in the final pause (10–14 ms finals in <code>arrays</code>/<code>regex</code>:
+replaced by per-grain protection of large blocks); an unbounded step budget after big allocations (12–14 ms
+steps: now capped, with the debt carried to the next steps); deciding incremental vs stop-the-world from the heap
+size (did not predict the pause: replaced by the measured collection time per surviving MB).</p>
+<h3 id="generational-gc-december-2026">Generational GC (December 2026)<a class="headerlink" href="#generational-gc-december-2026" title="Permanent link">&para;</a></h3>
+<p><code>PHPN_GC=generational</code> adds minor collections of the blocks allocated since the last collection (sticky mark bits,
+no moving; the incremental mode's page-protection barrier is the remembered set), and
+<code>PHPN_GC=generational+incremental</code> makes the major collections incremental as well. The design and the knobs are in
+<a href="../runtime/#generational-mode">Runtime: generational mode</a>. <code>php bench/gc_modes.php</code> builds the programs once and
+runs each mode interleaved; <code>tools/gc-modes-chart.py</code> draws the chart from its JSON (<code>bench/gc_modes.json</code>).</p>
+<p><img alt="The four collector modes" src="../../screenshots/gc-generational.png" /></p>
+<p>Median of 5 interleaved runs (4-CPU VM shared with other jobs, load 6–7 during the whole run, so the stop-the-world
+collector marked on fewer threads than it has and every wall-clock pause includes some preemption: the absolute
+numbers are higher than in the incremental section above, the comparison between modes is what holds). Each cell
+is stw / incremental / generational / generational+incremental:</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th style="text-align: right;">max pause (ms)</th>
+<th style="text-align: right;">total GC time (ms)</th>
+<th style="text-align: right;">CPU time (s)</th>
+<th style="text-align: right;">peak RSS (MB)</th>
+<th style="text-align: right;">minor / major (gen+inc)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>service</td>
+<td style="text-align: right;">43.1 / 8.4 / 32.0 / <strong>5.5</strong></td>
+<td style="text-align: right;">181 / 270 / 162 / 167</td>
+<td style="text-align: right;">1.64 / 2.09 / 1.61 / 1.61</td>
+<td style="text-align: right;">295 / 297 / <strong>164</strong> / 208</td>
+<td style="text-align: right;">125 / 4</td>
+</tr>
+<tr>
+<td>orm</td>
+<td style="text-align: right;">199.1 / <strong>11.8</strong> / 197.9 / 68.0</td>
+<td style="text-align: right;">349 / 320 / 579 / 451</td>
+<td style="text-align: right;">0.91 / 1.05 / 1.36 / 1.27</td>
+<td style="text-align: right;">211 / 260 / 253 / 263</td>
+<td style="text-align: right;">6 / 3</td>
+</tr>
+<tr>
+<td>json</td>
+<td style="text-align: right;">38.6 / 8.4 / 43.9 / 8.4</td>
+<td style="text-align: right;">122 / 141 / 152 / 146</td>
+<td style="text-align: right;">0.32 / 0.37 / 0.33 / 0.35</td>
+<td style="text-align: right;">196 / 225 / 176 / 202</td>
+<td style="text-align: right;">8 / 4</td>
+</tr>
+<tr>
+<td>strings</td>
+<td style="text-align: right;">14.4 / <strong>4.5</strong> / 15.5 / 12.0</td>
+<td style="text-align: right;">15 / 24 / 20 / 33</td>
+<td style="text-align: right;">0.24 / 0.25 / 0.20 / 0.22</td>
+<td style="text-align: right;">103 / 115 / 89 / 99</td>
+<td style="text-align: right;">6 / 3</td>
+</tr>
+<tr>
+<td>regex</td>
+<td style="text-align: right;">23.6 / 40.6 / 47.2 / 39.9</td>
+<td style="text-align: right;">32 / 57 / 100 / 81</td>
+<td style="text-align: right;">0.31 / 0.39 / 0.42 / 0.37</td>
+<td style="text-align: right;">217 / 234 / 192 / 193</td>
+<td style="text-align: right;">24 / 3</td>
+</tr>
+<tr>
+<td>format</td>
+<td style="text-align: right;">13.1 / 6.8 / 12.4 / <strong>5.3</strong></td>
+<td style="text-align: right;">31 / 47 / 51 / 32</td>
+<td style="text-align: right;">0.24 / 0.26 / 0.25 / 0.29</td>
+<td style="text-align: right;">77 / 82 / 76 / 77</td>
+<td style="text-align: right;">11 / 3</td>
+</tr>
+<tr>
+<td>arrays</td>
+<td style="text-align: right;">6.8 / 16.8 / 11.8 / <strong>6.3</strong></td>
+<td style="text-align: right;">17 / 31 / 24 / 27</td>
+<td style="text-align: right;">0.34 / 0.40 / 0.35 / 0.35</td>
+<td style="text-align: right;">84 / 139 / 118 / 138</td>
+<td style="text-align: right;">4 / 2</td>
+</tr>
+<tr>
+<td>binary_trees</td>
+<td style="text-align: right;">2.2 / 2.4 / 3.2 / 3.0</td>
+<td style="text-align: right;">22 / 22 / 33 / 55</td>
+<td style="text-align: right;">0.32 / 0.32 / 0.29 / 0.38</td>
+<td style="text-align: right;">43 / 42 / 43 / 44</td>
+<td style="text-align: right;">64 / 7</td>
+</tr>
+</tbody>
+</table>
+<p>What it shows:</p>
+<ul>
+<li><strong>Where generations pay: <code>service</code>.</strong> A big heap that stays and a stream of short-lived request data is the case
+  generations are made for: 125 minor collections of 4 MB promote ~5% of what they see, the old heap is marked in 4
+  major collections, and generational+incremental is the only mode that is better than stop-the-world on
+  every column (longest pause 43 → 5.5 ms, GC time 181 → 167 ms, CPU 1.64 → 1.61 s, peak RSS 295 → 208 MB; plain
+  generational has the smallest heap, 164 MB, but its major collections are still stop-the-world pauses). The
+  incremental mode alone gets the pause down too but at 1.5× the GC time and 1.3× the CPU.</li>
+<li><strong>Where they do not: <code>orm</code>, <code>json</code>, <code>regex</code>.</strong> These build their data and keep it (they promote nearly everything a
+  minor collection sees) and <code>orm</code> then updates objects all over its old heap, so the remembered set is a large part
+  of the heap. The adaptive switch stops the minor collections after two that cost more than they free (<code>orm</code>: 6
+  minor collections in the run), but the ones before it are paid: <code>orm</code> costs 1.3–1.7× the GC time of stop-the-world,
+  and its longest pause in generational+incremental is a minor collection rescanning the remembered set (12–100 ms
+  from run to run under this load), where the incremental mode alone stays at 12 ms. <code>regex</code> allocates a few very
+  large arrays: its pause is the marking of a big young block (no mode splits a single block's marking yet).</li>
+<li><strong><code>arrays</code></strong> (the incremental mode's regression, 2.5 → 3.8 ms on the quiet machine, 6.8 → 16.8 ms here):
+  generational+incremental brings it back to the stop-the-world level (6.3 vs 6.8 ms) because the large sorted
+  arrays are promoted by a minor collection instead of being marked again by every incremental cycle, but not below
+  it: each minor collection marks the newly built large arrays (~9 MB promoted per minor collection) in one pause.
+  The peak RSS stays at the incremental level (138 vs 84 MB).</li>
+<li><strong>Small heaps</strong> (<code>binary_trees</code>, <code>format</code>, <code>strings</code>): the generational modes add 64 or so minor collections and
+  barrier traps to a heap whose full collection already takes 2–15 ms; the total GC time goes up (binary_trees 22 →
+  55 ms in generational+incremental) for no pause gain worth having.</li>
+<li><strong>Size.</strong> The generational code adds 4,992 bytes to a native hello world (2,585,840 → 2,590,832, +0.19%).</li>
+</ul>
+<p>The default therefore stays <code>stw</code>: generational+incremental is a clear win for the server-like program it was built
+for and keeps pauses low on most others, but it costs GC time and CPU on programs that keep what they allocate
+(<code>orm</code> +29%, <code>binary_trees</code> 2.5× the GC time) and memory on <code>arrays</code>. Long-running servers with a big, stable heap and
+short-lived requests should set <code>"gc": "generational+incremental"</code>; batch programs that build one big structure
+are better off with <code>stw</code> (throughput) or <code>incremental</code> (pauses).</p>
+<p>Tried along the way: a remembered set made of whole pages (every minor collection rescanned 12–100 MB in <code>orm</code>:
+replaced by 16 KB grains holding old blocks, then by retiring pages more than 1/4 old from allocation, so the next
+young blocks do not land between protected old ones); a single slow minor collection as the signal to stop the minor
+ones (one preempted pause turned them off for good: now two in a row); predicting a minor collection's pause from
+the size of the remembered set and starting an incremental major collection instead (it added major collections
+in <code>orm</code> without a measurable pause gain under this load, and did nothing for <code>arrays</code>, whose long minor
+collections mark young data, not the remembered set).</p>
+<h3 id="size-and-interpreter-speed-round-december-2026">Size and interpreter speed round (December 2026)<a class="headerlink" href="#size-and-interpreter-speed-round-december-2026" title="Permanent link">&para;</a></h3>
+<p><img alt="Binary size and eval() interpreter speed, before and after" src="../../screenshots/size-speed.png" /></p>
+<p>The size half is described in <a href="#binary-size">Binary size</a> below (hello world 1,000 KB → 222 KB). The speed half
+targeted the two eval() interpreter benchmarks that were behind PHP 8.6, <code>objects</code> and <code>twig</code>
+(<code>bench/interp</code>, <a href="../../language/eval-include/#the-eval-interpreter">eval() interpreter</a>). CPU time in ms, min of 15
+interleaved runs on a quiet 4-CPU VM (<code>bench/size_speed.json</code>; <code>php tools/size-speed-chart.php</code> draws the chart):</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th style="text-align: right;">phpn before</th>
+<th style="text-align: right;">phpn after</th>
+<th style="text-align: right;">PHP 8.6 (no JIT)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>objects</td>
+<td style="text-align: right;">122.9</td>
+<td style="text-align: right;"><strong>90.2</strong></td>
+<td style="text-align: right;">88.8</td>
+</tr>
+<tr>
+<td>twig</td>
+<td style="text-align: right;">354.2</td>
+<td style="text-align: right;"><strong>256.6</strong></td>
+<td style="text-align: right;">216.3</td>
+</tr>
+<tr>
+<td>fib</td>
+<td style="text-align: right;">30.1</td>
+<td style="text-align: right;"><strong>21.4</strong></td>
+<td style="text-align: right;">27.8</td>
+</tr>
+<tr>
+<td>arrays</td>
+<td style="text-align: right;">103.4</td>
+<td style="text-align: right;">102.4</td>
+<td style="text-align: right;">92.9</td>
+</tr>
+<tr>
+<td>loops</td>
+<td style="text-align: right;">28.8</td>
+<td style="text-align: right;">29.1</td>
+<td style="text-align: right;">46.1</td>
+</tr>
+<tr>
+<td>strings</td>
+<td style="text-align: right;">29.9</td>
+<td style="text-align: right;">31.0</td>
+<td style="text-align: right;">60.5</td>
+</tr>
+</tbody>
+</table>
+<p>What changed (perf profiles of the two programs):</p>
+<ul>
+<li><strong>Interpreted calls</strong> (<code>runtime/mod_interp.c</code>): a frame is set up field by field instead of cleared with <code>memset</code>
+  first; parameters of a function without by-reference, variadic or promoted parameters, called with exactly its
+  parameter count, are bound by an inline fast path (<code>vm_params_fast()</code>); parameter names are C strings made at
+  compile time. <code>vm_exec()</code> and <code>vm_invoke()</code> are built without the stack protector (Ubuntu's gcc turns it on by
+  default and it cost ~20% on call-heavy interpreted code).</li>
+<li><strong>Inline caches for static calls and <code>new</code></strong>: the method a <code>Foo::bar()</code> or <code>new Foo</code> site resolves is cached in the
+  site, as instance method calls already were; whether the callee takes arguments by reference is cached too, so the
+  argument preparation is skipped. An interpreted constructor is entered directly instead of through its C trampoline.</li>
+<li><strong>Calls to functions declared later</strong> (<code>foo()</code> before <code>function foo</code> is compiled, the usual case in an eval()'d
+  file) went through the AST walker on every call: they now compile to a late-bound call site resolved on its first
+  run (<code>PK_FUNC</code>). This is the <code>fib</code> gain.</li>
+<li><strong><code>$this-&gt;n++</code></strong> on an untyped int property with a cached slot is incremented in place.</li>
+<li><strong>Generators</strong> (<code>runtime/gen.c</code>): Twig renders by yielding (<code>yield from</code> chains through parent templates and
+  blocks). The stacks of finished generators are kept in a pool of 16 instead of a new 256 KB block per generator
+  (the GC ran 77 times during the twig run, now 6), and a consumer resuming a generator that is inside <code>yield from</code>
+  resumes the innermost delegate directly: two stack switches per value instead of two per level.</li>
+<li><strong>Constant array literals</strong> (<code>src/Compiler/CodeGen.php</code>, compiled code): <code>['html', 'js', 'css']</code> in a function is
+  built the first time it is evaluated and shared after that (its reference count is pinned, so any write
+  separates a copy, nested arrays included). Twig's escaper ran <code>in_array($strategy, [...])</code> on every escaped value.</li>
+<li><strong>Array copy</strong>: copying a hash array with no deleted entries copies its index table instead of rehashing every key.</li>
+<li><code>key_eq()</code> compares string pointers before their bytes (interned keys are usually the same pointer).</li>
+</ul>
+<p><code>objects</code> is now level with PHP 8.6 (90 vs 89 ms; PHP 8.3 takes 94). <code>twig</code> is 1.19× PHP 8.6 (it was 1.64×): what is
+left is the interpreter's dispatch on Twig's compiled template code (~22% in <code>vm_exec</code>), array lookups in
+<code>CoreExtension::getAttribute()</code> and the template context (~10%), and generator switching (~11%). The native
+benchmarks (<code>bench/programs</code>) and the other interpreter programs are unchanged within noise; <code>php bench/regress.php</code>
+passes.</p>
+<h3 id="interpreter-round-generators-and-call-arguments-december-2026">Interpreter round: generators and call arguments (December 2026)<a class="headerlink" href="#interpreter-round-generators-and-call-arguments-december-2026" title="Permanent link">&para;</a></h3>
+<p>A second round on <code>twig</code>, the last interpreter benchmark behind PHP 8.6. CPU time in ms, min of 15 interleaved runs
+(the same VM as above, but a less loaded day: every engine is faster than in the table above):</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th style="text-align: right;">phpn before</th>
+<th style="text-align: right;">phpn after</th>
+<th style="text-align: right;">PHP 8.6 (no JIT)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>twig</td>
+<td style="text-align: right;">191.1</td>
+<td style="text-align: right;"><strong>155.0</strong></td>
+<td style="text-align: right;">163.4</td>
+</tr>
+<tr>
+<td>objects</td>
+<td style="text-align: right;">74.5</td>
+<td style="text-align: right;"><strong>69.0</strong></td>
+<td style="text-align: right;">69.1</td>
+</tr>
+<tr>
+<td>fib</td>
+<td style="text-align: right;">15.7</td>
+<td style="text-align: right;">15.7</td>
+<td style="text-align: right;">23.8</td>
+</tr>
+<tr>
+<td>arrays</td>
+<td style="text-align: right;">95.1</td>
+<td style="text-align: right;">98.8</td>
+<td style="text-align: right;">77.8</td>
+</tr>
+<tr>
+<td>loops</td>
+<td style="text-align: right;">22.9</td>
+<td style="text-align: right;">22.9</td>
+<td style="text-align: right;">37.1</td>
+</tr>
+<tr>
+<td>strings</td>
+<td style="text-align: right;">24.6</td>
+<td style="text-align: right;">24.4</td>
+<td style="text-align: right;">47.2</td>
+</tr>
+</tbody>
+</table>
+<p><code>twig</code> is now 1.05× faster than PHP 8.6 (it was 1.17× slower). <code>arrays</code> runs the same instructions as before
+(callgrind: 862.3 M vs 862.5 M); its min moved within the noise of that program (the medians were 107.8 → 104.5).
+What changed (<code>runtime/mod_interp.c</code>, <code>runtime/gen.c</code>):</p>
+<ul>
+<li><strong>Generators without a stack of their own.</strong> Twig renders by yielding: ~200 <code>yield</code>s per render. A generator runs
+  on its own C stack, and every resume and every yield was a stack switch whose <code>ret</code> the CPU's return predictor
+  cannot follow, which then mispredicts the returns that come after it (a loop over a compiled phpn generator: 65 ns
+  per value, PHP 33). An interpreted generator with no <code>yield</code> inside a <code>try</code> (whose body runs in a nested
+  <code>vm_exec()</code>), no <code>yield from</code> and no <code>yield</code> in an AST fallback now runs <em>stackless</em>: its frame, registers and
+  iterators live in one heap block (scanned by the GC like a suspended generator's stack, also while it runs), a
+  <code>yield</code> returns from <code>vm_exec()</code> with the position to resume at, and resuming it calls <code>vm_exec()</code> again on the
+  consumer's stack (<code>PGen.step</code>, <code>phpn_gen_new_step()</code>). The others keep their stack. This was ~20 ms of <code>twig</code>.</li>
+<li><strong>Constant array literals</strong> in interpreted code are built once at compile time and shared (reference count
+  pinned, as in compiled code): Twig passes <code>[]</code> to <code>CoreExtension::getAttribute()</code> on every attribute access, and
+  each was a new array (allocation and clearing of its entries).</li>
+<li><strong>Calls of closure values</strong> (<code>$f($x)</code>, <code>array_map</code>'s callbacks call back the same way): the check whether the
+  callee takes one of the writable arguments by reference built the callee's signature on every call; the site now
+  remembers the last interpreted closure function found to take none by reference.</li>
+<li><strong>Call arguments</strong>: an argument computed by a property or array read (or a cast, <code>$this</code>, ...) is written into its
+  argument slot directly instead of through a temporary and a <code>MOV</code>, and the moves of consecutive variable and
+  constant arguments are one <code>MOVS</code> instruction. <code>$this-&gt;prop</code> is one instruction (<code>FPROPT</code>) instead of <code>THIS</code> +
+  <code>FPROP</code>. The arguments of Twig's 10-argument <code>getAttribute()</code> call took 16 instructions, now 4.</li>
+</ul>
+<p>What is left in <code>twig</code> is mostly outside the interpreter: <code>CoreExtension::getAttribute()</code> (compiled, ~24% with what
+it calls), the array copies PHP makes too (a closure's <code>use ($context)</code> copy written to, <code>$context['_parent'] =
+$context</code>) and first-touch page faults of the growing GC heap (~7%). Test: <code>82_interp_fast_paths</code> (stackless
+generators: keys, <code>send()</code>, <code>throw()</code>, exceptions, nested and delegating generators, by-reference captures and
+parameters, generators left suspended across collections; constant literals written to; argument order and side
+effects; per-site closure caching).</p>
+<h3 id="interpreter-round-arrays-december-2026">Interpreter round: arrays (December 2026)<a class="headerlink" href="#interpreter-round-arrays-december-2026" title="Permanent link">&para;</a></h3>
+<p>A round on <code>arrays</code>, the last interpreter benchmark behind PHP 8.6. CPU time in ms, min of 15 interleaved runs (a
+shared machine with other builds running: compare within a row):</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th style="text-align: right;">phpn before</th>
+<th style="text-align: right;">phpn after</th>
+<th style="text-align: right;">PHP 8.6 (no JIT)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>arrays</td>
+<td style="text-align: right;">103.3</td>
+<td style="text-align: right;"><strong>66.5</strong></td>
+<td style="text-align: right;">81.3</td>
+</tr>
+<tr>
+<td>twig</td>
+<td style="text-align: right;">158.5</td>
+<td style="text-align: right;">158.9</td>
+<td style="text-align: right;">165.1</td>
+</tr>
+<tr>
+<td>objects</td>
+<td style="text-align: right;">69.5</td>
+<td style="text-align: right;">69.5</td>
+<td style="text-align: right;">70.5</td>
+</tr>
+<tr>
+<td>fib</td>
+<td style="text-align: right;">15.5</td>
+<td style="text-align: right;">15.3</td>
+<td style="text-align: right;">24.4</td>
+</tr>
+<tr>
+<td>loops</td>
+<td style="text-align: right;">23.0</td>
+<td style="text-align: right;">22.9</td>
+<td style="text-align: right;">36.9</td>
+</tr>
+<tr>
+<td>strings</td>
+<td style="text-align: right;">24.6</td>
+<td style="text-align: right;">23.8</td>
+<td style="text-align: right;">46.3</td>
+</tr>
+</tbody>
+</table>
+<p><code>arrays</code> is now 1.22× faster than PHP 8.6 (it was 1.27× slower). The interpreter's bytecode for it was already
+tight (4 instructions per iteration of the append and read loops); timing its parts separately showed that the
+time went to memory, not to instructions (ms, one run each, typical):</p>
+<table>
+<thead>
+<tr>
+<th>Part of <code>arrays</code></th>
+<th style="text-align: right;">phpn before</th>
+<th style="text-align: right;">phpn after</th>
+<th style="text-align: right;">PHP 8.6</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>$a[] = $i * 2</code> (1M appends)</td>
+<td style="text-align: right;">27.5</td>
+<td style="text-align: right;">20.5</td>
+<td style="text-align: right;">18.7</td>
+</tr>
+<tr>
+<td><code>$sum += $a[$i]</code> (1M reads)</td>
+<td style="text-align: right;">20.3</td>
+<td style="text-align: right;">7.9</td>
+<td style="text-align: right;">8.4</td>
+</tr>
+<tr>
+<td><code>foreach ($a as $k =&gt; $v)</code> (1M)</td>
+<td style="text-align: right;">20.0</td>
+<td style="text-align: right;">10.6</td>
+<td style="text-align: right;">11.4</td>
+</tr>
+<tr>
+<td><code>array_slice($a, 0, 100000)</code></td>
+<td style="text-align: right;">5.5</td>
+<td style="text-align: right;">2.1</td>
+<td style="text-align: right;">0.8</td>
+</tr>
+</tbody>
+</table>
+<p>What changed (<code>runtime/gc.c</code>, <code>runtime/phpn.h</code>, <code>runtime/mod_interp.c</code>, <code>runtime/builtins.c</code>):</p>
+<ul>
+<li><strong>Prefetching on sequential walks.</strong> An array entry is 40 bytes (key, value and hash; PHP's packed arrays hold
+  16-byte values only), and between two reads the interpreter runs enough instructions that the hardware prefetcher
+  falls behind: reading a 1M-element array took 24 ns per element against 6.4 ns for a 1,000-element one (the same
+  loop in compiled code: 5.4 vs 3.1 ns). The packed read (<code>FDIM</code>), <code>foreach</code> by value (<code>FE_NEXT</code>, and
+  <code>phpn_iter_next()</code> used by compiled <code>foreach</code>) and the append fast path now prefetch the entry 32 slots ahead
+  (<code>PHPN_PREFETCH_E</code>, only while that is inside the table): 24 → 7.5 ns per element.</li>
+<li><strong>Big blocks are mappings of their own (Linux).</strong> A block of 256 KB or more is <code>mmap</code>ed instead of <code>malloc</code>ed and
+  grows with <code>mremap</code>. Growing an entry table used to <code>memset</code> the new capacity (a scanned block must stay zeroed
+  past its used part, and libc <code>realloc</code> does not zero), which touched twice the memory the array uses; a mapping's
+  new pages are zero pages the kernel supplies on first touch, so the growth neither copies nor writes. Mappings of
+  2 MB and more ask for transparent huge pages (<code>MADV_HUGEPAGE</code>): filling a 1M-element array took 10.6k page faults,
+  now 2.5k (a page fault costs about 1 µs on this VM, with memory cgroup accounting). Blocks that must be
+  write-protectable (incremental and generational modes) keep their aligned <code>malloc</code> path; other targets keep
+  <code>malloc</code>/<code>realloc</code>.</li>
+<li><strong><code>array_slice()</code> of a list without holes</strong> starts at the offset's entry instead of walking the entries before it.</li>
+</ul>
+<p>The remaining difference to PHP is in the <code>$h[$key] = ($h[$key] ?? 0) + 1</code> loop with a new key string per iteration
+(14 vs 10 ms): each new string is fresh GC memory, where PHP's reference counting reuses the block it just freed, so
+the hash table's lines are evicted more often. <code>bench/regress.php</code> (compiled code): no regression. Test:
+<code>83_interp_arrays_fast_paths</code> (appends and reads around the prefetch distance and across table growth, big arrays
+copied, separated, freed and collected, holes and string keys, nested writes, <code>foreach</code> mutating its array, element
+references with copies, <code>array_slice</code> on lists, lists with holes and hashes).</p>
+<h2 id="binary-size">Binary size<a class="headerlink" href="#binary-size" title="Permanent link">&para;</a></h2>
+<p>A native hello world is <strong>222 KB</strong> on x86-64 Linux (it was 1,000 KB before the December 2026 size work). The
+binary holds the runtime the program uses, its compiled code and nothing else:</p>
+<ul>
+<li><strong>Modules</strong> (<code>src/Driver.php</code> <code>MODULES</code>): the runtime parts a program may not need (the eval() interpreter, intl
+  and its data, the database drivers, curl and TLS, the network stack, UI) are separate object files and libraries,
+  linked only when the program's code uses them. The collector's modes stay in every binary: <code>PHPN_GC</code> picks one
+  at run time.</li>
+<li><strong>Unused functions are dropped at link time.</strong> The runtime is compiled with <code>-ffunction-sections
+  -fdata-sections</code> and linked with <code>--gc-sections</code> (<code>-dead_strip</code> on macOS), so a builtin function the program
+  never calls is not in the binary.</li>
+<li><strong>The table of builtins by name is pruned.</strong> <code>phpn_func_table</code> lets code call a builtin by a name it has at run
+  time (<code>$f = 'trim'; $f($s)</code>, <code>array_map('strtoupper', ...)</code>, <code>call_user_func</code>, <code>function_exists</code>). It used to
+  list every builtin, which kept all of them alive for the linker. Now it lists only the names that appear in the
+  program as identifiers not followed by <code>(</code> or at the start of a string literal: a callable string or a
+  first-class callable is still found, a name glued together at run time is not, and calling one throws
+  <code>Error: Call to undefined function strlen(): the program calls it by a name made at run time, so it was not linked
+  in; set "functions": "all" in phpn.json</code>. <code>"functions": "all"</code> (or <code>PHPN_ALL_FUNCTIONS=1</code> at build time) keeps
+  the full table; a program with the eval() interpreter always has it, since interpreted code may call anything.</li>
+<li><strong>No position-independent executable, and stripped.</strong> Native Linux builds are linked with <code>-no-pie</code>: a PIE needs a
+  dynamic relocation for every pointer in the runtime's static tables (classes, method tables, the builtin table),
+  about 200 KB of <code>.rela.dyn</code> for a hello world (<code>DT_RELR</code> would pack them, but needs glibc 2.36). The symbol table
+  is stripped (<code>-s</code>) unless the build is <code>--debug</code> or <code>PHPN_STRIP=0</code> is set; stack traces of PHP code do not use it.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th style="text-align: right;">before</th>
+<th style="text-align: right;">after</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>hello world</td>
+<td style="text-align: right;">1,024,584</td>
+<td style="text-align: right;">227,096</td>
+</tr>
+<tr>
+<td><code>tests/cases/01_basics.php</code></td>
+<td style="text-align: right;">1,041,592</td>
+<td style="text-align: right;">247,576</td>
+</tr>
+<tr>
+<td><code>tests/cases/04_arrays.php</code></td>
+<td style="text-align: right;">1,059,168</td>
+<td style="text-align: right;">313,112</td>
+</tr>
+<tr>
+<td><code>tests/cases/05_strings.php</code></td>
+<td style="text-align: right;">1,045,496</td>
+<td style="text-align: right;">300,824</td>
+</tr>
+<tr>
+<td><code>tests/cases/11_classes.php</code></td>
+<td style="text-align: right;">1,109,824</td>
+<td style="text-align: right;">339,800</td>
+</tr>
+<tr>
+<td><code>tests/cases/74_json_flags.php</code></td>
+<td style="text-align: right;">1,091,320</td>
+<td style="text-align: right;">351,136</td>
+</tr>
+<tr>
+<td>hello world with <code>"eval": "interpreter"</code></td>
+<td style="text-align: right;">2,734,000</td>
+<td style="text-align: right;">1,899,448</td>
+</tr>
+<tr>
+<td><code>tests/cases/79_eval_runtime.php</code> (eval() interpreter)</td>
+<td style="text-align: right;">2,807,792</td>
+<td style="text-align: right;">1,969,560</td>
+</tr>
+</tbody>
+</table>
+<p>Bytes, <code>phpn build -O2</code>, x86-64 Linux, gcc 13. What is left in the hello world: 113 KB of code (the value model,
+arrays, strings, the collector, output buffering, error handling and the classes every program has), 45 KB of
+read-only tables (class and method tables of the built-in classes) and the dynamic loader's sections for libc,
+libm and libpcre2. The eval() interpreter is most of the size of a program that has it: it is phpn's own parser and
+compiler compiled into the binary.</p>
+<h2 id="performance-regression-check-in-ci">Performance regression check in CI<a class="headerlink" href="#performance-regression-check-in-ci" title="Permanent link">&para;</a></h2>
+<p>The <code>perf</code> job in <code>.github/workflows/ci.yml</code> runs</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>php<span class="w"> </span>bench/regress.php<span class="w"> </span>--runs<span class="w"> </span><span class="m">5</span>
+</code></pre></div>
+<p>It builds and runs nine programs (all but <code>sqlite</code>, which needs PDO) with <code>php</code> and <code>phpn -O2</code>, interleaved, and
+computes each program's <strong>speed-up over PHP measured on the same runner</strong> (PHP CPU time / phpn CPU time). Absolute
+times on shared CI runners vary too much to compare across runs, but both engines slow down together, so the ratio
+is stable. The job fails when a program's output differs from PHP's, or when its speed-up falls below the committed
+baseline in <a href="https://github.com/abbosjon-dev/phpn/tree/main/bench/baseline.json"><code>bench/baseline.json</code></a> by more than
+35% (<code>--tolerance 0.35</code>; a different CPU model can move the ratios by 10–20%). After an intended change — a new
+optimization, or a slower but correct fix — regenerate the baseline with <code>php bench/regress.php --update</code> and
+commit it.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>Speed-up over PHP (CPU time), tolerance 35%:
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>  program         baseline       now   minimum
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>  arrays             1.77x     1.74x     1.15x  ok
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>  binary_trees       3.51x     3.34x     2.28x  ok
+<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>  fib                4.89x     4.87x     3.18x  ok
+<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>  format             1.28x     1.37x     0.83x  ok
+<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>  json               1.29x     1.34x     0.84x  ok
+<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>  mandelbrot         4.72x     4.63x     3.07x  ok
+<a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a>  oop                3.15x     3.19x     2.04x  ok
+<a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a>  regex              1.01x     1.01x     0.66x  ok
+<a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a>  strings            1.13x     1.10x     0.74x  ok
+<a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a>
+<a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a>no regression
+</code></pre></div>
+<h2 id="reading-the-numbers">Reading the numbers<a class="headerlink" href="#reading-the-numbers" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Where phpn wins.</strong> Code that stays in user functions and local <code>int</code>/<code>float</code> variables compiles to
+  plain C (see <a href="../runtime/#type-inference">type inference</a>): <code>fib</code> and <code>mandelbrot</code> are 4–5× faster than
+  PHP and about 2× faster than PHP's tracing JIT. Object code (<code>binary_trees</code>, <code>oop</code>) is 3–4× faster: method
+  calls and property reads go through per-call-site inline caches, and object type checks are mostly one
+  compare. Array code (<code>arrays</code>, <code>format</code>) still goes through the generic <code>Value</code> type but avoids the
+  interpreter: 1.4–1.8×.</li>
+<li><strong>Builtin-heavy code.</strong> <code>strings</code>, <code>regex</code> and <code>json</code> spend most of their time inside builtins,
+  which in PHP are mature C too, so compiling the PHP around them gains little; they are now roughly
+  at parity with PHP (<code>json</code> ahead). What decides them is the memory manager: these programs allocate
+  millions of short strings and array entries. PHP frees them at once by reference counting; phpn
+  uses a mark &amp; sweep heap. The work described under <em>String, regex and JSON work</em> below cut the GC
+  share (finer size classes, precise scanning of array tables, string builders that free their old
+  buffers, bump allocation) and the per-call overhead of the builtins. Peak RSS is still about
+  1.25–1.3× PHP's for <code>json</code> and <code>regex</code> (the GC lets the heap grow to about twice the live data
+  before collecting) and below PHP's for <code>strings</code>. Small programs use about 3 MB instead of PHP's 31 MB
+  baseline.</li>
+<li><strong><code>-O3</code> vs <code>-O2</code></strong>: no consistent difference; the default <code>-O2</code> is the right choice.</li>
+<li><strong>The JIT</strong> helps PHP only on <code>fib</code> and <code>mandelbrot</code>; on builtin-heavy programs it is neutral.</li>
+<li><strong>WebAssembly</strong> is 2–4× slower than native phpn (without ASYNCIFY; 2–6× with it). Reasons: V8's wasm code is slower than GCC's native code,
+  and programs that can block (UI loop, <code>http()</code>, generators) are linked with <code>ASYNCIFY</code>, which instruments most
+  functions. Programs that cannot block are linked without it since December 2026 (the GC then finds pointers in
+  wasm locals through Binaryen's <code>--spill-pointers</code> instead of <code>emscripten_scan_registers</code>), and <code>--jspi</code> replaces
+  ASYNCIFY by JSPI for the others — see
+  <a href="../../platforms/web/#asyncify-no-asyncify-jspi">Web: ASYNCIFY, no ASYNCIFY, JSPI</a>. The web default is <code>-O3</code>:
+  1.3× faster than the former <code>-Oz</code> in geometric mean (<code>fib</code> 2.3×, <code>mandelbrot</code> 1.45×) for a 10–13% bigger
+  <code>.wasm</code>; <code>-Oz</code> after <code>--target web</code> still gives the smallest download. On the allocation-heavy programs, the GC
+  used to call <code>setjmp</code> in wasm too: emscripten then routes every call in that function through a JavaScript
+  <code>invoke_*</code> trampoline, which made <code>-O2</code> builds (where the mark loop is inlined there) 2× slower; the web build no
+  longer does that.</li>
+</ul>
+<h2 id="caveats">Caveats<a class="headerlink" href="#caveats" title="Permanent link">&para;</a></h2>
+<ul>
+<li>These are micro-benchmarks. A real app (UI, network, database) is usually bound by I/O or rendering,
+  not by these loops.</li>
+<li>The machine is a shared 4-vCPU VM; other builds were running during the measurements, so single
+  numbers move by ±10–20% between runs. Medians and interleaving reduce but do not remove this;
+  differences under ~15% (e.g. <code>-O2</code> vs <code>-O3</code>, <code>sqlite</code>) should be treated as noise. CPU time is also
+  recorded in <code>results.json</code>.</li>
+<li>PHP is measured without opcache (CLI default) except in the JIT column. Enabling opcache without
+  the JIT made no difference beyond noise on <code>fib</code> and <code>json</code> in a spot check.</li>
+<li>Only programs that phpn compiles are measured, so this says nothing about PHP features phpn does not
+  support (see <a href="../../language/limitations/">Limitations</a>).</li>
+</ul>
+<h2 id="fixes-made-while-building-the-suite">Fixes made while building the suite<a class="headerlink" href="#fixes-made-while-building-the-suite" title="Permanent link">&para;</a></h2>
+<p>Profiling the slow programs (valgrind/callgrind) found a few cheap wins in the runtime, now included in
+the numbers above:</p>
+<table>
+<thead>
+<tr>
+<th>Fix</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>json_encode</code> copies runs of plain characters at once instead of byte by byte, and writes tokens without temporary strings</td>
+<td><code>json</code> 0.83–0.96 s → 0.56 s</td>
+</tr>
+<tr>
+<td>shortest round-trip float formatting (<code>json_encode</code>, <code>var_export</code>, <code>var_dump</code>) tries 15, 16, 17 significant digits instead of 1…17 (subnormals still try all)</td>
+<td>fewer <code>snprintf</code> + <code>strtod</code> per float</td>
+</tr>
+<tr>
+<td><code>json_decode</code> returns a string without escapes with a single exact-size copy</td>
+<td>less allocation</td>
+</tr>
+<tr>
+<td><code>md5()</code> / <code>sha1()</code> hex output without <code>sprintf</code> per byte; <code>str_replace</code> and <code>sprintf</code> append without temporary strings; <code>%d</code> uses the integer formatter; substring search uses <code>memchr</code></td>
+<td><code>strings</code> 0.50 s → 0.26 s</td>
+</tr>
+<tr>
+<td><code>json_encode</code> of floats in exponent form used <code>1.0E+25</code>; PHP prints <code>1.0e+25</code></td>
+<td>correctness</td>
+</tr>
+<tr>
+<td><code>mt_srand($seed)</code> + <code>mt_rand()</code> / <code>rand()</code> / <code>shuffle()</code> now use PHP's Mersenne Twister and range reduction, so seeded sequences match PHP; <code>srand()</code> is an alias of <code>mt_srand()</code></td>
+<td>correctness (the <code>arrays</code> benchmark checksum differed)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="string-regex-and-json-work">String, regex and JSON work<a class="headerlink" href="#string-regex-and-json-work" title="Permanent link">&para;</a></h3>
+<p>A second round targeted the three builtin-heavy programs (before → after numbers are in
+<a href="#results">Results</a>). Profiles showed 25–40% of their time in the GC, with most of the rest in
+allocation, <code>pcre2_match</code> setup and number formatting/parsing.</p>
+<table>
+<thead>
+<tr>
+<th>Change</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GC: 28 size classes (16 B – 2 KB) instead of powers of two; pages carved from 2 MB chunks; page lookup through a two-level radix map instead of a hash; block index by multiplying with a reciprocal</td>
+<td>less internal waste (peak RSS −30–40%), cheaper marking</td>
+</tr>
+<tr>
+<td>GC: array hash tables are a separate block kind scanned precisely (only each entry's string key and value pointer); string data is never scanned and carries no 8-byte slack</td>
+<td>fewer words traced and fewer false roots</td>
+</tr>
+<tr>
+<td>GC: allocation takes a run of free blocks from one bitmap word and bumps a pointer; the collection check is inlined; marking prefetches the next blocks</td>
+<td>allocation fast path of a few instructions; GC time on <code>json</code> ~140 → ~65 ms</td>
+</tr>
+<tr>
+<td>String builders that own their buffer (<code>.=</code> chains, <code>implode</code>, <code>str_replace</code>, <code>sprintf</code>, <code>json_encode</code>, <code>preg_replace(_callback)</code>, <code>json_decode</code> strings) grow it in place with <code>realloc</code> and free the old copy immediately; short results are trimmed to an exact-size copy</td>
+<td>less garbage, fewer collections</td>
+</tr>
+<tr>
+<td><code>$s .= a . b . c</code> compiles to one append of all parts (<code>phpn_concat_assign_n</code>) instead of building a temporary string</td>
+<td>one copy instead of two</td>
+</tr>
+<tr>
+<td>PCRE2: compiled pattern, match data and a JIT stack are cached and reused; <code>pcre2_jit_match</code> is called directly for non-UTF patterns</td>
+<td>less per-call setup in every <code>preg_*</code> call</td>
+</tr>
+<tr>
+<td><code>json_decode</code>: short object keys are interned per call; members are collected first so arrays and objects are created with their exact size; integers up to 18 digits parsed without <code>strtod</code></td>
+<td>fewer allocations and hash lookups in <code>json_decode</code></td>
+</tr>
+<tr>
+<td>Number formatting: integers via a two-digit table; shortest round-trip floats try the exact <code>d·10^k</code> cases first (checked identical to the previous output on 90M random doubles)</td>
+<td><code>json_encode</code> / string conversion of numbers faster</td>
+</tr>
+<tr>
+<td><code>crc32()</code> slicing-by-8, <code>md5()</code> with unrolled rounds</td>
+<td><code>md5</code> was 20% of <code>strings</code> (callgrind); about 3× fewer instructions per block</td>
+</tr>
+<tr>
+<td><code>json_decode</code> creates a <code>stdClass</code> after its first member's value, as PHP does</td>
+<td>object ids (<code>#N</code> in <code>var_dump</code>) now match PHP in more cases</td>
+</tr>
+</tbody>
+</table>
+<p>All changes were checked against PHP's output (test suite, <code>tests/fuzz.sh</code>, differential tests of
+<code>md5</code>/<code>crc32</code>/float formatting/<code>json_*</code>), under AddressSanitizer with <code>PHPN_GC_STRESS</code>, and on the web
+(wasm) and Windows targets. The new test <code>51_string_builders</code> covers builder growth across size
+classes.</p>
+<h2 id="ui-rendering">UI rendering<a class="headerlink" href="#ui-rendering" title="Permanent link">&para;</a></h2>
+<p>The software renderer (<code>runtime/ui_soft.c</code>) draws every UI that is not X11/cairo: the web (WebAssembly +
+<code>&lt;canvas&gt;</code>), Android, iOS, Windows, macOS and the headless test backend. Measured on the widget gallery
+(<code>examples/gallery</code>, 400×760 logical pixels) in December 2026.</p>
+<h3 id="the-problem">The problem<a class="headerlink" href="#the-problem" title="Permanent link">&para;</a></h3>
+<p>In headless Chromium at <code>deviceScaleFactor: 3</code> the gallery showed about one frame every 4–12 s, while
+2× ran at ~60 fps and the Tasks app was fine at 3×. Two things combined:</p>
+<ul>
+<li><strong>Redrawing when nothing changed.</strong> <code>App::render()</code> repaints the whole window, and the Basics page
+  has a <code>{spinner}</code>, whose 50 ms timer asks for a redraw forever — even when it is scrolled out of
+  view (it is still drawn, only clipped). So the app rasterized and presented the full screen about
+  20 times a second with nothing visibly changing (1200×2280 = 2.7 Mpx per frame at 3×).</li>
+<li><strong>Slow primitives.</strong> <code>fill_rrect</code> / <code>stroke_rrect</code> computed a signed distance (<code>sqrt</code>) for every pixel
+  of a shape's bounding box — including the empty inside of an outline — and ignored the clip while
+  looping (a card scrolled 2000 px off-screen still walked all its pixels). callgrind at scale 3: 95%
+  of all instructions in <code>__ui_rect</code> + <code>sd_rrect</code>. Images did a bilinear sample in <code>double</code> and three
+  <code>lround()</code> calls per pixel.</li>
+</ul>
+<p>At 3× one frame cost ~65 ms of CPU natively and more in wasm; together with the JavaScript BGRA→RGBA
+loop over 2.7 Mpx and <code>putImageData</code> of the whole canvas, the browser's main thread never got a gap
+for its own frames: <code>requestAnimationFrame</code> ran 0.2 times a second while the app presented 15 frames
+a second that nobody saw, and input took ~4 s to show up. At 2× the same work just fit.</p>
+<h3 id="what-changed">What changed<a class="headerlink" href="#what-changed" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Change</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Display list + damage tracking.</strong> The <code>__ui_*</code> drawing calls of a frame are recorded (with their physical-pixel bounding box, already clipped; calls that are clipped away or off-screen are dropped). <code>__ui_present</code> matches the list against the previous frame's (hash + exact compare, in order) and rasterizes only the boxes of operations that appeared, disappeared or changed order — every pixel outside them is provably the same as before. Up to 16 damaged rectangles (overlapping ones merged; more than 70% of the screen → the whole screen). A frame where nothing changed is neither rasterized nor presented.</td>
+<td><code>ui_soft.c</code></td>
+</tr>
+<tr>
+<td>Damaged rectangles are passed to the platform (<code>ui_damage</code>, <code>ui_damage_n</code> in <code>ui_platform.h</code>); a backend may copy only them. <code>expose</code>/<code>resize</code> events and a new buffer force a full frame; a frame that does not start with a full-screen <code>__ui_clear</code> is always drawn whole. <code>PHPN_UI_FULL_REDRAW=1</code> turns damage tracking off (for comparisons).</td>
+<td><code>ui_soft.c</code>, <code>ui_platform.h</code></td>
+</tr>
+<tr>
+<td><strong>Web present copies only the damaged rectangles</strong>: the BGRA→RGBA swizzle runs in C into a staging buffer that is wrapped as <code>ImageData</code> without a copy, then <code>putImageData(img, x, y)</code> per rectangle (was: a JavaScript loop over the whole canvas every frame).</td>
+<td><code>ui_web.c</code></td>
+</tr>
+<tr>
+<td><strong>Desktop and Android present only the damage too.</strong> Win32: one <code>StretchDIBits</code> per damaged rectangle (the DIB is just the rectangle's rows, so the top-down source origin, where GDI and wine disagree, does not matter); <code>WM_PAINT</code> copies everything. Cocoa: <code>setNeedsDisplayInRect:</code> per rectangle (<code>drawRect:</code> draws the whole image, AppKit clips it); a live resize or a buffer/view size mismatch marks the whole view. Android: <code>ANativeWindow_lock</code> with the bounding box of the damage (reaching the window edge where the system bars repeat the UI's edge pixels), and exactly the box the lock returns is filled — it widens it to the whole buffer when the previous frame cannot be copied back (new window or size, first frame); a new window or UI offset sends everything. iOS keeps the full copy: <code>layer.contents</code> takes a whole immutable <code>CGImage</code>, handed to the main thread, so a partial update would need another drawing model.</td>
+<td><code>ui_win32.c</code>, <code>ui_cocoa.m</code>, <code>ui_android.c</code></td>
+</tr>
+<tr>
+<td><strong>Web frame pacing</strong>: the poll timeout counts from the previous return (the start of the app's frame), not from the moment it starts waiting, so a 20 ms frame of an animation is followed by a short yield, not 16 ms more (was ~27 fps instead of ~50). It still yields to the browser at least once per poll.</td>
+<td><code>ui_web.c</code></td>
+</tr>
+<tr>
+<td><strong>Span-based rounded rectangles</strong>: in each row, the run away from the corners and the left/right edges needs no per-pixel distance — near the top/bottom edge the distance depends only on the row, deeper inside the coverage is exactly 1 (fill) or 0 (outline interior). The run is filled with one weight (a plain store when opaque); only ~r pixels at each end of a row get <code>sd_rrect</code>. Rows above/below the shape are skipped. Bit-identical to the per-pixel version (the run is kept one pixel inside its exact bounds).</td>
+<td><code>ui_soft.c</code></td>
+</tr>
+<tr>
+<td>Every primitive loops only over its box ∩ clip ∩ damaged rectangle.</td>
+<td><code>ui_soft.c</code></td>
+</tr>
+<tr>
+<td><strong>Images</strong>: source columns and weights computed once per column, rounded-corner runs as for rectangles, bilinear interpolation in 8.8 fixed point (at most 1 level per channel off the former <code>double</code> result).</td>
+<td><code>ui_soft.c</code></td>
+</tr>
+<tr>
+<td>Text metrics cache (string, size, weight → advance and glyph box): layout measures the same strings every frame; the display list needs each text's box.</td>
+<td><code>ui_soft.c</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="results_1">Results<a class="headerlink" href="#results_1" title="Permanent link">&para;</a></h3>
+<p>Native, headless backend (<code>--ui headless</code>, <code>-O2</code>), CPU time per frame on the 4-vCPU VM above (scripted:
+the Basics page scrolled to the spinner; <em>idle</em> = 3 s with the spinner visible, <em>scroll</em> = four 400 ms
+swipes, every frame is a full repaint):</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th style="text-align: right;">before 2×</th>
+<th style="text-align: right;">before 3×</th>
+<th style="text-align: right;">after 2×</th>
+<th style="text-align: right;">after 3×</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>idle frame (spinner tick)</td>
+<td style="text-align: right;">32 ms</td>
+<td style="text-align: right;">65 ms</td>
+<td style="text-align: right;">1.9 ms</td>
+<td style="text-align: right;">1.3 ms¹</td>
+</tr>
+<tr>
+<td>scroll frame (whole screen)</td>
+<td style="text-align: right;">38 ms</td>
+<td style="text-align: right;">80 ms</td>
+<td style="text-align: right;">5.6 ms</td>
+<td style="text-align: right;">12.3 ms</td>
+</tr>
+<tr>
+<td>frames presented in the 3 s idle</td>
+<td style="text-align: right;">59</td>
+<td style="text-align: right;">59</td>
+<td style="text-align: right;">30 (only the 24×24 spinner)</td>
+<td style="text-align: right;">30</td>
+</tr>
+</tbody>
+</table>
+<p>¹ Within noise of 2×: the PHP side (rebuild + layout + display list) dominates; the raster is a few
+thousand pixels.</p>
+<p>Web (<code>--target web</code>, headless Chromium 400×760 CSS px, synthetic input dispatched in the page);
+<em>presents</em> = frames the app drew and copied to the canvas, <em>rAF</em> = frames the browser could show:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th style="text-align: right;">before 2×</th>
+<th style="text-align: right;">before 3×</th>
+<th style="text-align: right;">after 2×</th>
+<th style="text-align: right;">after 3×</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>idle at the top (spinner off-screen): presents / rAF per s</td>
+<td style="text-align: right;">19.6 / 58</td>
+<td style="text-align: right;">15 / <strong>0.2</strong></td>
+<td style="text-align: right;">0 / 60</td>
+<td style="text-align: right;">0 / 60</td>
+</tr>
+<tr>
+<td>spinner visible: presents / rAF / Mpx copied per s</td>
+<td style="text-align: right;">19.3 / 59 / 23.5</td>
+<td style="text-align: right;">— ²</td>
+<td style="text-align: right;">10 / 60 / 0.02</td>
+<td style="text-align: right;">10 / 60 / 0.05</td>
+</tr>
+<tr>
+<td>wheel scrolling: presents / rAF per s</td>
+<td style="text-align: right;">21 / 60</td>
+<td style="text-align: right;">— ²</td>
+<td style="text-align: right;">50 / 59</td>
+<td style="text-align: right;">34 / 60</td>
+</tr>
+<tr>
+<td>drag scrolling: presents / rAF per s</td>
+<td style="text-align: right;">23 / 42</td>
+<td style="text-align: right;">— ²</td>
+<td style="text-align: right;">48 / 60</td>
+<td style="text-align: right;">32 / 55</td>
+</tr>
+</tbody>
+</table>
+<p>² The page did not answer: scripted input and even <code>page.evaluate()</code> timed out after 300–900 s.</p>
+<p>The Tasks app (<code>examples/tasks</code>) presents nothing while idle at 2× and 3× (rAF 60).</p>
+<h3 id="checking-the-pixels">Checking the pixels<a class="headerlink" href="#checking-the-pixels" title="Permanent link">&para;</a></h3>
+<p><code>examples/gallery/screenshots.txt</code> and a 23-shot stress script (wheel and swipe scrolling, flings, hover
+moves, typing, sheet/dialog/page transitions and the dark-mode switch caught mid-animation, the spinner)
+were rendered with the old and the new renderer at scales 2 and 3 and compared pixel by pixel. With the
+<code>double</code> image path the result was identical (0 different pixels in all 33 images, and identical to
+<code>PHPN_UI_FULL_REDRAW=1</code>), so damage tracking and the span fills change nothing. The fixed-point image
+interpolation changes at most 1 level of one channel on a few image pixels (10 pixels in the 3× gallery
+screenshots, ~2800 of 2.7 M in frames that show a whole photo).</p>
+<p>The Win32 partial present was checked under wine + Xvfb: <code>tools/desktop-gallery-demo.txt</code> with a settle wait
+before each mark, the window's client area cut out of each screen capture and compared with the app's own frame
+(<code>shot</code>) — 0 different pixels in all 7 (a source-origin bug of the first version showed up as wrong strips).</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../modules/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Modules">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                Modules
+              </div>
+            </div>
+          </a>
+        
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+        
+<div class="md-social">
+  
+    
+    
+    
+    
+      
+      
+    
+    <a href="https://github.com/abbosjon-dev/phpn" target="_blank" rel="noopener" title="github.com" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "navigation.tracking", "toc.follow", "content.code.copy", "content.code.annotate", "content.tabs.link", "search.highlight", "search.suggest", "search.share"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="../../assets/playground/phpn-run.js"></script>
+      
+        <script src="../../assets/playground/playground.js"></script>
+      
+    
+  </body>
+</html>
