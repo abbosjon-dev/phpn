@@ -430,6 +430,18 @@ jobs:
         run: |
           touch "$RUNNER_TEMP/web-start"
           php tests/run.php --target web --times # in parallel, one test per CPU
+      # node 24 has JSPI: the generator and fiber tests with the JSPI builds, then the deep fiber tests in headless
+      # Chromium, with JSPI and with ASYNCIFY (tests/web-browser.php)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Generators and fibers with JSPI (node 24)
+        run: php tests/run.php --target web --web-async jspi '^(81_gen|83_fiber|86_web)'
+      - name: Deep fibers in Chromium (Playwright; JSPI and ASYNCIFY)
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright
+          (cd "$RUNNER_TEMP/pw" && npx playwright install --with-deps chromium)
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" php tests/web-browser.php
       - name: Playground compile service (sandbox, limits, hostile programs)
         run: php tests/playground.php
       - name: Build the Tasks app

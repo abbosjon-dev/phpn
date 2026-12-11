@@ -1292,6 +1292,8 @@ HTML;
             'LANG' => 'C.UTF-8',
             'PHPN_CACHE' => $this->cacheDir(),
             'PHPN_BUILD_DIR' => "$job/build",
+            // one build (out/main.js, which phpn-run.js loads), no JSPI one beside it: half the link time
+            'PHPN_WEB_JSPI' => '0',
         ];
         foreach (['EMSDK', 'EMCC', 'EM_CONFIG', 'EMSDK_NODE', 'EMSDK_PYTHON'] as $k) {
             if (($v = getenv($k)) !== false && $v !== '') {

@@ -11,6 +11,8 @@ declare(strict_types=1);
  *   php tests/run.php --target windows-x64          # mingw + wine
  *   php tests/run.php --target android-x86_64       # NDK, run directly (android-arm64: qemu)
  *   php tests/run.php --target web                  # emscripten + node
+ *   php tests/run.php --target web --web-async jspi # the JSPI builds (node 24+; PHPN_TEST_NODE: the node binary)
+ *   php tests/run.php --target web --browser        # also the deep fiber tests in headless Chromium (tests/web-browser.php)
  *   php tests/run.php --skip 26_pdo_pg_mysql        # comma-separated list
  *   php tests/run.php --modes 'PHPN_GC=stw;PHPN_GC=generational PHPN_GC_STRESS=5'
  *                                                   # every test built once, run once per mode (environment assignments)
@@ -25,6 +27,8 @@ declare(strict_types=1);
  * e.g. both -O3 for release-level builds); the runtime objects keep their release level and are cached.
  * "phpn-test: web-release-opt": this test is built at the release level anyway.
  * "phpn-test: web-node-flags --stack-size=4000": node flags for this test (web; e.g. a deeper JavaScript stack).
+ * "phpn-test: web-env PHPN_WEB_STACK_PROBE=0": environment variables of the run (web).
+ * "phpn-test: web-asyncify": the ASYNCIFY build whatever --web-async says; "phpn-test: web-only": web target only.
  * Servers: "phpn-test: server X" starts X (in the test's folder) with real PHP — php -S for *router.php, else php X <port>;
  * "phpn-test: phpn-server X" builds X with phpn for the same target and runs it (PORT=<port>). The test gets
  * PHPN_TEST_SERVER (its URL), PHPN_TEST_PORT and PHPN_TEST_CONTROL (tests/serve.php).
@@ -77,6 +81,18 @@ foreach ($args as $i => $a) {
         break;
     }
 }
+// web: which builds of a program that blocks are tested — asyncify (the default: one link per test), jspi, or auto
+// (both, and the loader picks the one node can run)
+$webAsync = 'asyncify';
+if (($i = array_search('--web-async', $args, true)) !== false) {
+    $webAsync = $args[$i + 1];
+    array_splice($args, $i, 2);
+}
+$browser = false;
+if (($i = array_search('--browser', $args, true)) !== false) {
+    $browser = true;
+    array_splice($args, $i, 1);
+}
 $times = false;
 if (($i = array_search('--times', $args, true)) !== false) {
     $times = true;
@@ -98,12 +114,18 @@ $runner = match ($target) {
     'windows-x64' => 'WINEDEBUG=-all wine ',
     // V8's baseline compiler only: the optimizing tier spends seconds on the big unoptimized test builds
     // (PHPN_WEB_LINK_OPT=-O1) and buys nothing for programs that run for a second
-    'web' => 'node --liftoff-only ',
+    'web' => escapeshellarg(getenv('PHPN_TEST_NODE') ?: 'node') . ' --liftoff-only ',
     default => '',
 };
 $exe = match ($target) { 'windows-x64' => '.exe', 'web' => '.js', default => '' };
 if ($target === 'web') {
     putenv('PHPN_WEB_NODE=1'); // node with direct access to the host file system (NODERAWFS)
+    match ($webAsync) {
+        'asyncify' => getenv('PHPN_WEB_ASYNC') === false && getenv('PHPN_WEB_JSPI') === false ? putenv('PHPN_WEB_JSPI=0') : null,
+        'jspi' => putenv('PHPN_WEB_ASYNC=jspi'),
+        'auto' => null,
+        default => exit("--web-async: asyncify, jspi or auto\n"),
+    };
     // fast test builds: the program's C at -O0 (~10x faster to compile than -O3 for the big ORM / server tests) and
     // the link at -O1 (wasm-opt -O3 over an ASYNCIFY module takes 30 s and more); the runtime objects stay -O3.
     // -O1 for the program's C is no faster than -O3, and with a -O1 link its ASYNCIFY functions get too many locals
@@ -277,7 +299,7 @@ if ($jobs > 1 && count($files) > 1) {
         . "/test-times-$target.json";
     $prevTimes = json_decode((string)@file_get_contents($timesFile), true);
     $prevTimes = is_array($prevTimes) ? $prevTimes : [];
-    $childArgs = ['--target', $target];
+    $childArgs = ['--target', $target, '--web-async', $webAsync];
     if ($modes !== ['']) {
         $childArgs = array_merge($childArgs, ['--modes', implode(';', $modes)]);
     }
@@ -352,6 +374,11 @@ foreach ($files as $file) {
         $skip++;
         continue;
     }
+    if ($target !== 'web' && str_contains(file_get_contents($file, false, null, 0, 200), 'phpn-test: web-only')) {
+        echo "skip $name (WebAssembly only)\n";
+        $skip++;
+        continue;
+    }
     if ($target === 'web' && str_contains(file_get_contents($file, false, null, 0, 200), 'phpn-test: no-web')) {
         echo "skip $name (not in WebAssembly)\n";
         $skip++;
@@ -381,6 +408,10 @@ foreach ($files as $file) {
     // the recursion depth that fits the C stack)
     $optEnv = $target === 'web' && str_contains(file_get_contents($file, false, null, 0, 300), 'phpn-test: web-release-opt')
         ? 'PHPN_WEB_APP_OPT= PHPN_WEB_LINK_OPT= ' : '';
+    // web: "phpn-test: web-asyncify" — the ASYNCIFY build whatever --web-async says (a test of what JSPI cannot do)
+    if ($target === 'web' && str_contains(file_get_contents($file, false, null, 0, 400), 'phpn-test: web-asyncify')) {
+        $optEnv .= 'PHPN_WEB_ASYNC=asyncify ';
+    }
     exec($optEnv . PHP_BINARY . ' ' . escapeshellarg("$root/bin/phpn") . ' build ' . testIni($file) . escapeshellarg($file) . $targetFlag . $uiFlag . ' -o ' . escapeshellarg($bin) . ' 2>&1', $buildOut, $buildCode);
     if ($buildCode !== 0) {
         echo "FAIL $name (build)\n  " . implode("\n  ", $buildOut) . "\n";
@@ -422,7 +453,7 @@ foreach ($files as $file) {
                 $srvOut = [];
                 continue;
             }
-            $srvRunner = match ($target) { 'windows-x64' => ['wine'], 'android-arm64' => ['qemu-aarch64-static'], 'web' => ['node', '--liftoff-only'], default => [] };
+            $srvRunner = match ($target) { 'windows-x64' => ['wine'], 'android-arm64' => ['qemu-aarch64-static'], 'web' => [getenv('PHPN_TEST_NODE') ?: 'node', '--liftoff-only'], default => [] };
             $server = startServer(dirname($file) . '/' . $sm[1], "$tmp/$name", $srvBin, $srvRunner);
             $env .= 'PHPN_TEST_SERVER=' . escapeshellarg($server['url']) . ' PHPN_TEST_PORT=' . $server['port'] .
                 ' PHPN_TEST_CONTROL=' . escapeshellarg($server['control']) . ' ';
@@ -437,6 +468,13 @@ foreach ($files as $file) {
         $testRunner = $runner;
         if ($target === 'web' && preg_match('/phpn-test: web-node-flags ([^\r\n]+)/', file_get_contents($file, false, null, 0, 400), $nm)) {
             $testRunner .= trim($nm[1]) . ' ';
+        }
+        // web: "phpn-test: web-env K=V ..." — environment of the run (e.g. PHPN_WEB_STACK_PROBE=0)
+        if ($target === 'web' && preg_match('/phpn-test: web-env ((?:\w+=\S*[ \t]*)+)/', file_get_contents($file, false, null, 0, 400), $em)) {
+            foreach (preg_split('/\s+/', trim($em[1])) as $kv) {
+                [$k, $v] = explode('=', $kv, 2);
+                $testRunner = "$k=" . escapeshellarg($v) . ' ' . $testRunner;
+            }
         }
         exec($cd . $env . $testRunner . escapeshellarg($bin) . ' 2>/dev/null', $actual, $actCode);
         if ($server !== null) {
@@ -467,6 +505,14 @@ if ($times && $durations) {
     echo "\nslowest:\n";
     foreach (array_slice($durations, 0, 15, true) as $name => $sec) {
         printf("  %6.1f s  %s\n", $sec, $name);
+    }
+}
+if ($browser && $target === 'web' && $only === null) {
+    // the deep fiber tests in headless Chromium, with JSPI and with ASYNCIFY
+    echo "\n";
+    passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/web-browser.php'), $browserCode);
+    if ($browserCode !== 0) {
+        $fail++;
     }
 }
 echo "\n$pass passed, $fail failed" . ($skip ? ", $skip skipped" : '') . "\n";

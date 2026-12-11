@@ -1,0 +1,7 @@
+fiber: Error: stack overflow, terminated: yes
+resumed fiber: Error: stack overflow
+outer suspended: ok
+inner: Error: stack overflow, outer suspends: yes
+sum 19000
+20000
+done

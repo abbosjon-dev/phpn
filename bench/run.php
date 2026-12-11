@@ -188,6 +188,10 @@ foreach ($programs as $file) {
             }
             $bo = [];
             $size = filesize($out) + (is_file(preg_replace('/\.js$/', '.wasm', $out)) && $eng === 'wasm' ? filesize(preg_replace('/\.js$/', '.wasm', $out)) : 0);
+            if ($eng === 'wasm' && is_file(preg_replace('/\.js$/', '.asyncify.wasm', $out))) {
+                // a program that blocks: a JSPI and an ASYNCIFY build behind a loader (the size of the ASYNCIFY one)
+                $size = filesize(preg_replace('/\.js$/', '.asyncify.js', $out)) + filesize(preg_replace('/\.js$/', '.asyncify.wasm', $out));
+            }
             $build['bytes'] = $size;
             $cmd = $run !== null ? [$run, $out] : [$out];
             if ($eng === 'wasm') {

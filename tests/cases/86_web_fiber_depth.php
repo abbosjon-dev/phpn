@@ -1,8 +1,9 @@
 <?php
-// phpn-test: web-release-opt (the depths below are measured against -O3 frames)
-// phpn-test: web-node-flags --stack-size=4000
-// (node's default engine stack, as a browser's, holds about 8000 such PHP calls)
 // phpn-test: ini fiber.stack_size=16M
+// phpn-test: web-release-opt (the depths below are measured against -O3 frames)
+// phpn-test: web-node-flags --stack-size=4000 --wasm-stack-switching-stack-size=4000
+// (node's default engine stack, as a browser's, holds about 8000 such PHP calls; with JSPI a fiber runs on a stack
+// of its own, sized by the second flag)
 // Deep recursion inside fibers: suspended 12000 PHP calls deep (on the web target with ASYNCIFY every wasm frame of
 // the fiber is unwound into a buffer at each switch), values passed down and up through every frame, suspended at
 // many depths on the way down and up, exceptions thrown from the deepest frame through finally blocks, and

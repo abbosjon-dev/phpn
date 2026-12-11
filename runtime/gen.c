@@ -66,7 +66,9 @@ __asm__(".text\n"
 #include <emscripten/stack.h>
 void _emscripten_stack_restore(uintptr_t sp);
 
-EM_ASYNC_JS(void, phpn_jspi_resume, (void *g, int first), {
+/* 1: the engine's stack ran out in the generator (a RangeError ended its JSPI call): it is over, and the side that
+ * resumed it, on a stack of its own, goes on (runtime/web/stack.js: phpnStackOverflow) */
+EM_ASYNC_JS(int, phpn_jspi_resume, (void *g, int first), {
     const gens = Module.phpnGens || (Module.phpnGens = new Map());
     let s = gens.get(g);
     if (first || !s) { s = {}; gens.set(g, s); }
@@ -80,7 +82,14 @@ EM_ASYNC_JS(void, phpn_jspi_resume, (void *g, int first), {
             go();
         }
     });
-    if (s.err) { const e = s.err; s.err = null; gens.delete(g); throw e; }
+    if (s.err) {
+        const e = s.err;
+        s.err = null;
+        gens.delete(g);
+        if (Module['phpnStackOverflow'] && Module['phpnStackOverflow'](e)) return 1;
+        throw e;
+    }
+    return 0;
 });
 
 EM_ASYNC_JS(void, phpn_jspi_yield, (void *g, int done), {
@@ -224,6 +233,18 @@ void phpn_web_scan_registers(void (*scan)(void *begin, void *end)) {
     emscripten_fiber_init_from_current_context(&scan_self.f, scratch, scratch_cap);
     emscripten_fiber_swap(&scan_self.f, &scan_ctx.f);
 }
+
+/* runtime/web/stack.js: the engine's stack ran out (a RangeError unwound the wasm frames up to the fiber
+ * trampoline) while a generator or fiber ran: it is over, and the side that resumed it goes on (returned: the
+ * fiber to rewind; NULL on the main stack, which cannot go on). The locals of that side can still be in scratch
+ * when the stack ran out while the generator was rewound. */
+EMSCRIPTEN_KEEPALIVE emscripten_fiber_t *phpn_web_stack_overflow(void) {
+    PGen *g = phpn_cur_gen;
+    if (!g || g->step || !g->caller_fiber) return NULL;
+    ctx_land();
+    g->overflow = true;
+    return &((PCtx *)g->caller_fiber)->f;
+}
 #elif !defined(__EMSCRIPTEN__) && !defined(__x86_64__) && !defined(__aarch64__)
 #error "phpn generators are not supported on this architecture yet"
 #endif
@@ -231,7 +252,7 @@ void phpn_web_scan_registers(void (*scan)(void *begin, void *end)) {
 #if defined(__EMSCRIPTEN__) && defined(PHPN_WEB_JSPI)
 static __attribute__((noinline)) void gen_switch_in(PGen *g) {
     g->caller_sp = (void *)emscripten_stack_get_current();
-    phpn_jspi_resume(g, g->sp == g->stack_top /* not started yet */);
+    if (phpn_jspi_resume(g, g->sp == g->stack_top /* not started yet */)) g->overflow = true;
     _emscripten_stack_restore((uintptr_t)g->caller_sp);
 }
 static __attribute__((noinline)) void gen_switch_out(PGen *g) {
@@ -267,31 +288,210 @@ static size_t stack_reserve(size_t size) {
 enum { GEN_NEW = 0, GEN_SUSPENDED, GEN_RUNNING, GEN_DONE };
 #define MARK_STEP (4 * 1024)
 
+#if defined(__EMSCRIPTEN__)
+/* WebAssembly: the main C stack (-sSTACK_SIZE) has the check too. Natively it is the thread's stack, which the
+ * system grows up to its limit (PHPN_MAX_DEPTH applies there); in wasm the memory below it is not the stack's, and
+ * a deep recursion of frames with a large C part (try blocks keep a jmp_buf there) would run past its end. */
+static char *main_top, *main_floor, *main_mark;
+#endif
+
 /* a PHP call below phpn_stack_mark (phpn_frame_push()): the mark goes MARK_STEP lower, or the stack is used up */
 void phpn_stack_deeper(void) {
     PGen *g = phpn_cur_gen;
-    if (!g || g->step || !g->stack || g->mark != phpn_stack_mark) return; /* not on a stack of its own */
+    char **markp, *floor, *top;
+    if (g && !g->step && g->stack && g->mark == phpn_stack_mark) {
+        markp = &g->mark;
+        floor = g->floor;
+        top = g->stack_top;
+#if defined(__EMSCRIPTEN__)
+    } else if (!g && main_mark && main_mark == phpn_stack_mark) {
+        markp = &main_mark;
+        floor = main_floor;
+        top = main_top;
+#endif
+    } else {
+        return; /* not on a stack of its own */
+    }
 #if defined(__EMSCRIPTEN__)
     char *sp = (char *)emscripten_stack_get_current();
 #else
     char *sp = (char *)__builtin_frame_address(0);
 #endif
-    if (sp >= g->floor) {
+    if (sp >= floor) {
         char *m = sp - MARK_STEP;
-        g->mark = phpn_stack_mark = m > g->floor ? m : g->floor;
+        *markp = phpn_stack_mark = m > floor ? m : floor;
         return;
     }
     /* used up: the Error is made in the reserve below the floor, with the check off meanwhile */
     phpn_stack_mark = NULL;
     char buf[160];
-    snprintf(buf, sizeof buf, "Maximum call stack size of %zu bytes reached. Infinite recursion?",
-             (size_t)(g->stack_top - g->floor));
+    snprintf(buf, sizeof buf, "Maximum call stack size of %zu bytes reached. Infinite recursion?", (size_t)(top - floor));
     Value msg = phpn_str_cstr(buf);
     Value ex = phpn_new(&cls_Error);
     if (cls_Error.ctor) cls_Error.ctor(ex, &cls_Error, 1, &msg);
-    phpn_stack_mark = g->mark;
+    phpn_stack_mark = *markp;
     phpn_throw(ex);
 }
+
+#if defined(__EMSCRIPTEN__)
+#include <limits.h>
+/* The engine's stack (see phpn_js_low). Checked from some depth on (shallower calls cannot use it up): the engine
+ * is asked whether it has room for 512 KB more (Module.phpnStackRoom, runtime/web/stack.js, pushes that much on
+ * it): enough for the next 384 KB of calls with 128 KB to spare; near the end of the stack, whether it has 128 KB
+ * more: enough for the next 64 KB of calls and, after them, the builtins they call and making the Error. How many
+ * calls that is comes from the program (phpn_web_call_bytes, more than the most a PHP call was measured to take:
+ * ~700 bytes at -O1 and above, a function with a try block and closures in V8's optimizing compiler, ~4 KB at -O0
+ * in its baseline compiler).
+ * The question costs a few microseconds per 128 KB when the answer is yes (none when it is no), about as much as
+ * the calls it covers take, so a path down asks it only below the deepest depth an earlier path was asked at (the
+ * high water mark, js_hw). A later path whose calls take more stack each could use the stack up above that mark
+ * (runtime/web/stack.js says what then): every 16th time the calls come back up to 384 KB of calls above the first
+ * question, and after an overflow Error, the mark is forgotten and the next path down is asked all the way. */
+__attribute__((weak)) const int phpn_web_call_bytes = 6144;
+/* calls a stack makes before the first question: as many as fit in the room it has at its bottom less 256 KB (for
+ * the frames below the PHP calls, and the room the question asks for), at least PHPN_JS_START */
+#define PHPN_JS_START 128
+#define JS_NEVER_LOW (INT_MIN / 2)
+static int js_start = PHPN_JS_START;
+static bool js_on; /* off under JSPI and without Module.phpnStackRoom */
+/* the window [phpn_js_low, js_high), the depth of the first check of the current stack and its high water mark */
+int phpn_js_low = 0;
+unsigned phpn_js_span = UINT_MAX;
+static int js_high = INT_MAX, js_first = INT_MAX, js_hw = INT_MAX;
+static unsigned js_ups;
+
+EM_JS(int, phpn_js_stack_room, (int big), {
+    const room = Module['phpnStackRoom'];
+    return room ? room(big) : 1;
+});
+
+/* the room at the bottom of the stack in bytes, measured at startup; -1: no check (runtime/web/stack.js) */
+EM_JS(int, phpn_js_stack_bottom, (void), {
+    return Module['phpnStackRoom'] ? Module['phpnStackBottom'] : -1;
+});
+
+static inline int js_calls(int bytes) {
+    return bytes / (phpn_web_call_bytes > 0 ? phpn_web_call_bytes : 6144);
+}
+
+static void js_set(int low, int high) {
+    phpn_js_low = low;
+    js_high = high;
+    long long span = (long long)high - low;
+    phpn_js_span = span > UINT_MAX ? UINT_MAX : (unsigned)span;
+}
+
+static inline int js_add(int depth, long long by) {
+    long long c = depth + by;
+    return c > INT_MAX ? INT_MAX : c < JS_NEVER_LOW ? JS_NEVER_LOW : (int)c;
+}
+
+/* a stack starts at depth: no check before its first one */
+static void js_begin(int depth) {
+    if (!js_on) return;
+    js_hw = js_first = js_add(depth, js_start);
+    js_set(JS_NEVER_LOW, js_first);
+}
+
+/* a stack stops (js_save()) at depth, and runs again (js_load()) at the depth it then has */
+static inline int js_rel(int v, int depth) {
+    return v == INT_MAX || v == JS_NEVER_LOW ? v : v - depth;
+}
+
+static inline int js_abs(int v, int depth) {
+    return v == INT_MAX || v == JS_NEVER_LOW ? v : js_add(depth, v);
+}
+
+static void js_save(int w[4], int depth) {
+    if (!js_on) return;
+    w[0] = js_rel(phpn_js_low, depth);
+    w[1] = js_rel(js_high, depth);
+    w[2] = js_rel(js_first, depth);
+    w[3] = js_rel(js_hw, depth);
+}
+
+static void js_load(const int w[4], int depth) {
+    if (!js_on) return;
+    js_first = js_abs(w[2], depth);
+    js_hw = js_abs(w[3], depth);
+    js_set(js_abs(w[0], depth), js_abs(w[1], depth));
+}
+
+/* the main stack's checks (phpn_init()) */
+void phpn_web_main_stack(void) {
+    main_top = (char *)emscripten_stack_get_base();
+    char *end = (char *)emscripten_stack_get_end();
+    main_floor = end + stack_reserve((size_t)(main_top - end));
+    main_mark = phpn_stack_mark = (char *)emscripten_stack_get_current() - MARK_STEP;
+#if !defined(PHPN_WEB_JSPI)
+    /* JSPI: PHP code runs on the engine's secondary stacks (main and each generator or fiber body is a JSPI call),
+     * and JavaScript called from there runs on the main stack, so the question would be asked of the wrong stack:
+     * no check. A generator or fiber that uses up its stack ends with the Error in its resumer
+     * (phpn_jspi_resume()), the main stack as with an uncaught Error (runtime/web/stack.js). */
+    int bottom = phpn_js_stack_bottom();
+    if (bottom < 0) return; /* no check: the engine's RangeError is handled where it ends up (stack.js) */
+    if (js_calls(bottom - 256 * 1024) > js_start) js_start = js_calls(bottom - 256 * 1024);
+    js_on = true;
+    js_begin(phpn_depth);
+#endif
+}
+
+static Value stack_overflow_error(void) {
+    Value msg = phpn_str_cstr("Maximum call stack size of the JavaScript engine reached. Infinite recursion?");
+    Value ex = phpn_new(&cls_Error);
+    if (cls_Error.ctor) cls_Error.ctor(ex, &cls_Error, 1, &msg);
+    return ex;
+}
+
+void phpn_js_stack_check(void) {
+    int d = phpn_depth, again = js_calls(384 * 1024);
+    if (d < phpn_js_low) {
+        /* back up: the next path down is checked from the first check on (below the high water mark only every
+         * 16th time) */
+        if (!(++js_ups & 15)) js_hw = js_first;
+        js_set(JS_NEVER_LOW, js_first);
+        return;
+    }
+    if (d < js_hw) {
+        js_set(js_add(js_first, -again), js_hw);
+        return;
+    }
+    int next;
+    if (phpn_js_stack_room(1)) next = js_add(d, again);
+    else if (phpn_js_stack_room(0)) next = js_add(d, js_calls(64 * 1024));
+    else next = -1;
+    if (next >= 0) {
+        js_hw = next;
+        js_set(js_add(js_first, -again), next);
+        return;
+    }
+    /* no room: the Error is made in what is left, with the check off meanwhile; the calls from where it is caught
+     * are checked again, all the way down */
+    js_set(0, INT_MAX);
+    Value ex = stack_overflow_error();
+    int t = phpn_try_top ? phpn_try_top->depth + 1 : 0;
+    if (t < js_first) {
+        js_hw = js_first;
+        js_set(JS_NEVER_LOW, js_first);
+    } else {
+        js_hw = t;
+        js_set(js_add(js_first, -again), t);
+    }
+    phpn_throw(ex);
+}
+
+/* The engine's stack ran out all the same (deep recursion in a builtin, such as var_dump() of deeply nested
+ * arrays, or with the check off: Module.phpnStackRoom missing). Its RangeError unwinds every wasm frame up to
+ * the JavaScript that called into wasm (runtime/web/stack.js). On the main stack the program ends as with an
+ * uncaught Error. */
+EMSCRIPTEN_KEEPALIVE void phpn_web_stack_fatal(void) {
+    js_on = false;
+    js_set(0, INT_MAX);
+    phpn_stack_mark = NULL;
+    phpn_try_top = NULL; /* the frames of every try are gone */
+    phpn_throw(stack_overflow_error());
+}
+#endif
 
 PGen *phpn_cur_gen = NULL;
 
@@ -312,6 +512,9 @@ static void gen_entry(void *arg) {
 static void gen_entry(void) {
 #endif
     PGen *g = phpn_cur_gen;
+#if defined(__EMSCRIPTEN__)
+    js_begin(phpn_depth); /* it runs alone on the stack (it is rewound there) */
+#endif
     PTry tr;
     tr.prev = NULL;
     tr.depth = phpn_depth;
@@ -513,6 +716,10 @@ static void resume_in(PGen *g) {
     if (g->fi) phpn_frame_push(g->fi, phpn_line);
     char *caller_mark = phpn_stack_mark;
     phpn_stack_mark = g->mark;
+#if defined(__EMSCRIPTEN__)
+    int caller_js[4], caller_silence = phpn_silence, caller_guards = phpn_magic_guards_n;
+    js_save(caller_js, caller_depth);
+#endif
     gen_switch_in(g);
     /* the generator yielded or finished */
     phpn_stack_mark = caller_mark;
@@ -521,6 +728,20 @@ static void resume_in(PGen *g) {
     phpn_try_top = caller_try;
     phpn_depth = caller_depth;
     phpn_line = caller_line;
+#if defined(__EMSCRIPTEN__)
+    js_load(caller_js, caller_depth);
+    if (g->overflow) {
+        /* the engine's stack ran out in it (phpn_web_stack_overflow(), phpn_jspi_resume()): it ends with the Error, as if its
+         * outermost call had thrown it (its finally blocks do not run) */
+        g->overflow = false;
+        phpn_silence = caller_silence;
+        phpn_magic_guards_n = caller_guards;
+        g->state = GEN_DONE;
+        g->cur_key = g->cur_val = PHPN_NULL;
+        g->exception = stack_overflow_error();
+        g->has_exc = true;
+    }
+#endif
     if (g->state == GEN_DONE) {
 #ifndef __EMSCRIPTEN__
         if (!g->own_stack) stack_put(g);
@@ -540,8 +761,14 @@ static void resume(PGen *g) {
 static Value do_yield(PGen *g) {
     g->state = GEN_SUSPENDED;
     g->sent = PHPN_NULL;
+#if defined(__EMSCRIPTEN__)
+    js_save(g->js_win, phpn_depth);
+#endif
     gen_switch_out(g);
     /* resumed */
+#if defined(__EMSCRIPTEN__)
+    js_load(g->js_win, phpn_depth);
+#endif
     if (g->throw_in) {
         g->throw_in = false;
         Value e = g->pending_throw;
@@ -889,6 +1116,10 @@ PHPN_BUILTIN(__phpn_fiber) {
         int depth = phpn_depth;
         f->susp_gen = in != f ? in : NULL;
         char *mark = phpn_stack_mark;
+#if defined(__EMSCRIPTEN__)
+        int js_win[4];
+        js_save(js_win, depth);
+#endif
         gen_switch_out(f);
         /* resumed (resume_in() made it the current generator: the code that runs is that of `in`) */
         phpn_stack_mark = mark;
@@ -896,6 +1127,9 @@ PHPN_BUILTIN(__phpn_fiber) {
         phpn_cur_gen = in;
         phpn_try_top = try_top;
         phpn_depth = depth;
+#if defined(__EMSCRIPTEN__)
+        js_load(js_win, depth);
+#endif
         if (f->throw_in) {
             f->throw_in = false;
             Value e = f->pending_throw;
