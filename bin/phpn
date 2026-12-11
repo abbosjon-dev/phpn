@@ -921,7 +921,7 @@ try {
                 } elseif ($a === '--icon') {
                     $driver->webIcon = array_shift($args) ?? fail('--icon requires a value');   // web app (PWA) icon
                 } elseif ($a === '--jspi') {
-                    $driver->webJspi = true;   // web: JSPI (Chrome 137+), the page falls back to ASYNCIFY elsewhere
+                    $driver->webJspi = true;   // web: the JSPI build only (a page still falls back to ASYNCIFY elsewhere)
                 } elseif ($a === '-d') {
                     iniOption($driver, array_shift($args) ?? fail('-d requires name=value'));
                 } elseif (str_starts_with($a, '-d') && strlen($a) > 2) {

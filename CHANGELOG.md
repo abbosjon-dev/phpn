@@ -51,6 +51,11 @@ All notable changes to phpn are documented in this file. The format is based on
   and every template created, built with `phpn build` and started (servers answer `GET /up`, the blog serves its
   home page).
 
+- `tests/web-browser.php` (`php tests/run.php --target web --browser`): the generator, fiber and engine-stack tests
+  in headless Chromium through Playwright, with JSPI and with ASYNCIFY; in the CI web job, with a JSPI run of the
+  generator and fiber tests under node 24. `tests/run.php --web-async asyncify|jspi|auto`, and the test markers
+  `web-only`, `web-asyncify` and `web-env NAME=value`.
+
 #### Example app: blog (`examples/blog`)
 
 - Image uploads in the post editor: `POST /admin/uploads` (multipart/form-data, CSRF protected), with the Markdown
@@ -72,13 +77,19 @@ All notable changes to phpn are documented in this file. The format is based on
 - `tests/blog.php` covers the three features, including the RFC 6238 test vectors and malicious uploads;
   `tests/blog-docker.sh` uploads an image in the container and checks that it survives a restart and a new
   container on the same volume.
-
 ### Changed
 
 - Template names: `blog` is now the blog in one native binary (the starter that `phpn new blog <dir>` makes, which
   was also `--template blog-starter`; that name still works). The framework-style blog with the reader app (Markdown,
   tags, comments, RSS, a JSON API and a native app) is now `--template blog-reader`. `--template blog` and
   `--template blog-starter` print a one-line note about the change.
+
+- Web: a program that can block (UI, `http()`, generators, fibers) is built twice, with JSPI and with ASYNCIFY,
+  and runs the JSPI build (~1.28× faster) wherever the engine has it (Chrome/Edge 137+, node 24+), the ASYNCIFY
+  build elsewhere; `--jspi` is no longer needed. A `.js` output becomes a loader for `<name>.jspi.js` and
+  `<name>.asyncify.js` (a page already had one). Only one build is downloaded. `PHPN_WEB_JSPI=0` or
+  `PHPN_WEB_ASYNC=asyncify` builds ASYNCIFY alone.
+
 
 - Fibers can recurse and suspend much deeper. Web target (ASYNCIFY): a fiber switch unwinds the wasm locals into a
   scratch buffer sized for the stack beforehand, and a suspended fiber or generator keeps them in a buffer of their
@@ -102,6 +113,12 @@ All notable changes to phpn are documented in this file. The format is based on
 - Recursion that uses up the stack of a fiber or a generator throws a catchable `Error` ("Maximum call stack size
   of N bytes reached. Infinite recursion?", as PHP does in a fiber) instead of crashing (native) or overwriting
   memory (web); the fiber or generator goes on.
+- Web: recursion deeper than the JavaScript engine's stack (about 7800 PHP calls in Chrome and node) ended the
+  program with a `RangeError`. A deep PHP call now asks the engine for room first and throws PHP's catchable
+  `Error` ("Maximum call stack size of the JavaScript engine reached. Infinite recursion?"); where the `RangeError`
+  comes all the same (a builtin recursing, or JSPI), a fiber or generator ends with that `Error` thrown in the code
+  that resumed it, and the main program ends as with an uncaught `Error` (exit status 255). The main C stack of a
+  web build is checked too (deep recursion through `try` blocks overwrote memory below it).
 - Web: fibers dropped while suspended were never collected (their saved wasm locals were scanned as GC roots), so
   a program that abandoned suspended fibers ran out of memory.
 

@@ -38,13 +38,13 @@ final class Driver
     private ?string $webShell = null;
     /**
      * web, set per link by build(): how blocking calls (UI loop, http(), generators) suspend the wasm stack —
-     * 'asyncify' (when the program can block), 'none' (it cannot: linked without ASYNCIFY, 1.1-1.3x faster) or
-     * 'jspi' (--jspi / PHPN_WEB_ASYNC=jspi: JavaScript Promise Integration, Chrome/Edge 137+, node 24 with
-     * --experimental-wasm-jspi; a page also gets an ASYNCIFY build for other browsers).
+     * 'none' (the program cannot block: linked without ASYNCIFY, 1.1-1.3x faster), or for a program that can, two
+     * links: 'jspi' (JavaScript Promise Integration: Chrome/Edge 137+, node 24+) and 'asyncify' (every other
+     * engine), and a loader that starts the JSPI build where WebAssembly.Suspending exists (see webAsyncMode()).
      * Without ASYNCIFY the GC finds pointers held in wasm locals through Binaryen's --spill-pointers (webSpill()).
      */
     public ?string $webAsync = null;
-    /** web: --jspi (or PHPN_WEB_ASYNC=jspi) — see webAsync */
+    /** web: --jspi (or PHPN_WEB_ASYNC=jspi): the JSPI build only (a page still gets the ASYNCIFY fallback) */
     public bool $webJspi = false;
     /** the program draws {webview} (Windows: WebView2Loader.dll goes next to the .exe) */
     private bool $usesWebView = false;
@@ -1014,17 +1014,23 @@ final class Driver
             $this->webShell = $buildDir . '/' . md5($cFile) . '.shell.html';
             file_put_contents($this->webShell, $this->webShellHtml($app, $this->useUi));
         }
-        // web: one link per stack-switching variant; with --jspi a page gets a JSPI build (<name>.jspi.js/.wasm)
-        // and an ASYNCIFY one, and loads the JSPI one where the browser supports it
+        // web: one link per stack-switching variant. A program that blocks gets a JSPI build and an ASYNCIFY one
+        // ('auto'), and starts the JSPI one where the engine has it: a page (<name>.jspi.js/.wasm beside the
+        // ASYNCIFY <name>.js/.wasm, a loader in the page) and a .js output (<name>.jspi.js and <name>.asyncify.js,
+        // <name>.js is the loader). --jspi: JSPI only for a .js output, a page still falls back to ASYNCIFY
         $variants = [[null, $output]];
+        $jsLoader = false;
         if ($this->target === 'web') {
             $mode = $this->webAsyncMode($c);
-            $fallback = $mode === 'jspi' ? $this->webAsyncMode($c, false) : $mode;
+            $fallback = $mode === 'jspi' || $mode === 'auto' ? $this->webAsyncMode($c, false) : $mode;
             $variants = match (true) {
-                $mode !== 'jspi' || $fallback === 'none' => [[$fallback, $output]],
+                ($mode !== 'jspi' && $mode !== 'auto') || $fallback === 'none' => [[$fallback, $output]],
                 $app !== null => [['jspi', preg_replace('/\.html$/i', '.jspi.js', $output)], [$fallback, $output]],
+                $mode === 'auto' && preg_match('/\.js$/i', $output) === 1 => [['jspi', preg_replace('/\.js$/i', '.jspi.js', $output)],
+                    [$fallback, preg_replace('/\.js$/i', '.asyncify.js', $output)]],
                 default => [['jspi', $output]],
             };
+            $jsLoader = $app === null && count($variants) === 2;
         }
         try {
             foreach ($variants as [$mode, $out]) {
@@ -1033,12 +1039,18 @@ final class Driver
                 if ($mode !== null && $mode !== 'asyncify') {
                     $src .= "\n/* the .wasm gets --spill-pointers (runtime/gc.c) */\nconst int phpn_web_spilled = 1;\n";
                 }
-                file_put_contents($cFile, $src);
                 $objs = $this->runtimeObjects();
                 $flags = $this->baseFlags();
                 if (($appOpt = $this->webAppOptEnv() ?? $this->appOptLevel) !== null) {
                     $flags[1] = $appOpt;
                 }
+                if ($mode !== null) {
+                    // the engine stack a PHP call of this program takes, with a margin (runtime/gen.c
+                    // phpn_js_stack_check(); the largest measured: ~700 bytes at -O1 and above, a function with a
+                    // try block and closures in V8's optimizing compiler, ~4 KB at -O0 in its baseline compiler)
+                    $src .= "\nconst int phpn_web_call_bytes = " . ($flags[1] === '-O0' ? 6144 : 768) . ";\n";
+                }
+                file_put_contents($cFile, $src);
                 if ($this->debug) {
                     $flags[] = '-g';
                 }
@@ -1067,7 +1079,9 @@ final class Driver
                     $this->webSpill(preg_replace('/\.(html|js)$/i', '.wasm', $out));
                 }
             }
-            if (count($variants) === 2) {
+            if ($jsLoader) {
+                $this->webJsLoader($output);
+            } elseif (count($variants) === 2) {
                 $this->webJspiLoader($output);
             }
             if ($app !== null && $this->useUi) {
@@ -1232,7 +1246,7 @@ final class Driver
         };
         $f = [...$async, '-sALLOW_MEMORY_GROWTH=1', '-sSTACK_SIZE=4194304',
             '-sEXIT_RUNTIME=1', '-sENVIRONMENT=web,node',
-            '-sEXPORTED_RUNTIME_METHODS=FS', '-lidbfs.js',
+            '-sEXPORTED_RUNTIME_METHODS=FS', '-lidbfs.js', '--js-library', $this->root . '/runtime/web/stack.js',
             '--shell-file', $this->webShell ?? $this->root . '/runtime/web/shell.html', '--pre-js', $this->root . '/runtime/web/pre.js',
             '--pre-js', $this->root . '/runtime/web/ui_extras.js'];
         if ($this->webShell !== null && !getenv('PHPN_WEB_DEBUG') && ($this->webLinkOptEnv() ?? $this->webAppOptEnv() ?? $this->appOptLevel ?? $this->optLevel) !== '-O0') {
@@ -1258,9 +1272,11 @@ final class Driver
     }
 
     /**
-     * web: 'asyncify' when the program can block (UI loop, http()/WebSocket, generators and Fiber — emscripten
-     * fibers — and the eval() interpreter, which can run generators),
-     * otherwise 'none'; --jspi / PHPN_WEB_ASYNC=jspi selects JSPI, PHPN_WEB_ASYNC=asyncify forces ASYNCIFY.
+     * web: when the program can block (UI loop, http()/WebSocket, generators and Fiber, and the eval() interpreter,
+     * which can run generators) 'auto': a JSPI build and an ASYNCIFY one (emscripten fibers), the engine picks;
+     * 'asyncify' alone with PHPN_WEB_JSPI=0 (or $jspi false: the fallback); otherwise 'none'.
+     * --jspi / PHPN_WEB_ASYNC=jspi selects JSPI alone (a page still gets the fallback), PHPN_WEB_ASYNC=asyncify
+     * forces ASYNCIFY.
      */
     private function webAsyncMode(string $c, bool $jspi = true): string
     {
@@ -1274,7 +1290,39 @@ final class Driver
         // (the eval() interpreter runs generators made at run time)
         $blocks = $this->useUi || isset($this->modules['fetch_web']) || isset($this->modules['push_client']) || str_contains($c, 'phpn_gen_new(')
             || isset($this->modules['interp']) || isset($this->modules['fiber']);
-        return $blocks ? 'asyncify' : 'none';
+        if (!$blocks) {
+            return 'none';
+        }
+        return $jspi && getenv('PHPN_WEB_JSPI') !== '0' ? 'auto' : 'asyncify';
+    }
+
+    /**
+     * .js output with a JSPI and an ASYNCIFY build: <name>.js starts <name>.jspi.js where the engine has JSPI
+     * (WebAssembly.Suspending: Chrome/Edge 137+, node 24+) and <name>.asyncify.js elsewhere — in node with
+     * require(), in a page with a script tag next to its own, in a worker with importScripts().
+     */
+    private function webJsLoader(string $js): void
+    {
+        $base = preg_replace('/\.js$/i', '', basename($js));
+        $jspi = json_encode("$base.jspi.js");
+        $async = json_encode("$base.asyncify.js");
+        file_put_contents($js, <<<JS
+            // phpn: the JSPI build where the engine has JSPI, the ASYNCIFY build elsewhere
+            (function () {
+              var file = typeof WebAssembly === 'object' && typeof WebAssembly.Suspending === 'function'
+                && typeof WebAssembly.promising === 'function' ? $jspi : $async;
+              if (typeof process === 'object' && process.versions && process.versions.node && typeof require === 'function') {
+                require(require('path').join(__dirname, file));
+              } else if (typeof document === 'object' && document.currentScript) {
+                var me = document.currentScript, s = document.createElement('script');
+                s.src = new URL(file, me.src || location.href).href;
+                me.parentNode.insertBefore(s, me.nextSibling);
+              } else if (typeof importScripts === 'function') {
+                importScripts(file);
+              }
+            })();
+
+            JS);
     }
 
     /**

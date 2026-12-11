@@ -32,6 +32,10 @@ void phpn_init(int argc, char **argv) {
     phpn_argc = argc;
     phpn_argv = argv;
     phpn_gc_init();
+#ifdef __EMSCRIPTEN__
+    extern void phpn_web_main_stack(void);
+    phpn_web_main_stack();
+#endif
     extern void phpn_stdlib_init(void);
     phpn_stdlib_init();
     /* Android apps: stdout is a pipe to logcat (ui_android.c redirect_stdio) — line by line, so output shows up live */

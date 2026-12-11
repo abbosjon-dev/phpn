@@ -48,7 +48,8 @@ PHPN_TARGET=web tools/build-sqlite-android.sh sqlite-amalgamation-3460100
   `http()->get('/api/...')` (no base URL) to avoid both.
 - Processes (`pcntl_fork`), `exec()` and the multi-process server do not exist in the browser.
 - The output is about 6.7 MB of `.wasm` (≈2.4 MB with gzip, less with brotli — enable compression on the server).
-- Recursion depth is bounded by the JavaScript engine's stack, which the page cannot change (see below).
+- Recursion depth is bounded by the JavaScript engine's stack, which the page cannot change; deeper recursion throws
+  PHP's catchable stack overflow `Error` (see below).
 
 ### Fiber and generator depth
 
@@ -63,28 +64,61 @@ their own size while the fiber is suspended (in 0.1.0 two fixed 256 KB buffers, 
 64 KB one: a fiber that collected garbage about 1100 PHP calls deep aborted the program).
 
 What remains is the engine's own stack, which every recursion in the browser shares, inside a fiber or not:
-about 7000 calls of a small PHP function in Chrome and node (984 KB), more in Firefox and Safari. Deeper, the
-engine throws a `RangeError` that ends the program. With ASYNCIFY a fiber's calls are on that stack only while it
-runs (a resumed fiber is rewound onto an otherwise empty one); with JSPI each fiber runs on a stack of its own of
-the same size. Measured with a release build (`-O3`) of a function that recurses and suspends at the bottom, the
-deepest depth that works:
+about 7800 calls of a small PHP function in Chrome and node (984 KB), more in Firefox and Safari. With ASYNCIFY a
+fiber's calls are on that stack only while it runs (a resumed fiber is rewound onto an otherwise empty one); with
+JSPI the main program and each fiber run on stacks of their own of the same size.
+
+The engine's `RangeError` ("Maximum call stack size exceeded") used to end the program. Wasm code cannot catch it
+(it unwinds every wasm frame up to the JavaScript that called in), so phpn keeps it from happening where it can
+and catches it at that JavaScript boundary where it cannot:
+
+- **Asked before it runs out (ASYNCIFY).** A PHP call from a certain depth on asks the engine whether it has room
+  for 512 KB more (128 KB near the end): a JavaScript call with that many arguments, which an engine without the
+  room refuses before copying anything. If not, the call throws PHP's catchable `Error` "Maximum call stack size
+  of the JavaScript engine reached. Infinite recursion?", and the program goes on: `catch` and `finally` blocks
+  run as for any exception. The question is asked only for depths no earlier path was asked at, from about 680
+  calls deep (release builds), and costs a few microseconds per 512 KB; `bench/` shows no difference beyond
+  noise (a loop of 300 recursions 5000 deep: 58–62 ms against 57–63 ms before).
+- **Caught at the boundary.** Where the question is not asked or not enough (deep recursion inside a builtin such
+  as `var_dump()` of a deeply nested array, a later path whose calls take much more stack each, the question
+  switched off with `PHPN_WEB_STACK_PROBE=0` or `Module.phpnNoStackProbe`), a generator or fiber that runs out ends
+  with that `Error`, thrown in the code that resumed it (`Fiber::start()`/`resume()`, the generator's
+  `next()`/`foreach`) — with ASYNCIFY the fiber trampoline catches the `RangeError`, with JSPI the promise of the
+  fiber's call. Its own `finally` blocks do not run. On the main stack the program ends as with an uncaught
+  `Error` (message and exit status 255), not with a JavaScript exception.
+- **JSPI.** JavaScript called from a JSPI stack runs on the engine's main stack, so the question would measure the
+  wrong stack: JSPI builds only catch at the boundary. A fiber or generator that runs out gives its resumer the
+  `Error`; the main program running out ends it as above.
+
+Measured with a release build (`-O3`) of a function that recurses (and in a fiber suspends at the bottom), the
+deepest depth that works and what happens one call deeper:
 
 | | before | now |
 |---|---:|---:|
-| ASYNCIFY, node defaults, a collection at the bottom | 1075 (aborts deeper) | 4295 (`fiber.stack_size` 1 MB: `Error` deeper) |
-| ASYNCIFY, node defaults, no collection | 4588 (overwrites memory deeper) | 4686 (`Error` deeper) |
-| ASYNCIFY, `fiber.stack_size=64M`, node defaults | 4588 | 6931 (the engine's stack) |
-| ASYNCIFY, `fiber.stack_size=64M`, `node --stack-size=4000` | 4588 | 28405 |
-| JSPI, node 24 defaults | — | 3808 (`fiber.stack_size` 1 MB) |
-| JSPI, `fiber.stack_size=64M`, `--stack-size=4000 --wasm-stack-switching-stack-size=4000` | — | 36116 |
+| main program, ASYNCIFY, node 22 and 24 | 8961, then `RangeError` (program aborted) | 7835, then catchable `Error` |
+| main program, JSPI, node 24 | 9285, then `RangeError` (aborted) | 9283, then uncaught `Error` (exit 255) |
+| fiber, ASYNCIFY, `fiber.stack_size` 1 MB | 5112 | 5115 (C stack: `Error` deeper) |
+| fiber, JSPI, `fiber.stack_size` 1 MB | 4087 | 4091 (C stack: `Error` deeper) |
+| fiber, ASYNCIFY, `fiber.stack_size=64M`, node 22 | 8625, then `RangeError` (aborted) | 7835, then catchable `Error` |
+| fiber, ASYNCIFY, `fiber.stack_size=64M`, node 24 | 8727, then `RangeError` (aborted) | 7411, then catchable `Error` |
+| fiber, JSPI, `fiber.stack_size=64M`, node 24 | 9285, then `RangeError` (aborted) | 9283, then `Error` in the resumer |
+| fiber, JSPI, `fiber.stack_size=64M`, `--stack-size=4000 --wasm-stack-switching-stack-size=4000` | 38980 | 38976 |
 | native (x86-64 Linux), default `fiber.stack_size` | 9273 (crashes deeper) | 72523 (8 MB: `Error` deeper) |
+
+The check gives up about 10–15% of the depth an ASYNCIFY build reached before (the room it keeps for making the
+`Error`). Earlier releases measured: in 0.1.0 a fiber that collected garbage about 1100 PHP calls deep aborted
+the program (ASYNCIFY's fixed 64 KB unwind buffer); now a fiber's wasm locals are unwound into a buffer sized for
+its stack.
 
 A suspended generator keeps a few hundred bytes of wasm locals instead of two 64 KB buffers, so a chain of
 `yield from` generators is now bounded by memory (256 KB of C stack each, in the 2 GB of a wasm32 heap: about
 7000; it aborted past about 1600 before). Tests run with `-O0` program code and `--liftoff-only` use far more
 engine stack per call (about 1000 calls in a fiber); the depth tests (`tests/cases/86_web_fiber_depth*.php`:
 12000 calls, 200 fibers suspended at once, 2500 nested `yield from` generators, a used-up stack) are built at
-`-O3` (`phpn-test: web-release-opt`) and run with `--stack-size=4000` (`phpn-test: web-node-flags`).
+`-O3` (`phpn-test: web-release-opt`) and run with `--stack-size=4000 --wasm-stack-switching-stack-size=4000`
+(`phpn-test: web-node-flags`); `tests/cases/86_web_stack_overflow*.php` use the engine's stack up on the main
+stack, in fibers and in a generator, with the question and without it. `php tests/web-browser.php` runs these
+tests in headless Chromium (Playwright), once with JSPI and once with `WebAssembly.Suspending` removed (ASYNCIFY).
 
 ## Installable app (PWA), offline
 
@@ -163,10 +197,11 @@ phpn now links each program in one of three ways:
 | Mode | When | Speed (bench/, vs ASYNCIFY) | Browsers |
 |---|---|---|---|
 | no ASYNCIFY | automatically, when the program cannot block: no UI (`Phpn\Ui`), no `http()`/`ws()`, no generators (`yield`) | **1.33×** (geometric mean; 1.04–1.62×) | all (needs WebAssembly exceptions: Chrome 95, Firefox 100, Safari 15.2) |
-| ASYNCIFY | otherwise (the default for UI apps) | 1.0× | all |
-| JSPI | `phpn build --target web --jspi` (or `PHPN_WEB_ASYNC=jspi`) | **~1.28×** (1.07–1.58×) | Chrome/Edge 137+; a page falls back to ASYNCIFY elsewhere |
+| JSPI | automatically, when the program can block and the engine has JSPI (`WebAssembly.Suspending`) | **~1.28×** (1.07–1.58×) | Chrome/Edge 137+, node 24+ |
+| ASYNCIFY | when the program can block, in every other engine (the build JSPI falls back to) | 1.0× | all |
 
-`PHPN_WEB_ASYNC=asyncify` forces ASYNCIFY for every program (the former behaviour).
+`PHPN_WEB_ASYNC=asyncify` (or `PHPN_WEB_JSPI=0`) builds ASYNCIFY alone for every program that can block, `--jspi`
+(or `PHPN_WEB_ASYNC=jspi`) JSPI alone for a `.js` output (a page still gets the ASYNCIFY fallback).
 
 **The GC without ASYNCIFY.** ASYNCIFY was also needed by the GC: it called `emscripten_scan_registers` (which
 unwinds the stack) to see pointers held in wasm locals. Both new modes instead run Binaryen's `--spill-pointers`
@@ -187,14 +222,24 @@ trampolines for ASYNCIFY builds (for a browser without WebAssembly exception han
 A library that defined a generator only for convenience can force ASYNCIFY on every program that includes it: `PDOStatement` iteration is therefore an `Iterator`, not a generator.
 
 **JSPI** ([JavaScript Promise Integration](https://github.com/WebAssembly/js-promise-integration)) lets the engine
-suspend the wasm stack, so no function is instrumented. With `--jspi` a page gets two builds: `index.jspi.js` /
-`index.jspi.wasm` (JSPI) and the usual ASYNCIFY `index.js` / `index.wasm`; a small loader in `index.html` starts the
-JSPI one when `WebAssembly.Suspending` exists. The service worker caches both. Output to a `.js` file (node) is
-JSPI only: node 24 needs `--experimental-wasm-jspi`, node 22's JSPI is an older, incompatible API. Generators use
-JSPI too (see *How it works*). Checked: the whole test suite under node 24 (`PHPN_WEB_ASYNC=jspi`, with GC
-stress), and `examples/gallery` and `examples/tasks` in headless Chromium 158 render the same screenshots as the
-ASYNCIFY build; with `WebAssembly.Suspending` removed the page falls back to the ASYNCIFY build. JSPI is opt-in
-because Firefox and Safari do not ship it yet, and building twice doubles the link time.
+suspend the wasm stack, so no function is instrumented. A program that can block gets two builds, and the engine
+picks one when it loads, by whether `WebAssembly.Suspending` exists:
+
+- a page: `index.jspi.js` / `index.jspi.wasm` (JSPI) and the usual ASYNCIFY `index.js` / `index.wasm`; a small
+  loader in `index.html` starts the JSPI one where it can. The service worker caches both.
+- a `.js` output (`phpn build --target web -o app.js`): `app.jspi.js` / `.wasm` and `app.asyncify.js` / `.wasm`,
+  and `app.js` is a loader (788 bytes) that starts one of them: with `require()` in node (node 24 has JSPI
+  without flags; node 22's JSPI is an older, incompatible API, so node 22 runs the ASYNCIFY build), with a
+  `<script>` tag next to its own in a page, with `importScripts()` in a worker.
+
+Only one build is downloaded; the files on the server are about twice as large (for `bench/`: JSPI 73 KB of
+`.js` and 377 KB of `.wasm`, ASYNCIFY 78 KB and 400 KB; the stack check of the previous section added 1.3 KB and
+7 KB to the ASYNCIFY build). Generators use JSPI too (see *How it works*). Checked: the whole test suite under node
+24 (`php tests/run.php --target web --web-async jspi`, with GC stress), `examples/gallery` and `examples/tasks` in
+headless Chromium render the same screenshots as the ASYNCIFY build, and with `WebAssembly.Suspending` removed
+the page falls back to the ASYNCIFY build; `tests/web-browser.php` runs the generator and fiber tests in
+Chromium both ways. Building twice doubles the link time; the test suite builds ASYNCIFY alone unless asked
+(`--web-async jspi|auto`).
 
 Speed per program, CPU time (minimum of 5 runs, node 24, `bench/programs`):
 
@@ -227,8 +272,8 @@ generated with fonttools by `tools/subset-fonts.sh` (only needed to change the c
 
 - **Event loop.** A phpn app is an ordinary blocking loop (`while (true) { $e = poll(); … }`). In the browser
   `poll()` sleeps with `emscripten_sleep`: with ASYNCIFY the wasm stack is unwound, the browser renders and handles
-  input, then the stack is rewound and the loop continues; with JSPI (`--jspi`) the engine suspends the wasm stack
-  instead. The PHP code does not change.
+  input, then the stack is rewound and the loop continues; with JSPI (where the engine has it) the engine suspends the
+  wasm stack instead. The PHP code does not change.
 - **Drawing.** The software renderer records each frame as a display list and redraws only what changed since the
   previous one; `present()` copies just those rectangles to the canvas (`putImageData` with a position), and an
   unchanged frame is not copied at all. See [Performance: UI rendering](../internals/performance.md#ui-rendering).

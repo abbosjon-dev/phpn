@@ -307,8 +307,9 @@ the GC and WebAssembly exception handling for `setjmp`). `php bench/run.php --en
 `binary_trees` gains least: it is dominated by allocation and collection, and the spilled pointers add stores
 before every call. An unsafe build without ASYNCIFY and without spilling is about 1.8× faster than ASYNCIFY, so the
 spilling gives back part of the gain. Sizes: −3% for the programs, +3% with SQLite (`sqlite` used to need
-ASYNCIFY because `PDOStatement` iteration was a generator). Apps that block can use `--jspi`: 1.07–1.58× (about
-1.28× in geometric mean) over ASYNCIFY on the same programs (node 24, CPU time).
+ASYNCIFY because `PDOStatement` iteration was a generator). Apps that block run the JSPI build where the engine
+has JSPI (Chrome/Edge 137+, node 24+): 1.07–1.58× (about 1.28× in geometric mean) over ASYNCIFY on the same
+programs (node 24, CPU time).
 
 Binary size: about 400 KB (-O2) / 445 KB (-O3) per program, 590 KB with SQLite; wasm about 780 KB
 with `-O3` (715 KB with `-Oz`; + JS glue), 2.9 MB with SQLite.

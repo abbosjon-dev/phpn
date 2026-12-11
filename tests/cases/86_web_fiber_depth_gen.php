@@ -1,6 +1,6 @@
 <?php
 // phpn-test: web-release-opt (the depths below are measured against -O3 frames)
-// phpn-test: web-node-flags --stack-size=4000
+// phpn-test: web-node-flags --stack-size=4000 --wasm-stack-switching-stack-size=4000
 // phpn-test: ini fiber.stack_size=4M
 // Generators and fibers at depth: a chain of `yield from` generators, generators iterated deep inside a fiber
 // (and the fiber suspended from inside them), a recursive generator tree walked inside a fiber, deep recursion

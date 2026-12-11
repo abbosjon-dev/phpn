@@ -1,0 +1,12 @@
+main: Error: stack overflow
+main again: 1000
+main, finally: Error: stack overflow, finally blocks run: yes
+caught 5 times
+fiber: Error: stack overflow, terminated: yes
+fiber caught it
+fiber returned 501
+gen 1
+generator: Error: stack overflow
+outer suspended: ok
+inner: Error: stack overflow, outer suspends: yes
+done

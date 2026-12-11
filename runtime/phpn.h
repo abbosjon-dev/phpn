@@ -387,6 +387,8 @@ typedef struct PGen {
     /* ASYNCIFY: the two sides of the switch (runtime/gen.c PCtx: an emscripten_fiber_t and the buffer that keeps
      * the wasm locals of that side while it is stopped); WebAssembly has no stack switching in assembly */
     void *fiber, *caller_fiber;
+    int js_win[4]; /* while it is stopped: its engine stack check (see phpn_js_low), relative to its depth */
+    bool overflow; /* the engine's stack ran out in it: it ends with a stack overflow Error (runtime/gen.c) */
 #endif
 } PGen;
 /* the ini setting fiber.stack_size in bytes (0: the default of the target, runtime/gen.c) */
@@ -481,6 +483,16 @@ void phpn_stack_deeper(void);
 #if defined(__EMSCRIPTEN__)
 uintptr_t emscripten_stack_get_current(void);
 #define PHPN_STACK_LOW() (phpn_stack_mark && emscripten_stack_get_current() < (uintptr_t)phpn_stack_mark)
+/* WebAssembly: the JavaScript engine's own stack (wasm frames, ~1 MB in browsers and node) runs out before the C
+ * stack in a deep recursion, and the engine's RangeError cannot be caught by wasm code. A PHP call outside the
+ * depths [phpn_js_low, phpn_js_low + phpn_js_span) asks the engine whether it has room for more calls
+ * (phpn_js_stack_check(), runtime/gen.c): if so the window moves that many calls deeper, else the call throws
+ * PHP's stack overflow Error. Below the window, the calls came back up (see runtime/gen.c for what then).
+ * Each fiber and generator keeps its own (PGen.js_win). */
+extern int phpn_js_low;
+extern unsigned phpn_js_span;
+void phpn_js_stack_check(void);
+#define PHPN_JS_LOW(d) __builtin_expect((unsigned)(d) - (unsigned)phpn_js_low >= phpn_js_span, 0)
 #else
 #define PHPN_STACK_LOW() ((uintptr_t)__builtin_frame_address(0) < (uintptr_t)phpn_stack_mark)
 #endif
@@ -488,6 +500,9 @@ static inline int phpn_frame_push(const PFnInfo *fi, int line) {
     int d = phpn_depth;
     if (__builtin_expect(d >= PHPN_MAX_DEPTH, 0)) phpn_depth_overflow();
     if (__builtin_expect(PHPN_STACK_LOW(), 0)) phpn_stack_deeper();
+#if defined(__EMSCRIPTEN__)
+    if (PHPN_JS_LOW(d)) phpn_js_stack_check();
+#endif
     phpn_frames[d].fi = fi;
     phpn_frames[d].line = line;
     phpn_frames[d].obj = NULL;

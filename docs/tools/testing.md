@@ -105,7 +105,9 @@ php tests/run.php '^(79|80)_gc'             # a filter starting with ^ is a regu
 php tests/run.php --target android-arm64   # qemu-aarch64
 php tests/run.php --target android-x86_64  # NDK x86_64, static binaries run directly
 php tests/run.php --target windows-x64     # wine
-php tests/run.php --target web             # emscripten + node
+php tests/run.php --target web             # emscripten + node (ASYNCIFY builds)
+php tests/run.php --target web --web-async jspi   # JSPI builds (node 24+: PHPN_TEST_NODE=/path/to/node)
+php tests/run.php --target web --browser   # and then tests/web-browser.php: headless Chromium, JSPI and ASYNCIFY
 php tests/run.php --skip 26,27
 php tests/run.php -j 8                     # 8 tests at a time (default: the number of CPUs; --db runs one at a time)
 php tests/run.php --times                  # the slowest tests at the end
@@ -145,6 +147,15 @@ test that measures time: a parallel run starts it at the end, alone. `// phpn-te
 at the release level on the web target (a limit that depends on it, such as the recursion depth that fits the C
 stack). `// phpn-test: web-node-flags --stack-size=4000` adds node flags for the test on the web target (the rest
 of the line), e.g. a deeper JavaScript engine stack than a browser's for a test that recurses deeper than it holds.
+`// phpn-test: web-only` runs a test on the web target only, `// phpn-test: web-asyncify` builds it with ASYNCIFY
+alone whatever `--web-async` says, and `// phpn-test: web-env NAME=value` sets an environment variable for its run.
+
+`--web-async asyncify|jspi|auto` picks the web build of programs that can block: ASYNCIFY (the default for tests:
+one link), JSPI, or both with the loader `phpn build` makes. `php tests/web-browser.php [regex]` builds the
+generator, fiber and engine-stack tests (`^(81_gen_yield_from_chain|83_fiber_web|86_web_)` by default) as pages,
+serves them with `php -S` and runs each in headless Chromium through Playwright (`require('playwright')`), once
+with JSPI and once with `WebAssembly.Suspending` removed so that the ASYNCIFY build loads; the output is compared
+with PHP's or the `.expected` file. The CI web job runs it after the suite.
 
 `// phpn-test: server router.php` starts a server with real PHP for the test, on a free port, on every target
 (`tests/serve.php`): a `*router.php` script runs under `php -S`, any other script as `php script.php <port>`. The test
