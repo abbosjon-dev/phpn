@@ -74,6 +74,7 @@ nav:
       - Commands (CLI): cli.md
       - Project structure: project.md
   - Tutorials:
+      - Your first blog: tutorials/first-blog.md
       - Blog: tutorials/blog.md
       - Chat: tutorials/chat.md
       - Admin panel (make:crud): tutorials/crud.md

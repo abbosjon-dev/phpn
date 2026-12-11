@@ -1,0 +1,8 @@
+*.db
+*.db-shm
+*.db-wal
+.env
+/__APP_NAME__
+/__APP_NAME__-*
+Dockerfile
+README.md

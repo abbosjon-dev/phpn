@@ -1,0 +1,64 @@
+{
+  "nav": {
+    "home": "Bosh sahifa",
+    "admin": "Boshqaruv",
+    "login": "Kirish",
+    "logout": "Chiqish",
+    "language": "Til"
+  },
+  "home": {
+    "tagline": "Yozuvlar va hikoyalar — bitta native dastur orqali.",
+    "empty": "Hozircha maqolalar yo‘q."
+  },
+  "post": {
+    "back": "Barcha maqolalar"
+  },
+  "login": {
+    "title": "Kirish",
+    "email": "E-pochta",
+    "password": "Parol",
+    "submit": "Kirish",
+    "failed": "E-pochta yoki parol noto‘g‘ri.",
+    "welcome": "Xush kelibsiz, {name}!"
+  },
+  "admin": {
+    "title": "Maqolalar",
+    "new_post": "Yangi maqola",
+    "status": "Holat",
+    "date": "Sana",
+    "published": "E’lon qilingan",
+    "draft": "Qoralama",
+    "edit": "Tahrirlash",
+    "view": "Ko‘rish",
+    "delete": "O‘chirish",
+    "cancel": "Maqolalarga qaytish",
+    "publish": "E’lon qilingan (hammaga ko‘rinadi)",
+    "save": "Saqlash",
+    "saved": "“{title}” saqlandi.",
+    "deleted": "“{title}” o‘chirildi."
+  },
+  "field": {
+    "title": "Sarlavha",
+    "body": "Matn"
+  },
+  "validation": {
+    "required": "{field} to‘ldirilishi shart.",
+    "max": "{field} ko‘pi bilan {n} belgi bo‘lishi mumkin."
+  },
+  "error": {
+    "title": "Xato {status}",
+    "not_found": "Bunday sahifa yo‘q.",
+    "method": "Bu usulga bu yerda ruxsat yo‘q.",
+    "csrf": "Forma eskirgan. Sahifani yangilab, qayta urinib ko‘ring.",
+    "login_required": "Iltimos, tizimga kiring.",
+    "server": "Bizning tomonda nimadir buzildi.",
+    "home": "Bosh sahifaga o‘tish"
+  },
+  "footer": {
+    "built": "phpn yordamida bitta native dasturga kompilyatsiya qilingan PHP."
+  },
+  "welcome": {
+    "title": "Salom, dunyo",
+    "body": "Bu yangi blogingizning birinchi maqolasi. Tizimga kiring (manzil va parol server ishga tushganda chiqarilgan), Boshqaruv bo‘limini oching va keyingisini yozing.\n\nSiz ko‘rib turgan hamma narsa — sahifalar, boshqaruv, ma’lumotlar bazasi kodi — src/ va templates/ ichidagi oddiy PHP bo‘lib, phpn tomonidan bitta native dasturga kompilyatsiya qilingan."
+  }
+}

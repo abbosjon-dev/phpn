@@ -1,0 +1,64 @@
+{
+  "nav": {
+    "home": "Home",
+    "admin": "Admin",
+    "login": "Log in",
+    "logout": "Log out",
+    "language": "Language"
+  },
+  "home": {
+    "tagline": "Notes and stories — served by one native binary.",
+    "empty": "No posts yet."
+  },
+  "post": {
+    "back": "All posts"
+  },
+  "login": {
+    "title": "Log in",
+    "email": "E-mail",
+    "password": "Password",
+    "submit": "Log in",
+    "failed": "Wrong e-mail or password.",
+    "welcome": "Welcome back, {name}!"
+  },
+  "admin": {
+    "title": "Posts",
+    "new_post": "New post",
+    "status": "Status",
+    "date": "Date",
+    "published": "Published",
+    "draft": "Draft",
+    "edit": "Edit",
+    "view": "View",
+    "delete": "Delete",
+    "cancel": "Back to posts",
+    "publish": "Published (visible to everyone)",
+    "save": "Save",
+    "saved": "“{title}” saved.",
+    "deleted": "“{title}” deleted."
+  },
+  "field": {
+    "title": "Title",
+    "body": "Text"
+  },
+  "validation": {
+    "required": "{field} is required.",
+    "max": "{field} may have at most {n} characters."
+  },
+  "error": {
+    "title": "Error {status}",
+    "not_found": "This page does not exist.",
+    "method": "This method is not allowed here.",
+    "csrf": "The form expired. Reload the page and try again.",
+    "login_required": "Please log in.",
+    "server": "Something went wrong on our side.",
+    "home": "Go to the home page"
+  },
+  "footer": {
+    "built": "PHP compiled into one native binary by phpn."
+  },
+  "welcome": {
+    "title": "Hello, world",
+    "body": "This is the first post of your new blog. Log in (the address and password were printed when the server started), open Admin and write the next one.\n\nEverything you see — the pages, the admin, the database code — is plain PHP in src/ and templates/, compiled into one native binary by phpn."
+  }
+}

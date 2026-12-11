@@ -14,6 +14,7 @@ phpn — a tool that compiles PHP code into native programs (Linux, Windows, mac
 Project:
   phpn new <name>               New project: main.php, server.php, routes/, config/, app/, views/, lang/, .env.example
   phpn new <name> --template X  New project from a template: blank, blog, chat, crud, api (phpn new --list)
+  phpn new blog <dir>           Starter blog in one binary: posts, admin, SQLite, en/uz, Dockerfile (phpn new --help)
   phpn make:page <Name>         views/pages/Name.tpl       (UI page)
   phpn make:component <Name>    views/components/Name.tpl  (UI component)
   phpn make:view <Name>         views/web/Name.tpl         (HTML template)
@@ -109,6 +110,22 @@ Environment variables:
   PHPN_KEEP_C  If 1, the generated .c file is not deleted
   PHPN_PROFILE=out.folded   Any built program: write a CPU profile (folded stacks) at exit (PHPN_PROFILE_HZ: rate)
   PHPN_GC_STATS=1           Any built program: GC statistics at exit (collections, heap, pause times)
+
+TXT;
+
+const NEW_USAGE = <<<TXT
+Usage:
+  phpn new <dir>                         App + server starter (main.php, server.php, routes/, app/, views/, lang/)
+  phpn new <dir> --template <t>          Start from a template: blank, blog, chat, crud, api, blog-starter
+  phpn new blog <dir> [options]          A small blog in one native binary: posts, admin login and editor, SQLite,
+                                         layout templates, en + uz texts, Dockerfile, README and a test
+      --name "My blog"                   the site title (default: from the directory name)
+      --lang en,uz                       the languages to include (lang/*.json); the first is the default
+      --no-docker                        no Dockerfile / .dockerignore
+  phpn new --list                        List the templates
+
+  phpn new blog my-blog && cd my-blog && phpn build && ./my-blog
+  Tutorial: docs/tutorials/first-blog.md
 
 TXT;
 
@@ -1171,13 +1188,61 @@ try {
             break;
 
         case 'new':
+            if (array_intersect($args, ['--help', '-h'])) {
+                echo NEW_USAGE;
+                exit(0);
+            }
+            if (($args[0] ?? null) === 'blog' && isset($args[1]) && !str_starts_with($args[1], '-')) {
+                // phpn new blog <dir> [--name "Title"] [--lang en,uz] [--no-docker]
+                array_shift($args);
+                $dir = null;
+                $title = null;
+                $langs = ['en', 'uz'];
+                $docker = true;
+                while ($args) {
+                    $a = array_shift($args);
+                    if ($a === '--no-docker') {
+                        $docker = false;
+                    } elseif ($a === '--name' || $a === '--lang') {
+                        $v = array_shift($args) ?? fail("$a requires a value (phpn new --help)");
+                        $a === '--name' ? $title = $v : $langs = explode(',', $v);
+                    } elseif (str_starts_with($a, '--name=')) {
+                        $title = substr($a, 7);
+                    } elseif (str_starts_with($a, '--lang=')) {
+                        $langs = explode(',', substr($a, 7));
+                    } elseif ($dir === null && !str_starts_with($a, '-')) {
+                        $dir = $a;
+                    } else {
+                        fail("unknown argument: $a (phpn new --help)");
+                    }
+                }
+                $files = Phpn\Scaffold::blog($dir, $title, $langs, $docker);
+                $bin = strtolower(basename($dir));
+                echo "Blog created: $dir\n";
+                foreach ($files as $f) {
+                    echo '  ', substr($f, strlen($dir) + 1), "\n";
+                }
+                $steps = ["cd $dir" => '', 'phpn build' => "compiles the blog into one binary: ./$bin",
+                    "./$bin" => 'http://127.0.0.1:8080 (the admin password is printed on the first start)',
+                    'phpn test' => 'runs tests/BlogTest.php'];
+                if ($docker) {
+                    $steps["docker build -t $bin ."] = 'the container image';
+                }
+                $w = max(array_map('strlen', array_keys($steps))) + 2;
+                echo "\nNext steps:\n";
+                foreach ($steps as $cmdline => $note) {
+                    echo rtrim('  ' . str_pad($cmdline, $w) . ($note !== '' ? "# $note" : '')), "\n";
+                }
+                echo "\nTutorial: https://github.com/abbosjon-dev/phpn/blob/main/docs/tutorials/first-blog.md\n";
+                break;
+            }
             $dir = null;
             $template = 'blank';
             while ($args) {
                 $a = array_shift($args);
                 if ($a === '--list') {
                     foreach (Phpn\Scaffold::templates() as $t => $desc) {
-                        printf("  %-7s %s\n", $t, $desc);
+                        printf("  %-12s %s\n", $t, $desc);
                     }
                     exit(0);
                 } elseif ($a === '--template' || $a === '-t') {
@@ -1187,10 +1252,10 @@ try {
                 } elseif ($dir === null && !str_starts_with($a, '-')) {
                     $dir = $a;
                 } else {
-                    fail("unknown argument: $a");
+                    fail("unknown argument: $a (phpn new --help)");
                 }
             }
-            $dir ?? fail("phpn new <name> [--template blank|blog|chat|crud|api]   (phpn new --list)");
+            $dir ?? fail("phpn new <name> [--template blank|blog|chat|crud|api]   (phpn new --help)");
             $files = Phpn\Scaffold::project($dir, $template);
             echo "Project created: $dir" . ($template !== 'blank' ? " (template: $template)" : '') . "\n";
             foreach ($files as $f) {
@@ -1198,7 +1263,7 @@ try {
             }
             echo "\n  cd $dir\n";
             foreach (Phpn\Scaffold::templateInfo($template)['next'] ?? ['phpn run              # app', 'phpn run server.php   # server'] as $line) {
-                echo "  $line\n";
+                echo '  ', strtr($line, ['__APP_NAME__' => strtolower(basename($dir))]), "\n";
             }
             break;
 

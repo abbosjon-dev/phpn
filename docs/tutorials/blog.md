@@ -4,6 +4,11 @@ Build a blog with server-rendered HTML pages — Markdown posts, tags, comments,
 feed — and a native reader app (desktop, Android, web) that reads the same posts through a JSON API. Everything is
 PHP, compiled by phpn into one server binary and one app.
 
+!!! tip "New to phpn?"
+
+    [Your first blog](first-blog.md) starts smaller: `phpn new blog myblog` makes a blog server in one native
+    binary, and the tutorial goes from install to a Docker image.
+
 ![The blog in a browser](../screenshots/tutorial-blog-web.png)
 
 ## 1. Create the project

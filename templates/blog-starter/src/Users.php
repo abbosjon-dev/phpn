@@ -1,0 +1,54 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App;
+
+/** Admin accounts: password_hash() / password_verify(). */
+final class Users
+{
+    public function __construct(private Database $db)
+    {
+    }
+
+    /** creates the user, or sets a new password and name when the e-mail exists; returns the id */
+    public function save(string $email, string $name, string $password): int
+    {
+        $email = mb_strtolower(trim($email));
+        if (!preg_match('/^[^@\s]+@[^@\s]+$/', $email)) {
+            throw new \InvalidArgumentException("not an e-mail address: $email");
+        }
+        if (strlen($password) < 8) {
+            throw new \InvalidArgumentException('the password needs at least 8 characters');
+        }
+        $hash = password_hash($password, PASSWORD_DEFAULT);
+        $id = $this->db->value('SELECT id FROM users WHERE email = ?', [$email]);
+        if ($id !== null) {
+            $this->db->update('users', (int)$id, ['name' => $name, 'password_hash' => $hash]);
+            return (int)$id;
+        }
+        return $this->db->insert('users', ['email' => $email, 'name' => $name, 'password_hash' => $hash, 'created_at' => Database::now()]);
+    }
+
+    /** @return array{id: int, email: string, name: string}|null the user, when the password is right */
+    public function attempt(string $email, string $password): ?array
+    {
+        $row = $this->db->one('SELECT id, email, name, password_hash FROM users WHERE email = ?', [mb_strtolower(trim($email))]);
+        if ($row === null || !password_verify($password, (string)$row['password_hash'])) {
+            return null;
+        }
+        return ['id' => (int)$row['id'], 'email' => (string)$row['email'], 'name' => (string)$row['name']];
+    }
+
+    /** @return array{id: int, email: string, name: string}|null */
+    public function find(int $id): ?array
+    {
+        $row = $this->db->one('SELECT id, email, name FROM users WHERE id = ?', [$id]);
+        return $row === null ? null : ['id' => (int)$row['id'], 'email' => (string)$row['email'], 'name' => (string)$row['name']];
+    }
+
+    public function count(): int
+    {
+        return (int)$this->db->value('SELECT COUNT(*) FROM users');
+    }
+}
