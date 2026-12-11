@@ -1,4 +1,4 @@
-// Admin pages: confirm deletions, live Markdown preview in the editor.
+// Admin pages: confirm deletions, live Markdown preview, image uploads and autosave in the editor.
 'use strict';
 
 document.querySelectorAll('form[data-confirm]').forEach((form) => {
@@ -29,4 +29,138 @@ if (body) {
       }
     }, 250);
   });
+}
+
+// Inserts text into the editor at the cursor (or replaces the selection) and refreshes the preview.
+function insertIntoBody(text) {
+  if (!body) {
+    return;
+  }
+  const start = body.selectionStart ?? body.value.length;
+  const end = body.selectionEnd ?? start;
+  const before = body.value.slice(0, start);
+  const after = body.value.slice(end);
+  const block = (before === '' || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n') + text + (after.startsWith('\n') ? '\n' : '\n\n');
+  body.value = before + block + after;
+  body.selectionStart = body.selectionEnd = before.length + block.length;
+  body.focus();
+  body.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+// Image uploads: the form posts multipart/form-data like it does without JavaScript, but through fetch(), so the
+// editor keeps its unsaved text; the answer's Markdown goes in at the cursor. Dropping an image on the text works too.
+const uploadForm = document.getElementById('upload-form');
+if (uploadForm) {
+  const status = document.getElementById('upload-status');
+  const list = document.getElementById('image-list');
+  const fileInput = uploadForm.querySelector('input[type=file]');
+  const token = uploadForm.querySelector('input[name=_token]').value;
+  const addInsertButton = (button) => {
+    button.hidden = false;
+    button.addEventListener('click', () => insertIntoBody(button.dataset.markdown));
+  };
+  list.querySelectorAll('button.insert-image').forEach(addInsertButton);
+
+  const upload = async (file) => {
+    if (file.size > Number(uploadForm.dataset.max)) {
+      status.textContent = uploadForm.dataset.tooLarge;
+      status.className = 'upload-status error';
+      return;
+    }
+    const data = new FormData();
+    data.append('post', uploadForm.querySelector('input[name=post]').value);
+    data.append('image', file, file.name);
+    status.textContent = uploadForm.dataset.uploading;
+    status.className = 'upload-status';
+    try {
+      const response = await fetch(uploadForm.action, {
+        method: 'POST', body: data, credentials: 'same-origin',
+        headers: { Accept: 'application/json', 'X-CSRF-Token': token },
+      });
+      const json = await response.json();
+      if (!response.ok) {
+        throw new Error(json.error || response.statusText);
+      }
+      insertIntoBody(json.markdown);
+      const item = document.createElement('li');
+      const img = document.createElement('img');
+      Object.assign(img, { src: json.url, alt: json.alt, width: json.width, height: json.height });
+      const label = document.createElement('span');
+      const name = document.createElement('strong');
+      name.textContent = json.alt;
+      const code = document.createElement('code');
+      code.textContent = json.markdown;
+      label.append(name, document.createElement('br'), code);
+      const button = document.createElement('button');
+      Object.assign(button, { type: 'button', className: 'link insert-image', textContent: uploadForm.dataset.insert });
+      button.dataset.markdown = json.markdown;
+      addInsertButton(button);
+      item.append(img, label, button);
+      list.append(item);
+      status.textContent = uploadForm.dataset.inserted;
+      uploadForm.reset();
+    } catch (error) {
+      status.textContent = error.message;
+      status.className = 'upload-status error';
+    }
+  };
+  uploadForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (fileInput.files.length > 0) {
+      upload(fileInput.files[0]);
+    }
+  });
+  if (body) {
+    body.addEventListener('dragover', (event) => event.preventDefault());
+    body.addEventListener('drop', (event) => {
+      const file = [...(event.dataTransfer?.files ?? [])].find((f) => f.type.startsWith('image/'));
+      if (file) {
+        event.preventDefault();
+        upload(file);
+      }
+    });
+  }
+}
+
+// Autosave: every 5 seconds (when something changed) and when a field loses focus, the editor's fields go to
+// /admin/drafts. Saving the form itself is untouched: without JavaScript it posts as always.
+const editor = document.querySelector('form[data-autosave]');
+if (editor) {
+  const indicator = document.getElementById('autosave');
+  const token = editor.querySelector('input[name=_token]').value;
+  const snapshot = () => new URLSearchParams(new FormData(editor)).toString();
+  let saved = snapshot();
+  let busy = false;
+  let stopped = false;
+  const save = async () => {
+    const current = snapshot();
+    if (stopped || busy || current === saved) {
+      return;
+    }
+    busy = true;
+    indicator.textContent = editor.dataset.saving;
+    indicator.classList.remove('error');
+    try {
+      const response = await fetch(editor.dataset.autosave, {
+        method: 'POST', body: current, credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', 'X-CSRF-Token': token },
+      });
+      if (!response.ok) {
+        throw new Error(String(response.status));
+      }
+      const json = await response.json();
+      saved = current;
+      const time = new Date(json.saved_at).toLocaleTimeString(document.documentElement.lang, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      indicator.textContent = editor.dataset.saved.replace('{time}', time);
+    } catch (error) {
+      indicator.textContent = editor.dataset.failed;
+      indicator.classList.add('error');
+    } finally {
+      busy = false;
+    }
+  };
+  setInterval(save, 5000);
+  editor.addEventListener('focusout', save);
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && save());
+  editor.addEventListener('submit', () => { stopped = true; });
 }

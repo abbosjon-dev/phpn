@@ -2,8 +2,8 @@
 // user 65532 ("nonroot" of the distroless image) whatever user the container or `docker exec` starts with.
 //
 // Started as root (Fly.io, `docker exec`, `fly ssh console`): hands the data directory (/data, or BLOG_DATA) and
-// the files directly in it (blog.db, blog.db-wal, blog.db-shm) to that user, drops every group and the root
-// user, then runs the blog. Fly.io mounts a fresh volume owned by root; without this the server could not
+// the entries directly in it (blog.db, blog.db-wal, blog.db-shm, the uploads/ directory) to that user, drops every
+// group and the root user, then runs the blog. Fly.io mounts a fresh volume owned by root; without this the server could not
 // create its SQLite database there, and a `blog seed` run as root would leave files the server cannot write.
 // Started as any other user (`docker run --user 65532:65532`): runs the blog directly.
 //

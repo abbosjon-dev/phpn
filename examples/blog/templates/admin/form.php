@@ -6,11 +6,18 @@
  * @var array{title: string, slug: string, tags: string, body: string, published: bool} $values
  * @var array<string, string> $errors
  * @var string $preview
+ * @var list<array{id: int, name: string, original: string, width: int, height: int, size: int}> $images
+ * @var int $maxUpload
+ * @var array{title: string, slug: string, tags: string, body: string, published: bool, saved_at: string}|null $draft
+ * @var bool $restored
  */
 $error = function (string $field) use ($errors): string {
     return isset($errors[$field]) ? '<span class="error" id="err-' . $field . '">' . $this->e($errors[$field]) . '</span>' : '';
 };
 $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid="true" aria-describedby="err-' . $field . '"' : '';
+$key = $post !== null ? (string)$post->id : 'new';
+$editUrl = $post !== null ? "/admin/posts/{$post->id}/edit" : '/admin/posts/new';
+$savedAt = $draft !== null ? $this->date($draft['saved_at']) . ', ' . substr($draft['saved_at'], 11, 5) . ' UTC' : '';
 ?>
 <div class="admin-head">
   <h1><?= $this->e($post !== null ? $post->title : t('admin.new_post')) ?>
@@ -22,8 +29,22 @@ $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid
   </span>
 </div>
 
-<form class="editor" method="post" action="<?= $post !== null ? "/admin/posts/{$post->id}" : '/admin/posts' ?>">
+<?php if ($draft !== null): ?>
+  <div class="draft-banner" role="alert">
+    <p><?= $this->e(t($restored ? 'autosave.restored' : 'autosave.found', time: $savedAt)) ?></p>
+    <?php if (!$restored): ?><a class="button primary" href="<?= $this->e($editUrl) ?>?draft=restore"><?= t('autosave.restore') ?></a><?php endif ?>
+    <form method="post" action="/admin/drafts/discard" class="inline">
+      <?= $this->csrfField($c) ?><input type="hidden" name="post" value="<?= $this->e($key) ?>">
+      <button><?= t($restored ? 'autosave.discard_restored' : 'autosave.discard') ?></button>
+    </form>
+  </div>
+<?php endif ?>
+
+<form class="editor" method="post" action="<?= $post !== null ? "/admin/posts/{$post->id}" : '/admin/posts' ?>"
+  data-autosave="/admin/drafts" data-saved="<?= $this->e(t('autosave.saved_at')) ?>" data-saving="<?= $this->e(t('autosave.saving')) ?>"
+  data-failed="<?= $this->e(t('autosave.failed')) ?>">
   <?= $this->csrfField($c) ?>
+  <input type="hidden" name="post" value="<?= $this->e($key) ?>">
   <div class="fields">
     <label class="grow"><?= t('admin.title_field') ?>
       <input name="title" value="<?= $this->e($values['title']) ?>" maxlength="200" required<?= $invalid('title') ?>>
@@ -50,6 +71,35 @@ $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid
   </div>
   <div class="form-actions">
     <label class="check"><input type="checkbox" name="published" value="1"<?= $values['published'] ? ' checked' : '' ?>> <?= t('admin.publish') ?></label>
-    <button class="primary"><?= t('admin.save') ?></button>
+    <span class="save-area">
+      <span class="autosave" id="autosave" role="status" aria-live="polite"></span>
+      <button class="primary"><?= t('admin.save') ?></button>
+    </span>
   </div>
 </form>
+
+<section class="panel images" id="images">
+  <h2><?= t('upload.heading') ?></h2>
+  <ul class="image-list" id="image-list">
+    <?php foreach ($images as $img): $md = '![' . $img['original'] . '](/uploads/' . $img['name'] . ')'; ?>
+      <li>
+        <img src="/uploads/<?= $this->e($img['name']) ?>" alt="<?= $this->e($img['original']) ?>" width="<?= $img['width'] ?>" height="<?= $img['height'] ?>" loading="lazy">
+        <span><strong><?= $this->e($img['original']) ?></strong><br><small class="muted"><?= $img['width'] ?>×<?= $img['height'] ?> · <?= $this->e(t('upload.kb', n: max(1, (int)round($img['size'] / 1024)))) ?></small>
+          <code><?= $this->e($md) ?></code></span>
+        <button type="button" class="link insert-image" data-markdown="<?= $this->e($md) ?>" hidden><?= t('upload.insert') ?></button>
+      </li>
+    <?php endforeach ?>
+  </ul>
+  <form method="post" action="/admin/uploads" enctype="multipart/form-data" class="upload-form" id="upload-form"
+    data-uploading="<?= $this->e(t('upload.uploading')) ?>" data-inserted="<?= $this->e(t('upload.inserted')) ?>" data-insert="<?= $this->e(t('upload.insert')) ?>"
+    data-max="<?= $maxUpload ?>" data-too-large="<?= $this->e(t('upload.too_large', n: Blog\Uploads::megabytes($maxUpload))) ?>">
+    <?= $this->csrfField($c) ?>
+    <input type="hidden" name="post" value="<?= $this->e($key) ?>">
+    <label><?= t('upload.choose') ?>
+      <input type="file" name="image" accept="image/jpeg,image/png,image/webp,image/gif" required>
+    </label>
+    <button><?= t('upload.submit') ?></button>
+    <p class="hint"><?= $this->e(t('upload.hint', n: Blog\Uploads::megabytes($maxUpload))) ?></p>
+    <p class="upload-status" id="upload-status" role="status" aria-live="polite"></p>
+  </form>
+</section>

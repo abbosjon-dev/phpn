@@ -58,7 +58,14 @@
     "submit": "Log in",
     "failed": "Wrong e-mail or password.",
     "too_many": "Too many attempts. Try again in {n} minutes.",
-    "welcome": "Welcome back, {name}!"
+    "welcome": "Welcome back, {name}!",
+    "2fa_title": "Two-factor authentication",
+    "2fa_text": "Enter the 6-digit code from your authenticator app.",
+    "2fa_code": "Code",
+    "2fa_hint": "No phone at hand? Enter one of your recovery codes instead.",
+    "2fa_submit": "Verify",
+    "2fa_failed": "That code is not right.",
+    "2fa_expired": "The login took too long. Please log in again."
   },
   "admin": {
     "title": "Posts",
@@ -116,7 +123,8 @@
     "csrf": "The form has expired or did not come from this site. Reload the page and try again.",
     "login_required": "Please log in.",
     "server": "Something went wrong on our side.",
-    "home": "Go to the home page"
+    "home": "Go to the home page",
+    "too_large": "The request is too large."
   },
   "feed": {
     "description": "The newest posts of {title}"
@@ -130,5 +138,62 @@
   "month": {
     "1": "Jan", "2": "Feb", "3": "Mar", "4": "Apr", "5": "May", "6": "Jun",
     "7": "Jul", "8": "Aug", "9": "Sep", "10": "Oct", "11": "Nov", "12": "Dec"
+  },
+  "upload": {
+    "heading": "Images",
+    "choose": "Image (JPEG, PNG, WebP or GIF)",
+    "submit": "Upload",
+    "hint": "At most {n} MB. With JavaScript, the image is added to the text where the cursor is.",
+    "uploading": "Uploading…",
+    "inserted": "Image uploaded and added to the text.",
+    "insert": "Insert",
+    "empty": "The file is empty.",
+    "too_large": "The image is larger than {n} MB.",
+    "bad_type": "Only JPEG, PNG, WebP and GIF images can be uploaded.",
+    "missing": "Choose an image to upload.",
+    "done": "Image uploaded. Add it to the text with: {markdown}",
+    "kb": "{n} KB"
+  },
+  "autosave": {
+    "saving": "Saving draft…",
+    "saved_at": "Draft saved at {time}",
+    "failed": "Could not save the draft. Your text is still here.",
+    "found": "There is an autosaved version from {time} that was never saved.",
+    "restore": "Restore it",
+    "discard": "Discard it",
+    "restored": "This is the autosaved version from {time}. Save to keep it.",
+    "discard_restored": "Discard it and reload",
+    "discarded": "The autosaved version was discarded."
+  },
+  "security": {
+    "title": "Security",
+    "2fa": "Two-factor authentication",
+    "on": "2FA on",
+    "off": "2FA off",
+    "off_text": "Add a second step to the login: after the password, a 6-digit code from an authenticator app (Aegis, Google Authenticator, 1Password and others).",
+    "setup": "Set up two-factor authentication",
+    "setup_heading": "Connect your authenticator app",
+    "qr_title": "QR code for the authenticator app",
+    "step_scan": "Scan the QR code with your authenticator app.",
+    "step_manual": "Or type in this key:",
+    "step_code": "Enter the 6-digit code the app shows.",
+    "code": "Code from the app",
+    "enable": "Turn on",
+    "cancel": "Cancel",
+    "uri": "Setup link (otpauth://)",
+    "wrong_code": "That code is not right. Check the clock of your phone and enter the newest code.",
+    "enabled_now": "Two-factor authentication is on.",
+    "enabled_text": "After the password, the login asks for a code from your authenticator app.",
+    "remaining": "{n} unused recovery code.|{n} unused recovery codes.",
+    "codes_heading": "Your recovery codes",
+    "codes_once": "Keep them somewhere safe: each one works once instead of a code from the app. They are shown only now.",
+    "new_codes": "New recovery codes",
+    "new_codes_text": "The old codes stop working.",
+    "codes_replaced": "New recovery codes made; the old ones no longer work.",
+    "disable": "Turn off 2FA",
+    "disable_text": "The login asks only for the password again.",
+    "disabled_now": "Two-factor authentication is off.",
+    "password": "Your password",
+    "wrong_password": "Wrong password."
   }
 }

@@ -288,5 +288,57 @@ phpn build server.php            # ./myblog-server — one native binary, no PHP
 PORT=80 ADMIN_PASSWORD=… ./myblog-server
 ```
 
-Ideas to continue: an `excerpt` field, images uploaded in the admin, comment moderation (a `approved` column checked
-in `Post::comments()`), or a search box (`Post::live()->search('title', $q)`).
+Ideas to continue: an `excerpt` field, comment moderation (a `approved` column checked in `Post::comments()`), or a
+search box (`Post::live()->search('title', $q)`).
+
+## 11. Images, autosave and two-factor authentication
+
+The example app in [`examples/blog`](../examples/blog.md) (plain PHP, no framework) goes further than this
+template; its code is a good place to copy from.
+
+**Image uploads.** The server hands you the raw body, so `src/Multipart.php` splits multipart/form-data into fields
+and files. Never trust the file name or the browser's Content-Type; decide the type from the bytes and make the
+name yourself:
+
+```php
+$info = match (true) {
+    str_starts_with($data, "\x89PNG\r\n\x1a\n") => self::png($data),       // width/height from IHDR
+    str_starts_with($data, "\xFF\xD8\xFF") => self::jpeg($data),            // ... from the SOF marker
+    str_starts_with($data, 'GIF87a'), str_starts_with($data, 'GIF89a') => self::gif($data),
+    str_starts_with($data, 'RIFF') && substr($data, 8, 4) === 'WEBP' => self::webp($data),
+    default => null,                                                        // SVG, HTML, scripts ...
+};
+$name = bin2hex(random_bytes(16)) . '.' . $ext;                             // never the uploaded name
+```
+
+`GET /uploads/{name}` answers only names that match `^[a-f0-9]{32}\.(jpg|png|webp|gif)$` and are in the `uploads`
+table, with the stored type, `Cache-Control: public, max-age=31536000, immutable` and `X-Content-Type-Options:
+nosniff`. phpn has no image library (GD), so the example stores images as uploaded and scales them with CSS.
+
+![The editor with an uploaded image](../screenshots/blog-editor-image.png)
+
+**Autosave.** A few lines of JavaScript post the editor's fields to `POST /admin/drafts` every 5 seconds and when a
+field loses focus, with the CSRF token in the `X-CSRF-Token` header, and show *Draft saved at 14:03*. The restore
+prompt is rendered by the server (a link and a form), so without JavaScript the editor still works exactly as
+before.
+
+**Two-factor authentication.** TOTP is a few lines on top of `hash_hmac()` (RFC 4226 truncation, RFC 6238 time
+steps):
+
+```php
+$hmac = hash_hmac('sha1', pack('NN', $counter >> 32, $counter & 0xFFFFFFFF), $key, true);
+$offset = ord($hmac[19]) & 0x0F;
+$value = ((ord($hmac[$offset]) & 0x7F) << 24) | (ord($hmac[$offset + 1]) << 16)
+    | (ord($hmac[$offset + 2]) << 8) | ord($hmac[$offset + 3]);
+$code = str_pad((string)($value % 1000000), 6, '0', STR_PAD_LEFT);
+```
+
+Enrolment shows the `otpauth://totp/...` URI as a QR code that `src/QrCode.php` draws as SVG (byte mode, error
+correction M, all 40 versions), then asks for the first code before storing the secret. The login asks for a code
+after the password; used time steps are stored so a code cannot be replayed, ten recovery codes are kept as
+SHA-256 hashes and work once, and wrong codes are rate limited. `tests/blog.php` checks the implementation against
+the RFC 6238 test vectors.
+
+| Set-up | The login step |
+|---|---|
+| ![2FA set-up with a QR code](../screenshots/blog-2fa-setup.png) | ![The code step of the login](../screenshots/blog-2fa-login.png) |

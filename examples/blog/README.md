@@ -6,6 +6,9 @@ A small but complete blog written in plain PHP 8.6 (no framework) and compiled b
 - comments with validation, a honeypot field and per-client rate limiting
 - admin login (`password_hash()`, server-side sessions in the database, `HttpOnly` / `SameSite` cookies, CSRF
   tokens on every form) with a post editor and a live Markdown preview
+- image uploads in the editor (JPEG, PNG, WebP, GIF checked by their bytes; random file names; served with their
+  type and a year of caching), autosaved drafts with a restore prompt, and two-factor authentication (TOTP with a
+  QR code, recovery codes)
 - pagination, full-text search (SQLite FTS5 when available, `LIKE` / `ILIKE` otherwise), tag pages, RSS 2.0
 - JSON API: `/api/posts`, `/api/posts/{slug}`, Bearer-token writes, `/api/health`
 - SQLite by default, PostgreSQL through `DATABASE_URL`; migrations and a seed command
@@ -19,7 +22,8 @@ Screenshots and a walk through the code: [docs/examples/blog.md](../../docs/exam
 blog/
 ├── blog.php            entry point: the command line (serve, migrate, seed, user:create, health)
 ├── phpn.json           name, PSR-4 autoload (Blog\ -> src/), templates compiled in
-├── src/                Config, Database, Migrator, Seeder, Posts, Comments, Users, Markdown, Feed, View ...
+├── src/                Config, Database, Migrator, Seeder, Posts, Comments, Users, Markdown, Feed, View,
+│                       Uploads, Multipart, Drafts, Totp, TwoFactor, QrCode ...
 │   └── Http/           App (routes, sessions, CSRF, errors), Router, Context, controllers
 ├── templates/          plain PHP templates (layout, home, post, search, login, admin/)
 ├── public/             style.css, admin.js, favicon.svg (embedded in the binary)
@@ -31,7 +35,7 @@ blog/
 ```
 
 Templates, static files and translations are compiled into the binary: the server needs nothing next to it but
-its database.
+its database and the uploads directory.
 
 ## Run it
 
@@ -48,11 +52,14 @@ phpn build blog.php -o blog          # about a minute; the result is one ~4 MB f
 | `./blog migrate` / `./blog migrate:status` | run / list the migrations |
 | `./blog seed` | demo content; `ADMIN_EMAIL`, `ADMIN_PASSWORD` set the account (a password is generated when unset) |
 | `BLOG_PASSWORD=... ./blog user:create you@example.com "Your Name"` | create an admin or reset a password (reads stdin without `BLOG_PASSWORD`) |
+| `./blog user:2fa-off you@example.com` | turn off two-factor authentication of an account (lost phone and recovery codes) |
+| `./blog 2fa:code <secret> [--time T]` | the TOTP code of a Base32 secret, to check an authenticator app |
 | `./blog health` | exit 0 when the local server answers `/api/health` (container health checks) |
 
 Settings come from the environment or a `.env` file in the working directory (see `.env.example`):
 `DATABASE_URL`, `APP_URL`, `BLOG_TITLE`, `API_TOKEN`, `POSTS_PER_PAGE`, `COMMENT_LIMIT` (`3/60`: 3 comments per
-60 seconds), `TRUST_PROXY`, `SECURE_COOKIES`.
+60 seconds), `TRUST_PROXY`, `SECURE_COOKIES`, `UPLOAD_DIR` (default `uploads` in the working directory),
+`UPLOAD_MAX_MB` (default 5).
 
 PostgreSQL:
 
@@ -60,6 +67,43 @@ PostgreSQL:
 DATABASE_URL=postgres://blog:secret@localhost:5432/blog ./blog migrate
 DATABASE_URL=postgres://blog:secret@localhost:5432/blog ./blog serve
 ```
+
+## Admin: images, autosave, two-factor authentication
+
+**Images.** The editor has an *Images* panel. With JavaScript the file goes to `POST /admin/uploads`
+(multipart/form-data, `X-CSRF-Token` header) and the answer's Markdown (`![name](/uploads/<name>.png)`) is put in
+the text at the cursor; dropping an image on the text does the same. Without JavaScript the same form posts
+normally and the editor shows the Markdown to paste.
+
+- The type comes from the file's first bytes: JPEG, PNG, WebP or GIF, with width and height read from the headers
+  (at most 12000 pixels a side). The name and the browser's Content-Type are ignored, so SVG, HTML, scripts and
+  image/HTML polyglots are refused (422); files over `UPLOAD_MAX_MB` get 413.
+- Files are stored in `UPLOAD_DIR` as 32 random hex digits plus the extension of the detected type (written to a
+  temporary name, then renamed). The uploaded name is kept only as the image's alt text, with path and markup
+  characters removed. `/uploads/<name>` serves only names recorded in the `uploads` table, with the stored type,
+  `Cache-Control: public, max-age=31536000, immutable`, an `ETag`, `nosniff` and a sandboxing CSP.
+- An image belongs to the post it was uploaded for (images uploaded for a new post are attached when the post is
+  saved and uses them) and is deleted, file and row, with the post.
+- No resizing: phpn has no image library (GD), so images are stored as uploaded and scaled by CSS. Upload images
+  at the size you want to show.
+
+**Autosave.** Every 5 seconds (when something changed), when a field loses focus and when the tab is hidden, the
+editor posts its fields to `POST /admin/drafts` (CSRF header) and shows *Draft saved at 14:03:21*. Opening the
+editor again while an autosaved version differs from the saved post shows *Restore it* / *Discard it*; these are
+a link and a form, so the prompt works without JavaScript, as does saving the post itself. Saving the post removes
+the autosaved version.
+
+**Two-factor authentication** (*Security* in the admin, `/admin/security`):
+
+- *Set up* creates a 160-bit secret, kept in the session and shown as a QR code (an SVG drawn by
+  `src/QrCode.php`, a small QR encoder in plain PHP), as text and as the `otpauth://totp/...` URI. The first right
+  code from the app turns 2FA on (RFC 6238: HMAC-SHA-1, 30-second steps, 6 digits, one step of clock drift
+  either way) and shows ten recovery codes once; they are stored as SHA-256 hashes.
+- Login: after the right password the session gets a new token and remembers the user for 5 minutes; `/login/2fa`
+  asks for a code or a recovery code. A code's time step is recorded, so it cannot be used twice; a recovery code
+  works once. Five wrong codes block the account's code step for 5 minutes (429 with `Retry-After`).
+- New recovery codes and turning 2FA off ask for the password. Lost the phone and the codes:
+  `blog user:2fa-off you@example.com` on the server.
 
 ## API
 
@@ -81,7 +125,10 @@ Errors are JSON: `401` without a valid token, `404`, `422 {"error": "Validation 
 
 `php tests/blog.php` (from the repository root) builds the binary, migrates and seeds a temporary database, starts
 the server on a free port and checks the pages, search, comments, login and CSRF, the admin, the API, RSS and the
-health check over HTTP. `--pgsql postgres://user:pass@host/db` repeats the database checks on PostgreSQL. CI runs
+health check over HTTP. That includes uploads (every accepted type, malicious files such as SVG, HTML, polyglots
+and oversized or traversal-named files being refused, caching headers, deletion with the post), autosave and its
+restore prompt, and two-factor authentication: the RFC 6238 test vectors, enrolment, login with a code and with
+recovery codes, replay, rate limiting and turning it off. `--pgsql postgres://user:pass@host/db` repeats the database checks on PostgreSQL. CI runs
 both.
 
 ## Docker
@@ -113,8 +160,10 @@ The image (about 55 MB on disk, 15 MB compressed):
   to 65532, drops root and runs `/app/blog`. That is what makes a volume that is mounted root-owned (Fly.io does
   this) usable, and keeps `docker exec <c> blog seed` (root by default) from leaving files the server cannot
   write. `docker run --user 65532:65532` works too; it skips the hand-over.
-- **data**: `DATABASE_URL=sqlite:/data/blog.db` on the `/data` volume; `blog serve --migrate` (the default command)
-  runs pending migrations before it listens on `0.0.0.0:8080`.
+- **data**: `DATABASE_URL=sqlite:/data/blog.db` and `UPLOAD_DIR=/data/uploads` on the `/data` volume, so the
+  database and the uploaded images survive new containers; `blog serve --migrate` (the default command) runs
+  pending migrations before it listens on `0.0.0.0:8080`. With PostgreSQL and several machines, put
+  `UPLOAD_DIR` on storage they share.
 - **health**: `HEALTHCHECK` runs `/app/blog health` (a request to `/api/health`); `docker stop` sends SIGTERM and
   the server finishes the requests in progress and exits with 0.
 
@@ -124,8 +173,9 @@ Behind a TLS-intercepting proxy, add `--secret id=ca,src=/path/to/ca.crt` (and `
 
 `tests/blog-docker.sh` (from the repository root) checks the image against a real Docker engine: `migrate` and
 `seed` on a named volume, `/`, a post page, `/api/health`, `/feed.xml`, an API write with and without the token,
-that every process in the container runs as 65532, the Docker health check, `docker exec`, data surviving
-`docker restart` and a new container on the same volume, a clean exit on SIGTERM, and a fresh root-owned volume.
+that every process in the container runs as 65532, the Docker health check, `docker exec`, an image upload through
+the admin (and an SVG refused), data and images surviving `docker restart` and a new container on the same volume,
+a clean exit on SIGTERM, and a fresh root-owned volume.
 
 ```bash
 tests/blog-docker.sh --build                 # builds phpn-blog:test from the checkout, then runs the checks

@@ -11,6 +11,8 @@ an admin area and a JSON API, on SQLite or PostgreSQL, ready to deploy with Dock
 | Posts | Markdown rendered on the server (raw HTML escaped, safe links only), slugs, drafts, tags, reading time |
 | Comments | validation with messages next to the fields, honeypot field, rate limit per client (`COMMENT_LIMIT=3/60`) |
 | Admin | login with `password_hash()`, server-side sessions, CSRF tokens on every form, editor with live preview |
+| Editor | image uploads (type checked by the bytes, random names), autosaved drafts with a restore prompt |
+| 2FA | TOTP (RFC 6238) with a QR code drawn in PHP, recovery codes, rate-limited code step |
 | Browsing | pagination, tag pages, full-text search (SQLite FTS5, otherwise `LIKE` / `ILIKE`), RSS 2.0 |
 | API | `GET /api/posts`, `GET /api/posts/{slug}`, `POST/PUT/PATCH/DELETE` with a Bearer token, `/api/health` |
 | Database | SQLite by default, PostgreSQL via `DATABASE_URL`; `./blog migrate`, `./blog seed` |
@@ -32,9 +34,11 @@ JavaScript and the translations are compiled in.
 
 ```
 blog.php                  exit(Blog\Cli::main($argv));
-src/Cli.php               serve | migrate | seed | user:create | health
+src/Cli.php               serve | migrate | seed | user:create | user:2fa-off | 2fa:code | health
 src/Http/App.php          routes + what applies to every request: language, session, admin guard, CSRF, errors
-src/Http/*Controller.php  Site, Auth, Admin, Api
+src/Http/*Controller.php  Site, Auth, Admin, Security, Api
+src/Uploads.php           image checks (magic bytes, dimensions), random names, UPLOAD_DIR; Multipart.php parses bodies
+src/Totp.php, TwoFactor.php, QrCode.php   RFC 6238 codes, recovery codes, a QR encoder that draws SVG
 src/Posts.php ...         queries and validation on PDO (Database: SQLite / PostgreSQL)
 templates/*.php           plain PHP templates
 ```
@@ -81,6 +85,13 @@ file's contents, compiled into the binary.
 - **Rate limits** in the database, shared by all worker processes: comments (`COMMENT_LIMIT`) and failed logins.
 - **Headers**: `Content-Security-Policy` (`'self'` only), `X-Frame-Options`, `nosniff`, `Referrer-Policy`.
 - **Markdown** escapes raw HTML and allows only `http(s)`, `mailto` and relative link targets.
+- **Uploads**: only JPEG, PNG, WebP and GIF, recognised by their first bytes (SVG, HTML and polyglots are refused);
+  stored under random names in `UPLOAD_DIR`, served only by name from the `uploads` table with the stored type,
+  `nosniff` and a sandboxing CSP. phpn has no image library, so there are no thumbnails: images are kept as
+  uploaded and scaled with CSS.
+- **Two-factor authentication**: TOTP codes cannot be replayed (the used time step is stored), recovery codes are
+  SHA-256 hashes used once, the code step allows 5 tries per 5 minutes, and the password step rotates the session
+  token. Turning 2FA off needs the password.
 
 ![The post editor with live preview](../screenshots/blog-admin.png)
 
@@ -99,9 +110,10 @@ php tests/blog.php --pgsql postgres://phpn:phpn@127.0.0.1:5432/phpn_test
 ```
 
 The script builds the binary, migrates and seeds a temporary database, starts the server (two workers) on a free
-port and checks about a hundred things over HTTP: pages, pagination, search, comment validation and rate limits,
-login and CSRF rejection, creating/editing/deleting posts, the API with and without a token, RSS and the health
-check. CI runs it on every push.
+port and checks about 170 things over HTTP: pages, pagination, search, comment validation and rate limits,
+login and CSRF rejection, creating/editing/deleting posts, image uploads (malicious files included), autosave,
+two-factor authentication (RFC 6238 test vectors, recovery codes, replay, rate limits), the API with and without a
+token, RSS and the health check. CI runs it on every push.
 
 ## Deploy
 

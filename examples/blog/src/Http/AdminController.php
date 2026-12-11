@@ -5,18 +5,28 @@ declare(strict_types=1);
 namespace Blog\Http;
 
 use Blog\Comments;
+use Blog\Drafts;
 use Blog\Markdown;
 use Blog\Post;
 use Blog\Posts;
+use Blog\Uploads;
 use Blog\View;
 use Phpn\Http\HttpError;
 use Phpn\Http\Response;
 
-/** /admin: every post (drafts too), the editor and comment moderation. App lets only signed-in users in. */
+/**
+ * /admin: every post (drafts too), the editor with image uploads and autosave, and comment moderation. App lets
+ * only signed-in users in.
+ */
 final class AdminController
 {
-    public function __construct(private Posts $posts, private Comments $comments, private View $view)
-    {
+    public function __construct(
+        private Posts $posts,
+        private Comments $comments,
+        private Uploads $uploads,
+        private Drafts $drafts,
+        private View $view,
+    ) {
     }
 
     public function index(Context $c): Response
@@ -30,17 +40,20 @@ final class AdminController
 
     public function create(Context $c): Response
     {
-        return $this->form($c, null, ['title' => '', 'slug' => '', 'tags' => '', 'body' => '', 'published' => false]);
+        return $this->editor($c, null, ['title' => '', 'slug' => '', 'tags' => '', 'body' => '', 'published' => false]);
     }
 
     public function store(Context $c): Response
     {
         $input = $this->input($c);
+        $userId = $this->userId($c);
         try {
-            $post = $this->posts->create($input, $c->user()['id'] ?? null);
+            $post = $this->posts->create($input, $userId);
         } catch (HttpError $e) {
             return $this->form($c, null, $input, $e->errors(), 422);
         }
+        $this->uploads->attach($post->id, $post->body, $userId);
+        $this->drafts->delete($userId, Drafts::key(null));
         $c->session()?->flash(t($post->published ? 'admin.published' : 'admin.saved', title: $post->title));
         return Response::redirect("/admin/posts/{$post->id}/edit", 303);
     }
@@ -48,7 +61,7 @@ final class AdminController
     public function edit(Context $c): Response
     {
         $post = $this->post($c);
-        return $this->form($c, $post, ['title' => $post->title, 'slug' => $post->slug, 'tags' => $post->tagNames(),
+        return $this->editor($c, $post, ['title' => $post->title, 'slug' => $post->slug, 'tags' => $post->tagNames(),
             'body' => $post->body, 'published' => $post->published]);
     }
 
@@ -61,6 +74,8 @@ final class AdminController
         } catch (HttpError $e) {
             return $this->form($c, $post, $input, $e->errors(), 422);
         }
+        $this->uploads->attach($post->id, $post->body, $this->userId($c));
+        $this->drafts->delete($this->userId($c), Drafts::key($post->id));
         $c->session()?->flash(t('admin.saved', title: $post->title));
         return Response::redirect("/admin/posts/{$post->id}/edit", 303);
     }
@@ -68,7 +83,9 @@ final class AdminController
     public function destroy(Context $c): Response
     {
         $post = $this->post($c);
+        $this->uploads->deleteForPost($post->id); // the image files too
         $this->posts->delete($post);
+        $this->drafts->delete($this->userId($c), Drafts::key($post->id));
         $c->session()?->flash(t('admin.deleted', title: $post->title));
         return Response::redirect('/admin', 303);
     }
@@ -88,6 +105,89 @@ final class AdminController
         return Response::html(Markdown::toHtml((string)$c->input('body', '')));
     }
 
+    /**
+     * POST /admin/uploads (multipart/form-data: image, post, _token or X-CSRF-Token): stores an image. The editor's
+     * script asks for JSON (201 with the Markdown to insert); the plain form is redirected back to the editor.
+     */
+    public function upload(Context $c): Response
+    {
+        $json = str_contains((string)$c->request->header('accept', ''), 'application/json');
+        $postId = $this->postId($c);
+        $back = $postId !== null ? "/admin/posts/$postId/edit" : '/admin/posts/new';
+        try {
+            $file = $c->file('image') ?? throw new HttpError(t('upload.missing'), 422);
+            $u = $this->uploads->store($file, $postId, $this->userId($c));
+        } catch (HttpError $e) {
+            if ($json) {
+                throw $e;
+            }
+            $c->session()?->flash($e->getMessage());
+            return Response::redirect($back . '#images', 303);
+        }
+        $url = "/uploads/{$u['name']}";
+        $markdown = "![{$u['original']}]($url)";
+        if ($json) {
+            return Response::json(['name' => $u['name'], 'url' => $url, 'markdown' => $markdown, 'alt' => $u['original'],
+                'width' => $u['width'], 'height' => $u['height'], 'size' => $u['size'], 'type' => $u['mime']], 201)->header('Location', $url);
+        }
+        $c->session()?->flash(t('upload.done', markdown: $markdown));
+        return Response::redirect($back . '#images', 303);
+    }
+
+    /** POST /admin/drafts (from admin.js, X-CSRF-Token header): autosaves the editor's fields; JSON with the time */
+    public function autosave(Context $c): Response
+    {
+        $key = Drafts::key($this->postId($c));
+        $savedAt = $this->drafts->save($this->userId($c) ?? 0, $key, $this->input($c));
+        return Response::json(['saved' => true, 'saved_at' => str_replace(' ', 'T', $savedAt) . 'Z']);
+    }
+
+    /** POST /admin/drafts/discard: forgets the autosaved version, back to the editor */
+    public function discardDraft(Context $c): Response
+    {
+        $postId = $this->postId($c);
+        $this->drafts->delete($this->userId($c) ?? 0, Drafts::key($postId));
+        $c->session()?->flash(t('autosave.discarded'));
+        return Response::redirect($postId !== null ? "/admin/posts/$postId/edit" : '/admin/posts/new', 303);
+    }
+
+    /** the existing post of the `post` field, or null ("new" or empty); 404 for an unknown id */
+    private function postId(Context $c): ?int
+    {
+        $id = (string)$c->input('post', '');
+        if ($id === '' || $id === 'new') {
+            return null;
+        }
+        if (!ctype_digit($id) || $this->posts->find((int)$id) === null) {
+            throw new HttpError(t('error.not_found'), 404);
+        }
+        return (int)$id;
+    }
+
+    private function userId(Context $c): ?int
+    {
+        return $c->user()['id'] ?? null;
+    }
+
+    /**
+     * The editor as it opens: with ?draft=restore the autosaved values replace the saved ones; otherwise a newer
+     * autosaved version that differs is offered.
+     */
+    private function editor(Context $c, ?Post $post, array $values): Response
+    {
+        $draft = $this->drafts->find($this->userId($c) ?? 0, Drafts::key($post?->id));
+        if ($draft !== null && ($post !== null && $draft['saved_at'] < $post->updatedAt || !Drafts::differs($draft, $values))) {
+            $draft = null; // older than the saved post, or the same
+        }
+        $restored = false;
+        if ($draft !== null && ($c->request->query['draft'] ?? '') === 'restore') {
+            $values = ['title' => $draft['title'], 'slug' => $draft['slug'], 'tags' => $draft['tags'], 'body' => $draft['body'],
+                'published' => $draft['published']];
+            $restored = true;
+        }
+        return $this->form($c, $post, $values, [], 200, $draft, $restored);
+    }
+
     private function post(Context $c): Post
     {
         $id = $c->param('id');
@@ -105,7 +205,7 @@ final class AdminController
         ];
     }
 
-    private function form(Context $c, ?Post $post, array $values, array $errors = [], int $status = 200): Response
+    private function form(Context $c, ?Post $post, array $values, array $errors = [], int $status = 200, ?array $draft = null, bool $restored = false): Response
     {
         return $this->view->page($c, 'admin/form', [
             'title' => $post !== null ? t('admin.edit_title', title: $post->title) : t('admin.new_post'),
@@ -113,6 +213,10 @@ final class AdminController
             'values' => $values,
             'errors' => $errors,
             'preview' => Markdown::toHtml((string)$values['body']),
+            'images' => $post !== null ? $this->uploads->forPost($post->id) : [],
+            'maxUpload' => $this->uploads->maxBytes(),
+            'draft' => $draft,
+            'restored' => $restored,
         ], $status);
     }
 }

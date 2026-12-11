@@ -30,7 +30,7 @@ COPY . .
 # the blog binary; the shared libraries it needs beyond glibc and OpenSSL (which the distroless image has) are
 # copied next to it: SQLite, PCRE2, libpq and libpq's own dependencies (Kerberos, LDAP, SASL ...)
 RUN set -e; \
-    mkdir -p /out/app /out/usr/local/bin /out/data; \
+    mkdir -p /out/app /out/usr/local/bin /out/data/uploads; \
     php /opt/phpn/bin/phpn build blog.php -o /out/app/blog; \
     /out/app/blog help > /dev/null; \
     gcc -O2 -Wall -Wextra -Werror -o /out/usr/local/bin/blog docker/entrypoint.c; \
@@ -46,13 +46,15 @@ RUN set -e; \
 FROM gcr.io/distroless/base-debian12
 COPY --from=build /out/usr /usr
 COPY --from=build /out/app /app
-# owned by the user the blog runs as, so a new named volume starts writable for it
+# owned by the user the blog runs as, so a new named volume starts writable for it (uploads/ included)
 COPY --from=build --chown=65532:65532 /out/data /data
 WORKDIR /data
-# SQLite on the volume by default; set DATABASE_URL=postgres://... to use PostgreSQL instead
+# SQLite and the uploaded images on the volume by default; set DATABASE_URL=postgres://... to use PostgreSQL instead
+# (the images stay in UPLOAD_DIR: with several machines, mount shared storage there)
 ENV HOST=0.0.0.0 \
     PORT=8080 \
     DATABASE_URL=sqlite:/data/blog.db \
+    UPLOAD_DIR=/data/uploads \
     HOME=/data
 EXPOSE 8080
 VOLUME ["/data"]

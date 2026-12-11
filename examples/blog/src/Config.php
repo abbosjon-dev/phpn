@@ -15,6 +15,9 @@ namespace Blog;
  *   COMMENT_LIMIT    comments per client and window, e.g. "3/60" = 3 per 60 seconds (default)
  *   TRUST_PROXY      1 behind a reverse proxy (Fly.io): the client address comes from Fly-Client-IP / X-Forwarded-For
  *   SECURE_COOKIES   1 to mark cookies Secure (default: on when APP_URL starts with https://)
+ *   UPLOAD_DIR       where uploaded images are stored (default: uploads, next to the working directory; /data/uploads
+ *                    in the container image)
+ *   UPLOAD_MAX_MB    the largest image accepted, in megabytes (default 5)
  */
 final class Config
 {
@@ -28,6 +31,8 @@ final class Config
         public readonly int $commentWindow = 60,
         public readonly bool $trustProxy = false,
         public readonly bool $secureCookies = false,
+        public readonly string $uploadDir = 'uploads',
+        public readonly int $uploadMaxBytes = 5 * 1048576,
     ) {
     }
 
@@ -47,6 +52,8 @@ final class Config
             commentWindow: max(1, $window),
             trustProxy: $env('TRUST_PROXY') === '1',
             secureCookies: $env('SECURE_COOKIES') !== '' ? $env('SECURE_COOKIES') === '1' : str_starts_with($appUrl, 'https://'),
+            uploadDir: rtrim($env('UPLOAD_DIR', 'uploads'), '/') ?: '/',
+            uploadMaxBytes: (int)round(max(0.01, min(100.0, (float)$env('UPLOAD_MAX_MB', '5'))) * 1048576),
         );
     }
 

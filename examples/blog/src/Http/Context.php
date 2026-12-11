@@ -6,6 +6,7 @@ namespace Blog\Http;
 
 use Blog\Config;
 use Blog\Database;
+use Blog\Multipart;
 use Blog\Users;
 use Phpn\Http\Request;
 
@@ -23,6 +24,7 @@ final class Context
     private bool $userLoaded = false;
     /** @var array<string, string>|null */
     private ?array $requestCookies = null;
+    private ?Multipart $multipart = null;
 
     public function __construct(
         public readonly Request $request,
@@ -37,10 +39,24 @@ final class Context
         return $this->params[$name] ?? '';
     }
 
-    /** a query, form or JSON value */
+    /** a query, form (URL-encoded or multipart) or JSON value */
     public function input(string $key, mixed $default = null): mixed
     {
+        if (Multipart::is((string)$this->request->header('content-type', '')) && !array_key_exists($key, $this->request->query)) {
+            return $this->multipart()->fields[$key] ?? $default;
+        }
         return $this->request->input($key, $default);
+    }
+
+    /** @return array{name: string, type: string, data: string}|null an uploaded file of a multipart/form-data form */
+    public function file(string $field): ?array
+    {
+        return $this->multipart()->files[$field] ?? null;
+    }
+
+    private function multipart(): Multipart
+    {
+        return $this->multipart ??= Multipart::parse($this->request->body, (string)$this->request->header('content-type', ''));
     }
 
     /** a positive page number from ?page= */

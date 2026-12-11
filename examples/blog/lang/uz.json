@@ -58,7 +58,14 @@
     "submit": "Kirish",
     "failed": "E-pochta yoki parol noto‘g‘ri.",
     "too_many": "Urinishlar juda ko‘p. {n} daqiqadan keyin qayta urinib ko‘ring.",
-    "welcome": "Xush kelibsiz, {name}!"
+    "welcome": "Xush kelibsiz, {name}!",
+    "2fa_title": "Ikki bosqichli autentifikatsiya",
+    "2fa_text": "Autentifikator ilovasidagi 6 xonali kodni kiriting.",
+    "2fa_code": "Kod",
+    "2fa_hint": "Telefon yoningizda yo‘qmi? Zaxira kodlaringizdan birini kiriting.",
+    "2fa_submit": "Tasdiqlash",
+    "2fa_failed": "Kod noto‘g‘ri.",
+    "2fa_expired": "Kirish juda uzoq davom etdi. Iltimos, qaytadan kiring."
   },
   "admin": {
     "title": "Maqolalar",
@@ -116,7 +123,8 @@
     "csrf": "Forma eskirgan yoki bu saytdan yuborilmagan. Sahifani yangilab, qayta urinib ko‘ring.",
     "login_required": "Iltimos, tizimga kiring.",
     "server": "Bizning tomonda nimadir buzildi.",
-    "home": "Bosh sahifaga o‘tish"
+    "home": "Bosh sahifaga o‘tish",
+    "too_large": "So‘rov juda katta."
   },
   "feed": {
     "description": "{title}ning eng yangi maqolalari"
@@ -130,5 +138,62 @@
   "month": {
     "1": "yanvar", "2": "fevral", "3": "mart", "4": "aprel", "5": "may", "6": "iyun",
     "7": "iyul", "8": "avgust", "9": "sentabr", "10": "oktabr", "11": "noyabr", "12": "dekabr"
+  },
+  "upload": {
+    "heading": "Rasmlar",
+    "choose": "Rasm (JPEG, PNG, WebP yoki GIF)",
+    "submit": "Yuklash",
+    "hint": "Ko‘pi bilan {n} MB. JavaScript yoqilgan bo‘lsa, rasm matnga kursor turgan joyga qo‘shiladi.",
+    "uploading": "Yuklanmoqda…",
+    "inserted": "Rasm yuklandi va matnga qo‘shildi.",
+    "insert": "Qo‘shish",
+    "empty": "Fayl bo‘sh.",
+    "too_large": "Rasm {n} MB dan katta.",
+    "bad_type": "Faqat JPEG, PNG, WebP va GIF rasmlarni yuklash mumkin.",
+    "missing": "Yuklash uchun rasm tanlang.",
+    "done": "Rasm yuklandi. Uni matnga shunday qo‘shing: {markdown}",
+    "kb": "{n} KB"
+  },
+  "autosave": {
+    "saving": "Qoralama saqlanmoqda…",
+    "saved_at": "Qoralama saqlandi: {time}",
+    "failed": "Qoralamani saqlab bo‘lmadi. Matningiz joyida.",
+    "found": "{time} dagi avtomatik saqlangan, lekin saqlanmagan versiya bor.",
+    "restore": "Tiklash",
+    "discard": "O‘chirish",
+    "restored": "Bu {time} dagi avtomatik saqlangan versiya. Uni saqlab qolish uchun “Saqlash”ni bosing.",
+    "discard_restored": "O‘chirish va qayta yuklash",
+    "discarded": "Avtomatik saqlangan versiya o‘chirildi."
+  },
+  "security": {
+    "title": "Xavfsizlik",
+    "2fa": "Ikki bosqichli autentifikatsiya",
+    "on": "2FA yoqilgan",
+    "off": "2FA o‘chirilgan",
+    "off_text": "Kirishga ikkinchi bosqich qo‘shing: paroldan keyin autentifikator ilovasidagi (Aegis, Google Authenticator, 1Password va boshqalar) 6 xonali kod.",
+    "setup": "Ikki bosqichli autentifikatsiyani sozlash",
+    "setup_heading": "Autentifikator ilovasini ulang",
+    "qr_title": "Autentifikator ilovasi uchun QR kod",
+    "step_scan": "QR kodni autentifikator ilovasi bilan skanerlang.",
+    "step_manual": "Yoki bu kalitni qo‘lda kiriting:",
+    "step_code": "Ilova ko‘rsatgan 6 xonali kodni kiriting.",
+    "code": "Ilovadagi kod",
+    "enable": "Yoqish",
+    "cancel": "Bekor qilish",
+    "uri": "Sozlash havolasi (otpauth://)",
+    "wrong_code": "Kod noto‘g‘ri. Telefoningiz soatini tekshiring va eng yangi kodni kiriting.",
+    "enabled_now": "Ikki bosqichli autentifikatsiya yoqildi.",
+    "enabled_text": "Kirishda paroldan keyin autentifikator ilovasidagi kod so‘raladi.",
+    "remaining": "{n} ta ishlatilmagan zaxira kod.",
+    "codes_heading": "Zaxira kodlaringiz",
+    "codes_once": "Ularni xavfsiz joyda saqlang: har biri ilovadagi kod o‘rniga bir marta ishlaydi. Ular faqat hozir ko‘rsatiladi.",
+    "new_codes": "Yangi zaxira kodlar",
+    "new_codes_text": "Eski kodlar ishlamay qoladi.",
+    "codes_replaced": "Yangi zaxira kodlar yaratildi; eskilari endi ishlamaydi.",
+    "disable": "2FA ni o‘chirish",
+    "disable_text": "Kirishda yana faqat parol so‘raladi.",
+    "disabled_now": "Ikki bosqichli autentifikatsiya o‘chirildi.",
+    "password": "Parolingiz",
+    "wrong_password": "Parol noto‘g‘ri."
   }
 }

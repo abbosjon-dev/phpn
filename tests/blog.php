@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 /**
  * End-to-end test of examples/blog: builds the binary, migrates and seeds a temporary SQLite database, starts the
- * server on a free port and checks the site, the admin, the API, the RSS feed and the health check over HTTP.
+ * server on a free port and checks the site, the admin (image uploads, autosave, two-factor authentication), the
+ * API, the RSS feed and the health check over HTTP.
  *
  *   php tests/blog.php                       # SQLite (builds the binary: about a minute)
  *   php tests/blog.php --bin /path/to/blog   # an existing binary
@@ -84,6 +85,8 @@ $env = [
     'POSTS_PER_PAGE' => '5',
     'LOG_REQUESTS' => '0',
     'BLOG_TITLE' => 'Test blog',
+    'UPLOAD_DIR' => "$tmp/uploads",
+    'UPLOAD_MAX_MB' => '1',
 ];
 
 // ---- command line
@@ -92,18 +95,33 @@ check('blog help', $code === 0 && has($out, 'serve', 'migrate', 'seed', 'user:cr
 [$code, $out] = blog($bin, $env, 'frobnicate');
 check('unknown command: exit 1', $code === 1 && has($out, 'Unknown command'));
 [$code, $out] = blog($bin, $env, 'migrate');
-check('migrate', $code === 0 && has($out, '001_create_users', '005_posts_full_text_search'), $out);
+check('migrate', $code === 0 && has($out, '001_create_users', '005_posts_full_text_search', '006_create_uploads', '007_create_drafts', '008_two_factor_auth'), $out);
 $fts = str_contains($out, 'FTS5');
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate again: nothing to do', $code === 0 && has($out, 'Nothing to migrate'), $out);
 [$code, $out] = blog($bin, $env, 'migrate:status');
-check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 5, $out);
+check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 8, $out);
 [$code, $out] = blog($bin, $env, 'seed');
 check('seed', $code === 0 && has($out, 'Seeded 13 posts', $adminEmail) && !str_contains($out, $adminPassword), $out);
 [$code, $out] = blog($bin, $env, 'seed');
 check('seed again: nothing seeded', $code === 0 && has($out, 'already has posts'), $out);
 [$code, $out] = blog($bin, $env + ['BLOG_PASSWORD' => 'short'], 'user:create', 'x@example.com');
 check('user:create: password too short', $code === 1 && has($out, 'at least 8'), $out);
+
+// ---- TOTP: RFC 6238 appendix B test vectors (SHA-1, the 20-byte ASCII key "12345678901234567890", 8 digits),
+// computed by the compiled Blog\Totp (`blog 2fa:code`) and by totp() of this test, which logs in with it below
+$rfcSecret = base32_encode('12345678901234567890');
+$vectors = [59 => '94287082', 1111111109 => '07081804', 1111111111 => '14050471', 1234567890 => '89005924',
+    2000000000 => '69279037', 20000000000 => '65353130'];
+$got = [];
+foreach ($vectors as $t => $want) {
+    [, $out] = blog($bin, $env, '2fa:code', $rfcSecret, '--time', (string)$t, '--digits', '8');
+    $got[$t] = trim($out);
+}
+check('TOTP: RFC 6238 test vectors (blog 2fa:code)', $got === array_map('strval', $vectors), json_encode($got));
+check('TOTP: RFC 6238 test vectors (this test\'s totp())', array_map(fn ($t) => totp($rfcSecret, $t, 8), array_keys($vectors)) === array_values($vectors));
+[, $out] = blog($bin, $env, '2fa:code', $rfcSecret, '--time', '59');
+check('TOTP: 6 digits by default (RFC 4226 truncation)', trim($out) === '287082', $out);
 
 // ---- server
 $probe = stream_socket_server('tcp://127.0.0.1:0');
@@ -186,6 +204,64 @@ function header_of(array $r, string $name): string
 function csrf(string $html): string
 {
     return preg_match('/name="_token" value="([0-9a-f]{64})"/', $html, $m) ? $m[1] : '';
+}
+
+/**
+ * A multipart/form-data body: [body, Content-Type]. $files: field => [file name, content type, bytes].
+ * @return array{0: string, 1: string}
+ */
+function multipart(array $fields, array $files): array
+{
+    $b = 'test' . bin2hex(random_bytes(8));
+    $body = '';
+    foreach ($fields as $k => $v) {
+        $body .= "--$b\r\nContent-Disposition: form-data; name=\"$k\"\r\n\r\n$v\r\n";
+    }
+    foreach ($files as $k => [$name, $type, $data]) {
+        $body .= "--$b\r\nContent-Disposition: form-data; name=\"$k\"; filename=\"$name\"\r\nContent-Type: $type\r\n\r\n$data\r\n";
+    }
+    return [$body . "--$b--\r\n", "multipart/form-data; boundary=$b"];
+}
+
+/** a real (decodable) RGB PNG of $w x $h: a diagonal gradient */
+function png(int $w, int $h): string
+{
+    $raw = '';
+    for ($y = 0; $y < $h; $y++) {
+        $raw .= "\0";
+        for ($x = 0; $x < $w; $x++) {
+            $raw .= chr(194) . chr((int)(65 + 120 * $x / max(1, $w - 1))) . chr((int)(12 + 200 * $y / max(1, $h - 1)));
+        }
+    }
+    $chunk = static fn (string $type, string $data): string => pack('N', strlen($data)) . $type . $data . pack('N', crc32($type . $data));
+    return "\x89PNG\r\n\x1a\n" . $chunk('IHDR', pack('NNCCCCC', $w, $h, 8, 2, 0, 0, 0)) . $chunk('IDAT', gzcompress($raw)) . $chunk('IEND', '');
+}
+
+function base32_encode(string $bytes): string
+{
+    $bits = '';
+    foreach (str_split($bytes) as $c) {
+        $bits .= sprintf('%08b', ord($c));
+    }
+    $out = '';
+    foreach (str_split($bits, 5) as $chunk) {
+        $out .= 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[bindec(str_pad($chunk, 5, '0'))];
+    }
+    return $out;
+}
+
+/** RFC 6238 TOTP (HMAC-SHA-1, 30 s), independent of the blog's implementation */
+function totp(string $base32, int $time, int $digits = 6): string
+{
+    $bits = '';
+    foreach (str_split(strtoupper($base32)) as $c) {
+        $bits .= sprintf('%05b', strpos('ABCDEFGHIJKLMNOPQRSTUVWXYZ234567', $c));
+    }
+    $key = implode('', array_map(fn ($b) => chr(bindec($b)), array_filter(str_split($bits, 8), fn ($b) => strlen($b) === 8)));
+    $h = hash_hmac('sha1', pack('J', intdiv($time, 30)), $key, true);
+    $o = ord($h[19]) & 15;
+    $v = (unpack('N', substr($h, $o, 4))[1] & 0x7FFFFFFF) % 10 ** $digits;
+    return str_pad((string)$v, $digits, '0', STR_PAD_LEFT);
 }
 
 // ---- public pages
@@ -336,6 +412,230 @@ $r = http('GET', '/posts/writing-posts-in-markdown');
 check('language cookie applies to the next page', has($r['body'], 'daqiqa o‘qish', 'Izohlar'));
 http('GET', '/?lang=en');
 
+// ---- image uploads
+$uploads = "$tmp/uploads";
+$upload = static function (string $name, string $type, string $data, array $fields = [], bool $json = true, ?string $csrfHeader = null) use (&$token): array {
+    [$body, $ctype] = multipart($fields + ['post' => 'new'], ['image' => [$name, $type, $data]]);
+    $headers = ['Content-Type' => $ctype] + ($json ? ['Accept' => 'application/json'] : []);
+    $headers['X-CSRF-Token'] = $csrfHeader ?? $token;
+    if ($csrfHeader === '') {
+        unset($headers['X-CSRF-Token']);
+    }
+    return http('POST', '/admin/uploads', $body, $headers);
+};
+$r = http('GET', '/admin/posts/new');
+check('editor: image upload form (multipart, accepted types) and autosave hooks', has($r['body'], 'enctype="multipart/form-data"', 'action="/admin/uploads"',
+    'accept="image/jpeg,image/png,image/webp,image/gif"', 'data-autosave="/admin/drafts"', 'id="autosave"', 'At most 1 MB'));
+$image = png(64, 40);
+$r = $upload('My photo [1].png', 'image/png', $image);
+$j = json_decode($r['body'], true) ?? [];
+check('upload PNG (fetch, X-CSRF-Token) -> 201 JSON with the Markdown', $r['status'] === 201 && preg_match('~^/uploads/[a-f0-9]{32}\.png$~', $j['url'] ?? '') === 1
+    && $j['markdown'] === "![My photo 1]({$j['url']})" && $j['width'] === 64 && $j['height'] === 40 && $j['type'] === 'image/png'
+    && header_of($r, 'location') === $j['url'], $r['body']);
+$pngUrl = $j['url'] ?? '/uploads/none';
+check('upload stored under its random name in UPLOAD_DIR', is_file("$uploads/" . basename($pngUrl)) && file_get_contents("$uploads/" . basename($pngUrl)) === $image
+    && count(glob("$uploads/*")) === 1);
+$r = http('GET', $pngUrl, null, [], false);
+check('GET /uploads/<name>: the bytes, image/png, cached for a year, sandboxed', $r['status'] === 200 && $r['body'] === $image
+    && header_of($r, 'content-type') === 'image/png' && header_of($r, 'cache-control') === 'public, max-age=31536000, immutable'
+    && header_of($r, 'x-content-type-options') === 'nosniff' && str_contains(header_of($r, 'content-security-policy'), 'sandbox') && header_of($r, 'etag') !== '');
+check('GET /uploads/<name> with its ETag -> 304', http('GET', $pngUrl, null, ['If-None-Match' => header_of($r, 'etag')], false)['status'] === 304);
+foreach (['/uploads/' . str_repeat('a', 32) . '.png', '/uploads/blog.db', '/uploads/..%2Fblog.db', '/uploads/%2e%2e%2fblog.db', '/uploads/../blog.db',
+    '/uploads/' . strtoupper(basename($pngUrl)), '/uploads/.' . basename($pngUrl) . '.part'] as $bad) {
+    $code = http('GET', $bad, null, [], false)['status'];
+    if (!in_array($code, [404, 301], true)) {
+        break;
+    }
+}
+check('/uploads/: unknown names, traversal and other files -> 404', in_array($code, [404, 301], true), "$bad -> $code");
+$sizes = [];
+$gif = 'GIF89a' . pack('vv', 17, 9) . "\x80\x00\x00" . str_repeat("\0", 6) . ',' . pack('vvvv', 0, 0, 17, 9) . "\0\x02\x02\x44\x01\0;";
+$jpeg = "\xFF\xD8\xFF\xE0" . pack('n', 16) . "JFIF\0\x01\x01\0\0\x01\0\x01\0\0" . "\xFF\xC0" . pack('n', 17) . "\x08" . pack('nn', 30, 50) . "\x03\x01\x22\0\x02\x11\x01\x03\x11\x01" . "\xFF\xD9";
+$webp = 'RIFF' . pack('V', 26) . 'WEBPVP8L' . pack('V', 14) . "\x2F" . pack('V', (120 - 1) | ((80 - 1) << 14)) . str_repeat("\0", 9);
+foreach (['photo.jpeg' => [$jpeg, 'image/jpeg', 'jpg', 50, 30], 'anim.gif' => [$gif, 'image/gif', 'gif', 17, 9], 'pic.webp' => [$webp, 'image/webp', 'webp', 120, 80]] as $n => [$data, $mime, $ext, $w, $h]) {
+    $j = json_decode($upload($n, 'application/octet-stream', $data)['body'], true) ?? [];
+    $sizes[$n] = ($j['type'] ?? '') === $mime && str_ends_with($j['url'] ?? '', ".$ext") && $j['width'] === $w && $j['height'] === $h;
+}
+check('upload JPEG, GIF, WebP: type and size from the bytes (not the name or Content-Type)', !in_array(false, $sizes, true), json_encode($sizes));
+$evil = [
+    'SVG with a script' => ['evil.svg', 'image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script></svg>'],
+    'SVG named .png' => ['logo.png', 'image/png', '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>'],
+    'HTML named .jpg' => ['page.jpg', 'image/jpeg', '<!doctype html><html><script>alert(document.cookie)</script></html>'],
+    'GIF/HTML polyglot' => ['poly.gif', 'image/gif', 'GIF89a' . pack('vv', 1, 1) . '<html><script>alert(1)</script></html>'],
+    'PHP script' => ['shell.php', 'application/x-php', '<?php system($_GET["c"]); ?>'],
+    'truncated JPEG' => ['broken.jpg', 'image/jpeg', "\xFF\xD8\xFF\xE0\x00\x10JFIF"],
+    'PNG without IHDR' => ['fake.png', 'image/png', "\x89PNG\r\n\x1a\n" . str_repeat('x', 40)],
+    'PNG of 50000 x 50000 pixels' => ['bomb.png', 'image/png', "\x89PNG\r\n\x1a\n" . pack('N', 13) . 'IHDR' . pack('NNCCCCC', 50000, 50000, 8, 2, 0, 0, 0) . 'crc!'],
+    'empty file' => ['empty.png', 'image/png', ''],
+];
+$refused = [];
+foreach ($evil as $what => [$n, $type, $data]) {
+    $r = $upload($n, $type, $data);
+    $refused[$what] = $r['status'] === 422 && isset(json_decode($r['body'], true)['error']);
+}
+check('malicious uploads refused with 422: ' . implode(', ', array_keys($evil)), !in_array(false, $refused, true), json_encode($refused));
+check('refused uploads leave no file behind', count(glob("$uploads/*")) === 4, implode(' ', glob("$uploads/*")));
+$r = $upload('../../../etc/cron.d/x.png', 'image/png', png(2, 2));
+$j = json_decode($r['body'], true) ?? [];
+check('path traversal in the file name: stored under a random name, the name kept as plain text', $r['status'] === 201
+    && preg_match('~^/uploads/[a-f0-9]{32}\.png$~', $j['url'] ?? '') === 1 && $j['alt'] === 'x' && !file_exists("$tmp/etc") && count(glob("$uploads/*")) === 5, $r['body']);
+$r = $upload('big.png', 'image/png', png(4, 4) . str_repeat("\0", 1048576));
+check('upload over UPLOAD_MAX_MB (1 MB) -> 413', $r['status'] === 413 && str_contains(json_decode($r['body'], true)['error'] ?? '', 'larger than 1 MB'), substr($r['body'], 0, 200));
+$r = $upload('big.png', 'image/png', png(4, 4) . str_repeat("\0", 3 * 1048576));
+check('request body far over the limit -> 413 before parsing', $r['status'] === 413);
+check('upload without the CSRF token -> 419', $upload('a.png', 'image/png', png(2, 2), [], true, '')['status'] === 419);
+[$body, $ctype] = multipart(['post' => 'new'], ['image' => ['a.png', 'image/png', png(2, 2)]]);
+check('upload without login -> 401', http('POST', '/admin/uploads', $body, ['Content-Type' => $ctype], false)['status'] === 401);
+check('upload for an unknown post -> 404', $upload('a.png', 'image/png', png(2, 2), ['post' => '999999'])['status'] === 404
+    && $upload('a.png', 'image/png', png(2, 2), ['post' => '../1'])['status'] === 404);
+$r = $upload('plain-form.png', 'image/png', png(3, 3), ['_token' => $token], false, '');
+check('upload without JavaScript (plain form, _token field) -> 303 back to the editor', $r['status'] === 303 && header_of($r, 'location') === '/admin/posts/new#images');
+$r = http('GET', '/admin/posts/new');
+check('... the editor shows the Markdown to paste', preg_match('~Image uploaded\. Add it to the text with: !\[plain-form\]\(/uploads/([a-f0-9]{32}\.png)\)~', $r['body'], $m) === 1);
+$plainName = $m[1] ?? '';
+$r = $upload('evil.svg', 'image/svg+xml', '<svg/>', ['_token' => $token], false, '');
+check('refused upload without JavaScript -> back to the editor with the message', $r['status'] === 303
+    && str_contains(http('GET', '/admin/posts/new')['body'], 'Only JPEG, PNG, WebP and GIF images can be uploaded.'));
+
+// a new post that uses two of the images: they become the post's, and go with it
+$r = http('POST', '/admin/posts', ['_token' => $token, 'title' => 'Post with pictures', 'body' => "Look:\n\n![My photo 1]($pngUrl)\n\n![plain](/uploads/$plainName)", 'published' => '1']);
+$picEdit = header_of($r, 'location');
+$picId = (int)(preg_match('~/admin/posts/(\d+)/edit~', $picEdit, $m) ? $m[1] : 0);
+$r = http('GET', '/posts/post-with-pictures', null, [], false);
+check('post with uploaded images: <img> on the public page', $r['status'] === 200 && has($r['body'], '<img src="' . $pngUrl . '" alt="My photo 1" loading="lazy">'));
+$r = http('GET', $picEdit);
+check('editor lists the post\'s images with their Markdown', substr_count($r['body'], 'class="link insert-image"') === 2 && has($r['body'], basename($pngUrl), $plainName, 'width="64" height="40"'));
+$r = $upload('later.png', 'image/png', png(5, 5), ['post' => (string)$picId]);
+$laterUrl = json_decode($r['body'], true)['url'] ?? '';
+check('upload into an existing post', $r['status'] === 201 && substr_count(http('GET', $picEdit)['body'], 'class="link insert-image"') === 3);
+$before = count(glob("$uploads/*"));
+$r = http('POST', "/admin/posts/$picId/delete", ['_token' => $token]);
+clearstatcache();
+check('deleting the post deletes its images (rows and files)', $r['status'] === 303 && count(glob("$uploads/*")) === $before - 3
+    && !is_file("$uploads/" . basename($pngUrl)) && http('GET', $pngUrl, null, [], false)['status'] === 404 && http('GET', $laterUrl, null, [], false)['status'] === 404);
+
+// ---- autosave
+$draft = ['title' => 'Half-written', 'slug' => '', 'tags' => 'wip', 'body' => "Autosaved **text** <b>", 'post' => 'new'];
+check('autosave without the CSRF token -> 419', http('POST', '/admin/drafts', $draft, ['Accept' => 'application/json'])['status'] === 419);
+check('autosave without login -> 401', http('POST', '/admin/drafts', $draft, ['X-CSRF-Token' => $token], false)['status'] === 401);
+$r = http('POST', '/admin/drafts', $draft, ['X-CSRF-Token' => $token, 'Accept' => 'application/json']);
+$j = json_decode($r['body'], true) ?? [];
+check('autosave -> 200 JSON with the time', $r['status'] === 200 && ($j['saved'] ?? false) === true && preg_match('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/', $j['saved_at'] ?? '') === 1, $r['body']);
+$r = http('GET', '/admin/posts/new');
+check('reopening the editor: restore prompt', has($r['body'], 'There is an autosaved version from', 'href="/admin/posts/new?draft=restore"', 'action="/admin/drafts/discard"')
+    && !str_contains($r['body'], 'Autosaved **text**'));
+$r = http('GET', '/admin/posts/new?draft=restore');
+check('restore: the editor holds the autosaved text (escaped)', has($r['body'], 'This is the autosaved version from', 'value="Half-written"', 'Autosaved **text** &lt;b&gt;</textarea>', 'value="wip"'));
+$r = http('POST', '/admin/posts', ['_token' => $token, 'title' => 'Half-written', 'body' => 'Now finished.', 'tags' => 'wip']);
+$draftEdit = header_of($r, 'location');
+$draftId = (int)(preg_match('~/admin/posts/(\d+)/edit~', $draftEdit, $m) ? $m[1] : 0);
+check('saving the post removes the autosaved version', $r['status'] === 303 && !str_contains(http('GET', '/admin/posts/new')['body'], 'autosaved version'));
+sleep(1); // the autosave must be newer than the post's last change
+$r = http('POST', '/admin/drafts', ['title' => 'Half-written', 'slug' => 'half-written', 'tags' => 'wip', 'body' => 'Changed in the editor', 'post' => (string)$draftId],
+    ['X-CSRF-Token' => $token, 'Accept' => 'application/json']);
+check('autosave of an existing post', $r['status'] === 200);
+check('... offered when the post is opened again', str_contains(http('GET', $draftEdit)['body'], "href=\"/admin/posts/$draftId/edit?draft=restore\""));
+$r = http('POST', '/admin/drafts', ['title' => 'Half-written', 'slug' => 'half-written', 'tags' => 'wip', 'body' => 'Now finished.', 'post' => (string)$draftId],
+    ['X-CSRF-Token' => $token, 'Accept' => 'application/json']);
+check('... not offered when it equals the saved post', $r['status'] === 200 && !str_contains(http('GET', $draftEdit)['body'], 'autosaved version'));
+http('POST', '/admin/drafts', ['title' => 'X', 'body' => 'Other text', 'post' => (string)$draftId], ['X-CSRF-Token' => $token, 'Accept' => 'application/json']);
+$r = http('POST', '/admin/drafts/discard', ['_token' => $token, 'post' => (string)$draftId]);
+check('discard the autosaved version -> 303, prompt gone', $r['status'] === 303 && header_of($r, 'location') === $draftEdit
+    && !str_contains(http('GET', $draftEdit)['body'], 'autosaved version from'));
+$r = http('POST', '/admin/drafts', ['title' => 'X', 'body' => 'Y', 'post' => '999999'], ['X-CSRF-Token' => $token, 'Accept' => 'application/json']);
+check('autosave for an unknown post -> 404 JSON', $r['status'] === 404 && isset(json_decode($r['body'], true)['error']));
+http('POST', "/admin/posts/$draftId/delete", ['_token' => $token]);
+
+// ---- two-factor authentication
+$login = static function () use ($adminEmail, $adminPassword): array {
+    $token = csrf(http('GET', '/login')['body']);
+    return http('POST', '/login', ['_token' => $token, 'email' => $adminEmail, 'password' => $adminPassword, 'next' => '/admin']);
+};
+$code2fa = static fn (string $code): array => http('POST', '/login/2fa', ['_token' => csrf(http('GET', '/login/2fa')['body']), 'code' => $code]);
+$logout = static function (): void {
+    http('POST', '/logout', ['_token' => csrf(http('GET', '/admin')['body'])]);
+};
+$r = http('GET', '/admin/security');
+check('security page: 2FA off, set-up button', $r['status'] === 200 && has($r['body'], '2FA off', 'action="/admin/security/2fa/setup"'));
+check('admin: link to the security page', str_contains(http('GET', '/admin')['body'], 'href="/admin/security"'));
+$r = http('POST', '/admin/security/2fa/setup', ['_token' => $token]);
+$r2 = http('GET', '/admin/security');
+preg_match('~otpauth://totp/Test%20blog:editor%40example\.com\?secret=([A-Z2-7]{32})&amp;issuer=Test%20blog&amp;algorithm=SHA1&amp;digits=6&amp;period=30~', $r2['body'], $m);
+$secret = $m[1] ?? '';
+check('set-up: QR code (SVG), the key and the otpauth:// URI', $r['status'] === 303 && $secret !== '' && has($r2['body'], '<svg xmlns="http://www.w3.org/2000/svg"',
+    'class="qr"', '<path d="M4,4h1v1h-1z', trim(chunk_split($secret, 4, ' '))), substr($r2['body'], 0, 300));
+check('set-up: the secret is not stored before it is confirmed', http('GET', '/admin/security')['status'] === 200
+    && (new PDO("sqlite:$tmp/blog.db"))->query('SELECT COUNT(*) FROM users WHERE totp_secret IS NOT NULL')->fetchColumn() == 0);
+$r = http('POST', '/admin/security/2fa/enable', ['_token' => $token, 'code' => '000000']);
+check('set-up: a wrong code -> 422', $r['status'] === 422 && has($r['body'], 'That code is not right.'));
+$r = http('POST', '/admin/security/2fa/enable', ['_token' => $token, 'code' => totp($secret, time())]);
+preg_match_all('~<li><code>([a-z2-9]{5}-[a-z2-9]{5})</code></li>~', $r['body'], $m);
+$codes = $m[1];
+check('set-up: the right code turns 2FA on, 10 recovery codes shown', $r['status'] === 200 && count(array_unique($codes)) === 10
+    && has($r['body'], 'Two-factor authentication is on.', '2FA on'), substr($r['body'], 0, 400));
+check('recovery codes are shown once (only in the answer)', !str_contains(http('GET', '/admin/security')['body'], $codes[0] ?? '-'));
+$pdo = new PDO("sqlite:$tmp/blog.db");
+$hashes = $pdo->query('SELECT code_hash FROM recovery_codes')->fetchAll(PDO::FETCH_COLUMN);
+check('recovery codes are stored hashed', count($hashes) === 10 && !array_filter($hashes, fn ($h) => !preg_match('/^[0-9a-f]{64}$/', $h))
+    && !str_contains(file_get_contents("$tmp/blog.db") . @file_get_contents("$tmp/blog.db-wal"), $codes[0] ?? '-'));
+$r = http('POST', '/admin/security/recovery-codes', ['_token' => $token, 'password' => 'wrong password']);
+check('new recovery codes: wrong password -> 422', $r['status'] === 422 && has($r['body'], 'Wrong password.'));
+$old = $codes;
+$r = http('POST', '/admin/security/recovery-codes', ['_token' => $token, 'password' => $adminPassword]);
+preg_match_all('~<li><code>([a-z2-9]{5}-[a-z2-9]{5})</code></li>~', $r['body'], $m);
+$codes = $m[1];
+check('new recovery codes with the password', $r['status'] === 200 && count($codes) === 10 && !array_intersect($codes, $old)
+    && has($r['body'], 'New recovery codes made'));
+
+$logout();
+$r = $login();
+check('login with 2FA: the password leads to /login/2fa, not into the admin', $r['status'] === 303 && header_of($r, 'location') === '/login/2fa'
+    && http('GET', '/admin')['status'] === 303);
+$r = http('GET', '/login/2fa');
+check('2FA step page', $r['status'] === 200 && has($r['body'], 'Two-factor authentication', 'name="code"', 'autocomplete="one-time-code"'));
+check('2FA step without the CSRF token -> 419', http('POST', '/login/2fa', ['code' => '123456'])['status'] === 419);
+$r = $code2fa('000000');
+check('2FA step: wrong code -> 422', $r['status'] === 422 && has($r['body'], 'That code is not right.'));
+$next = totp($secret, time() + 30); // the code of the next step: the one of this step was used to turn 2FA on
+$r = $code2fa($next);
+check('2FA step: the right code -> 303 /admin, signed in', $r['status'] === 303 && header_of($r, 'location') === '/admin' && http('GET', '/admin')['status'] === 200);
+$logout();
+$login();
+check('2FA step: a used code cannot be used again (replay)', $code2fa($next)['status'] === 422);
+check('2FA step: a recovery code from before they were replaced does not work', $code2fa($old[0])['status'] === 422);
+$r = $code2fa(strtoupper($codes[0]));
+check('2FA step: a recovery code (any case) -> signed in', $r['status'] === 303 && http('GET', '/admin')['status'] === 200);
+check('security page: 9 recovery codes left', str_contains(http('GET', '/admin/security')['body'], '9 unused recovery codes.'));
+$r = http('GET', '/admin/security?lang=uz');
+check('security page in Uzbek', has($r['body'], 'Ikki bosqichli autentifikatsiya', '9 ta ishlatilmagan zaxira kod.'));
+http('GET', '/?lang=en');
+$logout();
+$login();
+$r = $code2fa($codes[0]);
+check('2FA step: a recovery code works once', $r['status'] === 422);
+foreach (range(1, 4) as $i) {
+    $code2fa('11111' . $i);
+}
+$r = $code2fa($codes[1]);
+check('2FA step: 5 wrong codes -> 429 with Retry-After, even for a right code', $r['status'] === 429 && (int)header_of($r, 'retry-after') > 0
+    && has($r['body'], 'Too many attempts'));
+check('... and the refused recovery code is not used up', (int)$pdo->query('SELECT COUNT(*) FROM recovery_codes WHERE used_at IS NULL')->fetchColumn() === 9);
+[$c, $out] = blog($bin, $env, 'user:2fa-off', $adminEmail);
+check('blog user:2fa-off (lost phone and codes)', $c === 0 && str_contains($out, 'is off'), $out);
+$r = $login();
+check('without 2FA the password signs in directly', $r['status'] === 303 && header_of($r, 'location') === '/admin' && http('GET', '/admin')['status'] === 200);
+check('GET /login/2fa without a password step -> /login', header_of(http('GET', '/login/2fa'), 'location') === '/login');
+$token = csrf(http('GET', '/admin')['body']);
+http('POST', '/admin/security/2fa/setup', ['_token' => $token]);
+preg_match('~secret=([A-Z2-7]{32})~', http('GET', '/admin/security')['body'], $m);
+$r = http('POST', '/admin/security/2fa/enable', ['_token' => $token, 'code' => totp($m[1] ?? '', time())]);
+check('2FA on again', $r['status'] === 200 && str_contains(http('GET', '/admin/security')['body'], '2FA on'));
+$r = http('POST', '/admin/security/2fa/disable', ['_token' => $token, 'password' => 'not my password']);
+check('turn off 2FA: wrong password -> 422, still on', $r['status'] === 422 && has($r['body'], 'Wrong password.', '2FA on'));
+$r = http('POST', '/admin/security/2fa/disable', ['_token' => $token, 'password' => $adminPassword]);
+check('turn off 2FA with the password', $r['status'] === 303 && has(http('GET', '/admin/security')['body'], 'Two-factor authentication is off.', '2FA off')
+    && (int)$pdo->query('SELECT COUNT(*) FROM recovery_codes')->fetchColumn() === 0);
+
 // ---- logout
 $r = http('POST', '/logout', ['_token' => $token]);
 check('logout -> 303, cookie cleared', $r['status'] === 303 && has(header_of($r, 'set-cookie'), 'Max-Age=0') && !isset($jar['blog_session']));
@@ -425,7 +725,7 @@ $server = null;
 if (($pg = $opt('pgsql')) !== null) {
     $u = parse_url($pg);
     $pdo = new PDO(sprintf('pgsql:host=%s;port=%d;dbname=%s', $u['host'], $u['port'] ?? 5432, ltrim($u['path'], '/')), $u['user'] ?? null, $u['pass'] ?? null);
-    $pdo->exec('DROP TABLE IF EXISTS post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
+    $pdo->exec('DROP TABLE IF EXISTS uploads, drafts, recovery_codes, post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
     $pgEnv = ['DATABASE_URL' => $pg] + $env;
     [$code, $out] = blog($bin, $pgEnv, 'migrate');
     check('PostgreSQL: migrate', $code === 0 && has($out, '005_posts_full_text_search', 'LIKE'), $out);
@@ -459,7 +759,7 @@ if (($pg = $opt('pgsql')) !== null) {
     proc_terminate($server);
     proc_close($server);
     $server = null;
-    $pdo->exec('DROP TABLE IF EXISTS post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
+    $pdo->exec('DROP TABLE IF EXISTS uploads, drafts, recovery_codes, post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
 }
 
 echo "\n$pass passed, $fail failed\n";

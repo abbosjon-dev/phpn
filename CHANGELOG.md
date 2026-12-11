@@ -4,6 +4,32 @@ All notable changes to phpn are documented in this file. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and phpn follows [Semantic Versioning](https://semver.org/)
 (before 1.0, a minor version may change behaviour).
 
+## [Unreleased]
+
+### Added
+
+#### Example app: blog (`examples/blog`)
+
+- Image uploads in the post editor: `POST /admin/uploads` (multipart/form-data, CSRF protected), with the Markdown
+  inserted at the cursor by the editor's script (or shown to paste without JavaScript). Only JPEG, PNG, WebP and
+  GIF are accepted, recognised by their bytes with width and height read from the headers; SVG, HTML, scripts and
+  image/HTML polyglots are refused, files over `UPLOAD_MAX_MB` (default 5) get 413. Files get random names in
+  `UPLOAD_DIR` (`/data/uploads` on the container's volume), are served from `/uploads/<name>` with their type, a
+  year of immutable caching, `nosniff` and a sandboxing CSP, and are deleted with their post. No thumbnails: phpn
+  has no image library, so images are scaled with CSS.
+- Autosaved drafts: the editor saves its fields to `POST /admin/drafts` every 5 seconds and on blur, shows
+  "Draft saved at ...", and reopening the editor offers to restore or discard a newer autosaved version (also
+  without JavaScript).
+- Two-factor authentication (`/admin/security`): TOTP (RFC 6238, SHA-1, 30 s, 6 digits) with an `otpauth://` URI
+  and a QR code drawn as SVG by a small QR encoder in PHP (`src/QrCode.php`), a code step at login (`/login/2fa`)
+  with replay protection and a limit of 5 attempts per 5 minutes, ten one-time recovery codes stored as SHA-256
+  hashes, password confirmation to turn it off or replace the codes; `blog user:2fa-off <email>` and
+  `blog 2fa:code <secret>` on the command line. Migrations `006_create_uploads`, `007_create_drafts`,
+  `008_two_factor_auth`.
+- `tests/blog.php` covers the three features, including the RFC 6238 test vectors and malicious uploads;
+  `tests/blog-docker.sh` uploads an image in the container and checks that it survives a restart and a new
+  container on the same volume.
+
 ## [0.1.0] - 2026-12-09
 
 The first release. `phpn --version` prints `phpn 0.1.0 (PHP 8.6.0)`: the phpn release, then the PHP version that
@@ -91,4 +117,5 @@ compiled programs report.
 - Release archives `phpn-0.1.0.tar.gz` and `phpn-0.1.0.zip` with the toolchain, and `SHA256SUMS`
   (see `docs/install.md`).
 
+[Unreleased]: https://github.com/abbosjon-dev/phpn/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/abbosjon-dev/phpn/releases/tag/v0.1.0

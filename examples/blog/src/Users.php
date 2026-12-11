@@ -47,6 +47,20 @@ final class Users
         return ['id' => (int)$row['id'], 'email' => (string)$row['email'], 'name' => (string)$row['name']];
     }
 
+    /** whether $password is the user's password (confirmation before security changes) */
+    public function verifyPassword(int $id, string $password): bool
+    {
+        $hash = $this->db->value('SELECT password_hash FROM users WHERE id = ?', [$id]);
+        return is_string($hash) && password_verify($password, $hash);
+    }
+
+    /** @return array{id: int, email: string, name: string}|null */
+    public function findByEmail(string $email): ?array
+    {
+        $id = $this->db->value('SELECT id FROM users WHERE email = ?', [mb_strtolower(trim($email))]);
+        return $id === null ? null : $this->find((int)$id);
+    }
+
     /** @return array{id: int, email: string, name: string}|null */
     public function find(int $id): ?array
     {

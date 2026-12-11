@@ -7,8 +7,11 @@ namespace Blog\Http;
 use Blog\Comments;
 use Blog\Config;
 use Blog\Database;
+use Blog\Drafts;
 use Blog\Posts;
 use Blog\RateLimiter;
+use Blog\TwoFactor;
+use Blog\Uploads;
 use Blog\Users;
 use Blog\View;
 use Phpn\Http\HttpError;
@@ -22,6 +25,8 @@ use Phpn\Http\Response;
 final class App
 {
     public const LOCALES = ['en', 'uz'];
+    /** the largest request body outside of uploads */
+    private const MAX_BODY = 2 * 1048576;
 
     private Router $router;
     private Users $users;
@@ -32,12 +37,15 @@ final class App
         $posts = new Posts($db);
         $comments = new Comments($db);
         $limiter = new RateLimiter($db);
+        $uploads = new Uploads($db, $config->uploadDir, $config->uploadMaxBytes);
+        $twoFactor = new TwoFactor($db);
         $this->users = new Users($db);
         $this->view = new View($config);
 
-        $site = new SiteController($posts, $comments, $limiter, $this->view);
-        $auth = new AuthController($this->users, $limiter, $this->view);
-        $admin = new AdminController($posts, $comments, $this->view);
+        $site = new SiteController($posts, $comments, $limiter, $uploads, $this->view);
+        $auth = new AuthController($this->users, $twoFactor, $limiter, $this->view);
+        $admin = new AdminController($posts, $comments, $uploads, new Drafts($db), $this->view);
+        $security = new SecurityController($this->users, $twoFactor, $limiter, $this->view);
         $api = new ApiController($db, $posts, $comments);
 
         $r = $this->router = new Router();
@@ -49,9 +57,12 @@ final class App
         $r->get('/feed.xml', $site->feed(...));
         $r->get('/assets/{file}', $site->asset(...));
         $r->get('/robots.txt', $site->robots(...));
+        $r->get('/uploads/{name}', $site->upload(...));
 
         $r->get('/login', $auth->form(...));
         $r->post('/login', $auth->login(...));
+        $r->get('/login/2fa', $auth->twoFactorForm(...));
+        $r->post('/login/2fa', $auth->twoFactor(...));
         $r->post('/logout', $auth->logout(...));
 
         $r->get('/admin', $admin->index(...));
@@ -62,6 +73,15 @@ final class App
         $r->post('/admin/posts/{id}/delete', $admin->destroy(...));
         $r->post('/admin/comments/{id}/delete', $admin->deleteComment(...));
         $r->post('/admin/preview', $admin->preview(...));
+        $r->post('/admin/uploads', $admin->upload(...));
+        $r->post('/admin/drafts', $admin->autosave(...));
+        $r->post('/admin/drafts/discard', $admin->discardDraft(...));
+        $r->get('/admin/security', $security->show(...));
+        $r->post('/admin/security/2fa/setup', $security->setup(...));
+        $r->post('/admin/security/2fa/cancel', $security->cancel(...));
+        $r->post('/admin/security/2fa/enable', $security->enable(...));
+        $r->post('/admin/security/2fa/disable', $security->disable(...));
+        $r->post('/admin/security/recovery-codes', $security->recoveryCodes(...));
 
         $r->get('/api/health', $api->health(...));
         $r->get('/api/posts', $api->index(...));
@@ -105,6 +125,12 @@ final class App
             throw new HttpError(t('error.not_found'), 404);
         }
         $c->params = array_map('rawurldecode', $params);
+
+        // the server reads whole bodies; refuse to work on very large ones (uploads may be as large as UPLOAD_MAX_MB)
+        $limit = $req->path === '/admin/uploads' ? $this->config->uploadMaxBytes + 65536 : self::MAX_BODY;
+        if ((int)$req->header('content-length', '0') > $limit || strlen($req->body) > $limit) {
+            throw new HttpError($req->path === '/admin/uploads' ? t('upload.too_large', n: Uploads::megabytes($this->config->uploadMaxBytes)) : t('error.too_large'), 413);
+        }
 
         $admin = $req->path === '/admin' || str_starts_with($req->path, '/admin/');
         if ($admin && $c->user() === null) {

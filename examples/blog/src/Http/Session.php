@@ -62,6 +62,34 @@ final class Session
         $this->dirty = $this->sendCookie = true;
     }
 
+    /** a new token and CSRF token for the same (still anonymous) session: after the password step of a 2FA login */
+    public function regenerate(): void
+    {
+        $this->db->run('DELETE FROM sessions WHERE id = ?', [hash('sha256', $this->token)]);
+        $this->token = bin2hex(random_bytes(32));
+        $this->csrf = bin2hex(random_bytes(32));
+        $this->dirty = $this->sendCookie = true;
+    }
+
+    public function get(string $key): mixed
+    {
+        return $this->data[$key] ?? null;
+    }
+
+    public function set(string $key, mixed $value): void
+    {
+        $this->data[$key] = $value;
+        $this->dirty = true;
+    }
+
+    public function forget(string $key): void
+    {
+        if (array_key_exists($key, $this->data)) {
+            unset($this->data[$key]);
+            $this->dirty = true;
+        }
+    }
+
     public function destroy(): void
     {
         $this->db->run('DELETE FROM sessions WHERE id = ?', [hash('sha256', $this->token)]);

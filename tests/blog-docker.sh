@@ -8,6 +8,8 @@
 # an API write from the host, every process running as user 65532 (not root), the Docker health check turning
 # healthy, `docker exec <c> blog ...`, data surviving `docker restart` and a new container on the same volume, a
 # clean exit on SIGTERM, and a fresh root-owned volume (the way Fly.io mounts one) being handed to the blog user.
+# Image uploads: logging in to the admin, uploading a PNG (stored in /data/uploads on the volume, served back with
+# its type), an SVG being refused, and the image surviving the restart and the new container.
 #
 # Options: --build, --image NAME (default phpn-blog:test), --port N (default 18080; N+1 is used too), --keep
 # (leave the containers and volumes for inspection). BLOG_DOCKER_BUILD_ARGS adds `docker build` arguments, e.g.
@@ -157,6 +159,32 @@ ok "every process runs as uid 65532"
 docker exec "$c" blog migrate:status > "$tmp/status" 2>&1 || { cat "$tmp/status"; fail "docker exec blog migrate:status"; }
 ok "docker exec $c blog migrate:status"
 
+# ---- an image uploaded through the admin, stored in UPLOAD_DIR (/data/uploads) on the volume
+# a 1x1 PNG
+printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' | base64 -d > "$tmp/pixel.png"
+printf '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>' > "$tmp/evil.svg"
+upload() { # <base url> <e-mail> <password> <file> <type> -> status in $code, answer in $tmp/body
+  local jar=$tmp/cookies-$RANDOM csrf
+  curl -sS -c "$jar" -b "$jar" -o "$tmp/page" "$1/login"
+  csrf=$(grep -o 'name="_token" value="[0-9a-f]*"' "$tmp/page" | head -1 | cut -d'"' -f4)
+  curl -sS -c "$jar" -b "$jar" -o /dev/null --data-urlencode "_token=$csrf" --data-urlencode "email=$2" \
+    --data-urlencode "password=$3" "$1/login"
+  curl -sS -c "$jar" -b "$jar" -o "$tmp/page" "$1/admin/posts/new"
+  csrf=$(grep -o 'name="_token" value="[0-9a-f]*"' "$tmp/page" | head -1 | cut -d'"' -f4)
+  [ -n "$csrf" ] || fail "upload: could not log in to $1"
+  http "$1/admin/uploads" -b "$jar" -H "X-CSRF-Token: $csrf" -H 'Accept: application/json' \
+    -F post=new -F "image=@$4;type=$5"
+}
+upload "$base" admin@example.com "$password" "$tmp/pixel.png" image/png
+expect 201 '"type":"image/png"' "upload a PNG through the admin: 201"
+upload_url=$(grep -o '"url":"[^"]*"' "$tmp/body" | cut -d'"' -f4)
+[ -n "$upload_url" ] || fail "upload: no url in the answer"
+type=$(curl -sS -o "$tmp/image" -w '%{content_type}' "$base$upload_url")
+[ "$type" = image/png ] && cmp -s "$tmp/image" "$tmp/pixel.png" || fail "GET $upload_url: type $type, or other bytes"
+ok "GET $upload_url: the same bytes, image/png"
+upload "$base" admin@example.com "$password" "$tmp/evil.svg" image/png
+expect 422 'Only JPEG, PNG, WebP and GIF' "upload an SVG: refused (422)"
+
 # the image's HEALTHCHECK (blog health)
 for _ in $(seq 1 90); do
   health=$(docker inspect -f '{{.State.Health.Status}}' "$c")
@@ -174,6 +202,9 @@ http "$base/posts/written-in-a-container"
 expect 200 'Written in a container' "after restart: the post written through the API is there"
 http "$base/api/health"
 expect 200 "\"posts\":$((posts_before + 1))" "after restart: $((posts_before + 1)) posts"
+http "$base$upload_url"
+[ "$code" = 200 ] && cmp -s "$tmp/body" "$tmp/pixel.png" || fail "after restart: GET $upload_url: HTTP $code"
+ok "after restart: the uploaded image is there"
 
 start=$(date +%s)
 docker stop "$c" > /dev/null
@@ -184,6 +215,9 @@ docker run -d --name "$c" -p "127.0.0.1:$port:8080" -v "$vol:/data" "$image" > /
 wait_health "$port" "new container on the same volume"
 http "$base/api/posts/written-in-a-container"
 expect 200 '"title":"Written in a container"' "new container: the post is still there"
+http "$base$upload_url"
+[ "$code" = 200 ] && cmp -s "$tmp/body" "$tmp/pixel.png" || fail "new container: GET $upload_url: HTTP $code"
+ok "new container: the uploaded image is still there (volume)"
 docker run --rm -v "$vol:/data" "$image" seed > "$tmp/seed2" 2>&1
 grep -q 'nothing seeded' "$tmp/seed2" || { cat "$tmp/seed2"; fail "second seed should do nothing"; }
 ok "second blog seed: nothing seeded"
@@ -202,5 +236,8 @@ http "http://127.0.0.1:$((port + 1))/api/health"
 expect 200 '"posts":0' "root-owned fresh volume: empty database created"
 [ "$(uids "$fly")" = "65532 " ] || fail "fresh volume: processes run as uids $(uids "$fly")"
 ok "root-owned fresh volume: every process runs as uid 65532"
+docker exec -e BLOG_PASSWORD="$password" "$fly" blog user:create fly@example.com Fly > /dev/null
+upload "http://127.0.0.1:$((port + 1))" fly@example.com "$password" "$tmp/pixel.png" image/png
+expect 201 '"url":"/uploads/' "root-owned fresh volume: upload creates /data/uploads as 65532"
 
 echo "# all $passed checks passed ($image)"

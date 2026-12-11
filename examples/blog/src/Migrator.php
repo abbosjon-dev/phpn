@@ -23,6 +23,9 @@ final class Migrator
             '003_create_comments' => $this->createComments(...),
             '004_create_sessions_and_rate_limits' => $this->createSessions(...),
             '005_posts_full_text_search' => $this->createSearchIndex(...),
+            '006_create_uploads' => $this->createUploads(...),
+            '007_create_drafts' => $this->createDrafts(...),
+            '008_two_factor_auth' => $this->addTwoFactor(...),
         ];
     }
 
@@ -150,5 +153,55 @@ final class Migrator
             INSERT INTO posts_fts (rowid, title, body) VALUES (new.id, new.title, new.body);
         END");
         $db->pdo->exec("INSERT INTO posts_fts (posts_fts) VALUES ('rebuild')");
+    }
+
+    private function createUploads(Database $db): void
+    {
+        // name: the random file name in UPLOAD_DIR; post_id stays NULL until the post the image was uploaded for is saved
+        $db->pdo->exec("CREATE TABLE uploads (
+            id {$this->id()},
+            post_id BIGINT REFERENCES posts(id) ON DELETE SET NULL,
+            user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+            name VARCHAR(64) NOT NULL UNIQUE,
+            original VARCHAR(200) NOT NULL,
+            mime VARCHAR(40) NOT NULL,
+            size BIGINT NOT NULL,
+            width INTEGER NOT NULL,
+            height INTEGER NOT NULL,
+            created_at VARCHAR(19) NOT NULL
+        )");
+        $db->pdo->exec('CREATE INDEX uploads_post ON uploads (post_id)');
+    }
+
+    private function createDrafts(Database $db): void
+    {
+        // post_key: a post id, or "new" for a post that was never saved
+        $db->pdo->exec("CREATE TABLE drafts (
+            id {$this->id()},
+            user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            post_key VARCHAR(20) NOT NULL,
+            title VARCHAR(200) NOT NULL,
+            slug VARCHAR(220) NOT NULL,
+            tags VARCHAR(300) NOT NULL,
+            body TEXT NOT NULL,
+            published INTEGER NOT NULL DEFAULT 0,
+            saved_at VARCHAR(19) NOT NULL,
+            UNIQUE (user_id, post_key)
+        )");
+    }
+
+    private function addTwoFactor(Database $db): void
+    {
+        $db->pdo->exec('ALTER TABLE users ADD COLUMN totp_secret VARCHAR(64)');
+        $db->pdo->exec('ALTER TABLE users ADD COLUMN totp_last_step BIGINT');
+        // code_hash: SHA-256 of the code; used_at is set when it is used
+        $db->pdo->exec("CREATE TABLE recovery_codes (
+            id {$this->id()},
+            user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            code_hash CHAR(64) NOT NULL,
+            used_at VARCHAR(19),
+            created_at VARCHAR(19) NOT NULL
+        )");
+        $db->pdo->exec('CREATE INDEX recovery_codes_user ON recovery_codes (user_id, code_hash)');
     }
 }

@@ -10,6 +10,7 @@ use Blog\Feed;
 use Blog\Post;
 use Blog\Posts;
 use Blog\RateLimiter;
+use Blog\Uploads;
 use Blog\View;
 use Phpn\Http\HttpError;
 use Phpn\Http\Response;
@@ -21,6 +22,7 @@ final class SiteController
         private Posts $posts,
         private Comments $comments,
         private RateLimiter $limiter,
+        private Uploads $uploads,
         private View $view,
     ) {
     }
@@ -98,6 +100,24 @@ final class SiteController
         }
         return new Response($body, 200, ['Content-Type' => Assets::TYPES[$name], 'ETag' => $etag,
             'Cache-Control' => isset($c->request->query['v']) ? 'public, max-age=31536000, immutable' : 'public, max-age=3600']);
+    }
+
+    /**
+     * GET /uploads/{name}: an uploaded image. Only names of the uploads table (32 hex digits + extension) are served,
+     * with the type detected at upload time. Names are never reused, so browsers may keep the file for a year.
+     */
+    public function upload(Context $c): Response
+    {
+        $file = $this->uploads->find($c->param('name')) ?? throw new HttpError(t('error.not_found'), 404);
+        $etag = '"' . substr($file['name'], 0, 32) . '"';
+        $headers = ['Content-Type' => $file['mime'], 'ETag' => $etag, 'Cache-Control' => 'public, max-age=31536000, immutable',
+            // should a browser ever render it as a document: no scripts, no plugins, nothing loaded
+            'Content-Security-Policy' => "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox",
+            'Content-Disposition' => 'inline'];
+        if ($c->request->header('if-none-match') === $etag) {
+            return new Response('', 304, $headers);
+        }
+        return new Response((string)file_get_contents($file['path']), 200, $headers);
     }
 
     public function robots(Context $c): Response

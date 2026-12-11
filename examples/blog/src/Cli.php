@@ -22,6 +22,9 @@ final class Cli
                                  generated and printed when ADMIN_PASSWORD is not set)
           user:create <email> [name]
                                  create an admin, or set a new password (read from BLOG_PASSWORD or stdin)
+          user:2fa-off <email>   turn off two-factor authentication of an account (lost authenticator and codes)
+          2fa:code <secret> [--time T] [--digits N]
+                                 the TOTP code of a Base32 secret now (or at Unix time T), to check an authenticator
           health [--port 8080]   exit 0 when the server on this machine answers /api/health (container checks)
 
         Database: DATABASE_URL (default sqlite:blog.db), e.g. sqlite:/data/blog.db or postgres://user:pass@host/blog
@@ -40,6 +43,8 @@ final class Cli
                 'migrate:status' => self::status(),
                 'seed' => self::seed(),
                 'user:create' => self::createUser($args),
+                'user:2fa-off' => self::twoFactorOff($args),
+                '2fa:code' => self::totpCode($args),
                 'health' => self::health($args),
                 'help', '--help', '-h' => self::help(0),
                 default => self::help(1, "Unknown command: $command\n\n"),
@@ -151,6 +156,31 @@ final class Cli
         $users = new Users(new Database(Config::fromEnv()->databaseUrl));
         $id = $users->save($email, $args[1] ?? 'Admin', $password);
         echo "User #$id ($email) saved.\n";
+        return 0;
+    }
+
+    private static function twoFactorOff(array $args): int
+    {
+        $db = new Database(Config::fromEnv()->databaseUrl);
+        $user = (new Users($db))->findByEmail($args[0] ?? '');
+        if ($user === null) {
+            fwrite(STDERR, 'No user with the e-mail address ' . ($args[0] ?? '') . "\n");
+            return 1;
+        }
+        (new TwoFactor($db))->disable($user['id']);
+        echo "Two-factor authentication of {$user['email']} is off.\n";
+        return 0;
+    }
+
+    private static function totpCode(array $args): int
+    {
+        $secret = $args[0] ?? '';
+        if ($secret === '' || str_starts_with($secret, '-')) {
+            return self::help(1, "2fa:code needs a Base32 secret\n\n");
+        }
+        $time = self::option($args, 'time');
+        $digits = (int)self::option($args, 'digits', (string)Totp::DIGITS);
+        echo Totp::code($secret, $time !== null ? (int)$time : time(), max(6, min(8, $digits))), "\n";
         return 0;
     }
 

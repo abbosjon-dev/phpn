@@ -8,7 +8,10 @@
 ?>
 <div class="admin-head">
   <h1><?= t('admin.title') ?> <small><?= $page->total ?></small></h1>
-  <a class="button primary" href="/admin/posts/new">+ <?= t('admin.new_post') ?></a>
+  <span class="head-actions">
+    <a class="button" href="/admin/security"><?= t('security.title') ?></a>
+    <a class="button primary" href="/admin/posts/new">+ <?= t('admin.new_post') ?></a>
+  </span>
 </div>
 
 <div class="admin-grid">
