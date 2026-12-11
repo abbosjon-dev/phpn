@@ -2232,7 +2232,8 @@ final class CodeGen
 
     private function genForeach(A\Foreach_ $s): void
     {
-        if ($s->byRef) {
+        // foreach ($a as [&$x, $y]): by reference too
+        if ($s->byRef || ($s->valueVar instanceof A\ArrayLit && self::listHasRef($s->valueVar) && !isset($this->lenientFiles[$s->fileIdx]))) {
             $this->genForeachRef($s);
             return;
         }
@@ -2263,41 +2264,67 @@ final class CodeGen
     /** foreach ($arr as $k => &$v): by reference to the elements */
     private function genForeachRef(A\Foreach_ $s): void
     {
-        if (!($s->valueVar instanceof A\Variable)) {
+        // foreach ($a as &$obj->p) / &$arr[k]: each element is made a reference and bound to that target
+        $simple = $s->valueVar instanceof A\Variable;
+        $list = $s->valueVar instanceof A\ArrayLit;
+        if (!$simple && !$list && !(($s->valueVar instanceof A\PropFetch || $s->valueVar instanceof A\StaticPropFetch || $s->valueVar instanceof A\Index)
+            && !isset($this->lenientFiles[$s->fileIdx]))) {
             $this->error('foreach by reference supports only a simple variable as value', $s);
         }
         $n = ++$this->tmpN;
         $fs = "fr$n";
         $i = "fi$n";
-        $vp = $this->var($s->valueVar->name, 'ptr');
-        $vh = $this->scope->vars[$s->valueVar->name]['holder'] ?? null;
+        $vp = $simple ? $this->var($s->valueVar->name, 'ptr') : null;
+        $vh = $simple ? ($this->scope->vars[$s->valueVar->name]['holder'] ?? null) : null;
+        $bindTo = fn (string $ptr) => $simple ? "$vp = $ptr;"
+            : ($list ? $this->destructureRef($s->valueVar, $ptr) : $this->bindRef($s->valueVar, $ptr, $s)) . ';';
         $this->emit('{');
         $this->indent++;
         // foreach (f() as &$v): the array f() returned by reference, or a temporary one
-        $this->emit("Value *$fs = " . (self::isWritable($s->subject) ? $this->lvalPtr($s->subject)
+        $writable = self::isWritable($s->subject);
+        $this->emit("Value *$fs = " . ($writable ? $this->lvalPtr($s->subject)
             : (self::isCallExpr($s->subject) ? $this->callRefPtr($s->subject, 0) : 'phpn_retref_box(' . $this->expr($s->subject) . ')')) . ';');
         if ($vh !== null) {
             $this->emit("phpn_ref_release(&$vh);");
         }
-        $this->emit("if ({$fs}->t == T_ARRAY) {");
+        // foreach ($obj as &$v): the properties visible here, each made a reference
+        $this->emit("PObjRefIter {$i}o;");
+        $this->emit("if ({$fs}->t == T_ARRAY || ({$fs}->t == T_OBJECT && phpn_obj_ref_begin(*$fs, " . $this->scopeC() . ", &{$i}o))) {");
         $l = $this->pushLoop();
-        $this->emit("    for (uint32_t $i = 0; {$fs}->t == T_ARRAY && $i < {$fs}->a->used; $i++) {");
+        $this->emit("    for (uint32_t $i = 0; ; $i++) {");
         $this->indent += 2;
-        $this->emit("phpn_sep($fs);");
-        $this->emit("if ({$fs}->a->e[$i].key.t == T_UNDEF) continue;");
+        $this->emit("if ({$fs}->t == T_OBJECT) {");
+        $this->emit("    Value {$i}k; Value *{$i}r = phpn_obj_ref_next(*$fs, &{$i}o, " . $this->scopeC() . ", &{$i}k);");
+        $this->emit("    if (!{$i}r) break;");
+        // (PHP binds the value before it assigns the key)
+        $this->emit('    ' . $bindTo("{$i}r"));
         if ($s->keyVar !== null) {
-            $this->emit($this->assignTo($s->keyVar, "{$fs}->a->e[$i].key") . ';');
+            $this->emit('    ' . $this->assignTo($s->keyVar, "{$i}k") . ';');
         }
-        // an element that is a reference: $v shares its box
-        $this->emit("$vp = {$fs}->a->e[$i].val.t == T_REF ? {$fs}->a->e[$i].val.p : &{$fs}->a->e[$i].val;");
+        $this->emit('} else {');
+        $this->emit("    if ({$fs}->t != T_ARRAY || $i >= {$fs}->a->used) break;");
+        $this->emit("    phpn_sep($fs);");
+        $this->emit("    if ({$fs}->a->e[$i].key.t == T_UNDEF) continue;");
+        // an element that is a reference: $v shares its box (an element of a temporary array: a box of its own)
+        $this->emit('    ' . $bindTo($simple ? "{$fs}->a->e[$i].val.t == T_REF ? {$fs}->a->e[$i].val.p : &{$fs}->a->e[$i].val"
+            : ($list ? "phpn_dim_w($fs, {$fs}->a->e[$i].key)"
+                : ($writable ? "phpn_dim_ref($fs, {$fs}->a->e[$i].key)" : "phpn_retref_box(phpn_copy(phpn_deref({$fs}->a->e[$i].val)))"))));
+        if ($s->keyVar !== null) {
+            $this->emit('    ' . $this->assignTo($s->keyVar, "{$fs}->a->e[$i].key") . ';');
+        }
+        $this->emit('}');
         $this->indent -= 2;
         $this->body(array_merge($s->body, []));
         $this->indent++;
         $this->emit("    {$l['cont']}:;");
         $this->emit('}');
         array_pop($this->loops);
-        // after the loop $v is an independent copy (no dangling pointer if the array is reallocated)
-        $this->emit("{ Value *nb_ = phpn_box(); *nb_ = phpn_copy(*$vp); $vp = nb_; " . ($vh !== null ? "$vh = nb_; " : '') . '}');
+        if ($simple) {
+            // after the loop $v is an independent copy (no dangling pointer if the array is reallocated); over the
+            // properties of an object it stays a reference to the last one, as in PHP (a box does not move)
+            $this->emit("if ({$fs}->t == T_OBJECT && !{$i}o.iter) { " . ($vh !== null ? "phpn_ref_hold($vp); $vh = $vp; " : '') . '}');
+            $this->emit("else { Value *nb_ = phpn_box(); *nb_ = phpn_copy(*$vp); $vp = nb_; " . ($vh !== null ? "$vh = nb_; " : '') . '}');
+        }
         $this->indent--;
         $this->emit('}');
         $this->indent--;
@@ -2308,35 +2335,49 @@ final class CodeGen
     /** $a = &$b */
     private function assignRef(A\AssignRef $e): string
     {
-        if ($e->target instanceof A\Index && !isset($this->lenientFiles[$e->fileIdx])) {
+        if ($e->target instanceof A\Index && isset($this->lenientFiles[$e->fileIdx])) {
+            $this->error('Reference assignment is supported only to a simple variable', $e);
+        }
+        return $this->bindRef($e->target, $this->refSourcePtr($e->source, $e), $e);
+    }
+
+    /** target = &storage ($src: a C expression for the Value* of the storage); the value is the result */
+    private function bindRef(A\Expr $target, string $src, A\Node $at): string
+    {
+        $t = $this->tmp();
+        if ($target instanceof A\Index) {
             // $a[k] = &$x / $a[] = &$x: the element shares the storage of the source
-            $src = $this->refSourcePtr($e->source, $e);
-            $base = $this->lvalPtr($e->target->base);
-            $t = $this->tmp();
-            if ($e->target->key === null) {
+            $base = $this->lvalPtr($target->base);
+            if ($target->key === null) {
                 return "({ Value *$t = $src; phpn_dim_bind($base, PHPN_NULL, false, $t); })";
             }
             $k = $this->tmp();
-            return "({ Value *$t = $src; Value $k = " . $this->expr($e->target->key) . "; phpn_dim_bind($base, $k, true, $t); })";
+            return "({ Value *$t = $src; Value $k = " . $this->expr($target->key) . "; phpn_dim_bind($base, $k, true, $t); })";
         }
-        if (!($e->target instanceof A\Variable) || !($this->scope->vars[$e->target->name]['boxed'] ?? false)) {
-            if (($e->target instanceof A\PropFetch || $e->target instanceof A\StaticPropFetch) && isset($this->lenientFiles[$e->fileIdx])) {
-                // package code: $this->a = &$other->b is compiled as a copy (the two do not stay linked)
-                $assign = new A\Assign($e->target, $e->source);
-                $assign->line = $e->line;
-                $assign->fileIdx = $e->fileIdx;
-                return $this->expr($assign);
+        if ($target instanceof A\PropFetch) {
+            // $obj->p = &$x: the property slot holds a reference to the storage of the source
+            if ($target->nullsafe) {
+                $this->error("Can't use nullsafe operator in write context", $target);
             }
-            $this->error('Reference assignment is supported only to a simple variable', $e);
+            $o = $this->tmp();
+            [$pre, $n, $len] = $this->propName($target->name);
+            return "({ Value *$t = $src; Value $o = " . $this->expr($target->obj) . "; {$pre}phpn_prop_bind($o, $n, $len, "
+                . $this->scopeC() . ", $t, " . ($this->isStrict($at) ? 'true' : 'false') . '); })';
         }
-        $tp = $this->var($e->target->name, 'ptr');
-        $sp = $this->refSourcePtr($e->source, $e);
-        $h = $this->scope->vars[$e->target->name]['holder'] ?? null;
+        if ($target instanceof A\StaticPropFetch) {
+            $sl = $this->tmp();
+            return "({ Value *$t = $src; Value *$sl = " . $this->staticPropSlot($target) . "; phpn_slot_bind($sl, $t, "
+                . $this->staticPropInfo($target) . ', ' . ($this->isStrict($at) ? 'true' : 'false') . "); *phpn_pslot($sl); })";
+        }
+        if (!($target instanceof A\Variable) || !($this->scope->vars[$target->name]['boxed'] ?? false)) {
+            $this->error('Reference assignment is supported only to a simple variable', $at);
+        }
+        $tp = $this->var($target->name, 'ptr');
+        $h = $this->scope->vars[$target->name]['holder'] ?? null;
         if ($h === null) {
-            return "({ $tp = phpn_ref_hold($sp); *$tp; })";
+            return "({ $tp = phpn_ref_hold($src); *$tp; })";
         }
-        $t = $this->tmp();
-        return "({ Value *$t = $sp; phpn_ref_release(&$h); $tp = phpn_ref_hold($t); $h = $tp; *$tp; })";
+        return "({ Value *$t = $src; phpn_ref_release(&$h); $tp = phpn_ref_hold($t); $h = $tp; *$tp; })";
     }
 
     /** the storage the source of `... = &source` names (Value*): a variable, a property, a static, an array element */
@@ -2345,8 +2386,18 @@ final class CodeGen
         if ($src instanceof A\Variable && $src->name !== 'this') {
             return $this->var($src->name, 'ptr');
         }
-        if ($src instanceof A\PropFetch || $src instanceof A\StaticPropFetch) {
-            return $this->lvalPtr($src); // object properties and statics do not move
+        if ($src instanceof A\PropFetch) {
+            // the property becomes a reference (a box the object and the variable share)
+            if ($src->nullsafe) {
+                $this->error('Cannot take reference of a nullsafe chain', $src);
+            }
+            [$pre, $n, $len] = $this->propName($src->name);
+            $cache = is_string($src->name) ? $this->newCache('PPropCache') : 'NULL';
+            $o = $this->tmp();
+            return "({ Value $o = " . $this->expr($src->obj) . "; {$pre}phpn_prop_ref($o, $n, $len, $cache, " . $this->scopeC() . '); })';
+        }
+        if ($src instanceof A\StaticPropFetch) {
+            return 'phpn_slot_ref(' . $this->staticPropSlot($src) . ', ' . $this->staticPropInfo($src) . ')';
         }
         if ($src instanceof A\Index) {
             if (isset($this->lenientFiles[$at->fileIdx]) && $src->key !== null) {
@@ -2366,6 +2417,9 @@ final class CodeGen
             // $x = &f(): the storage f() returned by reference (function &f()), or its value in a new box
             return $this->callRefPtr($src, 1);
         }
+        if ($src instanceof A\VarVar) {
+            return $this->varVarPtr($src, true);
+        }
         $this->error('Cannot assign by reference to a temporary expression (use a variable, property or array element)', $at);
     }
 
@@ -2383,7 +2437,8 @@ final class CodeGen
             if (!isset($this->functions[$lc]) || !$this->functions[$lc]->byRefReturn) {
                 $t = $this->tmp();
                 return "({ Value $t = " . $this->expr($call) . '; ' . ($notice === 1 ? 'phpn_error(8, "Only variables should be assigned by reference"); '
-                    : ($notice === 2 ? 'phpn_error(8, "Only variable references should be returned by reference"); ' : '')) . "phpn_retref_box($t); })";
+                    : ($notice === 2 ? 'phpn_error(8, "Only variable references should be returned by reference"); '
+                    : ($notice === 3 ? 'phpn_error(8, "Attempting to set reference to non referenceable value"); ' : ''))) . "phpn_retref_box($t); })";
             }
         }
         return 'phpn_retref_take(' . $this->expr($call) . ", $notice)";
@@ -3361,6 +3416,10 @@ final class CodeGen
     private function assignTo(A\Expr $target, string $cval): string
     {
         if ($target instanceof A\Variable) {
+            if (($this->scope->vars[$target->name]['boxed'] ?? false) && $target->name !== 'this') {
+                // a variable used by reference may be bound to a typed property
+                return 'phpn_rassign(' . $this->var($target->name, 'ptr') . ", $cval, " . ($this->isStrict($target) ? 'true' : 'false') . ')';
+            }
             return 'phpn_assign(' . $this->var($target->name, 'ptr') . ", $cval)";
         }
         if ($target instanceof A\PropFetch && $this->thisSlot($target, true) === null) {
@@ -3387,7 +3446,14 @@ final class CodeGen
         }
         if ($target instanceof A\StaticPropFetch) {
             $t = $this->tmp();
-            return "({ Value $t = $cval; phpn_assign(" . $this->staticPropPtr($target, 1) . ", $t); })";
+            $strict = $this->isStrict($target) ? 'true' : 'false';
+            [, $type, $decl] = $this->staticPropInfo($target, true);
+            if ($type !== null) {
+                // a typed static property
+                $ty = $this->withClassScope($decl, fn () => $this->typeC($type));
+                $cval = "phpn_prop_check($cval, $ty, $strict, " . $this->cStr($decl->name()) . ', ' . $this->cStr($target->name) . ')';
+            }
+            return "({ Value $t = $cval; phpn_rassign(" . $this->staticPropPtr($target, 1) . ", $t, $strict); })";
         }
         if ($target instanceof A\PropFetch || $target instanceof A\VarVar) {
             $t = $this->tmp();
@@ -3397,6 +3463,50 @@ final class CodeGen
             return $this->destructure($target, $cval);
         }
         $this->error('Assignments can only happen to writable values', $target);
+    }
+
+    /** a list() / [...] assignment target with a by-reference item (at any depth) */
+    private static function listHasRef(A\ArrayLit $l): bool
+    {
+        foreach ($l->items as $item) {
+            if ($item !== null && ($item->byRef || ($item->value instanceof A\ArrayLit && self::listHasRef($item->value)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** [&$a, [$b, &$c]] = <storage $ptr> (Value*): by-reference items bind to the elements, the others get copies */
+    private function destructureRef(A\ArrayLit $target, string $ptr): string
+    {
+        $s = $this->tmp();
+        $code = "({ Value *$s = $ptr; ";
+        $idx = 0;
+        $keyed = null;
+        foreach ($target->items as $item) {
+            if ($item === null) {
+                $idx++;
+                continue;
+            }
+            $isKeyed = $item->key !== null;
+            if ($keyed !== null && $keyed !== $isKeyed) {
+                $this->error('Cannot mix keyed and unkeyed array entries in assignments', $target);
+            }
+            $keyed = $isKeyed;
+            $k = $this->tmp();
+            $code .= "Value $k = " . ($isKeyed ? $this->expr($item->key) : "phpn_int({$idx})") . '; ';
+            $idx++;
+            if ($item->byRef) {
+                $code .= $this->bindRef($item->value, "phpn_dim_ref($s, $k)", $item) . '; ';
+            } elseif ($item->value instanceof A\ArrayLit && self::listHasRef($item->value)) {
+                $code .= $this->destructureRef($item->value, "phpn_dim_w($s, $k)") . '; ';
+            } elseif ($item->value instanceof A\ArrayLit) {
+                $code .= $this->destructure($item->value, "phpn_dim_get(*$s, $k)") . '; ';
+            } else {
+                $code .= $this->assignTo($item->value, "phpn_copy(phpn_dim_get(*$s, $k))") . '; ';
+            }
+        }
+        return $code . "*$s; })";
     }
 
     private function destructure(A\ArrayLit $target, string $cval): string
@@ -3429,6 +3539,12 @@ final class CodeGen
     {
         if ($a->op === null) {
             if ($a->target instanceof A\ArrayLit) {
+                if (self::listHasRef($a->target) && !isset($this->lenientFiles[$a->target->fileIdx])) {
+                    // [&$x, 'k' => &$y] = $arr: the elements of the source become references
+                    $src = self::isWritable($a->value) ? $this->lvalPtr($a->value)
+                        : (self::isCallExpr($a->value) ? $this->callRefPtr($a->value, 3) : 'phpn_retref_box(' . $this->expr($a->value) . ')');
+                    return $this->destructureRef($a->target, $src);
+                }
                 return $this->destructure($a->target, $this->expr($a->value));
             }
             return $this->assignTo($a->target, $this->copyExpr($a->value));
@@ -3440,7 +3556,7 @@ final class CodeGen
         }
         $r = $this->tmp();
         $p = $this->tmp();
-        if ($a->op === '.' && $a->target instanceof A\Variable) {
+        if ($a->op === '.' && $a->target instanceof A\Variable && !($this->scope->vars[$a->target->name]['boxed'] ?? false)) {
             $direct = $this->concatAssign($this->var($a->target->name, 'ptr'), $a->value);
             if ($direct !== null) {
                 return $direct;
@@ -3452,23 +3568,29 @@ final class CodeGen
             return "({ Value $r = $rhs; " . $this->hookedRmw($a->target, fn ($cur) => "$fn($cur, $r)") . '; })';
         }
         $ptr = fn () => $a->target instanceof A\PropFetch ? $this->propPtr($a->target, true) : $this->lvalPtr($a->target, true);
+        // the storage may be a reference bound to a typed property (a boxed variable, a property, an element)
+        $checked = !($a->target instanceof A\Variable) || ($this->scope->vars[$a->target->name]['boxed'] ?? false);
+        $strict = $this->isStrict($a) ? 'true' : 'false';
         if ($a->op === '.') {
+            if ($checked) {
+                return "({ Value $r = $rhs; Value *$p = " . $ptr() . "; phpn_rconcat_assign($p, $r, $strict); })";
+            }
             if ($a->target instanceof A\Variable) {
                 return 'phpn_concat_assign(' . $this->var($a->target->name, 'ptr') . ", $rhs)";
             }
             return "({ Value $r = $rhs; phpn_concat_assign(" . $ptr() . ", $r); })";
         }
-        if ($a->target instanceof A\Variable) {
+        if ($a->target instanceof A\Variable && !$checked) {
             $lv = $this->var($a->target->name);
             return "({ Value $r = $rhs; $lv = $fn($lv, $r); })";
         }
-        return "({ Value $r = $rhs; Value *$p = " . $ptr() . "; *$p = $fn(*$p, $r); })";
+        return "({ Value $r = $rhs; Value *$p = " . $ptr() . "; *$p = phpn_rchk($p, $fn(*$p, $r), $strict); })";
     }
 
     private function incDec(A\IncDec $e): string
     {
         $fn = $e->inc ? 'phpn_inc' : 'phpn_dec';
-        if ($e->target instanceof A\Variable) {
+        if ($e->target instanceof A\Variable && !($this->scope->vars[$e->target->name]['boxed'] ?? false)) {
             $lv = $this->var($e->target->name);
             if ($e->prefix) {
                 return "($lv = $fn($lv))";
@@ -3481,11 +3603,14 @@ final class CodeGen
         }
         $p = $this->tmp();
         $ptr = $e->target instanceof A\PropFetch ? $this->propPtr($e->target, true) : $this->lvalPtr($e->target, true);
+        // a reference bound to a typed property: an int that overflows is an error
+        $op = $e->inc ? 1 : 2;
+        $strict = $this->isStrict($e) ? 'true' : 'false';
         if ($e->prefix) {
-            return "({ Value *$p = $ptr; *$p = $fn(*$p); })";
+            return "({ Value *$p = $ptr; *$p = phpn_rchk_op($p, $fn(*$p), $strict, $op); })";
         }
         $t = $this->tmp();
-        return "({ Value *$p = $ptr; Value $t = *$p; *$p = $fn($t); $t; })";
+        return "({ Value *$p = $ptr; Value $t = *$p; *$p = phpn_rchk_op($p, $fn($t), $strict, $op); $t; })";
     }
 
     private function constFetch(A\ConstFetch $e): string
@@ -4103,7 +4228,10 @@ final class CodeGen
                 break;
             }
             if (isset($refs[$i])) {
-                $final[] = $this->lvalPtr($refs[$i]);
+                $r = $refs[$i];
+                // a property or a static property becomes a reference (a typed property keeps checking the writes)
+                $final[] = ($r instanceof A\PropFetch && !$r->nullsafe) || $r instanceof A\StaticPropFetch
+                    ? $this->refSourcePtr($r, $r) : $this->lvalPtr($r);
             } elseif (isset($cvals[$i])) {
                 $final[] = $cvals[$i];
             } elseif ($p->byRef) {

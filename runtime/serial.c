@@ -137,7 +137,7 @@ static void ser_object(Ser *s, Value v) {
             int st = slots[k++];
             if (st >= 0) {
                 ser_prop_key(s, &c->props[st]);
-                ser(s, o->props[st]);
+                ser(s, phpn_pval(o->props[st]));
             } else if (st == -2) {
                 sstr(s, n.s->data, n.len);
                 ser(s, *phpn_arr_lookup(o->dyn, n));
@@ -153,7 +153,7 @@ static void ser_object(Ser *s, Value v) {
     for (int i = 0; i < c->n_props; i++) {
         if (o->props[i].t == T_UNDEF) continue;
         ser_prop_key(s, &c->props[i]);
-        ser(s, o->props[i]);
+        ser(s, phpn_pval(o->props[i]));
     }
     if (o->dyn) FOREACH(o->dyn, e) {
         if (e->key.t == T_INT) sputf(s, "i:%lld;", (long long)e->key.i);

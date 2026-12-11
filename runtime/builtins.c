@@ -1050,15 +1050,23 @@ PHPN_BUILTIN(spl_object_id) {
 
 static void gov_cb(void *ctx, Value key, Value val, int vis, PClass *decl) {
     (void)vis; (void)decl;
-    phpn_arr_set(((Value *)ctx)->a, key, phpn_copy(val));
+    PArr *a = ((Value *)ctx)->a;
+    Value c = phpn_slot_copy(val, false); /* a property that is a reference shared elsewhere stays one in the array */
+    phpn_arr_set(a, key, c);
+    if (c.t == T_REF) a->refs = true;
 }
 
-Value phpn_get_object_vars(Value obj, PClass *scope) {
+static Value object_vars(Value obj, PClass *scope, bool refs) {
     if (obj.t != T_OBJECT) phpn_throwf(&cls_TypeError, "get_object_vars(): Argument #1 ($object) must be of type object, %s given", phpn_value_name(obj));
     Value r = phpn_arr(8);
+    bool saved = phpn_props_keep_refs;
+    phpn_props_keep_refs = refs;
     phpn_obj_props_each(obj, scope, false, gov_cb, &r);
+    phpn_props_keep_refs = saved;
     return r;
 }
+Value phpn_get_object_vars(Value obj, PClass *scope) { return object_vars(obj, scope, true); }
+Value phpn_get_object_vars_plain(Value obj, PClass *scope) { return object_vars(obj, scope, false); }
 
 /* iterator_to_array: runtime/misc.c */
 PHPN_BUILTIN(is_numeric) {

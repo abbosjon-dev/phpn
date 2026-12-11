@@ -8,6 +8,16 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Added
 
+- References to object properties and static properties: `$r = &$obj->p`, `$obj->p = &$x`, `$x = &Cls::$s`,
+  `Cls::$s = &$x` (`self::`, `static::`, `parent::`), references to elements of array properties
+  (`$r = &$obj->arr['k']`), `foreach ($obj->arr as &$v)`, `foreach ($obj as &$v)` over an object's properties,
+  `foreach (... as &$obj->p)` and properties or static properties passed to by-reference parameters (user functions,
+  `sort()`, `preg_match()`, ...). The references survive `clone`, copy-on-write and `unset()` as in PHP.
+- `list()` / `[...]` destructuring by reference (`[&$a, 'k' => &$obj->p] = $arr`, nested lists, `foreach ($rows as
+  [&$x, $y])`).
+- Typed properties bound to references check the writes made through the reference (`TypeError` "Cannot assign string
+  to reference held by property A::$p of type int", increments past the int range), with coercion in non-strict files.
+- The same reference forms inside eval() (the interpreter).
 - Lazy objects (PHP 8.4): `ReflectionClass::newLazyGhost()`, `newLazyProxy()`, `resetAsLazyGhost()`,
   `resetAsLazyProxy()`, `initializeLazyObject()`, `markLazyObjectAsInitialized()`, `isUninitializedLazyObject()` and
   `getLazyInitializer()`, `ReflectionProperty::skipLazyInitialization()`, `setRawValueWithoutLazyInitialization()` and

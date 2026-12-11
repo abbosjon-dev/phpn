@@ -115,7 +115,7 @@ typedef struct PType { uint32_t mask; int ncls; PClass *const *cls; const char *
 
 /* set_vis: visibility of writes when it differs (asymmetric visibility, PHP 8.4; a public readonly property is implicitly
  * protected(set)); get/set: property hooks (methods "$name::get" / "$name::set"); pflags: PF_* */
-typedef struct { const char *name; uint32_t len; int vis; PClass *decl; bool readonly; const char *type; const PType *ty; bool strict;
+typedef struct PPropInfo { const char *name; uint32_t len; int vis; PClass *decl; bool readonly; const char *type; const PType *ty; bool strict;
                  int set_vis; int pflags; PMethodFn get; PMethodFn set; } PPropInfo;
 enum { PF_GET = 1, PF_SET = 2, PF_VIRTUAL = 4 /* hooked property without a backing value */ };
 #define PF_HOOKED (PF_GET | PF_SET | PF_VIRTUAL)
@@ -133,7 +133,8 @@ static inline const char *phpn_param_def(const PParamInfo *p) {
 }
 typedef struct { const char *name; PMethodFn fn; int vis; PClass *decl; bool is_static; bool is_abstract;
                  const PParamInfo *params; int n_params; const char *ret_type; /* declared return type or NULL */ } PMethodInfo;
-typedef struct { const char *name; Value *slot; int vis; PClass *decl; int set_vis; } PStaticInfo;
+/* info: a typed static property's type (the type source of a reference to it), NULL when it has none */
+typedef struct { const char *name; Value *slot; int vis; PClass *decl; int set_vis; const struct PPropInfo *info; } PStaticInfo;
 typedef struct { const char *name; Value (*get)(void); int vis; PClass *decl; } PConstInfo;
 
 struct PClass {
@@ -245,12 +246,18 @@ Value phpn_prop_get_quiet_slow(Value obj, const char *name, uint32_t len, PPropC
 /* $obj->name read: a declared property whose slot is in the site's inline cache is read directly */
 static inline Value phpn_prop_get(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
     int slot;
-    if (cache && obj.t == T_OBJECT && phpn_pc_get(cache, obj.o->cls, &slot) && obj.o->props[slot].t != T_UNDEF) return obj.o->props[slot];
+    if (cache && obj.t == T_OBJECT && phpn_pc_get(cache, obj.o->cls, &slot) && obj.o->props[slot].t != T_UNDEF) {
+        Value v = obj.o->props[slot];
+        return __builtin_expect(v.t == T_REF, 0) ? *v.p : v;
+    }
     return phpn_prop_get_slow(obj, name, len, cache, scope);
 }
 static inline Value phpn_prop_get_quiet(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
     int slot;
-    if (cache && obj.t == T_OBJECT && phpn_pc_get(cache, obj.o->cls, &slot) && obj.o->props[slot].t != T_UNDEF) return obj.o->props[slot];
+    if (cache && obj.t == T_OBJECT && phpn_pc_get(cache, obj.o->cls, &slot) && obj.o->props[slot].t != T_UNDEF) {
+        Value v = obj.o->props[slot];
+        return __builtin_expect(v.t == T_REF, 0) ? *v.p : v;
+    }
     return phpn_prop_get_quiet_slow(obj, name, len, cache, scope);
 }
 Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope);
@@ -297,17 +304,19 @@ Value phpn_obj_to_str(Value v);
 Value phpn_class_name(PClass *c);
 
 Value phpn_get_object_vars(Value obj, PClass *scope);
+Value phpn_get_object_vars_plain(Value obj, PClass *scope); /* the values of references (foreach over an object) */
+extern bool phpn_props_keep_refs;
 void phpn_escape(void *p);
 __attribute__((noreturn)) void phpn_slot_undef(Value obj, int slot);
 static inline Value phpn_slot_get(Value obj, int slot) {
     Value v = obj.o->props[slot];
     if (__builtin_expect(v.t == T_UNDEF, 0)) phpn_slot_undef(obj, slot);
-    return v;
+    return __builtin_expect(v.t == T_REF, 0) ? *v.p : v;
 }
 static inline Value phpn_slot_get_quiet(Value obj, int slot) {
     Value v = obj.o->props[slot];
     if (v.t == T_UNDEF) { v.t = T_NULL; v.len = 0; v.i = 0; }
-    return v;
+    return __builtin_expect(v.t == T_REF, 0) ? *v.p : v;
 }
 
 /* Sequential walks over big arrays prefetch the entry `PHPN_PF_AHEAD` slots ahead: entries are 40 bytes, and between
@@ -407,6 +416,8 @@ Value phpn_ret_slow(Value v, const PType *t, bool strict, const char *fn);
 __attribute__((noreturn)) void phpn_ret_none(const PType *t, const char *fn);
 __attribute__((noreturn)) void phpn_never_returned(const char *fn);
 Value phpn_prop_check(Value v, const PType *t, bool strict, const char *cls, const char *prop);
+/* v checked against t (coerced into *out unless strict); false: not accepted */
+bool phpn_type_accepts(Value v, const PType *t, bool strict, Value *out);
 bool phpn_is_callable_value(Value v);
 /* decl: the function's location (the TypeError's line, as in PHP), 0 when unknown */
 Value phpn_byref_notice(Value v);
@@ -614,7 +625,11 @@ Value *phpn_args_buf(Value arr);
  * array elements that hold it (an element of an array the collector freed is not subtracted). An element reference
  * with rc 1 is copied as a plain value when its array is duplicated, as PHP does. */
 #define PHPN_BOX_MAGIC 0x584f42524e504850ULL
-typedef struct PBox { uint64_t magic; int64_t rc; Value v; } PBox;
+/* ty, ty2: typed properties the reference is bound to (its "type sources"): a write through the reference must give a
+ * value of their types (PHP keeps every source; phpn the first two) */
+typedef struct PBox { uint64_t magic; int64_t rc; Value v; const PPropInfo *ty, *ty2; } PBox;
+void phpn_box_add_ty(PBox *b, const PPropInfo *p);
+void phpn_box_del_ty(PBox *b, const PPropInfo *p);
 Value *phpn_box(void);                            /* new "box" for a reference (one holder) */
 /* the box of a variable pointer, or NULL when it points elsewhere (an object property, a static, the C stack) */
 static inline PBox *phpn_box_of(Value *p) {
@@ -626,6 +641,46 @@ static inline Value *phpn_ref_hold(Value *p) { PBox *b = phpn_box_of(p); if (b) 
 /* the variable whose binding *h recorded is rebound, unset or goes out of scope (also a cleanup function) */
 static inline void phpn_ref_release(Value **h) {
     if (*h) { PBox *b = phpn_box_of(*h); if (b) b->rc--; *h = NULL; }
+}
+/* A property slot or a static property may hold a reference too (T_REF to a box), like an array element: the storage
+ * of such a slot is its box's value */
+static inline Value *phpn_pslot(Value *s) { return __builtin_expect(s->t == T_REF, 0) ? s->p : s; }
+static inline Value phpn_pval(Value v) { return __builtin_expect(v.t == T_REF, 0) ? *v.p : v; }
+/* the slot becomes a reference (a box that takes over its value, held by the slot); ty: the slot's typed property */
+Value *phpn_slot_ref(Value *slot, const PPropInfo *ty);
+/* slot = &src: the slot shares the storage of src (the value is checked against ty first, when given) */
+void phpn_slot_bind(Value *slot, Value *src, const PPropInfo *ty, bool strict);
+/* the value of a slot when its object is copied (clone, (array)): a reference that only the slot holds is copied as its
+ * value, any other stays shared (PHP's rule for references of refcount 1). hold: the copy counts as a holder (clone;
+ * not for the arrays of (array) and get_object_vars(), which PHP builds from the property table without one) */
+Value phpn_slot_copy(Value v, bool hold);
+/* $r = &$obj->p / f($obj->p) by reference: the property becomes a reference; returns its box's value */
+Value *phpn_prop_ref(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope);
+/* foreach ($obj as &$v): the properties visible from scope, each made a reference (next: its box's value and its name
+ * in *key, NULL at the end). A Traversable object is iterated by value (each value in a new box) */
+typedef struct { uint32_t pos; bool iter; PIter it; } PObjRefIter;
+bool phpn_obj_ref_begin(Value obj, PClass *scope, PObjRefIter *st);
+Value *phpn_obj_ref_next(Value obj, PObjRefIter *st, PClass *scope, Value *key);
+/* $obj->p = &$x */
+Value phpn_prop_bind(Value obj, const char *name, uint32_t len, PClass *scope, Value *src, bool strict);
+/* Cls::$s: the slot itself (a reference is not followed), for $x = &Cls::$s and Cls::$s = &$x */
+Value *phpn_static_prop_raw(PClass *cls, const char *name, PClass *scope, bool write);
+/* the type of a typed static property (NULL: untyped) */
+const PPropInfo *phpn_static_info(PClass *cls, const char *name);
+/* a value written through a reference bound to a typed property: checked (and coerced) for that type. op: 0 an
+ * assignment, 1 an increment, 2 a decrement (their overflow messages) */
+Value phpn_ref_check(PBox *b, Value v, int strict, int op);
+/* strict argument of phpn_ref_check: the strict_types of the file running now */
+#define PHPN_STRICT_CUR (-1)
+static inline Value phpn_rchk(Value *p, Value v, int strict) {
+    PBox *b = phpn_box_of(p);
+    if (__builtin_expect(b && b->ty, 0)) v = phpn_ref_check(b, v, strict, 0);
+    return v;
+}
+static inline Value phpn_rchk_op(Value *p, Value v, int strict, int op) {
+    PBox *b = phpn_box_of(p);
+    if (__builtin_expect(b && b->ty, 0)) v = phpn_ref_check(b, v, strict, op);
+    return v;
 }
 /* $r = &$a[k] / $r = &$a[]: the element becomes a reference (created when missing); returns its box's value */
 Value *phpn_dim_ref(Value *base, Value key);
@@ -650,7 +705,8 @@ Value *phpn_retref_box(Value v);
 Value *phpn_retref_match(Value v, int depth);
 /* `$x = &call()`: the storage call() returned by reference, or a new box with the value. notice 1: PHP's "Only
  * variables should be assigned by reference" when it returned a value; 2: "Only variable references should be returned
- * by reference" (return f() in a function that returns by reference); 0: none */
+ * by reference" (return f() in a function that returns by reference); 3: "Attempting to set reference to non referenceable
+ * value" ([&$x] = f()); 0: none */
 Value *phpn_retref_take(Value v, int notice);
 /* reference parameter from argv[i]: the caller's storage if T_REF, otherwise argv itself */
 Value *phpn_ref_arg(int argc, Value *argv, int i);
@@ -722,6 +778,8 @@ static inline Value phpn_assign(Value *dst, Value v) {
     *dst = v;
     return v;
 }
+/* an assignment to a variable that may be bound to a typed property by reference */
+static inline Value phpn_rassign(Value *dst, Value v, bool strict) { return phpn_assign(dst, phpn_rchk(dst, v, strict)); }
 
 /* index access */
 Value phpn_dim_get_slow(Value base, Value key);
@@ -768,7 +826,7 @@ static inline Value *phpn_dim_append_w(Value *base) {
 }
 /* $x[k] = v / $x[] = v (array or ArrayAccess object) */
 static inline Value phpn_dim_assign(Value *base, Value key, Value v) {
-    if (base->t != T_OBJECT && base->t != T_STRING) return phpn_assign(phpn_dim_w(base, key), v);
+    if (base->t != T_OBJECT && base->t != T_STRING) { Value *p = phpn_dim_w(base, key); return phpn_assign(p, phpn_rchk(p, v, PHPN_STRICT_CUR)); }
     return phpn_dim_assign_slow(base, key, v, false);
 }
 static inline Value phpn_dim_append_assign(Value *base, Value v) {
@@ -840,7 +898,7 @@ static inline Value *phpn_dim_rw_k(Value *base, Value key, uint64_t h) {
     return phpn_dim_rw_slow(base, key);
 }
 static inline Value phpn_dim_assign_k(Value *base, Value key, uint64_t h, Value v) {
-    if (base->t != T_OBJECT) return phpn_assign(phpn_dim_w_k(base, key, h), v);
+    if (base->t != T_OBJECT) { Value *p = phpn_dim_w_k(base, key, h); return phpn_assign(p, phpn_rchk(p, v, PHPN_STRICT_CUR)); }
     return phpn_dim_assign_slow(base, key, v, false);
 }
 void phpn_unset_dim(Value *base, Value key);
@@ -996,6 +1054,12 @@ static inline int64_t phpn_shr_ii(int64_t a, int64_t b) {
 Value phpn_concat(Value a, Value b);
 Value phpn_concat_n(int n, Value *parts);
 Value phpn_concat_assign(Value *dst, Value b);
+/* $x .= b where $x may be a reference bound to a typed property (the result is checked before it is stored) */
+static inline Value phpn_rconcat_assign(Value *dst, Value b, bool strict) {
+    PBox *bx = phpn_box_of(dst);
+    if (__builtin_expect(bx && bx->ty, 0)) return phpn_assign(dst, phpn_ref_check(bx, phpn_concat(*dst, b), strict, 0));
+    return phpn_concat_assign(dst, b);
+}
 Value phpn_concat_assign_n(Value *dst, int n, Value *parts); /* $x .= a . b . c without the temporary a . b . c */
 void phpn_str_append(Value *dst, const char *s, size_t n); /* .= with raw bytes, no temporary string */
 /* Appending to a string the caller owns exclusively: a builder that started from "" (phpn_str("", 0)) and that no

@@ -618,6 +618,7 @@ Value *phpn_box(void) {
     PBox *b = phpn_alloc(sizeof(PBox));
     b->magic = PHPN_BOX_MAGIC;
     b->rc = 1;
+    b->ty = b->ty2 = NULL;
     b->v = PHPN_NULL;
     return &b->v;
 }
@@ -628,6 +629,7 @@ static Value *elem_box(Value *slot, PArr *a) {
     PBox *b = phpn_alloc(sizeof(PBox));
     b->magic = PHPN_BOX_MAGIC;
     b->rc = 1; /* the element */
+    b->ty = b->ty2 = NULL;
     b->v = *slot;
     *slot = phpn_mkref(&b->v);
     a->refs = true;
@@ -676,6 +678,83 @@ Value phpn_dim_bind(Value *base, Value key, bool has_key, Value *src) {
     }
     base->a->refs = true;
     return *src;
+}
+
+/* ---------- references in property and static property slots ---------- */
+
+/* the type sources of a box: up to two typed properties (PHP keeps them all) */
+void phpn_box_add_ty(PBox *b, const PPropInfo *p) {
+    if (!p || !p->ty || b->ty == p || b->ty2 == p) return;
+    if (!b->ty) b->ty = p;
+    else if (!b->ty2) b->ty2 = p;
+}
+
+void phpn_box_del_ty(PBox *b, const PPropInfo *p) {
+    if (!p) return;
+    if (b->ty2 == p) b->ty2 = NULL;
+    if (b->ty == p) { b->ty = b->ty2; b->ty2 = NULL; }
+}
+
+Value *phpn_slot_ref(Value *slot, const PPropInfo *ty) {
+    if (slot->t == T_REF) {
+        PBox *b = phpn_box_of(slot->p);
+        if (b) phpn_box_add_ty(b, ty);
+        return slot->p;
+    }
+    PBox *b = phpn_alloc(sizeof(PBox));
+    b->magic = PHPN_BOX_MAGIC;
+    b->rc = 1; /* the slot */
+    b->v = slot->t == T_UNDEF ? PHPN_NULL : *slot;
+    phpn_box_add_ty(b, ty);
+    *slot = phpn_mkref(&b->v);
+    return &b->v;
+}
+
+void phpn_slot_bind(Value *slot, Value *src, const PPropInfo *ty, bool strict) {
+    if (ty && ty->ty) {
+        PBox *sb = phpn_box_of(src);
+        Value nv = phpn_prop_check(*src, ty->ty, strict, ty->decl->name, ty->name);
+        /* the value is coerced in place; the other type sources of the reference must accept it too */
+        if (sb && sb->ty && (sb->ty != ty || sb->ty2)) nv = phpn_ref_check(sb, nv, strict, 0);
+        *src = nv;
+    }
+    src = ref_target(src);
+    if (slot->t == T_REF && slot->p == src) return;
+    phpn_ref_hold(src); /* the slot */
+    PBox *b = phpn_box_of(src);
+    if (b) phpn_box_add_ty(b, ty);
+    if (slot->t == T_ARRAY && slot->a->rc > 1) slot->a->rc--;
+    if (slot->t == T_REF) { PBox *ob = phpn_box_of(slot->p); if (ob) phpn_box_del_ty(ob, ty); }
+    slot_drop(slot);
+    *slot = phpn_mkref(src);
+}
+
+Value phpn_slot_copy(Value v, bool hold) {
+    if (v.t != T_REF) return phpn_copy(v);
+    PBox *b = phpn_box_of(v.p);
+    if (!b || b->rc <= 1) return phpn_copy(*v.p);
+    if (hold) b->rc++;
+    return v;
+}
+
+static Value ref_check1(const PPropInfo *p, Value cur, Value v, bool strict, int op) {
+    Value out;
+    /* ++/-- of an int past its range gives a float, an error unless the type takes floats */
+    if (op && cur.t == T_INT && v.t == T_FLOAT && !phpn_type_accepts(v, p->ty, true, &out)) {
+        bool inc = op == 1;
+        phpn_throwf(&cls_TypeError, "Cannot %s a reference held by property %s::$%s of type %s past its %s value",
+                    inc ? "increment" : "decrement", p->decl->name, p->name, p->ty->name, inc ? "maximal" : "minimal");
+    }
+    if (phpn_type_accepts(v, p->ty, strict, &out)) return out;
+    phpn_throwf(&cls_TypeError, "Cannot assign %s to reference held by property %s::$%s of type %s", phpn_value_name(v),
+                p->decl->name, p->name, p->ty->name);
+}
+
+Value phpn_ref_check(PBox *b, Value v, int strict, int op) {
+    if (strict == PHPN_STRICT_CUR) strict = phpn_files_strict[PHPN_LOC_FILE(phpn_line)];
+    if (b->ty && b->ty->ty) v = ref_check1(b->ty, b->v, v, strict != 0, op);
+    if (b->ty2 && b->ty2->ty) v = ref_check1(b->ty2, b->v, v, strict != 0, op);
+    return v;
 }
 
 void phpn_lit_ref(Value *arr, Value key, bool has_key, Value *src) {
@@ -2062,7 +2141,7 @@ int phpn_cmp_slow(Value a, Value b) {
                 if (a.o->props[i].t != b.o->props[i].t) return 1;
                 continue;
             }
-            int r = phpn_cmp(a.o->props[i], b.o->props[i]);
+            int r = phpn_cmp(phpn_pval(a.o->props[i]), phpn_pval(b.o->props[i]));
             if (r) return r;
         }
         return 0;
@@ -2108,7 +2187,7 @@ bool phpn_loose_eq_slow(Value a, Value b) {
                 if (a.o->props[i].t != b.o->props[i].t) return false;
                 continue;
             }
-            if (!phpn_loose_eq(a.o->props[i], b.o->props[i])) return false;
+            if (!phpn_loose_eq(phpn_pval(a.o->props[i]), phpn_pval(b.o->props[i]))) return false;
         }
         if (a.o->dyn || b.o->dyn) {
             if (!a.o->dyn || !b.o->dyn) return false;
@@ -2180,9 +2259,15 @@ Value phpn_cast(Value v, int type) {
                 Value k = phpn_str(p->name, p->len);
                 if (p->vis == VIS_PROTECTED) k = phpn_concat(phpn_str("\0*\0", 3), k);
                 else if (p->vis == VIS_PRIVATE) k = phpn_concat_n(4, (Value[]){phpn_str("\0", 1), phpn_str_cstr(p->decl->name), phpn_str("\0", 1), k});
-                phpn_arr_set(r.a, k, phpn_copy(o->props[i]));
+                Value c = phpn_slot_copy(o->props[i], false); /* a reference shared elsewhere stays one */
+                if (c.t == T_REF) r.a->refs = true;
+                phpn_arr_set(r.a, k, c);
             }
-            if (o->dyn) for (uint32_t i = 0; i < o->dyn->used; i++) if ((o->dyn->e[i].key.t != T_UNDEF)) phpn_arr_set(r.a, o->dyn->e[i].key, phpn_copy(phpn_deref(o->dyn->e[i].val)));
+            if (o->dyn) for (uint32_t i = 0; i < o->dyn->used; i++) if ((o->dyn->e[i].key.t != T_UNDEF)) {
+                Value c = phpn_slot_copy(o->dyn->e[i].val, false);
+                if (c.t == T_REF) r.a->refs = true;
+                phpn_arr_set(r.a, o->dyn->e[i].key, c);
+            }
             return r;
         }
         if (v.t != T_NULL) phpn_arr_push(r.a, v);
@@ -2711,7 +2796,7 @@ static void print_r_object(PObj *o, int indent, Value *out) {
             if (p->vis == VIS_PROTECTED) outs(out, ":protected");
             else if (p->vis == VIS_PRIVATE) { outs(out, ":"); outs(out, p->decl->name); outs(out, ":private"); }
             outs(out, "] => ");
-            phpn_print_r(o->props[i], indent + 8, out);
+            phpn_print_r(phpn_pval(o->props[i]), indent + 8, out);
             outs(out, "\n");
         }
         if (o->dyn) {
