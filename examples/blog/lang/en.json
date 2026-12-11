@@ -46,10 +46,11 @@
     "author": "Name",
     "email": "E-mail (optional, not shown)",
     "body": "Comment",
-    "hint": "Markdown works: **bold**, *italic*, `code`, [links](https://example.com).",
+    "hint": "Plain text. Web addresses (https://…) become links.",
     "submit": "Post comment",
     "too_fast": "You are commenting too fast. Try again in {n} seconds.",
-    "errors": "Please fix the fields marked below."
+    "errors": "Please fix the fields marked below.",
+    "held": "Thank you! Your comment will appear here once it has been approved."
   },
   "login": {
     "title": "Log in",
@@ -100,6 +101,26 @@
     "deleted": "Deleted “{title}”.",
     "comment_deleted": "Comment deleted."
   },
+  "moderation": {
+    "title": "Comments",
+    "pending": "Waiting",
+    "approved": "Approved",
+    "spam": "Spam",
+    "pending_one": "Waiting",
+    "approved_one": "Approved",
+    "spam_one": "Spam",
+    "pending_text": "These comments are not shown yet. Approve them to publish them under the post.",
+    "empty_pending": "No comments are waiting for moderation.",
+    "empty_approved": "No approved comments yet.",
+    "empty_spam": "No spam. The honeypot field and the rate limit keep most bots out.",
+    "waiting": "{n} comment waiting for moderation|{n} comments waiting for moderation",
+    "on": "on",
+    "approve": "Approve",
+    "not_spam": "Not spam: approve",
+    "spam_button": "Spam",
+    "done_approved": "Comment approved: it is shown under the post.",
+    "done_spam": "Comment marked as spam."
+  },
   "field": {
     "title": "Title",
     "slug": "URL name",
@@ -128,6 +149,14 @@
   },
   "feed": {
     "description": "The newest posts of {title}"
+  },
+  "mail": {
+    "comment_subject": "New comment on “{title}” ({site})",
+    "comment_subject_held": "New comment to moderate on “{title}” ({site})",
+    "comment_intro": "{author} commented on “{title}”:",
+    "comment_held": "The comment waits for your approval.",
+    "comment_moderate": "Approve or delete it: {url}",
+    "comment_live": "It is shown under the post: {url}"
   },
   "footer": {
     "built": "PHP compiled to one native binary with phpn."

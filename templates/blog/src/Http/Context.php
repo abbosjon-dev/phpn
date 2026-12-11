@@ -87,6 +87,13 @@ final class Context
         return $this->startSession()->csrf;
     }
 
+    /** the site's absolute address, from the Host header (absolute links in the feeds; https with SECURE_COOKIES=1) */
+    public function baseUrl(): string
+    {
+        $host = (string)$this->request->header('host', 'localhost');
+        return ($this->config->secureCookies ? 'https' : 'http') . '://' . (preg_match('/^[a-z0-9.\-]+(:\d+)?$/i', $host) ? $host : 'localhost');
+    }
+
     /** whether the form carries the session's CSRF token (the _token field) */
     public function validCsrf(): bool
     {

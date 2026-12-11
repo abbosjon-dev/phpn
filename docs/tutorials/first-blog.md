@@ -69,6 +69,7 @@ Blog created: myblog
   src/Cli.php
   src/Config.php
   src/Database.php
+  src/Feed.php
   src/Http/AdminController.php
   src/Http/App.php
   src/Http/AuthController.php
@@ -122,7 +123,7 @@ What is where:
 | `src/Migrator.php` | the database schema, one migration per change |
 | `src/Post.php`, `src/Posts.php` | a post; loading, validating and saving posts |
 | `src/Http/App.php` | the routes, plus what every request goes through: language, login guard, CSRF check, error pages |
-| `src/Http/SiteController.php` | the public pages; `AuthController` logs in and out, `AdminController` is the editor |
+| `src/Http/SiteController.php` | the public pages and the feeds (`/feed.xml`, `/atom.xml`: `src/Feed.php`); `AuthController` logs in and out, `AdminController` is the editor |
 | `templates/` | plain PHP templates: `layout.php` wraps every page |
 | `public/style.css` | the look; served from inside the binary |
 | `lang/en.json`, `lang/uz.json` | every text of the site, per language (`?lang=uz` switches) |

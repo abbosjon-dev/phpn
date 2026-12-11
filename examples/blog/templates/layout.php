@@ -21,7 +21,8 @@ $path = $c->request->path;
 <meta name="description" content="<?= $this->e($description ?? t('home.tagline')) ?>">
 <link rel="stylesheet" href="<?= $this->asset('style.css') ?>">
 <link rel="icon" href="<?= $this->asset('favicon.svg') ?>" type="image/svg+xml">
-<link rel="alternate" type="application/rss+xml" title="<?= $this->e($siteTitle) ?>" href="/feed.xml">
+<link rel="alternate" type="application/rss+xml" title="<?= $this->e($siteTitle) ?> (RSS)" href="<?= $this->e($c->baseUrl()) ?>/feed.xml">
+<link rel="alternate" type="application/atom+xml" title="<?= $this->e($siteTitle) ?> (Atom)" href="<?= $this->e($c->baseUrl()) ?>/atom.xml">
 </head>
 <body>
 <header class="site-header">

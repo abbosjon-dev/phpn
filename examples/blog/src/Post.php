@@ -20,6 +20,8 @@ final class Post
         public array $tags = [],
         public int $commentCount = 0,
         public ?string $author = null,
+        /** comments waiting for moderation (the admin's list shows them) */
+        public int $pendingCount = 0,
     ) {
     }
 
@@ -37,6 +39,7 @@ final class Post
             updatedAt: (string)$row['updated_at'],
             commentCount: (int)($row['comment_count'] ?? 0),
             author: isset($row['author']) ? (string)$row['author'] : null,
+            pendingCount: (int)($row['pending_count'] ?? 0),
         );
     }
 
@@ -48,6 +51,12 @@ final class Post
     public function excerpt(int $length = 180): string
     {
         return Markdown::excerpt($this->body, $length);
+    }
+
+    /** the whole text without Markdown syntax (search snippets) */
+    public function text(): string
+    {
+        return Markdown::plain((string)preg_replace('/^(```|~~~).*$/m', '', $this->body));
     }
 
     /** the date shown and sorted by: publication, or creation for drafts */

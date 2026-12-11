@@ -9,11 +9,12 @@ an admin area and a JSON API, on SQLite or PostgreSQL, ready to deploy with Dock
 | | |
 |---|---|
 | Posts | Markdown rendered on the server (raw HTML escaped, safe links only), slugs, drafts, tags, reading time |
-| Comments | validation with messages next to the fields, honeypot field, rate limit per client (`COMMENT_LIMIT=3/60`) |
+| Comments | plain text with linked URLs, validation, CSRF token, honeypot, rate limit (`COMMENT_LIMIT=3/60`), moderation queue (approve / spam / delete), e-mail to the author |
 | Admin | login with `password_hash()`, server-side sessions, CSRF tokens on every form, editor with live preview |
 | Editor | image uploads (type checked by the bytes, random names), autosaved drafts with a restore prompt |
 | 2FA | TOTP (RFC 6238) with a QR code drawn in PHP, recovery codes, rate-limited code step |
-| Browsing | pagination, tag pages, full-text search (SQLite FTS5, otherwise `LIKE` / `ILIKE`), RSS 2.0 |
+| Browsing | pagination, tag pages, full-text search with marked snippets (SQLite FTS5, otherwise `LIKE` / `ILIKE`) |
+| Feeds | RSS 2.0 (`/feed.xml`) and Atom (`/atom.xml`): the 20 newest posts, absolute links, `Last-Modified` |
 | API | `GET /api/posts`, `GET /api/posts/{slug}`, `POST/PUT/PATCH/DELETE` with a Bearer token, `/api/health` |
 | Database | SQLite by default, PostgreSQL via `DATABASE_URL`; `./blog migrate`, `./blog seed` |
 | Languages | English, Uzbek (`lang/*.json`, `?lang=uz`) |
@@ -86,7 +87,9 @@ file's contents, compiled into the binary.
   start without it; in development a missing key is generated into `.env`. `APP_PREVIOUS_KEYS` and `./blog
   secrets:reencrypt` rotate it (examples/blog/README.md, *Key rotation*).
 - **CSRF**: every `POST` outside the API needs the session's token (`_token` field or `X-CSRF-Token` header) —
-  otherwise `419`. Public comment forms need no session.
+  otherwise `419`. The comment form, open to visitors without a session, carries the token of a signed
+  `HttpOnly`, `SameSite=Lax` visitor cookie instead (`Context::formToken()`): no session row per reader, and a
+  forged or unsigned cookie is refused.
 - **Rate limits** in the database, shared by all worker processes: comments (`COMMENT_LIMIT`) and failed logins.
 - **Headers**: `Content-Security-Policy` (`'self'` only), `X-Frame-Options`, `nosniff`, `Referrer-Policy`.
 - **Markdown** escapes raw HTML and allows only `http(s)`, `mailto` and relative link targets.
@@ -101,12 +104,58 @@ file's contents, compiled into the binary.
 
 ![The post editor with live preview](../screenshots/blog-admin.png)
 
+### Comments and moderation
+
+![A post with comments](../screenshots/blog-comments.png)
+
+A comment has a name, an optional e-mail address (never shown) and plain text. `Comments::render()` escapes all of
+it, keeps paragraphs and line breaks and turns `http(s)://` addresses into links with `rel="nofollow ugc noopener"`;
+Markdown and HTML stay text, and `javascript:` is never a link. Spam has four hurdles: the CSRF token above, a
+hidden `website` field that only bots fill in (their comment is dropped quietly), the rate limit per client
+(`COMMENT_LIMIT`, counted only for valid comments, not for signed-in admins) and moderation.
+
+With `COMMENT_MODERATION=1` (the default) new comments are stored as `pending` (migration
+`011_comment_moderation` adds the `status` column; comments from before it stay `approved`) and the reader sees
+*Your comment will appear here once it has been approved*. *Admin*, *Comments* (`/admin/comments`) lists them in
+three tabs — waiting, approved, spam — with the e-mail address, the client address and the post; each can be
+approved, marked as spam (or back: *Not spam*) or deleted, every button a CSRF-protected form. Post lists, the post
+page and the API count and show approved comments only; the admin's post table shows the waiting ones as a badge.
+`COMMENT_MODERATION=0` publishes comments at once; an admin's own comments never wait.
+
+When `MAIL_DRIVER` is set, the post's author gets an e-mail about every new comment through
+[`Phpn\Mail`](../server/mail.md) (`log` writes it to `storage/logs/mail.log`, `smtp` sends it with `MAIL_HOST`,
+`MAIL_FROM` ...): the text quoted, the commenter as `Reply-To`, and the link to approve it. A mail error is logged
+and never loses the comment. The message is sent during the request (an SMTP server answers in well under a
+second); a busy blog would move it to a [queue](../server/queue-jobs.md).
+
+![The moderation queue](../screenshots/blog-moderation.png)
+
+### Feeds
+
+`/feed.xml` (RSS 2.0) and `/atom.xml` (Atom 1.0) carry the 20 newest published posts with their full HTML,
+excerpt (Atom `summary`), author, tags and dates, and the layout announces both with `<link rel="alternate">`.
+Links are absolute — `APP_URL`, otherwise the request's host — including the `/uploads/...` images and
+`/posts/...` links inside the post HTML. Every text goes through `Feed::escape()`: XML-escaped, and characters
+XML 1.0 forbids (control characters) removed, so a post title such as `<b>"&"</b> ]]>` cannot break the feed.
+Atom entries have a `tag:` URI as their id, which stays the same when a post's URL name changes, and `updated`
+from the post's last edit; the feed's `updated`, RSS `lastBuildDate` and the `Last-Modified` header are the newest
+edit, and a reader that sends `If-Modified-Since` gets `304`.
+
 ### Search
 
-Migration `005_posts_full_text_search` creates an FTS5 index (`posts_fts`, external content, kept in sync by
-triggers) when the SQLite library has FTS5. Queries are split into words, each quoted and prefix-matched
-(`"compil"*`), and ranked with `bm25()` weighting the title five times the body. Without FTS5, or on PostgreSQL,
-every word must appear in the title or body (`LIKE` / `ILIKE`).
+Migration `005_posts_full_text_search` creates an FTS5 index (`posts_fts`, external content, kept in sync with
+every insert, update and delete by triggers) when the SQLite library has FTS5 — the SQLite phpn links has it;
+`./blog migrate` says which one it uses and `/api/health` reports `"search": "fts5"` or `"like"`. Queries are split
+into words, each quoted (no FTS syntax from visitors) and prefix-matched (`"compil"*`), and ranked with `bm25()`
+weighting the title five times the body. Without FTS5, or on PostgreSQL, every word must appear in the title or body
+(`LIKE` / `ILIKE`).
+
+`Search::highlight()` and `Search::snippet()` mark the result, the same way for every backend: the text is escaped
+first, then each word that starts with a searched word is wrapped in `<mark>` (*compil* marks *compiler*), in the
+title, the tags and a ~240-character snippet of the post's text around the first match. Results are paginated, the
+pager keeps `?q=`, and the header of every page has a search box.
+
+![Search results with the words marked](../screenshots/blog-search.png)
 
 ## Tests
 
@@ -116,10 +165,12 @@ php tests/blog.php --pgsql postgres://phpn:phpn@127.0.0.1:5432/phpn_test
 ```
 
 The script builds the binary, migrates and seeds a temporary database, starts the server (two workers) on a free
-port and checks about 170 things over HTTP: pages, pagination, search, comment validation and rate limits,
+port and checks about 225 things over HTTP: pages, pagination, search (marked snippets, the index following every
+change, the `LIKE` fallback), comments (CSRF, validation, rate limits, moderation, the e-mail to the author), both
+feeds (well-formed XML checked with `DOMDocument`, escaping, the 20-post limit, updated dates),
 login and CSRF rejection, creating/editing/deleting posts, image uploads (malicious files included), autosave,
 two-factor authentication (RFC 6238 test vectors, recovery codes, replay, rate limits), the API with and without a
-token, RSS and the health check. CI runs it on every push.
+token and the health check. CI runs it on every push.
 
 ## Deploy
 
@@ -143,7 +194,7 @@ curl localhost:8080/api/health
 ```
 
 `tests/blog-docker.sh --build` builds the image and checks it against a real Docker engine: `migrate` and `seed` on
-a volume, `/`, a post page, `/api/health`, `/feed.xml` and an API write from the host, non-root processes, the
+a volume, `/`, a post page, `/api/health`, `/feed.xml`, `/atom.xml` and an API write from the host, non-root processes, the
 Docker health check, `docker exec`, data surviving `docker restart` and a new container, a clean exit on SIGTERM and a
 fresh root-owned volume, and that the server refuses to start without `APP_KEY`. CI runs it on every push (the `blog-docker` job of `.github/workflows/ci.yml`).
 

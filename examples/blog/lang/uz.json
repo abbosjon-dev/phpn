@@ -46,10 +46,11 @@
     "author": "Ism",
     "email": "E-pochta (ixtiyoriy, ko‘rsatilmaydi)",
     "body": "Izoh",
-    "hint": "Markdown ishlaydi: **qalin**, *kursiv*, `kod`, [havola](https://example.com).",
+    "hint": "Oddiy matn. Veb-manzillar (https://…) havolaga aylanadi.",
     "submit": "Izohni yuborish",
     "too_fast": "Juda tez izoh yozyapsiz. {n} soniyadan keyin qayta urinib ko‘ring.",
-    "errors": "Quyida belgilangan maydonlarni to‘g‘rilang."
+    "errors": "Quyida belgilangan maydonlarni to‘g‘rilang.",
+    "held": "Rahmat! Izohingiz tasdiqlangandan keyin shu yerda ko‘rinadi."
   },
   "login": {
     "title": "Kirish",
@@ -100,6 +101,26 @@
     "deleted": "“{title}” o‘chirildi.",
     "comment_deleted": "Izoh o‘chirildi."
   },
+  "moderation": {
+    "title": "Izohlar",
+    "pending": "Kutilmoqda",
+    "approved": "Tasdiqlangan",
+    "spam": "Spam",
+    "pending_one": "Kutilmoqda",
+    "approved_one": "Tasdiqlangan",
+    "spam_one": "Spam",
+    "pending_text": "Bu izohlar hali ko‘rsatilmaydi. Post ostida chiqishi uchun ularni tasdiqlang.",
+    "empty_pending": "Moderatsiyani kutayotgan izoh yo‘q.",
+    "empty_approved": "Hozircha tasdiqlangan izoh yo‘q.",
+    "empty_spam": "Spam yo‘q. Yashirin maydon va cheklov ko‘p botlarni to‘xtatadi.",
+    "waiting": "{n} ta izoh moderatsiyani kutmoqda",
+    "on": "post:",
+    "approve": "Tasdiqlash",
+    "not_spam": "Spam emas: tasdiqlash",
+    "spam_button": "Spam",
+    "done_approved": "Izoh tasdiqlandi: u post ostida ko‘rinadi.",
+    "done_spam": "Izoh spam deb belgilandi."
+  },
   "field": {
     "title": "Sarlavha",
     "slug": "URL nomi",
@@ -128,6 +149,14 @@
   },
   "feed": {
     "description": "{title}ning eng yangi maqolalari"
+  },
+  "mail": {
+    "comment_subject": "“{title}” postiga yangi izoh ({site})",
+    "comment_subject_held": "“{title}” postiga moderatsiya uchun yangi izoh ({site})",
+    "comment_intro": "{author} “{title}” postiga izoh yozdi:",
+    "comment_held": "Izoh tasdiqlashingizni kutmoqda.",
+    "comment_moderate": "Tasdiqlang yoki o‘chiring: {url}",
+    "comment_live": "U post ostida ko‘rinadi: {url}"
   },
   "footer": {
     "built": "phpn yordamida bitta native dasturga kompilyatsiya qilingan PHP."

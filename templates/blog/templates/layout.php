@@ -21,6 +21,8 @@ $locales = App\Http\App::locales();
 <title><?= $this->e($title !== null ? "$title · $siteTitle" : $siteTitle) ?></title>
 <link rel="stylesheet" href="<?= $this->asset('style.css') ?>">
 <link rel="icon" href="<?= $this->asset('favicon.svg') ?>" type="image/svg+xml">
+<link rel="alternate" type="application/rss+xml" title="<?= $this->e($siteTitle) ?>" href="/feed.xml">
+<link rel="alternate" type="application/atom+xml" title="<?= $this->e($siteTitle) ?>" href="/atom.xml">
 </head>
 <body>
 <header class="site-header">

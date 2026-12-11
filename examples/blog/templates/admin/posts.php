@@ -3,12 +3,14 @@
  * @var Blog\View $this
  * @var Blog\Http\Context $c
  * @var Blog\Page $page
- * @var list<array{id: int, author: string, body: string, created_at: string, post_title: string, post_slug: string}> $comments
+ * @var list<array{id: int, author: string, body: string, created_at: string, status: string, post_title: string, post_slug: string}> $comments
+ * @var int $pending comments waiting for moderation
  */
 ?>
 <div class="admin-head">
   <h1><?= t('admin.title') ?> <small><?= $page->total ?></small></h1>
   <span class="head-actions">
+    <a class="button" href="/admin/comments"><?= t('moderation.title') ?><?php if ($pending > 0): ?> <span class="badge pending"><?= $pending ?></span><?php endif ?></a>
     <a class="button" href="/admin/security"><?= t('security.title') ?></a>
     <a class="button primary" href="/admin/posts/new">+ <?= t('admin.new_post') ?></a>
   </span>
@@ -25,7 +27,7 @@
         <td><a href="/admin/posts/<?= $post->id ?>/edit"><?= $this->e($post->title) ?></a><br><small class="muted">/posts/<?= $this->e($post->slug) ?></small></td>
         <td><span class="badge <?= $post->published ? 'live' : 'draft' ?>"><?= t($post->published ? 'admin.published_label' : 'admin.draft') ?></span></td>
         <td><?= $this->date($post->date()) ?></td>
-        <td class="num"><?= $post->commentCount ?></td>
+        <td class="num"><?= $post->commentCount ?><?php if ($post->pendingCount > 0): ?><br><a class="badge pending" href="/admin/comments" title="<?= $this->e(t('moderation.pending')) ?>">+<?= $post->pendingCount ?></a><?php endif ?></td>
         <td class="actions">
           <a href="/posts/<?= $this->e($post->slug) ?>"><?= t('admin.view') ?></a>
           <form method="post" action="/admin/posts/<?= $post->id ?>/delete" data-confirm="<?= $this->e(t('admin.confirm_delete')) ?>">
@@ -39,13 +41,19 @@
 
   <aside class="panel" id="comments">
     <h2><?= t('admin.recent_comments') ?></h2>
+    <p class="muted"><a href="/admin/comments"><?= $this->e(t('moderation.waiting', n: $pending)) ?></a></p>
     <?php foreach ($comments as $comment): ?>
       <div class="comment small">
-        <p class="who"><strong><?= $this->e($comment['author']) ?></strong>
+        <p class="who"><strong><?= $this->e($comment['author']) ?></strong><?php if ($comment['status'] !== 'approved'): ?> <span class="badge <?= $comment['status'] ?>"><?= t("moderation.{$comment['status']}_one") ?></span><?php endif ?>
           <a class="muted" href="/posts/<?= $this->e($comment['post_slug']) ?>#comment-<?= $comment['id'] ?>"><?= $this->e(t('admin.on_post', title: $comment['post_title'])) ?></a></p>
-        <p><?= $this->e(Blog\Markdown::excerpt($comment['body'], 120)) ?></p>
-        <form method="post" action="/admin/comments/<?= $comment['id'] ?>/delete" data-confirm="<?= $this->e(t('admin.confirm_delete_comment')) ?>">
-          <?= $this->csrfField($c) ?><button class="link danger"><?= t('admin.delete') ?></button>
+        <p><?= $this->e(mb_strlen($comment['body']) > 120 ? mb_substr($comment['body'], 0, 119) . '…' : $comment['body']) ?></p>
+        <?php if ($comment['status'] === 'pending'): ?>
+          <form class="inline" method="post" action="/admin/comments/<?= $comment['id'] ?>/approve">
+            <?= $this->csrfField($c) ?><input type="hidden" name="back" value="admin"><button class="link"><?= t('moderation.approve') ?></button>
+          </form> ·
+        <?php endif ?>
+        <form class="inline" method="post" action="/admin/comments/<?= $comment['id'] ?>/delete" data-confirm="<?= $this->e(t('admin.confirm_delete_comment')) ?>">
+          <?= $this->csrfField($c) ?><input type="hidden" name="back" value="admin"><button class="link danger"><?= t('admin.delete') ?></button>
         </form>
       </div>
     <?php endforeach ?>

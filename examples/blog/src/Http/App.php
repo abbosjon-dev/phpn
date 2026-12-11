@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Blog\Http;
 
+use Blog\CommentMail;
 use Blog\Comments;
 use Blog\Config;
 use Blog\Database;
@@ -44,7 +45,7 @@ final class App
         $this->users = new Users($db);
         $this->view = new View($config);
 
-        $site = new SiteController($posts, $comments, $limiter, $uploads, $this->view);
+        $site = new SiteController($posts, $comments, $limiter, $uploads, $this->view, new CommentMail($db, $config));
         $auth = new AuthController($this->users, $twoFactor, $limiter, $this->view);
         $admin = new AdminController($posts, $comments, $uploads, new Drafts($db), $this->view);
         $security = new SecurityController($this->users, $twoFactor, $limiter, $this->view);
@@ -57,6 +58,7 @@ final class App
         $r->get('/tags/{tag}', $site->tag(...));
         $r->get('/search', $site->search(...));
         $r->get('/feed.xml', $site->feed(...));
+        $r->get('/atom.xml', $site->atom(...));
         $r->get('/assets/{file}', $site->asset(...));
         $r->get('/robots.txt', $site->robots(...));
         $r->get('/uploads/{name}', $site->upload(...));
@@ -73,6 +75,9 @@ final class App
         $r->get('/admin/posts/{id}/edit', $admin->edit(...));
         $r->post('/admin/posts/{id}', $admin->update(...));
         $r->post('/admin/posts/{id}/delete', $admin->destroy(...));
+        $r->get('/admin/comments', $admin->comments(...));
+        $r->post('/admin/comments/{id}/approve', $admin->approveComment(...));
+        $r->post('/admin/comments/{id}/spam', $admin->spamComment(...));
         $r->post('/admin/comments/{id}/delete', $admin->deleteComment(...));
         $r->post('/admin/preview', $admin->preview(...));
         $r->post('/admin/uploads', $admin->upload(...));
@@ -141,10 +146,12 @@ final class App
             }
             throw new HttpError(t('error.login_required'), 401);
         }
-        // forms that change something carry the session's CSRF token (comments are open to everyone and have no
-        // session; the API authenticates with a Bearer token instead of cookies)
-        $protected = !$c->isApi() && !in_array($req->method, ['GET', 'HEAD'], true) && !preg_match('#^/posts/[^/]+/comments$#', $req->path);
-        if ($protected && !$c->validCsrf()) {
+        // forms that change something carry the session's CSRF token; the comment form, open to visitors without a
+        // session, carries the token of a signed visitor cookie instead (Context::formToken()); the API authenticates
+        // with a Bearer token instead of cookies
+        $protected = !$c->isApi() && !in_array($req->method, ['GET', 'HEAD'], true);
+        $commentForm = $req->method === 'POST' && preg_match('#^/posts/[^/]+/comments$#', $req->path) === 1;
+        if ($protected && !($commentForm ? $c->validFormToken() : $c->validCsrf())) {
             throw new HttpError(t('error.csrf'), 419);
         }
         return $handler($c);

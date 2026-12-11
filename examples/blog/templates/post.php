@@ -7,6 +7,7 @@
  * @var list<array{id: int, author: string, body: string, created_at: string}> $comments
  * @var array{author: string, email: string, body: string} $old
  * @var array<string, string> $errors
+ * @var bool $held a comment was just sent and waits for moderation
  */
 $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid="true" aria-describedby="err-' . $field . '"' : '';
 ?>
@@ -36,7 +37,7 @@ $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid
   <?php foreach ($comments as $comment): ?>
     <div class="comment" id="comment-<?= $comment['id'] ?>">
       <p class="who"><strong><?= $this->e($comment['author']) ?></strong> <time><?= $this->date($comment['created_at']) ?></time></p>
-      <div class="prose small"><?= Blog\Markdown::toHtml($comment['body']) ?></div>
+      <div class="prose small"><?= Blog\Comments::render($comment['body']) /* escaped, URLs linked */ ?></div>
     </div>
   <?php endforeach ?>
   <?php if (!$comments): ?>
@@ -45,6 +46,9 @@ $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid
 
   <form class="comment-form" method="post" action="/posts/<?= $this->e($post->slug) ?>/comments#comment-form" id="comment-form" novalidate>
     <h3><?= t('comment.add') ?></h3>
+    <?php if ($held): ?>
+      <p class="flash" role="status"><?= t('comment.held') ?></p>
+    <?php endif ?>
     <?php if ($errors): ?>
       <p class="alert" role="alert"><?= t('comment.errors') ?></p>
     <?php endif ?>
@@ -62,6 +66,7 @@ $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid
       <textarea name="body" rows="4" maxlength="2000"<?= $invalid('body') ?>><?= $this->e($old['body']) ?></textarea>
       <?php if (isset($errors['body'])): ?><span class="error" id="err-body"><?= $this->e($errors['body']) ?></span><?php endif ?>
     </label>
+    <input type="hidden" name="_token" value="<?= $this->e($c->formToken()) ?>">
     <label class="hp" aria-hidden="true">Website <input name="website" tabindex="-1" autocomplete="off"></label>
     <p class="hint"><?= $this->e(t('comment.hint')) ?></p>
     <button><?= t('comment.submit') ?></button>

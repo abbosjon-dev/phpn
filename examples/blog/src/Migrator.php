@@ -31,6 +31,7 @@ final class Migrator
             '008_two_factor_auth' => $this->addTwoFactor(...),
             '009_encrypt_totp_secrets' => $this->encryptTotpSecrets(...),
             '010_upload_variants' => $this->addUploadVariants(...),
+            '011_comment_moderation' => $this->addCommentModeration(...),
         ];
     }
 
@@ -230,5 +231,12 @@ final class Migrator
     {
         // the widths of an upload's resized copies, comma-separated ("400,1200"; empty: none)
         $db->pdo->exec("ALTER TABLE uploads ADD COLUMN variants VARCHAR(100) NOT NULL DEFAULT ''");
+    }
+
+    private function addCommentModeration(Database $db): void
+    {
+        // pending (held for moderation), approved (shown) or spam; comments from before moderation were public
+        $db->pdo->exec("ALTER TABLE comments ADD COLUMN status VARCHAR(10) NOT NULL DEFAULT 'approved'");
+        $db->pdo->exec('CREATE INDEX comments_status ON comments (status, created_at)');
     }
 }

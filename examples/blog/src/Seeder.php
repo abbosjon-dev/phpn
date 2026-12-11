@@ -34,8 +34,9 @@ final class Seeder
             $at = gmdate('Y-m-d H:i:s', $now - ($i * 3 + 1) * 86400 - $i * 3700);
             $this->db->run('UPDATE posts SET published_at = ?, created_at = ?, updated_at = ? WHERE id = ?',
                 [$published ? $at : null, $at, $at, $post->id]);
-            foreach (self::COMMENTS[$i] ?? [] as [$author, $text]) {
-                $id = $comments->add($post, ['author' => $author, 'body' => $text], '127.0.0.1');
+            foreach (self::COMMENTS[$i] ?? [] as $comment) {
+                [$author, $text] = $comment;
+                $id = $comments->add($post, ['author' => $author, 'body' => $text], '127.0.0.1', $comment[2] ?? Comments::APPROVED);
                 $this->db->run('UPDATE comments SET created_at = ? WHERE id = ?', [gmdate('Y-m-d H:i:s', strtotime("$at UTC") + 3600 * (++$commentCount % 7 + 1)), $id]);
             }
             $count++;
@@ -80,6 +81,7 @@ MD, true],
         ['Full-text search with SQLite FTS5', 'sqlite, search', <<<'MD'
 The search box uses SQLite's **FTS5** extension when the SQLite library has it. Posts are indexed by triggers,
 results are ranked with `bm25()` and every word matches as a prefix: *compil* finds *compiler* and *compiled*.
+The words found are marked in the title and in a short snippet of the text.
 
 Without FTS5 — or on PostgreSQL — the same search falls back to `LIKE` (or `ILIKE`). Slower on a large blog,
 but the results are the same for a small one.
@@ -108,12 +110,14 @@ Writing needs a token: `Authorization: Bearer $API_TOKEN`. Without `API_TOKEN` s
 MD, true],
         ['Comments, validation and rate limits', 'security, web', <<<'MD'
 Anyone can comment. The name and the text are required, the e-mail address is optional, and a client can post
-three comments a minute. A hidden field catches the simplest bots.
+three comments a minute. A hidden field catches the simplest bots, and new comments wait in the moderation queue
+(*Admin*, *Comments*) until they are approved — or marked as spam.
 
 When something is wrong, the form comes back with a message next to the field and the text you typed.
 MD, true],
         ['RSS still matters', 'web, writing', <<<'MD'
-Feed readers never went away. `/feed.xml` lists the twenty newest posts with their full text, tags and dates.
+Feed readers never went away. `/feed.xml` (RSS 2.0) and `/atom.xml` (Atom) list the twenty newest posts with
+their full text, tags and dates.
 MD, true],
         ['Deploying to Fly.io', 'deployment, docker', <<<'MD'
 The Dockerfile builds the binary in one stage and copies it into a slim image in the next. SQLite lives on a Fly
@@ -149,8 +153,10 @@ MD, false],
         0 => [['Dilnoza', 'Deployed my own copy in five minutes. The binary is smaller than most Docker base images!'],
             ['Sam', 'Does it really run with no PHP installed on the server?'],
             ['Admin', 'Yes — the server only needs the binary (and libpq for PostgreSQL).']],
-        1 => [['Ravi', 'Nice that comments get the same Markdown rules. *Italic* works?']],
+        1 => [['Ravi', "Comments are plain text, but links work: https://github.com/abbosjon-dev/phpn.\n\nAnd *stars* stay stars."]],
         2 => [['Jonas', 'bm25 ranking with a 5x weight on the title is a good default.']],
         5 => [['Aziz', 'The API made it easy to write posts from my editor.']],
+        6 => [['Mira', 'Does moderation also hold comments from people who commented before?', Comments::PENDING],
+            ['Cheap Pills', 'Great post!!! Visit https://spam.example/pills for discounts', Comments::SPAM]],
     ];
 }

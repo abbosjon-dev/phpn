@@ -20,6 +20,17 @@ All notable changes to phpn are documented in this file. The format is based on
 - `getimagesize()`, `getimagesizefromstring()` (JPEG, PNG, GIF, BMP, WebP), `image_type_to_mime_type()`,
   `image_type_to_extension()`, `exif_imagetype()` and a minimal `exif_read_data()` (JPEG: IFD0, Exif and GPS tags such
   as `Orientation`).
+- examples/blog: comment moderation (migration `011_comment_moderation`, `COMMENT_MODERATION`, default on): new
+  comments wait in `/admin/comments` (waiting / approved / spam tabs; approve, mark as spam, delete), only approved
+  ones are shown and counted; the comment form now carries a CSRF token (from a signed visitor cookie, no session);
+  comments are plain text with linked `http(s)` URLs instead of Markdown; the post's author is e-mailed about new
+  comments through `Phpn\Mail` when `MAIL_DRIVER` is set.
+- examples/blog: an Atom feed at `/atom.xml` next to RSS (`/feed.xml`), both with absolute links inside the post
+  HTML, the post's last-edit date, `Last-Modified` / `304`, and characters XML forbids removed; both announced with
+  `<link rel="alternate">`.
+- examples/blog: search results mark the words found (`<mark>`) in the title, the tags and an escaped snippet of the
+  text, for FTS5 and the `LIKE` / `ILIKE` fallback alike.
+- `phpn new blog`: the starter has RSS 2.0 and Atom feeds (`/feed.xml`, `/atom.xml`, `src/Feed.php`).
 - examples/blog: uploaded JPEG and PNG images get 400 and 1200 pixel wide copies, turned upright from the EXIF
   orientation and without metadata, served through `srcset` with `width` / `height` on post pages and deleted with
   the post (migration `010_upload_variants`).

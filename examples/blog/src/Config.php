@@ -13,6 +13,9 @@ namespace Blog;
  *   API_TOKEN        Bearer token for API writes (POST/PUT/PATCH/DELETE /api/posts); unset = writes disabled
  *   POSTS_PER_PAGE   posts per page (default 5)
  *   COMMENT_LIMIT    comments per client and window, e.g. "3/60" = 3 per 60 seconds (default)
+ *   COMMENT_MODERATION  1 (default): new comments wait for an admin's approval (/admin/comments); 0: shown at once
+ *   MAIL_DRIVER      set (log, smtp; see docs/server/mail.md for MAIL_HOST, MAIL_FROM, ...): the author of a post
+ *                    gets an e-mail about each new comment. Unset: no e-mail
  *   TRUST_PROXY      1 behind a reverse proxy (Fly.io): the client address comes from Fly-Client-IP / X-Forwarded-For
  *   SECURE_COOKIES   1 to mark cookies Secure (default: on when APP_URL starts with https://)
  *   UPLOAD_DIR       where uploaded images are stored (default: uploads, next to the working directory; /data/uploads
@@ -35,6 +38,9 @@ final class Config
         public readonly int $perPage = 5,
         public readonly int $commentLimit = 3,
         public readonly int $commentWindow = 60,
+        public readonly bool $commentModeration = true,
+        /** whether MAIL_DRIVER is set: comment notifications are e-mailed */
+        public readonly bool $mail = false,
         public readonly bool $trustProxy = false,
         public readonly bool $secureCookies = false,
         public readonly string $uploadDir = 'uploads',
@@ -60,6 +66,8 @@ final class Config
             perPage: max(1, (int)$env('POSTS_PER_PAGE', '5')),
             commentLimit: max(1, $limit),
             commentWindow: max(1, $window),
+            commentModeration: $env('COMMENT_MODERATION', '1') !== '0',
+            mail: $env('MAIL_DRIVER') !== '',
             trustProxy: $env('TRUST_PROXY') === '1',
             secureCookies: $env('SECURE_COOKIES') !== '' ? $env('SECURE_COOKIES') === '1' : str_starts_with($appUrl, 'https://'),
             uploadDir: rtrim($env('UPLOAD_DIR', 'uploads'), '/') ?: '/',

@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 /**
  * End-to-end test of examples/blog: builds the binary, migrates and seeds a temporary SQLite database, starts the
- * server on a free port and checks the site, the admin (image uploads, autosave, two-factor authentication), the
+ * server on a free port and checks the site (comments and their moderation, search, the RSS and Atom feeds), the
+ * admin (image uploads, autosave, two-factor authentication), the
  * API, the RSS feed and the health check over HTTP; also the application key (APP_KEY: encrypted 2FA secrets, signed
  * session cookies, key rotation, no start in production without it).
  *
@@ -93,7 +94,11 @@ $env = [
     'BLOG_TITLE' => 'Test blog',
     'UPLOAD_DIR' => "$tmp/uploads",
     'UPLOAD_MAX_MB' => '1',
+    'COMMENT_MODERATION' => '1',
+    'MAIL_DRIVER' => 'log', // comment notifications: storage/logs/mail.log in the working directory
+    'MAIL_FROM' => 'Test blog <blog@example.com>',
 ];
+@mkdir("$tmp/storage", 0777, true);
 
 // ---- command line
 [$code, $out] = blog($bin, $env, 'help');
@@ -102,12 +107,12 @@ check('blog help', $code === 0 && has($out, 'serve', 'migrate', 'seed', 'user:cr
 check('unknown command: exit 1', $code === 1 && has($out, 'Unknown command'));
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate', $code === 0 && has($out, '001_create_users', '005_posts_full_text_search', '006_create_uploads', '007_create_drafts', '008_two_factor_auth',
-    '009_encrypt_totp_secrets', '010_upload_variants') && !str_contains($out, 'warning'), $out);
+    '009_encrypt_totp_secrets', '010_upload_variants', '011_comment_moderation') && !str_contains($out, 'warning'), $out);
 $fts = str_contains($out, 'FTS5');
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate again: nothing to do', $code === 0 && has($out, 'Nothing to migrate'), $out);
 [$code, $out] = blog($bin, $env, 'migrate:status');
-check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 10, $out);
+check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 11, $out);
 [$code, $out] = blog($bin, $env, 'seed');
 check('seed', $code === 0 && has($out, 'Seeded 13 posts', $adminEmail) && !str_contains($out, $adminPassword), $out);
 [$code, $out] = blog($bin, $env, 'seed');
@@ -269,6 +274,24 @@ function png(int $w, int $h): string
     return "\x89PNG\r\n\x1a\n" . $chunk('IHDR', pack('NNCCCCC', $w, $h, 8, 2, 0, 0, 0)) . $chunk('IDAT', gzcompress($raw)) . $chunk('IEND', '');
 }
 
+/**
+ * The messages of the mail log (MAIL_DRIVER=log): to, the decoded subject, the headers and the decoded text.
+ * @return list<array{to: string, subject: string, headers: string, text: string}>
+ */
+function mails(string $log): array
+{
+    $out = [];
+    foreach (preg_split('/^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] mail to /m', (string)@file_get_contents($log), -1, PREG_SPLIT_NO_EMPTY) as $entry) {
+        [$to, $mime] = explode("\n", $entry, 2) + [1 => ''];
+        [$headers, $body] = explode("\r\n\r\n", str_replace("\n", "\r\n", str_replace("\r\n", "\n", $mime)), 2) + [1 => ''];
+        $headers = str_replace("\r\n", "\n", $headers);
+        $subject = preg_match('/^Subject: (.*)$/m', $headers, $sm) ? iconv_mime_decode($sm[1], 0, 'UTF-8') : '';
+        $out[] = ['to' => $to, 'subject' => (string)$subject, 'headers' => $headers,
+            'text' => str_contains($headers, 'base64') ? (string)base64_decode(str_replace(["\r", "\n"], '', $body)) : $body];
+    }
+    return $out;
+}
+
 function base32_encode(string $bytes): string
 {
     $bits = '';
@@ -318,7 +341,14 @@ $r = http('GET', '/posts/writing-posts-in-markdown');
 check('post page: Markdown rendered', $r['status'] === 200 && has($r['body'], '<h3 id="supported-syntax">Supported syntax</h3>',
     '<pre><code class="language-php">', '<strong>Bold</strong>', '<del>strike-through</del>', '<code>&lt;script&gt;</code>',
     'href="https://github.com/abbosjon-dev/phpn" rel="nofollow noopener"', '<title>Writing posts in Markdown · Test blog</title>'));
-check('post page: comments and the form', has($r['body'], 'Ravi', '<em>Italic</em>', 'name="author"', 'name="website"'));
+check('post page: comments (plain text, URLs linked) and the form', has($r['body'], 'Ravi',
+    'links work: <a href="https://github.com/abbosjon-dev/phpn" rel="nofollow ugc noopener">https://github.com/abbosjon-dev/phpn</a>.</p>',
+    '<p>And *stars* stay stars.</p>', 'name="author"', 'name="website"', 'name="_token"'));
+check('feeds: RSS and Atom announced in the layout (absolute URLs)', has($r['body'],
+    "<link rel=\"alternate\" type=\"application/rss+xml\" title=\"Test blog (RSS)\" href=\"http://127.0.0.1:$port/feed.xml\">",
+    "<link rel=\"alternate\" type=\"application/atom+xml\" title=\"Test blog (Atom)\" href=\"http://127.0.0.1:$port/atom.xml\">"));
+check('post page: only approved comments (the seeded pending and spam ones are hidden)', !str_contains(http('GET', '/posts/comments-validation-and-rate-limits')['body'], 'Cheap Pills')
+    && !str_contains(http('GET', '/posts/comments-validation-and-rate-limits')['body'], 'Mira'));
 $r = http('GET', '/posts/no-such-post');
 check('unknown post: 404 HTML page', $r['status'] === 404 && str_starts_with(header_of($r, 'content-type'), 'text/html') && has($r['body'], 'does not exist'));
 $r = http('GET', '/posts/ideas-for-the-next-posts');
@@ -337,7 +367,7 @@ $r = http('GET', '/search?q=compil');
 check('search: prefix match ("compil" finds compiled/compiler)' . ($fts ? ' with FTS5' : ' with LIKE'),
     $r['status'] === 200 && has($r['body'], 'One binary, zero dependencies', 'Full-text search with SQLite FTS5'));
 $r = http('GET', '/search?q=' . rawurlencode('sqlite bm25'));
-check('search: every word must match', $r['status'] === 200 && has($r['body'], '1 result for', 'Full-text search with SQLite FTS5'));
+check('search: every word must match', $r['status'] === 200 && has($r['body'], '1 result for', 'href="/posts/full-text-search-with-sqlite-fts5"'));
 $r = http('GET', '/search?q=xylophone');
 check('search: no results', $r['status'] === 200 && has($r['body'], 'Nothing found for “xylophone”'));
 $r = http('GET', '/search?q=' . rawurlencode('"NEAR( ^*'));
@@ -348,31 +378,70 @@ $r = http('GET', '/search?q=a');
 check('search: pagination keeps the query', $r['status'] === 200 && (str_contains($r['body'], 'href="/search?q=a&amp;page=2"') || !str_contains($r['body'], 'Page 1 of')));
 $r = http('GET', '/search?q=%3Cscript%3E');
 check('search: query escaped', !str_contains($r['body'], '<script>') && str_contains($r['body'], '&lt;script&gt;'));
+$r = http('GET', '/search?q=compil');
+check('search: the words found are marked in an escaped snippet (whole words: "compil" marks "compiler")', has($r['body'],
+    '<p class="snippet">… triggers, results are ranked with bm25() and', '<mark>compil</mark> finds <mark>compiler</mark> and <mark>compiled</mark>',
+    'source was <mark>compiled</mark> to C') && !str_contains($r['body'], '**'));
+$r = http('GET', '/search?q=' . rawurlencode('SQLITE fts5'));
+check('search: marks in the title and tags, any letter case', has($r['body'], 'Full-text search with <mark>SQLite</mark> <mark>FTS5</mark></a></h2>', '#<mark>sqlite</mark>'));
+$r = http('GET', '/search?q=the');
+$total = preg_match('~(\d+) results for “the”~', $r['body'], $tm) ? (int)$tm[1] : 0;
+$pages = (int)ceil($total / 5);
+$r2 = http('GET', "/search?q=the&page=$pages");
+check('search: pagination (5 a page, the query kept, the last page has the rest)', $total > 5 && has($r['body'], "Page 1 of $pages", 'href="/search?q=the&amp;page=2"')
+    && substr_count($r['body'], '<article class="card result">') === 5 && substr_count($r2['body'], '<article class="card result">') === $total - 5 * ($pages - 1)
+    && has($r2['body'], "Page $pages of $pages"), "$total results");
 
-// ---- comments: validation, escaping, rate limit
+// ---- comments: CSRF, validation, escaping, moderation, e-mail, rate limit
 $post = '/posts/rss-still-matters';
-$r = http('POST', "$post/comments", ['author' => '', 'email' => 'not-an-email', 'body' => 'A comment that must be kept']);
+$jar = [];
+$r = http('GET', $post);
+$ctoken = csrf($r['body']);
+check('comment form: CSRF token of a signed visitor cookie (HttpOnly, SameSite=Lax), no session', $ctoken !== '' && isset($jar['blog_visitor'])
+    && !isset($jar['blog_session']) && has(header_of($r, 'set-cookie'), 'blog_visitor=' . $ctoken . '.', 'HttpOnly', 'SameSite=Lax'), json_encode($r['headers']));
+check('comment form: the same token while the cookie lasts', csrf(http('GET', $post)['body']) === $ctoken && !isset(http('GET', $post)['headers']['set-cookie']));
+$comment = static fn (array $fields, array $headers = [], bool $cookies = true): array => http('POST', "$post/comments", $fields + ['_token' => $ctoken], $headers, $cookies);
+$r = http('POST', "$post/comments", ['author' => 'Al', 'body' => 'No token here']);
+check('comment without the CSRF token -> 419', $r['status'] === 419 && has($r['body'], 'The form has expired'));
+$r = $comment(['author' => 'Al', 'body' => 'Token, no cookie'], [], false);
+check('comment with the token but without the cookie -> 419', $r['status'] === 419);
+$r = $comment(['author' => 'Al', 'body' => 'Wrong token', '_token' => str_repeat('0', 64)]);
+check('comment with a wrong token -> 419', $r['status'] === 419);
+$forged = str_repeat('ab', 32);
+$r = http('POST', "$post/comments", ['_token' => $forged, 'author' => 'Al', 'body' => 'Forged cookie'], ['Cookie' => "blog_visitor=$forged.AAAA"], false);
+check('comment with a forged (unsigned) visitor cookie -> 419', $r['status'] === 419);
+$r = $comment(['author' => '', 'email' => 'not-an-email', 'body' => 'A comment that must be kept']);
 check('comment: invalid -> 422 with messages, input kept', $r['status'] === 422 && has($r['body'], 'Name is required.',
     'E-mail is not a valid e-mail address.', 'A comment that must be kept', 'aria-invalid="true"'));
-$r = http('POST', "$post/comments", ['author' => 'Al', 'body' => 'x']);
+$r = $comment(['author' => 'Al', 'body' => 'x']);
 check('comment: too short -> 422', $r['status'] === 422 && has($r['body'], 'Comment needs at least 2 characters.'));
-check('comment: no session needed', $jar === []);
-$r = http('POST', "$post/comments", ['author' => 'Mallory <script>', 'body' => "Hello <script>alert(1)</script> **there** [x](javascript:alert(1))"]);
-$location = header_of($r, 'location');
-check('comment: stored -> 303 to the comment', $r['status'] === 303 && preg_match('~^/posts/rss-still-matters#comment-\d+$~', $location) === 1, json_encode($r));
-$r = http('GET', $post);
-check('comment: shown, HTML escaped, unsafe link removed', has($r['body'], 'Mallory &lt;script&gt;', 'Hello &lt;script&gt;alert(1)&lt;/script&gt;',
-    '<strong>there</strong>', '<a href="#">x</a>') && !str_contains($r['body'], '<script>alert'));
-$r = http('POST', "$post/comments", ['author' => 'Bot', 'body' => 'spam spam', 'website' => 'http://spam.example']);
-check('comment: honeypot filled -> dropped quietly', $r['status'] === 303 && !str_contains(http('GET', $post)['body'], 'spam spam'));
-http('POST', "$post/comments", ['author' => 'Second', 'body' => 'Second comment']);
-$r = http('POST', "$post/comments", ['author' => 'Third', 'body' => 'Third comment']);
-check('comment: 3 valid comments a minute allowed (failed validation does not count)', $r['status'] === 303);
-$r = http('POST', "$post/comments", ['author' => 'Fourth', 'body' => 'Fourth comment']);
+check('comment: no session needed', !isset($jar['blog_session']));
+$mailLog = "$tmp/storage/logs/mail.log";
+$r = $comment(['author' => 'Mallory <script>', 'email' => 'mallory@example.com',
+    'body' => "Hello <script>alert(1)</script> **there** [x](javascript:alert(1))\nsee https://example.com/a?b=1&c=<2>. and javascript:alert(2)\n\nhttp://"]);
+check('comment: held for moderation -> 303 to the form with a notice', $r['status'] === 303 && header_of($r, 'location') === "$post?comment=held#comment-form", json_encode($r));
+$r = http('GET', "$post?comment=held");
+check('comment: "awaiting approval" notice, the comment not shown yet', has($r['body'], 'Your comment will appear here once it has been approved')
+    && !str_contains($r['body'], 'Mallory') && !str_contains(http('GET', $post)['body'], 'will appear here'));
+$mails = mails($mailLog);
+$m = $mails[0] ?? ['to' => '', 'subject' => '', 'headers' => '', 'text' => ''];
+check('comment: e-mail to the post\'s author (MAIL_DRIVER=log)', count($mails) === 1 && str_contains($m['to'], $adminEmail)
+    && $m['subject'] === 'New comment to moderate on “RSS still matters” (Test blog)'
+    && has($m['headers'], 'Reply-To: "Mallory <script>" <mallory@example.com>', 'From: "Test blog" <blog@example.com>')
+    && has($m['text'], 'Mallory <script> <mallory@example.com> commented on “RSS still matters”:', '> Hello <script>alert(1)</script>',
+        'The comment waits for your approval.', "Approve or delete it: http://127.0.0.1:$port/admin/comments?status=pending"), json_encode($mails));
+$r = $comment(['author' => 'Bot', 'body' => 'spam spam', 'website' => 'http://spam.example']);
+check('comment: honeypot filled -> dropped quietly (no e-mail)', $r['status'] === 303 && header_of($r, 'location') === "$post#comments" && count(mails($mailLog)) === 1);
+$comment(['author' => 'Second', 'body' => 'Second comment']);
+$r = $comment(['author' => 'Third', 'body' => 'Third comment']);
+check('comment: 3 valid comments a minute allowed (failed validation does not count)', $r['status'] === 303 && count(mails($mailLog)) === 3);
+$r = $comment(['author' => 'Fourth', 'body' => 'Fourth comment']);
 check('comment: 4th within the minute -> 429 with Retry-After', $r['status'] === 429 && (int)header_of($r, 'retry-after') > 0
-    && has($r['body'], 'You are commenting too fast', 'Fourth comment'));
-$r = http('POST', '/posts/no-such-post/comments', ['author' => 'Al', 'body' => 'Hello']);
+    && has($r['body'], 'You are commenting too fast', 'Fourth comment') && count(mails($mailLog)) === 3);
+$r = http('POST', '/posts/no-such-post/comments', ['author' => 'Al', 'body' => 'Hello', '_token' => $ctoken]);
 check('comment on a missing post: 404', $r['status'] === 404);
+$r = http('POST', '/posts/ideas-for-the-next-posts/comments', ['author' => 'Al', 'body' => 'Hello', '_token' => $ctoken]);
+check('comment on a draft: 404', $r['status'] === 404);
 
 // ---- login, CSRF
 $r = http('GET', '/admin');
@@ -406,6 +475,59 @@ $token = csrf($r['body']);
 check('admin: CSRF token rotated at login', $token !== '' && $token !== csrf(http('GET', '/login', null, [], false)['body']));
 $r = http('GET', '/posts/ideas-for-the-next-posts');
 check('draft: visible to the admin', $r['status'] === 200 && has($r['body'], 'badge draft'));
+
+// ---- admin: comment moderation
+$r = http('GET', '/admin');
+check('admin: link to the moderation queue with the number waiting', has($r['body'], 'href="/admin/comments">Comments <span class="badge pending">4</span>',
+    '4 comments waiting for moderation', '<a class="badge pending" href="/admin/comments"'), substr($r['body'], 0, 3000));
+$r = http('GET', '/admin/comments');
+$commentId = static function (string $html, string $author): int {
+    return preg_match('~<li id="comment-(\d+)">\s*<p class="who">\s*<strong>' . preg_quote($author, '~') . '~', $html, $m) ? (int)$m[1] : 0;
+};
+$mallory = $commentId($r['body'], 'Mallory &lt;script&gt;');
+$second = $commentId($r['body'], 'Second');
+$third = $commentId($r['body'], 'Third');
+check('moderation: the waiting comments, newest first, escaped, with e-mail, address and post', $r['status'] === 200
+    && has($r['body'], 'Waiting <small>4</small>', 'Approved <small>6</small>', 'Spam <small>1</small>', 'mailto:mallory@example.com', '127.0.0.1',
+        'Hello &lt;script&gt;alert(1)&lt;/script&gt; **there**', 'RSS still matters', 'Mira')
+    && $mallory > 0 && $second > 0 && $third > 0 && strpos($r['body'], 'Third comment') < strpos($r['body'], 'Second comment')
+    && !str_contains($r['body'], '<script>alert') && !str_contains($r['body'], 'Cheap Pills'));
+$r = http('GET', '/admin/comments?status=spam');
+check('moderation: the spam list', $r['status'] === 200 && has($r['body'], 'Cheap Pills', 'Not spam: approve') && !str_contains($r['body'], 'Mallory'));
+$r = http('GET', '/admin/comments?status=nonsense');
+check('moderation: an unknown status shows the waiting list', $r['status'] === 200 && has($r['body'], 'Mallory'));
+$r = http('POST', "/admin/comments/$mallory/approve", []);
+check('moderation: approve without the CSRF token -> 419', $r['status'] === 419);
+$r = http('POST', "/admin/comments/$mallory/approve", ['_token' => $token, 'back' => 'pending']);
+check('moderation: approve -> 303 back to the list', $r['status'] === 303 && header_of($r, 'location') === '/admin/comments?status=pending'
+    && has(http('GET', '/admin/comments')['body'], 'Comment approved', 'Waiting <small>3</small>', 'Approved <small>7</small>'));
+$r = http('GET', $post, null, [], false);
+check('approved comment: shown, everything escaped, http(s) URLs linked, nothing else', has($r['body'], "id=\"comment-$mallory\"",
+    'Mallory &lt;script&gt;', 'Hello &lt;script&gt;alert(1)&lt;/script&gt; **there** [x](javascript:alert(1))<br>',
+    'see <a href="https://example.com/a?b=1&amp;c=" rel="nofollow ugc noopener">https://example.com/a?b=1&amp;c=</a>&lt;2&gt;. and javascript:alert(2)</p>',
+    '<p>http://</p>', 'Comments <small>1</small>')
+    && !str_contains($r['body'], '<script>alert') && !str_contains($r['body'], 'href="javascript') && !str_contains($r['body'], '<strong>there'));
+$j = json_decode(http('GET', '/api/posts/rss-still-matters')['body'], true)['data'] ?? [];
+$card = http('GET', '/search?q=' . rawurlencode('rss still matters'))['body'];
+check('comment count: approved comments only (post list, API)', ($j['comment_count'] ?? null) === 1 && count($j['comments'] ?? []) === 1
+    && preg_match('~rss-still-matters">RSS still matters</a></h2>.*?1 comment\b~s', str_replace(['<mark>', '</mark>'], '', $card)) === 1, json_encode($j));
+$r = http('POST', "/admin/comments/$second/spam", ['_token' => $token, 'back' => 'pending']);
+check('moderation: mark as spam', $r['status'] === 303 && has(http('GET', '/admin/comments?status=spam')['body'], 'Second comment', 'Comment marked as spam')
+    && !str_contains(http('GET', $post)['body'], 'Second comment'));
+$r = http('POST', "/admin/comments/$second/approve", ['_token' => $token, 'back' => 'spam']);
+check('moderation: not spam after all -> approved, back to the spam list', $r['status'] === 303 && header_of($r, 'location') === '/admin/comments?status=spam'
+    && str_contains(http('GET', $post)['body'], 'Second comment'));
+$r = http('POST', "/admin/comments/$third/delete", ['_token' => $token, 'back' => 'pending']);
+check('moderation: delete', $r['status'] === 303 && !str_contains(http('GET', '/admin/comments')['body'], 'Third comment')
+    && !str_contains(http('GET', '/admin/comments?status=spam')['body'], 'Third comment'));
+check('moderation: unknown comment -> 404', http('POST', '/admin/comments/999999/approve', ['_token' => $token])['status'] === 404
+    && http('POST', '/admin/comments/abc/spam', ['_token' => $token])['status'] === 404 && http('POST', "/admin/comments/$third/delete", ['_token' => $token])['status'] === 404);
+$before = count(mails($mailLog));
+$r = http('GET', $post);
+$r = http('POST', "$post/comments", ['_token' => csrf($r['body']), 'author' => 'Admin', 'body' => 'From the author, no waiting.']);
+check('a signed-in admin\'s comment: no moderation, no rate limit, no e-mail to oneself', $r['status'] === 303
+    && preg_match('~#comment-\d+$~', header_of($r, 'location')) === 1 && str_contains(http('GET', $post)['body'], 'From the author, no waiting.')
+    && count(mails($mailLog)) === $before, json_encode($r));
 
 // ---- admin: create, edit, delete
 $r = http('GET', '/admin/posts/new');
@@ -778,7 +900,8 @@ check('API show: draft hidden without token', $r['status'] === 404);
 $auth = ['Authorization' => "Bearer $apiToken", 'Content-Type' => 'application/json'];
 $r = http('GET', '/api/posts/ideas-for-the-next-posts', null, $auth);
 check('API show: draft visible with token', $r['status'] === 200);
-$new = json_encode(['title' => 'Posted via the API', 'body' => "From **curl**.", 'tags' => ['api', 'automation'], 'published' => true]);
+$new = json_encode(['title' => 'Posted via the API', 'body' => "From **curl**. Zanzibarquux <script>alert(1)</script> was here.", 'tags' => ['api', 'automation'], 'published' => true]);
+$found = static fn (string $q): int => preg_match('~(\d+) results? for~', http('GET', '/search?q=' . rawurlencode($q))['body'], $fm) ? (int)$fm[1] : 0;
 $r = http('POST', '/api/posts', $new, ['Content-Type' => 'application/json']);
 check('API create without token -> 401 + WWW-Authenticate', $r['status'] === 401 && header_of($r, 'www-authenticate') === 'Bearer');
 $r = http('POST', '/api/posts', $new, ['Authorization' => 'Bearer wrong', 'Content-Type' => 'application/json']);
@@ -792,29 +915,126 @@ $r = http('POST', '/api/posts', $new, $auth);
 $j = json_decode($r['body'], true)['data'] ?? [];
 check('API create -> 201 + Location', $r['status'] === 201 && header_of($r, 'location') === '/api/posts/posted-via-the-api'
     && $j['tags'] === ['api', 'automation'] && $j['published'] === true && str_contains($j['html'], '<strong>curl</strong>'), $r['body']);
+$r = http('GET', '/search?q=zanzibar');
+check('search index: a new post is found at once, its snippet escaped', has($r['body'], '1 result for “zanzibar”',
+    '<p class="snippet">From curl. <mark>Zanzibarquux</mark> &lt;script&gt;alert(1)&lt;/script&gt; was here.</p>') && !str_contains($r['body'], '<script>alert'));
 $r = http('PUT', '/api/posts/posted-via-the-api', '{"title": "Updated via the API", "published": false}', $auth);
 $j = json_decode($r['body'], true)['data'] ?? [];
 check('API update (partial)', $r['status'] === 200 && $j['title'] === 'Updated via the API' && $j['published'] === false && $j['tags'] === ['api', 'automation']
     && $j['slug'] === 'posted-via-the-api');
 $r = http('PATCH', '/api/posts/posted-via-the-api', '{"published": true}', $auth);
 check('API PATCH', $r['status'] === 200 && (json_decode($r['body'], true)['data']['published'] ?? null) === true);
+check('search index: unpublished posts are not found, published again they are (new title)', $found('zanzibarquux') === 1
+    && str_contains(http('GET', '/search?q=zanzibarquux')['body'], '<mark>Zanzibarquux</mark>') && has(http('GET', '/search?q=updated+api')['body'], '<mark>Updated</mark> via the <mark>API</mark>'));
+$r = http('PATCH', '/api/posts/posted-via-the-api', '{"body": "Now about Kilimanjaroquux."}', $auth);
+check('search index follows an update: the old word is gone, the new one found', $r['status'] === 200 && $found('zanzibarquux') === 0 && $found('kilimanjaroquux') === 1);
 $r = http('DELETE', '/api/posts/posted-via-the-api', null, ['Authorization' => "Bearer $apiToken"]);
 check('API delete -> 204', $r['status'] === 204 && http('GET', '/api/posts/posted-via-the-api')['status'] === 404);
+check('search index follows a delete', $found('kilimanjaroquux') === 0 && has(http('GET', '/search?q=kilimanjaroquux')['body'], 'Nothing found'));
 $r = http('OPTIONS', '/api/posts', null, ['Origin' => 'https://example.com', 'Access-Control-Request-Method' => 'POST']);
 check('API CORS preflight', $r['status'] === 204 && has(header_of($r, 'access-control-allow-headers'), 'Authorization'));
 $r = http('GET', '/api/nope');
 check('API unknown route: 404 JSON', $r['status'] === 404 && json_decode($r['body'], true) !== null);
 
-// ---- RSS
+// ---- feeds: RSS 2.0 and Atom
+/** a well-formed XML document (DOMDocument), or the parser's errors */
+function xml_doc(string $xml): DOMDocument|string
+{
+    $prev = libxml_use_internal_errors(true);
+    libxml_clear_errors();
+    $doc = new DOMDocument();
+    $ok = $doc->loadXML($xml, LIBXML_NONET);
+    $errors = implode('; ', array_map(static fn ($e) => trim($e->message) . " (line $e->line)", libxml_get_errors()));
+    libxml_clear_errors();
+    libxml_use_internal_errors($prev);
+    return $ok && $errors === '' ? $doc : ($errors ?: 'not XML');
+}
 $r = http('GET', '/feed.xml');
+$doc = xml_doc($r['body']);
 $xml = @simplexml_load_string($r['body']);
-check('RSS: valid RSS 2.0 with the published posts', $r['status'] === 200 && str_starts_with(header_of($r, 'content-type'), 'application/rss+xml')
-    && $xml !== false && (string)$xml['version'] === '2.0' && count($xml->channel->item) === 12
-    && (string)$xml->channel->title === 'Test blog', substr($r['body'], 0, 400));
+check('RSS: well-formed XML (DOMDocument), RSS 2.0 with the published posts', $r['status'] === 200 && str_starts_with(header_of($r, 'content-type'), 'application/rss+xml')
+    && $doc instanceof DOMDocument && $doc->documentElement->nodeName === 'rss' && $xml !== false && (string)$xml['version'] === '2.0' && count($xml->channel->item) === 12
+    && (string)$xml->channel->title === 'Test blog', is_string($doc) ? $doc : substr($r['body'], 0, 400));
 $titles = $xml !== false ? array_map('strval', iterator_to_array($xml->channel->xpath('item/title'), false)) : [];
 check('RSS: newest first, no drafts, absolute links, HTML description', ($titles[0] ?? '') === 'One binary, zero dependencies'
     && !in_array('Ideas for the next posts', $titles, true) && str_starts_with((string)($xml->channel->item[0]->link ?? ''), "http://127.0.0.1:$port/posts/")
     && str_contains((string)($xml->channel->item[0]->description ?? ''), '<strong>single native binary</strong>'));
+$r = http('GET', '/atom.xml');
+$adoc = xml_doc($r['body']);
+$atom = @simplexml_load_string($r['body']);
+if ($atom !== false) {
+    $atom->registerXPathNamespace('a', 'http://www.w3.org/2005/Atom');
+}
+$iso = '~^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$~';
+$ids = $atom !== false ? array_map('strval', $atom->xpath('/a:feed/a:entry/a:id')) : [];
+check('Atom: well-formed XML (DOMDocument), an Atom 1.0 feed of the same posts', $r['status'] === 200 && str_starts_with(header_of($r, 'content-type'), 'application/atom+xml')
+    && $adoc instanceof DOMDocument && $adoc->documentElement->namespaceURI === 'http://www.w3.org/2005/Atom' && $adoc->documentElement->localName === 'feed'
+    && count($ids) === 12 && count(array_unique($ids)) === 12 && (string)$atom->title === 'Test blog'
+    && (string)($atom->xpath('/a:feed/a:entry[1]/a:title')[0] ?? '') === 'One binary, zero dependencies', is_string($adoc) ? $adoc : substr($r['body'], 0, 400));
+$self = $atom !== false ? (string)($atom->xpath('/a:feed/a:link[@rel="self"]/@href')[0] ?? '') : '';
+$updatedOk = $atom !== false && preg_match($iso, (string)$atom->updated) === 1;
+foreach ($atom !== false ? $atom->xpath('/a:feed/a:entry') : [] as $entry) {
+    $updatedOk = $updatedOk && preg_match($iso, (string)$entry->updated) === 1 && preg_match($iso, (string)$entry->published) === 1
+        && (string)$entry->updated <= (string)$atom->updated && str_starts_with((string)$entry->link['href'], "http://127.0.0.1:$port/posts/");
+}
+check('Atom: absolute self link, entry ids, RFC 3339 published / updated dates, HTML content, authors and categories', $self === "http://127.0.0.1:$port/atom.xml"
+    && $updatedOk && str_starts_with($ids[0] ?? '', 'tag:127.0.0.1,') && str_contains((string)($atom->entry[0]->content ?? ''), '<strong>single native binary</strong>')
+    && (string)($atom->entry[0]->content['type'] ?? '') === 'html' && (string)($atom->entry[0]->author->name ?? '') === 'Admin'
+    && (string)($atom->entry[0]->category[0]['term'] ?? '') === 'deployment');
+
+// escaping: markup, quotes, ampersands, characters XML forbids, non-ASCII; site-relative links made absolute
+$evil = "Feeds & <b>escaping</b> \"quoted\" 'single' ]]> \x01\x1f ünïcödé ✶";
+$r = http('POST', '/api/posts', json_encode(['title' => $evil, 'tags' => ['a&b <tag>'], 'published' => true,
+    'body' => "Text with <script>alert(1)</script> & an image: ![pic](/uploads/0123456789abcdef0123456789abcdef.png) and [a post](/posts/hello-world) and [ext](https://example.com/x?a=1&b=2)."]), $auth);
+$evilSlug = json_decode($r['body'], true)['data']['slug'] ?? '';
+$clean = "Feeds & <b>escaping</b> \"quoted\" 'single' ]]>  ünïcödé ✶";
+foreach (['/feed.xml' => 'item', '/atom.xml' => 'entry'] as $url => $tag) {
+    $r = http('GET', $url);
+    $d = xml_doc($r['body']);
+    $first = $d instanceof DOMDocument ? $d->getElementsByTagName($tag)->item(0) : null;
+    $title = $first?->getElementsByTagName('title')->item(0)?->textContent;
+    $html = $first?->getElementsByTagName($tag === 'item' ? 'description' : 'content')->item(0)?->textContent ?? '';
+    check("$url: still well-formed with markup, quotes, ]]> and control characters in a post; the title round-trips", $d instanceof DOMDocument && $title === $clean
+        && has($html, 'Text with &lt;script&gt;alert(1)&lt;/script&gt; &amp; an image', "src=\"http://127.0.0.1:$port/uploads/0123456789abcdef0123456789abcdef.png\"",
+            "href=\"http://127.0.0.1:$port/posts/hello-world\"", 'href="https://example.com/x?a=1&amp;b=2"') && !str_contains($r['body'], '<b>escaping'),
+        is_string($d) ? $d : json_encode([$title, substr($html, 0, 300)]));
+}
+
+// at most the 20 newest posts
+$extra = [];
+for ($i = 1; $i <= 9; $i++) {
+    $r = http('POST', '/api/posts', json_encode(['title' => "Feed filler $i", 'body' => "Filler $i.", 'published' => true]), $auth);
+    $extra[] = json_decode($r['body'], true)['data']['slug'] ?? '';
+}
+$rss = @simplexml_load_string(http('GET', '/feed.xml')['body']);
+$atom = @simplexml_load_string(http('GET', '/atom.xml')['body']);
+check('feeds: the 20 newest of 22 published posts, newest first', $rss !== false && $atom !== false && count($rss->channel->item) === 20 && count($atom->entry) === 20
+    && (string)$rss->channel->item[0]->title === 'Feed filler 9' && (string)$atom->entry[0]->title === 'Feed filler 9'
+    && !str_contains(json_encode($rss), 'Hello, world'), json_encode(array_map('strval', iterator_to_array($rss->channel->xpath('item/title') ?: [], false))));
+
+// updated dates: editing an older post changes its <updated> (and the feed's), not its <published>
+$pdoT = new PDO("sqlite:$tmp/blog.db");
+$pdoT->exec("UPDATE posts SET updated_at = '2020-01-01 00:00:00', published_at = '2020-01-01 00:00:00', created_at = '2020-01-01 00:00:00'");
+$pdoT->exec("UPDATE posts SET published_at = '2020-01-02 00:00:00' WHERE slug = 'feed-filler-9'");
+$r = http('GET', '/atom.xml');
+$lastModified = header_of($r, 'last-modified');
+check('feeds: Last-Modified is the newest change; If-Modified-Since -> 304', $lastModified === 'Thu, 02 Jan 2020 00:00:00 GMT'
+    && http('GET', '/atom.xml', null, ['If-Modified-Since' => $lastModified])['status'] === 304
+    && http('GET', '/feed.xml', null, ['If-Modified-Since' => $lastModified])['status'] === 304
+    && http('GET', '/feed.xml', null, ['If-Modified-Since' => 'Wed, 01 Jan 2020 00:00:00 GMT'])['status'] === 200, $lastModified);
+sleep(1);
+$r = http('PATCH', '/api/posts/feed-filler-3', '{"body": "Filler 3, edited."}', $auth);
+$atom = @simplexml_load_string(http('GET', '/atom.xml')['body']);
+$rss = @simplexml_load_string(http('GET', '/feed.xml')['body']);
+$entry = $atom !== false ? array_values(array_filter(iterator_to_array($atom->entry, false), fn ($e) => (string)$e->title === 'Feed filler 3'))[0] ?? null : null;
+$now = gmdate('Y-m-d\TH');
+check('feeds: an edited post: new <updated>, same <published>; the feed\'s <updated> / lastBuildDate follow', $r['status'] === 200 && $entry !== null
+    && (string)$entry->published === '2020-01-01T00:00:00Z' && str_starts_with((string)$entry->updated, $now) && (string)$atom->updated === (string)$entry->updated
+    && strtotime((string)$rss->channel->lastBuildDate) === strtotime((string)$entry->updated)
+    && str_contains((string)$entry->content, 'Filler 3, edited.'), json_encode($entry));
+foreach ([...$extra, $evilSlug] as $slug) {
+    http('DELETE', "/api/posts/$slug", null, ['Authorization' => "Bearer $apiToken"]);
+}
 
 // ---- health, assets
 $r = http('GET', '/api/health');
@@ -860,11 +1080,16 @@ check('key rotation: secrets:reencrypt with APP_PREVIOUS_KEYS', $code === 0 && h
     && str_starts_with($enc2, 'v2:') && $enc2 !== $enc, $out);
 [$code, $out] = blog($bin, $rotEnv, 'secrets:reencrypt');
 check('... a second run has nothing to do', $code === 0 && has($out, '0 re-encrypted'), $out);
+// this database also stands in for an SQLite without FTS5: no index, so search falls back to LIKE
+foreach (['DROP TRIGGER posts_ai', 'DROP TRIGGER posts_au', 'DROP TRIGGER posts_ad', 'DROP TABLE posts_fts'] as $sql) {
+    $lpdo->exec($sql);
+}
 $probe = stream_socket_server('tcp://127.0.0.1:0');
 $port = (int)substr((string)stream_socket_get_name($probe, false), strrpos((string)stream_socket_get_name($probe, false), ':') + 1);
 fclose($probe);
+// and a blog without moderation and without e-mail
 $server = proc_open([$bin, 'serve', '--port', (string)$port], [0 => ['file', '/dev/null', 'r'], 1 => ['file', "$tmp/legacy.log", 'w'],
-    2 => ['file', "$tmp/legacy.log", 'a']], $pipes, $tmp, ['APP_KEY' => $newKey] + $legacyEnv + getenv());
+    2 => ['file', "$tmp/legacy.log", 'a']], $pipes, $tmp, ['APP_KEY' => $newKey, 'COMMENT_MODERATION' => '0', 'MAIL_DRIVER' => ''] + $legacyEnv + getenv());
 for ($i = 0; $i < 200 && !($c = @stream_socket_client("tcp://127.0.0.1:$port", $en, $es, 0.2)); $i++) {
     usleep(50000);
 }
@@ -873,6 +1098,19 @@ $r = $login();
 $r2 = $code2fa(totp($legacySecret, time()));
 check('after the rotation (new key only): the migrated secret signs in with 2FA', header_of($r, 'location') === '/login/2fa'
     && $r2['status'] === 303 && http('GET', '/admin')['status'] === 200, (string)@file_get_contents("$tmp/legacy.log"));
+$jar = [];
+$j = json_decode(http('GET', '/api/health')['body'], true);
+$r = http('GET', '/search?q=compil');
+check('without FTS5: LIKE search, prefix match, the same marks and snippets', ($j['search'] ?? '') === 'like' && has($r['body'], 'results for “compil”',
+    '<mark>compil</mark> finds <mark>compiler</mark> and <mark>compiled</mark>', 'One binary, zero dependencies'), json_encode($j));
+$r = http('GET', '/search?q=the&page=2');
+check('without FTS5: pagination', has($r['body'], 'Page 2 of', 'href="/search?q=the"', '<article class="card result">'));
+$mailsBefore = count(mails($mailLog));
+$r = http('GET', '/posts/hello-world');
+$r = http('POST', '/posts/hello-world/comments', ['_token' => csrf($r['body']), 'author' => 'Quick', 'body' => 'Shown at once: https://example.org']);
+check('COMMENT_MODERATION=0: a comment is shown at once; no MAIL_DRIVER: no e-mail', $r['status'] === 303 && preg_match('~^/posts/hello-world#comment-\d+$~', header_of($r, 'location')) === 1
+    && has(http('GET', '/posts/hello-world')['body'], 'Shown at once: <a href="https://example.org" rel="nofollow ugc noopener">https://example.org</a>')
+    && count(mails($mailLog)) === $mailsBefore, json_encode($r));
 proc_terminate($server);
 proc_close($server);
 $server = null;
@@ -882,7 +1120,7 @@ if (($pg = $opt('pgsql')) !== null) {
     $u = parse_url($pg);
     $pdo = new PDO(sprintf('pgsql:host=%s;port=%d;dbname=%s', $u['host'], $u['port'] ?? 5432, ltrim($u['path'], '/')), $u['user'] ?? null, $u['pass'] ?? null);
     $pdo->exec('DROP TABLE IF EXISTS uploads, drafts, recovery_codes, post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
-    $pgEnv = ['DATABASE_URL' => $pg] + $env;
+    $pgEnv = ['DATABASE_URL' => $pg, 'COMMENT_MODERATION' => '0'] + $env;
     [$code, $out] = blog($bin, $pgEnv, 'migrate');
     check('PostgreSQL: migrate', $code === 0 && has($out, '005_posts_full_text_search', 'LIKE'), $out);
     [$code, $out] = blog($bin, $pgEnv, 'seed');
@@ -901,8 +1139,9 @@ if (($pg = $opt('pgsql')) !== null) {
     $r = http('GET', '/?page=2');
     check('PostgreSQL: pagination', $r['status'] === 200 && has($r['body'], 'Page 2 of 3'));
     $r = http('GET', '/search?q=COMPIL');
-    check('PostgreSQL: search (ILIKE)', has($r['body'], 'One binary, zero dependencies'));
-    $r = http('POST', '/posts/rss-still-matters/comments', ['author' => 'Pat', 'body' => 'From PostgreSQL']);
+    check('PostgreSQL: search (ILIKE), marked', has($r['body'], 'One binary, zero dependencies', '<mark>compiled</mark>'));
+    $r = http('GET', '/posts/rss-still-matters');
+    $r = http('POST', '/posts/rss-still-matters/comments', ['_token' => csrf($r['body']), 'author' => 'Pat', 'body' => 'From PostgreSQL']);
     check('PostgreSQL: comment', $r['status'] === 303 && str_contains(http('GET', '/posts/rss-still-matters')['body'], 'From PostgreSQL'));
     $token = csrf(http('GET', '/login')['body']);
     http('POST', '/login', ['_token' => $token, 'email' => $adminEmail, 'password' => $adminPassword]);

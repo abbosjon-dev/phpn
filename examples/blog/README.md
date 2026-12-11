@@ -3,13 +3,15 @@
 A small but complete blog written in plain PHP 8.6 (no framework) and compiled by phpn into a single binary:
 
 - posts in Markdown (rendered on the server, raw HTML escaped), slugs, drafts, tags, reading time
-- comments with validation, a honeypot field and per-client rate limiting
+- comments in plain text (URLs linked, everything escaped) with validation, a CSRF token, a honeypot field,
+  per-client rate limiting and a moderation queue (approve, mark as spam, delete); e-mail to the post's author
 - admin login (`password_hash()`, server-side sessions in the database, signed `HttpOnly` / `SameSite` cookies, CSRF
   tokens on every form) with a post editor and a live Markdown preview
 - image uploads in the editor (JPEG, PNG, WebP, GIF checked by their bytes; random file names; served with their
   type and a year of caching; resized, upright copies without metadata, served through `srcset`), autosaved drafts with a restore prompt, and two-factor authentication (TOTP with a
   QR code, recovery codes; the secrets encrypted with the application key)
-- pagination, full-text search (SQLite FTS5 when available, `LIKE` / `ILIKE` otherwise), tag pages, RSS 2.0
+- pagination, full-text search with the words marked in escaped snippets (SQLite FTS5 when available, `LIKE` /
+  `ILIKE` otherwise), tag pages, RSS 2.0 (`/feed.xml`) and Atom (`/atom.xml`) feeds
 - JSON API: `/api/posts`, `/api/posts/{slug}`, Bearer-token writes, `/api/health`
 - SQLite by default, PostgreSQL through `DATABASE_URL`; migrations and a seed command
 - English UI with an Uzbek translation (`lang/en.json`, `lang/uz.json`; `?lang=uz`)
@@ -22,10 +24,10 @@ Screenshots and a walk through the code: [docs/examples/blog.md](../../docs/exam
 blog/
 ├── blog.php            entry point: the command line (serve, migrate, seed, user:create, health)
 ├── phpn.json           name, PSR-4 autoload (Blog\ -> src/), templates compiled in
-├── src/                Config, Database, Migrator, Seeder, Posts, Comments, Users, Markdown, Feed, View,
+├── src/                Config, Database, Migrator, Seeder, Posts, Comments, CommentMail, Search, Users, Markdown, Feed, View,
 │                       Uploads, Multipart, Drafts, Totp, TwoFactor, QrCode ...
 │   └── Http/           App (routes, sessions, CSRF, errors), Router, Context, controllers
-├── templates/          plain PHP templates (layout, home, post, search, login, admin/)
+├── templates/          plain PHP templates (layout, home, post, search, login, admin/: posts, form, comments, security)
 ├── public/             style.css, admin.js, favicon.svg (embedded in the binary)
 ├── lang/               en.json, uz.json (embedded in the binary)
 ├── Dockerfile          the container image (tests/blog-docker.sh checks it)
@@ -61,7 +63,8 @@ phpn build blog.php -o blog          # about a minute; the result is one ~4 MB f
 
 Settings come from the environment or a `.env` file in the working directory (see `.env.example`):
 `DATABASE_URL`, `APP_URL`, `BLOG_TITLE`, `API_TOKEN`, `POSTS_PER_PAGE`, `COMMENT_LIMIT` (`3/60`: 3 comments per
-60 seconds), `TRUST_PROXY`, `SECURE_COOKIES`, `UPLOAD_DIR` (default `uploads` in the working directory),
+60 seconds), `COMMENT_MODERATION` (default `1`: new comments wait for approval; `0`: shown at once), `MAIL_DRIVER`
+(set: comment notifications by e-mail, see below), `TRUST_PROXY`, `SECURE_COOKIES`, `UPLOAD_DIR` (default `uploads` in the working directory),
 `UPLOAD_MAX_MB` (default 5), `APP_KEY`, `APP_PREVIOUS_KEYS`, `APP_ENV` (see below).
 
 ## Application key
@@ -153,6 +156,34 @@ the autosaved version.
 - New recovery codes and turning 2FA off ask for the password. Lost the phone and the codes:
   `blog user:2fa-off you@example.com` on the server.
 
+## Comments, feeds and search
+
+**Comments** are plain text: everything is escaped, blank lines make paragraphs and `http(s)://` addresses become
+links (`rel="nofollow ugc noopener"`). The form carries a CSRF token like every other form; visitors have no
+session, so the token is kept in a signed `HttpOnly`, `SameSite=Lax` cookie (`blog_visitor`) instead. A hidden
+`website` field drops bot comments quietly, and `COMMENT_LIMIT` limits valid comments per client (not for
+signed-in admins).
+
+New comments wait for approval (`COMMENT_MODERATION=1`, migration `011_comment_moderation`): *Admin*, *Comments*
+(`/admin/comments`) has the tabs *Waiting*, *Approved* and *Spam*; each comment can be approved, marked as spam (or
+back) and deleted. Only approved comments are shown and counted (post lists, the post page, the API); the admin's
+post table shows the waiting ones as a badge. An admin's own comments are approved at once.
+
+With `MAIL_DRIVER` set (`log`: `storage/logs/mail.log` when a `storage/` directory exists, otherwise stderr;
+`smtp`: `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM`, see docs/server/mail.md), the post's
+author gets an e-mail about each new comment with the text, the commenter as `Reply-To` and the moderation link. A
+mail failure is logged and does not lose the comment.
+
+**Feeds**: `/feed.xml` (RSS 2.0) and `/atom.xml` (Atom 1.0), the 20 newest published posts with full HTML, absolute
+links (images and links inside posts too; `APP_URL` or the request's host), XML-escaped text without characters XML
+forbids, publication and last-edit dates, `Last-Modified` and `304` for `If-Modified-Since`. Every page links both
+with `<link rel="alternate">`.
+
+**Search** (`/search?q=`, and the box in the header): SQLite FTS5 when the SQLite library has it (the one phpn links
+does; `migrate` prints which, `/api/health` says `fts5` or `like`), kept in sync on insert, update and delete by
+triggers; otherwise `LIKE` (`ILIKE` on PostgreSQL). Every word must match as a word prefix. Results are paginated
+and show the title, the tags and a snippet of the text with the words marked (`<mark>`), escaped before marking.
+
 ## API
 
 ```bash
@@ -173,7 +204,10 @@ Errors are JSON: `401` without a valid token, `404`, `422 {"error": "Validation 
 
 `php tests/blog.php` (from the repository root) builds the binary, migrates and seeds a temporary database, starts
 the server on a free port and checks the pages, search, comments, login and CSRF, the admin, the API, RSS and the
-health check over HTTP. That includes uploads (every accepted type, malicious files such as SVG, HTML, polyglots
+health check over HTTP. That includes comments (the visitor CSRF token, moderation, spam, the e-mail to
+the author, escaping and linking), both feeds (well-formed per DOMDocument, escaping, the 20-post limit, updated
+dates, `304`), search (marks, snippets, pagination, the index following creates, updates and deletes, the `LIKE`
+fallback), uploads (every accepted type, malicious files such as SVG, HTML, polyglots
 and oversized or traversal-named files being refused, caching headers, deletion with the post, the resized copies:
 EXIF orientation applied, metadata stripped, PNG transparency kept, `srcset` on the post page), autosave and its
 restore prompt, and two-factor authentication: the RFC 6238 test vectors, enrolment, login with a code and with
@@ -224,7 +258,7 @@ Behind a TLS-intercepting proxy, add `--secret id=ca,src=/path/to/ca.crt` (and `
 ### Smoke test
 
 `tests/blog-docker.sh` (from the repository root) checks the image against a real Docker engine: `migrate` and
-`seed` on a named volume, `/`, a post page, `/api/health`, `/feed.xml`, an API write with and without the token,
+`seed` on a named volume, `/`, a post page, `/api/health`, `/feed.xml`, `/atom.xml`, an API write with and without the token,
 that every process in the container runs as 65532, the Docker health check, `docker exec`, an image upload through
 the admin (and an SVG refused, and a wider PNG getting its resized copy), data and images surviving `docker restart` and a new container on the same volume,
 a clean exit on SIGTERM, and a fresh root-owned volume.

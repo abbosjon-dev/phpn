@@ -43,6 +43,7 @@ phpn.json                 the project: namespace App => src/, templates compiled
 src/Cli.php               the commands (serve, migrate, user:create, key:generate, health)
 src/Config.php            settings from the environment / .env
 src/Database.php          SQLite through PDO
+src/Feed.php              the RSS 2.0 (/feed.xml) and Atom (/atom.xml) feeds of the 20 newest posts
 src/Migrator.php          the schema, one migration per change
 src/Post.php, Posts.php   a post; reading, validating and saving posts
 src/Users.php             admin accounts (password_hash)

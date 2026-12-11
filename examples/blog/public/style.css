@@ -9,6 +9,8 @@
   --ok: #15803d;
   --ok-soft: #e7f6ec;
   --danger: #b91c1c;
+  --danger-soft: #fdecec;
+  --mark: #fde68a;
   --code-bg: #f3efe9;
   --radius: 12px;
   --serif: "Iowan Old Style", "Charter", "Georgia", serif;
@@ -27,6 +29,8 @@
     --ok: #4ade80;
     --ok-soft: #173322;
     --danger: #f87171;
+    --danger-soft: #3b1c1c;
+    --mark: #6b4f12;
     --code-bg: #2a2620;
   }
 }
@@ -114,7 +118,9 @@ main.wide { max-width: 1180px; }
 
 .badge { display: inline-block; vertical-align: middle; font: 600 12px/1 var(--sans); padding: 5px 9px; border-radius: 999px; letter-spacing: .02em; }
 .badge.draft { background: var(--code-bg); color: var(--muted); }
-.badge.live { background: var(--ok-soft); color: var(--ok); }
+.badge.live, .badge.approved { background: var(--ok-soft); color: var(--ok); }
+.badge.pending { background: var(--accent-soft); color: var(--accent); }
+.badge.spam { background: var(--danger-soft); color: var(--danger); }
 
 /* comments */
 .comments { margin-top: 48px; padding-top: 24px; border-top: 1px solid var(--line); }
@@ -148,6 +154,27 @@ button, .button {
 .search { display: flex; gap: 10px; margin-bottom: 22px; }
 .search input { margin: 0; }
 .result-count { color: var(--muted); }
+mark { background: var(--mark); color: inherit; padding: 0 2px; border-radius: 3px; }
+.result .snippet { margin: 8px 0; color: var(--text); }
+
+/* comment moderation */
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 18px; padding: 0; list-style: none; }
+.tabs a { display: inline-flex; gap: 8px; align-items: center; padding: 8px 14px; border: 1px solid var(--line); border-radius: 999px;
+  color: var(--muted); text-decoration: none; font-weight: 600; font-size: 14px; background: var(--surface); }
+.tabs a[aria-current] { background: var(--text); border-color: var(--text); color: var(--surface); }
+.tabs small { font-weight: 500; opacity: .8; }
+.moderation { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.moderation > li { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 20px; }
+.moderation .who { margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; font-size: 15px; }
+.moderation .who .muted { font-size: 13px; }
+.moderation .body { margin: 8px 0 12px; }
+.moderation .body p { margin: 0 0 8px; }
+.moderation .buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.moderation .buttons form { margin: 0; }
+.moderation .buttons button { padding: 7px 13px; font-size: 14px; }
+button.approve { background: var(--ok); border-color: var(--ok); color: #fff; }
+.pending-note { margin: 0 0 10px; font-size: 14px; }
+.comment .prose p { word-wrap: break-word; overflow-wrap: anywhere; }
 
 /* login, errors */
 .narrow { max-width: 420px; margin: 20px auto; }

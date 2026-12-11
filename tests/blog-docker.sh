@@ -4,7 +4,7 @@
 #   tests/blog-docker.sh --build                  # build phpn-blog:test from this checkout, then check it
 #   tests/blog-docker.sh --image phpn-blog:ci     # check an image built before
 #
-# Checks: `migrate` and `seed` on a named volume, the server answering /, a post page, /api/health, /feed.xml and
+# Checks: `migrate` and `seed` on a named volume, the server answering /, a post page, /api/health, /feed.xml, /atom.xml and
 # an API write from the host, every process running as user 65532 (not root), the Docker health check turning
 # healthy, `docker exec <c> blog ...`, data surviving `docker restart` and a new container on the same volume, a
 # clean exit on SIGTERM, and a fresh root-owned volume (the way Fly.io mounts one) being handed to the blog user.
@@ -149,6 +149,8 @@ expect 200 "$title" "GET /posts/$slug"
 
 http "$base/feed.xml"
 expect 200 '<rss version="2.0"' "GET /feed.xml"
+http "$base/atom.xml"
+expect 200 '<feed xmlns="http://www.w3.org/2005/Atom"' "GET /atom.xml"
 grep -qF "/posts/$slug" "$tmp/body" || fail "the feed has no /posts/$slug"
 
 http "$base/assets/style.css"

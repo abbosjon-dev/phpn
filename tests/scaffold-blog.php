@@ -336,6 +336,23 @@ $r = http('GET', '/');
 check('home lists the new post', has($r['body'], 'Second post'));
 $r = http('GET', '/posts/second-post');
 check('new post page: paragraphs, escaped', has($r['body'], '<p>Line one.</p>', '<p>Line &lt;two&gt;.</p>'));
+check('layout: RSS and Atom feeds announced', has($r['body'], '<link rel="alternate" type="application/rss+xml"', 'href="/feed.xml"',
+    '<link rel="alternate" type="application/atom+xml"', 'href="/atom.xml"'));
+foreach (['/feed.xml' => ['application/rss+xml', 'item', 'description'], '/atom.xml' => ['application/atom+xml', 'entry', 'content']] as $url => [$type, $tag, $field]) {
+    $r = http('GET', $url);
+    $prev = libxml_use_internal_errors(true);
+    $feedDoc = new DOMDocument();
+    $ok = $feedDoc->loadXML($r['body'], LIBXML_NONET) && !libxml_get_errors();
+    libxml_clear_errors();
+    libxml_use_internal_errors($prev);
+    $items = $ok ? $feedDoc->getElementsByTagName($tag) : null;
+    $first = $items?->item(0);
+    $links = $r['body'];
+    check("$url: well-formed $type, newest first, absolute links, escaped HTML", $r['status'] === 200 && str_starts_with($r['headers']['content-type'][0] ?? '', $type)
+        && $ok && $items->length === 2 && $first->getElementsByTagName('title')->item(0)?->textContent === 'Second post'
+        && $first->getElementsByTagName($field)->item(0)?->textContent === "<p>Line one.</p>\n<p>Line &lt;two&gt;.</p>\n"
+        && str_contains($links, "http://127.0.0.1:$port/posts/second-post"), substr($r['body'], 0, 800));
+}
 $r = http('GET', "/admin/posts/$id/edit");
 check('edit form with the values', $r['status'] === 200 && has($r['body'], 'value="Second post"', 'Line one.', 'checked'));
 $r = http('POST', "/admin/posts/$id", ['_token' => $token, 'title' => 'Second post, edited', 'body' => 'Now a draft.']);

@@ -40,6 +40,8 @@ final class App
         $r = $this->router = new Router();
         $r->get('/', $site->home(...));
         $r->get('/posts/{slug}', $site->show(...));
+        $r->get('/feed.xml', $site->feed(...));
+        $r->get('/atom.xml', $site->atom(...));
         $r->get('/assets/{file}', $site->asset(...));
         $r->get('/health', $site->health(...));
 

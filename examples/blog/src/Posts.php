@@ -11,9 +11,12 @@ final class Posts
 {
     public const RULES = ['title' => 'required|max:200', 'slug' => 'max:220|slug', 'body' => 'required|max:100000', 'tags' => 'max:300'];
 
-    private const SELECT = 'SELECT p.*, u.name AS author,
-        (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count
-        FROM posts p LEFT JOIN users u ON u.id = p.user_id';
+    /** the columns of a post: the author's name, the approved and the pending comments */
+    private const COLUMNS = "SELECT p.*, u.name AS author,
+        (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id AND c.status = 'approved') AS comment_count,
+        (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id AND c.status = 'pending') AS pending_count";
+
+    private const SELECT = self::COLUMNS . ' FROM posts p LEFT JOIN users u ON u.id = p.user_id';
 
     public function __construct(private Database $db)
     {
@@ -46,17 +49,17 @@ final class Posts
      */
     public function search(string $query, int $page, int $perPage): Page
     {
-        $words = array_values(array_filter(preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower($query)) ?: [], static fn (string $w): bool => $w !== ''));
+        $words = Search::words($query);
         if (!$words) {
             return new Page([], 1, $perPage, 0);
         }
         if ($this->db->fullText()) {
             // each word quoted (no FTS syntax from the visitor) and prefix-matched: "nativ"* finds "native"
-            $match = implode(' ', array_map(static fn (string $w): string => '"' . str_replace('"', '""', $w) . '"*', array_slice($words, 0, 8)));
+            $match = implode(' ', array_map(static fn (string $w): string => '"' . str_replace('"', '""', $w) . '"*', $words));
             $from = ' FROM posts_fts f JOIN posts p ON p.id = f.rowid WHERE posts_fts MATCH ? AND p.published = 1';
             $total = (int)$this->db->value("SELECT COUNT(*)$from", [$match]);
             $page = Page::clamp($page, $total, $perPage);
-            $rows = $this->db->all('SELECT p.*, u.name AS author, (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count'
+            $rows = $this->db->all(self::COLUMNS
                 . str_replace(' WHERE', ' LEFT JOIN users u ON u.id = p.user_id WHERE', $from)
                 . ' ORDER BY bm25(posts_fts, 5.0, 1.0) LIMIT ? OFFSET ?', [$match, $perPage, ($page - 1) * $perPage]);
             return new Page($this->hydrate($rows), $page, $perPage, $total);
@@ -64,7 +67,7 @@ final class Posts
         $like = $this->db->driver === 'pgsql' ? 'ILIKE' : 'LIKE';
         $cond = [];
         $params = [];
-        foreach (array_slice($words, 0, 8) as $w) {
+        foreach ($words as $w) {
             $cond[] = "(p.title $like ? ESCAPE '!' OR p.body $like ? ESCAPE '!')";
             $pattern = '%' . strtr($w, ['!' => '!!', '%' => '!%', '_' => '!_']) . '%';
             array_push($params, $pattern, $pattern);

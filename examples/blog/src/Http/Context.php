@@ -14,6 +14,10 @@ use Phpn\Http\Request;
 /** One request: its input, route parameters, cookies, session and signed-in user. */
 final class Context
 {
+    /** the cookie of the visitor CSRF token (forms for visitors without a session: comments) */
+    public const VISITOR_COOKIE = 'blog_visitor';
+    private const VISITOR_PURPOSE = 'blog_visitor';
+
     /** @var array<string, string> route parameters */
     public array $params = [];
     /** @var list<string> Set-Cookie values added by handlers */
@@ -120,6 +124,45 @@ final class Context
     {
         $token = $this->request->header('x-csrf-token') ?? $this->input('_token');
         return $this->session()?->validCsrf(is_string($token) ? $token : null) ?? false;
+    }
+
+    /**
+     * The CSRF token of a form that visitors without a session send (the comment form): the session's token when
+     * there is a session, otherwise a random value kept in a signed HttpOnly, SameSite=Lax cookie (set here when
+     * missing). No session row is created for it.
+     */
+    public function formToken(): string
+    {
+        if ($this->session() !== null) {
+            return $this->session()->csrf;
+        }
+        $token = $this->visitorToken();
+        if ($token === null) {
+            $token = bin2hex(random_bytes(32));
+            $this->cookies[] = self::VISITOR_COOKIE . '=' . $this->encrypter->sign($token, self::VISITOR_PURPOSE)
+                . '; Path=/; Max-Age=' . (30 * 86400) . '; HttpOnly; SameSite=Lax' . ($this->config->secureCookies ? '; Secure' : '');
+            $this->requestCookies[self::VISITOR_COOKIE] = $this->encrypter->sign($token, self::VISITOR_PURPOSE); // same token for later forms of this page
+        }
+        return $token;
+    }
+
+    /** whether the request carries the token of formToken(): the session's, or the visitor cookie's */
+    public function validFormToken(): bool
+    {
+        if ($this->validCsrf()) {
+            return true;
+        }
+        $sent = $this->input('_token');
+        $token = $this->visitorToken();
+        return $token !== null && is_string($sent) && hash_equals($token, $sent);
+    }
+
+    /** the token in the visitor cookie, when its signature is right */
+    private function visitorToken(): ?string
+    {
+        $cookie = $this->cookie(self::VISITOR_COOKIE);
+        $token = $cookie !== null ? $this->encrypter->unsign($cookie, self::VISITOR_PURPOSE) : null;
+        return $token !== null && preg_match('/^[a-f0-9]{64}$/', $token) ? $token : null;
     }
 
     /** the client address (behind a trusted proxy: Fly-Client-IP or the first X-Forwarded-For entry) */

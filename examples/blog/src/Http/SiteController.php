@@ -5,17 +5,19 @@ declare(strict_types=1);
 namespace Blog\Http;
 
 use Blog\Assets;
+use Blog\CommentMail;
 use Blog\Comments;
 use Blog\Feed;
 use Blog\Post;
 use Blog\Posts;
 use Blog\RateLimiter;
+use Blog\Search;
 use Blog\Uploads;
 use Blog\View;
 use Phpn\Http\HttpError;
 use Phpn\Http\Response;
 
-/** The public pages: posts, tags, search, comments, RSS and static files. */
+/** The public pages: posts, tags, search, comments, the RSS and Atom feeds and static files. */
 final class SiteController
 {
     public function __construct(
@@ -24,6 +26,7 @@ final class SiteController
         private RateLimiter $limiter,
         private Uploads $uploads,
         private View $view,
+        private CommentMail $mail,
     ) {
     }
 
@@ -47,11 +50,18 @@ final class SiteController
         ]);
     }
 
+    /** GET /search?q=: ranked results (FTS5, or LIKE), the words marked in the title and a snippet of the text */
     public function search(Context $c): Response
     {
         $q = trim(mb_substr((string)$c->input('q', ''), 0, 200));
         $page = $this->posts->search($q, $c->page(), $c->config->perPage);
-        return $this->view->page($c, 'search', ['title' => $q !== '' ? t('search.title', q: $q) : t('search.heading'), 'q' => $q, 'page' => $page]);
+        $words = Search::words($q);
+        return $this->view->page($c, 'search', [
+            'title' => $q !== '' ? t('search.title', q: $q) : t('search.heading'),
+            'q' => $q,
+            'page' => $page,
+            'words' => $words,
+        ]);
     }
 
     public function show(Context $c): Response
@@ -61,7 +71,10 @@ final class SiteController
         return $this->postPage($c, $post);
     }
 
-    /** POST /posts/{slug}/comments: validation errors show the form again with the input; too many -> 429 */
+    /**
+     * POST /posts/{slug}/comments: validation errors show the form again with the input; too many -> 429. With
+     * COMMENT_MODERATION (the default) the comment waits for approval, except from a signed-in admin.
+     */
     public function comment(Context $c): Response
     {
         $post = $this->posts->findBySlug($c->param('slug')) ?? throw new HttpError(t('error.not_found'), 404);
@@ -70,24 +83,51 @@ final class SiteController
             return Response::redirect("/posts/{$post->slug}#comments", 303); // the hidden honeypot field: a bot
         }
         try {
-            $this->comments->validate($input);
+            $data = $this->comments->validate($input);
         } catch (HttpError $e) {
             return $this->postPage($c, $post, $input, $e->errors(), 422);
         }
-        // only valid comments count towards the limit, so a typo does not lock anyone out
+        // only valid comments count towards the limit, so a typo does not lock anyone out; signed-in admins have none
+        $user = $c->user();
         $bucket = 'comment:' . $c->ip();
-        if (!$this->limiter->hit($bucket, $c->config->commentLimit, $c->config->commentWindow)) {
+        if ($user === null && !$this->limiter->hit($bucket, $c->config->commentLimit, $c->config->commentWindow)) {
             $wait = max(1, $this->limiter->retryAfter($bucket));
             return $this->postPage($c, $post, $input, ['body' => t('comment.too_fast', n: $wait)], 429)->header('Retry-After', (string)$wait);
         }
-        $id = $this->comments->add($post, $input, $c->ip());
+        $status = $c->config->commentModeration && $user === null ? Comments::PENDING : Comments::APPROVED;
+        $id = $this->comments->add($post, $data, $c->ip(), $status);
+        $this->mail->send($post, $id, $data, $status, $c->baseUrl(), $user['id'] ?? null);
+        if ($status === Comments::PENDING) {
+            return Response::redirect("/posts/{$post->slug}?comment=held#comment-form", 303);
+        }
         return Response::redirect("/posts/{$post->slug}#comment-$id", 303);
     }
 
+    /** GET /feed.xml: RSS 2.0 of the 20 newest posts */
     public function feed(Context $c): Response
     {
-        $xml = Feed::rss($c->config->title, $c->baseUrl(), $this->posts->latest(20));
-        return new Response($xml, 200, ['Content-Type' => 'application/rss+xml; charset=utf-8', 'Cache-Control' => 'public, max-age=300']);
+        return $this->feedResponse($c, 'rss', 'application/rss+xml');
+    }
+
+    /** GET /atom.xml: the same posts as an Atom 1.0 feed */
+    public function atom(Context $c): Response
+    {
+        return $this->feedResponse($c, 'atom', 'application/atom+xml');
+    }
+
+    /** the feed, with Last-Modified (the newest change of a listed post): readers that send If-Modified-Since get 304 */
+    private function feedResponse(Context $c, string $format, string $type): Response
+    {
+        $posts = $this->posts->latest(Feed::SIZE);
+        $updated = Feed::updated($posts);
+        $headers = ['Content-Type' => "$type; charset=utf-8", 'Cache-Control' => 'public, max-age=300',
+            'Last-Modified' => gmdate('D, d M Y H:i:s', $updated) . ' GMT'];
+        $since = $c->request->header('if-modified-since');
+        if ($since !== null && ($t = strtotime($since)) !== false && $t >= $updated) {
+            return new Response('', 304, $headers);
+        }
+        $xml = $format === 'atom' ? Feed::atom($c->config->title, $c->baseUrl(), $posts) : Feed::rss($c->config->title, $c->baseUrl(), $posts);
+        return new Response($xml, 200, $headers);
     }
 
     public function asset(Context $c): Response
@@ -135,6 +175,7 @@ final class SiteController
             'comments' => $this->comments->forPost($post->id),
             'old' => $old + ['author' => '', 'email' => '', 'body' => ''],
             'errors' => $errors,
+            'held' => !$errors && ($c->request->query['comment'] ?? '') === 'held',
         ], $status);
     }
 }

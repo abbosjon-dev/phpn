@@ -35,6 +35,7 @@ final class AdminController
             'title' => t('admin.title'),
             'page' => $this->posts->paginate($c->page(), 20, null, drafts: true),
             'comments' => $this->comments->recent(8),
+            'pending' => $this->comments->counts()[Comments::PENDING],
         ]);
     }
 
@@ -90,13 +91,61 @@ final class AdminController
         return Response::redirect('/admin', 303);
     }
 
+    /** GET /admin/comments?status=pending|approved|spam: the moderation queue (pending first) */
+    public function comments(Context $c): Response
+    {
+        $status = $this->status($c->input('status'));
+        return $this->view->page($c, 'admin/comments', [
+            'title' => t('moderation.title'),
+            'status' => $status,
+            'counts' => $this->comments->counts(),
+            'page' => $this->comments->moderation($status, $c->page(), 20),
+        ]);
+    }
+
+    public function approveComment(Context $c): Response
+    {
+        return $this->moderate($c, Comments::APPROVED, 'moderation.done_approved');
+    }
+
+    public function spamComment(Context $c): Response
+    {
+        return $this->moderate($c, Comments::SPAM, 'moderation.done_spam');
+    }
+
     public function deleteComment(Context $c): Response
     {
         if (!$this->comments->delete((int)$c->param('id'))) {
             throw new HttpError(t('error.not_found'), 404);
         }
         $c->session()?->flash(t('admin.comment_deleted'));
-        return Response::redirect('/admin#comments', 303);
+        return Response::redirect($this->back($c), 303);
+    }
+
+    private function moderate(Context $c, string $status, string $message): Response
+    {
+        $id = $c->param('id');
+        if (!ctype_digit($id) || !$this->comments->setStatus((int)$id, $status)) {
+            throw new HttpError(t('error.not_found'), 404);
+        }
+        $c->session()?->flash(t($message));
+        return Response::redirect($this->back($c), 303);
+    }
+
+    /** where a moderation form returns to: the moderation list it came from (its status and page), or /admin */
+    private function back(Context $c): string
+    {
+        $from = $c->input('back');
+        if ($from === 'admin') {
+            return '/admin#comments';
+        }
+        $page = (string)$c->input('page', '1');
+        return '/admin/comments?status=' . $this->status($from) . (ctype_digit($page) && $page !== '1' ? "&page=$page" : '');
+    }
+
+    private function status(mixed $value): string
+    {
+        return is_string($value) && in_array($value, Comments::STATUSES, true) ? $value : Comments::PENDING;
     }
 
     /** POST /admin/preview (from admin.js, with the X-CSRF-Token header): Markdown -> HTML for the live preview */
