@@ -338,6 +338,23 @@ $r = http('GET', '/posts/second-post');
 check('new post page: paragraphs, escaped', has($r['body'], '<p>Line one.</p>', '<p>Line &lt;two&gt;.</p>'));
 check('layout: RSS and Atom feeds announced', has($r['body'], '<link rel="alternate" type="application/rss+xml"', 'href="/feed.xml"',
     '<link rel="alternate" type="application/atom+xml"', 'href="/atom.xml"'));
+check('post page: description, canonical link, Open Graph, indexed', has($r['body'], '<meta name="description" content="Line one. Line &lt;two&gt;.">',
+    "<link rel=\"canonical\" href=\"http://127.0.0.1:$port/posts/second-post\">", '<meta property="og:type" content="article">',
+    '<meta property="og:title" content="Second post">', '<meta name="twitter:card" content="summary">') && !str_contains($r['body'], 'noindex'));
+check('admin pages: noindex', str_contains(http('GET', '/admin')['body'], '<meta name="robots" content="noindex, nofollow">'));
+$r = http('GET', '/robots.txt');
+check('/robots.txt: /admin disallowed, the sitemap named', $r['status'] === 200 && has($r['body'], "Disallow: /admin\n", "Sitemap: http://127.0.0.1:$port/sitemap.xml"));
+$r = http('GET', '/sitemap.xml');
+$prev = libxml_use_internal_errors(true);
+$smDoc = new DOMDocument();
+$smOk = $smDoc->loadXML($r['body'], LIBXML_NONET) && !libxml_get_errors();
+libxml_clear_errors();
+libxml_use_internal_errors($prev);
+$locs = $smOk ? array_map(static fn ($n) => $n->textContent, iterator_to_array($smDoc->getElementsByTagName('loc'))) : [];
+check('/sitemap.xml: well-formed, the home page and the posts with <lastmod>', $r['status'] === 200 && $smOk
+    && $smDoc->documentElement->namespaceURI === 'http://www.sitemaps.org/schemas/sitemap/0.9'
+    && $locs === ["http://127.0.0.1:$port/", "http://127.0.0.1:$port/posts/second-post", "http://127.0.0.1:$port/posts/hello-world"]
+    && $smDoc->getElementsByTagName('lastmod')->length === 3, substr($r['body'], 0, 800));
 foreach (['/feed.xml' => ['application/rss+xml', 'item', 'description'], '/atom.xml' => ['application/atom+xml', 'entry', 'content']] as $url => [$type, $tag, $field]) {
     $r = http('GET', $url);
     $prev = libxml_use_internal_errors(true);
@@ -370,7 +387,7 @@ check('logout', $r['status'] === 303 && !isset($jar['session']) && http('GET', '
 stopServer();
 
 [$code, $out] = phpn($dir, 'test');
-check('phpn test (tests/BlogTest.php)', $code === 0 && has($out, '4 passed, 0 failed'), $out);
+check('phpn test (tests/BlogTest.php)', $code === 0 && has($out, '5 passed, 0 failed'), $out);
 
 // ---- the tutorial: add tags
 $problems = applyEdits($dir, TUTORIAL_TAGS, $doc);
@@ -408,7 +425,7 @@ $r = http('GET', '/about?lang=uz');
 check('/about?lang=uz', has($r['body'], '<h1>Blog haqida</h1>'));
 stopServer();
 [$code, $out] = phpn($dir, 'test');
-check('phpn test after the tutorial', $code === 0 && has($out, '4 passed'), $out);
+check('phpn test after the tutorial', $code === 0 && has($out, '5 passed'), $out);
 
 // ---- docker (optional)
 if (in_array('--docker', $args, true)) {

@@ -19,6 +19,10 @@ starts it once without keeping a binary.
 
 Other commands: `./__APP_NAME__ help`.
 
+For search engines the blog serves `/sitemap.xml` (the home page and every published post, with the date of its
+last change) and `/robots.txt` (which keeps crawlers out of `/admin`); every page has a description, a canonical
+link and Open Graph tags for link previews, and the admin, the login and drafts are marked `noindex`.
+
 | Command | |
 |---|---|
 | `./__APP_NAME__` or `./__APP_NAME__ serve --port 9000` | migrate, create the first admin if there is none, serve |
@@ -43,13 +47,13 @@ phpn.json                 the project: namespace App => src/, templates compiled
 src/Cli.php               the commands (serve, migrate, user:create, key:generate, health)
 src/Config.php            settings from the environment / .env
 src/Database.php          SQLite through PDO
-src/Feed.php              the RSS 2.0 (/feed.xml) and Atom (/atom.xml) feeds of the 20 newest posts
+src/Feed.php              the RSS 2.0 (/feed.xml) and Atom (/atom.xml) feeds of the 20 newest posts, /sitemap.xml
 src/Migrator.php          the schema, one migration per change
 src/Post.php, Posts.php   a post; reading, validating and saving posts
 src/Users.php             admin accounts (password_hash)
 src/View.php, Assets.php  rendering templates; CSS and icons served from the binary
 src/Http/App.php          the routes, language, login guard, CSRF checks, error pages
-src/Http/*Controller.php  the pages: site, login, admin
+src/Http/*Controller.php  the pages: site (also /robots.txt), login, admin
 src/Http/Session.php      sessions in the database (the cookie signed with APP_KEY)
 src/Keys.php              the application key: required in production, generated in development
 templates/                layout.php, home.php, post.php, login.php, error.php, admin/posts.php, admin/form.php

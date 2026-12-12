@@ -123,7 +123,7 @@ What is where:
 | `src/Migrator.php` | the database schema, one migration per change |
 | `src/Post.php`, `src/Posts.php` | a post; loading, validating and saving posts |
 | `src/Http/App.php` | the routes, plus what every request goes through: language, login guard, CSRF check, error pages |
-| `src/Http/SiteController.php` | the public pages and the feeds (`/feed.xml`, `/atom.xml`: `src/Feed.php`); `AuthController` logs in and out, `AdminController` is the editor |
+| `src/Http/SiteController.php` | the public pages, the feeds (`/feed.xml`, `/atom.xml`) and the sitemap (`/sitemap.xml`; all three in `src/Feed.php`), `/robots.txt`; `AuthController` logs in and out, `AdminController` is the editor |
 | `templates/` | plain PHP templates: `layout.php` wraps every page |
 | `public/style.css` | the look; served from inside the binary |
 | `lang/en.json`, `lang/uz.json` | every text of the site, per language (`?lang=uz` switches) |
@@ -190,8 +190,9 @@ tests/BlogTest.php
   ✓ the admin needs a login
   ✓ log in, write a post, see it on the home page
   ✓ slugs come from the title
+  ✓ sitemap, robots.txt and the meta tags of a post
 
-Tests: 4 passed, 0 failed (2.4s)
+Tests: 5 passed, 0 failed (2.5s)
 ```
 
 ## 4. Add a field: tags

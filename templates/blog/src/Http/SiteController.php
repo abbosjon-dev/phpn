@@ -11,7 +11,7 @@ use App\View;
 use Phpn\Http\HttpError;
 use Phpn\Http\Response;
 
-/** The public pages, the RSS and Atom feeds, static files and the health check. */
+/** The public pages, the RSS and Atom feeds, the sitemap and robots.txt, static files and the health check. */
 final class SiteController
 {
     public function __construct(private Posts $posts, private View $view)
@@ -20,7 +20,7 @@ final class SiteController
 
     public function home(Context $c): Response
     {
-        return $this->view->page($c, 'home', ['posts' => $this->posts->latest()]);
+        return $this->view->page($c, 'home', ['posts' => $this->posts->latest(), 'canonical' => '/']);
     }
 
     public function show(Context $c): Response
@@ -28,7 +28,9 @@ final class SiteController
         // a signed-in admin also sees drafts (the editor's "View" link)
         $post = $this->posts->findBySlug($c->param('slug'), drafts: $c->user() !== null)
             ?? throw new HttpError(t('error.not_found'), 404);
-        return $this->view->page($c, 'post', ['title' => $post->title, 'post' => $post]);
+        return $this->view->page($c, 'post', ['title' => $post->title, 'post' => $post,
+            // for search engines and link previews (templates/layout.php); drafts are not indexed
+            'description' => $post->excerpt(160), 'canonical' => "/posts/{$post->slug}", 'type' => 'article', 'noindex' => !$post->published]);
     }
 
     /** /feed.xml: RSS 2.0 of the 20 newest posts */
@@ -43,6 +45,19 @@ final class SiteController
     {
         $xml = Feed::atom($c->config->title, $c->baseUrl(), $this->posts->latest(20));
         return new Response($xml, 200, ['Content-Type' => 'application/atom+xml; charset=utf-8']);
+    }
+
+    /** /sitemap.xml: the home page and every published post, for search engines */
+    public function sitemap(Context $c): Response
+    {
+        $xml = Feed::sitemap($c->baseUrl(), $this->posts->latest(50000));
+        return new Response($xml, 200, ['Content-Type' => 'application/xml; charset=utf-8']);
+    }
+
+    /** /robots.txt: keep crawlers out of the admin, point them to the sitemap */
+    public function robots(Context $c): Response
+    {
+        return Response::text("User-agent: *\nDisallow: /admin\nDisallow: /login\n\nSitemap: {$c->baseUrl()}/sitemap.xml\n");
     }
 
     public function asset(Context $c): Response

@@ -6,6 +6,10 @@
  * @var App\Http\Context $c
  * @var string $content
  * @var ?string $title
+ * @var string $description
+ * @var ?string $canonical the page's absolute URL (search engines, link previews)
+ * @var string $type Open Graph type: website or article
+ * @var bool $noindex keep the page out of search engines
  * @var ?string $flash
  * @var string $siteTitle
  */
@@ -19,6 +23,19 @@ $locales = App\Http\App::locales();
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title><?= $this->e($title !== null ? "$title · $siteTitle" : $siteTitle) ?></title>
+<meta name="description" content="<?= $this->e($description) ?>">
+<?php if ($noindex): ?>
+<meta name="robots" content="noindex, nofollow">
+<?php endif ?>
+<?php if ($canonical !== null): ?>
+<link rel="canonical" href="<?= $this->e($canonical) ?>">
+<meta property="og:url" content="<?= $this->e($canonical) ?>">
+<?php endif ?>
+<meta property="og:site_name" content="<?= $this->e($siteTitle) ?>">
+<meta property="og:type" content="<?= $this->e($type) ?>">
+<meta property="og:title" content="<?= $this->e($title ?? $siteTitle) ?>">
+<meta property="og:description" content="<?= $this->e($description) ?>">
+<meta name="twitter:card" content="summary">
 <link rel="stylesheet" href="<?= $this->asset('style.css') ?>">
 <link rel="icon" href="<?= $this->asset('favicon.svg') ?>" type="image/svg+xml">
 <link rel="alternate" type="application/rss+xml" title="<?= $this->e($siteTitle) ?>" href="/feed.xml">

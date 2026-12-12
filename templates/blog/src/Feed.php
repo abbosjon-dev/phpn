@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace App;
 
 /**
- * The feeds of the newest posts for feed readers: RSS 2.0 (/feed.xml) and Atom (/atom.xml). Links are absolute and
- * every text is XML-escaped (characters XML does not allow are dropped), so any post keeps the feed well-formed.
+ * The feeds of the newest posts for feed readers: RSS 2.0 (/feed.xml) and Atom (/atom.xml), and the sitemap for
+ * search engines (/sitemap.xml). Links are absolute and every text is XML-escaped (characters XML does not allow
+ * are dropped), so any post keeps the XML well-formed.
  */
 final class Feed
 {
@@ -47,6 +48,22 @@ final class Feed
                 . "    <content type=\"html\">{$x(self::html($post->body))}</content>\n  </entry>\n";
         }
         return $out . "</feed>\n";
+    }
+
+    /**
+     * The sitemap (sitemaps.org 0.9): the home page and every published post, with the date of its last change.
+     * @param list<Post> $posts
+     */
+    public static function sitemap(string $baseUrl, array $posts): string
+    {
+        $x = self::escape(...);
+        $date = static fn (int $t): string => gmdate('Y-m-d\TH:i:s\Z', $t);
+        $out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
+            . "  <url><loc>{$x($baseUrl)}/</loc><lastmod>{$date(self::updated($posts))}</lastmod></url>\n";
+        foreach ($posts as $post) {
+            $out .= "  <url><loc>{$x("$baseUrl/posts/{$post->slug}")}</loc><lastmod>{$date(self::time($post->updatedAt))}</lastmod></url>\n";
+        }
+        return $out . "</urlset>\n";
     }
 
     /** the newest change of the posts (Unix time) */

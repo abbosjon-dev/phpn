@@ -17,7 +17,11 @@ final class View
     {
     }
 
-    /** a full HTML page: templates/$template.php inside templates/layout.php */
+    /**
+     * A full HTML page: templates/$template.php inside templates/layout.php. For search engines and link previews,
+     * $data may also hold description, canonical (a path), type (website or article) and noindex; the admin, the
+     * login and error pages are never indexed.
+     */
     public function page(Context $c, string $template, array $data = [], int $status = 200): Response
     {
         $data['c'] = $c;
@@ -26,6 +30,10 @@ final class View
             'c' => $c,
             'content' => $content,
             'title' => $data['title'] ?? null,
+            'description' => $data['description'] ?? t('home.tagline'),
+            'canonical' => isset($data['canonical']) ? $c->baseUrl() . $data['canonical'] : null,
+            'type' => $data['type'] ?? 'website',
+            'noindex' => ($data['noindex'] ?? false) || str_starts_with($template, 'admin/') || $template === 'login' || $status >= 400,
             'flash' => $c->session()?->takeFlash(),
             'siteTitle' => $this->config->title,
         ]);
