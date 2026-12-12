@@ -2530,7 +2530,14 @@ Value phpn_new_own(PClass *c) {
 void phpn_gc_register_finalizer(PObj *o) {
     if (n_final == cap_final) { cap_final = cap_final ? cap_final * 2 : 64; finalizable = xrealloc(finalizable, cap_final * sizeof(PObj *)); }
     finalizable[n_final++] = o;
-    if (n_final * 2 + 16 > fin_set_cap) fin_set_rebuild(); else fin_set_put(o);
+    if (n_final * 2 + 16 > fin_set_cap) {
+        n_final--; /* (fin_compact() keeps what fin_set has: o is not in it yet) */
+        fin_set_rebuild();
+        finalizable[n_final++] = o;
+        if (n_final * 2 + 16 > fin_set_cap) fin_set_rebuild(); else fin_set_put(o);
+    } else {
+        fin_set_put(o);
+    }
     if (o->cls->flags & CLS_EAGER_DTOR) {
         phpn_eager_live++;
         cand_add(o, new_owned ? phpn_depth : phpn_depth + 1); /* passed to a call, the callee's return may drop it */

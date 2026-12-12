@@ -1314,6 +1314,42 @@ void phpn_unset_dim(Value *base, Value key) {
     phpn_dtor_drop(old, true);
 }
 
+/* owning array variables (src/Compiler/OwnVars.php): each object in the array is the only reference to it */
+void phpn_own_release_arr(Value v) {
+    if (v.t != T_ARRAY || v.a->rc != 1) { phpn_dtor_drop(v, true); return; }
+    PArr *a = v.a;
+    for (uint32_t i = 0; i < a->used; i++) /* (PHP destroys an array's elements in order) */
+        if (a->e[i].key.t != T_UNDEF && a->e[i].val.t == T_OBJECT) phpn_own_release(a->e[i].val);
+}
+Value phpn_own_assign_arr(Value *dst, Value v) {
+    Value old = *dst;
+    *dst = v;
+    phpn_own_release_arr(old);
+    return v;
+}
+Value phpn_own_dim_set(Value *base, Value key, Value v) {
+    if (base->t != T_ARRAY) return phpn_dim_assign(base, key, v);
+    Value *p = phpn_dim_w(base, key);
+    Value old = *p;
+    *p = v;
+    phpn_own_release(old);
+    return v;
+}
+Value phpn_own_dim_append(Value *base, Value v) {
+    if (base->t != T_ARRAY) return phpn_dim_append_assign(base, v);
+    *phpn_dim_append_w(base) = v;
+    return v;
+}
+void phpn_own_unset_dim(Value *base, Value key) {
+    if (base->t != T_ARRAY) { phpn_unset_dim(base, key); return; }
+    phpn_sep(base);
+    key = phpn_key_norm(key);
+    Value *p = phpn_arr_lookup(base->a, key);
+    Value old = p ? *p : PHPN_NULL;
+    phpn_arr_del(base->a, key);
+    phpn_own_release(old);
+}
+
 /* phpn_assign() over an array, object or closure while objects with __destruct exist: the old value is dropped */
 Value phpn_assign_drop(Value *dst, Value v) {
     Value old = *dst;

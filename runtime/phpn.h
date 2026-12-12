@@ -207,6 +207,11 @@ void phpn_discard_slow(Value v);
 void phpn_new_discard(PClass *c, int argc, Value *argv); /* `new X(...);` */
 /* owning variables (src/Compiler/OwnVars.php): the old value an owning variable held the only reference to */
 void phpn_own_release(Value v);
+void phpn_own_release_arr(Value v); /* the objects of an owning array variable */
+Value phpn_own_assign_arr(Value *dst, Value v);
+Value phpn_own_dim_set(Value *base, Value key, Value v);
+Value phpn_own_dim_append(Value *base, Value v);
+void phpn_own_unset_dim(Value *base, Value key);
 Value phpn_new_own(PClass *c); /* phpn_new() of `$x = new C(...)` (C's constructor keeps no $this) */
 void phpn_new_release(PClass *c, int argc, Value *argv); /* `new X(...);` (a constructor that keeps no $this) */
 /* holds no array, object or closure (nothing a __destruct check could destruct) */

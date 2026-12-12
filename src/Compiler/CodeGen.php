@@ -32,6 +32,8 @@ final class Scope
     public bool $isGenerator = false;
     /** owning variables (OwnVars): name => C flag */
     public array $owned = [];
+    /** the owning variables that are arrays of owned objects: name => true */
+    public array $ownedArr = [];
     /** function &gen(): its yields give references */
     public bool $genByRef = false;
     /** type inference: typed locals (name => 'i'|'f'|'n') and the analyzer */
@@ -2254,6 +2256,8 @@ final class CodeGen
                         $this->emit($this->ownUnset($t->name));
                     } elseif ($t instanceof A\Variable) {
                         $this->emit('phpn_assign(' . $this->var($t->name, 'ptr') . ', PHPN_NULL);');
+                    } elseif ($t instanceof A\Index && $t->key !== null && $t->base instanceof A\Variable && isset($this->scope->ownedArr[$t->base->name])) {
+                        $this->emit($this->ownUnsetDim($t));
                     } elseif ($t instanceof A\Index && $t->key !== null) {
                         $b = $t->base;
                         if ($b instanceof A\Index && $b->key !== null && $this->pureLval($b)) {
@@ -3816,6 +3820,10 @@ final class CodeGen
     {
         if ($a->op === null && $a->target instanceof A\Variable && isset($this->scope->owned[$a->target->name])) {
             return $this->ownAssign($a->target->name, $a->value);
+        }
+        if ($a->op === null && $a->target instanceof A\Index && $a->target->base instanceof A\Variable
+            && isset($this->scope->ownedArr[$a->target->base->name])) {
+            return $this->ownDimAssign($a->target, $a->value);
         }
         if ($a->op === null) {
             if ($a->target instanceof A\ArrayLit) {
