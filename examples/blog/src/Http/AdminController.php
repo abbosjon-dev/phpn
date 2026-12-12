@@ -11,8 +11,10 @@ use Blog\Drafts;
 use Blog\Markdown;
 use Blog\Post;
 use Blog\Posts;
+use Blog\Stats;
 use Blog\Uploads;
 use Blog\View;
+use Blog\Views;
 use Phpn\Http\HttpError;
 use Phpn\Http\Response;
 
@@ -29,6 +31,8 @@ final class AdminController
         private Drafts $drafts,
         private View $view,
         private Authors $authors,
+        private Stats $stats,
+        private Views $views,
     ) {
     }
 
@@ -44,29 +48,44 @@ final class AdminController
 
     public function create(Context $c): Response
     {
-        return $this->editor($c, null, ['title' => '', 'slug' => '', 'tags' => '', 'body' => '', 'published' => false]);
+        return $this->editor($c, null, ['title' => '', 'slug' => '', 'tags' => '', 'body' => '', 'status' => Posts::DRAFT, 'publish_at' => '']);
     }
 
+    /**
+     * POST /admin/posts (form or multipart/form-data with a `cover` image): validation errors show the form again
+     * (422; 413 / 422 for a cover image that is too large or not an image).
+     */
     public function store(Context $c): Response
     {
         $input = $this->input($c);
         $userId = $this->userId($c);
         try {
+            $cover = $this->storeCover($c, null, $userId);
+        } catch (HttpError $e) {
+            return $this->form($c, null, $input, ['cover' => $e->getMessage()], $e->getCode());
+        }
+        try {
             $post = $this->posts->create($input, $userId);
         } catch (HttpError $e) {
-            return $this->form($c, null, $input, $e->errors(), 422);
+            if ($cover !== null) {
+                $this->uploads->delete($cover); // nothing saved: not the picture either
+            }
+            return $this->form($c, null, $input, $e->errors() + ($cover !== null ? ['cover' => t('cover.again')] : []), 422);
         }
         $this->uploads->attach($post->id, $post->body, $userId);
+        if ($cover !== null) {
+            $this->uploads->assign($cover, $post->id);
+            $this->posts->setCover($post, $cover);
+        }
         $this->drafts->delete($userId, Drafts::key(null));
-        $c->session()?->flash(t($post->published ? 'admin.published' : 'admin.saved', title: $post->title));
+        $c->session()?->flash($this->savedMessage($post));
         return Response::redirect("/admin/posts/{$post->id}/edit", 303);
     }
 
     public function edit(Context $c): Response
     {
         $post = $this->post($c);
-        return $this->editor($c, $post, ['title' => $post->title, 'slug' => $post->slug, 'tags' => $post->tagNames(),
-            'body' => $post->body, 'published' => $post->published]);
+        return $this->editor($c, $post, self::values($post));
     }
 
     public function update(Context $c): Response
@@ -74,14 +93,71 @@ final class AdminController
         $post = $this->post($c);
         $input = $this->input($c);
         try {
+            $cover = $this->storeCover($c, $post->id, $this->userId($c));
+        } catch (HttpError $e) {
+            return $this->form($c, $post, $input, ['cover' => $e->getMessage()], $e->getCode());
+        }
+        try {
             $post = $this->posts->update($post, $input);
         } catch (HttpError $e) {
-            return $this->form($c, $post, $input, $e->errors(), 422);
+            if ($cover !== null) {
+                $this->uploads->delete($cover);
+            }
+            return $this->form($c, $post, $input, $e->errors() + ($cover !== null ? ['cover' => t('cover.again')] : []), 422);
         }
         $this->uploads->attach($post->id, $post->body, $this->userId($c));
+        if ($cover !== null || $c->input('remove_cover') !== null) {
+            $old = $this->posts->setCover($post, $cover);
+            if ($old !== null && $old !== $cover && !str_contains($post->body, "/uploads/$old")) {
+                $this->uploads->delete($old); // the replaced picture, unless the text shows it too
+            }
+        }
         $this->drafts->delete($this->userId($c), Drafts::key($post->id));
-        $c->session()?->flash(t('admin.saved', title: $post->title));
+        $c->session()?->flash($this->savedMessage($post));
         return Response::redirect("/admin/posts/{$post->id}/edit", 303);
+    }
+
+    /**
+     * GET /admin/stats: posts per status, comments waiting, the most read posts, the scheduled posts and the
+     * comments a day of the last 30 days as a chart.
+     */
+    public function stats(Context $c): Response
+    {
+        $this->views->flush(); // this process's counted views first
+        return $this->view->page($c, 'admin/stats', [
+            'title' => t('stats.title'),
+            'posts' => $this->posts->statusCounts(),
+            'comments' => $this->comments->counts(),
+            'top' => $this->posts->mostViewed(10),
+            'upcoming' => $this->posts->upcoming(10),
+            'days' => $this->stats->commentsPerDay(30),
+        ]);
+    }
+
+    /** the cover image of the form (the `cover` file), stored; null when none was sent */
+    private function storeCover(Context $c, ?int $postId, ?int $userId): ?string
+    {
+        $file = $c->file('cover');
+        if ($file === null || ($file['data'] === '' && $file['name'] === '')) {
+            return null;
+        }
+        return $this->uploads->store($file, $postId, $userId)['name'];
+    }
+
+    private function savedMessage(Post $post): string
+    {
+        return match ($post->status) {
+            Posts::PUBLISHED => t('admin.published', title: $post->title),
+            Posts::SCHEDULED => t('admin.scheduled', title: $post->title, time: substr((string)$post->publishAt, 0, 16) . ' UTC'),
+            default => t('admin.saved', title: $post->title),
+        };
+    }
+
+    /** the editor's values of a saved post */
+    private static function values(Post $post): array
+    {
+        return ['title' => $post->title, 'slug' => $post->slug, 'tags' => $post->tagNames(), 'body' => $post->body,
+            'status' => $post->status, 'publish_at' => $post->publishAt !== null ? str_replace(' ', 'T', substr($post->publishAt, 0, 16)) : ''];
     }
 
     public function destroy(Context $c): Response
@@ -294,7 +370,7 @@ final class AdminController
         $restored = false;
         if ($draft !== null && ($c->request->query['draft'] ?? '') === 'restore') {
             $values = ['title' => $draft['title'], 'slug' => $draft['slug'], 'tags' => $draft['tags'], 'body' => $draft['body'],
-                'published' => $draft['published']];
+                'status' => $draft['status'], 'publish_at' => $draft['publish_at']];
             $restored = true;
         }
         return $this->form($c, $post, $values, [], 200, $draft, $restored);
@@ -306,14 +382,18 @@ final class AdminController
         return (ctype_digit($id) ? $this->posts->find((int)$id) : null) ?? throw new HttpError(t('error.not_found'), 404);
     }
 
+    /** the editor's fields; `status` (draft, scheduled, published), or the older `published` checkbox without it */
     private function input(Context $c): array
     {
+        $status = $c->input('status');
+        $published = $c->input('published') !== null;
         return [
             'title' => (string)$c->input('title', ''),
             'slug' => (string)$c->input('slug', ''),
             'tags' => (string)$c->input('tags', ''),
             'body' => (string)$c->input('body', ''),
-            'published' => $c->input('published') !== null,
+            'status' => is_string($status) && $status !== '' ? $status : ($published ? Posts::PUBLISHED : Posts::DRAFT),
+            'publish_at' => (string)$c->input('publish_at', ''),
         ];
     }
 
@@ -325,7 +405,7 @@ final class AdminController
             'values' => $values,
             'errors' => $errors,
             'preview' => Markdown::toHtml((string)$values['body']),
-            'images' => $post !== null ? $this->uploads->forPost($post->id) : [],
+            'images' => $post !== null ? array_values(array_filter($this->uploads->forPost($post->id), static fn (array $i): bool => $i['name'] !== $post->cover)) : [],
             'maxUpload' => $this->uploads->maxBytes(),
             'draft' => $draft,
             'restored' => $restored,

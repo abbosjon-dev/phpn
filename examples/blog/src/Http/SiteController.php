@@ -18,6 +18,7 @@ use Blog\RateLimiter;
 use Blog\Search;
 use Blog\Uploads;
 use Blog\View;
+use Blog\Views;
 use Phpn\Http\HttpError;
 use Phpn\Http\Response;
 
@@ -36,6 +37,7 @@ final class SiteController
         private View $view,
         private CommentMail $mail,
         private Authors $authors,
+        private Views $views,
     ) {
     }
 
@@ -150,7 +152,23 @@ final class SiteController
             $query = $c->request->query ? '?' . http_build_query($c->request->query) : '';
             return Response::redirect('/posts/' . rawurlencode($new) . $query, 301);
         }
+        // a read by a person: not a bot, a prefetch or a signed-in editor (the author reading the post)
+        if ($post->published && $c->request->method === 'GET' && $c->user() === null
+            && !Views::isBot((string)$c->request->header('user-agent', ''), $c->request->header('sec-purpose') ?? $c->request->header('purpose'))) {
+            $this->views->record($post->id, $c->ip() . '|' . $c->request->header('user-agent', ''));
+        }
         return $this->postPage($c, $post);
+    }
+
+    /**
+     * GET /admin/posts/{id}/preview: the post as readers will see it, drafts and scheduled posts included, with a
+     * banner; only for signed-in editors (App guards /admin), never indexed and not counted as a view.
+     */
+    public function preview(Context $c): Response
+    {
+        $id = $c->param('id');
+        $post = (ctype_digit($id) ? $this->posts->find((int)$id) : null) ?? throw new HttpError(t('error.not_found'), 404);
+        return $this->postPage($c, $post, preview: true);
     }
 
     /**
@@ -295,12 +313,13 @@ final class SiteController
         return $page > 1 ? "$path?page=$page" : $path;
     }
 
-    private function postPage(Context $c, Post $post, array $old = [], array $errors = [], int $status = 200): Response
+    private function postPage(Context $c, Post $post, array $old = [], array $errors = [], int $status = 200, bool $preview = false): Response
     {
         $html = $post->html();
         $base = $c->baseUrl();
         $url = $base . '/posts/' . rawurlencode($post->slug);
-        $image = $this->uploads->firstImage($html);
+        // the link preview picture: the cover image, or the first image of the text
+        $image = $post->coverImage(1200) ?? $this->uploads->firstImage($html);
         $description = $post->excerpt(160);
         $ld = ['@context' => 'https://schema.org', '@type' => 'BlogPosting', 'headline' => mb_substr($post->title, 0, 110),
             'description' => $description, 'url' => $url, 'mainEntityOfPage' => ['@type' => 'WebPage', '@id' => $url],
@@ -320,7 +339,7 @@ final class SiteController
             'seo' => [
                 'canonical' => '/posts/' . rawurlencode($post->slug),
                 'type' => 'article',
-                'noindex' => !$post->published,
+                'noindex' => !$post->published || $preview,
                 'image' => $image !== null ? $image + ['alt' => $post->title] : null,
                 'article' => ['published' => Post::iso($post->date()), 'modified' => Post::iso($post->modified()),
                     'author' => $post->authorSlug !== null ? $base . '/authors/' . rawurlencode($post->authorSlug) : null, 'tags' => array_column($post->tags, 'name')],
@@ -332,6 +351,7 @@ final class SiteController
             'old' => $old + ['author' => '', 'email' => '', 'body' => ''],
             'errors' => $errors,
             'held' => !$errors && ($c->request->query['comment'] ?? '') === 'held',
+            'preview' => $preview,
         ], $status);
     }
 }

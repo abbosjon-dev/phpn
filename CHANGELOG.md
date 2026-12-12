@@ -8,6 +8,15 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Added
 
+- Blog example: cover images (multipart editor field, checked by their bytes, random names, resized copies with
+  `srcset`, deleted with the post), post status draft / scheduled / published with `publish_at` (scheduled posts go
+  live on the first request after their time, no cron job; unpublished posts stay out of every public page, feed,
+  sitemap, search, tag and author page), a draft preview at `/admin/posts/{id}/preview`, a view counter (bots,
+  prefetches and signed-in users not counted; batched writes, `VIEW_FLUSH_SECONDS`) and an admin statistics page
+  (`/admin/stats`: posts per status, comments waiting, most-read posts, comments per day for 30 days as a
+  server-drawn SVG chart). Migrations `014`–`016` for SQLite and PostgreSQL; English and Uzbek texts.
+- `phpn new blog` starter: draft / scheduled / published posts with a publish time checked on each request, a preview
+  link, a view counter and `/admin/stats` (migrations `004_post_status_and_schedule`, `005_post_views`).
 - PHP conformance, fourth round ([results](docs/language/conformance.md#fourth-round-processes-streams-mbstring-csv)):
   - `proc_open()` with pipes, files, `cwd`, `env`, the array command form, `proc_get_status()`, `proc_close()`,
     `proc_terminate()` (POSIX and Windows; the web target reports that processes are not supported);

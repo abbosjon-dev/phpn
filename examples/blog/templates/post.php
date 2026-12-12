@@ -8,13 +8,22 @@
  * @var array{author: string, email: string, body: string} $old
  * @var array<string, string> $errors
  * @var bool $held a comment was just sent and waits for moderation
+ * @var bool $preview shown at /admin/posts/{id}/preview
  */
+$cover = $post->coverImage(1200);
 $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid="true" aria-describedby="err-' . $field . '"' : '';
 ?>
+<?php if (!$post->published || $preview): ?>
+  <div class="preview-banner" role="note">
+    <strong><?= t('preview.heading') ?></strong>
+    <?= $this->e($post->scheduled() ? t('preview.scheduled', time: substr((string)$post->publishAt, 0, 16) . ' UTC') : ($post->published ? t('preview.published') : t('preview.draft'))) ?>
+    <a href="/admin/posts/<?= $post->id ?>/edit"><?= t('preview.edit') ?></a>
+  </div>
+<?php endif ?>
 <article class="post">
   <header>
     <p class="back"><a href="/">← <?= t('post.back') ?></a></p>
-    <h1><?= $this->e($post->title) ?><?php if (!$post->published): ?> <span class="badge draft"><?= t('post.draft') ?></span><?php endif ?></h1>
+    <h1><?= $this->e($post->title) ?><?php if ($post->scheduled()): ?> <span class="badge scheduled"><?= t('status.scheduled') ?></span><?php elseif (!$post->published): ?> <span class="badge draft"><?= t('post.draft') ?></span><?php endif ?></h1>
     <p class="meta">
       <time datetime="<?= Blog\Post::iso($post->date()) ?>"><?= $this->date($post->date()) ?></time>
       <?php if ($post->author !== null): ?> · <?= t('post.by_html', name: $post->authorSlug !== null
@@ -23,6 +32,12 @@ $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid
       <?php if ($c->user() !== null): ?> · <a href="/admin/posts/<?= $post->id ?>/edit"><?= t('admin.edit') ?></a><?php endif ?>
     </p>
   </header>
+  <?php if ($cover !== null): ?>
+    <figure class="cover">
+      <img src="<?= $this->e($cover['url']) ?>" srcset="<?= $this->e($post->coverSrcset()) ?>" sizes="(max-width: 760px) calc(100vw - 40px), 720px"
+        width="<?= $post->coverWidth ?>" height="<?= $post->coverHeight ?>" alt="" fetchpriority="high">
+    </figure>
+  <?php endif ?>
   <div class="prose">
     <?= $body /* Markdown output is escaped by the renderer */ ?>
   </div>
@@ -33,6 +48,7 @@ $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid
   </p>
 </article>
 
+<?php if ($post->published): ?>
 <section class="comments" id="comments">
   <h2><?= t('comment.heading') ?> <small><?= count($comments) ?></small></h2>
   <?php foreach ($comments as $comment): ?>
@@ -73,3 +89,4 @@ $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid
     <button><?= t('comment.submit') ?></button>
   </form>
 </section>
+<?php endif ?>

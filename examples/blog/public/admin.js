@@ -122,13 +122,42 @@ if (uploadForm) {
   }
 }
 
+// Status and schedule: the time field matters only for "Scheduled"; under it, the time in the reader's own zone
+// (the server stores and shows UTC).
+const publishAt = document.querySelector('input[name=publish_at]');
+if (publishAt) {
+  const hint = document.getElementById('publish-at-local');
+  const radios = [...document.querySelectorAll('input[name=status]')];
+  const update = () => {
+    const scheduled = radios.some((r) => r.checked && r.value === 'scheduled');
+    publishAt.closest('label').classList.toggle('muted', !scheduled);
+    publishAt.required = scheduled;
+    if (publishAt.value) {
+      const local = new Date(publishAt.value + ':00Z');
+      if (!Number.isNaN(local.getTime())) {
+        hint.textContent = publishAt.dataset.local.replace('{time}', local.toLocaleString(document.documentElement.lang,
+          { dateStyle: 'medium', timeStyle: 'short' }));
+      }
+    }
+  };
+  radios.forEach((r) => r.addEventListener('change', update));
+  publishAt.addEventListener('input', () => {
+    if (publishAt.value) {
+      radios.forEach((r) => { r.checked = r.value === 'scheduled'; });
+    }
+    update();
+  });
+  update();
+}
+
 // Autosave: every 5 seconds (when something changed) and when a field loses focus, the editor's fields go to
 // /admin/drafts. Saving the form itself is untouched: without JavaScript it posts as always.
 const editor = document.querySelector('form[data-autosave]');
 if (editor) {
   const indicator = document.getElementById('autosave');
   const token = editor.querySelector('input[name=_token]').value;
-  const snapshot = () => new URLSearchParams(new FormData(editor)).toString();
+  // the text fields only: the cover image goes with the form itself
+  const snapshot = () => new URLSearchParams([...new FormData(editor)].filter(([, value]) => typeof value === 'string')).toString();
   let saved = snapshot();
   let busy = false;
   let stopped = false;

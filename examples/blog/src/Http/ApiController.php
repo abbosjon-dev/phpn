@@ -8,6 +8,7 @@ use Blog\Comments;
 use Blog\Database;
 use Blog\Post;
 use Blog\Posts;
+use Blog\Uploads;
 use Phpn\Http\HttpError;
 use Phpn\Http\Response;
 
@@ -18,6 +19,7 @@ use Phpn\Http\Response;
  *   GET    /api/posts?page=1&per_page=10&tag=php&q=search
  *   GET    /api/posts/{slug}
  *   POST   /api/posts            {"title", "body", "tags": ["a", "b"], "published": true, "slug"?}
+ *                                 or "status": "draft" | "scheduled" | "published", with "publish_at" (UTC) for scheduled
  *   PUT    /api/posts/{slug}     the fields to change (PATCH too)
  *   DELETE /api/posts/{slug}
  */
@@ -25,7 +27,7 @@ final class ApiController
 {
     public const VERSION = '1.0.0';
 
-    public function __construct(private Database $db, private Posts $posts, private Comments $comments)
+    public function __construct(private Database $db, private Posts $posts, private Comments $comments, private Uploads $uploads)
     {
     }
 
@@ -80,6 +82,7 @@ final class ApiController
     {
         $this->requireToken($c);
         $post = $this->posts->findBySlug($c->param('slug'), true) ?? throw new HttpError('Post not found', 404);
+        $this->uploads->deleteForPost($post->id); // its images (and cover) too
         $this->posts->delete($post);
         return new Response('', 204, []);
     }
@@ -104,6 +107,6 @@ final class ApiController
         if (!is_array($data)) {
             throw new HttpError('Expected a JSON object', 400);
         }
-        return array_intersect_key($data, array_flip(['title', 'slug', 'body', 'tags', 'published']));
+        return array_intersect_key($data, array_flip(['title', 'slug', 'body', 'tags', 'published', 'status', 'publish_at']));
     }
 }

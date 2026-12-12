@@ -168,7 +168,7 @@ function csrf(string $html): string
  * after / new]. The inserted text is what the tutorial shows; check that the tutorial still shows it.
  */
 const TUTORIAL_TAGS = [
-    ['src/Migrator.php', "            )'),\n        ];", "            '004_add_tags_to_posts' => static fn (Database \$db) => \$db->pdo->exec(\n                \"ALTER TABLE posts ADD COLUMN tags VARCHAR(200) NOT NULL DEFAULT ''\"\n            ),\n", 'before-last-line'],
+    ['src/Migrator.php', "            ),\n        ];", "            '006_add_tags_to_posts' => static fn (Database \$db) => \$db->pdo->exec(\n                \"ALTER TABLE posts ADD COLUMN tags VARCHAR(200) NOT NULL DEFAULT ''\"\n            ),\n", 'before-last-line'],
     ['src/Post.php', "        public string \$updatedAt,\n", "        public string \$tags = '',\n", 'after'],
     ['src/Post.php', "            updatedAt: (string)\$row['updated_at'],\n", "            tags: (string)\$row['tags'],\n", 'after'],
     ['src/Post.php', "    /** the first \$length characters", "    /** \"php, docker\" -> ['php', 'docker'] */\n    public function tagList(): array\n    {\n        return array_values(array_filter(array_map('trim', explode(',', \$this->tags))));\n    }\n\n", 'before'],
@@ -280,7 +280,7 @@ check('APP_ENV=production without APP_KEY: refuses to start', $code === 1 && has
 check('./myblog key:generate --show', $code === 0 && preg_match('~^base64:[A-Za-z0-9+/]{43}=$~', trim($out)) === 1 && trim($out) !== ($km[1] ?? ''), $out);
 $log = startServer("$dir/myblog", $dir, ['ADMIN_PASSWORD' => '']);
 check('./myblog: migrates, creates the admin (generated password), listens', $log !== null
-    && has($log, 'Migrated: 001_create_users, 002_create_posts, 003_create_sessions', 'Admin account: admin@example.com / password: ', 'Listening on http://127.0.0.1:'), (string)$log);
+    && has($log, 'Migrated: 001_create_users, 002_create_posts, 003_create_sessions, 004_post_status_and_schedule, 005_post_views', 'Admin account: admin@example.com / password: ', 'Listening on http://127.0.0.1:'), (string)$log);
 $password = preg_match('/password: (\S+)/', (string)$log, $m) ? $m[1] : '';
 
 $r = http('GET', '/');
@@ -378,6 +378,32 @@ $r = http('GET', '/');
 check('a draft is not on the home page', $r['status'] === 200 && !str_contains($r['body'], 'href="/posts/second-post"'));
 $r = http('GET', '/posts/second-post');
 check('...but the admin sees it, marked as a draft', $r['status'] === 200 && has($r['body'], 'Second post, edited', 'badge draft'));
+$r = http('GET', "/admin/posts/$id/preview");
+check('draft preview (signed in): a banner, not indexed', $r['status'] === 200 && has($r['body'], 'this draft is only visible to signed-in users', 'noindex'));
+$r = http('POST', "/admin/posts/$id", ['_token' => $token, 'title' => 'Second post, edited', 'body' => 'Now a draft.', 'status' => 'scheduled', 'publish_at' => '2020-01-01T10:00']);
+check('schedule in the past: 422', $r['status'] === 422 && has($r['body'], 'The publication time must be in the future.'));
+$goLive = time() + 3;
+$r = http('POST', "/admin/posts/$id", ['_token' => $token, 'title' => 'Second post, edited', 'body' => 'Now a draft.', 'status' => 'scheduled',
+    'publish_at' => gmdate('Y-m-d\TH:i:s', $goLive)]);
+$admin = http('GET', '/admin')['body'];
+check('schedule it a few seconds ahead', $r['status'] === 303 && has($admin, '“Second post, edited” is scheduled for ' . gmdate('Y-m-d H:i', $goLive) . ' UTC.',
+    'badge scheduled', "href=\"/admin/posts/$id/preview\"", 'href="/admin/stats"'));
+$saved = $jar;
+$jar = [];
+check('scheduled: not public yet (page, home, feed)', http('GET', '/posts/second-post')['status'] === 404 && !str_contains(http('GET', '/')['body'], 'second-post')
+    && !str_contains(http('GET', '/feed.xml')['body'], 'second-post'));
+while (time() <= $goLive) {
+    usleep(200000);
+}
+check('its time has come: public without a cron job (page, home, feed, sitemap)', http('GET', '/posts/second-post', null, ['User-Agent' => 'Mozilla/5.0 (reader)'])['status'] === 200
+    && str_contains(http('GET', '/')['body'], 'href="/posts/second-post"') && str_contains(http('GET', '/feed.xml')['body'], '/posts/second-post')
+    && str_contains(http('GET', '/sitemap.xml')['body'], '/posts/second-post'));
+http('GET', '/posts/second-post', null, ['User-Agent' => 'Mozilla/5.0 (compatible; Googlebot/2.1)']);
+$jar = $saved;
+http('GET', '/posts/second-post', null, ['User-Agent' => 'Mozilla/5.0 (the author)']);
+$r = http('GET', '/admin/stats');
+check('/admin/stats: posts per status, the most read posts (one reader; not the bot, not the author)', $r['status'] === 200
+    && has($r['body'], '<a href="/posts/second-post">Second post, edited</a></td><td class="num">1</td>', '<strong>0</strong> <span class="muted">Scheduled</span>'), $r['body']);
 $r = http('POST', "/admin/posts/$id/delete", ['_token' => $token]);
 check('delete', $r['status'] === 303 && has(http('GET', '/admin')['body'], '“Second post, edited” deleted.'));
 $r = http('GET', '/admin/posts/999/edit');
@@ -387,7 +413,7 @@ check('logout', $r['status'] === 303 && !isset($jar['session']) && http('GET', '
 stopServer();
 
 [$code, $out] = phpn($dir, 'test');
-check('phpn test (tests/BlogTest.php)', $code === 0 && has($out, '5 passed, 0 failed'), $out);
+check('phpn test (tests/BlogTest.php)', $code === 0 && has($out, '6 passed, 0 failed'), $out);
 
 // ---- the tutorial: add tags
 $problems = applyEdits($dir, TUTORIAL_TAGS, $doc);
@@ -395,8 +421,8 @@ check('tutorial "add tags": every edit applies and is in the tutorial', !$proble
 [$code, $out] = phpn($dir, 'build');
 check('rebuild with tags', $code === 0, $out);
 $log = startServer("$dir/myblog", $dir, []);
-check('restart: runs only the new migration, keeps the admin', $log !== null && has($log, 'Migrated: 004_add_tags_to_posts')
-    && !str_contains($log, 'Admin account') && has($doc, 'Migrated: 004_add_tags_to_posts'), (string)$log);
+check('restart: runs only the new migration, keeps the admin', $log !== null && has($log, 'Migrated: 006_add_tags_to_posts')
+    && !str_contains($log, 'Admin account') && has($doc, 'Migrated: 006_add_tags_to_posts'), (string)$log);
 $jar = [];
 $token = csrf(http('GET', '/login')['body']);
 http('POST', '/login', ['_token' => $token, 'email' => 'admin@example.com', 'password' => $password]);
@@ -425,7 +451,7 @@ $r = http('GET', '/about?lang=uz');
 check('/about?lang=uz', has($r['body'], '<h1>Blog haqida</h1>'));
 stopServer();
 [$code, $out] = phpn($dir, 'test');
-check('phpn test after the tutorial', $code === 0 && has($out, '5 passed'), $out);
+check('phpn test after the tutorial', $code === 0 && has($out, '6 passed'), $out);
 
 // ---- docker (optional)
 if (in_array('--docker', $args, true)) {

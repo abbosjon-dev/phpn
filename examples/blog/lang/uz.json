@@ -98,13 +98,14 @@
     "tags_hint": "Vergul bilan ajrating.",
     "body": "Matn (Markdown)",
     "preview": "Oldindan ko‘rish",
-    "publish": "E’lon qilingan (hammaga ko‘rinadi)",
     "save": "Saqlash",
     "cancel": "Maqolalarga qaytish",
     "saved": "“{title}” saqlandi.",
     "published": "“{title}” e’lon qilindi.",
     "deleted": "“{title}” o‘chirildi.",
-    "comment_deleted": "Izoh o‘chirildi."
+    "comment_deleted": "Izoh o‘chirildi.",
+    "col_views": "Ko‘rishlar",
+    "scheduled": "“{title}” {time} da e’lon qilinadi."
   },
   "moderation": {
     "title": "Izohlar",
@@ -141,7 +142,11 @@
     "email": "{field} to‘g‘ri e-pochta manzili emas.",
     "slug": "{field} faqat a-z, 0-9 va chiziqchadan iborat bo‘lishi mumkin.",
     "taken": "Bu {field} boshqa maqolada ishlatilgan.",
-    "taken_author": "Bu {field} boshqa muallifda band."
+    "taken_author": "Bu {field} boshqa muallifda band.",
+    "status": "Qoralama, rejalashtirilgan yoki e’lon qilinganni tanlang.",
+    "publish_at_required": "Maqola qachon e’lon qilinishini tanlang.",
+    "publish_at_format": "E’lon vaqti to‘g‘ri sana va vaqt emas.",
+    "publish_at_future": "E’lon vaqti kelajakda bo‘lishi kerak."
   },
   "error": {
     "title": "Xato {status}",
@@ -260,5 +265,53 @@
     "saved": "Profil saqlandi.",
     "bad_link": "Veb-manzil emas (http:// yoki https://): {url}",
     "too_many_links": "Ko‘pi bilan {n} ta havola."
+  },
+  "cover": {
+    "heading": "Muqova rasmi",
+    "choose": "Rasm (JPEG, PNG, WebP yoki GIF)",
+    "replace": "Almashtirish",
+    "remove": "Muqova rasmini olib tashlash",
+    "hint": "Ko‘pi bilan {n} MB. Maqola tepasida, ro‘yxatlarda va havola ko‘rinishlarida chiqadi.",
+    "again": "Maqola saqlanmadi: muqova rasmini qayta tanlang."
+  },
+  "status": {
+    "heading": "Holat",
+    "draft": "Qoralama",
+    "published": "E’lon qilingan",
+    "scheduled": "Rejalashtirilgan",
+    "draft_hint": "Faqat tizimga kirgan muharrirlar ko‘radi (oldindan ko‘rish havolasi).",
+    "published_hint": "Hammaga, lentalarda va sayt xaritasida ko‘rinadi.",
+    "scheduled_hint": "Quyidagi vaqtda o‘zi e’lon qilinadi.",
+    "publish_at": "E’lon vaqti (UTC)",
+    "local_time": "Sizning vaqtingiz: {time}",
+    "utc_now": "Hozir: {time} UTC"
+  },
+  "preview": {
+    "link": "Oldindan ko‘rish",
+    "heading": "Oldindan ko‘rish.",
+    "draft": "Bu maqola qoralama: uni faqat tizimga kirgan muharrirlar ko‘radi.",
+    "scheduled": "Bu maqola {time} da e’lon qilinadi: ungacha uni faqat tizimga kirgan muharrirlar ko‘radi.",
+    "published": "Bu maqola e’lon qilingan.",
+    "edit": "Muharrirga qaytish"
+  },
+  "stats": {
+    "title": "Statistika",
+    "overview": "Umumiy ko‘rinish",
+    "published": "E’lon qilingan maqolalar",
+    "scheduled": "Rejalashtirilgan",
+    "drafts": "Qoralamalar",
+    "pending": "Kutilayotgan izohlar",
+    "approved": "Tasdiqlangan izohlar",
+    "chart_heading": "Kunlik izohlar",
+    "chart_total": "so‘nggi 30 kunda {n} ta",
+    "chart_label": "So‘nggi 30 kundagi kunlik izohlar, jami {n} ta",
+    "comments_n": "{n} ta izoh",
+    "as_table": "Jadval ko‘rinishida",
+    "top_heading": "Eng ko‘p o‘qilgan maqolalar",
+    "views": "{n} marta ko‘rilgan",
+    "no_views": "Hozircha ko‘rishlar hisoblanmagan.",
+    "views_hint": "Har bir o‘quvchi bir maqola uchun yarim soatda bir marta hisoblanadi; botlar, havola ko‘rinishlari va tizimga kirgan muharrirlar hisoblanmaydi.",
+    "upcoming_heading": "Rejalashtirilgan maqolalar",
+    "no_upcoming": "Rejalashtirilgan maqola yo‘q."
   }
 }

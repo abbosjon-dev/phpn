@@ -11,6 +11,7 @@
   <h1><?= t('admin.title') ?> <small><?= $page->total ?></small></h1>
   <span class="head-actions">
     <a class="button" href="/admin/comments"><?= t('moderation.title') ?><?php if ($pending > 0): ?> <span class="badge pending"><?= $pending ?></span><?php endif ?></a>
+    <a class="button" href="/admin/stats"><?= t('stats.title') ?></a>
     <a class="button" href="/admin/profile"><?= t('profile.title') ?></a>
     <a class="button" href="/admin/security"><?= t('security.title') ?></a>
     <a class="button primary" href="/admin/posts/new">+ <?= t('admin.new_post') ?></a>
@@ -20,17 +21,18 @@
 <div class="admin-grid">
   <table class="posts-table">
     <thead>
-      <tr><th><?= t('admin.col_title') ?></th><th><?= t('admin.col_status') ?></th><th><?= t('admin.col_date') ?></th><th class="num"><?= t('admin.col_comments') ?></th><th></th></tr>
+      <tr><th><?= t('admin.col_title') ?></th><th><?= t('admin.col_status') ?></th><th><?= t('admin.col_date') ?></th><th class="num"><?= t('admin.col_comments') ?></th><th class="num"><?= t('admin.col_views') ?></th><th></th></tr>
     </thead>
     <tbody>
     <?php foreach ($page->items as $post): ?>
       <tr>
         <td><a href="/admin/posts/<?= $post->id ?>/edit"><?= $this->e($post->title) ?></a><br><small class="muted">/posts/<?= $this->e($post->slug) ?></small></td>
-        <td><span class="badge <?= $post->published ? 'live' : 'draft' ?>"><?= t($post->published ? 'admin.published_label' : 'admin.draft') ?></span></td>
-        <td><?= $this->date($post->date()) ?></td>
+        <td><?= $this->partial('admin/status', ['post' => $post]) ?></td>
+        <td><?= $this->date($post->date()) ?><?php if ($post->scheduled()): ?><br><small class="muted"><?= $this->e(substr((string)$post->publishAt, 11, 5)) ?> UTC</small><?php endif ?></td>
         <td class="num"><?= $post->commentCount ?><?php if ($post->pendingCount > 0): ?><br><a class="badge pending" href="/admin/comments" title="<?= $this->e(t('moderation.pending')) ?>">+<?= $post->pendingCount ?></a><?php endif ?></td>
+        <td class="num"><?= $post->views ?></td>
         <td class="actions">
-          <a href="/posts/<?= $this->e($post->slug) ?>"><?= t('admin.view') ?></a>
+          <?php if ($post->published): ?><a href="/posts/<?= $this->e($post->slug) ?>"><?= t('admin.view') ?></a><?php else: ?><a href="/admin/posts/<?= $post->id ?>/preview"><?= t('preview.link') ?></a><?php endif ?>
           <form method="post" action="/admin/posts/<?= $post->id ?>/delete" data-confirm="<?= $this->e(t('admin.confirm_delete')) ?>">
             <?= $this->csrfField($c) ?><button class="link danger"><?= t('admin.delete') ?></button>
           </form>

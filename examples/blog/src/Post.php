@@ -24,6 +24,17 @@ final class Post
         public int $pendingCount = 0,
         /** the URL name of the author's page (/authors/{slug}) */
         public ?string $authorSlug = null,
+        /** draft, scheduled or published (Posts::STATUSES) */
+        public string $status = 'draft',
+        /** when a scheduled post goes live (UTC, Y-m-d H:i:s) */
+        public ?string $publishAt = null,
+        /** the cover image: an upload's file name, with its upright size and the widths of its resized copies */
+        public ?string $cover = null,
+        public int $coverWidth = 0,
+        public int $coverHeight = 0,
+        /** @var list<int> */
+        public array $coverVariants = [],
+        public int $views = 0,
     ) {
     }
 
@@ -43,6 +54,14 @@ final class Post
             author: isset($row['author']) ? (string)$row['author'] : null,
             pendingCount: (int)($row['pending_count'] ?? 0),
             authorSlug: isset($row['author_slug']) && $row['author_slug'] !== '' ? (string)$row['author_slug'] : null,
+            status: (string)($row['status'] ?? ((int)$row['published'] ? 'published' : 'draft')),
+            publishAt: isset($row['publish_at']) && $row['publish_at'] !== '' ? (string)$row['publish_at'] : null,
+            // a cover whose upload row is gone counts as none
+            cover: isset($row['cover'], $row['cover_width']) && $row['cover'] !== '' ? (string)$row['cover'] : null,
+            coverWidth: (int)($row['cover_width'] ?? 0),
+            coverHeight: (int)($row['cover_height'] ?? 0),
+            coverVariants: array_map('intval', array_values(array_filter(explode(',', (string)($row['cover_variants'] ?? ''))))),
+            views: (int)($row['views'] ?? 0),
         );
     }
 
@@ -62,10 +81,51 @@ final class Post
         return Markdown::plain((string)preg_replace('/^(```|~~~).*$/m', '', $this->body));
     }
 
-    /** the date shown and sorted by: publication, or creation for drafts */
+    /** the date shown and sorted by: publication, the planned publication of a scheduled post, or creation */
     public function date(): string
     {
-        return $this->publishedAt ?? $this->createdAt;
+        return $this->status === 'scheduled' && $this->publishAt !== null ? $this->publishAt : ($this->publishedAt ?? $this->createdAt);
+    }
+
+    public function scheduled(): bool
+    {
+        return $this->status === 'scheduled';
+    }
+
+    /**
+     * The cover image as a URL: the smallest resized copy at least $width pixels wide (or the largest copy, or the
+     * file itself when it has none), with its width and height.
+     * @return array{url: string, width: int, height: int}|null
+     */
+    public function coverImage(int $width = 1200): ?array
+    {
+        if ($this->cover === null) {
+            return null;
+        }
+        $w = $this->coverWidth;
+        $h = $this->coverHeight;
+        $variants = $this->coverVariants;
+        sort($variants);
+        foreach ($variants as $vw) {
+            if ($vw >= $width) {
+                return ['url' => '/uploads/' . Uploads::variantName($this->cover, $vw), 'width' => $vw, 'height' => max(1, (int)round($h * $vw / max(1, $w)))];
+            }
+        }
+        // no copy that wide: the file itself (an image narrower than $width has no copies)
+        return ['url' => '/uploads/' . $this->cover, 'width' => $w, 'height' => $h];
+    }
+
+    /** srcset of the cover: its resized copies, and the file itself when there is no 1200 pixel copy */
+    public function coverSrcset(): string
+    {
+        if ($this->cover === null) {
+            return '';
+        }
+        $set = array_map(fn (int $vw): string => '/uploads/' . Uploads::variantName($this->cover, $vw) . " {$vw}w", $this->coverVariants);
+        if ($this->coverVariants === [] || max($this->coverVariants) < 1200) {
+            $set[] = "/uploads/{$this->cover} {$this->coverWidth}w";
+        }
+        return implode(', ', $set);
     }
 
     /** reading time in minutes (about 200 words a minute) */
@@ -88,7 +148,10 @@ final class Post
             'title' => $this->title,
             'excerpt' => $this->excerpt(),
             'published' => $this->published,
+            'status' => $this->status,
             'published_at' => $this->publishedAt !== null ? self::iso($this->publishedAt) : null,
+            'publish_at' => $this->publishAt !== null ? self::iso($this->publishAt) : null,
+            'cover' => $this->cover !== null ? $baseUrl . $this->coverImage()['url'] : null,
             'updated_at' => self::iso($this->updatedAt),
             'tags' => array_column($this->tags, 'name'),
             'comment_count' => $this->commentCount,

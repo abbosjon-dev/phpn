@@ -3,12 +3,12 @@
  * @var Blog\View $this
  * @var Blog\Http\Context $c
  * @var ?Blog\Post $post
- * @var array{title: string, slug: string, tags: string, body: string, published: bool} $values
+ * @var array{title: string, slug: string, tags: string, body: string, status: string, publish_at: string} $values
  * @var array<string, string> $errors
  * @var string $preview
  * @var list<array{id: int, name: string, original: string, width: int, height: int, size: int}> $images
  * @var int $maxUpload
- * @var array{title: string, slug: string, tags: string, body: string, published: bool, saved_at: string}|null $draft
+ * @var array{title: string, slug: string, tags: string, body: string, status: string, publish_at: string, saved_at: string}|null $draft
  * @var bool $restored
  */
 $error = function (string $field) use ($errors): string {
@@ -18,13 +18,16 @@ $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid
 $key = $post !== null ? (string)$post->id : 'new';
 $editUrl = $post !== null ? "/admin/posts/{$post->id}/edit" : '/admin/posts/new';
 $savedAt = $draft !== null ? $this->date($draft['saved_at']) . ', ' . substr($draft['saved_at'], 11, 5) . ' UTC' : '';
+$status = in_array($values['status'] ?? '', Blog\Posts::STATUSES, true) ? $values['status'] : Blog\Posts::DRAFT;
+$cover = $post?->coverImage(400);
 ?>
 <div class="admin-head">
   <h1><?= $this->e($post !== null ? $post->title : t('admin.new_post')) ?>
-    <?php if ($post !== null): ?><span class="badge <?= $post->published ? 'live' : 'draft' ?>"><?= t($post->published ? 'admin.published_label' : 'admin.draft') ?></span><?php endif ?>
+    <?php if ($post !== null): ?><?= $this->partial('admin/status', ['post' => $post]) ?><?php endif ?>
   </h1>
   <span>
-    <?php if ($post !== null): ?><a href="/posts/<?= $this->e($post->slug) ?>"><?= t('admin.view') ?> ↗</a> · <?php endif ?>
+    <?php if ($post !== null && $post->published): ?><a href="/posts/<?= $this->e($post->slug) ?>"><?= t('admin.view') ?> ↗</a> · <?php endif ?>
+    <?php if ($post !== null && !$post->published): ?><a href="/admin/posts/<?= $post->id ?>/preview"><?= t('preview.link') ?> ↗</a> · <?php endif ?>
     <a href="/admin"><?= t('admin.cancel') ?></a>
   </span>
 </div>
@@ -40,7 +43,7 @@ $savedAt = $draft !== null ? $this->date($draft['saved_at']) . ', ' . substr($dr
   </div>
 <?php endif ?>
 
-<form class="editor" method="post" action="<?= $post !== null ? "/admin/posts/{$post->id}" : '/admin/posts' ?>"
+<form class="editor" method="post" action="<?= $post !== null ? "/admin/posts/{$post->id}" : '/admin/posts' ?>" enctype="multipart/form-data"
   data-autosave="/admin/drafts" data-saved="<?= $this->e(t('autosave.saved_at')) ?>" data-saving="<?= $this->e(t('autosave.saving')) ?>"
   data-failed="<?= $this->e(t('autosave.failed')) ?>">
   <?= $this->csrfField($c) ?>
@@ -69,8 +72,36 @@ $savedAt = $draft !== null ? $this->date($draft['saved_at']) . ', ' . substr($dr
       <div class="prose preview" id="preview"><?= $preview ?></div>
     </div>
   </div>
+  <div class="editor-extras">
+    <fieldset class="cover-field" id="cover">
+      <legend><?= t('cover.heading') ?></legend>
+      <?php if ($cover !== null): ?>
+        <img class="cover-thumb" src="<?= $this->e($cover['url']) ?>" alt="" width="<?= $cover['width'] ?>" height="<?= $cover['height'] ?>">
+        <label class="check"><input type="checkbox" name="remove_cover" value="1"> <?= t('cover.remove') ?></label>
+      <?php endif ?>
+      <label><?= t($cover !== null ? 'cover.replace' : 'cover.choose') ?>
+        <input type="file" name="cover" accept="image/jpeg,image/png,image/webp,image/gif"<?= $invalid('cover') ?>>
+      </label>
+      <?= $error('cover') ?>
+      <p class="hint"><?= $this->e(t('cover.hint', n: Blog\Uploads::megabytes($maxUpload))) ?></p>
+    </fieldset>
+    <fieldset class="status-field" id="status">
+      <legend><?= t('status.heading') ?></legend>
+      <?php foreach (Blog\Posts::STATUSES as $s): ?>
+        <label class="check"><input type="radio" name="status" value="<?= $s ?>"<?= $status === $s ? ' checked' : '' ?>> <?= t("status.$s") ?>
+          <small class="muted"><?= t("status.{$s}_hint") ?></small></label>
+      <?php endforeach ?>
+      <label class="publish-at"><?= t('status.publish_at') ?>
+        <input type="datetime-local" name="publish_at" step="60" value="<?= $this->e($values['publish_at']) ?>"<?= $invalid('publish_at') ?>
+          data-local="<?= $this->e(t('status.local_time')) ?>">
+        <?= $error('publish_at') ?>
+        <small class="muted" id="publish-at-local"><?= $this->e(t('status.utc_now', time: gmdate('Y-m-d H:i'))) ?></small>
+      </label>
+      <?= $error('status') ?>
+    </fieldset>
+  </div>
   <div class="form-actions">
-    <label class="check"><input type="checkbox" name="published" value="1"<?= $values['published'] ? ' checked' : '' ?>> <?= t('admin.publish') ?></label>
+    <span></span>
     <span class="save-area">
       <span class="autosave" id="autosave" role="status" aria-live="polite"></span>
       <button class="primary"><?= t('admin.save') ?></button>

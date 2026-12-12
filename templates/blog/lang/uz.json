@@ -32,10 +32,12 @@
     "view": "Ko‘rish",
     "delete": "O‘chirish",
     "cancel": "Maqolalarga qaytish",
-    "publish": "E’lon qilingan (hammaga ko‘rinadi)",
     "save": "Saqlash",
     "saved": "“{title}” saqlandi.",
-    "deleted": "“{title}” o‘chirildi."
+    "deleted": "“{title}” o‘chirildi.",
+    "views": "Ko‘rishlar",
+    "preview": "Oldindan ko‘rish",
+    "scheduled": "“{title}” {time} da e’lon qilinadi."
   },
   "field": {
     "title": "Sarlavha",
@@ -43,7 +45,26 @@
   },
   "validation": {
     "required": "{field} to‘ldirilishi shart.",
-    "max": "{field} ko‘pi bilan {n} belgi bo‘lishi mumkin."
+    "max": "{field} ko‘pi bilan {n} belgi bo‘lishi mumkin.",
+    "status": "Qoralama, rejalashtirilgan yoki e’lon qilinganni tanlang.",
+    "publish_at": "Maqola qachon e’lon qilinishini tanlang.",
+    "publish_at_future": "E’lon vaqti kelajakda bo‘lishi kerak."
+  },
+  "status": {
+    "draft": "Qoralama",
+    "scheduled": "Rejalashtirilgan",
+    "published": "E’lon qilingan",
+    "publish_at": "E’lon vaqti (UTC, rejalashtirilgan uchun)",
+    "hint": "Qoralama va rejalashtirilgan maqolalarni faqat siz ko‘rasiz (Oldindan ko‘rish)."
+  },
+  "preview": {
+    "draft": "Oldindan ko‘rish: bu qoralamani faqat tizimga kirganlar ko‘radi.",
+    "scheduled": "Oldindan ko‘rish: bu maqola {time} da e’lon qilinadi."
+  },
+  "stats": {
+    "title": "Statistika",
+    "top": "Eng ko‘p o‘qilgan maqolalar",
+    "no_views": "Hozircha ko‘rishlar yo‘q."
   },
   "error": {
     "title": "Xato {status}",

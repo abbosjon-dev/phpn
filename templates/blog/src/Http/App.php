@@ -25,12 +25,13 @@ final class App
 
     private Router $router;
     private Users $users;
+    private Posts $posts;
     private View $view;
 
     /** @param Encrypter $encrypter the application key (APP_KEY): signs the session cookie */
     public function __construct(public readonly Config $config, public readonly Database $db, private Encrypter $encrypter)
     {
-        $posts = new Posts($db);
+        $posts = $this->posts = new Posts($db);
         $this->users = new Users($db);
         $this->view = new View($config);
         $site = new SiteController($posts, $this->view);
@@ -57,6 +58,8 @@ final class App
         $r->get('/admin/posts/{id}/edit', $admin->edit(...));
         $r->post('/admin/posts/{id}', $admin->update(...));
         $r->post('/admin/posts/{id}/delete', $admin->destroy(...));
+        $r->get('/admin/posts/{id}/preview', $site->preview(...));
+        $r->get('/admin/stats', $admin->stats(...));
     }
 
     /** @return list<string> the languages of lang/*.json, compiled in */
@@ -88,6 +91,8 @@ final class App
             throw new HttpError(t($otherMethod ? 'error.method' : 'error.not_found'), $otherMethod ? 405 : 404);
         }
         $c->params = $params;
+        // scheduled posts whose time has come go live now: no cron job needed
+        $this->posts->publishDue();
 
         if (($req->path === '/admin' || str_starts_with($req->path, '/admin/')) && $c->user() === null) {
             if ($req->method === 'GET') {

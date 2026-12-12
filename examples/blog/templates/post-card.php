@@ -4,7 +4,10 @@
  * @var Blog\Post $post
  */
 ?>
-<article class="card">
+<article class="card<?= $post->cover !== null ? ' with-cover' : '' ?>">
+  <?php if (($thumb = $post->coverImage(400)) !== null): ?>
+    <a class="card-cover" href="/posts/<?= $this->e($post->slug) ?>" tabindex="-1" aria-hidden="true"><img src="<?= $this->e($thumb['url']) ?>" alt="" width="<?= $thumb['width'] ?>" height="<?= $thumb['height'] ?>" loading="lazy"></a>
+  <?php endif ?>
   <h2><a href="/posts/<?= $this->e($post->slug) ?>"><?= $this->e($post->title) ?></a></h2>
   <p class="meta">
     <time datetime="<?= Blog\Post::iso($post->date()) ?>"><?= $this->date($post->date()) ?></time>

@@ -85,6 +85,7 @@ Blog created: myblog
   src/View.php
   templates/admin/form.php
   templates/admin/posts.php
+  templates/admin/stats.php
   templates/error.php
   templates/home.php
   templates/layout.php
@@ -123,7 +124,7 @@ What is where:
 | `src/Migrator.php` | the database schema, one migration per change |
 | `src/Post.php`, `src/Posts.php` | a post; loading, validating and saving posts |
 | `src/Http/App.php` | the routes, plus what every request goes through: language, login guard, CSRF check, error pages |
-| `src/Http/SiteController.php` | the public pages, the feeds (`/feed.xml`, `/atom.xml`) and the sitemap (`/sitemap.xml`; all three in `src/Feed.php`), `/robots.txt`; `AuthController` logs in and out, `AdminController` is the editor |
+| `src/Http/SiteController.php` | the public pages, the feeds (`/feed.xml`, `/atom.xml`) and the sitemap (`/sitemap.xml`; all three in `src/Feed.php`), `/robots.txt`; `AuthController` logs in and out, `AdminController` is the editor (draft, scheduled or published; a preview link for posts that are not public yet) and `/admin/stats` (posts per status, the most read posts) |
 | `templates/` | plain PHP templates: `layout.php` wraps every page |
 | `public/style.css` | the look; served from inside the binary |
 | `lang/en.json`, `lang/uz.json` | every text of the site, per language (`?lang=uz` switches) |
@@ -142,7 +143,7 @@ program. On its first start it creates the SQLite database `blog.db`, an admin a
 and a welcome post:
 
 ```
-Migrated: 001_create_users, 002_create_posts, 003_create_sessions
+Migrated: 001_create_users, 002_create_posts, 003_create_sessions, 004_post_status_and_schedule, 005_post_views
 Admin account: admin@example.com / password: 60104f749744 (generated: write it down)
 Listening on http://127.0.0.1:8080 (Ctrl+C to stop)
 GET / 200 0.89ms
@@ -192,7 +193,7 @@ tests/BlogTest.php
   ✓ slugs come from the title
   ✓ sitemap, robots.txt and the meta tags of a post
 
-Tests: 5 passed, 0 failed (2.5s)
+Tests: 6 passed, 0 failed (2.5s)
 ```
 
 ## 4. Add a field: tags
@@ -202,10 +203,10 @@ places: the database, the `Post` class, the list of editable fields, and the tem
 language).
 
 **The database.** Never change a migration that already ran: add a new one at the end of the list in
-`src/Migrator.php`, after `003_create_sessions`:
+`src/Migrator.php`, after `005_post_views`:
 
 ```php
-            '004_add_tags_to_posts' => static fn (Database $db) => $db->pdo->exec(
+            '006_add_tags_to_posts' => static fn (Database $db) => $db->pdo->exec(
                 "ALTER TABLE posts ADD COLUMN tags VARCHAR(200) NOT NULL DEFAULT ''"
             ),
         ];
@@ -290,7 +291,7 @@ phpn build
 ```
 
 ```
-Migrated: 004_add_tags_to_posts
+Migrated: 006_add_tags_to_posts
 Listening on http://127.0.0.1:8080 (Ctrl+C to stop)
 ```
 
@@ -396,7 +397,7 @@ The image runs with `APP_ENV=production`, so it does not start without `APP_KEY`
 (the `.dockerignore` keeps `.env` itself out of the image).
 
 ```
-Migrated: 001_create_users, 002_create_posts, 003_create_sessions, 004_add_tags_to_posts
+Migrated: 001_create_users, 002_create_posts, 003_create_sessions, 004_post_status_and_schedule, 005_post_views, 006_add_tags_to_posts
 Admin account: admin@example.com / password: 5b983d985f36 (generated: write it down)
 Listening on http://0.0.0.0:8080 (Ctrl+C to stop)
 ```

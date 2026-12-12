@@ -98,6 +98,7 @@ $env = [
     'COMMENT_MODERATION' => '1',
     'MAIL_DRIVER' => 'log', // comment notifications: storage/logs/mail.log in the working directory
     'MAIL_FROM' => 'Test blog <blog@example.com>',
+    'VIEW_FLUSH_SECONDS' => '0', // views written at once (the default batches them for 10 seconds)
 ];
 @mkdir("$tmp/storage", 0777, true);
 
@@ -108,12 +109,13 @@ check('blog help', $code === 0 && has($out, 'serve', 'migrate', 'seed', 'user:cr
 check('unknown command: exit 1', $code === 1 && has($out, 'Unknown command'));
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate', $code === 0 && has($out, '001_create_users', '005_posts_full_text_search', '006_create_uploads', '007_create_drafts', '008_two_factor_auth',
-    '009_encrypt_totp_secrets', '010_upload_variants', '011_comment_moderation', '012_author_profiles', '013_post_slug_history') && !str_contains($out, 'warning'), $out);
+    '009_encrypt_totp_secrets', '010_upload_variants', '011_comment_moderation', '012_author_profiles', '013_post_slug_history', '014_post_status_and_schedule', '015_post_cover_image', '016_post_views')
+    && !str_contains($out, 'warning'), $out);
 $fts = str_contains($out, 'FTS5');
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate again: nothing to do', $code === 0 && has($out, 'Nothing to migrate'), $out);
 [$code, $out] = blog($bin, $env, 'migrate:status');
-check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 13, $out);
+check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 16, $out);
 [$code, $out] = blog($bin, $env, 'seed');
 check('seed', $code === 0 && has($out, 'Seeded 13 posts', $adminEmail) && !str_contains($out, $adminPassword), $out);
 [$code, $out] = blog($bin, $env, 'seed');
@@ -884,7 +886,7 @@ $j = json_decode($r['body'], true);
 check('API list: JSON, meta, CORS', $r['status'] === 200 && str_starts_with(header_of($r, 'content-type'), 'application/json')
     && count($j['data'] ?? []) === 3 && ($j['meta']['total'] ?? 0) === 12 && ($j['meta']['last_page'] ?? 0) === 4
     && header_of($r, 'access-control-allow-origin') === '*', $r['body']);
-check('API list: post fields', array_keys($j['data'][0] ?? []) === ['id', 'slug', 'title', 'excerpt', 'published', 'published_at', 'updated_at',
+check('API list: post fields', array_keys($j['data'][0] ?? []) === ['id', 'slug', 'title', 'excerpt', 'published', 'status', 'published_at', 'publish_at', 'cover', 'updated_at',
     'tags', 'comment_count', 'reading_minutes', 'url'] && str_starts_with($j['data'][0]['url'], "http://127.0.0.1:$port/posts/"), json_encode($j['data'][0] ?? null));
 $j = json_decode(http('GET', '/api/posts?tag=security')['body'], true);
 check('API list: ?tag=', ($j['meta']['total'] ?? 0) === 2 && count(array_filter($j['data'], fn ($p) => in_array('security', $p['tags'], true))) === 2);
@@ -1400,6 +1402,213 @@ foreach ([$hostileId, $movingId, $takerId] as $pid) {
 }
 check('test posts deleted: their tags and old slugs with them', (int)$pdoT->query("SELECT COUNT(*) FROM tags WHERE slug IN ('c', 'c-2', 'c-3', 'paging-test', 'x')")->fetchColumn() === 0
     && (int)$pdoT->query('SELECT COUNT(*) FROM post_slugs')->fetchColumn() === 0 && http('GET', '/tags/paging-test', null, [], false)['status'] === 404);
+
+// ---- drafts, scheduled posts, cover images, views, statistics
+$postId = static fn (array $r): int => (int)(preg_match('~/admin/posts/(\d+)/edit~', header_of($r, 'location'), $m) ? $m[1] : 0);
+$visible = static function (string $slug, string $title, string $tag, string $word) use ($base): array {
+    $feed = http('GET', '/feed.xml', null, [], false)['body'];
+    [, $locs] = sitemap_doc(http('GET', '/sitemap.xml', null, [], false)['body']);
+    return [
+        'page' => http('GET', "/posts/$slug", null, ['User-Agent' => 'Googlebot/2.1'], false)['status'] === 200,
+        'home' => str_contains(http('GET', '/', null, [], false)['body'], $title),
+        'rss' => str_contains($feed, "/posts/$slug<"),
+        'atom' => str_contains(http('GET', '/atom.xml', null, [], false)['body'], "/posts/$slug\""),
+        'sitemap' => isset($locs["$base/posts/$slug"]),
+        'search' => str_contains(http('GET', '/search?q=' . rawurlencode($word), null, [], false)['body'], "/posts/$slug\""),
+        'tag' => str_contains(http('GET', "/tags/$tag", null, [], false)['body'], "/posts/$slug\""),
+        'tag cloud' => str_contains(http('GET', '/tags', null, [], false)['body'], "/tags/$tag\""),
+        'author' => str_contains(http('GET', '/authors/admin', null, [], false)['body'], "/posts/$slug\""),
+        'api' => str_contains(http('GET', '/api/posts?per_page=50', null, [], false)['body'], "\"slug\":\"$slug\""),
+        'api show' => http('GET', "/api/posts/$slug", null, [], false)['status'] === 200,
+    ];
+};
+$none = static fn (array $v): bool => !in_array(true, $v, true);
+$all = static fn (array $v): bool => !in_array(false, $v, true);
+
+$r = http('GET', '/admin/posts/new');
+check('editor: multipart form, cover image field, status (draft / scheduled / published) and the time (UTC)', has($r['body'], 'enctype="multipart/form-data"',
+    'name="cover"', 'accept="image/jpeg,image/png,image/webp,image/gif"', 'name="status" value="draft" checked', 'name="status" value="scheduled"',
+    'name="status" value="published"', 'type="datetime-local" name="publish_at"', 'Publish at (UTC)'));
+
+// a draft with a cover image (1600 x 900 PNG: copies 400 and 1200 wide)
+$coverPng = png(1600, 900);
+[$b, $ct] = multipart(['_token' => $token, 'title' => 'Secret plans', 'slug' => '', 'tags' => 'plansxyz', 'body' => 'Quasarwombat is coming.', 'status' => 'draft',
+    'publish_at' => ''], ['cover' => ['cover photo.png', 'image/png', $coverPng]]);
+$r = http('POST', '/admin/posts', $b, ['Content-Type' => $ct]);
+$secretId = $postId($r);
+$cover = (string)$pdoT->query("SELECT cover FROM posts WHERE id = $secretId")->fetchColumn();
+$cb = substr($cover, 0, 32);
+check('create a draft with a cover image (multipart) -> 303; the cover stored with its copies', $r['status'] === 303 && preg_match('/^[a-f0-9]{32}\.png$/', $cover) === 1
+    && is_file("$uploads/$cover") && is_file("$uploads/$cb-400.png") && is_file("$uploads/$cb-1200.png")
+    && (int)$pdoT->query("SELECT post_id FROM uploads WHERE name = '$cover'")->fetchColumn() === $secretId
+    && $pdoT->query("SELECT status FROM posts WHERE id = $secretId")->fetchColumn() === 'draft', json_encode($r));
+$r = http('GET', "/admin/posts/$secretId/edit");
+check('editor: saved as a draft, the cover thumbnail, remove / replace, a preview link', has($r['body'], 'Saved “Secret plans”.', '<span class="badge draft">Draft</span>',
+    "src=\"/uploads/$cb-400.png\"", 'name="remove_cover"', 'Replace with', "href=\"/admin/posts/$secretId/preview\"", 'name="status" value="draft" checked')
+    && !str_contains($r['body'], 'href="/posts/secret-plans"'));
+check('a draft is in none of: post page, home, RSS, Atom, sitemap, search, tag page, tag index, author page, API', $none($v = $visible('secret-plans', 'Secret plans', 'plansxyz', 'quasarwombat')), json_encode($v));
+$r = http('GET', "/admin/posts/$secretId/preview", null, [], false);
+check('preview link without login -> the login page', $r['status'] === 303 && str_starts_with(header_of($r, 'location'), '/login'));
+$r = http('GET', "/admin/posts/$secretId/preview");
+check('preview: the post with a draft banner, the cover (srcset, size), noindex, no comment form', $r['status'] === 200
+    && has($r['body'], 'class="preview-banner"', 'This post is a draft: only signed-in editors can see it.', '<h1>Secret plans <span class="badge draft">Draft</span></h1>',
+        "<figure class=\"cover\">", "src=\"/uploads/$cb-1200.png\" srcset=\"/uploads/$cb-400.png 400w, /uploads/$cb-1200.png 1200w\"", 'width="1600" height="900"',
+        '<meta name="robots" content="noindex, nofollow">', '<p>Quasarwombat is coming.</p>')
+    && !str_contains($r['body'], 'id="comment-form"') && header_of($r, 'cache-control') === 'private, no-store');
+check('preview of an unknown post -> 404', http('GET', '/admin/posts/999999/preview')['status'] === 404 && http('GET', '/admin/posts/x/preview')['status'] === 404);
+check('commenting on a draft -> 404', http('POST', '/posts/secret-plans/comments', ['_token' => $token, 'author' => 'Eve', 'body' => 'Found it'])['status'] === 404);
+
+// scheduling: validation, then a time a few seconds ahead
+$sched = ['_token' => $token, 'title' => 'Secret plans', 'slug' => 'secret-plans', 'tags' => 'plansxyz', 'body' => 'Quasarwombat is coming.', 'status' => 'scheduled'];
+$r = http('POST', "/admin/posts/$secretId", $sched + ['publish_at' => '']);
+check('scheduled without a time -> 422', $r['status'] === 422 && has($r['body'], 'Choose when the post goes live.', 'aria-invalid="true" aria-describedby="err-publish_at"'));
+$r = http('POST', "/admin/posts/$secretId", $sched + ['publish_at' => '2020-01-01T10:00']);
+check('scheduled in the past -> 422', $r['status'] === 422 && has($r['body'], 'The publication time must be in the future.'));
+$r = http('POST', "/admin/posts/$secretId", $sched + ['publish_at' => '2030-02-30T10:00']);
+check('scheduled with an impossible date -> 422', $r['status'] === 422 && has($r['body'], 'The publication time is not a valid date and time.'));
+$r = http('POST', "/admin/posts/$secretId", ['status' => 'live'] + $sched + ['publish_at' => '']);
+check('unknown status -> 422', $r['status'] === 422 && has($r['body'], 'Choose draft, scheduled or published.'));
+$goLive = time() + 4;
+$r = http('POST', "/admin/posts/$secretId", $sched + ['publish_at' => gmdate('Y-m-d\TH:i:s', $goLive)]);
+$r2 = http('GET', "/admin/posts/$secretId/edit");
+check('schedule it -> 303; flash with the time; the badge; still a preview link', $r['status'] === 303
+    && has($r2['body'], '“Secret plans” is scheduled for ' . gmdate('Y-m-d H:i', $goLive) . ' UTC.', 'class="badge scheduled"', 'name="status" value="scheduled" checked',
+        'value="' . gmdate('Y-m-d\TH:i', $goLive) . '"', "href=\"/admin/posts/$secretId/preview\"")
+    && $pdoT->query("SELECT publish_at FROM posts WHERE id = $secretId")->fetchColumn() === gmdate('Y-m-d H:i:s', $goLive), $r2['body']);
+check('scheduled: still hidden everywhere', $none($v = $visible('secret-plans', 'Secret plans', 'plansxyz', 'quasarwombat')), json_encode($v));
+check('scheduled: the preview says when', has(http('GET', "/admin/posts/$secretId/preview")['body'], 'This post is scheduled for ' . gmdate('Y-m-d H:i', $goLive) . ' UTC'));
+$r = http('GET', '/admin');
+check('admin list: the scheduled badge with the time, preview link, a views column', has($r['body'], '<span class="badge scheduled"', gmdate('H:i', $goLive) . ' UTC',
+    "href=\"/admin/posts/$secretId/preview\"", '>Views</th>'));
+// the API can schedule too
+$r = http('POST', '/api/posts', json_encode(['title' => 'API scheduled', 'body' => 'Later.', 'status' => 'scheduled', 'publish_at' => gmdate('Y-m-d\TH:i:s\Z', $goLive)]), $auth);
+$j = json_decode($r['body'], true)['data'] ?? [];
+check('API: create a scheduled post (status, publish_at)', $r['status'] === 201 && $j['status'] === 'scheduled' && $j['published'] === false
+    && $j['publish_at'] === gmdate('Y-m-d\TH:i:s\Z', $goLive) && http('GET', '/api/posts/api-scheduled', null, [], false)['status'] === 404, $r['body']);
+$r = http('POST', '/api/posts', json_encode(['title' => 'API bad', 'body' => 'x', 'status' => 'scheduled', 'publish_at' => ['x']]), $auth);
+check('API: scheduled with a bad time -> 422', $r['status'] === 422 && isset(json_decode($r['body'], true)['errors']['publish_at']), $r['body']);
+while (time() <= $goLive) {
+    usleep(200000);
+}
+// no cron: the next request publishes what is due
+check('the time has come: published on the next request, everywhere', $all($v = $visible('secret-plans', 'Secret plans', 'plansxyz', 'quasarwombat')), json_encode($v));
+$row = $pdoT->query("SELECT status, published, published_at, publish_at FROM posts WHERE id = $secretId")->fetch(PDO::FETCH_ASSOC);
+check('... with the scheduled time as its publication date', $row === ['status' => 'published', 'published' => 1, 'published_at' => gmdate('Y-m-d H:i:s', $goLive), 'publish_at' => null], json_encode($row));
+$j = json_decode(http('GET', '/api/posts/api-scheduled', null, [], false)['body'], true)['data'] ?? [];
+check('... the API\'s scheduled post too', ($j['status'] ?? '') === 'published' && $j['published_at'] === gmdate('Y-m-d\TH:i:s\Z', $goLive));
+http('DELETE', '/api/posts/api-scheduled', null, $auth);
+
+// the published post: cover image on the page, in the lists and in link previews
+$r = http('GET', '/posts/secret-plans', null, [], false);
+$head = head_of($r['body']);
+check('post page: the cover with srcset, no banner; og:image is the cover\'s large copy', $r['status'] === 200 && has($r['body'], '<figure class="cover">',
+    "src=\"/uploads/$cb-1200.png\" srcset=\"/uploads/$cb-400.png 400w, /uploads/$cb-1200.png 1200w\"", 'id="comment-form"')
+    && !str_contains($r['body'], 'preview-banner') && meta_of($head, 'og:image') === "$base/uploads/$cb-1200.png" && meta_of($head, 'og:image:width') === '1200'
+    && meta_of($head, 'og:image:height') === '675' && str_contains($r['body'], "\"image\": \"$base/uploads/$cb-1200.png\""), json_encode($head));
+$r = http('GET', '/', null, [], false);
+check('home: the card shows the cover\'s small copy', has($r['body'], '<article class="card with-cover">', "<img src=\"/uploads/$cb-400.png\" alt=\"\" width=\"400\" height=\"225\" loading=\"lazy\">"));
+$j = json_decode(http('GET', '/api/posts/secret-plans', null, [], false)['body'], true)['data'] ?? [];
+check('API: the cover URL', ($j['cover'] ?? '') === "$base/uploads/$cb-1200.png", json_encode($j));
+$r = http('GET', "/uploads/$cb-400.png", null, [], false);
+check('cover copies served as images, cached for a year', $r['status'] === 200 && header_of($r, 'content-type') === 'image/png'
+    && str_contains(header_of($r, 'cache-control'), 'max-age=31536000') && header_of($r, 'x-content-type-options') === 'nosniff');
+
+// cover validation, replacing and removing
+$cover2 = static function (string $name, string $type, string $data, array $extra = []) use ($token, $secretId): array {
+    [$b, $ct] = multipart($extra + ['_token' => $token, 'title' => 'Secret plans', 'slug' => 'secret-plans', 'tags' => 'plansxyz',
+        'body' => 'Quasarwombat is coming.', 'status' => 'published'], $name === '' ? [] : ['cover' => [$name, $type, $data]]);
+    return http('POST', "/admin/posts/$secretId", $b, ['Content-Type' => $ct]);
+};
+$r = $cover2('x.png', 'image/png', '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+check('cover: an SVG named .png -> 422 in the form, nothing changed', $r['status'] === 422 && has($r['body'], 'Only JPEG, PNG, WebP and GIF images can be uploaded.')
+    && $pdoT->query("SELECT cover FROM posts WHERE id = $secretId")->fetchColumn() === $cover);
+$r = $cover2('big.png', 'image/png', "\x89PNG\r\n\x1a\n" . str_repeat('x', 1048576 + 10));
+check('cover: larger than UPLOAD_MAX_MB -> 413', $r['status'] === 413 && has($r['body'], 'larger than 1 MB'));
+[$b, $ct] = multipart(['title' => 'Secret plans', 'body' => 'x', 'status' => 'published'], ['cover' => ['c.png', 'image/png', png(10, 10)]]);
+check('cover: no CSRF token -> 419', http('POST', "/admin/posts/$secretId", $b, ['Content-Type' => $ct])['status'] === 419);
+$r = $cover2('second.png', 'image/png', png(300, 200));
+$second = (string)$pdoT->query("SELECT cover FROM posts WHERE id = $secretId")->fetchColumn();
+clearstatcache();
+check('replace the cover: the new one (small: no copies), the old files and row gone', $r['status'] === 303 && $second !== $cover && is_file("$uploads/$second")
+    && glob("$uploads/$cb*") === [] && (int)$pdoT->query("SELECT COUNT(*) FROM uploads WHERE name = '$cover'")->fetchColumn() === 0
+    && has(http('GET', '/posts/secret-plans', null, [], false)['body'], "src=\"/uploads/$second\" srcset=\"/uploads/$second 300w\"", 'width="300" height="200"'));
+$r = $cover2('', '', '', ['remove_cover' => '1']);
+clearstatcache();
+check('remove the cover: file and row gone, no cover on the page', $r['status'] === 303 && $pdoT->query("SELECT cover FROM posts WHERE id = $secretId")->fetchColumn() === null
+    && !is_file("$uploads/$second") && !str_contains(http('GET', '/posts/secret-plans', null, [], false)['body'], '<figure class="cover">'));
+$r = $cover2('third.png', 'image/png', png(800, 450), ['title' => '']);
+clearstatcache();
+check('a cover sent with an invalid post: 422, the picture not kept', $r['status'] === 422 && has($r['body'], 'Title is required.', 'choose the cover image again')
+    && $pdoT->query("SELECT cover FROM posts WHERE id = $secretId")->fetchColumn() === null
+    && (int)$pdoT->query("SELECT COUNT(*) FROM uploads WHERE post_id = $secretId")->fetchColumn() === 0);
+$cover2('fourth.png', 'image/png', png(800, 450));
+$fourth = (string)$pdoT->query("SELECT cover FROM posts WHERE id = $secretId")->fetchColumn();
+
+// views: people count, once per post and half hour; bots, previews and editors do not
+$views = static fn (): int => (int)$pdoT->query("SELECT views FROM posts WHERE id = $secretId")->fetchColumn();
+$read = static fn (string $ua, array $h = []): int => http('GET', '/posts/secret-plans', null, ['User-Agent' => $ua] + $h, false)['status'];
+$v0 = $views();
+$read('Mozilla/5.0 (X11; Linux x86_64) Reader/1');
+$read('Mozilla/5.0 (X11; Linux x86_64) Reader/2');
+$read('Mozilla/5.0 (iPhone) Reader/3');
+check('views: three readers -> 3', $views() === $v0 + 3, (string)($views() - $v0));
+for ($i = 0; $i < 6; $i++) {
+    $read('Mozilla/5.0 (X11; Linux x86_64) Reader/1');
+}
+check('views: the same reader again: not counted (at most once per server process; 2 workers)', $views() - $v0 <= 3 + 1, (string)($views() - $v0));
+$v1 = $views();
+foreach (['Googlebot/2.1 (+http://www.google.com/bot.html)', 'Mozilla/5.0 (compatible; bingbot/2.0)', 'curl/8.5.0', 'facebookexternalhit/1.1',
+    'Mozilla/5.0 (compatible; Discordbot/2.0)', 'python-requests/2.31', ''] as $ua) {
+    $read($ua);
+}
+$read('Mozilla/5.0 Prefetcher/9', ['Sec-Purpose' => 'prefetch']);
+http('GET', '/posts/secret-plans', null, ['User-Agent' => 'Mozilla/5.0 (X11) Editor/1']); // signed in: the author
+http('HEAD', '/posts/secret-plans', null, ['User-Agent' => 'Mozilla/5.0 Head/1'], false);
+http('GET', "/admin/posts/$secretId/preview", null, ['User-Agent' => 'Mozilla/5.0 Preview/1']);
+check('views: bots, link previews, scripts, prefetches, HEAD, signed-in editors and previews are not counted', $views() === $v1, (string)($views() - $v1));
+$r = http('GET', '/admin');
+check('admin list: the views column', preg_match('~/admin/posts/' . $secretId . '/edit">Secret plans</a>.*?<td class="num">' . $views() . '</td>~s', $r['body']) === 1);
+
+// statistics
+$r = http('GET', '/admin/stats', null, [], false);
+check('/admin/stats without login -> login', $r['status'] === 303 && str_starts_with(header_of($r, 'location'), '/login'));
+$draftOnly = $postId(http('POST', '/admin/posts', ['_token' => $token, 'title' => 'Stats draft', 'body' => 'x', 'status' => 'draft']));
+$future = time() + 86400 * 3;
+$laterId = $postId(http('POST', '/admin/posts', ['_token' => $token, 'title' => 'Stats later', 'body' => 'x', 'status' => 'scheduled', 'publish_at' => gmdate('Y-m-d\TH:i', $future)]));
+$counts = [];
+foreach ($pdoT->query('SELECT status, COUNT(*) AS n FROM posts GROUP BY status') as $row) {
+    $counts[$row['status']] = (int)$row['n'];
+}
+$pending = (int)$pdoT->query("SELECT COUNT(*) FROM comments WHERE status = 'pending'")->fetchColumn();
+$today = (int)$pdoT->query("SELECT COUNT(*) FROM comments WHERE status <> 'spam' AND created_at >= '" . gmdate('Y-m-d') . " 00:00:00'")->fetchColumn();
+$month = (int)$pdoT->query("SELECT COUNT(*) FROM comments WHERE status <> 'spam' AND created_at >= '" . gmdate('Y-m-d', time() - 29 * 86400) . " 00:00:00'")->fetchColumn();
+$r = http('GET', '/admin/stats');
+$tiles = preg_match_all('~<span class="tile-value">(\d+)</span><span class="tile-label">([^<]+)</span>~', $r['body'], $tm) ? array_combine($tm[2], array_map('intval', $tm[1])) : [];
+check('statistics: posts per status, comments waiting and approved', $r['status'] === 200 && $tiles === ['Published posts' => $counts['published'] ?? 0,
+    'Scheduled' => $counts['scheduled'] ?? 0, 'Drafts' => $counts['draft'] ?? 0, 'Comments waiting' => $pending,
+    'Comments approved' => (int)$pdoT->query("SELECT COUNT(*) FROM comments WHERE status = 'approved'")->fetchColumn()]
+    && ($counts['scheduled'] ?? 0) === 1 && ($counts['draft'] ?? 0) >= 2, json_encode([$tiles, $counts]));
+check('statistics: the most read posts (with views), the scheduled post with its time', preg_match('~<ol class="top-posts">\s*<li>\s*<a href="/posts/secret-plans">Secret plans</a>\s*<span class="views">'
+    . $views() . ' views</span>~', $r['body']) === 1 && has($r['body'], "href=\"/admin/posts/$laterId/edit\">Stats later</a>", gmdate('H:i', $future) . ' UTC'), $r['body']);
+$svg = preg_match('~<svg class="chart".*?</svg>~s', $r['body'], $sm) ? $sm[0] : '';
+$chart = xml_doc('<?xml version="1.0"?>' . $svg);
+$bars = $chart instanceof DOMDocument ? $chart->getElementsByTagName('rect') : null;
+$last = $bars?->item($bars->length - 1)?->textContent ?? '';
+check('statistics: comments a day as an SVG chart (well-formed XML, 30 bars, today\'s count in the last bar\'s title), no script but the admin\'s',
+    $chart instanceof DOMDocument && $bars->length === 30 && str_contains($svg, 'role="img"') && str_contains($svg, "aria-label=\"Comments a day in the last 30 days, $month in all\"")
+    && $last === (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format('M j, Y') . ': ' . $today . ($today === 1 ? ' comment' : ' comments')
+    && substr_count($r['body'], '<script') === 1 && str_contains($r['body'], '<script src="/assets/admin.js?v=') && $today > 0, is_string($chart) ? $chart : "$last / $today / $month / " . ($bars?->length ?? -1));
+check('statistics: the numbers as a table too', has($r['body'], '<details class="chart-data">', '<td class="num">' . $today . '</td>'));
+check('statistics in Uzbek', has(http('GET', '/admin/stats?lang=uz')['body'], 'Statistika', 'Kunlik izohlar', 'Eng ko‘p o‘qilgan maqolalar') && http('GET', '/?lang=en')['status'] === 200);
+check('admin: a link to the statistics', str_contains(http('GET', '/admin')['body'], 'href="/admin/stats"'));
+
+// deleting the post deletes its cover
+http('POST', "/admin/posts/$secretId/delete", ['_token' => $token]);
+http('POST', "/admin/posts/$draftOnly/delete", ['_token' => $token]);
+http('POST', "/admin/posts/$laterId/delete", ['_token' => $token]);
+clearstatcache();
+check('deleting the post deletes its cover image (file, copies, row)', $fourth !== '' && glob("$uploads/" . substr($fourth, 0, 32) . '*') === []
+    && (int)$pdoT->query("SELECT COUNT(*) FROM uploads WHERE name = '$fourth'")->fetchColumn() === 0);
 $logout();
 $jar = [];
 
@@ -1542,6 +1751,22 @@ if (($pg = $opt('pgsql')) !== null) {
     check('PostgreSQL: profile saved', $r['status'] === 303 && has(http('GET', '/authors/pat', null, [], false)['body'], 'From <em>PostgreSQL</em>.', 'Postgres post'));
     $r = http('POST', '/api/posts', '{"title": "PG API", "body": "x", "tags": ["pg"]}', $auth);
     check('PostgreSQL: API create', $r['status'] === 201, $r['body']);
+    $goLive = time() + 3;
+    $r = http('POST', '/api/posts', json_encode(['title' => 'PG scheduled', 'body' => 'Soon.', 'status' => 'scheduled', 'publish_at' => gmdate('Y-m-d\TH:i:s\Z', $goLive)]), $auth);
+    $hidden = http('GET', '/posts/pg-scheduled', null, [], false)['status'];
+    [$b, $ct] = multipart(['_token' => $token, 'title' => 'PG cover', 'body' => 'With a cover.', 'status' => 'published'], ['cover' => ['c.png', 'image/png', png(900, 500)]]);
+    $r2 = http('POST', '/admin/posts', $b, ['Content-Type' => $ct]);
+    $page = http('GET', '/posts/pg-cover', null, ['User-Agent' => 'Mozilla/5.0 PG reader'], false)['body'];
+    while (time() <= $goLive) {
+        usleep(200000);
+    }
+    $pgFeed = http('GET', '/feed.xml', null, [], false)['body'];
+    check('PostgreSQL: a scheduled post goes live by itself; a cover image', $r['status'] === 201 && $hidden === 404
+        && http('GET', '/posts/pg-scheduled', null, [], false)['status'] === 200 && str_contains($pgFeed, '/posts/pg-scheduled<')
+        && $r2['status'] === 303 && preg_match('~<figure class="cover">\s*<img src="/uploads/([a-f0-9]{32})\.png" srcset="/uploads/\1-400\.png 400w, /uploads/\1\.png 900w"~', $page) === 1, $r['body'] . $page);
+    $r = http('GET', '/admin/stats');
+    check('PostgreSQL: statistics (status counts, views, comments a day)', $r['status'] === 200 && substr_count($r['body'], '<rect class="bar') === 30
+        && has($r['body'], '<span class="tile-value">' . (int)$pdo->query("SELECT COUNT(*) FROM comments WHERE status = 'approved'")->fetchColumn() . '</span><span class="tile-label">Comments approved</span>', 'href="/posts/pg-cover">PG cover</a>', '1 view</span>'), $r['body']);
     check('PostgreSQL: server log clean', !preg_match('/Warning|Fatal|Error:/', (string)file_get_contents("$tmp/pg.log")), (string)file_get_contents("$tmp/pg.log"));
     proc_terminate($server);
     proc_close($server);

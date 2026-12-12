@@ -42,6 +42,16 @@ final class Migrator
                 data TEXT NOT NULL,
                 expires_at INTEGER NOT NULL
             )'),
+            // status: draft, scheduled or published (`published` stays in step); publish_at: when a scheduled post goes live
+            '004_post_status_and_schedule' => static function (Database $db): void {
+                $db->pdo->exec("ALTER TABLE posts ADD COLUMN status VARCHAR(10) NOT NULL DEFAULT 'draft'");
+                $db->pdo->exec('ALTER TABLE posts ADD COLUMN publish_at VARCHAR(19)');
+                $db->pdo->exec("UPDATE posts SET status = 'published' WHERE published = 1");
+            },
+            // views: how often a post was read (not by bots or signed-in users)
+            '005_post_views' => static fn (Database $db) => $db->pdo->exec(
+                'ALTER TABLE posts ADD COLUMN views INTEGER NOT NULL DEFAULT 0'
+            ),
         ];
     }
 

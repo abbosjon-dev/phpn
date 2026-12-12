@@ -12,10 +12,12 @@ use Blog\Database;
 use Blog\Drafts;
 use Blog\Posts;
 use Blog\RateLimiter;
+use Blog\Stats;
 use Blog\TwoFactor;
 use Blog\Uploads;
 use Blog\Users;
 use Blog\View;
+use Blog\Views;
 use Phpn\Encrypter;
 use Phpn\Http\HttpError;
 use Phpn\Http\Request;
@@ -33,12 +35,14 @@ final class App
 
     private Router $router;
     private Users $users;
+    private Posts $posts;
     private View $view;
 
     /** @param Encrypter $encrypter the application key (APP_KEY): 2FA secrets, the session cookie */
     public function __construct(public readonly Config $config, public readonly Database $db, private Encrypter $encrypter)
     {
-        $posts = new Posts($db);
+        $posts = $this->posts = new Posts($db);
+        $views = new Views($db, $config->viewFlushSeconds);
         $comments = new Comments($db);
         $limiter = new RateLimiter($db);
         $uploads = new Uploads($db, $config->uploadDir, $config->uploadMaxBytes);
@@ -47,11 +51,11 @@ final class App
         $this->view = new View($config);
         $authors = new Authors($db);
 
-        $site = new SiteController($posts, $comments, $limiter, $uploads, $this->view, new CommentMail($db, $config), $authors);
+        $site = new SiteController($posts, $comments, $limiter, $uploads, $this->view, new CommentMail($db, $config), $authors, $views);
         $auth = new AuthController($this->users, $twoFactor, $limiter, $this->view);
-        $admin = new AdminController($posts, $comments, $uploads, new Drafts($db), $this->view, $authors);
+        $admin = new AdminController($posts, $comments, $uploads, new Drafts($db), $this->view, $authors, new Stats($db), $views);
         $security = new SecurityController($this->users, $twoFactor, $limiter, $this->view);
-        $api = new ApiController($db, $posts, $comments);
+        $api = new ApiController($db, $posts, $comments, $uploads);
 
         $r = $this->router = new Router();
         $r->get('/', $site->home(...));
@@ -83,6 +87,8 @@ final class App
         $r->get('/admin/posts/{id}/edit', $admin->edit(...));
         $r->post('/admin/posts/{id}', $admin->update(...));
         $r->post('/admin/posts/{id}/delete', $admin->destroy(...));
+        $r->get('/admin/posts/{id}/preview', $site->preview(...));
+        $r->get('/admin/stats', $admin->stats(...));
         $r->get('/admin/comments', $admin->comments(...));
         $r->post('/admin/comments/{id}/approve', $admin->approveComment(...));
         $r->post('/admin/comments/{id}/spam', $admin->spamComment(...));
@@ -142,9 +148,13 @@ final class App
             throw new HttpError(t('error.not_found'), 404);
         }
         $c->params = array_map('rawurldecode', $params);
+        if (!str_starts_with($req->path, '/assets/') && !str_starts_with($req->path, '/uploads/')) {
+            $this->publishDue();
+        }
 
-        // the server reads whole bodies; refuse to work on very large ones (uploads may be as large as UPLOAD_MAX_MB)
-        $upload = in_array($req->path, ['/admin/uploads', '/admin/profile'], true);
+        // the server reads whole bodies; refuse to work on very large ones (uploads may be as large as UPLOAD_MAX_MB;
+        // the editor's form carries the cover image)
+        $upload = in_array($req->path, ['/admin/uploads', '/admin/profile', '/admin/posts'], true) || preg_match('#^/admin/posts/\d+$#', $req->path) === 1;
         $limit = $upload ? $this->config->uploadMaxBytes + 65536 : self::MAX_BODY;
         if ((int)$req->header('content-length', '0') > $limit || strlen($req->body) > $limit) {
             throw new HttpError($upload ? t('upload.too_large', n: Uploads::megabytes($this->config->uploadMaxBytes)) : t('error.too_large'), 413);
@@ -166,6 +176,16 @@ final class App
             throw new HttpError(t('error.csrf'), 419);
         }
         return $handler($c);
+    }
+
+    /** scheduled posts whose time has come go live before the request is answered (no cron job needed) */
+    private function publishDue(): void
+    {
+        try {
+            $this->posts->publishDue();
+        } catch (\Throwable $e) {
+            fwrite(STDERR, 'scheduled posts: ' . $e->getMessage() . "\n"); // e.g. not migrated yet: answer the request anyway
+        }
     }
 
     /** ?lang=uz switches the language (remembered in a cookie), then the cookie, then Accept-Language */

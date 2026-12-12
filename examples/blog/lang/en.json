@@ -98,13 +98,14 @@
     "tags_hint": "Separated by commas.",
     "body": "Text (Markdown)",
     "preview": "Preview",
-    "publish": "Published (visible to everyone)",
     "save": "Save",
     "cancel": "Back to posts",
     "saved": "Saved “{title}”.",
     "published": "Published “{title}”.",
     "deleted": "Deleted “{title}”.",
-    "comment_deleted": "Comment deleted."
+    "comment_deleted": "Comment deleted.",
+    "col_views": "Views",
+    "scheduled": "“{title}” is scheduled for {time}."
   },
   "moderation": {
     "title": "Comments",
@@ -141,7 +142,11 @@
     "email": "{field} is not a valid e-mail address.",
     "slug": "{field} may only contain a-z, 0-9 and dashes.",
     "taken": "This {field} is already used by another post.",
-    "taken_author": "This {field} is already used by another author."
+    "taken_author": "This {field} is already used by another author.",
+    "status": "Choose draft, scheduled or published.",
+    "publish_at_required": "Choose when the post goes live.",
+    "publish_at_format": "The publication time is not a valid date and time.",
+    "publish_at_future": "The publication time must be in the future."
   },
   "error": {
     "title": "Error {status}",
@@ -260,5 +265,53 @@
     "saved": "Profile saved.",
     "bad_link": "Not a web address (http:// or https://): {url}",
     "too_many_links": "At most {n} links."
+  },
+  "cover": {
+    "heading": "Cover image",
+    "choose": "Image (JPEG, PNG, WebP or GIF)",
+    "replace": "Replace with",
+    "remove": "Remove the cover image",
+    "hint": "At most {n} MB. Shown above the post, on the post lists and in link previews.",
+    "again": "The post was not saved: choose the cover image again."
+  },
+  "status": {
+    "heading": "Status",
+    "draft": "Draft",
+    "published": "Published",
+    "scheduled": "Scheduled",
+    "draft_hint": "Only signed-in editors see it (preview link).",
+    "published_hint": "Visible to everyone, in the feeds and the sitemap.",
+    "scheduled_hint": "Goes live by itself at the time below.",
+    "publish_at": "Publish at (UTC)",
+    "local_time": "Your time: {time}",
+    "utc_now": "Now: {time} UTC"
+  },
+  "preview": {
+    "link": "Preview",
+    "heading": "Preview.",
+    "draft": "This post is a draft: only signed-in editors can see it.",
+    "scheduled": "This post is scheduled for {time}: until then only signed-in editors can see it.",
+    "published": "This post is published.",
+    "edit": "Back to the editor"
+  },
+  "stats": {
+    "title": "Statistics",
+    "overview": "Overview",
+    "published": "Published posts",
+    "scheduled": "Scheduled",
+    "drafts": "Drafts",
+    "pending": "Comments waiting",
+    "approved": "Comments approved",
+    "chart_heading": "Comments a day",
+    "chart_total": "{n} in the last 30 days",
+    "chart_label": "Comments a day in the last 30 days, {n} in all",
+    "comments_n": "{n} comment|{n} comments",
+    "as_table": "Show as a table",
+    "top_heading": "Most read posts",
+    "views": "{n} view|{n} views",
+    "no_views": "No views counted yet.",
+    "views_hint": "Each reader counts once per post and half hour; bots, link previews and signed-in editors are not counted.",
+    "upcoming_heading": "Scheduled posts",
+    "no_upcoming": "Nothing scheduled."
   }
 }

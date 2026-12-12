@@ -331,6 +331,23 @@ final class Uploads
         }
     }
 
+    /** gives an upload (a cover image stored before its new post existed) to a post */
+    public function assign(string $name, int $postId): void
+    {
+        $this->db->run('UPDATE uploads SET post_id = ? WHERE name = ?', [$postId, $name]);
+    }
+
+    /** removes one upload of a post (a replaced cover image): the row, then the file and its copies */
+    public function delete(string $name): void
+    {
+        $row = $this->db->one('SELECT name, variants FROM uploads WHERE name = ? AND NOT EXISTS (SELECT 1 FROM users u WHERE u.avatar = uploads.name)', [$name]);
+        if ($row === null) {
+            return;
+        }
+        $this->db->run('DELETE FROM uploads WHERE name = ?', [$name]);
+        $this->unlinkAll((string)$row['name'], (string)$row['variants']);
+    }
+
     /** removes a post's uploads: the rows, then the files; returns how many */
     public function deleteForPost(int $postId): int
     {

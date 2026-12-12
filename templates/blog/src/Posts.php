@@ -18,6 +18,8 @@ final class Posts
         'body' => 'required|max:50000',
     ];
 
+    public const STATUSES = ['draft', 'scheduled', 'published'];
+
     public function __construct(private Database $db)
     {
     }
@@ -48,7 +50,45 @@ final class Posts
     }
 
     /**
-     * @param array<string, mixed> $input the FIELDS, plus published (bool)
+     * Publishes the scheduled posts whose time has come (their date becomes that time). App calls it before each
+     * request, so no cron job is needed; when nothing is due it is one small query.
+     */
+    public function publishDue(): int
+    {
+        $now = Database::now();
+        $next = $this->db->value("SELECT MIN(publish_at) FROM posts WHERE status = 'scheduled'");
+        if ($next === null || (string)$next > $now) {
+            return 0;
+        }
+        return $this->db->run("UPDATE posts SET status = 'published', published = 1, created_at = publish_at, publish_at = NULL
+            WHERE status = 'scheduled' AND publish_at <= ?", [$now])->rowCount();
+    }
+
+    /** one more view of a post */
+    public function addView(Post $post): void
+    {
+        $this->db->run('UPDATE posts SET views = views + 1 WHERE id = ?', [$post->id]);
+    }
+
+    /** @return array<string, int> status => number of posts */
+    public function statusCounts(): array
+    {
+        $counts = array_fill_keys(self::STATUSES, 0);
+        foreach ($this->db->all('SELECT status, COUNT(*) AS n FROM posts GROUP BY status') as $r) {
+            $counts[(string)$r['status']] = (int)$r['n'];
+        }
+        return $counts;
+    }
+
+    /** @return list<Post> the published posts read most often */
+    public function mostViewed(int $limit = 10): array
+    {
+        return array_map(Post::fromRow(...), $this->db->all('SELECT * FROM posts WHERE published = 1 AND views > 0 ORDER BY views DESC, id DESC LIMIT ?', [$limit]));
+    }
+
+    /**
+     * @param array<string, mixed> $input the FIELDS, plus status (draft, scheduled, published) and publish_at, or
+     *   published (bool) without a status
      * @throws HttpError 422 with a message per invalid field
      */
     public function create(array $input): Post
@@ -89,7 +129,7 @@ final class Posts
         return $candidate;
     }
 
-    /** @return array<string, string|int> the FIELDS (trimmed) and `published`, ready for the database */
+    /** @return array<string, string|int|null> the FIELDS (trimmed), status, published and publish_at, ready for the database */
     private function validated(array $input): array
     {
         $row = [];
@@ -110,9 +150,28 @@ final class Posts
             }
             $row[$field] = $value;
         }
+        $status = (string)($input['status'] ?? '');
+        if ($status === '') {
+            $status = !empty($input['published']) ? 'published' : 'draft';
+        }
+        $publishAt = null;
+        if (!in_array($status, self::STATUSES, true)) {
+            $errors['status'] = t('validation.status');
+        } elseif ($status === 'scheduled') {
+            // "2026-12-24T09:30" from the form's datetime-local field, in UTC
+            $time = trim((string)($input['publish_at'] ?? ''));
+            $at = preg_match('/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?$/', $time) ? strtotime(str_replace('T', ' ', $time) . ' UTC') : false;
+            if ($at === false) {
+                $errors['publish_at'] = t('validation.publish_at');
+            } elseif ($at <= time()) {
+                $errors['publish_at'] = t('validation.publish_at_future');
+            } else {
+                $publishAt = gmdate('Y-m-d H:i:s', $at);
+            }
+        }
         if ($errors) {
             throw HttpError::validation($errors);
         }
-        return $row + ['published' => !empty($input['published']) ? 1 : 0];
+        return $row + ['status' => $status, 'published' => $status === 'published' ? 1 : 0, 'publish_at' => $publishAt];
     }
 }

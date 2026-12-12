@@ -69,12 +69,21 @@ main { max-width: 760px; margin: 0 auto; padding: 36px 20px 56px; }
 .badge { display: inline-block; vertical-align: middle; font: 600 12px/1 var(--sans); padding: 5px 9px; border-radius: 999px; }
 .badge.draft { background: var(--line); color: var(--muted); }
 .badge.live { background: var(--ok-soft); color: var(--ok); }
+.badge.scheduled { background: var(--accent); color: var(--surface); }
+.preview-banner { border: 1px dashed var(--accent); border-radius: 8px; padding: 10px 14px; margin: 0 0 20px; font-size: 15px; }
+fieldset.status { border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; margin: 0 0 16px; display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; }
+fieldset.status legend { font-weight: 600; font-size: 14px; padding: 0 6px; }
+fieldset.status .publish-at { flex-basis: 100%; margin: 0; }
+fieldset.status .publish-at input { max-width: 260px; }
+.tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 26px; }
+.tile strong { display: block; font: 700 32px/1 var(--serif); }
+.num { text-align: right; }
 
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px 24px; }
 .narrow { max-width: 420px; margin: 20px auto; }
 .narrow h1 { font: 700 28px/1.2 var(--serif); margin-top: 0; }
 label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 14px; }
-input:not([type=checkbox]), textarea {
+input:not([type=checkbox]):not([type=radio]), textarea {
   display: block; width: 100%; margin-top: 5px; padding: 9px 12px; font: 16px/1.5 var(--sans);
   border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text);
 }

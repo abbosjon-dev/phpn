@@ -6,6 +6,7 @@ namespace App\Http;
 
 use App\Assets;
 use App\Feed;
+use App\Post;
 use App\Posts;
 use App\View;
 use Phpn\Http\HttpError;
@@ -28,6 +29,24 @@ final class SiteController
         // a signed-in admin also sees drafts (the editor's "View" link)
         $post = $this->posts->findBySlug($c->param('slug'), drafts: $c->user() !== null)
             ?? throw new HttpError(t('error.not_found'), 404);
+        // a view: not by a signed-in user (the author) nor by a bot (crawlers, link previews, scripts)
+        $agent = (string)$c->request->header('user-agent', '');
+        if ($post->published && $c->user() === null && $agent !== '' && !preg_match('/bot|crawl|spider|preview|curl|wget|python|http/i', $agent)) {
+            $this->posts->addView($post);
+        }
+        return $this->postPage($c, $post);
+    }
+
+    /** /admin/posts/{id}/preview: a draft or scheduled post as readers will see it (signed-in users only: App guards /admin) */
+    public function preview(Context $c): Response
+    {
+        $id = $c->param('id');
+        $post = (ctype_digit($id) ? $this->posts->find((int)$id) : null) ?? throw new HttpError(t('error.not_found'), 404);
+        return $this->postPage($c, $post);
+    }
+
+    private function postPage(Context $c, Post $post): Response
+    {
         return $this->view->page($c, 'post', ['title' => $post->title, 'post' => $post,
             // for search engines and link previews (templates/layout.php); drafts are not indexed
             'description' => $post->excerpt(160), 'canonical' => "/posts/{$post->slug}", 'type' => 'article', 'noindex' => !$post->published]);

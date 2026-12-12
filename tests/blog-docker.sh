@@ -13,7 +13,9 @@
 # `blog key:generate --show` in the image makes one, which every container below gets with -e APP_KEY.
 # Image uploads: logging in to the admin, uploading a PNG (stored in /data/uploads on the volume, served back with
 # its type), a wider PNG getting a resized copy (phpn's image module, in the distroless image), an SVG being
-# refused, and the images surviving the restart and the new container.
+# refused, and the images surviving the restart and the new container. Drafts and scheduling: a post scheduled a few
+# seconds ahead with a cover image (multipart), hidden until then but shown in the admin preview, live by itself
+# afterwards with its cover; a reader's view counted on the statistics page with its SVG chart.
 #
 # Options: --build, --image NAME (default phpn-blog:test), --port N (default 18080; N+1 is used too), --keep
 # (leave the containers and volumes for inspection). BLOG_DOCKER_BUILD_ARGS adds `docker build` arguments, e.g.
@@ -125,7 +127,7 @@ grep -q '^Seeded' "$tmp/seed" || { cat "$tmp/seed"; fail "blog seed did not seed
 ok "blog seed: $(head -1 "$tmp/seed")"
 
 # ---- the server
-docker run -d --name "$c" -p "127.0.0.1:$port:8080" -v "$vol:/data" -e API_TOKEN="$token" -e APP_KEY="$appkey" "$image" > /dev/null
+docker run -d --name "$c" -p "127.0.0.1:$port:8080" -v "$vol:/data" -e API_TOKEN="$token" -e APP_KEY="$appkey" -e VIEW_FLUSH_SECONDS=0 "$image" > /dev/null
 wait_health "$port" "server answers /api/health"
 base=http://127.0.0.1:$port
 
@@ -222,6 +224,50 @@ size=$(od -An -tu1 -j16 -N8 "$tmp/copy" | tr -s ' ' | sed 's/^ //')
 [ "$type" = image/png ] && [ "$size" = '0 0 1 144 0 0 0 13' ] || fail "GET $copy_url: type $type, IHDR size bytes $size (want 400x13)"
 ok "GET $copy_url: a 400x13 PNG"
 
+# ---- a scheduled post with a cover image, its preview, going live by itself; a view; the statistics page
+login() { # <base url> <e-mail> <password> -> cookie jar in $jar, the admin's CSRF token in $csrf
+  jar=$tmp/cookies-$RANDOM
+  curl -sS -c "$jar" -b "$jar" -o "$tmp/page" "$1/login"
+  csrf=$(grep -o 'name="_token" value="[0-9a-f]*"' "$tmp/page" | head -1 | cut -d'"' -f4)
+  curl -sS -c "$jar" -b "$jar" -o /dev/null --data-urlencode "_token=$csrf" --data-urlencode "email=$2" \
+    --data-urlencode "password=$3" "$1/login"
+  curl -sS -c "$jar" -b "$jar" -o "$tmp/page" "$1/admin/posts/new"
+  csrf=$(grep -o 'name="_token" value="[0-9a-f]*"' "$tmp/page" | head -1 | cut -d'"' -f4)
+  [ -n "$csrf" ] || fail "could not log in to $1"
+}
+login "$base" admin@example.com "$password"
+grep -qF 'name="cover"' "$tmp/page" && grep -qF 'type="datetime-local" name="publish_at"' "$tmp/page" || fail "editor: no cover image or schedule field"
+ok "editor: cover image, status and schedule fields"
+live_at=$(( $(date +%s) + 5 ))
+location=$(curl -sS -b "$jar" -o /dev/null -w '%{redirect_url}' -F "_token=$csrf" -F 'title=Scheduled in a container' \
+  -F 'body=Goes live **by itself**.' -F status=scheduled -F "publish_at=$(date -u -d "@$live_at" '+%Y-%m-%dT%H:%M:%S')" \
+  -F "cover=@$tmp/wide.png;type=image/png" "$base/admin/posts")
+post_id=$(printf '%s' "$location" | sed -n 's~.*/admin/posts/\([0-9]*\)/edit$~\1~p')
+[ -n "$post_id" ] || fail "create a scheduled post with a cover: redirected to '$location'"
+ok "create a scheduled post with a cover image (multipart): post $post_id"
+http "$base/posts/scheduled-in-a-container"
+[ "$code" = 404 ] || fail "scheduled post visible before its time: HTTP $code"
+ok "scheduled post: 404 before its time"
+http "$base/admin/posts/$post_id/preview" -b "$jar"
+expect 200 'This post is scheduled for' "the admin preview of the scheduled post"
+grep -qF '<figure class="cover">' "$tmp/body" || fail "preview: no cover image"
+while [ "$(date +%s)" -le "$live_at" ]; do sleep 1; done
+http "$base/posts/scheduled-in-a-container" -A 'Mozilla/5.0 (docker test reader)'
+expect 200 '<strong>by itself</strong>' "after its time: the post is live without a cron job"
+cover_url=$(tr '\n' ' ' < "$tmp/body" | grep -o '<figure class="cover"> *<img src="[^"]*"' | sed 's/.*src="//; s/"$//')
+type=$(curl -sS -o "$tmp/cover" -w '%{content_type}' "$base$cover_url")
+[ -n "$cover_url" ] && [ "$type" = image/png ] || fail "cover image '$cover_url': $type"
+ok "the cover image: $cover_url ($type)"
+http "$base/feed.xml"
+grep -qF '/posts/scheduled-in-a-container<' "$tmp/body" || fail "the scheduled post is not in the feed after its time"
+ok "the scheduled post is in the feed after its time"
+http "$base/admin/stats" -b "$jar"
+expect 200 '<svg class="chart"' "GET /admin/stats: the statistics with the SVG chart"
+[ "$(grep -o '<rect class="bar' "$tmp/body" | wc -l)" = 30 ] || fail "statistics: not 30 bars"
+tr '\n' ' ' < "$tmp/body" | grep -q 'href="/posts/scheduled-in-a-container">Scheduled in a container</a> *<span class="views">1 view</span>' \
+  || fail "statistics: the reader's view is not counted"
+ok "statistics: 30 days of comments, the reader's view counted"
+
 # the image's HEALTHCHECK (blog health)
 for _ in $(seq 1 90); do
   health=$(docker inspect -f '{{.State.Health.Status}}' "$c")
@@ -238,7 +284,10 @@ wait_health "$port" "docker restart: server back"
 http "$base/posts/written-in-a-container"
 expect 200 'Written in a container' "after restart: the post written through the API is there"
 http "$base/api/health"
-expect 200 "\"posts\":$((posts_before + 1))" "after restart: $((posts_before + 1)) posts"
+expect 200 "\"posts\":$((posts_before + 2))" "after restart: $((posts_before + 2)) posts"
+http "$base$cover_url"
+[ "$code" = 200 ] && cmp -s "$tmp/body" "$tmp/cover" || fail "after restart: GET $cover_url: HTTP $code"
+ok "after restart: the cover image is there"
 http "$base$upload_url"
 [ "$code" = 200 ] && cmp -s "$tmp/body" "$tmp/pixel.png" || fail "after restart: GET $upload_url: HTTP $code"
 ok "after restart: the uploaded image is there"

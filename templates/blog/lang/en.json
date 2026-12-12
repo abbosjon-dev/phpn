@@ -32,10 +32,12 @@
     "view": "View",
     "delete": "Delete",
     "cancel": "Back to posts",
-    "publish": "Published (visible to everyone)",
     "save": "Save",
     "saved": "“{title}” saved.",
-    "deleted": "“{title}” deleted."
+    "deleted": "“{title}” deleted.",
+    "views": "Views",
+    "preview": "Preview",
+    "scheduled": "“{title}” is scheduled for {time}."
   },
   "field": {
     "title": "Title",
@@ -43,7 +45,26 @@
   },
   "validation": {
     "required": "{field} is required.",
-    "max": "{field} may have at most {n} characters."
+    "max": "{field} may have at most {n} characters.",
+    "status": "Choose draft, scheduled or published.",
+    "publish_at": "Choose when the post goes live.",
+    "publish_at_future": "The publication time must be in the future."
+  },
+  "status": {
+    "draft": "Draft",
+    "scheduled": "Scheduled",
+    "published": "Published",
+    "publish_at": "Publish at (UTC, for Scheduled)",
+    "hint": "Drafts and scheduled posts are only visible to you (Preview)."
+  },
+  "preview": {
+    "draft": "Preview: this draft is only visible to signed-in users.",
+    "scheduled": "Preview: this post goes live on {time}."
+  },
+  "stats": {
+    "title": "Statistics",
+    "top": "Most read posts",
+    "no_views": "No views yet."
   },
   "error": {
     "title": "Error {status}",

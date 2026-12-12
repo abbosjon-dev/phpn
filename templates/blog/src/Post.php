@@ -13,6 +13,11 @@ final class Post
         public string $slug,
         public string $body,
         public bool $published,
+        /** draft, scheduled or published */
+        public string $status,
+        /** when a scheduled post goes live (UTC, Y-m-d H:i:s) */
+        public ?string $publishAt,
+        public int $views,
         public string $createdAt,
         public string $updatedAt,
     ) {
@@ -27,6 +32,9 @@ final class Post
             slug: (string)$row['slug'],
             body: (string)$row['body'],
             published: (bool)(int)$row['published'],
+            status: (string)$row['status'],
+            publishAt: $row['publish_at'] !== null ? (string)$row['publish_at'] : null,
+            views: (int)$row['views'],
             createdAt: (string)$row['created_at'],
             updatedAt: (string)$row['updated_at'],
         );
@@ -51,6 +59,7 @@ final class Post
         foreach (array_keys(Posts::FIELDS) as $field) {
             $values[$field] = (string)$this->$field;
         }
-        return $values + ['published' => $this->published];
+        // the time as the editor's datetime-local field shows it
+        return $values + ['status' => $this->status, 'publish_at' => $this->publishAt !== null ? str_replace(' ', 'T', substr($this->publishAt, 0, 16)) : ''];
     }
 }

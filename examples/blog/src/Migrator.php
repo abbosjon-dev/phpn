@@ -34,6 +34,9 @@ final class Migrator
             '011_comment_moderation' => $this->addCommentModeration(...),
             '012_author_profiles' => $this->addAuthorProfiles(...),
             '013_post_slug_history' => $this->createPostSlugs(...),
+            '014_post_status_and_schedule' => $this->addPostStatus(...),
+            '015_post_cover_image' => $this->addPostCover(...),
+            '016_post_views' => $this->addPostViews(...),
         ];
     }
 
@@ -266,5 +269,32 @@ final class Migrator
             created_at VARCHAR(19) NOT NULL
         )');
         $db->pdo->exec('CREATE INDEX post_slugs_post ON post_slugs (post_id)');
+    }
+
+    /**
+     * status: draft, scheduled or published (posts.published stays, kept in step: every public query reads it);
+     * publish_at: when a scheduled post goes live (UTC). The editor's autosave keeps both too.
+     */
+    private function addPostStatus(Database $db): void
+    {
+        $db->pdo->exec("ALTER TABLE posts ADD COLUMN status VARCHAR(10) NOT NULL DEFAULT 'draft'");
+        $db->pdo->exec('ALTER TABLE posts ADD COLUMN publish_at VARCHAR(19)');
+        $db->pdo->exec("UPDATE posts SET status = 'published' WHERE published = 1");
+        $db->pdo->exec('CREATE INDEX posts_status ON posts (status, publish_at)');
+        $db->pdo->exec("ALTER TABLE drafts ADD COLUMN status VARCHAR(10) NOT NULL DEFAULT ''");
+        $db->pdo->exec("ALTER TABLE drafts ADD COLUMN publish_at VARCHAR(19) NOT NULL DEFAULT ''");
+    }
+
+    /** cover: the name of an upload of the post (uploads.name), shown above the text, on cards and in link previews */
+    private function addPostCover(Database $db): void
+    {
+        $db->pdo->exec('ALTER TABLE posts ADD COLUMN cover VARCHAR(64)');
+    }
+
+    /** views: how often the post page was read (not by bots, not by signed-in editors), added up in batches */
+    private function addPostViews(Database $db): void
+    {
+        $db->pdo->exec('ALTER TABLE posts ADD COLUMN views BIGINT NOT NULL DEFAULT 0');
+        $db->pdo->exec('CREATE INDEX posts_views ON posts (views)');
     }
 }

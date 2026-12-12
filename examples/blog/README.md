@@ -2,7 +2,10 @@
 
 A small but complete blog written in plain PHP 8.6 (no framework) and compiled by phpn into a single binary:
 
-- posts in Markdown (rendered on the server, raw HTML escaped), slugs, drafts, tags, reading time
+- posts in Markdown (rendered on the server, raw HTML escaped), slugs, tags, reading time, cover images; draft,
+  scheduled (published on time without a cron job) and published, with a preview link for drafts
+- an admin statistics page: posts per status, comments waiting, the most-read posts (a view counter that skips bots
+  and authors) and the comments of the last 30 days as a server-drawn SVG chart
 - comments in plain text (URLs linked, everything escaped) with validation, a CSRF token, a honeypot field,
   per-client rate limiting and a moderation queue (approve, mark as spam, delete); e-mail to the post's author
 - admin login (`password_hash()`, server-side sessions in the database, signed `HttpOnly` / `SameSite` cookies, CSRF
@@ -72,7 +75,7 @@ Settings come from the environment or a `.env` file in the working directory (se
 `DATABASE_URL`, `APP_URL`, `BLOG_TITLE`, `API_TOKEN`, `POSTS_PER_PAGE`, `COMMENT_LIMIT` (`3/60`: 3 comments per
 60 seconds), `COMMENT_MODERATION` (default `1`: new comments wait for approval; `0`: shown at once), `MAIL_DRIVER`
 (set: comment notifications by e-mail, see below), `TRUST_PROXY`, `SECURE_COOKIES`, `UPLOAD_DIR` (default `uploads` in the working directory),
-`UPLOAD_MAX_MB` (default 5), `APP_KEY`, `APP_PREVIOUS_KEYS`, `APP_ENV` (see below).
+`UPLOAD_MAX_MB` (default 5), `VIEW_FLUSH_SECONDS` (default 10: post views are written every 10 seconds), `APP_KEY`, `APP_PREVIOUS_KEYS`, `APP_ENV` (see below).
 
 ## Application key
 
@@ -162,6 +165,38 @@ the autosaved version.
   works once. Five wrong codes block the account's code step for 5 minutes (429 with `Retry-After`).
 - New recovery codes and turning 2FA off ask for the password. Lost the phone and the codes:
   `blog user:2fa-off you@example.com` on the server.
+
+## Admin: cover images, drafts and scheduled posts, statistics
+
+**Cover image.** The editor form is `multipart/form-data` and has a *Cover image* field (the same checks, names,
+headers and resized copies as other images). The post page shows it above the text in a `<figure>` with `srcset`,
+`sizes`, `width` and `height`; the home page and the lists show the 400-pixel copy on each card, and `og:image`
+uses it. Replacing or removing the cover (*Remove the cover image*) deletes the old file unless the text still uses
+it; deleting the post deletes it with the post's other images. A form with errors deletes the cover it just
+received.
+
+**Status.** Every post is a *draft*, *scheduled* or *published* (migration `014_post_status_and_schedule` adds
+`posts.status` and `posts.publish_at`; existing posts become *published*). A scheduled post needs *Publish at*
+(UTC, `2026-05-01T09:00`, in the future; the editor shows the local time next to it). There is no cron job: before
+a request is handled (not for `/assets/` and `/uploads/`), one indexed query looks for a scheduled post whose time
+has come, and the posts that are due become published with `published_at` set to their scheduled time. Until then
+a post is left out of the home page, its own address (404), RSS and Atom, the sitemap, search, tag and author pages,
+the API and comments. Its author and admins open it at `/admin/posts/{id}/preview`: the full post page with a
+*Preview* banner, `noindex` and no comment form. The API takes `status` and `publish_at` as well.
+
+**Views.** A post page counts a view (`posts.views`, migration `016_post_views`) when the request is a plain `GET`
+of a published post, nobody is signed in (authors do not count their own visits), the browser is not prefetching
+(`Sec-Purpose` / `Purpose`) and the User-Agent is not empty and not a bot, crawler, spider, preview fetcher or
+command-line client. A reader counts once per post per 30 minutes per server process (the key is a hash of the
+address and User-Agent; nothing is stored). Counts are added up in memory and written in one statement per post
+every `VIEW_FLUSH_SECONDS` (default 10; 0 writes at once), so a busy post does not write to the database on every
+visit.
+
+**Statistics** (`/admin/stats`, *Statistics* in the admin): posts per status, comments waiting for approval (a link
+to the queue) and approved, the comments of the last 30 days as a bar chart, the most-read posts and the scheduled
+posts with their times. The chart is an SVG drawn on the server by `src/Stats.php` (`<rect>` per day with a
+`<title>` tooltip, styled from `style.css` because the CSP allows no inline styles) with a table of the same
+numbers under it; the page has no chart script.
 
 ## Comments, feeds and search
 

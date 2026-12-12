@@ -8,9 +8,9 @@ an admin area and a JSON API, on SQLite or PostgreSQL, ready to deploy with Dock
 
 | | |
 |---|---|
-| Posts | Markdown rendered on the server (raw HTML escaped, safe links only), slugs, drafts, tags, reading time |
+| Posts | Markdown rendered on the server (raw HTML escaped, safe links only), slugs, tags, reading time, cover images; draft / scheduled / published with a preview link |
 | Comments | plain text with linked URLs, validation, CSRF token, honeypot, rate limit (`COMMENT_LIMIT=3/60`), moderation queue (approve / spam / delete), e-mail to the author |
-| Admin | login with `password_hash()`, server-side sessions, CSRF tokens on every form, editor with live preview |
+| Admin | login with `password_hash()`, server-side sessions, CSRF tokens on every form, editor with live preview, statistics (`/admin/stats`) |
 | Editor | image uploads (type checked by the bytes, random names), autosaved drafts with a restore prompt |
 | 2FA | TOTP (RFC 6238) with a QR code drawn in PHP, recovery codes, rate-limited code step |
 | Browsing | pagination, a tag index (`/tags`) and tag pages with their own RSS feed, full-text search with marked snippets (SQLite FTS5, otherwise `LIKE` / `ILIKE`) |
@@ -106,6 +106,39 @@ file's contents, compiled into the binary.
   token. Turning 2FA off needs the password.
 
 ![The post editor with live preview](../screenshots/blog-admin.png)
+
+### Cover images, drafts and scheduled posts
+
+![The editor: cover image and publishing status](../screenshots/blog-editor-schedule.png)
+
+- **Cover image**: the editor form is `multipart/form-data` with a *Cover image* field, checked, named and resized
+  like the other images (migration `015_post_cover_image` adds `posts.cover`). Post pages show it in a `<figure>`
+  with `srcset`, cards show the 400-pixel copy and `og:image` uses it. A replaced or removed cover is deleted unless
+  the text still uses it; deleting a post deletes its cover.
+- **Status**: *draft*, *scheduled* or *published* (`014_post_status_and_schedule` adds `status` and `publish_at`).
+  A scheduled post needs a time in the future (UTC; the editor shows it in local time). There is no cron job: before
+  each request one indexed query finds the posts that are due and publishes them, with `published_at` set to the
+  scheduled time. Every public listing — home, the post's address, feeds, sitemap, search, tags, authors, the API,
+  comments — keeps reading `published = 1`, so nothing unpublished leaks.
+- **Preview**: authors and admins open an unpublished post at `/admin/posts/{id}/preview` — the real post page with
+  a banner, `noindex` and no comments.
+
+![A post with its cover image](../screenshots/blog-cover.png)
+
+![A draft opened through its preview link](../screenshots/blog-draft-preview.png)
+
+### Statistics
+
+`/admin/stats` shows posts per status, comments waiting for approval and approved, the comments of the last 30 days
+as a bar chart, the most-read posts and the scheduled posts. The chart is an SVG drawn on the server
+(`src/Stats.php`: one `<rect>` per day with a `<title>`, colours from `style.css` since the CSP allows no inline
+styles) followed by a table of the same numbers; the page loads no chart library.
+
+Views (`016_post_views`, `posts.views`) count plain `GET`s of published posts by visitors who are not signed in,
+not prefetching and not bots or command-line clients, once per reader per post per 30 minutes. They are summed in
+memory and written every `VIEW_FLUSH_SECONDS` (default 10), one `UPDATE` per post.
+
+![The statistics page](../screenshots/blog-stats.png)
 
 ### Comments and moderation
 

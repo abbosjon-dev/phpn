@@ -24,7 +24,7 @@ final class AdminController
 
     public function create(Context $c): Response
     {
-        return $this->form($c, null, array_fill_keys(array_keys(Posts::FIELDS), '') + ['published' => true]);
+        return $this->form($c, null, array_fill_keys(array_keys(Posts::FIELDS), '') + ['status' => 'published', 'publish_at' => '']);
     }
 
     public function store(Context $c): Response
@@ -35,7 +35,7 @@ final class AdminController
         } catch (HttpError $e) {
             return $this->form($c, null, $input, $e->errors(), 422);
         }
-        $c->session()?->flash(t('admin.saved', title: $post->title));
+        $c->session()?->flash(self::saved($post));
         return Response::redirect('/admin', 303);
     }
 
@@ -54,7 +54,7 @@ final class AdminController
         } catch (HttpError $e) {
             return $this->form($c, $post, $input, $e->errors(), 422);
         }
-        $c->session()?->flash(t('admin.saved', title: $post->title));
+        $c->session()?->flash(self::saved($post));
         return Response::redirect('/admin', 303);
     }
 
@@ -66,20 +66,37 @@ final class AdminController
         return Response::redirect('/admin', 303);
     }
 
+    /** /admin/stats: posts per status and the most read posts */
+    public function stats(Context $c): Response
+    {
+        return $this->view->page($c, 'admin/stats', ['title' => t('stats.title'), 'counts' => $this->posts->statusCounts(),
+            'top' => $this->posts->mostViewed(10)]);
+    }
+
+    private static function saved(Post $post): string
+    {
+        return $post->status === 'scheduled'
+            ? t('admin.scheduled', title: $post->title, time: substr((string)$post->publishAt, 0, 16) . ' UTC')
+            : t('admin.saved', title: $post->title);
+    }
+
     private function post(Context $c): Post
     {
         $id = $c->param('id');
         return (ctype_digit($id) ? $this->posts->find((int)$id) : null) ?? throw new HttpError(t('error.not_found'), 404);
     }
 
-    /** the form's values: every Posts::FIELDS column, and the "published" checkbox */
+    /** the form's values: every Posts::FIELDS column, the status and the time of a scheduled post */
     private function input(Context $c): array
     {
         $input = [];
         foreach (array_keys(Posts::FIELDS) as $field) {
             $input[$field] = (string)$c->input($field, '');
         }
-        return $input + ['published' => $c->input('published') !== null];
+        $status = (string)$c->input('status', '');
+        // without a status field (an older form): the "published" checkbox
+        return $input + ['status' => $status !== '' ? $status : ($c->input('published') !== null ? 'published' : 'draft'),
+            'publish_at' => (string)$c->input('publish_at', '')];
     }
 
     private function form(Context $c, ?Post $post, array $values, array $errors = [], int $status = 200): Response

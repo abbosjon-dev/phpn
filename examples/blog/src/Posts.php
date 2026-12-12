@@ -11,12 +11,19 @@ final class Posts
 {
     public const RULES = ['title' => 'required|max:200', 'slug' => 'max:220|slug', 'body' => 'required|max:100000', 'tags' => 'max:300'];
 
-    /** the columns of a post: the author's name, the approved and the pending comments */
+    public const DRAFT = 'draft';
+    public const SCHEDULED = 'scheduled';
+    public const PUBLISHED = 'published';
+    public const STATUSES = [self::DRAFT, self::SCHEDULED, self::PUBLISHED];
+
+    /** the columns of a post: the author's name, the cover image's size, the approved and the pending comments */
     private const COLUMNS = "SELECT p.*, u.name AS author, u.slug AS author_slug,
+        cu.width AS cover_width, cu.height AS cover_height, cu.variants AS cover_variants,
         (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id AND c.status = 'approved') AS comment_count,
         (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id AND c.status = 'pending') AS pending_count";
 
-    private const SELECT = self::COLUMNS . ' FROM posts p LEFT JOIN users u ON u.id = p.user_id';
+    private const JOINS = ' LEFT JOIN users u ON u.id = p.user_id LEFT JOIN uploads cu ON cu.name = p.cover';
+    private const SELECT = self::COLUMNS . ' FROM posts p' . self::JOINS;
 
     public function __construct(private Database $db)
     {
@@ -64,7 +71,7 @@ final class Posts
             $total = (int)$this->db->value("SELECT COUNT(*)$from", [$match]);
             $page = Page::clamp($page, $total, $perPage);
             $rows = $this->db->all(self::COLUMNS
-                . str_replace(' WHERE', ' LEFT JOIN users u ON u.id = p.user_id WHERE', $from)
+                . str_replace(' WHERE', self::JOINS . ' WHERE', $from)
                 . ' ORDER BY bm25(posts_fts, 5.0, 1.0) LIMIT ? OFFSET ?', [$match, $perPage, ($page - 1) * $perPage]);
             return new Page($this->hydrate($rows), $page, $perPage, $total);
         }
@@ -173,8 +180,10 @@ final class Posts
                 'title' => $data['title'],
                 'slug' => $data['slug'],
                 'body' => $data['body'],
-                'published' => $data['published'] ? 1 : 0,
-                'published_at' => $data['published'] ? $now : null,
+                'status' => $data['status'],
+                'published' => $data['status'] === self::PUBLISHED ? 1 : 0,
+                'published_at' => $data['status'] === self::PUBLISHED ? $now : null,
+                'publish_at' => $data['publish_at'],
                 'created_at' => $now,
                 'updated_at' => $now,
             ]);
@@ -188,16 +197,23 @@ final class Posts
     /** validates and changes a post; fields missing from $input keep their value */
     public function update(Post $post, array $input): Post
     {
-        $input += ['title' => $post->title, 'slug' => $post->slug, 'body' => $post->body, 'tags' => $post->tagNames(), 'published' => $post->published];
-        $data = $this->validated($input, $post->id);
+        if (!isset($input['status']) && !isset($input['published'])) {
+            // neither given: the post keeps its status (and its time when scheduled)
+            $input += ['status' => $post->status, 'publish_at' => $post->publishAt];
+        }
+        $input += ['title' => $post->title, 'slug' => $post->slug, 'body' => $post->body, 'tags' => $post->tagNames()];
+        $data = $this->validated($input, $post->id, $post->scheduled() ? $post->publishAt : null);
         $this->db->transaction(function (Database $db) use ($post, $data): void {
+            $published = $data['status'] === self::PUBLISHED;
             $db->update('posts', $post->id, [
                 'title' => $data['title'],
                 'slug' => $data['slug'],
                 'body' => $data['body'],
-                'published' => $data['published'] ? 1 : 0,
+                'status' => $data['status'],
+                'published' => $published ? 1 : 0,
                 // first publication sets the date; unpublishing keeps it for when the post comes back
-                'published_at' => $post->publishedAt ?? ($data['published'] ? Database::now() : null),
+                'published_at' => $post->publishedAt ?? ($published ? Database::now() : null),
+                'publish_at' => $data['publish_at'],
                 'updated_at' => Database::now(),
             ]);
             $this->syncTags($post->id, $data['tags']);
@@ -236,8 +252,14 @@ final class Posts
         return self::slugify($name, substr(md5(mb_strtolower($name)), 0, 8));
     }
 
-    /** @return array{title: string, slug: string, body: string, tags: list<string>, published: bool} */
-    private function validated(array $input, ?int $id): array
+    /**
+     * The status from `status` (draft, scheduled, published) or, without it, from `published` (true: published,
+     * otherwise draft); `publish_at` is needed for scheduled and must lie in the future, unless it is $keep (the time
+     * the post is scheduled for already). Times: "2026-12-24T09:30" (the editor), "2026-12-24 09:30:00",
+     * "2026-12-24T09:30:00Z", all UTC.
+     * @return array{title: string, slug: string, body: string, tags: list<string>, status: string, publish_at: ?string}
+     */
+    private function validated(array $input, ?int $id, ?string $keep = null): array
     {
         $tags = $input['tags'] ?? '';
         $tagText = is_array($tags) ? implode(', ', array_map('strval', $tags)) : (string)$tags;
@@ -253,6 +275,27 @@ final class Posts
         } elseif (!isset($errors['slug']) && $this->db->value('SELECT id FROM posts WHERE slug = ? AND id <> ?', [$fields['slug'], $id ?? 0]) !== null) {
             $errors['slug'] = t('validation.taken', field: t('field.slug'));
         }
+        $published = $input['published'] ?? false;
+        $status = $input['status'] ?? null;
+        if ($status === null || $status === '') {
+            $status = $published === true || in_array($published, ['1', 'on', 'true', 1], true) ? self::PUBLISHED : self::DRAFT;
+        }
+        $publishAt = null;
+        if (!is_string($status) || !in_array($status, self::STATUSES, true)) {
+            $errors['status'] = t('validation.status');
+            $status = self::DRAFT;
+        } elseif ($status === self::SCHEDULED) {
+            $publishAt = self::time($input['publish_at'] ?? null);
+            if ($publishAt !== null && $keep !== null && substr($publishAt, 0, 16) === substr($keep, 0, 16)) {
+                $publishAt = $keep; // the editor shows minutes: the same minute keeps the time the post had
+            }
+            if ($publishAt === null) {
+                $raw = $input['publish_at'] ?? null;
+                $errors['publish_at'] = t($raw === null || (is_string($raw) && trim($raw) === '') ? 'validation.publish_at_required' : 'validation.publish_at_format');
+            } elseif ($publishAt <= Database::now() && $publishAt !== $keep) {
+                $errors['publish_at'] = t('validation.publish_at_future');
+            }
+        }
         if ($errors) {
             throw HttpError::validation($errors);
         }
@@ -264,14 +307,72 @@ final class Posts
                 $names[mb_strtolower($t)] ??= $t; // "PHP" and "php" are one tag
             }
         }
-        $published = $input['published'] ?? false;
         return [
             'title' => $fields['title'],
             'slug' => $fields['slug'],
             'body' => $fields['body'],
             'tags' => array_values($names),
-            'published' => $published === true || in_array($published, ['1', 'on', 'true', 1], true),
+            'status' => $status,
+            'publish_at' => $publishAt,
         ];
+    }
+
+    /** "2026-12-24T09:30", "2026-12-24 09:30:00", "2026-12-24T09:30:00Z" (UTC) -> "2026-12-24 09:30:00"; null if none */
+    public static function time(mixed $value): ?string
+    {
+        if (!is_string($value) || !preg_match('/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]00:?00)?$/', trim($value), $m)) {
+            return null;
+        }
+        [$y, $mo, $d, $h, $mi, $sec] = [(int)$m[1], (int)$m[2], (int)$m[3], (int)$m[4], (int)$m[5], (int)($m[6] ?? 0)];
+        if ($y < 2000 || $y > 9999 || !checkdate($mo, $d, $y) || $h > 23 || $mi > 59 || $sec > 59) {
+            return null;
+        }
+        return sprintf('%04d-%02d-%02d %02d:%02d:%02d', $y, $mo, $d, $h, $mi, $sec);
+    }
+
+    /**
+     * Publishes the scheduled posts whose time has come: they become published with publish_at as their
+     * publication date. Called before requests are handled (App), so no cron job or worker is needed; when nothing
+     * is due it costs one indexed MIN() query. Returns how many were published.
+     */
+    public function publishDue(): int
+    {
+        $now = Database::now();
+        $next = $this->db->value('SELECT MIN(publish_at) FROM posts WHERE status = ?', [self::SCHEDULED]);
+        if ($next === null || (string)$next > $now) {
+            return 0;
+        }
+        return $this->db->run("UPDATE posts SET status = 'published', published = 1, published_at = publish_at, publish_at = NULL
+            WHERE status = 'scheduled' AND publish_at <= ?", [$now])->rowCount();
+    }
+
+    /** @return array{draft: int, scheduled: int, published: int} */
+    public function statusCounts(): array
+    {
+        $counts = array_fill_keys(self::STATUSES, 0);
+        foreach ($this->db->all('SELECT status, COUNT(*) AS n FROM posts GROUP BY status') as $r) {
+            $counts[(string)$r['status']] = (int)$r['n'];
+        }
+        return $counts;
+    }
+
+    /** @return list<Post> the published posts read most often */
+    public function mostViewed(int $limit): array
+    {
+        return $this->hydrate($this->db->all(self::SELECT . ' WHERE p.published = 1 AND p.views > 0 ORDER BY p.views DESC, p.id DESC LIMIT ?', [$limit]));
+    }
+
+    /** @return list<Post> the scheduled posts, the next one first */
+    public function upcoming(int $limit): array
+    {
+        return $this->hydrate($this->db->all(self::SELECT . ' WHERE p.status = ? ORDER BY p.publish_at, p.id LIMIT ?', [self::SCHEDULED, $limit]));
+    }
+
+    /** sets or removes (null) a post's cover image; returns the cover it had */
+    public function setCover(Post $post, ?string $name): ?string
+    {
+        $this->db->run('UPDATE posts SET cover = ?, updated_at = ? WHERE id = ?', [$name, Database::now(), $post->id]);
+        return $post->cover;
     }
 
     private function uniqueSlug(string $base, ?int $id): string

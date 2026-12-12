@@ -100,3 +100,30 @@ test('sitemap, robots.txt and the meta tags of a post', function () {
     expect($page)->not()->toContain('noindex');
     expect($app->handle(new Request('GET', '/login'))->body)->toContain('<meta name="robots" content="noindex, nofollow">');
 });
+
+test('drafts and scheduled posts stay hidden until their time; views and statistics', function () {
+    $app = blog();
+    [$cookie, $token] = login($app);
+    $headers = ['cookie' => $cookie, 'content-type' => 'application/x-www-form-urlencoded'];
+    $later = gmdate('Y-m-d\TH:i', time() + 3600);
+    $r = $app->handle(new Request('POST', '/admin/posts', [], $headers,
+        http_build_query(['_token' => $token, 'title' => 'Next week', 'body' => 'Not yet.', 'status' => 'scheduled', 'publish_at' => $later])));
+    expect($r->status)->toBe(303);
+    expect($app->handle(new Request('GET', '/posts/next-week'))->status)->toBe(404);
+    expect($app->handle(new Request('GET', '/feed.xml'))->body)->not()->toContain('next-week');
+    $id = (int)$app->db->value("SELECT id FROM posts WHERE slug = 'next-week'");
+    expect($app->handle(new Request('GET', "/admin/posts/$id/preview", [], ['cookie' => $cookie]))->body)->toContain('this post goes live on');
+    $past = $app->handle(new Request('POST', '/admin/posts', [], $headers,
+        http_build_query(['_token' => $token, 'title' => 'Too late', 'body' => 'x', 'status' => 'scheduled', 'publish_at' => '2020-01-01T10:00'])));
+    expect($past->status)->toBe(422);
+
+    // the time comes: the next request publishes it
+    $app->db->run("UPDATE posts SET publish_at = '2020-01-01 10:00:00' WHERE id = ?", [$id]);
+    $page = $app->handle(new Request('GET', '/posts/next-week', [], ['user-agent' => 'Mozilla/5.0 (reader)']));
+    expect($page->status)->toBe(200);
+    $app->handle(new Request('GET', '/posts/next-week', [], ['user-agent' => 'Googlebot/2.1']));
+    expect($app->handle(new Request('GET', '/feed.xml'))->body)->toContain('next-week');
+
+    $stats = $app->handle(new Request('GET', '/admin/stats', [], ['cookie' => $cookie]))->body;
+    expect($stats)->toContain('<a href="/posts/next-week">Next week</a></td><td class="num">1</td>');
+});
