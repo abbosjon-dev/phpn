@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #ifdef _WIN32
 /* Windows: winsock. Sockets are created with WSASocket without "overlapped" — so the CRT FILE (ReadFile/WriteFile)
  * works on them and fgets/fwrite stay unchanged. */
@@ -428,7 +429,7 @@ static void report(int level, Value msg, int loc) {
     int r = phpn_error_dispatch(level, msg.s->data, msg.len, loc); /* set_error_handler(), @, error_reporting() */
     if (r == 2) return;
     if (r == 1) { if (level == 256) phpn_exit(phpn_int(255)); return; }
-    const char *kind = level == 256 ? "Fatal error" : level == 1024 ? "Notice" : level == 16384 ? "Deprecated" : "Warning";
+    const char *kind = level == 256 ? "Fatal error" : level == 1024 ? "Notice" : (level == 16384 || level == 8192) ? "Deprecated" : "Warning";
     phpn_print_error_loc(kind, msg.s->data, msg.len, loc);
     if (level == 256) phpn_exit(phpn_int(255));
 }
@@ -452,11 +453,17 @@ PHPN_BUILTIN(__warn_caller) {
     return PHPN_NULL;
 }
 
+PHPN_BUILTIN(__deprecated_caller) {
+    (void)self_; (void)argc;
+    report(8192, ARG(0), phpn_depth > 0 ? phpn_frames[phpn_depth - 1].line : phpn_line); /* E_DEPRECATED */
+    return PHPN_NULL;
+}
+
 PHPN_BUILTIN(is_resource) { (void)self_; (void)argc; return phpn_bool(ARG(0).t == T_RESOURCE && !ARG(0).r->closed); }
 PHPN_BUILTIN(get_resource_type) {
     (void)self_; (void)argc;
     if (ARG(0).t != T_RESOURCE) phpn_throwf(&cls_TypeError, "get_resource_type(): Argument #1 ($resource) must be of type resource, %s given", phpn_value_name(ARG(0)));
-    return phpn_str_cstr(ARG(0).r->closed ? "Unknown" : ARG(0).r->kind == RES_FILTER ? "stream filter" : "stream");
+    return phpn_str_cstr(phpn_res_type(ARG(0).r));
 }
 PHPN_BUILTIN(get_resource_id) {
     (void)self_; (void)argc;
@@ -465,25 +472,197 @@ PHPN_BUILTIN(get_resource_id) {
 }
 PHPN_BUILTIN(getmypid) { (void)self_; (void)argc; (void)argv; return phpn_int((int64_t)getpid()); }
 
-/* ctype_*: strings only (int arguments are deprecated in PHP 8.1+; false here) */
+/* ctype_*: strings; any other type gives PHP's deprecation, an int -128..255 is tested as a character
+ * (ext/ctype/ctype.c), other ints give allow_digits / allow_minus */
 #include <ctype.h>
-#define CTYPE_FN(name, test)                                                              \
+static Value ctype_fallback(const char *fn, Value v, int (*test)(int), bool allow_digits, bool allow_minus) {
+    char m[200];
+    snprintf(m, sizeof m, "%s(): Argument of type %s will be interpreted as string in the future", fn, phpn_type_name(v));
+    phpn_error(8192, m);
+    if (v.t != T_INT) return phpn_bool(false);
+    if (v.i >= 0 && v.i <= 255) return phpn_bool(test((int)v.i) != 0);
+    if (v.i >= -128 && v.i < 0) return phpn_bool(test((int)v.i + 256) != 0);
+    return phpn_bool(v.i >= 0 ? allow_digits : allow_minus);
+}
+#define CTYPE_FN(name, test, dig, minus)                                                  \
+    static int name##_t(int c) { return test(c); }                                        \
     PHPN_BUILTIN(name) {                                                                  \
         (void)self_; (void)argc;                                                          \
         Value v = phpn_deref(argv[0]);                                                    \
-        if (v.t != T_STRING || v.len == 0) return phpn_bool(false);                       \
+        if (v.t != T_STRING) return ctype_fallback(#name, v, name##_t, dig, minus);       \
+        if (v.len == 0) return phpn_bool(false);                                          \
         for (size_t i = 0; i < v.len; i++)                                                \
             if (!test((unsigned char)v.s->data[i])) return phpn_bool(false);              \
         return phpn_bool(true);                                                           \
     }
-CTYPE_FN(ctype_digit, isdigit)
-CTYPE_FN(ctype_alpha, isalpha)
-CTYPE_FN(ctype_alnum, isalnum)
-CTYPE_FN(ctype_space, isspace)
-CTYPE_FN(ctype_upper, isupper)
-CTYPE_FN(ctype_lower, islower)
-CTYPE_FN(ctype_xdigit, isxdigit)
-CTYPE_FN(ctype_punct, ispunct)
-CTYPE_FN(ctype_cntrl, iscntrl)
-CTYPE_FN(ctype_print, isprint)
-CTYPE_FN(ctype_graph, isgraph)
+CTYPE_FN(ctype_digit, isdigit, 1, 0)
+CTYPE_FN(ctype_alpha, isalpha, 0, 0)
+CTYPE_FN(ctype_alnum, isalnum, 1, 0)
+CTYPE_FN(ctype_space, isspace, 0, 0)
+CTYPE_FN(ctype_upper, isupper, 0, 0)
+CTYPE_FN(ctype_lower, islower, 0, 0)
+CTYPE_FN(ctype_xdigit, isxdigit, 1, 0)
+CTYPE_FN(ctype_punct, ispunct, 0, 0)
+CTYPE_FN(ctype_cntrl, iscntrl, 0, 0)
+CTYPE_FN(ctype_print, isprint, 1, 1)
+CTYPE_FN(ctype_graph, isgraph, 1, 1)
+
+/* ===================== system information (ext/standard) ===================== */
+#ifndef _WIN32
+#include <pwd.h>
+#include <sys/resource.h>
+#endif
+#include <time.h>
+
+PHPN_BUILTIN(gettimeofday) {
+    (void)self_;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    if (HAS(0) && phpn_truthy(ARG(0))) return phpn_float((double)ts.tv_sec + (double)(ts.tv_nsec / 1000) / 1e6);
+    time_t now = ts.tv_sec;
+    struct tm lt;
+#ifdef _WIN32
+    localtime_s(&lt, &now);
+    long off = 0;
+#else
+    localtime_r(&now, &lt);
+    long off = -(long)lt.tm_gmtoff / 60;
+#endif
+    Value r = phpn_arr(4);
+    phpn_arr_set(r.a, phpn_str_cstr("sec"), phpn_int((int64_t)ts.tv_sec));
+    phpn_arr_set(r.a, phpn_str_cstr("usec"), phpn_int((int64_t)(ts.tv_nsec / 1000)));
+    phpn_arr_set(r.a, phpn_str_cstr("minuteswest"), phpn_int(off));
+    phpn_arr_set(r.a, phpn_str_cstr("dsttime"), phpn_int(lt.tm_isdst > 0));
+    return r;
+}
+
+PHPN_BUILTIN(getrusage) {
+    (void)self_;
+    Value r = phpn_arr(17);
+#ifdef _WIN32
+    (void)argc; (void)argv;
+    phpn_arr_set(r.a, phpn_str_cstr("ru_utime.tv_usec"), phpn_int(0));
+    phpn_arr_set(r.a, phpn_str_cstr("ru_utime.tv_sec"), phpn_int(0));
+    phpn_arr_set(r.a, phpn_str_cstr("ru_stime.tv_usec"), phpn_int(0));
+    phpn_arr_set(r.a, phpn_str_cstr("ru_stime.tv_sec"), phpn_int(0));
+#else
+    struct rusage u;
+    if (getrusage(HAS(0) && phpn_to_int(ARG(0)) == 1 ? RUSAGE_CHILDREN : RUSAGE_SELF, &u) != 0) return phpn_bool(false);
+#define RU(k, v) phpn_arr_set(r.a, phpn_str_cstr(k), phpn_int((int64_t)(v)))
+    RU("ru_oublock", u.ru_oublock); RU("ru_inblock", u.ru_inblock); RU("ru_msgsnd", u.ru_msgsnd); RU("ru_msgrcv", u.ru_msgrcv);
+    RU("ru_maxrss", u.ru_maxrss); RU("ru_ixrss", u.ru_ixrss); RU("ru_idrss", u.ru_idrss); RU("ru_minflt", u.ru_minflt);
+    RU("ru_majflt", u.ru_majflt); RU("ru_nsignals", u.ru_nsignals); RU("ru_nvcsw", u.ru_nvcsw); RU("ru_nivcsw", u.ru_nivcsw);
+    RU("ru_nswap", u.ru_nswap); RU("ru_utime.tv_usec", u.ru_utime.tv_usec); RU("ru_utime.tv_sec", u.ru_utime.tv_sec);
+    RU("ru_stime.tv_usec", u.ru_stime.tv_usec); RU("ru_stime.tv_sec", u.ru_stime.tv_sec);
+#undef RU
+#endif
+    return r;
+}
+
+/* getmyuid(), getmygid(), getmyinode(), getlastmod(), get_current_user(): of the main script's file */
+static bool script_stat(struct stat *st) { return stat(phpn_files[0], st) == 0; }
+PHPN_BUILTIN(getmyuid) { (void)self_; (void)argc; (void)argv; struct stat st; return script_stat(&st) ? phpn_int((int64_t)st.st_uid) : phpn_bool(false); }
+PHPN_BUILTIN(getmygid) { (void)self_; (void)argc; (void)argv; struct stat st; return script_stat(&st) ? phpn_int((int64_t)st.st_gid) : phpn_bool(false); }
+PHPN_BUILTIN(getmyinode) { (void)self_; (void)argc; (void)argv; struct stat st; return script_stat(&st) ? phpn_int((int64_t)st.st_ino) : phpn_bool(false); }
+PHPN_BUILTIN(getlastmod) { (void)self_; (void)argc; (void)argv; struct stat st; return script_stat(&st) ? phpn_int((int64_t)st.st_mtime) : phpn_bool(false); }
+PHPN_BUILTIN(get_current_user) {
+    (void)self_; (void)argc; (void)argv;
+#ifdef _WIN32
+    const char *u = getenv("USERNAME");
+    return phpn_str_cstr(u ? u : "");
+#else
+    struct stat st;
+    if (!script_stat(&st)) return phpn_str("", 0);
+    struct passwd *pw = getpwuid(st.st_uid);
+    return pw ? phpn_str_cstr(pw->pw_name) : phpn_str("", 0);
+#endif
+}
+
+PHPN_BUILTIN(sys_getloadavg) {
+    (void)self_; (void)argc; (void)argv;
+#if defined(_WIN32) || defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+    return phpn_bool(false);
+#else
+    double l[3];
+    if (getloadavg(l, 3) != 3) return phpn_bool(false);
+    Value r = phpn_arr(3);
+    for (int i = 0; i < 3; i++) phpn_arr_push(r.a, phpn_float(l[i]));
+    return r;
+#endif
+}
+
+PHPN_BUILTIN(time_nanosleep) {
+    (void)self_; (void)argc;
+    int64_t s = phpn_to_int(ARG(0)), ns = phpn_to_int(ARG(1));
+    if (s < 0) phpn_throwf(&cls_ValueError, "time_nanosleep(): Argument #1 ($seconds) must be greater than or equal to 0");
+    if (ns < 0) phpn_throwf(&cls_ValueError, "time_nanosleep(): Argument #2 ($nanoseconds) must be greater than or equal to 0");
+    struct timespec t = {(time_t)s, (long)ns}, rem = {0, 0};
+    if (nanosleep(&t, &rem) == 0) return phpn_bool(true);
+    if (errno == EINTR) {
+        Value r = phpn_arr(2);
+        phpn_arr_set(r.a, phpn_str_cstr("seconds"), phpn_int((int64_t)rem.tv_sec));
+        phpn_arr_set(r.a, phpn_str_cstr("nanoseconds"), phpn_int((int64_t)rem.tv_nsec));
+        return r;
+    }
+    if (errno == EINVAL) phpn_throwf(&cls_ValueError, "time_nanosleep(): Argument #2 ($nanoseconds) must be less than or equal to 999 999 999");
+    return phpn_bool(false);
+}
+PHPN_BUILTIN(time_sleep_until) {
+    (void)self_; (void)argc;
+    double until = phpn_to_float(ARG(0));
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    double d = until - ((double)now.tv_sec + (double)now.tv_nsec / 1e9);
+    if (d < 0) { phpn_warn("time_sleep_until(): Argument #1 ($timestamp) must be greater than or equal to the current time"); return phpn_bool(false); }
+    struct timespec t = {(time_t)d, (long)((d - (double)(time_t)d) * 1e9)};
+    while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+    return phpn_bool(true);
+}
+
+/* inet_pton(), inet_ntop(), ip2long(), long2ip() */
+PHPN_BUILTIN(inet_pton) {
+    (void)self_; (void)argc;
+    Value s = S(phpn_deref(ARG(0)));
+    char *ip = phpn_alloc_atomic(s.len + 1);
+    memcpy(ip, s.s->data, s.len);
+    ip[s.len] = 0;
+    unsigned char buf[16];
+    if (strchr(ip, ':')) {
+        if (inet_pton(AF_INET6, ip, buf) == 1) return phpn_str((const char *)buf, 16);
+    } else if (strchr(ip, '.') && inet_pton(AF_INET, ip, buf) == 1) return phpn_str((const char *)buf, 4);
+    return phpn_bool(false);
+}
+PHPN_BUILTIN(inet_ntop) {
+    (void)self_; (void)argc;
+    Value s = S(phpn_deref(ARG(0)));
+    char out[64];
+    if (s.len == 4 && inet_ntop(AF_INET, s.s->data, out, sizeof out)) return phpn_str_cstr(out);
+    if (s.len == 16 && inet_ntop(AF_INET6, s.s->data, out, sizeof out)) return phpn_str_cstr(out);
+    return phpn_bool(false);
+}
+PHPN_BUILTIN(ip2long) {
+    (void)self_; (void)argc;
+    Value s = S(phpn_deref(ARG(0)));
+    if (s.len == 0 || memchr(s.s->data, 0, s.len)) return phpn_bool(false);
+    char *ip = phpn_alloc_atomic(s.len + 1);
+    memcpy(ip, s.s->data, s.len);
+    ip[s.len] = 0;
+    struct in_addr a;
+    if (inet_pton(AF_INET, ip, &a) != 1) return phpn_bool(false);
+    return phpn_int((int64_t)ntohl(a.s_addr));
+}
+PHPN_BUILTIN(long2ip) {
+    (void)self_; (void)argc;
+    uint32_t ip = (uint32_t)phpn_to_int(ARG(0));
+    char out[16];
+    snprintf(out, sizeof out, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+    return phpn_str_cstr(out);
+}
+PHPN_BUILTIN(strcoll) {
+    (void)self_; (void)argc;
+    Value a = S(phpn_deref(ARG(0))), b = S(phpn_deref(ARG(1)));
+    char *x = phpn_alloc_atomic(a.len + 1), *y = phpn_alloc_atomic(b.len + 1);
+    memcpy(x, a.s->data, a.len); x[a.len] = 0;
+    memcpy(y, b.s->data, b.len); y[b.len] = 0;
+    return phpn_int(strcoll(x, y));
+}

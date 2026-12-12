@@ -155,6 +155,36 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Fixed
 
+- php-src conformance, third round: 52.1% to 56.6% of a 3131-test sample of `Zend`, `tests/lang`, `ext/standard`,
+  `ext/spl`, `ext/json`, `ext/date`, `ext/pcre`, `ext/mbstring` and `ext/ctype` (differential tests in
+  `tests/cases/92_*.php`; numbers in [conformance](docs/language/conformance.md)):
+  - `ctype_*()` follow PHP for integers (-128..255 as characters, others as digit strings, with the 8.1
+    deprecation) and the C locale; `setlocale()` and `localeconv()` exist.
+  - File and stream functions: stream contexts are resources with PHP's ids (`stream_context_create()`,
+    `stream_context_set_option()`, `stream_context_get_params()`), `error_get_last()` / `error_clear_last()`,
+    `include_path`, `fscanf()`, `dir()` / `Directory`, `chmod()` warnings, `ini_parse_quantity()`,
+    `memory_reset_peak_usage()`.
+  - `parse_ini_string()` / `parse_ini_file()`: a port of the Zend INI scanner and parser (sections, `x[] =`,
+    `${VAR:-fallback}`, constants and `| & ^ ~ !` expressions, `INI_SCANNER_RAW` / `INI_SCANNER_TYPED`, PHP's syntax
+    error messages).
+  - String functions: `strip_tags()` (a port of PHP's state machine, allowed tags as a string or an array),
+    `similar_text()`, `strrchr()`, `substr_count()` offset and length, `str_split('')`, `count_chars()` modes,
+    `str_shuffle()`, `convert_uuencode()` / `convert_uudecode()`, `get_html_translation_table()`, `parse_str()`
+    (PHP's key mangling), `preg_filter()`.
+  - Deprecations PHP 8.6 raises for functions and constants (`E_STRICT`, `DATE_RFC7231`, `SUNFUNCS_*`,
+    `assert_options()`, the `mb_ereg*` family, ...), labelled "Deprecated" when a library function reports them.
+  - Library classes and functions written in another case (`new Datetime`) load their module; `Foo::class` keeps
+    the spelling as written,
+    `namespace\Foo` resolves against the current namespace.
+  - `debug_print_backtrace()`; `#[\SensitiveParameter]` (`SensitiveParameterValue` in traces); the attribute
+    classes `Attribute`, `ReturnTypeWillChange`, `AllowDynamicProperties`, `Override`, `Deprecated`, `NoDiscard`;
+    generator frames in stack traces carry their arguments and the line they are suspended on.
+  - `ArrayObject` / `ArrayIterator`: PHP's messages and deprecations (object backing storage, invalid offsets,
+    modification during sorting, iterator class checks, callback errors, argument counts), `ARRAY_AS_PROPS`,
+    serialization formats, `var_dump()` / `print_r()` / `var_export()` / `(array)` / `json_encode()` output.
+  - Reading a declared untyped property after `unset()` calls `__get` / `__isset`, or warns "Undefined property"
+    (it threw the typed-property "must not be accessed before initialization" error; a compound assignment such as
+    `$this->p .= 'x'` read garbage).
 - `Phpn\Crypt` with a key generated into the database (no `APP_KEY`): when the raw key began or ended with a space,
   tab, newline or NUL byte (about one key in twenty), the encrypter trimmed it and used another key, so `v1.` payloads
   and values signed with `Security` did not verify.

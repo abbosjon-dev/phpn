@@ -89,7 +89,9 @@ struct PClosure {
 struct PRes { uint32_t id; int kind; FILE *fp; bool closed; bool is_std; FILE *wfp; int fd; Value wfilter; Value rfilter;
               int rw; /* fopen() mode: 1 read, 2 write, 3 both (0: not recorded) */
               Value uri; char mode[8]; /* fopen() arguments, for stream_get_meta_data() */ };
-enum { RES_STREAM = 1, RES_SOCKET, RES_SERVER, RES_FILTER };
+enum { RES_STREAM = 1, RES_SOCKET, RES_SERVER, RES_FILTER, RES_CONTEXT };
+/* the type get_resource_type() and var_dump() name ("stream", "stream-context", ...) */
+const char *phpn_res_type(const PRes *r);
 /* runtime/net.c: read from a socket (like PHP: available bytes, does not wait to fill) */
 size_t phpn_sock_read(PRes *r, char *buf, size_t n);
 Value phpn_res_new(FILE *fp, bool is_std);
@@ -310,10 +312,10 @@ Value phpn_get_object_vars(Value obj, PClass *scope);
 Value phpn_get_object_vars_plain(Value obj, PClass *scope); /* the values of references (foreach over an object) */
 extern bool phpn_props_keep_refs;
 void phpn_escape(void *p);
-__attribute__((noreturn)) void phpn_slot_undef(Value obj, int slot);
+Value phpn_slot_undef(Value obj, int slot); /* an uninitialized or unset() property read */
 static inline Value phpn_slot_get(Value obj, int slot) {
     Value v = obj.o->props[slot];
-    if (__builtin_expect(v.t == T_UNDEF, 0)) phpn_slot_undef(obj, slot);
+    if (__builtin_expect(v.t == T_UNDEF, 0)) return phpn_slot_undef(obj, slot);
     return __builtin_expect(v.t == T_REF, 0) ? *v.p : v;
 }
 static inline Value phpn_slot_get_quiet(Value obj, int slot) {
@@ -382,6 +384,7 @@ typedef struct PGen {
     Value cur_key, cur_val, sent, retval, exception, pending_throw, obj;
     int64_t largest_key;
     const struct PFnInfo_ *fi; /* for stack traces: the generator function */
+    int susp_line;     /* phpn_line where it stopped last (the line of its yield) */
     char *floor;       /* the stack overflow check's limit on its stack (see phpn_stack_mark) */
     char *mark;        /* phpn_stack_mark while it runs: lowered towards floor as its calls go deeper */
     size_t stack_size; /* the size of its stack */
@@ -466,7 +469,8 @@ bool phpn_rec_active(const void *p);
 /* Call stack (for stack traces): every PHP function/method pushes a frame on entry */
 /* internal: a builtin that calls back into PHP code (array_map(), usort(), ...): the frames it calls show as
  * "[internal function]" in a stack trace, as PHP shows the calls an internal function makes */
-typedef struct PFnInfo_ { const char *fn, *cls, *type; int internal; } PFnInfo;
+/* sensitive: bit i set when parameter i is #[\SensitiveParameter] (bit 63: that and every later argument) */
+typedef struct PFnInfo_ { const char *fn, *cls, *type; int internal; unsigned long long sensitive; } PFnInfo;
 /* argv/argc: the arguments, for the "args" of a stack trace (recorded when the program may show them, see
  * CodeGen::$traceArgs; argc 0 otherwise) */
 typedef struct { const PFnInfo *fi; int line; PObj *obj; /* $this of a method (debug_backtrace()) */
@@ -583,6 +587,7 @@ void phpn_gc_register_finalizer(PObj *o);
 void phpn_run_dtors(void);
 size_t phpn_gc_live(void);
 size_t phpn_gc_peak(void);
+void phpn_gc_reset_peak(void);
 void phpn_gc_enable(bool on);
 bool phpn_gc_enabled(void);
 bool phpn_gc_contains(const void *p);
@@ -673,6 +678,12 @@ static inline void phpn_ref_release(Value **h) {
 /* A property slot or a static property may hold a reference too (T_REF to a box), like an array element: the storage
  * of such a slot is its box's value */
 static inline Value *phpn_pslot(Value *s) { return __builtin_expect(s->t == T_REF, 0) ? s->p : s; }
+void phpn_slot_undef_rw(Value obj, int slot);
+static inline Value *phpn_pslot_rw(Value obj, int slot) {
+    Value *s = &obj.o->props[slot];
+    if (__builtin_expect(s->t == T_UNDEF, 0)) phpn_slot_undef_rw(obj, slot);
+    return phpn_pslot(s);
+}
 static inline Value phpn_pval(Value v) { return __builtin_expect(v.t == T_REF, 0) ? *v.p : v; }
 /* the slot becomes a reference (a box that takes over its value, held by the slot); ty: the slot's typed property */
 Value *phpn_slot_ref(Value *slot, const PPropInfo *ty);
@@ -1162,6 +1173,8 @@ static inline bool phpn_strict_eq(Value a, Value b) {
 }
 
 Value phpn_cast(Value v, int type);
+bool phpn_props_for(PObj *o, PArr **out);
+Value phpn_props_array(Value v);
 /* DateTimeInterface objects compare by instant (runtime/datetime.c); false if a or b is not one */
 bool phpn_dt_compare(Value a, Value b, int *res);
 /* Objects with their own operators (BcMath\\Number, runtime/mod_bcmath.c): op is "+", "-", "*", "/", "%", "**",

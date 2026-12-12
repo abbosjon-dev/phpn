@@ -146,6 +146,14 @@ function __phpn_trace_string(array $trace): string
     return $s . '#' . count($trace) . ' {main}';
 }
 
+/** debug_print_backtrace(): the frames of debug_backtrace() as getTraceAsString() prints them, without {main} */
+function debug_print_backtrace(int $options = 0, int $limit = 0): void
+{
+    $trace = debug_backtrace($options & DEBUG_BACKTRACE_IGNORE_ARGS, $limit > 0 ? $limit + 1 : 0);
+    array_shift($trace);
+    echo substr(__phpn_trace_string($trace), 0, -strlen('#' . count($trace) . ' {main}'));
+}
+
 /** the arguments of a stack trace frame as getTraceAsString() shows them */
 function __phpn_trace_args(array $args): string
 {

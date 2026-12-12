@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
+#include <errno.h>
+#include <stdint.h>
 
 #define ARG(i) (argv[i])
 #define HAS(i) (argc > (i) && argv[i].t != T_NULL)
@@ -221,6 +224,9 @@ static Value sd_cb[256];
 static Value sd_args[256];
 static int sd_n = 0;
 static bool eh_roots;
+static int last_err_type, last_err_loc;
+static Value last_err_msg;
+static bool last_err_rooted;
 int64_t phpn_error_level = 30719; /* E_ALL: PHP 8.4 dropped E_STRICT from it */
 static int display_errors = 1;
 
@@ -264,9 +270,31 @@ int phpn_error_dispatch(int level, const char *msg, size_t len, int loc) {
             phpn_throw(phpn_exception);
         }
     }
+    /* error_get_last(): an error no handler took, shown or not */
+    if (!last_err_rooted) { last_err_rooted = true; phpn_gc_add_root(&last_err_msg, sizeof(Value)); }
+    last_err_type = level;
+    last_err_msg = phpn_str(msg, len);
+    last_err_loc = loc;
     if (phpn_silence && level != 256) return 1;
     if (!(phpn_error_level & level) || !display_errors) return 1;
     return 0;
+}
+
+PHPN_BUILTIN(error_get_last) {
+    (void)self_; (void)argc; (void)argv;
+    if (!last_err_type) return PHPN_NULL;
+    Value r = phpn_arr(4);
+    phpn_arr_set(r.a, phpn_str_cstr("type"), phpn_int(last_err_type));
+    phpn_arr_set(r.a, phpn_str_cstr("message"), last_err_msg);
+    phpn_arr_set(r.a, phpn_str_cstr("file"), phpn_str_cstr(phpn_files[PHPN_LOC_FILE(last_err_loc)]));
+    phpn_arr_set(r.a, phpn_str_cstr("line"), phpn_int(PHPN_LOC_LINE(last_err_loc)));
+    return r;
+}
+PHPN_BUILTIN(error_clear_last) {
+    (void)self_; (void)argc; (void)argv;
+    last_err_type = 0;
+    last_err_msg = PHPN_NULL;
+    return PHPN_NULL;
 }
 
 void phpn_error(int level, const char *msg) {
@@ -362,7 +390,7 @@ PHPN_BUILTIN(error_reporting) {
 
 /* ===================== ini_get / ini_set (a few settings) ===================== */
 
-static struct { const char *name; char value[64]; char def[24]; } INI[] = {
+static struct { const char *name; char value[256]; char def[24]; } INI[] = {
     {"display_errors", "1"}, {"error_reporting", "30719"}, {"date.timezone", "UTC"}, {"precision", "14"},
     {"serialize_precision", "-1"}, {"memory_limit", "-1"}, {"max_execution_time", "0"}, {"default_charset", "UTF-8"},
     {"output_buffering", "0"}, {"implicit_flush", "1"}, {"zend.assertions", "-1"}, {"log_errors", "0"},
@@ -372,6 +400,7 @@ static struct { const char *name; char value[64]; char def[24]; } INI[] = {
     {"assert.active", "1"}, {"pcre.backtrack_limit", "1000000"}, {"pcre.jit", "1"}, {"unserialize_max_depth", "4096"},
     {"zend.exception_ignore_args", "1"}, {"zend.exception_string_param_max_len", "0"}, {"assert.exception", "1"},
     {"assert.warning", "1"}, {"assert.bail", "0"}, {"assert.callback", ""}, {"fiber.stack_size", ""},
+    {"include_path", ".:/usr/share/php"},
 };
 
 /* "8M", "512K", "1G" or bytes, as PHP reads a size setting */
@@ -502,5 +531,121 @@ PHPN_BUILTIN(ini_restore) {
         ini_apply(i);
     }
     return PHPN_NULL;
+}
+/* ini_parse_quantity(): Zend/zend_ini.c zend_ini_parse_quantity() (signed), its warnings without a function name */
+static void q_escape(Value *out, const char *s, size_t l) {
+    for (size_t i = 0; i < l; i++) {
+        unsigned char c = (unsigned char)s[i];
+        char b[5];
+        if (c < 32 || c == '\\' || c > 126) {
+            const char *e = c == '\n' ? "\\n" : c == '\r' ? "\\r" : c == '\t' ? "\\t" : c == '\f' ? "\\f" : c == '\v' ? "\\v"
+                          : c == '\\' ? "\\\\" : c == 27 ? "\\e" : NULL;
+            if (!e) { snprintf(b, sizeof b, "\\x%X%X", c >> 4, c & 15); e = b; }
+            phpn_concat_assign(out, phpn_str_cstr(e));
+        } else phpn_concat_assign(out, phpn_str((const char *)&s[i], 1));
+    }
+}
+static bool q_ws(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; }
+PHPN_BUILTIN(ini_parse_quantity) {
+    (void)self_; (void)argc;
+    Value v = S(phpn_deref(ARG(0)));
+    char *str = phpn_alloc_atomic(v.len + 1);
+    memcpy(str, v.s->data, v.len);
+    str[v.len] = 0;
+    const char *end = str + v.len, *digits = str;
+    Value esc = phpn_str("", 0);
+    q_escape(&esc, str, v.len);
+#define QWARN(...) do { char m_[1024]; snprintf(m_, sizeof m_, __VA_ARGS__); phpn_error(2, m_); } while (0)
+    while (digits < end && q_ws(*digits)) digits++;
+    while (digits < end && q_ws(end[-1])) end--;
+    if (digits == end) return phpn_int(0);
+    bool neg = false, overflow = false;
+    if (digits[0] == '+') digits++;
+    else if (digits[0] == '-') { neg = true; digits++; }
+    if (!isdigit((unsigned char)digits[0])) {
+        QWARN("Invalid quantity \"%.*s\": no valid leading digits, interpreting as \"0\" for backwards compatibility", (int)esc.len, esc.s->data);
+        return phpn_int(0);
+    }
+    int base = 0;
+    if (digits[0] == '0' && !isdigit((unsigned char)digits[1])) {
+        if (digits + 1 == end) return phpn_int(0);
+        switch (digits[1]) {
+        case 'g': case 'G': case 'm': case 'M': case 'k': case 'K': goto evaluation;
+        case 'x': case 'X': base = 16; break;
+        case 'o': case 'O': base = 8; break;
+        case 'b': case 'B': base = 2; break;
+        default:
+            QWARN("Invalid prefix \"0%c\", interpreting as \"0\" for backwards compatibility", digits[1]);
+                return phpn_int(0);
+        }
+        digits += 2;
+        /* strtoull() would accept whitespace, a sign or another prefix here */
+        if (digits == end || q_ws(*digits) || *digits == '+' || *digits == '-'
+            || (digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X' || ((digits[1] == 'b' || digits[1] == 'B') && base != 16) || digits[1] == 'o' || digits[1] == 'O'))) {
+            QWARN("Invalid quantity \"%.*s\": no digits after base prefix, interpreting as \"0\" for backwards compatibility", (int)esc.len, esc.s->data);
+                return phpn_int(0);
+        }
+    }
+evaluation:;
+    char *dend;
+    errno = 0;
+    unsigned long long r = strtoull(digits, &dend, base);
+    if (errno == ERANGE) overflow = true;
+    else if (neg && r == (unsigned long long)INT64_MAX + 1) r = 0ull - r;
+    else if ((int64_t)r < 0) overflow = true;
+    else if (neg) r = 0ull - r;
+    if (dend == digits) {
+        QWARN("Invalid quantity \"%.*s\": no valid leading digits, interpreting as \"0\" for backwards compatibility", (int)esc.len, esc.s->data);
+        return phpn_int(0);
+    }
+    const char *de = dend;
+    while (de < end && q_ws(*de)) de++;
+    if (de != end) {
+        int64_t factor;
+        switch (end[-1]) {
+        case 'g': case 'G': factor = 1 << 30; break;
+        case 'm': case 'M': factor = 1 << 20; break;
+        case 'k': case 'K': factor = 1 << 10; break;
+        default: {
+            Value in = phpn_str("", 0), ch = phpn_str("", 0);
+            q_escape(&in, str, (size_t)(de - str));
+            q_escape(&ch, end - 1, 1);
+            QWARN("Invalid quantity \"%.*s\": unknown multiplier \"%.*s\", interpreting as \"%.*s\" for backwards compatibility",
+                  (int)esc.len, esc.s->data, (int)ch.len, ch.s->data, (int)in.len, in.s->data);
+                return phpn_int((int64_t)r);
+        }
+        }
+        if (!overflow) {
+            int64_t sr = (int64_t)r;
+            overflow = sr > 0 ? sr > INT64_MAX / factor : sr < INT64_MIN / factor;
+        }
+        r *= (unsigned long long)factor;
+        if (de != end - 1) {
+            Value in = phpn_str("", 0), ch = phpn_str("", 0);
+            q_escape(&in, str, (size_t)(de - str));
+            q_escape(&ch, end - 1, 1);
+            QWARN("Invalid quantity \"%.*s\", interpreting as \"%.*s%.*s\" for backwards compatibility",
+                  (int)esc.len, esc.s->data, (int)in.len, in.s->data, (int)ch.len, ch.s->data);
+                return phpn_int((int64_t)r);
+        }
+    }
+    if (overflow) {
+        QWARN("Invalid quantity \"%.*s\": value is out of range, using overflow result for backwards compatibility", (int)esc.len, esc.s->data);
+    }
+#undef QWARN
+    return phpn_int((int64_t)r);
+}
+
+PHPN_BUILTIN(get_include_path) {
+    (void)self_; (void)argc; (void)argv;
+    Value n = phpn_str_cstr("include_path");
+    return phpn_b_ini_get(NULL, 1, &n);
+}
+PHPN_BUILTIN(set_include_path) {
+    (void)self_; (void)argc;
+    Value p = S(phpn_deref(ARG(0)));
+    if (p.len == 0) return FALSE_V;
+    Value a[2] = {phpn_str_cstr("include_path"), p};
+    return phpn_b_ini_set(NULL, 2, a);
 }
 PHPN_BUILTIN(set_time_limit) { (void)self_; (void)argc; (void)argv; return phpn_bool(true); }

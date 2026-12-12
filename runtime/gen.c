@@ -579,6 +579,14 @@ static void gen_release_args(PGen *g) {
         }
 }
 
+/* the generator function's stack frame while it runs: its arguments and $this as a stack trace shows them */
+static void gen_frame_push(PGen *g, int line) {
+    int d = phpn_frame_push(g->fi, line);
+    phpn_frames[d].argv = g->argv;
+    phpn_frames[d].argc = g->argc;
+    if (g->this_.t == T_OBJECT) phpn_frames[d].obj = g->this_.o;
+}
+
 static PGen *gen_alloc(int argc, Value *argv, Value this_, PClass *called, PClosure *closure) {
     PGen *g = phpn_alloc(sizeof(PGen));
     g->argc = argc;
@@ -662,7 +670,7 @@ static void resume_step(PGen *g) {
     g->state = GEN_RUNNING;
     PTry *caller_try = phpn_try_top;
     int caller_depth = phpn_depth, caller_line = phpn_line;
-    if (g->fi) phpn_frame_push(g->fi, phpn_line);
+    if (g->fi) gen_frame_push(g, phpn_line);
     PTry tr;
     tr.prev = caller_try;
     tr.depth = phpn_depth;
@@ -701,8 +709,9 @@ static void resume_in(PGen *g) {
     if (in && (g->throw_in || in->state == GEN_RUNNING || in->in_deleg))
         g->deleg = NULL; /* thrown into g at its yield (it leaves the yield from), or in cannot run now */
     else if (in) {
-        int caller_depth = phpn_depth;
-        if (g->fi) phpn_frame_push(g->fi, phpn_line);
+        int caller_depth = phpn_depth, caller_line = phpn_line;
+        if (g->fi) gen_frame_push(g, phpn_line);
+        phpn_line = g->susp_line; /* the delegate is called from g's yield from */
         in->sent = g->sent;
         in->moved = true;
         g->sent = PHPN_NULL;
@@ -710,6 +719,7 @@ static void resume_in(PGen *g) {
         resume_in(in);
         g->in_deleg = false;
         phpn_depth = caller_depth;
+        phpn_line = caller_line;
         if (in->state != GEN_DONE && !in->has_exc) {
             g->cur_key = in->cur_key;
             g->cur_val = in->cur_val;
@@ -727,7 +737,7 @@ static void resume_in(PGen *g) {
     int caller_depth = phpn_depth, caller_line = phpn_line;
     phpn_try_top = g->try_top;
     phpn_cur_gen = g;
-    if (g->fi) phpn_frame_push(g->fi, phpn_line);
+    if (g->fi) gen_frame_push(g, phpn_line);
     char *caller_mark = phpn_stack_mark;
     phpn_stack_mark = g->mark;
 #if defined(__EMSCRIPTEN__)
@@ -741,6 +751,7 @@ static void resume_in(PGen *g) {
     g->try_top = phpn_try_top;
     phpn_try_top = caller_try;
     phpn_depth = caller_depth;
+    g->susp_line = phpn_line;
     phpn_line = caller_line;
 #if defined(__EMSCRIPTEN__)
     js_load(caller_js, caller_depth);

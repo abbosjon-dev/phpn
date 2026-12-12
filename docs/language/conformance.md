@@ -47,7 +47,7 @@ A compile error of phpn is shown the way PHP shows a compile-time fatal error (`
 ## Results
 
 php-src 8.6 test files; *before* is the state when the runner was added, *first fixes* and *now* the states after the
-two rounds of fixes listed below. Each rate is pass / (pass + fail); skipped tests are not counted. The tests run
+first two rounds of fixes listed below (whole directories; the third round's sampled run follows). Each rate is pass / (pass + fail); skipped tests are not counted. The tests run
 counts are those of the last run.
 
 | Directory | Tests run | Before | First fixes | Now |
@@ -63,6 +63,48 @@ In the first round two subdirectories of `Zend/tests` moved the most: `Zend/test
 `Zend/tests/attributes` from 25.5% to 41.7%. 366 tests are skipped now (SAPI sections, extensions phpn does not have,
 ini settings it cannot honour); the tests that set `zend.assertions`, `zend.exception_ignore_args` or
 `zend.exception_string_param_max_len` run since the second round, as the build takes these settings.
+
+### Third round: a sample over more extensions
+
+The third round measured a wider set of directories: every test of `tests/lang`, `ext/standard/tests/math`,
+`ext/json`, `ext/pcre` and `ext/ctype`, and every fifth test (in sorted path order) of `Zend/tests`,
+`ext/standard/tests` (the rest of it, `array` and `strings` included), `ext/spl`, `ext/date` and `ext/mbstring`
+(3131 tests). *Before* is the state before the round, *after* the state with its fixes; both runs used the same
+sample, `-O1`, and php-src 8.6.0. Rate = pass / (pass + fail).
+
+| Directory | Tests | Skipped | Before | After |
+|---|---|---|---|---|
+| `Zend/tests` (1 in 5) | 1145 | 60 | 47.5% (515) | 48.7% (528) |
+| `tests/lang` | 294 | 20 | 78.1% (214) | 78.8% (216) |
+| `ext/standard/tests` (1 in 5, `math` all) | 950 | 154 | 54.4% (433) | 59.4% (473) |
+| `ext/spl/tests` (1 in 5) | 165 | 6 | 33.3% (53) | 45.9% (73) |
+| `ext/json/tests` | 111 | 3 | 82.4% (89) | 82.4% (89) |
+| `ext/date/tests` (1 in 5) | 149 | 2 | 48.3% (71) | 48.3% (71) |
+| `ext/pcre/tests` | 177 | 12 | 62.4% (103) | 64.2% (106) |
+| `ext/mbstring/tests` (1 in 5) | 91 | 28 | 6.3% (4) | 7.9% (5) |
+| `ext/ctype/tests` | 49 | 1 | 0.0% (0) | 100.0% (48) |
+| total | 3131 | 286 | 52.1% (1482) | 56.6% (1609) |
+
+Within `ext/standard/tests`: `strings` 59.0% to 67.9%, `file` 25.9% to 37.5%, `general_functions` 41.9% to
+55.8%; `array` (86.7%) and `math` (76.2%) did not move. `ext/spl/tests/ArrayObject` (in the sample) went from 14.3%
+to 76.2%. 128 tests went from fail to pass and none from pass to fail (`ext/pcre/tests/cache_limit.phpt` ran past
+the 10 s timeout on a loaded machine; it passes with `--timeout 30`).
+
+The failures by kind (the same 3131 tests):
+
+| Kind | Before | After |
+|---|---|---|
+| output: different values | 458 | 428 |
+| missing diagnostic (a warning, deprecation or exception PHP raises) | 262 | 250 |
+| undefined function or method at run time | 216 | 141 |
+| different diagnostic or exception message | 129 | 126 |
+| unexpected diagnostic or exception | 120 | 124 |
+| compile error: a declaration or signature check | 89 | 88 |
+| class not found at run time | 25 | 19 |
+| compile error: syntax | 18 | 18 |
+| compile error: class or interface not found | 12 | 11 |
+| timeout / output limit / crash | 28 | 24 |
+| output: object ids only | 6 | 7 |
 
 ## What was fixed
 
@@ -133,6 +175,35 @@ The second round (each has a differential test in `tests/cases/83_*.php`):
   `array_splice()` with an object as the replacement, `foreach` by reference over a lazy object.
 - **Builtins called by name**: a builtin called through a string, `call_user_func()` or as a callback with too few
   arguments throws `ArgumentCountError` ("strlen() expects exactly 1 argument, 0 given").
+
+The third round (each has a differential test in `tests/cases/92_*.php`):
+
+- **ctype**: `ctype_*()` take integers as PHP does (-128..255 as a character, other integers as their digits, with
+  PHP 8.1's deprecation) under the C locale; `setlocale()` / `localeconv()`.
+- **Files and streams**: stream contexts are resources with PHP's ids and options/params functions;
+  `error_get_last()` / `error_clear_last()`; `include_path`; `fscanf()`; `dir()` and `Directory`; `chmod()`
+  warnings; `ini_parse_quantity()`; `memory_reset_peak_usage()`.
+- **parse_ini_string() / parse_ini_file()**: a port of the Zend INI scanner and parser (sections, `a[] =` and
+  `a[k] =` entries, `${VAR}` and `${VAR:-fallback}`, constants, `| & ^ ~ !` expressions, the three scanner modes,
+  PHP's syntax error messages).
+- **Strings**: `strip_tags()` ported from PHP's state machine (comments, quotes in tags, `<?php` blocks, allowed tags
+  as a string or an array), `similar_text()`, `strrchr()`, `substr_count()` offset and length, `count_chars()`,
+  `str_shuffle()`, `convert_uuencode()` / `convert_uudecode()`, `get_html_translation_table()`, `parse_str()` key
+  mangling, `preg_filter()`.
+- **Deprecations of functions and constants** PHP 8.6 raises (`E_STRICT`, `DATE_RFC7231`, `SUNFUNCS_*`,
+  `assert_options()` and its constants, the `mb_ereg*` family, ...).
+- **Names**: a library class or function spelled in another case (`new Datetime`) loads its module; `Foo::class`
+  keeps the spelling as written; `namespace\Foo` resolves against the current namespace.
+- **Traces**: `debug_print_backtrace()`; `#[\SensitiveParameter]` (the argument is a `SensitiveParameterValue` in
+  `getTrace()`); generator frames carry their arguments and the line the generator is suspended on, also through
+  `yield from`; the attribute classes (`Attribute` with its flags, `AllowDynamicProperties`, `Deprecated`,
+  `NoDiscard`, ...) exist at run time.
+- **ArrayObject / ArrayIterator**: PHP's deprecation for an object as backing storage, offset type errors and
+  conversions, "Modification of ArrayObject during sorting is prohibited", iterator class checks, sort callback and
+  argument count errors, `ARRAY_AS_PROPS`, both serialization formats, and the `storage` member in `var_dump()`,
+  `print_r()`, `var_export()`, `(array)` and `json_encode()`.
+- **Unset properties**: reading a declared, untyped property after `unset()` calls `__get` / `__isset` or warns
+  "Undefined property" (it threw the typed-property "must not be accessed before initialization" error).
 
 ## Known gaps
 

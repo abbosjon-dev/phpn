@@ -1288,7 +1288,12 @@ Value *phpn_dim_append_w_slow(Value *base) {
 }
 
 bool phpn_isset_dim(Value base, Value key) {
-    if (base.t == T_OBJECT) return phpn_truthy(aa_call(base, "offsetExists", 1, &key)); /* PHP: offsetExists only */
+    if (base.t == T_OBJECT) {
+        /* ArrayObject / ArrayIterator (written in PHP): isset() looks at the element's value, as PHP's handler does */
+        const PMethodInfo *h = phpn_find_method(base.o->cls, "__phpn_isset_dim", 16);
+        if (h && !h->is_static) return phpn_truthy(h->fn(base, base.o->cls, 1, &key));
+        return phpn_truthy(aa_call(base, "offsetExists", 1, &key)); /* PHP: offsetExists only */
+    }
     Value v = dim_get(base, key, true);
     return v.t != T_NULL;
 }
@@ -2367,6 +2372,18 @@ bool phpn_strict_eq_slow(Value a, Value b) {
     }
 }
 
+/* A library class that keeps its elements apart from its properties (ArrayObject, ArrayIterator) defines
+ * __phpn_props_for(): the array (array), var_export() and json_encode() see instead of its properties (PHP's
+ * get_properties_for handler), or null for its properties */
+bool phpn_props_for(PObj *o, PArr **out) {
+    const PMethodInfo *m = phpn_find_method(o->cls, "__phpn_props_for", 16);
+    if (!m || m->is_static) return false;
+    Value r = m->fn(phpn_obj_value(o), o->cls, 0, NULL);
+    if (r.t != T_ARRAY) return false;
+    *out = r.a;
+    return true;
+}
+
 Value phpn_cast(Value v, int type) {
     switch (type) {
     case T_INT: return phpn_int(phpn_to_int(v));
@@ -2375,6 +2392,28 @@ Value phpn_cast(Value v, int type) {
     case T_BOOL: return phpn_bool(phpn_truthy(v));
     case T_ARRAY: {
         if (v.t == T_ARRAY) return v;
+        PArr *pf;
+        if (v.t == T_OBJECT && !v.o->lazy && phpn_props_for(v.o, &pf)) return phpn_arr_value(phpn_arr_dup(pf));
+        return phpn_props_array(v);
+    }
+    case T_OBJECT: {
+        if (v.t == T_OBJECT || v.t == T_CLOSURE) return v;
+        Value o = phpn_new(&cls_stdClass);
+        if (v.t == T_ARRAY) {
+            if (v.a->count) o.o->dyn = phpn_arr_dup(v.a);
+        } else if (v.t != T_NULL) {
+            o.o->dyn = phpn_arr_new(1);
+            phpn_arr_set(o.o->dyn, phpn_str("scalar", 6), v);
+        }
+        return o;
+    }
+    default: return PHPN_NULL;
+    }
+}
+
+/* (array) of a value that is not an array: an object's properties by their mangled names (get_mangled_object_vars()) */
+Value phpn_props_array(Value v) {
+    {
         Value r = phpn_arr(8);
         if (v.t == T_OBJECT) {
             PObj *o = v.o->lazy ? phpn_lazy_peek(v.o) : v.o; /* not initialized; a proxy's real instance */
@@ -2397,19 +2436,6 @@ Value phpn_cast(Value v, int type) {
         }
         if (v.t != T_NULL) phpn_arr_push(r.a, v);
         return r;
-    }
-    case T_OBJECT: {
-        if (v.t == T_OBJECT || v.t == T_CLOSURE) return v;
-        Value o = phpn_new(&cls_stdClass);
-        if (v.t == T_ARRAY) {
-            if (v.a->count) o.o->dyn = phpn_arr_dup(v.a);
-        } else if (v.t != T_NULL) {
-            o.o->dyn = phpn_arr_new(1);
-            phpn_arr_set(o.o->dyn, phpn_str("scalar", 6), v);
-        }
-        return o;
-    }
-    default: return PHPN_NULL;
     }
 }
 
@@ -2692,6 +2718,17 @@ static void dump_entries(PArr *a, int level) {
         if ((e->key.t == T_UNDEF)) continue;
         for (int k = 0; k < level + 1; k++) phpn_write(" ", 1);
         if (e->key.t == T_INT) phpn_write(b, (size_t)snprintf(b, sizeof b, "[%lld]=>\n", (long long)e->key.i));
+        else if (e->key.len > 2 && e->key.s->data[0] == '\0') {
+            /* a mangled property name ("\0Class\0name", "\0*\0name") as PHP shows a property */
+            const char *k = e->key.s->data, *z = memchr(k + 1, '\0', e->key.len - 1);
+            if (!z) { phpn_write("[\"", 2); phpn_write(k, e->key.len); phpn_write("\"]=>\n", 5); }
+            else {
+                phpn_write("[\"", 2); phpn_write(z + 1, (size_t)(k + e->key.len - z - 1)); phpn_write("\"", 1);
+                if (z - k == 2 && k[1] == '*') phpn_write(":protected", 10);
+                else { phpn_write(":\"", 2); phpn_write(k + 1, (size_t)(z - k - 1)); phpn_write("\":private", 9); }
+                phpn_write("]=>\n", 4);
+            }
+        }
         else { phpn_write("[\"", 2); phpn_write(e->key.s->data, e->key.len); phpn_write("\"]=>\n", 5); }
         phpn_var_dump(e->val, level + 2);
     }
@@ -2739,7 +2776,7 @@ void phpn_var_dump(Value v, int level) {
         break;
     }
     case T_RESOURCE: {
-        int n = snprintf(b, sizeof b, "resource(%u) of type (%s)\n", v.r->id, v.r->closed ? "Unknown" : "stream");
+        int n = snprintf(b, sizeof b, "resource(%u) of type (%s)\n", v.r->id, phpn_res_type(v.r));
         phpn_write(b, (size_t)n);
         break;
     }
@@ -2903,7 +2940,13 @@ static void print_r_object(PObj *o, int indent, Value *out) {
                 outsp(out, indent + 4);
                 outs(out, "[");
                 Value ks = phpn_to_str(e->key);
-                outf(out, ks.s->data, ks.len);
+                const char *z = ks.len > 2 && ks.s->data[0] == '\0' ? memchr(ks.s->data + 1, '\0', ks.len - 1) : NULL;
+                if (z) { /* a mangled property name */
+                    const char *k = ks.s->data;
+                    outf(out, z + 1, (size_t)(k + ks.len - z - 1));
+                    if (z - k == 2 && k[1] == '*') outs(out, ":protected");
+                    else { outs(out, ":"); outf(out, k + 1, (size_t)(z - k - 1)); outs(out, ":private"); }
+                } else outf(out, ks.s->data, ks.len);
                 outs(out, "] => ");
                 phpn_print_r(phpn_deref(e->val), indent + 8, out);
                 outs(out, "\n");
@@ -2931,7 +2974,13 @@ static void print_r_object(PObj *o, int indent, Value *out) {
                 outsp(out, indent + 4);
                 outs(out, "[");
                 Value ks = phpn_to_str(e->key);
-                outf(out, ks.s->data, ks.len);
+                const char *z = ks.len > 2 && ks.s->data[0] == '\0' ? memchr(ks.s->data + 1, '\0', ks.len - 1) : NULL;
+                if (z) { /* a mangled property name */
+                    const char *k = ks.s->data;
+                    outf(out, z + 1, (size_t)(k + ks.len - z - 1));
+                    if (z - k == 2 && k[1] == '*') outs(out, ":protected");
+                    else { outs(out, ":"); outf(out, k + 1, (size_t)(z - k - 1)); outs(out, ":private"); }
+                } else outf(out, ks.s->data, ks.len);
                 outs(out, "] => ");
                 phpn_print_r(phpn_deref(e->val), indent + 8, out);
                 outs(out, "\n");

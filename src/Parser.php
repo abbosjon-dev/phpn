@@ -220,7 +220,7 @@ final class Parser
                     continue;
                 }
                 $short = strtolower(ltrim($name, '\\'));
-                if (in_array($short, ['deprecated', 'nodiscard', 'override', 'allowdynamicproperties'], true)) {
+                if (in_array($short, ['deprecated', 'nodiscard', 'override', 'allowdynamicproperties', 'sensitiveparameter'], true)) {
                     $out[$short] = $v instanceof A\Call ? $v->args : [];
                 }
             }
@@ -768,6 +768,7 @@ final class Parser
         $params = [];
         while (!$this->isOp(')')) {
             $line = $this->peek()->line;
+            $firstTok = $this->peek();
             $promote = 0;
             $promoteRo = false;
             $promoteFinal = false;
@@ -801,6 +802,7 @@ final class Parser
             $param = $this->at(new A\Param($name, $default, $byRef, $variadic, $type, $promote, $promoteRo), $line);
             $param->promoteSetVis = $setVis;
             $param->promoteFinal = $promoteFinal;
+            $param->sensitive = isset($this->attrsOf($firstTok)['sensitiveparameter']);
             if ($promote && $this->isOp('{')) {
                 // hooks on a promoted property (PHP 8.4): methods of the class, collected by parseClass()
                 $hooks = $this->parseHooks($this->curClass, $name, $type, $promote, false);

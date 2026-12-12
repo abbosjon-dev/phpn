@@ -1625,7 +1625,7 @@ final class __IntlIdn
 function idn_to_ascii(string $domain, int $flags = IDNA_DEFAULT, int $variant = INTL_IDNA_VARIANT_UTS46, &$idna_info = null): string|false
 {
     if ($domain === '') {
-        throw new ValueError('idn_to_ascii(): Argument #1 ($domain) cannot be empty');
+        throw new ValueError('idn_to_ascii(): Argument #1 ($domain) must not be empty');
     }
     return __IntlIdn::process($domain, $flags, true, $idna_info);
 }
@@ -1633,7 +1633,7 @@ function idn_to_ascii(string $domain, int $flags = IDNA_DEFAULT, int $variant = 
 function idn_to_utf8(string $domain, int $flags = IDNA_DEFAULT, int $variant = INTL_IDNA_VARIANT_UTS46, &$idna_info = null): string|false
 {
     if ($domain === '') {
-        throw new ValueError('idn_to_utf8(): Argument #1 ($domain) cannot be empty');
+        throw new ValueError('idn_to_utf8(): Argument #1 ($domain) must not be empty');
     }
     return __IntlIdn::process($domain, $flags, false, $idna_info);
 }

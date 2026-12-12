@@ -24,6 +24,7 @@ interface DateTimeInterface
     const RFC850 = 'l, d-M-y H:i:s T';
     const RFC1036 = 'D, d M y H:i:s O';
     const RFC1123 = 'D, d M Y H:i:s O';
+    #[\Deprecated(since: '8.5', message: 'as this format ignores the associated timezone and always uses GMT')]
     const RFC7231 = 'D, d M Y H:i:s \\G\\M\\T';
     const RFC2822 = 'D, d M Y H:i:s O';
     const RFC3339 = 'Y-m-d\\TH:i:sP';
