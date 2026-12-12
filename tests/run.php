@@ -33,6 +33,8 @@ declare(strict_types=1);
  * "phpn-test: web-env PHPN_WEB_STACK_PROBE=0": environment variables of the run (web).
  * "phpn-test: skip-mode PHPN_GC_STRESS": with --modes, the modes that set that variable are skipped for this test
  * (a test too slow for them; GC stress is covered by the others).
+ * "phpn-test: compile-error": PHP rejects the file with a compile-time fatal error; the test passes when phpn's build
+ * fails with the same message and line ("Fatal error: msg in file on line N", as PHP's display_errors=1 shows it).
  * "phpn-test: web-asyncify": the ASYNCIFY build whatever --web-async says; "phpn-test: web-only": web target only.
  * Servers: "phpn-test: server X" starts X (in the test's folder) with real PHP — php -S for *router.php, else php X <port>;
  * "phpn-test: phpn-server X" builds X with phpn for the same target and runs it (PORT=<port>). The test gets
@@ -493,6 +495,7 @@ foreach ($files as $file) {
         continue; // --db: only the database tests
     }
     $dbDriver = $testDb !== null ? substr($testDb, 0, strpos($testDb, ':')) : '';
+    $compileErr = false;
     if ($testDb !== null && is_file(__DIR__ . "/cases/$name.$dbDriver.expected")) {
         $expected = file(__DIR__ . "/cases/$name.$dbDriver.expected", FILE_IGNORE_NEW_LINES);
         $expCode = 0;
@@ -505,7 +508,11 @@ foreach ($files as $file) {
         $expected = file(__DIR__ . "/cases/$name.expected", FILE_IGNORE_NEW_LINES);
         $expCode = 0;
     } else {
-        [$expected, $expCode, $refLimit] = runCapped('exec ' . escapeshellarg(phpnRefPhp()) . ' -d xdebug.mode=off -d display_errors=stderr '
+        // "phpn-test: compile-error": PHP stops with a compile-time fatal error (shown on stdout here), phpn's build
+        // must fail with the same message and line (compared as PHP shows it, exit code 255)
+        $compileErr = str_contains(file_get_contents($file, false, null, 0, 300), 'phpn-test: compile-error');
+        [$expected, $expCode, $refLimit] = runCapped('exec ' . escapeshellarg(phpnRefPhp()) . ' -d xdebug.mode=off -d display_errors='
+            . ($compileErr ? '1 -d log_errors=0 -d fatal_error_backtraces=0 ' : 'stderr ')
             . testIni($file) . escapeshellarg($file), $maxOutput, $runTimeout);
         if ($refLimit !== null) {
             echo "FAIL $name (reference PHP: $refLimit; it was stopped)\n";
@@ -524,6 +531,25 @@ foreach ($files as $file) {
         $optEnv .= 'PHPN_WEB_ASYNC=asyncify ';
     }
     exec($optEnv . PHP_BINARY . ' ' . escapeshellarg("$root/bin/phpn") . ' build ' . testIni($file) . escapeshellarg($file) . $targetFlag . $uiFlag . ' -o ' . escapeshellarg($bin) . ' 2>&1', $buildOut, $buildCode);
+    if ($compileErr) {
+        // phpn's "error: msg" + "--> file:line", as PHP's display_errors shows a compile-time fatal error
+        $actual = [];
+        if ($buildCode !== 0 && preg_match('/^error: (.*)$/m', implode("\n", $buildOut), $em)
+            && preg_match('/^\s*--> (.*):(\d+)$/m', implode("\n", $buildOut), $lm)) {
+            $actual = ['', "Fatal error: {$em[1]} in {$lm[1]} on line {$lm[2]}"];
+        }
+        $actCode = $buildCode !== 0 ? 255 : 0;
+        if ($expected === $actual && $expCode === $actCode) {
+            echo "ok   $name\n";
+            $pass++;
+        } else {
+            echo "FAIL $name (compile error: php=$expCode phpn=$buildCode)\n  -" . implode("\n  -", $expected) . "\n  +"
+                . implode("\n  +", $actual ?: $buildOut) . "\n";
+            $fail++;
+        }
+        $expected = $actual = $buildOut = [];
+        continue;
+    }
     if ($buildCode !== 0) {
         echo "FAIL $name (build)\n  " . implode("\n  ", $buildOut) . "\n";
         $fail++;

@@ -17,6 +17,7 @@ require_once __DIR__ . '/Compiler/AstExport.php';
 require_once __DIR__ . '/Compiler/ClassInfo.php';
 require_once __DIR__ . '/Compiler/ClassGen.php';
 require_once __DIR__ . '/Compiler/TypeGen.php';
+require_once __DIR__ . '/Compiler/PropCheck.php';
 require_once __DIR__ . '/Compiler/TypeInfer.php';
 require_once __DIR__ . '/Compiler/NumGen.php';
 require_once __DIR__ . '/Compiler/CodeGen.php';
