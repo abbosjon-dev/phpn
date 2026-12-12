@@ -1,5 +1,4 @@
 <?php
-// phpn-test: native-only (the web target scans the wasm locals conservatively: stale copies delay destructors)
 // garbage cycles: destructed and freed by gc_collect_cycles(), which returns how many values it freed
 
 class Node

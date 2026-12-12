@@ -1062,7 +1062,11 @@ final class Driver
             foreach ($variants as [$mode, $out]) {
                 $this->webAsync = $mode;
                 $src = $c;
-                if ($mode !== null && $mode !== 'asyncify') {
+                // a program with destructors: its ASYNCIFY build gets --spill-pointers as well, so that the GC sees the
+                // live wasm locals in the frames on the C stack (the stale ones a __destruct check does not count,
+                // runtime/gc.c) instead of unwinding every local of every frame, dead ones included
+                $spill = $mode !== null && ($mode !== 'asyncify' || str_contains($c, "phpn_main_top = PHPN_SP_NOW();"));
+                if ($spill) {
                     $src .= "\n/* the .wasm gets --spill-pointers (runtime/gc.c) */\nconst int phpn_web_spilled = 1;\n";
                 }
                 $objs = $this->runtimeObjects();
@@ -1101,7 +1105,7 @@ final class Driver
                         ['-o', $out], $this->linkFlags());
                     $this->run($cmd, 'C compilation failed (this is a phpn bug — please report it with the source file)');
                 }
-                if ($mode !== null && $mode !== 'asyncify') {
+                if ($spill) {
                     $this->webSpill(preg_replace('/\.(html|js)$/i', '.wasm', $out));
                 }
             }

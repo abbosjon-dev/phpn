@@ -1,5 +1,4 @@
 <?php
-// phpn-test: native-only (the web target scans the wasm locals conservatively: stale copies delay destructors)
 // the order of destructors: an object before what it references (depth first), arrays in element order
 
 class D

@@ -1,5 +1,4 @@
 <?php
-// phpn-test: native-only (the web target scans the wasm locals conservatively: stale copies delay destructors)
 // __destruct runs as soon as the last reference to the object goes away
 
 class D

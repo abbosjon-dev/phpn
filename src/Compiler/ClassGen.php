@@ -426,7 +426,8 @@ trait ClassGen
 
     private function withClassScope(ClassInfo $c, callable $fn): mixed
     {
-        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack];
+        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack, $this->liveTemps];
+        $this->liveTemps = [];
         $this->scope = new Scope('classinit', $c->name());
         $this->scope->cls = $c;
         $this->loops = [];
@@ -435,7 +436,7 @@ trait ClassGen
         try {
             return $fn();
         } finally {
-            [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack] = $saved;
+            [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack, $this->liveTemps] = $saved;
         }
     }
 
@@ -667,13 +668,14 @@ trait ClassGen
             $this->genMethodBody($c, $m);
             return;
         }
-        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack];
+        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack, $this->liveTemps];
+        $this->liveTemps = [];
         $np = count($this->protos);
         $nd = count($this->defs);
         try {
             $this->genMethodBody($c, $m);
         } catch (\Phpn\CompileError $e) {
-            [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack] = $saved;
+            [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack, $this->liveTemps] = $saved;
             $fn = $c->methods[strtolower($m->name)]['cfn'];
             $sig = "static Value $fn(Value this_, PClass *called_, int argc, Value *argv)";
             foreach (['protos' => $np, 'defs' => $nd] as $list => $from) {
@@ -698,7 +700,8 @@ trait ClassGen
         }
         $info = $c->methods[strtolower($m->name)];
         $fn = $info['cfn'];
-        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack];
+        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack, $this->liveTemps];
+        $this->liveTemps = [];
         $this->scope = new Scope('method', $m->name);
         $this->scope->where = ($m->traitName ?? $c->name()) . '::' . $m->name . '()';
         $this->scope->cls = $c;
@@ -748,7 +751,7 @@ trait ClassGen
             $sig = "static Value $fn(Value this_, PClass *called_, int argc, Value *argv)";
             $this->protos[] = "$sig;";
             $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
-            [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack] = $saved;
+            [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack, $this->liveTemps] = $saved;
             $this->genGeneratorBody($gb, $m->params, $m->body, $c, !$m->static, true, [], $display,
                 ($m->traitName ?? $c->name()) . '::' . $m->name . '()', null, $m->byRefReturn);
             return;
@@ -773,12 +776,14 @@ trait ClassGen
             $this->emit($this->declLine($l));
         }
         $this->escapeIfTry($m->body, $names);
+        $this->ownBegin($m->params, $m->body);
         $this->stmts($m->body);
+        $this->emitOwnReturn();
         $this->emit($this->implicitReturn());
         $sig = "static Value $fn(Value this_, PClass *called_, int argc, Value *argv)";
         $this->protos[] = "$sig;";
         $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
-        [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack] = $saved;
+        [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack, $this->liveTemps] = $saved;
     }
 
     /** in a function with try/catch, local variables must live in memory (setjmp/longjmp) */
@@ -1804,7 +1809,7 @@ trait ClassGen
         $this->body($t->body);
         if ($this->programHasDestructor()) {
             // a destructor that a statement of the block made due (a dropped temporary) runs inside the try, as in PHP
-            $this->emit('    PHPN_DTOR_POINT();');
+            $this->emit('    ' . $this->dtorPoint());
         }
         array_pop($this->tryStack);
         $this->emit("    phpn_try_top = $tr.prev;");
@@ -1812,6 +1817,8 @@ trait ClassGen
         $this->indent++;
         $this->emit("phpn_try_top = $tr.prev;");
         $this->emit("Value $ex = phpn_exception;");
+        $savedLive = $this->liveTemps;
+        $this->liveTemps[] = "(uintptr_t)$ex.p";
         $first = true;
         foreach ($t->catches as $i => $catch) {
             $conds = [];
@@ -1840,7 +1847,9 @@ trait ClassGen
                 $this->emit('} else {');
                 $this->emit("    phpn_try_top = $tr2.prev;");
                 $this->emit("    Value $ex2 = phpn_exception;");
+                $this->liveTemps[] = "(uintptr_t)$ex2.p";
                 $this->body($t->finally);
+                array_pop($this->liveTemps);
                 $this->emit("    phpn_throw($ex2);");
                 $this->emit('}');
             } else {
@@ -1853,6 +1862,7 @@ trait ClassGen
             $this->body($t->finally);
         }
         $this->emit("    phpn_throw($ex);");
+        $this->liveTemps = $savedLive;
         $this->emit('}');
         $this->indent--;
         $this->emit('}');
@@ -2158,7 +2168,8 @@ trait ClassGen
                                       array $captures, string $display, ?string $where = null, ?string $closureName = null,
                                       bool $byRef = false): void
     {
-        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack];
+        $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack, $this->liveTemps];
+        $this->liveTemps = [];
         $this->scope = new Scope('func', $display);
         $this->scope->where = $where;
         $this->scope->closureName = $closureName;
@@ -2205,7 +2216,7 @@ trait ClassGen
         $sig = "static Value $gbName(PGen *g_)";
         $this->protos[] = "$sig;";
         $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
-        [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack] = $saved;
+        [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack, $this->liveTemps] = $saved;
     }
 
     private function yieldExpr(A\Expr $e): string

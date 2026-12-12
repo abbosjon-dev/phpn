@@ -950,9 +950,55 @@ static size_t n_dent, cap_dent;
 static uintptr_t done_h[MAX_DONE];
 static size_t n_done;
 
-/* a stack word that a __destruct check does not count (see above) */
-static bool stale_word(uintptr_t w) {
+/* A check from generated code that tells what its frame holds alive (phpn_run_dtors_live()): the part of the stack
+ * [amb_lo, amb_hi) is that function's frame (and the runtime's frames between it and its PHP caller, when the
+ * runtime called it). Its other words are stale copies: Values are passed by reference to a copy and returned through
+ * memory on Windows x64 and WebAssembly (the caller's frame keeps them), WebAssembly's -O0 code keeps its
+ * temporaries in the frame, and the spill slots of --spill-pointers keep a pointer after it died. There a word
+ * that points to a candidate or to a block the program dropped (ign_*) is not counted for the decision; what the
+ * frame holds alive comes from the live words (live_w) the generated code passed. As above, such words are marked
+ * after the decision. */
+static char *amb_lo, *amb_hi;
+static bool amb_exact; /* [amb_lo, amb_hi) is exactly the frame(s) of the main scope: only the live words count */
+static const uintptr_t *live_w;
+static size_t live_n;
+#define MAX_DROPPED 256
+static uintptr_t drop_h[MAX_DROPPED]; /* the arrays, objects and closures dropped values led to (hidden) */
+static size_t n_drop;
+/* the objects with __destruct a collection found garbage held by a cycle (hidden): garbage stays garbage, so a stale
+ * copy of one does not count either (until gc_collect_cycles() destructs it) */
+#define MAX_HELD 256
+static uintptr_t held_h[MAX_HELD];
+static size_t n_held;
+static void held_add(PObj *o) {
+    uintptr_t h = HIDE(o);
+    for (size_t i = 0; i < n_held; i++)
+        if (held_h[i] == h) return;
+    if (n_held == MAX_HELD) memmove(held_h, held_h + 1, (--n_held) * sizeof(uintptr_t));
+    held_h[n_held++] = h;
+}
+#define IGN_CAP 1024
+static uintptr_t ign_tab[IGN_CAP]; /* hidden block starts: candidates and drop_h */
+static bool ign_on;
+static inline size_t ign_slot(uintptr_t h) { return (size_t)((h >> 4) * 0x9E3779B97F4A7C15ull >> 32) & (IGN_CAP - 1); }
+static void ign_put(uintptr_t h) {
+    size_t i = ign_slot(h);
+    while (ign_tab[i]) {
+        if (ign_tab[i] == h) return;
+        i = (i + 1) & (IGN_CAP - 1);
+    }
+    ign_tab[i] = h;
+}
+static bool ign_has(uintptr_t h) {
+    for (size_t i = ign_slot(h); ign_tab[i]; i = (i + 1) & (IGN_CAP - 1))
+        if (ign_tab[i] == h) return true;
+    return false;
+}
+
+/* a stack word that a __destruct check does not count (see above); amb: it is in [amb_lo, amb_hi) */
+static bool stale_word(uintptr_t w, bool amb) {
     if (w < heap_lo || w >= heap_hi) return false;
+    if (amb && amb_exact) return true;
     uintptr_t start;
     Page *pg = page_find(w);
     if (pg) {
@@ -968,7 +1014,7 @@ static bool stale_word(uintptr_t w) {
     }
     for (size_t i = 0; i < n_done; i++)
         if (done_h[i] == HIDE(start)) return true;
-    return false;
+    return amb && ign_on && ign_has(HIDE(start));
 }
 
 NO_ASAN static void scan_stack_between(char *lo, char *hi) {
@@ -977,7 +1023,7 @@ NO_ASAN static void scan_stack_between(char *lo, char *hi) {
     uintptr_t a = ((uintptr_t)lo + 7) & ~(uintptr_t)7;
     for (; a + sizeof(uintptr_t) <= (uintptr_t)hi; a += sizeof(uintptr_t)) {
         uintptr_t w = *(uintptr_t *)a;
-        if (!stale_word(w)) { mark_word(w); continue; }
+        if (!stale_word(w, a >= (uintptr_t)amb_lo && a < (uintptr_t)amb_hi)) { mark_word(w); continue; }
         if (n_dent == cap_dent) { cap_dent = cap_dent ? cap_dent * 2 : 64; dent = xrealloc(dent, cap_dent * sizeof(uintptr_t)); }
         dent[n_dent++] = w;
     }
@@ -993,7 +1039,9 @@ static void mark_deferred_entries(void) {
 NO_ASAN __attribute__((noinline)) static void scan_stack(void) {
     volatile char here;
     char *lo = scan_from ? scan_from : (char *)&here;
-    defer_entries = scan_from && fin_mode == FIN_EAGER;
+    defer_entries = scan_from && (fin_mode == FIN_EAGER || amb_lo);
+    if (scan_from)
+        for (size_t i = 0; i < live_n; i++) mark_word(live_w[i]);
     PGen *g = phpn_cur_gen;
     if (!g) scan_stack_between(lo, (char *)stack_bottom);
     else {
@@ -1398,6 +1446,36 @@ NO_ASAN static inline int64_t gnode(uintptr_t w) {
         } \
     } while (0)
 
+/* gc_collect_cycles() counted these blocks (hidden): freed in PHP, but a stale copy in the frame of the check keeps
+ * the memory (see amb_lo): a later count does not count them again. Forgotten when they are freed (sweep). */
+#define MAX_ZOMBIE 4096
+static uintptr_t zombie_h[MAX_ZOMBIE];
+static size_t n_zombie;
+static bool zombie_has(void *p) {
+    for (size_t i = 0; i < n_zombie; i++)
+        if (zombie_h[i] == HIDE(p)) return true;
+    return false;
+}
+static void zombie_add(void *p) {
+    if (n_zombie < MAX_ZOMBIE) zombie_h[n_zombie++] = HIDE(p);
+}
+static void zombie_prune(void) {
+    size_t j = 0;
+    for (size_t i = 0; i < n_zombie; i++) {
+        uintptr_t a = (uintptr_t)UNHIDE(zombie_h[i]);
+        Page *pg = page_find(a);
+        bool alive;
+        if (pg) {
+            size_t idx = block_index(pg, a);
+            alive = (pg->alloc_bits[idx >> 6] >> (idx & 63)) & 1;
+        } else {
+            alive = large_find(a) != NULL;
+        }
+        if (alive) zombie_h[j++] = zombie_h[i];
+    }
+    n_zombie = j;
+}
+
 /* the program's classes, sorted (a garbage block whose first word is one of them is an object, for the count of
  * gc_collect_cycles()) */
 static PClass **cls_sorted;
@@ -1446,6 +1524,7 @@ static void pending_push(PObj *o, bool top) {
 }
 
 static void fin_set_rebuild(void);
+static void fin_compact(void);
 static void cand_add(PObj *o, int cdepth);
 
 typedef struct { PObj *o; size_t key; } FinOrd;
@@ -1456,6 +1535,7 @@ static int cmp_finord(const void *a, const void *b) {
 
 /* queue the garbage objects that have __destruct (see above); they and what they reference survive this collection */
 static void queue_finalizers(void) {
+    fin_compact();
     queued_last = 0;
     size_t ng = 0;
     for (size_t i = 0; i < n_final; i++) ng += !is_marked(finalizable[i]);
@@ -1545,7 +1625,9 @@ static void queue_finalizers(void) {
             if (!fr[g]) {
                 int kind;
                 size_t n = block_size(gstart[g], &kind);
-                cycles_found += gc_node_type(gstart[g], n, kind) != 0;
+                if (!gc_node_type(gstart[g], n, kind) || zombie_has(gstart[g])) continue;
+                cycles_found++;
+                zombie_add(gstart[g]);
             }
         free(fr);
         free(indeg2);
@@ -1589,6 +1671,7 @@ static void queue_finalizers(void) {
     if (!take_held) {
         for (size_t i = 0; i < nheld; i++) {
             finalizable[j++] = held[i].o;
+            held_add(held[i].o);
             mark_word((uintptr_t)held[i].o);
             drain();
             /* those under a destructed object: a check after its destructor finds them */
@@ -1629,6 +1712,7 @@ static void finish_collection(double t0, int kind) {
 
     double t_mark = now_secs();
     phpn_gc_freed_last = sweep(gen_on());
+    if (n_zombie) zombie_prune();
     inc_active = false;
     release_deferred();
     phpn_gc_runs++;
@@ -1669,7 +1753,7 @@ static void collect_stw(void) {
     /* no setjmp here: wasm has no registers to spill (scan_wasm_locals covers the locals), and a function that
      * calls setjmp gets every call in its body routed through a JavaScript invoke_* trampoline — with drain()
      * inlined (-O2) that made marking, and so allocation-heavy programs, about 2x slower */
-    if (!scan_from) scan_wasm_locals();
+    scan_wasm_locals(); /* (ASYNCIFY: every frame's locals, also from a clean point: no registers to clear) */
 #else
     jmp_buf regs; /* pointers held in registers get spilled to the stack */
     __builtin_unwind_init();
@@ -2152,6 +2236,7 @@ static void collect_minor(void) {
     phpn_lazy_gc_sweep(lazy_marked);
     double t_mark = now_secs();
     sweep_young();
+    if (n_zombie) zombie_prune();
     protect_pass(false); /* after the sweep: what it freed does not count as old */
     n_minor++;
     since_gc = 0;
@@ -2366,13 +2451,25 @@ static size_t futile_work, futile_skip, futile_level;
 /* the finalizable objects as a set (is this object's destructor still to run?) */
 static PObj **fin_set;
 static size_t fin_set_cap;
+static bool fin_has(PObj *o);
 static inline size_t fin_slot(PObj *o) { return (size_t)(((uint64_t)(uintptr_t)o >> 4) * 0x9E3779B97F4A7C15ull >> 32) & (fin_set_cap - 1); }
 static void fin_set_put(PObj *o) {
     size_t i = fin_slot(o);
     while (fin_set[i]) i = (i + 1) & (fin_set_cap - 1);
     fin_set[i] = o;
 }
+/* phpn_own_release(): finalizable entries whose object is no longer in fin_set (removed lazily) */
+static size_t n_final_stale;
+static void fin_compact(void) {
+    if (!n_final_stale) return;
+    n_final_stale = 0;
+    size_t j = 0;
+    for (size_t i = 0; i < n_final; i++)
+        if (fin_has(finalizable[i])) finalizable[j++] = finalizable[i];
+    n_final = j;
+}
 static void fin_set_rebuild(void) {
+    fin_compact();
     size_t cap = 64;
     while (cap < n_final * 2 + 16) cap *= 2;
     if (cap != fin_set_cap) { free(fin_set); fin_set = xmalloc(cap * sizeof(PObj *)); fin_set_cap = cap; }
@@ -2420,13 +2517,23 @@ static void request_check(bool strong) {
     phpn_dtor_pending = 1;
 }
 
+/* phpn_new_own(): the object goes to an owning variable (its constructor keeps no $this): the return of the
+ * constructor cannot drop it */
+static bool new_owned;
+Value phpn_new_own(PClass *c) {
+    new_owned = true;
+    Value v = phpn_new(c);
+    new_owned = false;
+    return v;
+}
+
 void phpn_gc_register_finalizer(PObj *o) {
     if (n_final == cap_final) { cap_final = cap_final ? cap_final * 2 : 64; finalizable = xrealloc(finalizable, cap_final * sizeof(PObj *)); }
     finalizable[n_final++] = o;
     if (n_final * 2 + 16 > fin_set_cap) fin_set_rebuild(); else fin_set_put(o);
     if (o->cls->flags & CLS_EAGER_DTOR) {
         phpn_eager_live++;
-        cand_add(o, phpn_depth + 1); /* passed to a call, the callee's return may drop it */
+        cand_add(o, new_owned ? phpn_depth : phpn_depth + 1); /* passed to a call, the callee's return may drop it */
     }
 }
 
@@ -2473,12 +2580,22 @@ NO_ASAN static bool walk_drop(Value v, int cdepth, void **seen, int *nseen, bool
     return true;
 }
 
+/* the blocks a dropped value led to: stale copies of them in the frame of a check do not count (see amb_lo) */
+static size_t drop_pos; /* drop_h is a ring: the latest MAX_DROPPED */
+static void note_dropped(void **seen, int nseen) {
+    for (int i = 0; i < nseen; i++) {
+        drop_h[drop_pos++ % MAX_DROPPED] = HIDE(seen[i]);
+        if (n_drop < MAX_DROPPED) n_drop++;
+    }
+}
+
 void phpn_dtor_drop_slow(Value old, bool strong) {
     if (gc_running) return;
     void *seen[WALK_MAX];
     int nseen = 0;
     bool found = false;
     if (!walk_drop(old, phpn_depth, seen, &nseen, &found)) cand_overflow = found = true;
+    note_dropped(seen, nseen); /* (also without a destructor: gc_collect_cycles() counts what is garbage) */
     if (found) request_check(strong);
 }
 
@@ -2544,9 +2661,10 @@ static bool vis_has(uintptr_t p) {
     return false;
 }
 
+static bool srch_amb; /* srch_range(): the words are in [amb_lo, amb_hi) */
 NO_ASAN static void srch_word(uintptr_t w) {
     if (w < heap_lo || w >= heap_hi) return;
-    if (srch_skip_entries && stale_word(w)) return; /* (see defer_entries) */
+    if (srch_skip_entries && stale_word(w, srch_amb)) return; /* (see defer_entries) */
     char *start;
     size_t size;
     int kind;
@@ -2585,6 +2703,18 @@ NO_ASAN static void srch_range(char *lo, char *hi) {
     uintptr_t a = ((uintptr_t)lo + 7) & ~(uintptr_t)7;
     for (; a + sizeof(uintptr_t) <= (uintptr_t)hi && srch_left; a += sizeof(uintptr_t)) srch_word(*(uintptr_t *)a);
     srch_work += (size_t)(hi - lo) / 8;
+}
+
+/* a range of the stack: the part in [amb_lo, amb_hi) as such */
+NO_ASAN static void srch_stack(char *lo, char *hi) {
+    if (lo > hi) { char *t = lo; lo = hi; hi = t; }
+    if (!srch_skip_entries || !amb_lo || hi <= amb_lo || lo >= amb_hi) { srch_range(lo, hi); return; }
+    char *a = lo > amb_lo ? lo : amb_lo, *b = hi < amb_hi ? hi : amb_hi;
+    if (lo < a) srch_range(lo, a);
+    srch_amb = true;
+    srch_range(a, b);
+    srch_amb = false;
+    if (b < hi) srch_range(b, hi);
 }
 
 NO_ASAN static void srch_drain(void) {
@@ -2641,12 +2771,14 @@ NO_ASAN static __attribute__((noinline)) bool quick_search(void) {
     volatile char here;
     char *lo = clean_top ? clean_top : (char *)&here;
     PGen *g = phpn_cur_gen;
+    if (clean_top)
+        for (size_t i = 0; i < live_n && srch_left; i++) srch_word(live_w[i]);
     srch_skip_entries = clean_top != NULL;
-    if (!g) srch_range(lo, (char *)stack_bottom);
+    if (!g) srch_stack(lo, (char *)stack_bottom);
     else {
-        srch_range(lo, g->stack_top);
+        srch_stack(lo, g->stack_top);
         for (; g; g = g->caller_gen)
-            srch_range((char *)g->caller_sp, g->caller_gen ? g->caller_gen->stack_top : (char *)stack_bottom);
+            srch_stack((char *)g->caller_sp, g->caller_gen ? g->caller_gen->stack_top : (char *)stack_bottom);
     }
     srch_skip_entries = false;
     srch_drain();
@@ -2692,7 +2824,48 @@ static void futile(size_t work) {
     }
 }
 
+static __attribute__((noinline)) void dtor_debug(const char *what) {
+    static int on = -1;
+    if (on < 0) on = getenv("PHPN_DTOR_DEBUG") != NULL;
+    if (!on) return;
+    volatile char here;
+    char *lo = clean_top ? clean_top : (char *)&here;
+    for (size_t i = 0; i < n_cand; i++) {
+        PObj *o = UNHIDE(cand[i].h);
+        if (!fin_has(o)) continue;
+        int k;
+        size_t bs = block_size(o, &k);
+        fprintf(stderr, "[dtor] %s alive #%u depth=%d sp=%p bottom=%p top=%p amb=%p..%p live=%zu\n", what, o->id, phpn_depth, (void *)&here, stack_bottom, (void *)clean_top, (void *)amb_lo, (void *)amb_hi, live_n);
+        for (uintptr_t a = ((uintptr_t)lo + 3) & ~(uintptr_t)3; a + sizeof(void *) <= (uintptr_t)stack_bottom; a += 4) {
+            uintptr_t w = *(uintptr_t *)a;
+            if (w >= (uintptr_t)o && w < (uintptr_t)o + bs)
+                fprintf(stderr, "[dtor]   stack %p (bottom-%ld)\n", (void *)a, (long)((char *)stack_bottom - (char *)a));
+        }
+    }
+}
+
+/* the blocks whose stale copies in [amb_lo, amb_hi) a check does not count: the candidates and the dropped blocks */
+static void ign_begin(void) {
+    ign_on = amb_lo != NULL;
+    if (!ign_on) return;
+    memset(ign_tab, 0, sizeof ign_tab);
+    for (size_t i = 0; i < n_cand; i++) ign_put(cand[i].h);
+    for (size_t i = 0; i < n_drop; i++) ign_put(drop_h[i]);
+    size_t j = 0;
+    for (size_t i = 0; i < n_held; i++)
+        if (fin_has(UNHIDE(held_h[i]))) ign_put(held_h[j++] = held_h[i]);
+    n_held = j;
+}
+
+static void dtor_check_inner(void);
 static __attribute__((noinline)) void dtor_check(void) {
+    ign_on = false;
+    dtor_check_inner();
+    ign_on = false;
+    n_drop = drop_pos = 0;
+}
+
+static __attribute__((noinline)) void dtor_check_inner(void) {
     check_req = false;
     cascade_req = false;
     if (gc_running || !stack_bottom) return;
@@ -2705,8 +2878,10 @@ static __attribute__((noinline)) void dtor_check(void) {
             if (fin_has(UNHIDE(cand[i].h))) cand[j++] = cand[i];
         n_cand = j;
         if (!n_cand) { watch_update(); return; }
+        ign_begin();
         clear_dead_stack();
         if (quick_search()) {
+            dtor_debug("quick");
             /* all referenced: the returns below this depth may still drop them */
             j = 0;
             for (size_t i = 0; i < n_cand; i++) {
@@ -2720,6 +2895,7 @@ static __attribute__((noinline)) void dtor_check(void) {
             return;
         }
     }
+    if (full) ign_begin();
     clear_dead_stack();
     fin_mode = FIN_EAGER;
     scan_from = clean_top;
@@ -2727,6 +2903,7 @@ static __attribute__((noinline)) void dtor_check(void) {
     scan_from = NULL;
     fin_mode = FIN_REGULAR;
     cand_overflow = false;
+    dtor_debug("full");
     size_t j = 0;
     for (size_t i = 0; i < n_cand; i++) {
         if (!fin_has(UNHIDE(cand[i].h))) continue;
@@ -2758,6 +2935,7 @@ void phpn_discard_slow(Value v) {
     int nseen = 0;
     bool found = false;
     if (!walk_drop(v, phpn_depth, seen, &nseen, &found)) cand_overflow = found = true;
+    note_dropped(seen, nseen);
     if (found) request_check(true);
 }
 
@@ -2765,6 +2943,77 @@ static void call_dtor(PObj *o) {
     if (o->lazy) return; /* an uninitialized lazy object, or a proxy (the real instance has its own destructor) */
     const PMethodInfo *m = phpn_find_method(o->cls, "__destruct", 10);
     if (m && m->fn) m->fn(phpn_obj_value(o), o->cls, 0, NULL);
+}
+
+/* ---- owning variables (src/Compiler/OwnVars.php): a variable the compiler proved to hold the only reference to the
+ * object a `new` made (no copy of it is ever made: the variable is only used as $x->prop and $x->method() of methods
+ * that do not let $this go) releases it when overwritten, unset or at the function's return: its destructor runs
+ * at once, without a check. The memory is left to the collector (the destructor may have stored $this somewhere). */
+static bool fin_set_del(PObj *o) {
+    if (!fin_set_cap) return false;
+    size_t m = fin_set_cap - 1, i = fin_slot(o);
+    while (fin_set[i] != o) {
+        if (!fin_set[i]) return false;
+        i = (i + 1) & m;
+    }
+    /* backward-shift deletion (linear probing) */
+    for (size_t j = i;;) {
+        j = (j + 1) & m;
+        if (!fin_set[j]) break;
+        size_t k = fin_slot(fin_set[j]);
+        bool stays = i <= j ? (i < k && k <= j) : (i < k || k <= j);
+        if (!stays) { fin_set[i] = fin_set[j]; i = j; }
+    }
+    fin_set[i] = NULL;
+    return true;
+}
+
+static void own_forget(PObj *o) {
+    /* finalizable: usually one of the latest (else it goes at the next fin_compact()) */
+    size_t lim = n_final > 64 ? n_final - 64 : 0, i = n_final;
+    while (i > lim && finalizable[i - 1] != o) i--;
+    if (i > lim) {
+        memmove(&finalizable[i - 1], &finalizable[i], (n_final - i) * sizeof(PObj *));
+        n_final--;
+    } else {
+        n_final_stale++;
+    }
+    /* the candidate it was made as */
+    uintptr_t h = HIDE(o);
+    for (size_t k = n_cand; k > 0; k--)
+        if (cand[k - 1].h == h) {
+            memmove(&cand[k - 1], &cand[k], (n_cand - k) * sizeof(Cand));
+            n_cand--;
+            break;
+        }
+}
+
+void phpn_own_release(Value v) {
+    if (v.t != T_OBJECT || gc_running || !fin_set_del(v.o)) {
+        phpn_dtor_drop(v, true);
+        return;
+    }
+    PObj *o = v.o;
+    own_forget(o);
+    if (o->cls->flags & CLS_EAGER_DTOR) phpn_eager_live--;
+    /* as run_dtors(): a run inside the destructor only runs what was queued since it started */
+    if (pend_owner >= phpn_depth) { pend_floor = 0; pend_owner = -1; }
+    size_t saved = pend_floor;
+    int saved_owner = pend_owner;
+    pend_floor = n_pending;
+    pend_owner = phpn_depth;
+    call_dtor(o);
+    pend_floor = saved;
+    pend_owner = saved_owner;
+    /* what it referenced (its properties) may have been held only by it */
+    if (phpn_eager_live) phpn_dtor_drop_slow(v, true);
+}
+
+/* `new X(...);` of a class whose constructor does not let $this go: destructed at once */
+void phpn_new_release(PClass *c, int argc, Value *argv) {
+    Value o = phpn_new_own(c);
+    if (c->ctor) c->ctor(o, c, argc, argv);
+    phpn_own_release(o);
 }
 
 static void run_dtors(char *top) {
@@ -2801,16 +3050,70 @@ static void run_dtors(char *top) {
 }
 
 /* an exception: a run it leaves does not end normally (what it destructed is forgotten) */
-void phpn_dtor_unwind(void) { n_done = 0; }
+void phpn_dtor_unwind(void) {
+    n_done = 0;
+    amb_lo = amb_hi = NULL;
+    amb_exact = false;
+    live_w = NULL;
+    live_n = 0;
+}
 
-void phpn_run_dtors(void) { run_dtors(NULL); }
+char *phpn_main_sp;
+
+char *phpn_main_top;
+
+/* The part of the stack whose stale words a check from the PHP function whose stack pointer is sp does not count
+ * (see amb_lo), NULL if none. The main scope (depth 0): exactly its frame(s), up to where main() called phpn_main()
+ * (phpn_main_top): nothing else runs there. A function on WebAssembly: up to its caller's frame (when that is on the
+ * same stack, else the top of the stack), which may include the runtime's frames when the runtime called it; the
+ * stale words there are only those pointing to candidates and dropped blocks. Native code saves the caller's
+ * callee-saved registers in the frame of the function it calls (on Windows x64 also xmm6-15), so there a function's
+ * frame holds the caller's live values: it is scanned as it is. */
+static char *frame_top_above(char *sp, bool *exact) {
+    char *top = phpn_cur_gen ? phpn_cur_gen->stack_top : (char *)stack_bottom;
+    if (phpn_depth == 0) {
+        *exact = true;
+        return phpn_main_top && phpn_main_top > sp && phpn_main_top <= top ? phpn_main_top : NULL;
+    }
+    *exact = false;
+#ifdef __EMSCRIPTEN__
+    int i = phpn_depth - 2;
+    char *c = i >= 0 ? phpn_frames[i].sp : phpn_main_sp;
+    if (c && c > sp && c < top) return c;
+    return top;
+#else
+    return NULL;
+#endif
+}
+
+/* run_dtors() with what [amb_lo, amb_hi) and live_w say (NULL: nothing, the frames are scanned as they are) */
+#define WITH_AMB(lo_, hi_, ex_, lw_, ln_, ...) do { \
+        char *slo_ = amb_lo, *shi_ = amb_hi; bool sex_ = amb_exact; const uintptr_t *slw_ = live_w; size_t sln_ = live_n; \
+        amb_hi = (hi_); amb_lo = amb_hi ? (lo_) : NULL; amb_exact = (ex_); live_w = (lw_); live_n = (ln_); \
+        __VA_ARGS__; \
+        amb_lo = slo_; amb_hi = shi_; amb_exact = sex_; live_w = slw_; live_n = sln_; \
+    } while (0)
+
+void phpn_run_dtors(void) { WITH_AMB(NULL, NULL, false, NULL, 0, run_dtors(NULL)); }
+
+/* from generated code (PHPN_LIVE_CHECK()): sp is its stack pointer, live what its frame holds alive */
+__attribute__((noinline)) void phpn_run_dtors_live(char *sp, const uintptr_t *live, size_t n) {
+#if defined(__EMSCRIPTEN__) || defined(__x86_64__) || defined(__aarch64__)
+    bool ex;
+    char *hi = frame_top_above(sp, &ex);
+    WITH_AMB(sp, hi, ex, live, n, run_dtors(sp));
+#else
+    (void)sp; (void)live; (void)n;
+    phpn_run_dtors();
+#endif
+}
 
 /* from generated code after PHPN_CLOBBER_SAVED(): the caller's frame ends where this one's begins (its CFA) */
 __attribute__((noinline)) void phpn_run_dtors_clean(void) {
 #if defined(__EMSCRIPTEN__) || !(defined(__x86_64__) || defined(__aarch64__))
-    run_dtors(NULL);
+    WITH_AMB(NULL, NULL, false, NULL, 0, run_dtors(NULL));
 #else
-    run_dtors((char *)__builtin_dwarf_cfa());
+    WITH_AMB(NULL, NULL, false, NULL, 0, run_dtors((char *)__builtin_dwarf_cfa()));
 #endif
 }
 
@@ -2822,32 +3125,63 @@ static size_t collect_cycles(char *top) {
     clear_dead_stack();
     fin_mode = FIN_CYCLES;
     scan_from = top;
+    ign_begin();
     phpn_gc_collect();
+    ign_on = false;
     scan_from = NULL;
     fin_mode = FIN_REGULAR;
     size_t n = cycles_found;
     if (n_pending) {
         /* PHP frees the cycles after their destructors, in the same run: a collection that is not counted, so
-         * that the next gc_collect_cycles() does not count them again */
+         * that the next gc_collect_cycles() does not count them again (their stale copies do not count either) */
+        uintptr_t q[MAX_DROPPED];
+        size_t nq = 0;
+        for (size_t i = n_pending; i-- > 0 && nq < MAX_DROPPED;) q[nq++] = HIDE(pending[i]);
         run_dtors(top);
+        for (size_t i = 0; i < nq; i++) {
+            drop_h[drop_pos++ % MAX_DROPPED] = q[i];
+            if (n_drop < MAX_DROPPED) n_drop++;
+        }
         clear_dead_stack();
         scan_from = top;
+        ign_begin();
         phpn_gc_collect();
+        ign_on = false;
         scan_from = NULL;
     }
     run_dtors(top);
     return n;
 }
 
-size_t phpn_gc_collect_cycles(void) { return collect_cycles(NULL); }
+size_t phpn_gc_collect_cycles(void) {
+    size_t n;
+    WITH_AMB(NULL, NULL, false, NULL, 0, n = collect_cycles(NULL));
+    return n;
+}
 
 /* a direct call from generated code after PHPN_CLOBBER_SAVED() (see phpn_run_dtors_clean()) */
 __attribute__((noinline)) size_t phpn_gc_collect_cycles_clean(void) {
+    size_t n;
 #if defined(__EMSCRIPTEN__) || !(defined(__x86_64__) || defined(__aarch64__))
-    return collect_cycles(NULL);
+    WITH_AMB(NULL, NULL, false, NULL, 0, n = collect_cycles(NULL));
 #else
-    return collect_cycles((char *)__builtin_dwarf_cfa());
+    WITH_AMB(NULL, NULL, false, NULL, 0, n = collect_cycles((char *)__builtin_dwarf_cfa()));
 #endif
+    return n;
+}
+
+/* the same with what the caller's frame holds alive (PHPN_GC_CYCLES_L(), see phpn_run_dtors_live()) */
+__attribute__((noinline)) size_t phpn_gc_collect_cycles_live(char *sp, const uintptr_t *live, size_t n) {
+    size_t r;
+#if defined(__EMSCRIPTEN__) || defined(__x86_64__) || defined(__aarch64__)
+    bool ex;
+    char *hi = frame_top_above(sp, &ex);
+    WITH_AMB(sp, hi, ex, live, n, r = collect_cycles(sp));
+#else
+    (void)sp; (void)live; (void)n;
+    r = phpn_gc_collect_cycles();
+#endif
+    return r;
 }
 
 /* the program's global variables, in the order of PHP's symbol table: at the end, the objects they hold alone are
@@ -2914,6 +3248,7 @@ __attribute__((noinline)) void phpn_gc_shutdown(void) {
     static bool done;
     if (done) return;
     done = true;
+    phpn_main_sp = phpn_main_top = NULL;
     /* the frames below this one's are dead script code (or, after exit(), the frames calling it): a variable is
      * released when nothing above this frame and no root holds it (the callers' registers are saved below it) */
 #ifdef __EMSCRIPTEN__
@@ -2957,6 +3292,7 @@ __attribute__((noinline)) void phpn_gc_shutdown(void) {
     n_cand = 0;
     cand_overflow = false;
     phpn_dtor_watch = 0;
+    fin_compact();
     while (n_final) {
         /* queued together, the oldest on top (the pending stack keeps them from being collected) */
         qsort(finalizable, n_final, sizeof(PObj *), cmp_obj_id_desc);

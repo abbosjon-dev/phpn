@@ -1,5 +1,4 @@
 <?php
-// phpn-test: native-only (the web target scans the wasm locals conservatively: stale copies delay destructors)
 // the end of the program: the global variables that alone hold an object release it, from the last variable to
 // the first (until a pass releases nothing), then every other object is destructed in creation order
 
