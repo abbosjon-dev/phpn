@@ -149,7 +149,9 @@ final class __PhpnUW
             return false;
         }
         $res = __ustream_new('r', true);
-        self::$st[get_resource_id($res)] = ['o' => $o, 'cls' => $cls, 'path' => $path, 'mode' => 'r', 'dir' => true, 'res' => $res];
+        self::$st[get_resource_id($res)] = ['o' => $o, 'cls' => $cls, 'path' => $path, 'mode' => 'r', 'dir' => true, 'res' => $res,
+            'buf' => '', 'rp' => 0, 'wp' => 0, 'bl' => 0, 'pos' => 0, 'chunk' => 8192, 'eof' => false, 'nobuf' => false,
+            'noseek' => false, 'written' => false];
         return $res;
     }
 
@@ -498,13 +500,14 @@ final class __PhpnUW
     {
         $id = get_resource_id($res);
         $s = &self::$st[$id];
+        $ok = true;
         if ($s['dir']) {
             if (method_exists($s['o'], 'dir_closedir') || method_exists($s['o'], '__call')) {
                 $s['o']->dir_closedir();
             }
         } else {
             if ($s['written']) {
-                self::opflush($s);
+                $ok = self::opflush($s); // PHP 8.6: a failed flush makes fclose() and file_put_contents() fail
             }
             if (self::has($s['o'], 'stream_close')) {
                 $s['o']->stream_close();
@@ -512,7 +515,7 @@ final class __PhpnUW
         }
         unset(self::$st[$id]);
         __ustream_closed($res);
-        return true;
+        return $ok;
     }
 
     // ---------------------------------------------------------------- stat
@@ -690,14 +693,14 @@ final class __PhpnUW
                 }
                 $s = &self::state($res);
                 $n = self::write($s, $data);
-                self::close($res);
+                $closed = self::close($res);
                 if ($n !== strlen($data)) {
                     if ($data !== '') {
                         self::warn('Only ' . max($n, 0) . ' of ' . strlen($data) . ' bytes written, possibly out of free disk space');
                     }
                     return false;
                 }
-                return $n;
+                return $closed ? $n : false;
             case 'unlink':
                 self::$statCache = [];
                 return self::pathOp((string)$a[0], 'unlink', [(string)$a[0]], $a[1] ?? null);
@@ -868,7 +871,7 @@ final class __PhpnUW
                 return $old;
             case 'stream_get_meta_data':
                 return ['timed_out' => false, 'blocked' => true, 'eof' => $s['eof'], 'wrapper_data' => $s['o'],
-                    'wrapper_type' => 'user-space', 'stream_type' => 'user-space', 'mode' => $s['mode'],
+                    'wrapper_type' => 'user-space', 'stream_type' => $s['dir'] ? 'dir' : 'user-space', 'mode' => $s['mode'],
                     'unread_bytes' => $s['wp'] - $s['rp'], 'seekable' => !$s['noseek'], 'uri' => $s['path']];
             case 'stream_get_contents':
                 $length = $a[1] ?? null;
@@ -984,15 +987,14 @@ final class __PhpnUW
         }
         $ok = self::copyStreams($in, $out, null, 0) !== false;
         fclose($in);
-        fclose($out);
-        return $ok;
+        return fclose($out) && $ok;
     }
 }
 
 function stream_wrapper_register(string $protocol, string $class, int $flags = 0): bool
 {
-    if (!class_exists($class)) {
-        throw new TypeError("stream_wrapper_register(): Argument #2 (\$class) must be a valid class name, $class given");
+    if (!class_exists($class) && !interface_exists($class) && !trait_exists($class)) {
+        throw new TypeError("stream_wrapper_register(): Argument #2 (\$class) must be a valid class name, \"$class\" given");
     }
     if ((__class_flags($class) & 27) !== 0) {
         throw new ValueError('stream_wrapper_register(): Argument #2 ($class) must be a concrete class');
