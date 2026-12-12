@@ -1866,7 +1866,6 @@ PHPN_BUILTIN_REF(array_pop) {
     } else v = e->val;
     if (e->key.t == T_INT && e->key.i == a->next_index - 1) a->next_index--;
     if (!a->packed) for (int64_t j = (int64_t)a->used - 1; j >= i; j--) arr_unindex(a, (uint32_t)j);
-    e->val = PHPN_NULL;
     e->key.t = T_UNDEF;
     a->count--;
     a->used = (uint32_t)i;

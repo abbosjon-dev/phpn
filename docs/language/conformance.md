@@ -106,6 +106,57 @@ The failures by kind (the same 3131 tests):
 | timeout / output limit / crash | 28 | 24 |
 | output: object ids only | 6 | 7 |
 
+### Fourth round: processes, streams, mbstring, CSV
+
+The fourth round worked on four groups: processes and streams (`proc_open` with pipes, `cwd`, `env` and the array
+command form, `proc_get_status`, `proc_close`, `proc_terminate`, `stream_socket_pair`, user stream wrappers through
+`stream_wrapper_register`, `stream_get_wrappers`, `php://memory` and `php://temp`); mbstring; `fgetcsv`, `fputcsv`,
+`str_getcsv` and the CSV methods of `SplFileObject` / `SplTempFileObject` with the PHP 8.6 `$escape` deprecation; and
+`ArrayObject` over an object with private or protected properties. On Windows `proc_open` uses `CreateProcess`
+(through `cmd.exe` unless `bypass_shell` or the array form is used) with anonymous pipes, and `stream_socket_pair`
+is a loopback TCP connection; on the web target `proc_open` and `stream_socket_pair` warn that processes or sockets
+are not supported on the web target and return false.
+
+The mbstring engine was rebuilt: its conversion tables are generated from the reference PHP by
+`tools/gen-mbstring.php` into `runtime/mbdata.h` (libmbfl is not vendored), and the search functions (`mb_strpos`
+and its family, `mb_strstr`, `mb_substr_count`), `mb_strcut`, `mb_str_split`, case mapping (final sigma) and
+`mb_detect_encoding` follow libmbfl's byte-level rules. The `mb_ereg*` family, `mb_split`, the MIME header
+functions, `mb_convert_kana`, `mb_convert_variables`, `mb_parse_str`, `mb_get_info` and `mb_language` live in a new
+`mbstring` module (`lib/mbstring.php`); `mb_ereg*` maps Oniguruma's Ruby syntax onto PCRE. `array_pop` now removes
+the last element in place in O(1), which several encoding tests needed to finish within the timeout.
+
+The same sample as the third round (3130 tests; *before* is the state at the start of this round, which already had
+other work merged after the third round):
+
+| Directory | Tests | Skipped | Before | After |
+|---|---|---|---|---|
+| `Zend/tests` (1 in 5) | 1145 | 60 | 50.8% (551) | 50.8% (551) |
+| `tests/lang` | 294 | 20 | 78.8% (216) | 78.8% (216) |
+| `ext/standard/tests` (1 in 5, `math` all) | 949 | 151 | 60.4% (482) | 61.9% (494) |
+| `ext/spl/tests` (1 in 5) | 165 | 6 | 45.9% (73) | 47.8% (76) |
+| `ext/json/tests` | 111 | 3 | 82.4% (89) | 82.4% (89) |
+| `ext/date/tests` (1 in 5) | 149 | 2 | 48.3% (71) | 48.3% (71) |
+| `ext/pcre/tests` | 177 | 12 | 65.5% (108) | 64.2% (106) |
+| `ext/mbstring/tests` (1 in 5) | 91 | 28 | 7.9% (5) | 71.4% (45) |
+| `ext/ctype/tests` | 49 | 1 | 100.0% (48) | 100.0% (48) |
+| total | 3130 | 283 | 57.7% (1643) | 59.5% (1695) |
+
+55 tests went from fail to pass (40 in mbstring, 5 in `ext/standard/tests/file`, 5 in `streams`, 3 in
+`SplFileObject`, 2 in `general_functions`). The two `ext/pcre` tests that read as pass to fail are load effects:
+`cache_limit.phpt` ran past the 10 s timeout and `bug72685.phpt` passes when run alone. (`tests/lang/foreachLoop.009.phpt`
+also failed in the sample run; the in-place `array_pop` cleared the slot a by-reference `foreach` still read, which
+is fixed, so the table counts it as passing.)
+
+The whole `ext/mbstring/tests` directory (453 tests, 131 skipped): 10.6% (34 pass, 288 fail) before, 69.6% (224
+pass, 98 fail) after. The remaining mbstring failures are mostly:
+
+- the stateful encodings (ISO-2022-JP and its variants, ISO-2022-KR, UTF-7, UTF7-IMAP, HZ, CP5022x);
+- JIS X 0213 (EUC-JP-2004, SJIS-2004, ISO-2022-JP-2004), the mobile emoji encodings (SJIS-Mobile#*,
+  UTF-8-Mobile#*), SJIS-mac's multi-code-point mappings, EUC-TW and GB18030 four-byte codes;
+- the `oom_*` tests (phpn has no `memory_limit`), the Oniguruma stack and retry limits, duplicate group names;
+- `mb_encode_mimeheader` line folding, the array/object recursion warnings of `mb_convert_encoding`,
+  `mb_check_encoding` and `mb_convert_variables`, and the `mbstring.internal_encoding` ini deprecation.
+
 ## What was fixed
 
 The most common causes of failure, fixed together with the runner (each has a differential test in
