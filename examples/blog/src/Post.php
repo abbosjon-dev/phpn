@@ -22,6 +22,8 @@ final class Post
         public ?string $author = null,
         /** comments waiting for moderation (the admin's list shows them) */
         public int $pendingCount = 0,
+        /** the URL name of the author's page (/authors/{slug}) */
+        public ?string $authorSlug = null,
     ) {
     }
 
@@ -40,6 +42,7 @@ final class Post
             commentCount: (int)($row['comment_count'] ?? 0),
             author: isset($row['author']) ? (string)$row['author'] : null,
             pendingCount: (int)($row['pending_count'] ?? 0),
+            authorSlug: isset($row['author_slug']) && $row['author_slug'] !== '' ? (string)$row['author_slug'] : null,
         );
     }
 
@@ -98,6 +101,12 @@ final class Post
             $data['html'] = $this->html();
         }
         return $data;
+    }
+
+    /** the last change: the later of the publication and the last edit */
+    public function modified(): string
+    {
+        return max($this->updatedAt, $this->date());
     }
 
     /** "2026-12-09 10:00:00" (UTC) -> "2026-12-09T10:00:00Z" */

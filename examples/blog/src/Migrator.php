@@ -32,6 +32,8 @@ final class Migrator
             '009_encrypt_totp_secrets' => $this->encryptTotpSecrets(...),
             '010_upload_variants' => $this->addUploadVariants(...),
             '011_comment_moderation' => $this->addCommentModeration(...),
+            '012_author_profiles' => $this->addAuthorProfiles(...),
+            '013_post_slug_history' => $this->createPostSlugs(...),
         ];
     }
 
@@ -238,5 +240,31 @@ final class Migrator
         // pending (held for moderation), approved (shown) or spam; comments from before moderation were public
         $db->pdo->exec("ALTER TABLE comments ADD COLUMN status VARCHAR(10) NOT NULL DEFAULT 'approved'");
         $db->pdo->exec('CREATE INDEX comments_status ON comments (status, created_at)');
+    }
+
+    /** a public profile per user: /authors/{slug} with a bio (Markdown), links and an avatar (an upload's name) */
+    private function addAuthorProfiles(Database $db): void
+    {
+        $db->pdo->exec('ALTER TABLE users ADD COLUMN slug VARCHAR(120)');
+        $db->pdo->exec("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''");
+        // one http(s) URL a line
+        $db->pdo->exec("ALTER TABLE users ADD COLUMN links TEXT NOT NULL DEFAULT ''");
+        $db->pdo->exec('ALTER TABLE users ADD COLUMN avatar VARCHAR(64)');
+        $db->pdo->exec('ALTER TABLE users ADD COLUMN updated_at VARCHAR(19)');
+        foreach ($db->all('SELECT id, name, email FROM users ORDER BY id') as $u) {
+            $db->run('UPDATE users SET slug = ? WHERE id = ?', [Authors::uniqueSlug($db, (string)$u['name'], (string)$u['email'], (int)$u['id']), (int)$u['id']]);
+        }
+        $db->pdo->exec('CREATE UNIQUE INDEX users_slug ON users (slug)');
+    }
+
+    /** the URL names a post had before: /posts/<old slug> answers 301 to the post's current address */
+    private function createPostSlugs(Database $db): void
+    {
+        $db->pdo->exec('CREATE TABLE post_slugs (
+            slug VARCHAR(220) PRIMARY KEY,
+            post_id BIGINT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+            created_at VARCHAR(19) NOT NULL
+        )');
+        $db->pdo->exec('CREATE INDEX post_slugs_post ON post_slugs (post_id)');
     }
 }

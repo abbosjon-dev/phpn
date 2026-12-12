@@ -17,7 +17,8 @@ $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid
     <h1><?= $this->e($post->title) ?><?php if (!$post->published): ?> <span class="badge draft"><?= t('post.draft') ?></span><?php endif ?></h1>
     <p class="meta">
       <time datetime="<?= Blog\Post::iso($post->date()) ?>"><?= $this->date($post->date()) ?></time>
-      <?php if ($post->author !== null): ?> · <?= $this->e(t('post.by', name: $post->author)) ?><?php endif ?>
+      <?php if ($post->author !== null): ?> · <?= t('post.by_html', name: $post->authorSlug !== null
+          ? '<a rel="author" href="/authors/' . $this->e($post->authorSlug) . '">' . $this->e($post->author) . '</a>' : $this->e($post->author)) ?><?php endif ?>
       · <?= t('post.minutes', n: $post->minutes()) ?>
       <?php if ($c->user() !== null): ?> · <a href="/admin/posts/<?= $post->id ?>/edit"><?= t('admin.edit') ?></a><?php endif ?>
     </p>

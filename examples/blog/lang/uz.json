@@ -6,7 +6,8 @@
     "admin": "Boshqaruv",
     "login": "Kirish",
     "logout": "Chiqish",
-    "language": "Til"
+    "language": "Til",
+    "tags": "Teglar"
   },
   "home": {
     "tagline": "Dasturlar yaratish va ishga tushirish haqida yozuvlar — bitta native dastur orqali.",
@@ -20,7 +21,8 @@
     "by": "muallif: {name}",
     "draft": "Qoralama",
     "updated": "Yangilangan: {date}",
-    "back": "Barcha maqolalar"
+    "back": "Barcha maqolalar",
+    "by_html": "muallif: {name}"
   },
   "pager": {
     "newer": "← Yangiroq",
@@ -28,7 +30,10 @@
     "page": "{page}-sahifa, jami {pages}"
   },
   "tag": {
-    "title": "“{tag}” mavzusidagi maqolalar"
+    "title": "“{tag}” mavzusidagi maqolalar",
+    "description": "{title}: “{tag}” tegli {n} ta maqola.",
+    "feed": "Shu tegning RSS lentasi",
+    "feed_title": "{title} · #{tag}"
   },
   "search": {
     "heading": "Qidiruv",
@@ -135,7 +140,8 @@
     "max": "{field} ko‘pi bilan {n} belgi bo‘lishi mumkin.",
     "email": "{field} to‘g‘ri e-pochta manzili emas.",
     "slug": "{field} faqat a-z, 0-9 va chiziqchadan iborat bo‘lishi mumkin.",
-    "taken": "Bu {field} boshqa maqolada ishlatilgan."
+    "taken": "Bu {field} boshqa maqolada ishlatilgan.",
+    "taken_author": "Bu {field} boshqa muallifda band."
   },
   "error": {
     "title": "Xato {status}",
@@ -224,5 +230,35 @@
     "disabled_now": "Ikki bosqichli autentifikatsiya o‘chirildi.",
     "password": "Parolingiz",
     "wrong_password": "Parol noto‘g‘ri."
+  },
+  "tags": {
+    "title": "Teglar",
+    "description": "{title} mavzulari va ulardagi maqolalar soni.",
+    "empty": "Hozircha teglar yo‘q.",
+    "posts": "{n} ta maqola",
+    "all": "Barcha teglar"
+  },
+  "author": {
+    "kicker": "Muallif",
+    "posts": "{n} ta maqola",
+    "no_posts": "Hozircha chop etilgan maqolalar yo‘q.",
+    "description": "{name}ning {title}dagi maqolalari."
+  },
+  "profile": {
+    "title": "Profil",
+    "view": "Ommaviy sahifa",
+    "edit": "Profilni tahrirlash",
+    "name": "Ko‘rsatiladigan ism",
+    "bio": "O‘zingiz haqingizda",
+    "bio_hint": "Markdown: **qalin**, *kursiv*, [havola](https://example.com). HTML matn sifatida ko‘rsatiladi.",
+    "links": "Havolalar",
+    "links_hint": "Har qatorda bitta manzil (https://…), ko‘pi bilan {n} ta.",
+    "avatar": "Avatar",
+    "avatar_hint": "JPEG, PNG, WebP yoki GIF, ko‘pi bilan {n} MB. O‘rtasidan kvadrat qilib qirqiladi; 64 va 256 pikselli nusxalari yasaladi.",
+    "remove_avatar": "Avatarni o‘chirish",
+    "slug_hint": "Bo‘sh qoldirsangiz, ismdan yasaladi.",
+    "saved": "Profil saqlandi.",
+    "bad_link": "Veb-manzil emas (http:// yoki https://): {url}",
+    "too_many_links": "Ko‘pi bilan {n} ta havola."
   }
 }

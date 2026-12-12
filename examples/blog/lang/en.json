@@ -6,7 +6,8 @@
     "admin": "Admin",
     "login": "Log in",
     "logout": "Log out",
-    "language": "Language"
+    "language": "Language",
+    "tags": "Tags"
   },
   "home": {
     "tagline": "Notes on building and shipping software — served by one native binary.",
@@ -20,7 +21,8 @@
     "by": "by {name}",
     "draft": "Draft",
     "updated": "Updated {date}",
-    "back": "All posts"
+    "back": "All posts",
+    "by_html": "by {name}"
   },
   "pager": {
     "newer": "← Newer",
@@ -28,7 +30,10 @@
     "page": "Page {page} of {pages}"
   },
   "tag": {
-    "title": "Posts tagged “{tag}”"
+    "title": "Posts tagged “{tag}”",
+    "description": "{n} post tagged “{tag}” on {title}.|{n} posts tagged “{tag}” on {title}.",
+    "feed": "RSS feed of this tag",
+    "feed_title": "{title} · #{tag}"
   },
   "search": {
     "heading": "Search",
@@ -135,7 +140,8 @@
     "max": "{field} can have at most {n} characters.",
     "email": "{field} is not a valid e-mail address.",
     "slug": "{field} may only contain a-z, 0-9 and dashes.",
-    "taken": "This {field} is already used by another post."
+    "taken": "This {field} is already used by another post.",
+    "taken_author": "This {field} is already used by another author."
   },
   "error": {
     "title": "Error {status}",
@@ -224,5 +230,35 @@
     "disabled_now": "Two-factor authentication is off.",
     "password": "Your password",
     "wrong_password": "Wrong password."
+  },
+  "tags": {
+    "title": "Tags",
+    "description": "Every topic of {title}, with the number of posts.",
+    "empty": "No tags yet.",
+    "posts": "{n} post|{n} posts",
+    "all": "All tags"
+  },
+  "author": {
+    "kicker": "Author",
+    "posts": "{n} post|{n} posts",
+    "no_posts": "No published posts yet.",
+    "description": "Posts by {name} on {title}."
+  },
+  "profile": {
+    "title": "Profile",
+    "view": "Public page",
+    "edit": "Edit your profile",
+    "name": "Display name",
+    "bio": "Bio",
+    "bio_hint": "Markdown: **bold**, *italic*, [links](https://example.com). HTML is shown as text.",
+    "links": "Links",
+    "links_hint": "One address a line (https://…), at most {n}.",
+    "avatar": "Avatar",
+    "avatar_hint": "JPEG, PNG, WebP or GIF, at most {n} MB. Cut to a square from the middle; 64 and 256 pixel copies are made.",
+    "remove_avatar": "Remove the avatar",
+    "slug_hint": "Leave empty to make it from the name.",
+    "saved": "Profile saved.",
+    "bad_link": "Not a web address (http:// or https://): {url}",
+    "too_many_links": "At most {n} links."
   }
 }

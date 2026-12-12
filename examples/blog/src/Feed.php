@@ -21,20 +21,23 @@ final class Feed
         return $times ? max($times) : 0;
     }
 
-    /** @param list<Post> $posts */
-    public static function rss(string $title, string $baseUrl, array $posts): string
+    /**
+     * @param list<Post> $posts
+     * @param string $self the feed's own path; $home the page it belongs to (a tag's feed: /tags/{slug}/feed.xml, /tags/{slug})
+     */
+    public static function rss(string $title, string $baseUrl, array $posts, string $self = '/feed.xml', string $home = '/'): string
     {
         $x = self::escape(...);
         $updated = gmdate(DATE_RSS, self::updated($posts) ?: time());
         $out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
             . "<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n<channel>\n"
             . "  <title>{$x($title)}</title>\n"
-            . "  <link>{$x($baseUrl)}/</link>\n"
+            . "  <link>{$x($baseUrl . $home)}</link>\n"
             . "  <description>{$x(t('feed.description', title: $title))}</description>\n"
             . "  <language>" . locale() . "</language>\n"
             . "  <lastBuildDate>$updated</lastBuildDate>\n"
             . "  <generator>phpn blog</generator>\n"
-            . "  <atom:link href=\"{$x($baseUrl)}/feed.xml\" rel=\"self\" type=\"application/rss+xml\"/>\n";
+            . "  <atom:link href=\"{$x($baseUrl . $self)}\" rel=\"self\" type=\"application/rss+xml\"/>\n";
         foreach ($posts as $post) {
             $url = "$baseUrl/posts/" . rawurlencode($post->slug);
             $out .= "  <item>\n"

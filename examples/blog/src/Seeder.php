@@ -23,6 +23,8 @@ final class Seeder
         $generated = $password === null || $password === '';
         $password = $generated ? rtrim(strtr(base64_encode(random_bytes(12)), '+/', '-_'), '=') : $password;
         $userId = (new Users($this->db))->save($email, 'Admin', $password);
+        // the author page (/authors/admin): a bio in Markdown and a link
+        $this->db->run('UPDATE users SET bio = ?, links = ?, updated_at = ? WHERE id = ?', [self::BIO, 'https://github.com/abbosjon-dev/phpn', Database::now(), $userId]);
 
         $posts = new Posts($this->db);
         $comments = new Comments($this->db);
@@ -43,6 +45,12 @@ final class Seeder
         }
         return ['email' => $email, 'password' => $password, 'generated' => $generated, 'posts' => $count, 'comments' => $commentCount];
     }
+
+    private const BIO = <<<'MD'
+Writes about **compiling PHP** to native code, small servers and shipping software as one file.
+
+This page, the posts and the feeds come from a single binary built with phpn.
+MD;
 
     /** title, tags, Markdown body, published */
     private const POSTS = [

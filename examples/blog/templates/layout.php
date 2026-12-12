@@ -8,21 +8,70 @@
  * @var ?string $flash
  * @var bool $wide
  * @var string $siteTitle
+ * @var array{canonical?: string, type?: string, image?: ?array{url: string, width: int, height: int, alt?: string}, card?: ?string,
+ *   article?: array{published: string, modified: string, author: ?string, tags: list<string>}, feeds?: list<array{title: string, href: string}>,
+ *   jsonLd?: ?array, noindex: bool} $seo
  */
 $user = $c->user();
 $path = $c->request->path;
+$base = $c->baseUrl();
+$pageTitle = $title !== null ? "$title · $siteTitle" : $siteTitle;
+$metaDescription = $description ?? t('home.tagline');
+$canonical = isset($seo['canonical']) ? $base . $seo['canonical'] : null;
+// link previews: the page's own picture, or the default one (/og-image.png, drawn from the site's title)
+$image = ($seo['image'] ?? null) ?? ['url' => '/og-image.png', 'width' => 1200, 'height' => 630, 'alt' => $siteTitle];
+$card = ($seo['card'] ?? null) ?? 'summary_large_image';
 ?>
 <!doctype html>
 <html lang="<?= locale() ?>">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title><?= $this->e($title !== null ? "$title · $siteTitle" : $siteTitle) ?></title>
-<meta name="description" content="<?= $this->e($description ?? t('home.tagline')) ?>">
+<title><?= $this->e($pageTitle) ?></title>
+<meta name="description" content="<?= $this->e($metaDescription) ?>">
+<?php if ($seo['noindex']): ?>
+<meta name="robots" content="noindex, nofollow">
+<?php endif ?>
+<?php if ($canonical !== null): ?>
+<link rel="canonical" href="<?= $this->e($canonical) ?>">
+<?php endif ?>
+<meta property="og:site_name" content="<?= $this->e($siteTitle) ?>">
+<meta property="og:type" content="<?= $this->e($seo['type'] ?? 'website') ?>">
+<meta property="og:title" content="<?= $this->e($title ?? $siteTitle) ?>">
+<meta property="og:description" content="<?= $this->e($metaDescription) ?>">
+<?php if ($canonical !== null): ?>
+<meta property="og:url" content="<?= $this->e($canonical) ?>">
+<?php endif ?>
+<meta property="og:image" content="<?= $this->e($base . $image['url']) ?>">
+<meta property="og:image:width" content="<?= (int)$image['width'] ?>">
+<meta property="og:image:height" content="<?= (int)$image['height'] ?>">
+<meta property="og:image:alt" content="<?= $this->e($image['alt'] ?? $title ?? $siteTitle) ?>">
+<meta property="og:locale" content="<?= locale() === 'uz' ? 'uz_UZ' : 'en_US' ?>">
+<?php if (isset($seo['article'])): ?>
+<meta property="article:published_time" content="<?= $this->e($seo['article']['published']) ?>">
+<meta property="article:modified_time" content="<?= $this->e($seo['article']['modified']) ?>">
+<?php if ($seo['article']['author'] !== null): ?>
+<meta property="article:author" content="<?= $this->e($seo['article']['author']) ?>">
+<?php endif ?>
+<?php foreach ($seo['article']['tags'] as $tag): ?>
+<meta property="article:tag" content="<?= $this->e($tag) ?>">
+<?php endforeach ?>
+<?php endif ?>
+<meta name="twitter:card" content="<?= $this->e($card) ?>">
+<meta name="twitter:title" content="<?= $this->e($title ?? $siteTitle) ?>">
+<meta name="twitter:description" content="<?= $this->e($metaDescription) ?>">
+<meta name="twitter:image" content="<?= $this->e($base . $image['url']) ?>">
 <link rel="stylesheet" href="<?= $this->asset('style.css') ?>">
 <link rel="icon" href="<?= $this->asset('favicon.svg') ?>" type="image/svg+xml">
 <link rel="alternate" type="application/rss+xml" title="<?= $this->e($siteTitle) ?> (RSS)" href="<?= $this->e($c->baseUrl()) ?>/feed.xml">
 <link rel="alternate" type="application/atom+xml" title="<?= $this->e($siteTitle) ?> (Atom)" href="<?= $this->e($c->baseUrl()) ?>/atom.xml">
+<?php foreach ($seo['feeds'] ?? [] as $feed): ?>
+<link rel="alternate" type="application/rss+xml" title="<?= $this->e($feed['title']) ?>" href="<?= $this->e($base . $feed['href']) ?>">
+<?php endforeach ?>
+<?php if (!empty($seo['jsonLd'])): ?>
+<?= $this->jsonLd($seo['jsonLd']) ?>
+
+<?php endif ?>
 </head>
 <body>
 <header class="site-header">
@@ -32,6 +81,7 @@ $path = $c->request->path;
       <form class="search-mini" action="/search" method="get" role="search">
         <input type="search" name="q" placeholder="<?= $this->e(t('search.placeholder')) ?>" aria-label="<?= $this->e(t('nav.search')) ?>">
       </form>
+      <a href="/tags"<?= str_starts_with($path, '/tags') ? ' aria-current="page"' : '' ?>><?= t('nav.tags') ?></a>
       <a href="/feed.xml"><?= t('nav.rss') ?></a>
       <?php if ($user !== null): ?>
         <a href="/admin"<?= str_starts_with($path, '/admin') ? ' aria-current="page"' : '' ?>><?= t('nav.admin') ?></a>

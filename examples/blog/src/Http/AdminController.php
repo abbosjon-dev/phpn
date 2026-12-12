@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Blog\Http;
 
+use Blog\Author;
+use Blog\Authors;
 use Blog\Comments;
 use Blog\Drafts;
 use Blog\Markdown;
@@ -26,6 +28,7 @@ final class AdminController
         private Uploads $uploads,
         private Drafts $drafts,
         private View $view,
+        private Authors $authors,
     ) {
     }
 
@@ -146,6 +149,65 @@ final class AdminController
     private function status(mixed $value): string
     {
         return is_string($value) && in_array($value, Comments::STATUSES, true) ? $value : Comments::PENDING;
+    }
+
+    /** GET /admin/profile: the signed-in user's public profile (/authors/{slug}) */
+    public function profile(Context $c): Response
+    {
+        $author = $this->author($c);
+        return $this->profileForm($c, $author, ['name' => $author->name, 'slug' => $author->slug, 'bio' => $author->bio, 'links' => implode("\n", $author->links)]);
+    }
+
+    /**
+     * POST /admin/profile (multipart/form-data): name, slug, bio, links, and optionally a new avatar (square copies
+     * of 64 and 256 pixels) or remove_avatar. Errors show the form again with the input (422, 413 for a large file).
+     */
+    public function saveProfile(Context $c): Response
+    {
+        $author = $this->author($c);
+        $input = ['name' => (string)$c->input('name', ''), 'slug' => (string)$c->input('slug', ''), 'bio' => (string)$c->input('bio', ''),
+            'links' => (string)$c->input('links', '')];
+        $file = $c->file('avatar');
+        $avatar = null;
+        try {
+            if ($file !== null && $file['data'] !== '') {
+                $avatar = $this->uploads->storeAvatar($file, $author->id);
+            }
+        } catch (HttpError $e) {
+            return $this->profileForm($c, $author, $input, ['avatar' => $e->getMessage()], $e->getCode());
+        }
+        try {
+            $updated = $this->authors->update($author, $input);
+        } catch (HttpError $e) {
+            if ($avatar !== null) {
+                $this->uploads->deleteAvatar($avatar); // nothing saved: not the picture either
+            }
+            return $this->profileForm($c, $author, $input, $e->errors(), 422);
+        }
+        if ($avatar !== null || $c->input('remove_avatar') !== null) {
+            $old = $this->authors->setAvatar($updated, $avatar);
+            if ($old !== null) {
+                $this->uploads->deleteAvatar($old);
+            }
+        }
+        $c->session()?->flash(t('profile.saved'));
+        return Response::redirect('/admin/profile', 303);
+    }
+
+    private function author(Context $c): Author
+    {
+        return $this->authors->find($this->userId($c) ?? 0) ?? throw new HttpError(t('error.not_found'), 404);
+    }
+
+    private function profileForm(Context $c, Author $author, array $values, array $errors = [], int $status = 200): Response
+    {
+        return $this->view->page($c, 'admin/profile', [
+            'title' => t('profile.title'),
+            'author' => $author,
+            'values' => $values,
+            'errors' => $errors,
+            'maxUpload' => $this->uploads->maxBytes(),
+        ], $status);
     }
 
     /** POST /admin/preview (from admin.js, with the X-CSRF-Token header): Markdown -> HTML for the live preview */

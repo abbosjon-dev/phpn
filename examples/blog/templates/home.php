@@ -5,6 +5,7 @@
  * @var Blog\Page $page
  * @var list<array{name: string, slug: string, count: int}> $tags
  * @var ?string $heading
+ * @var ?string $feed a tag page: the tag's RSS feed
  */
 ?>
 <?php if ($heading === null): ?>
@@ -13,6 +14,9 @@
   </section>
 <?php else: ?>
   <h1 class="page-title"><?= $this->e($heading) ?></h1>
+  <?php if (!empty($feed)): ?>
+    <p class="meta feed-link"><a href="<?= $this->e($feed) ?>"><?= t('tag.feed') ?></a> · <a href="/tags"><?= t('tags.all') ?></a></p>
+  <?php endif ?>
 <?php endif ?>
 
 <?php foreach ($page->items as $post): ?>

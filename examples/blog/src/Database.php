@@ -126,6 +126,14 @@ final class Database
         return $this->value($sql, [$name]) !== null;
     }
 
+    public function hasColumn(string $table, string $column): bool
+    {
+        if ($this->driver === 'sqlite') {
+            return in_array($column, array_column($this->all("PRAGMA table_info($table)"), 'name'), true);
+        }
+        return $this->value('SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?', [$table, $column]) !== null;
+    }
+
     /** whether the SQLite library has the FTS5 full-text extension */
     public function supportsFts5(): bool
     {

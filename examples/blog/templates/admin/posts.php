@@ -11,6 +11,7 @@
   <h1><?= t('admin.title') ?> <small><?= $page->total ?></small></h1>
   <span class="head-actions">
     <a class="button" href="/admin/comments"><?= t('moderation.title') ?><?php if ($pending > 0): ?> <span class="badge pending"><?= $pending ?></span><?php endif ?></a>
+    <a class="button" href="/admin/profile"><?= t('profile.title') ?></a>
     <a class="button" href="/admin/security"><?= t('security.title') ?></a>
     <a class="button primary" href="/admin/posts/new">+ <?= t('admin.new_post') ?></a>
   </span>

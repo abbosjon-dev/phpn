@@ -5,9 +5,13 @@ declare(strict_types=1);
 namespace Blog\Http;
 
 use Blog\Assets;
+use Blog\Authors;
+use Blog\OgImage;
+use Blog\Sitemap;
 use Blog\CommentMail;
 use Blog\Comments;
 use Blog\Feed;
+use Blog\Markdown;
 use Blog\Post;
 use Blog\Posts;
 use Blog\RateLimiter;
@@ -17,7 +21,11 @@ use Blog\View;
 use Phpn\Http\HttpError;
 use Phpn\Http\Response;
 
-/** The public pages: posts, tags, search, comments, the RSS and Atom feeds and static files. */
+/**
+ * The public pages: posts, tags, authors, search, comments, the RSS and Atom feeds, the sitemap, robots.txt and
+ * static files. Pages pass `seo` to the layout: canonical path, link preview (Open Graph, Twitter card), JSON-LD and
+ * noindex.
+ */
 final class SiteController
 {
     public function __construct(
@@ -27,26 +35,93 @@ final class SiteController
         private Uploads $uploads,
         private View $view,
         private CommentMail $mail,
+        private Authors $authors,
     ) {
     }
 
     public function home(Context $c): Response
     {
+        $page = $this->posts->paginate($c->page(), $c->config->perPage);
         return $this->view->page($c, 'home', [
-            'page' => $this->posts->paginate($c->page(), $c->config->perPage),
+            'page' => $page,
             'tags' => $this->posts->tagCloud(),
             'heading' => null,
+            'seo' => ['canonical' => self::paged('/', $page->page), 'jsonLd' => [
+                '@context' => 'https://schema.org', '@type' => 'Blog', 'name' => $c->config->title, 'url' => $c->baseUrl() . '/',
+                'description' => t('home.tagline'), 'inLanguage' => locale()]],
+        ]);
+    }
+
+    /** GET /tags: every tag with published posts, by name, with the number of posts */
+    public function tags(Context $c): Response
+    {
+        return $this->view->page($c, 'tags', [
+            'title' => t('tags.title'),
+            'description' => t('tags.description', title: $c->config->title),
+            'tags' => $this->posts->tagIndex(),
+            'seo' => ['canonical' => '/tags'],
         ]);
     }
 
     public function tag(Context $c): Response
     {
-        $name = $this->posts->tagName($c->param('tag')) ?? throw new HttpError(t('error.not_found'), 404);
+        $slug = $c->param('tag');
+        $name = $this->posts->tagName($slug) ?? throw new HttpError(t('error.not_found'), 404);
+        $page = $this->posts->paginate($c->page(), $c->config->perPage, $slug);
+        if ($page->total === 0) {
+            throw new HttpError(t('error.not_found'), 404); // a tag of drafts only
+        }
+        $path = '/tags/' . rawurlencode($slug);
         return $this->view->page($c, 'home', [
             'title' => t('tag.title', tag: $name),
-            'page' => $this->posts->paginate($c->page(), $c->config->perPage, $c->param('tag')),
+            'description' => t('tag.description', tag: $name, n: $page->total, title: $c->config->title),
+            'page' => $page,
             'tags' => $this->posts->tagCloud(),
             'heading' => t('tag.title', tag: $name),
+            'feed' => "$path/feed.xml",
+            'seo' => ['canonical' => self::paged($path, $page->page),
+                'feeds' => [['title' => t('tag.feed_title', title: $c->config->title, tag: $name), 'href' => "$path/feed.xml"]]],
+        ]);
+    }
+
+    /** GET /tags/{tag}/feed.xml: RSS 2.0 of the newest posts with the tag */
+    public function tagFeed(Context $c): Response
+    {
+        $slug = $c->param('tag');
+        $name = $this->posts->tagName($slug) ?? throw new HttpError(t('error.not_found'), 404);
+        $path = '/tags/' . rawurlencode($slug);
+        return $this->feedResponse($c, 'rss', 'application/rss+xml', $this->posts->paginate(1, Feed::SIZE, $slug)->items,
+            t('tag.feed_title', title: $c->config->title, tag: $name), "$path/feed.xml", $path);
+    }
+
+    /** GET /authors/{slug}: the author's profile and published posts, paginated */
+    public function author(Context $c): Response
+    {
+        $author = $this->authors->findBySlug($c->param('slug')) ?? throw new HttpError(t('error.not_found'), 404);
+        $page = $this->posts->paginate($c->page(), $c->config->perPage, null, false, $author->id);
+        $base = $c->baseUrl();
+        $person = ['@context' => 'https://schema.org', '@type' => 'Person', 'name' => $author->name, 'url' => $base . $author->url()];
+        if ($author->bio !== '') {
+            $person['description'] = $author->summary(300);
+        }
+        if ($author->avatar !== null) {
+            $person['image'] = $base . $author->avatarUrl(256);
+        }
+        if ($author->links) {
+            $person['sameAs'] = $author->links;
+        }
+        return $this->view->page($c, 'author', [
+            'title' => $author->name,
+            'description' => $author->bio !== '' ? $author->summary(160) : t('author.description', name: $author->name, title: $c->config->title),
+            'author' => $author,
+            'page' => $page,
+            'seo' => [
+                'canonical' => self::paged($author->url(), $page->page),
+                'type' => 'profile',
+                'image' => $author->avatar !== null ? ['url' => $author->avatarUrl(256), 'width' => 256, 'height' => 256, 'alt' => $author->name] : null,
+                'card' => $author->avatar !== null ? 'summary' : null,
+                'jsonLd' => $person,
+            ],
         ]);
     }
 
@@ -61,13 +136,20 @@ final class SiteController
             'q' => $q,
             'page' => $page,
             'words' => $words,
+            'seo' => ['noindex' => true],
         ]);
     }
 
     public function show(Context $c): Response
     {
         // signed-in admins also see drafts (the editor's "view" link)
-        $post = $this->posts->findBySlug($c->param('slug'), $c->user() !== null) ?? throw new HttpError(t('error.not_found'), 404);
+        $post = $this->posts->findBySlug($c->param('slug'), $c->user() !== null);
+        if ($post === null) {
+            // an address the post had before its slug changed: moved permanently
+            $new = $this->posts->renamedTo($c->param('slug'), $c->user() !== null) ?? throw new HttpError(t('error.not_found'), 404);
+            $query = $c->request->query ? '?' . http_build_query($c->request->query) : '';
+            return Response::redirect('/posts/' . rawurlencode($new) . $query, 301);
+        }
         return $this->postPage($c, $post);
     }
 
@@ -115,19 +197,61 @@ final class SiteController
         return $this->feedResponse($c, 'atom', 'application/atom+xml');
     }
 
-    /** the feed, with Last-Modified (the newest change of a listed post): readers that send If-Modified-Since get 304 */
-    private function feedResponse(Context $c, string $format, string $type): Response
+    /**
+     * The feed, with Last-Modified (the newest change of a listed post): readers that send If-Modified-Since get 304.
+     * @param ?list<Post> $posts default: the newest posts
+     */
+    private function feedResponse(Context $c, string $format, string $type, ?array $posts = null, ?string $title = null, string $self = '/feed.xml', string $home = '/'): Response
     {
-        $posts = $this->posts->latest(Feed::SIZE);
-        $updated = Feed::updated($posts);
-        $headers = ['Content-Type' => "$type; charset=utf-8", 'Cache-Control' => 'public, max-age=300',
-            'Last-Modified' => gmdate('D, d M Y H:i:s', $updated) . ' GMT'];
+        $posts ??= $this->posts->latest(Feed::SIZE);
+        $title ??= $c->config->title;
+        return $this->cached($c, Feed::updated($posts), "$type; charset=utf-8", static fn (): string => $format === 'atom'
+            ? Feed::atom($title, $c->baseUrl(), $posts) : Feed::rss($title, $c->baseUrl(), $posts, $self, $home));
+    }
+
+    /**
+     * GET /sitemap.xml: every public address with its last change; with more than Sitemap::MAX_URLS addresses an
+     * index of /sitemap-<n>.xml parts.
+     */
+    public function sitemap(Context $c): Response
+    {
+        $entries = Sitemap::entries($this->posts, $this->authors);
+        return $this->cached($c, Sitemap::updated($entries), 'application/xml; charset=utf-8', static fn (): string => count($entries) > Sitemap::MAX_URLS
+            ? Sitemap::index($c->baseUrl(), $entries) : Sitemap::urlset($c->baseUrl(), $entries));
+    }
+
+    /** GET /sitemap-<n>.xml: the n-th part of a sitemap index */
+    public function sitemapPart(Context $c): Response
+    {
+        $n = $c->param('n');
+        $entries = Sitemap::entries($this->posts, $this->authors);
+        $chunk = ctype_digit($n) && $n[0] !== '0' && count($entries) > Sitemap::MAX_URLS ? array_slice($entries, ((int)$n - 1) * Sitemap::MAX_URLS, Sitemap::MAX_URLS) : [];
+        if ($chunk === []) {
+            throw new HttpError(t('error.not_found'), 404);
+        }
+        return $this->cached($c, Sitemap::updated($chunk), 'application/xml; charset=utf-8', static fn (): string => Sitemap::urlset($c->baseUrl(), $chunk));
+    }
+
+    /** a generated document with Last-Modified; If-Modified-Since not older than $updated -> 304 */
+    private function cached(Context $c, int $updated, string $type, \Closure $body): Response
+    {
+        $headers = ['Content-Type' => $type, 'Cache-Control' => 'public, max-age=300', 'Last-Modified' => gmdate('D, d M Y H:i:s', $updated) . ' GMT'];
         $since = $c->request->header('if-modified-since');
         if ($since !== null && ($t = strtotime($since)) !== false && $t >= $updated) {
             return new Response('', 304, $headers);
         }
-        $xml = $format === 'atom' ? Feed::atom($c->config->title, $c->baseUrl(), $posts) : Feed::rss($c->config->title, $c->baseUrl(), $posts);
-        return new Response($xml, 200, $headers);
+        return new Response($body(), 200, $headers);
+    }
+
+    /** GET /og-image.png: the default link preview picture */
+    public function ogImage(Context $c): Response
+    {
+        $png = OgImage::png();
+        $etag = '"' . substr(md5($png), 0, 16) . '"';
+        if ($c->request->header('if-none-match') === $etag) {
+            return new Response('', 304, ['ETag' => $etag]);
+        }
+        return new Response($png, 200, ['Content-Type' => 'image/png', 'ETag' => $etag, 'Cache-Control' => 'public, max-age=86400']);
     }
 
     public function asset(Context $c): Response
@@ -162,16 +286,48 @@ final class SiteController
 
     public function robots(Context $c): Response
     {
-        return Response::text("User-agent: *\nDisallow: /admin\nDisallow: /login\n");
+        return Response::text("User-agent: *\nDisallow: /admin\nDisallow: /login\n\nSitemap: {$c->baseUrl()}/sitemap.xml\n");
+    }
+
+    /** "/tags/php" on page 1, "/tags/php?page=2" after it */
+    private static function paged(string $path, int $page): string
+    {
+        return $page > 1 ? "$path?page=$page" : $path;
     }
 
     private function postPage(Context $c, Post $post, array $old = [], array $errors = [], int $status = 200): Response
     {
+        $html = $post->html();
+        $base = $c->baseUrl();
+        $url = $base . '/posts/' . rawurlencode($post->slug);
+        $image = $this->uploads->firstImage($html);
+        $description = $post->excerpt(160);
+        $ld = ['@context' => 'https://schema.org', '@type' => 'BlogPosting', 'headline' => mb_substr($post->title, 0, 110),
+            'description' => $description, 'url' => $url, 'mainEntityOfPage' => ['@type' => 'WebPage', '@id' => $url],
+            'datePublished' => Post::iso($post->date()), 'dateModified' => Post::iso($post->modified()),
+            'image' => $base . ($image['url'] ?? '/og-image.png'), 'inLanguage' => locale(),
+            'wordCount' => str_word_count(Markdown::plain($post->body)),
+            'publisher' => ['@type' => 'Organization', 'name' => $c->config->title, 'url' => "$base/", 'logo' => ['@type' => 'ImageObject', 'url' => "$base/og-image.png"]]];
+        if ($post->author !== null) {
+            $ld['author'] = ['@type' => 'Person', 'name' => $post->author] + ($post->authorSlug !== null ? ['url' => $base . '/authors/' . rawurlencode($post->authorSlug)] : []);
+        }
+        if ($post->tags) {
+            $ld['keywords'] = array_column($post->tags, 'name');
+        }
         return $this->view->page($c, 'post', [
             'title' => $post->title,
-            'description' => $post->excerpt(160),
+            'description' => $description,
+            'seo' => [
+                'canonical' => '/posts/' . rawurlencode($post->slug),
+                'type' => 'article',
+                'noindex' => !$post->published,
+                'image' => $image !== null ? $image + ['alt' => $post->title] : null,
+                'article' => ['published' => Post::iso($post->date()), 'modified' => Post::iso($post->modified()),
+                    'author' => $post->authorSlug !== null ? $base . '/authors/' . rawurlencode($post->authorSlug) : null, 'tags' => array_column($post->tags, 'name')],
+                'jsonLd' => $post->published ? $ld : null,
+            ],
             'post' => $post,
-            'body' => $this->uploads->responsive($post->html()), // uploaded images with their resized copies (srcset)
+            'body' => $this->uploads->responsive($html), // uploaded images with their resized copies (srcset)
             'comments' => $this->comments->forPost($post->id),
             'old' => $old + ['author' => '', 'email' => '', 'body' => ''],
             'errors' => $errors,

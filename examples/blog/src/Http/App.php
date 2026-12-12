@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Blog\Http;
 
+use Blog\Authors;
 use Blog\CommentMail;
 use Blog\Comments;
 use Blog\Config;
@@ -44,10 +45,11 @@ final class App
         $twoFactor = new TwoFactor($db, $encrypter);
         $this->users = new Users($db);
         $this->view = new View($config);
+        $authors = new Authors($db);
 
-        $site = new SiteController($posts, $comments, $limiter, $uploads, $this->view, new CommentMail($db, $config));
+        $site = new SiteController($posts, $comments, $limiter, $uploads, $this->view, new CommentMail($db, $config), $authors);
         $auth = new AuthController($this->users, $twoFactor, $limiter, $this->view);
-        $admin = new AdminController($posts, $comments, $uploads, new Drafts($db), $this->view);
+        $admin = new AdminController($posts, $comments, $uploads, new Drafts($db), $this->view, $authors);
         $security = new SecurityController($this->users, $twoFactor, $limiter, $this->view);
         $api = new ApiController($db, $posts, $comments);
 
@@ -55,12 +57,18 @@ final class App
         $r->get('/', $site->home(...));
         $r->get('/posts/{slug}', $site->show(...));
         $r->post('/posts/{slug}/comments', $site->comment(...));
+        $r->get('/tags', $site->tags(...));
         $r->get('/tags/{tag}', $site->tag(...));
+        $r->get('/tags/{tag}/feed.xml', $site->tagFeed(...));
+        $r->get('/authors/{slug}', $site->author(...));
         $r->get('/search', $site->search(...));
         $r->get('/feed.xml', $site->feed(...));
         $r->get('/atom.xml', $site->atom(...));
         $r->get('/assets/{file}', $site->asset(...));
         $r->get('/robots.txt', $site->robots(...));
+        $r->get('/sitemap.xml', $site->sitemap(...));
+        $r->get('/sitemap-{n}.xml', $site->sitemapPart(...));
+        $r->get('/og-image.png', $site->ogImage(...));
         $r->get('/uploads/{name}', $site->upload(...));
 
         $r->get('/login', $auth->form(...));
@@ -83,6 +91,8 @@ final class App
         $r->post('/admin/uploads', $admin->upload(...));
         $r->post('/admin/drafts', $admin->autosave(...));
         $r->post('/admin/drafts/discard', $admin->discardDraft(...));
+        $r->get('/admin/profile', $admin->profile(...));
+        $r->post('/admin/profile', $admin->saveProfile(...));
         $r->get('/admin/security', $security->show(...));
         $r->post('/admin/security/2fa/setup', $security->setup(...));
         $r->post('/admin/security/2fa/cancel', $security->cancel(...));
@@ -134,9 +144,10 @@ final class App
         $c->params = array_map('rawurldecode', $params);
 
         // the server reads whole bodies; refuse to work on very large ones (uploads may be as large as UPLOAD_MAX_MB)
-        $limit = $req->path === '/admin/uploads' ? $this->config->uploadMaxBytes + 65536 : self::MAX_BODY;
+        $upload = in_array($req->path, ['/admin/uploads', '/admin/profile'], true);
+        $limit = $upload ? $this->config->uploadMaxBytes + 65536 : self::MAX_BODY;
         if ((int)$req->header('content-length', '0') > $limit || strlen($req->body) > $limit) {
-            throw new HttpError($req->path === '/admin/uploads' ? t('upload.too_large', n: Uploads::megabytes($this->config->uploadMaxBytes)) : t('error.too_large'), 413);
+            throw new HttpError($upload ? t('upload.too_large', n: Uploads::megabytes($this->config->uploadMaxBytes)) : t('error.too_large'), 413);
         }
 
         $admin = $req->path === '/admin' || str_starts_with($req->path, '/admin/');
@@ -181,7 +192,8 @@ final class App
             $response = Response::json(['error' => $message] + $data, $status);
             return $status === 401 ? $response->header('WWW-Authenticate', 'Bearer') : $response;
         }
-        return $this->view->page($c, 'error', ['title' => t('error.title', status: $status), 'status' => $status, 'message' => $message], $status);
+        return $this->view->page($c, 'error', ['title' => t('error.title', status: $status), 'status' => $status, 'message' => $message,
+            'seo' => ['noindex' => true]], $status);
     }
 
     /** session cookie, CORS for the API, security headers */

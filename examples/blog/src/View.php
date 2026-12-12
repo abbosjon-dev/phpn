@@ -17,15 +17,25 @@ final class View
     {
     }
 
-    /** a full HTML page: templates/$template.php inside templates/layout.php */
+    /** pages search engines should not list: the admin, login, search results, errors */
+    private const NOINDEX = ['login', 'login-2fa', 'search', 'error'];
+
+    /**
+     * A full HTML page: templates/$template.php inside templates/layout.php. $data['seo'] describes the page for
+     * search engines and link previews (see the layout): canonical (a path), type (website, article, profile), image
+     * (url, width, height, alt), card, article (published, modified, author, tags), feeds, jsonLd, noindex.
+     */
     public function page(Context $c, string $template, array $data = [], int $status = 200): Response
     {
         $data['c'] = $c;
         $content = $this->render($template, $data);
         $flash = $c->session()?->takeFlash();
+        $seo = (array)($data['seo'] ?? []);
+        $seo['noindex'] = ($seo['noindex'] ?? false) || str_starts_with($template, 'admin/') || in_array($template, self::NOINDEX, true) || $status >= 400;
         $html = $this->render('layout', [
             'c' => $c,
             'content' => $content,
+            'seo' => $seo,
             'title' => $data['title'] ?? null,
             'description' => $data['description'] ?? null,
             'wide' => str_starts_with($template, 'admin/'),
@@ -72,6 +82,17 @@ final class View
     public function asset(string $name): string
     {
         return "/assets/$name?v=" . Assets::version($name);
+    }
+
+    /**
+     * A JSON-LD block. JSON_HEX_TAG / _AMP / _APOS / _QUOT write <, >, &, ' and " as \u00XX, so no text (a post
+     * title with "</script>") can end the script element early.
+     */
+    public function jsonLd(array $data): string
+    {
+        $json = json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
+            | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PRETTY_PRINT);
+        return "<script type=\"application/ld+json\">\n" . $json . "\n</script>";
     }
 
     public function csrfField(Context $c): string

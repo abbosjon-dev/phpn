@@ -8,6 +8,7 @@
   <h2><a href="/posts/<?= $this->e($post->slug) ?>"><?= $this->e($post->title) ?></a></h2>
   <p class="meta">
     <time datetime="<?= Blog\Post::iso($post->date()) ?>"><?= $this->date($post->date()) ?></time>
+    <?php if ($post->author !== null && $post->authorSlug !== null && empty($hideAuthor)): ?>· <a href="/authors/<?= $this->e($post->authorSlug) ?>"><?= $this->e($post->author) ?></a><?php endif ?>
     · <?= t('post.minutes', n: $post->minutes()) ?>
     · <?= t('post.comments', n: $post->commentCount) ?>
   </p>

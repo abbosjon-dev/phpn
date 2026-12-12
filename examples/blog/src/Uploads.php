@@ -37,6 +37,8 @@ final class Uploads
     public const MAX_RESIZE_PIXELS = 40_000_000;
     /** JPEG quality of the copies */
     public const JPEG_QUALITY = 82;
+    /** the square copies of an avatar (author profiles); the uploaded file itself is not kept */
+    public const AVATAR_SIZES = [64, 256];
 
     public function __construct(private Database $db, private string $dir, private int $maxBytes)
     {
@@ -86,6 +88,104 @@ final class Uploads
         }
         return ['id' => $id, 'name' => $name, 'original' => $original, 'mime' => $mime, 'size' => $size, 'width' => $width, 'height' => $height,
             'variants' => array_map(fn (int $w): string => self::variantName($name, $w), $variants)];
+    }
+
+    /**
+     * Validates an avatar and stores its square copies (AVATAR_SIZES): cut from the middle of the image, upright
+     * from the EXIF Orientation, without metadata; PNG stays PNG (transparency), everything else becomes JPEG. The
+     * uploaded file is not kept (it may carry GPS data). Returns the name to keep in users.avatar; /uploads/ serves
+     * <name>-64.<ext> and <name>-256.<ext>.
+     * @param array{name: string, type: string, data: string} $file
+     * @throws HttpError 413 too large, 422 not an image that can be decoded
+     */
+    public function storeAvatar(array $file, int $userId): string
+    {
+        $data = $file['data'];
+        if ($data === '') {
+            throw new HttpError(t('upload.empty'), 422);
+        }
+        if (strlen($data) > $this->maxBytes) {
+            throw new HttpError(t('upload.too_large', n: self::megabytes($this->maxBytes)), 413);
+        }
+        $info = self::inspect($data) ?? throw new HttpError(t('upload.bad_type'), 422);
+        $img = $info['width'] * $info['height'] <= self::MAX_RESIZE_PIXELS && function_exists('imagecreatefromstring') ? @imagecreatefromstring($data) : false;
+        if ($img === false) {
+            throw new HttpError(t('upload.bad_type'), 422);
+        }
+        $ext = $info['type'] === 'png' ? 'png' : 'jpg';
+        $name = bin2hex(random_bytes(16)) . '.' . $ext;
+        $this->ensureDir();
+        if ($info['type'] === 'jpeg') {
+            $tmp = $this->dir . '/.' . $name . '.exif.part'; // exif_read_data() reads a file
+            file_put_contents($tmp, $data);
+            $img = self::upright($img, self::orientation($tmp));
+            @unlink($tmp);
+        }
+        $w = imagesx($img);
+        $h = imagesy($img);
+        $side = min($w, $h);
+        $sizes = [];
+        foreach (self::AVATAR_SIZES as $size) {
+            $square = imagecreatetruecolor($size, $size);
+            if ($ext === 'png') {
+                imagealphablending($square, false);
+                imagesavealpha($square, true);
+                imagefilledrectangle($square, 0, 0, $size - 1, $size - 1, imagecolorallocatealpha($square, 0, 0, 0, 127));
+            } else {
+                imagefilledrectangle($square, 0, 0, $size - 1, $size - 1, imagecolorallocate($square, 255, 255, 255));
+            }
+            imagecopyresampled($square, $img, 0, 0, intdiv($w - $side, 2), intdiv($h - $side, 2), $size, $size, $side, $side);
+            $target = $this->path(self::variantName($name, $size));
+            $tmp = $this->dir . '/.' . self::variantName($name, $size) . '.part';
+            $ok = $ext === 'png' ? imagepng($square, $tmp, 9) : imagejpeg($square, $tmp, self::JPEG_QUALITY);
+            if (!$ok || !rename($tmp, $target)) {
+                @unlink($tmp);
+                $this->unlinkAll($name, implode(',', $sizes));
+                throw new \RuntimeException("cannot write to the uploads directory {$this->dir}");
+            }
+            @chmod($target, 0644);
+            $sizes[] = $size;
+        }
+        $variants = implode(',', $sizes);
+        $this->db->insert('uploads', ['post_id' => null, 'user_id' => $userId, 'name' => $name, 'original' => 'avatar', 'mime' => $ext === 'png' ? 'image/png' : 'image/jpeg',
+            'size' => (int)filesize($this->path(self::variantName($name, max($sizes)))), 'width' => $side, 'height' => $side, 'variants' => $variants,
+            'created_at' => Database::now()]);
+        return $name;
+    }
+
+    /** removes an avatar stored by storeAvatar(): the row and its copies */
+    public function deleteAvatar(string $name): void
+    {
+        $row = $this->db->one("SELECT name, variants FROM uploads WHERE name = ? AND original = 'avatar' AND post_id IS NULL", [$name]);
+        if ($row === null) {
+            return;
+        }
+        $this->db->run('DELETE FROM uploads WHERE name = ?', [$name]);
+        $this->unlinkAll((string)$row['name'], (string)$row['variants']);
+    }
+
+    /**
+     * The first uploaded image of post HTML, as its largest resized copy (or the file itself) with its size: the
+     * picture for link previews (og:image).
+     * @return array{url: string, width: int, height: int}|null
+     */
+    public function firstImage(string $html): ?array
+    {
+        if (!preg_match('#<img src="/uploads/([a-f0-9]{32}\.(?:jpg|png|webp|gif))"#', $html, $m)) {
+            return null;
+        }
+        $row = $this->db->one('SELECT name, width, height, variants FROM uploads WHERE name = ?', [$m[1]]);
+        if ($row === null) {
+            return null;
+        }
+        $variants = array_map('intval', array_filter(explode(',', (string)$row['variants'])));
+        $w = (int)$row['width'];
+        $h = (int)$row['height'];
+        if ($variants === []) {
+            return ['url' => '/uploads/' . $m[1], 'width' => $w, 'height' => $h];
+        }
+        $vw = max($variants);
+        return ['url' => '/uploads/' . self::variantName($m[1], $vw), 'width' => $vw, 'height' => max(1, (int)round($h * $vw / max(1, $w)))];
     }
 
     /**
@@ -225,7 +325,9 @@ final class Uploads
     {
         preg_match_all('#/uploads/([a-f0-9]{32}\.(?:jpg|png|webp|gif))#', $body, $m);
         foreach (array_unique($m[1]) as $name) {
-            $this->db->run('UPDATE uploads SET post_id = ? WHERE name = ? AND post_id IS NULL AND (user_id = ? OR user_id IS NULL)', [$postId, $name, $userId]);
+            // avatars (users.avatar) stay with their user
+            $this->db->run('UPDATE uploads SET post_id = ? WHERE name = ? AND post_id IS NULL AND (user_id = ? OR user_id IS NULL)
+                AND NOT EXISTS (SELECT 1 FROM users u WHERE u.avatar = uploads.name)', [$postId, $name, $userId]);
         }
     }
 

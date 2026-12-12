@@ -27,7 +27,12 @@ final class Users
             $this->db->update('users', (int)$id, ['name' => $name, 'password_hash' => $hash]);
             return (int)$id;
         }
-        return $this->db->insert('users', ['email' => $email, 'name' => $name, 'password_hash' => $hash, 'created_at' => Database::now()]);
+        // the URL name of the author page (/authors/{slug}); databases from before migration 012 have no such column
+        $row = ['email' => $email, 'name' => $name, 'password_hash' => $hash, 'created_at' => Database::now()];
+        if ($this->db->hasColumn('users', 'slug')) {
+            $row['slug'] = Authors::uniqueSlug($this->db, $name, $email, null);
+        }
+        return $this->db->insert('users', $row);
     }
 
     /** @return array{id: int, email: string, name: string}|null the user, when the password is right */
