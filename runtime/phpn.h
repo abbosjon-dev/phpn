@@ -507,12 +507,12 @@ typedef struct PFnInfo_ { const char *fn, *cls, *type; int internal; unsigned lo
  * CodeGen::$traceArgs; argc 0 otherwise) */
 typedef struct { const PFnInfo *fi; int line; PObj *obj; /* $this of a method (debug_backtrace()) */
                  const Value *argv; int argc;
-                 char *sp; /* the stack pointer of the function at its entry (its frame's lowest address; __destruct
-                            * checks: where the frame of the function it calls ends, see phpn_run_dtors_live()) */
+                 char *sp; /* WebAssembly: the stack pointer of the function at its entry (its frame's lowest address;
+                            * __destruct checks: where the frame of the function it calls ends, see frame_top_above()) */
                } PFrame;
 /* the current stack pointer of the calling function (the lowest address of its frame) */
 #if defined(__EMSCRIPTEN__)
-#define PHPN_SP() ((char *)__builtin_frame_address(0))
+#define PHPN_SP() ((char *)emscripten_stack_get_current())
 #elif defined(__x86_64__)
 #define PHPN_SP() ({ char *sp_; __asm__ volatile("mov %%rsp, %0" : "=r"(sp_)); sp_; })
 #elif defined(__aarch64__)
@@ -558,7 +558,9 @@ static inline int phpn_frame_push(const PFnInfo *fi, int line) {
     if (PHPN_JS_LOW(d)) phpn_js_stack_check();
 #endif
     phpn_frames[d].fi = fi;
-    phpn_frames[d].sp = PHPN_SP();
+#if defined(__EMSCRIPTEN__)
+    phpn_frames[d].sp = PHPN_SP(); /* (native code: the checks do not use it) */
+#endif
     phpn_frames[d].line = line;
     phpn_frames[d].obj = NULL;
     phpn_frames[d].argc = 0;

@@ -960,6 +960,17 @@ static size_t n_done;
  * after the decision. */
 static char *amb_lo, *amb_hi;
 static bool amb_exact; /* [amb_lo, amb_hi) is exactly the frame(s) of the main scope: only the live words count */
+/* Windows x64: the words of [amb_lo, amb_hi) where the function saved its caller's callee-saved registers (live for
+ * the caller, see frame_top_above()) */
+#define MAX_KEEP 32
+static uintptr_t keep_a[MAX_KEEP], keep_new[MAX_KEEP]; /* keep_new: what frame_top_above() found */
+static int n_keep, n_keep_new;
+static inline bool amb_at(uintptr_t a) {
+    if (a < (uintptr_t)amb_lo || a >= (uintptr_t)amb_hi) return false;
+    for (int i = 0; i < n_keep; i++)
+        if (keep_a[i] == a) return false;
+    return true;
+}
 static const uintptr_t *live_w;
 static size_t live_n;
 #define MAX_DROPPED 256
@@ -1023,7 +1034,7 @@ NO_ASAN static void scan_stack_between(char *lo, char *hi) {
     uintptr_t a = ((uintptr_t)lo + 7) & ~(uintptr_t)7;
     for (; a + sizeof(uintptr_t) <= (uintptr_t)hi; a += sizeof(uintptr_t)) {
         uintptr_t w = *(uintptr_t *)a;
-        if (!stale_word(w, a >= (uintptr_t)amb_lo && a < (uintptr_t)amb_hi)) { mark_word(w); continue; }
+        if (!stale_word(w, amb_at(a))) { mark_word(w); continue; }
         if (n_dent == cap_dent) { cap_dent = cap_dent ? cap_dent * 2 : 64; dent = xrealloc(dent, cap_dent * sizeof(uintptr_t)); }
         dent[n_dent++] = w;
     }
@@ -1036,6 +1047,14 @@ static void mark_deferred_entries(void) {
 }
 
 /* current stack + the chain of callers that resumed generators */
+extern char *phpn_main_sp, *phpn_main_top;
+/* where the scan of the main stack ends: a __destruct check (lo: where it starts) does not scan main()'s frame and
+ * its callers' (the program's startup: no PHP value lives there, only stale words of what ran before main()) */
+static char *main_stack_end(char *lo) {
+    char *b = (char *)stack_bottom;
+    return lo && phpn_main_top && phpn_main_top > lo && phpn_main_top < b ? phpn_main_top : b;
+}
+
 NO_ASAN __attribute__((noinline)) static void scan_stack(void) {
     volatile char here;
     char *lo = scan_from ? scan_from : (char *)&here;
@@ -1043,11 +1062,12 @@ NO_ASAN __attribute__((noinline)) static void scan_stack(void) {
     if (scan_from)
         for (size_t i = 0; i < live_n; i++) mark_word(live_w[i]);
     PGen *g = phpn_cur_gen;
-    if (!g) scan_stack_between(lo, (char *)stack_bottom);
+    char *end = main_stack_end(scan_from && fin_mode == FIN_EAGER ? lo : NULL);
+    if (!g) scan_stack_between(lo, end);
     else {
         scan_stack_between(lo, g->stack_top);
         for (; g; g = g->caller_gen)
-            scan_stack_between((char *)g->caller_sp, g->caller_gen ? g->caller_gen->stack_top : (char *)stack_bottom);
+            scan_stack_between((char *)g->caller_sp, g->caller_gen ? g->caller_gen->stack_top : end);
     }
     defer_entries = false;
 }
@@ -1354,7 +1374,7 @@ static int probe_state;
 #define HELD_LIMIT 10000
 
 /* __destruct checks (see "eager __destruct" below): candidates, in the order they were dropped or created */
-typedef struct { uintptr_t h; int cdepth; bool checked; } Cand;
+typedef struct { uintptr_t h; int cdepth; bool checked, dropped; } Cand; /* dropped: by a return (see phpn_dtor_scope_exit()) */
 #define MAX_CAND 128
 static Cand cand[MAX_CAND];
 static size_t n_cand;
@@ -2506,7 +2526,7 @@ static void cand_add(PObj *o, int cdepth) {
         memmove(&cand[k], &cand[k + 1], (n_cand - k - 1) * sizeof(Cand));
         n_cand--;
     }
-    cand[n_cand++] = (Cand){h, cdepth, false};
+    cand[n_cand++] = (Cand){h, cdepth, false, false};
 watch:
     if (cdepth > phpn_dtor_watch) phpn_dtor_watch = cdepth;
 }
@@ -2609,6 +2629,15 @@ void phpn_dtor_drop_slow(Value old, bool strong) {
 void phpn_dtor_scope_exit(int depth) {
     if (depth >= phpn_dtor_watch) return;
     phpn_dtor_watch = depth;
+    /* the candidates the returning frames may have held are dropped now: after those dropped before (the order a
+     * check destructs them in, see queue_finalizers()) */
+    Cand moved[MAX_CAND];
+    size_t j = 0, k = 0;
+    for (size_t i = 0; i < n_cand; i++) {
+        if (cand[i].cdepth > depth && !cand[i].dropped) { cand[i].dropped = true; moved[k++] = cand[i]; }
+        else cand[j++] = cand[i];
+    }
+    memcpy(&cand[j], moved, k * sizeof(Cand));
     if (n_cand || cand_overflow) request_check(false);
 }
 
@@ -2708,6 +2737,13 @@ NO_ASAN static void srch_word(uintptr_t w) {
 NO_ASAN static void srch_range(char *lo, char *hi) {
     if (lo > hi) { char *t = lo; lo = hi; hi = t; }
     uintptr_t a = ((uintptr_t)lo + 7) & ~(uintptr_t)7;
+    if (srch_amb && n_keep) {
+        for (; a + sizeof(uintptr_t) <= (uintptr_t)hi && srch_left; a += sizeof(uintptr_t)) {
+            srch_amb = amb_at(a);
+            srch_word(*(uintptr_t *)a);
+        }
+        srch_amb = true;
+    }
     for (; a + sizeof(uintptr_t) <= (uintptr_t)hi && srch_left; a += sizeof(uintptr_t)) srch_word(*(uintptr_t *)a);
     srch_work += (size_t)(hi - lo) / 8;
 }
@@ -2781,11 +2817,12 @@ NO_ASAN static __attribute__((noinline)) bool quick_search(void) {
     if (clean_top)
         for (size_t i = 0; i < live_n && srch_left; i++) srch_word(live_w[i]);
     srch_skip_entries = clean_top != NULL;
-    if (!g) srch_stack(lo, (char *)stack_bottom);
+    char *end = main_stack_end(clean_top);
+    if (!g) srch_stack(lo, end);
     else {
         srch_stack(lo, g->stack_top);
         for (; g; g = g->caller_gen)
-            srch_stack((char *)g->caller_sp, g->caller_gen ? g->caller_gen->stack_top : (char *)stack_bottom);
+            srch_stack((char *)g->caller_sp, g->caller_gen ? g->caller_gen->stack_top : end);
     }
     srch_skip_entries = false;
     srch_drain();
@@ -2894,6 +2931,7 @@ static __attribute__((noinline)) void dtor_check_inner(void) {
             for (size_t i = 0; i < n_cand; i++) {
                 if (cand[i].cdepth > depth) cand[i].cdepth = depth;
                 cand[i].checked = true;
+                cand[i].dropped = false;
                 if (cand[i].cdepth > 0) cand[j++] = cand[i];
             }
             n_cand = j;
@@ -2916,6 +2954,7 @@ static __attribute__((noinline)) void dtor_check_inner(void) {
         if (!fin_has(UNHIDE(cand[i].h))) continue;
         if (cand[i].cdepth > depth) cand[i].cdepth = depth;
         cand[i].checked = true;
+        cand[i].dropped = false;
         if (cand[i].cdepth > 0 || cascade_req) cand[j++] = cand[i];
     }
     n_cand = j;
@@ -3070,20 +3109,60 @@ char *phpn_main_sp;
 char *phpn_main_top;
 
 /* The part of the stack whose stale words a check from the PHP function whose stack pointer is sp does not count
- * (see amb_lo), NULL if none. The main scope (depth 0): exactly its frame(s), up to where main() called phpn_main()
- * (phpn_main_top): nothing else runs there. A function on WebAssembly: up to its caller's frame (when that is on the
- * same stack, else the top of the stack), which may include the runtime's frames when the runtime called it; the
- * stale words there are only those pointing to candidates and dropped blocks. Native code saves the caller's
- * callee-saved registers in the frame of the function it calls (on Windows x64 also xmm6-15), so there a function's
- * frame holds the caller's live values: it is scanned as it is. */
+ * (see amb_lo), NULL if none; *exact: only the live words count there (else only the stale words pointing to
+ * candidates and dropped blocks do not).
+ * - The main scope (depth 0, phpn_main() itself): exactly its frame, up to where main() called it (phpn_main_top);
+ *   nothing else runs there.
+ * - A function on Windows x64: exactly its frame, found with the unwind information, except the words where its
+ *   prologue saved the caller's callee-saved registers (live values of the caller; PHPN_CLOBBER_SAVED() before
+ *   the check makes it save all of them): keep_new.
+ * - A function on WebAssembly: up to its caller's frame (when that is on the same stack, else the top of the
+ *   stack), which may include the runtime's frames when the runtime called it: fuzzy.
+ * - A function in other native code (System V x86-64, AArch64): none. The caller's callee-saved registers are saved
+ *   in the callee's frame, at places only the DWARF unwind tables tell; the arguments and the results travel in
+ *   registers there, so a function's frame holds few stale copies: it is scanned as it is. */
 static char *frame_top_above(char *sp, bool *exact) {
+    n_keep_new = 0;
     char *top = phpn_cur_gen ? phpn_cur_gen->stack_top : (char *)stack_bottom;
-    if (phpn_depth == 0) {
+    if (phpn_depth == 0 && sp == phpn_main_sp) {
+        /* (not code of the main scope in a function of its own: an include or eval() compiled apart) */
         *exact = true;
         return phpn_main_top && phpn_main_top > sp && phpn_main_top <= top ? phpn_main_top : NULL;
     }
     *exact = false;
-#ifdef __EMSCRIPTEN__
+#if defined(_WIN32) && defined(__x86_64__)
+    /* the unwind information tells where its frame ends and where its prologue saved the caller's registers (all
+     * of them: PHPN_CLOBBER_SAVED() before the check); the rest of the frame is its own: only the live words count */
+    CONTEXT ctx;
+    RtlCaptureContext(&ctx);
+    for (int depth = 0; depth < 64 && (char *)ctx.Rsp <= sp; depth++) {
+        DWORD64 base = 0, est = 0;
+        PRUNTIME_FUNCTION fe = RtlLookupFunctionEntry(ctx.Rip, &base, NULL);
+        if (!fe) return NULL;
+        bool here = (char *)ctx.Rsp == sp;
+        KNONVOLATILE_CONTEXT_POINTERS cp;
+        memset(&cp, 0, sizeof cp);
+        void *hd = NULL;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, ctx.Rip, fe, &ctx, &hd, &est, &cp);
+        if (!here) continue;
+        char *hi = (char *)ctx.Rsp; /* the caller's stack pointer (the return address is below it) */
+        if (hi <= sp || hi > top) return NULL;
+        for (int r = 0; r < 16; r++) {
+            uintptr_t a = (uintptr_t)cp.IntegerContext[r];
+            if (a && a >= (uintptr_t)sp && a < (uintptr_t)hi && n_keep_new < MAX_KEEP) keep_new[n_keep_new++] = a;
+        }
+        for (int r = 0; r < 16; r++) {
+            uintptr_t a = (uintptr_t)cp.FloatingContext[r];
+            if (a && a >= (uintptr_t)sp && a < (uintptr_t)hi && n_keep_new + 2 <= MAX_KEEP) {
+                keep_new[n_keep_new++] = a;
+                keep_new[n_keep_new++] = a + 8;
+            }
+        }
+        *exact = true;
+        return hi;
+    }
+    return NULL;
+#elif defined(__EMSCRIPTEN__)
     int i = phpn_depth - 2;
     char *c = i >= 0 ? phpn_frames[i].sp : phpn_main_sp;
     if (c && c > sp && c < top) return c;
@@ -3096,9 +3175,12 @@ static char *frame_top_above(char *sp, bool *exact) {
 /* run_dtors() with what [amb_lo, amb_hi) and live_w say (NULL: nothing, the frames are scanned as they are) */
 #define WITH_AMB(lo_, hi_, ex_, lw_, ln_, ...) do { \
         char *slo_ = amb_lo, *shi_ = amb_hi; bool sex_ = amb_exact; const uintptr_t *slw_ = live_w; size_t sln_ = live_n; \
+        uintptr_t skeep_[MAX_KEEP]; int snkeep_ = n_keep; memcpy(skeep_, keep_a, sizeof skeep_); \
         amb_hi = (hi_); amb_lo = amb_hi ? (lo_) : NULL; amb_exact = (ex_); live_w = (lw_); live_n = (ln_); \
+        n_keep = amb_lo ? n_keep_new : 0; memcpy(keep_a, keep_new, (size_t)n_keep * sizeof(uintptr_t)); n_keep_new = 0; \
         __VA_ARGS__; \
         amb_lo = slo_; amb_hi = shi_; amb_exact = sex_; live_w = slw_; live_n = sln_; \
+        n_keep = snkeep_; memcpy(keep_a, skeep_, sizeof skeep_); \
     } while (0)
 
 void phpn_run_dtors(void) { WITH_AMB(NULL, NULL, false, NULL, 0, run_dtors(NULL)); }
@@ -3255,6 +3337,10 @@ __attribute__((noinline)) void phpn_gc_shutdown(void) {
     static bool done;
     if (done) return;
     done = true;
+    /* the script ended (phpn_main() returned: main() cleared phpn_main_sp): the frames below main()'s are runtime
+     * frames over the dead ones of the script (stale words) */
+    char *main_top = !phpn_main_sp ? phpn_main_top : NULL;
+    (void)main_top;
     phpn_main_sp = phpn_main_top = NULL;
     /* the frames below this one's are dead script code (or, after exit(), the frames calling it): a variable is
      * released when nothing above this frame and no root holds it (the callers' registers are saved below it) */
@@ -3266,6 +3352,7 @@ __attribute__((noinline)) void phpn_gc_shutdown(void) {
     char *top = NULL;
 #else
     char *top = (char *)__builtin_dwarf_cfa();
+    if (main_top && main_top > top && main_top <= (char *)stack_bottom) top = main_top;
 #endif
     if (gc_stats_on()) {
         if (n_pauses) qsort(gc_pauses, n_pauses, sizeof(double), cmp_double);

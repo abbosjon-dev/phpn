@@ -5137,7 +5137,8 @@ final class CodeGen
         }
         $src[] = '}';
         $src[] = '';
-        $src[] = 'static void phpn_main(void) {';
+        // (__destruct checks: a frame of its own, below main()'s, see phpn_main_top)
+        $src[] = $this->programHasDestructor() ? '__attribute__((noinline)) static void phpn_main(void) {' : 'static void phpn_main(void) {';
         if ($this->programHasDestructor()) {
             $src[] = '    phpn_main_sp = PHPN_SP(); /* (__destruct checks: where the frame of a function main calls ends) */';
         }
@@ -5279,6 +5280,9 @@ final class CodeGen
             $src[] = '    phpn_main_top = PHPN_SP_NOW(); /* (__destruct checks: where the frame of phpn_main() ends) */';
         }
         $src[] = '    phpn_main();';
+        if ($this->programHasDestructor()) {
+            $src[] = '    phpn_main_sp = NULL; /* (it returned) */';
+        }
         $src[] = '    phpn_shutdown();';
         $src[] = '    return 0;';
         $src[] = '}';
