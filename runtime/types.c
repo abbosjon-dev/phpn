@@ -157,11 +157,12 @@ static bool coerce(Value v, const PType *t, bool strict, Value *out) {
 /* Whether an object of a class matches a type depends only on the class (instanceof, __invoke), so the positive
  * answers are kept in a small direct-mapped cache: interface and parent-class parameter types (`Shape $s`, the
  * return type `static`) then cost one probe instead of walking the class and interface lists on every call. */
-static struct { const PType *t; const PClass *c; } obj_type_ok[512];
+PObjTypeOk phpn_obj_type_ok[PHPN_OBJ_TYPE_OK];
+#define obj_type_ok phpn_obj_type_ok
 
 static bool check(Value v, const PType *t, bool strict, Value *out) {
     if (v.t == T_OBJECT) {
-        size_t i = (((uintptr_t)t >> 3) ^ ((uintptr_t)v.o->cls >> 4) * 31) & 511;
+        size_t i = phpn_obj_type_slot(t, v.o->cls);
         if (obj_type_ok[i].t == t && obj_type_ok[i].c == v.o->cls) { *out = v; return true; }
         if (matches(v, t)) {
             obj_type_ok[i].t = t;
@@ -226,7 +227,7 @@ void phpn_never_returned(const char *fn) {
     phpn_throwf(&cls_TypeError, "%s(): never-returning function must not implicitly return", fn);
 }
 
-Value phpn_prop_check(Value v, const PType *t, bool strict, const char *cls, const char *prop) {
+Value phpn_prop_check_slow(Value v, const PType *t, bool strict, const char *cls, const char *prop) {
     Value out;
     if (check(v, t, strict, &out)) return out;
     phpn_throwf(&cls_TypeError, "Cannot assign %s to property %s::$%s of type %s", phpn_value_name(v), cls, prop, t->name);

@@ -842,7 +842,7 @@ Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache,
 /* $o->p += 1, $o->p++, $o->p .= 's': a read, then a direct write (hooked properties are compiled as get + assign) */
 const PPropInfo *phpn_rw_prop;
 
-Value *phpn_prop_rw(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
+Value *phpn_prop_rw_slow(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
     LAZY_FIX(obj, name, len, scope, 0);
     phpn_rw_prop = NULL;
     if (obj.t == T_OBJECT) {
@@ -862,7 +862,7 @@ Value *phpn_prop_rw(Value obj, const char *name, uint32_t len, PPropCache *cache
     return prop_w(obj, name, len, cache, scope, true);
 }
 
-Value phpn_prop_assign(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, Value v) {
+Value phpn_prop_assign_slow(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, Value v) {
     LAZY_FIX(obj, name, len, scope, 1);
     if (obj.t == T_OBJECT) {
         int denied, slot;
@@ -1195,17 +1195,32 @@ Value phpn_clone_with(Value v, Value with, PClass *scope) {
 
 /* ===================== methods ===================== */
 
+/* m (NUL-terminated) equals the len bytes of name, ASCII case-insensitively (method names) */
+static inline bool name_eq_ci(const char *m, const char *name, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        unsigned char a = (unsigned char)m[i], b = (unsigned char)name[i];
+        if (a == b) {
+            if (a == 0) return false; /* a NUL in name: m ends here */
+            continue;
+        }
+        if (a - 'A' < 26u) a |= 0x20;
+        if (b - 'A' < 26u) b |= 0x20;
+        if (a != b) return false;
+    }
+    return m[len] == 0;
+}
+
 const PMethodInfo *phpn_find_method(PClass *c, const char *name, size_t len) {
     if (len == 0) return NULL;
     uint32_t slot = name_hash_ci(name, len, (uint32_t)((uintptr_t)c >> 4) * 2654435761u) & (LOOKUP_CACHE - 1);
     const PMethodInfo *hit = __atomic_load_n(&method_cache[slot], __ATOMIC_RELAXED);
-    if (hit && hit >= c->methods && hit < c->methods + c->n_methods && strncasecmp(hit->name, name, len) == 0 && hit->name[len] == 0)
+    if (hit && hit >= c->methods && hit < c->methods + c->n_methods && name_eq_ci(hit->name, name, len))
         return hit;
     unsigned char f = (unsigned char)name[0] | 0x20; /* the same transform on both sides: equal names pass, most others not */
     for (int i = 0; i < c->n_methods; i++) {
         const PMethodInfo *m = &c->methods[i];
         if (((unsigned char)m->name[0] | 0x20) != f) continue;
-        if (strlen(m->name) == len && strncasecmp(m->name, name, len) == 0) {
+        if (name_eq_ci(m->name, name, len)) {
             __atomic_store_n(&method_cache[slot], m, __ATOMIC_RELAXED);
             return m;
         }

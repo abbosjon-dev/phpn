@@ -2625,6 +2625,7 @@ bool phpn_callable_special(Value v, bool warn, PClass **cls, Value *this_, const
 
 PCallable phpn_resolve_callable(Value v) {
     PCallable r = {0, 0, 0, PHPN_NULL, 0};
+    if (v.t == T_CLOSURE) { r.fn = v.c->fn; r.self = v.c; return r; }
     {
         PClass *sc; Value st; const char *sm; size_t smn;
         if (v.t != T_CLOSURE && v.t != T_OBJECT && phpn_callable_special(v, true, &sc, &st, &sm, &smn)) {
@@ -2671,6 +2672,10 @@ PCallable phpn_resolve_callable(Value v) {
 }
 
 Value phpn_call_value(Value callee, int argc, Value *argv) {
+    if (callee.t == T_CLOSURE) { /* $fn(...): the closure's own function */
+        phpn_icall_depth = -1;
+        return callee.c->fn(callee.c, argc, argv);
+    }
     PCallable c = phpn_resolve_callable(callee);
     if (callee.t != T_CLOSURE && !c.m && !c.refs) {
         /* builtin or function by name: dereference references into values */
