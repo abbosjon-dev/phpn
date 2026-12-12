@@ -8,6 +8,24 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Added
 
+- PHP conformance, fourth round ([results](docs/language/conformance.md#fourth-round-processes-streams-mbstring-csv)):
+  - `proc_open()` with pipes, files, `cwd`, `env`, the array command form, `proc_get_status()`, `proc_close()`,
+    `proc_terminate()` (POSIX and Windows; the web target reports that processes are not supported);
+    `stream_socket_pair()`.
+  - User stream wrappers: `stream_wrapper_register()` / `unregister()` / `restore()`, `stream_get_wrappers()`,
+    and the file, directory, stat, rename and unlink functions on wrapper URLs, with PHP's stream-layer buffering and
+    diagnostics.
+  - mbstring rewritten as a table-driven engine (`runtime/mbstring.c`, tables generated from PHP 8.6 by
+    `tools/gen-mbstring.php`): every encoding of `mb_list_encodings()` for conversion and detection, PHP's handling
+    of invalid input, `mb_substitute_character()` (char / none / long / entity), `mb_get_info()`, `mb_scrub()`,
+    `mb_strcut()`, numeric entities, full and simple case mapping with PHP's final-sigma rule, and PHP's byte-level
+    search, cut and split. New: `mb_ereg*` / `mb_split()` / `mb_regex_*` (Oniguruma syntax run as PCRE),
+    `mb_convert_variables()`, `mb_encode_mimeheader()` / `mb_decode_mimeheader()`, `mb_convert_kana()`,
+    `mb_language()`, `mb_http_input()` / `mb_http_output()`, `mb_parse_str()`.
+  - CSV: `fgetcsv()` / `fputcsv()` / `str_getcsv()` port php_fgetcsv / php_fputcsv, with the PHP 8.6 deprecation
+    when `$escape` is not given; `SplFileObject` / `SplTempFileObject` CSV methods match PHP.
+  - `ArrayObject` / `ArrayIterator` over an object with private or protected properties see only what PHP sees.
+
 - Image processing, a GD-compatible subset linked only when used ([docs](docs/language/image.md)):
   `imagecreatefromstring/jpeg/png/gif/bmp/tga`, `imagecreatetruecolor`, `imagecreate`, `imagesx/imagesy`,
   `imagecopyresampled` (libgd's resampler, pixel-identical to PHP's GD), `imagecopyresized`, `imagecopy`, `imagecrop`,
@@ -202,6 +220,7 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Fixed
 
+- `array_pop()` copied the whole array on every call (O(n) per pop); it now removes the element in place.
 - `Phpn\Http\Server::listen(workers: N)` lost connections that arrived while it started: the supervisor's
   SO_REUSEPORT socket was closed once the workers were forked, resetting the connections the kernel had already queued
   on it. All the worker sockets are now opened before forking and each stays open in the worker that accepts from it.

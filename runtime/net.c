@@ -260,7 +260,7 @@ PHPN_BUILTIN(stream_socket_get_name) {
     return phpn_str_cstr(out);
 }
 
-PHPN_BUILTIN(stream_set_timeout) {
+PHPN_BUILTIN(stream_set_timeout) { PHPN_USTREAM_ARG0("stream_set_timeout");
     (void)self_;
     PRes *r = sock_arg(ARG(0), "stream_set_timeout");
 #ifdef _WIN32
@@ -272,8 +272,15 @@ PHPN_BUILTIN(stream_set_timeout) {
 #endif
 }
 
-PHPN_BUILTIN(stream_set_blocking) {
+PHPN_BUILTIN(stream_set_blocking) { PHPN_USTREAM_ARG0("stream_set_blocking");
     (void)self_; (void)argc;
+    if (ARG(0).t == T_RESOURCE && ARG(0).r->pipe && !ARG(0).r->closed) { /* proc_open() pipes */
+#ifndef _WIN32
+        int fl = fcntl(ARG(0).r->fd, F_GETFL);
+        fcntl(ARG(0).r->fd, F_SETFL, phpn_truthy(ARG(1)) ? (fl & ~O_NONBLOCK) : (fl | O_NONBLOCK));
+#endif
+        return phpn_bool(true);
+    }
     PRes *r = sock_arg(ARG(0), "stream_set_blocking");
     set_nonblock(r->fd, !phpn_truthy(ARG(1)));
     return phpn_bool(true);
@@ -402,8 +409,82 @@ PHPN_BUILTIN(__udg_send) {
 }
 #endif
 
+/* stream_socket_pair(domain, type, protocol): two connected sockets as streams ("generic_socket", mode r+).
+   Windows has no socketpair(): a stream pair is a loopback TCP connection. The web target has no sockets. */
+static Value pair_stream(int fd) {
+    Value s = phpn_res_new(NULL, false);
+    s.r->kind = RES_SOCKET;
+    s.r->fd = fd;
+    s.r->pflags |= 0x80; /* a stream_socket_pair() stream */
+    snprintf(s.r->mode, sizeof s.r->mode, "r+");
+#ifdef _WIN32
+    s.r->fp = _fdopen(_open_osfhandle((intptr_t)fd, _O_RDONLY | _O_BINARY), "rb");
+    s.r->wfp = _fdopen(_open_osfhandle((intptr_t)fd, _O_WRONLY | _O_BINARY), "wb");
+    if (s.r->fp) setvbuf(s.r->fp, NULL, _IONBF, 0);
+#else
+    s.r->fp = fdopen(fd, "r");
+    s.r->wfp = fdopen(dup(fd), "w");
+#endif
+    if (s.r->wfp) setvbuf(s.r->wfp, NULL, _IONBF, 0);
+    return s;
+}
+static void report(int level, Value msg, int loc);
+static Value pair_fail(int e, const char *msg) {
+    char m[300];
+    snprintf(m, sizeof m, "stream_socket_pair(): Failed to create sockets: [%d]: %s", e, msg ? msg : strerror(e));
+    report(2, phpn_str_cstr(m), phpn_line);
+    return phpn_bool(false);
+}
+PHPN_BUILTIN(stream_socket_pair) {
+    (void)self_; (void)argc;
+    int domain = (int)phpn_to_int(ARG(0)), type = (int)phpn_to_int(ARG(1)), proto = (int)phpn_to_int(ARG(2));
+    phpn_default_ctx(); /* PHP's stream_socket_pair() takes the default context's id first */
+#if defined(__EMSCRIPTEN__)
+    (void)domain; (void)type; (void)proto;
+    return pair_fail(38, "Sockets are not supported on the web target");
+#elif defined(_WIN32)
+    init_net();
+    if (domain != 1 && domain != 2) return pair_fail(10047, "An address incompatible with the requested protocol was used.");
+    if (type != 1) return pair_fail(10044, "The support for the specified socket type does not exist in this address family.");
+    (void)proto;
+    SOCKET l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP), a = INVALID_SOCKET, b = INVALID_SOCKET;
+    struct sockaddr_in ad;
+    int len = sizeof ad;
+    memset(&ad, 0, sizeof ad);
+    ad.sin_family = AF_INET;
+    ad.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (l == INVALID_SOCKET || bind(l, (struct sockaddr *)&ad, sizeof ad) != 0 || listen(l, 1) != 0
+        || getsockname(l, (struct sockaddr *)&ad, &len) != 0
+        || (a = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)) == INVALID_SOCKET
+        || connect(a, (struct sockaddr *)&ad, sizeof ad) != 0 || (b = accept(l, NULL, NULL)) == INVALID_SOCKET) {
+        int e = WSAGetLastError();
+        if (l != INVALID_SOCKET) closesocket(l);
+        if (a != INVALID_SOCKET) closesocket(a);
+        return pair_fail(e, "Unable to create a loopback connection");
+    }
+    closesocket(l);
+    Value r = phpn_arr(2);
+    phpn_arr_push(r.a, pair_stream((int)a));
+    phpn_arr_push(r.a, pair_stream((int)b));
+    return r;
+#else
+    int fds[2];
+    if (socketpair(domain, type, proto, fds) != 0) return pair_fail(errno, NULL);
+    Value r = phpn_arr(2);
+    for (int i = 0; i < 2; i++) {
+        Value st = pair_stream(fds[i]);
+        if (type != SOCK_STREAM) st.r->pflags |= 0x40; /* datagrams: one per read */
+        phpn_arr_push(r.a, st);
+    }
+    return r;
+#endif
+}
+
 /* fread() on a socket: waits for at least 1 byte, then takes only what is available (PHP behavior) */
 size_t phpn_sock_read(PRes *r, char *buf, size_t n) {
+#ifndef _WIN32
+    if (r->pflags & 0x40) { ssize_t k; do k = recv(r->fd, buf, n, 0); while (k < 0 && errno == EINTR); return k < 0 ? 0 : (size_t)k; }
+#endif
     int c = fgetc(r->fp);
     if (c == EOF) return 0;
     buf[0] = (char)c;
@@ -429,7 +510,7 @@ static void report(int level, Value msg, int loc) {
     int r = phpn_error_dispatch(level, msg.s->data, msg.len, loc); /* set_error_handler(), @, error_reporting() */
     if (r == 2) return;
     if (r == 1) { if (level == 256) phpn_exit(phpn_int(255)); return; }
-    const char *kind = level == 256 ? "Fatal error" : level == 1024 ? "Notice" : (level == 16384 || level == 8192) ? "Deprecated" : "Warning";
+    const char *kind = level == 256 ? "Fatal error" : (level == 1024 || level == 8) ? "Notice" : (level == 16384 || level == 8192) ? "Deprecated" : "Warning";
     phpn_print_error_loc(kind, msg.s->data, msg.len, loc);
     if (level == 256) phpn_exit(phpn_int(255));
 }
@@ -450,6 +531,20 @@ PHPN_BUILTIN(user_error) { return phpn_b_trigger_error(self_, argc, argv); }
 PHPN_BUILTIN(__warn_caller) {
     (void)self_; (void)argc;
     report(2, ARG(0), phpn_depth > 0 ? phpn_frames[phpn_depth - 1].line : phpn_line); /* E_WARNING, like internal functions */
+    return PHPN_NULL;
+}
+
+PHPN_BUILTIN(__notice_caller) {
+    (void)self_; (void)argc;
+    report(8, ARG(0), phpn_depth > 0 ? phpn_frames[phpn_depth - 1].line : phpn_line);
+    return PHPN_NULL;
+}
+
+/* user-space streams (lib/stream_wrapper.php): a diagnostic at the line of the file function the program called */
+int phpn_ustream_line;
+PHPN_BUILTIN(__ustream_warn) {
+    (void)self_; (void)argc;
+    report((int)phpn_to_int(ARG(0)), ARG(1), phpn_ustream_line);
     return PHPN_NULL;
 }
 

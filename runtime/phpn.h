@@ -88,8 +88,19 @@ struct PClosure {
    unread rest of the stream once, before the first read */
 struct PRes { uint32_t id; int kind; FILE *fp; bool closed; bool is_std; FILE *wfp; int fd; Value wfilter; Value rfilter;
               int rw; /* fopen() mode: 1 read, 2 write, 3 both (0: not recorded) */
-              Value uri; char mode[8]; /* fopen() arguments, for stream_get_meta_data() */ };
-enum { RES_STREAM = 1, RES_SOCKET, RES_SERVER, RES_FILTER, RES_CONTEXT };
+              Value uri; char mode[8]; /* fopen() arguments, for stream_get_meta_data() */
+              /* a pipe of proc_open() (reads return what is available); a process (RES_PROC, runtime/mod_proc.c): its
+                 pid (Windows: process handle in h), wait status, flags; extra: the process's pipes, or the object behind
+                 a user-space stream (stream_wrapper_register(), lib/stream_wrapper.php: every operation goes there) */
+              bool pipe; bool user; uint8_t pflags; int pstatus; int64_t pid; void *h; Value extra; };
+enum { RES_STREAM = 1, RES_SOCKET, RES_SERVER, RES_FILTER, RES_CONTEXT, RES_PROC };
+/* a user-space stream or directory (PRes.user): the builtin's call goes to lib/stream_wrapper.php */
+Value phpn_ustream_call(const char *fn, int argc, Value *argv);
+void phpn_default_ctx(void); /* runtime/stdlib.c: the default stream context, made on first use */
+#define PHPN_USTREAM(v) ((v).t == T_RESOURCE && (v).r->user && !(v).r->closed)
+bool phpn_us_path(Value p); /* the path's scheme is served by a user wrapper (or an unregistered built-in one) */
+#define PHPN_USTREAM_ARG0(fn) do { if (argc > 0 && PHPN_USTREAM(phpn_deref(argv[0]))) return phpn_ustream_call(fn, argc, argv); } while (0)
+#define PHPN_UPATH(fn) do { if (argc > 0 && phpn_us_path(argv[0])) return phpn_ustream_call(fn, argc, argv); } while (0)
 /* the type get_resource_type() and var_dump() name ("stream", "stream-context", ...) */
 const char *phpn_res_type(const PRes *r);
 /* runtime/net.c: read from a socket (like PHP: available bytes, does not wait to fill) */

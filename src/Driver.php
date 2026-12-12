@@ -61,8 +61,8 @@ final class Driver
      * collect(), config()) declares it itself, and phpn's would replace it (function_exists() checks are folded).
      */
     /** modules providing standard PHP classes and functions, whose names PHP matches case-insensitively (new Datetime, Count_Chars()) */
-    private const PHP_NAME_MODULES = ['url', 'compat', 'std_extra', 'tokenizer', 'datetime', 'std_new', 'random', 'bcmath', 'uri', 'duration',
-        'spl', 'spl_ds', 'spl_file', 'stream_filter', 'weak', 'fiber', 'reflection', 'serialize', 'password', 'sodium', 'imageinfo',
+    private const PHP_NAME_MODULES = ['url', 'stream_wrapper', 'mbstring', 'compat', 'std_extra', 'tokenizer', 'datetime', 'std_new', 'random', 'bcmath', 'uri', 'duration',
+        'spl', 'spl_ds', 'spl_file', 'stream_filter', 'proc', 'weak', 'fiber', 'reflection', 'serialize', 'password', 'sodium', 'imageinfo',
         'attributes', 'ini'];
 
     private const APP_HELPER_MODULES = ['kit', 'web', 'config', 'i18n', 'bearer', 'fetch', 'notify', 'push_client', 'test'];
@@ -97,6 +97,10 @@ final class Driver
         // bearer(): the Bearer token of the current request (lib/kit_bearer.php); skipped when the program has its own bearer()
         'bearer' => ['title' => 'bearer() helper', 'detect' => '/(?<![\\w$>:])(?<!function )bearer\\s*\\(/', 'lib' => ['lib/kit_bearer.php'], 'requires' => ['http', 'web']],
         'shell' => ['title' => 'shell commands', 'detect' => '/(?<![\\w$>:\\\\])(?<!function )(exec|system|passthru)\\s*\\(/', 'lib' => ['lib/shell.php']],
+        // proc_open(), proc_close(), proc_get_status(), proc_terminate(), proc_nice(): lib/proc.php over runtime/mod_proc.c
+        'stream_wrapper' => ['title' => 'user stream wrappers', 'detect' => '/\\b(stream_wrapper_register|stream_register_wrapper|stream_wrapper_unregister|stream_wrapper_restore|stream_get_wrappers)\\b/', 'lib' => ['lib/stream_wrapper.php']],
+        'mbstring' => ['title' => 'mbstring regex, MIME and kana functions', 'detect' => '/\\b(mb_(e?regi?(_replace(_callback)?)?|ereg_match|ereg_search\\w*|regex_encoding|regex_set_options|split|convert_variables|encode_mimeheader|decode_mimeheader|convert_kana|language|http_input|http_output|parse_str|get_info|send_mail|output_handler))\\b/', 'lib' => ['lib/mbstring.php'], 'requires' => ['url']],
+        'proc' => ['title' => 'processes (proc_open)', 'detect' => '/\\bproc_(open|close|get_status|terminate|nice)\\b/', 'lib' => ['lib/proc.php'], 'c' => ['mod_proc.c']],
         // password_hash() / password_verify() (bcrypt; crypt() and hash_equals() are in the runtime)
         'password' => ['title' => 'password hashing', 'detect' => '/\\bpassword_(hash|verify|needs_rehash|get_info|algos)\\s*\\(/', 'lib' => ['lib/password.php']],
         // symmetric cryptography in portable C (runtime/mod_crypto.c: ChaCha20, XSalsa20, Poly1305, AES) for every target:
@@ -154,7 +158,7 @@ final class Driver
         // eval() of code made at run time: phpn's own parser compiled into the program and an AST interpreter
         // (lib/interp.php, runtime/mod_interp.c; docs/language/eval-include.md). Enabled by phpn.json "eval": "interpreter",
         // or automatically (with a warning) when the program's own code needs it: Driver::evalInterpreter()
-        'compat' => ['title' => 'less common standard functions', 'detect' => '/\\b(mb_split|filter_var|filter_var_array)\\s*\\(/', 'lib' => ['lib/compat.php'], 'requires' => ['url']],
+        'compat' => ['title' => 'less common standard functions', 'detect' => '/\\b(filter_var|filter_var_array)\\s*\\(/', 'lib' => ['lib/compat.php'], 'requires' => ['url']],
         'std_extra' => ['title' => 'standard functions written in PHP', 'detect' => '/(?<![\\w$>:\\\\])(?<!function )(count_chars|str_shuffle|convert_uu(en|de)code|preg_filter|dir|assert_options)\\s*\\(|\\bDirectory\\b/',
             'lib' => ['lib/std_extra.php']],
         'ini' => ['title' => 'parse_ini_string() / parse_ini_file()', 'detect' => '/\\bparse_ini_(string|file)\\b/', 'lib' => ['lib/ini.php']],

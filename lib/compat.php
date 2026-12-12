@@ -2,12 +2,6 @@
 // Less common standard functions written in PHP (module 'compat' in src/Driver.php: linked only when the program or
 // a package calls one of them).
 
-/** mb_split(): the pattern is a regular expression without delimiters (run as PCRE in UTF-8 mode) */
-function mb_split(string $pattern, string $string, int $limit = -1): array|false
-{
-    return preg_split('/' . str_replace('/', '\\/', $pattern) . '/u', $string, $limit);
-}
-
 /**
  * filter_var(): the validate filters (int, float, bool, email, url, ip, mac, domain, regexp), FILTER_DEFAULT /
  * FILTER_UNSAFE_RAW, FILTER_CALLBACK and the common sanitize filters (email, url, number_int, number_float,

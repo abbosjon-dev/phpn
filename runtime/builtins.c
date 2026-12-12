@@ -1832,25 +1832,45 @@ PHPN_BUILTIN_REF(array_push) {
     return phpn_int(ref->a->count);
 }
 
+/* removes the index slot of entry i of a hash array (linear probing: the entries after it in the probe run move back) */
+static void arr_unindex(PArr *a, uint32_t i) {
+    uint32_t p = (uint32_t)a->e[i].h & a->mask;
+    while (a->idx[p] && a->idx[p] != i + 1) p = (p + 1) & a->mask;
+    if (!a->idx[p]) return;
+    uint32_t j = p;
+    for (;;) {
+        j = (j + 1) & a->mask;
+        if (!a->idx[j]) break;
+        uint32_t k = (uint32_t)a->e[a->idx[j] - 1].h & a->mask;
+        if (p <= j ? (p < k && k <= j) : (p < k || k <= j)) continue;
+        a->idx[p] = a->idx[j];
+        p = j;
+    }
+    a->idx[p] = 0;
+}
+
+/* array_pop(): the last element goes in place (its slot and the deleted ones after it are freed, as PHP's nNumUsed) */
 PHPN_BUILTIN_REF(array_pop) {
     (void)argc; (void)argv;
     ref_array(ref, "array_pop");
     PArr *a = ref->a;
-    for (int64_t i = (int64_t)a->used - 1; i >= 0; i--) {
-        PEntry *e = &a->e[i];
-        if ((e->key.t == T_UNDEF)) continue;
-        Value v = phpn_deref(e->val);
-        if (e->key.t == T_INT && e->key.i == a->next_index - 1) a->next_index--;
-        e->key.t = T_UNDEF;
-        a->count--;
-        a->used = (uint32_t)i;
-        /* used was decreased, so the index table must be rebuilt */
-        PArr *r = phpn_arr_dup(a);
-        r->next_index = a->next_index;
-        *ref = phpn_arr_value(r);
-        return v;
-    }
-    return PHPN_NULL;
+    int64_t i = (int64_t)a->used - 1;
+    while (i >= 0 && a->e[i].key.t == T_UNDEF) i--;
+    if (i < 0) return PHPN_NULL;
+    PEntry *e = &a->e[i];
+    Value v;
+    if (e->val.t == T_REF) {
+        v = phpn_copy(*e->val.p);
+        PBox *bx = phpn_box_of(e->val.p);
+        if (bx) bx->rc--;
+    } else v = e->val;
+    if (e->key.t == T_INT && e->key.i == a->next_index - 1) a->next_index--;
+    if (!a->packed) for (int64_t j = (int64_t)a->used - 1; j >= i; j--) arr_unindex(a, (uint32_t)j);
+    e->key.t = T_UNDEF;
+    a->count--;
+    a->used = (uint32_t)i;
+    a->pos = 0;
+    return v;
 }
 
 PHPN_BUILTIN_REF(array_shift) {
