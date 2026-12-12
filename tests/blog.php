@@ -1527,6 +1527,19 @@ if (($pg = $opt('pgsql')) !== null) {
     $token = csrf(http('GET', '/admin')['body']);
     $r = http('POST', '/admin/posts', ['_token' => $token, 'title' => 'Postgres post', 'body' => 'Hi', 'tags' => 'pg', 'published' => '1']);
     check('PostgreSQL: login + admin create', $r['status'] === 303 && http('GET', '/posts/postgres-post')['status'] === 200);
+    $pgId = (int)(preg_match('~/admin/posts/(\d+)/edit~', header_of($r, 'location'), $m) ? $m[1] : 0);
+    http('POST', "/admin/posts/$pgId", ['_token' => $token, 'title' => 'Postgres post', 'slug' => 'pg-post', 'body' => 'Hi', 'tags' => 'pg, PG, Pg+', 'published' => '1']);
+    $r = http('GET', '/posts/postgres-post', null, [], false);
+    [$sdoc, $locs] = sitemap_doc(http('GET', '/sitemap.xml', null, [], false)['body']);
+    check('PostgreSQL: slug redirect, tags (unique slugs), author page, sitemap', $r['status'] === 301 && header_of($r, 'location') === '/posts/pg-post'
+        && has(http('GET', '/tags', null, [], false)['body'], 'href="/tags/pg">#pg</a>', 'href="/tags/pg-2">#Pg+</a>')
+        && has(http('GET', '/authors/admin', null, [], false)['body'], 'Postgres post', 'Writes about <strong>compiling PHP</strong>')
+        && $sdoc instanceof DOMDocument && isset($locs["http://127.0.0.1:$port/posts/pg-post"], $locs["http://127.0.0.1:$port/authors/admin"], $locs["http://127.0.0.1:$port/tags/pg-2"]),
+        is_string($sdoc) ? $sdoc : json_encode(array_keys($locs)));
+    $r = http('GET', '/admin/profile');
+    [$b, $ct] = multipart(['_token' => $token, 'name' => 'Pat', 'slug' => '', 'bio' => 'From *PostgreSQL*.', 'links' => 'https://example.org'], []);
+    $r = http('POST', '/admin/profile', $b, ['Content-Type' => $ct]);
+    check('PostgreSQL: profile saved', $r['status'] === 303 && has(http('GET', '/authors/pat', null, [], false)['body'], 'From <em>PostgreSQL</em>.', 'Postgres post'));
     $r = http('POST', '/api/posts', '{"title": "PG API", "body": "x", "tags": ["pg"]}', $auth);
     check('PostgreSQL: API create', $r['status'] === 201, $r['body']);
     check('PostgreSQL: server log clean', !preg_match('/Warning|Fatal|Error:/', (string)file_get_contents("$tmp/pg.log")), (string)file_get_contents("$tmp/pg.log"));
