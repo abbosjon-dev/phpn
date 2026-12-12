@@ -7,7 +7,8 @@ var_dump(trim(stream_get_contents($pipes[1])));
 fclose($pipes[1]);
 var_dump(proc_close($p));
 
-$p = proc_open('sort', [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $pipes);
+// a command that copies its input (cat; more under Windows)
+$p = proc_open(PHP_OS_FAMILY === 'Windows' ? 'more' : 'cat', [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $pipes);
 fwrite($pipes[0], "pear\napple\nfig\n");
 fclose($pipes[0]);
 var_dump(preg_split('/\R/', trim(stream_get_contents($pipes[1]))));
@@ -19,7 +20,7 @@ do {
     $st = proc_get_status($p);
 } while ($st['running']);
 var_dump(array_keys($st), $st['command'], $st['exitcode'], $st['signaled']);
-var_dump(proc_get_status($p)['exitcode'], proc_get_status($p)['cached']);
+var_dump(proc_get_status($p)['exitcode']); // ('cached' is false on Windows, as PHP's)
 proc_close($p);
 
 foreach ([

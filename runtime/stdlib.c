@@ -1,4 +1,4 @@
-/* phpn standard library (part 2): files, streams, json_decode, date/time, UTF-8 helpers,
+/* phpn standard library (part 2): files, streams, json_decode, date/time,
  * extra string/array/math functions, hashes (md5, sha1, sha256, crc32). */
 #define _GNU_SOURCE
 #include "phpn.h"
@@ -430,14 +430,18 @@ PHPN_BUILTIN(fgetc) { USTREAM("fgetc");
 }
 
 /* a pipe of proc_open(): what is available (at least one byte, or the end), as read(2) returns */
+#ifdef _WIN32
+#include <io.h>
+__declspec(dllimport) int __stdcall PeekNamedPipe(void *, void *, unsigned long, unsigned long *, unsigned long *, unsigned long *);
+#endif
 static size_t pipe_read(PRes *r, char *buf, size_t n) {
 #ifdef _WIN32
     int c = fgetc(r->fp);
     if (c == EOF) return 0;
     buf[0] = (char)c;
     if (n == 1) return 1;
-    DWORD avail = 0;
-    PeekNamedPipe((HANDLE)_get_osfhandle(r->fd), NULL, 0, NULL, &avail, NULL);
+    unsigned long avail = 0;
+    PeekNamedPipe((void *)_get_osfhandle(r->fd), NULL, 0, NULL, &avail, NULL);
     size_t want = n - 1 < avail ? n - 1 : avail;
     return 1 + (want ? fread(buf + 1, 1, want, r->fp) : 0);
 #else
@@ -2300,26 +2304,7 @@ PHPN_BUILTIN(checkdate) {
     return phpn_bool(d <= max);
 }
 
-/* ===================== UTF-8 helpers ===================== */
-
-static int utf8_decode(const unsigned char *s, size_t n, size_t *i, uint32_t *cp) {
-    unsigned char c = s[*i];
-    int len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
-    if (*i + (size_t)len > n) len = 1;
-    uint32_t v = len == 1 ? c : len == 2 ? (c & 31) : len == 3 ? (c & 15) : (c & 7);
-    for (int k = 1; k < len; k++) {
-        if ((s[*i + k] & 0xC0) != 0x80) { len = 1; v = c; break; }
-        v = v << 6 | (s[*i + k] & 63);
-    }
-    *cp = v;
-    *i += (size_t)len;
-    return len;
-}
-
-/* starting byte positions by code point */
-
-
-
+/* ===================== case tables ===================== */
 
 /* Unicode upper/lower case table (Latin-1, Latin Extended-A, Greek, Cyrillic — including Uzbek letters).
  * Does not depend on the platform's towupper (no ICU in the Android static binary). */

@@ -1143,6 +1143,17 @@ PHPN_BUILTIN(mb_detect_encoding) {
         n = mb_detect_n;
         memcpy(l, mb_detect_list, sizeof(int) * (size_t)n);
     }
+    if (n == 0) phpn_throwf(&cls_ValueError, "mb_detect_encoding(): Argument #2 ($encodings) must specify at least one encoding");
+    /* byte encodings (BASE64, QPrint, 7bit, ...) are never detected */
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        const char *nm = mb_names[l[i]].name;
+        if (!strcmp(nm, "BASE64") || !strcmp(nm, "UUENCODE") || !strcmp(nm, "HTML-ENTITIES") || !strcmp(nm, "Quoted-Printable")
+            || !strcmp(nm, "7bit") || !strcmp(nm, "8bit") || !strcmp(nm, "pass")) continue;
+        l[m++] = l[i];
+    }
+    n = m;
+    if (n == 0) return FALSE_V;
     bool strict = argc > 2 && phpn_truthy(ARG(2));
     int r = detect(s, l, n, strict);
     if (r < 0) return FALSE_V;
@@ -1154,23 +1165,23 @@ PHPN_BUILTIN(mb_detect_encoding) {
 /* the code points of a string argument in encoding e */
 #define CPS_OF(v, e) str_cps(v, e)
 
-PHPN_BUILTIN(mb_strlen) {
-    (void)self_;
-    int e = enc_arg(argc > 1 ? ARG(1) : PHPN_NULL, "mb_strlen", 2, "encoding");
-    Value s = S(ARG(0));
-    MbKind k = mb_kinds[e];
-    if (k.kind == K_8BIT || k.kind == K_ASCII || k.kind == K_SB || k.kind == K_7BIT) return phpn_int((int64_t)s.len);
-    if (k.kind == K_UTF8) {
-        /* fast path: count the code points without materialising them */
-        Cps c = decode_v(s, e);
-        size_t n = c.n;
-        free(c.a);
-        return phpn_int((int64_t)n);
+/* mb_get_strlen() of PHP: fixed-width encodings count bytes / width, others their decoded code points */
+static int64_t mb_len(Value s, int e) {
+    switch (mb_kinds[e].kind) {
+    case K_8BIT: case K_ASCII: case K_SB: case K_7BIT: return (int64_t)s.len;
+    case K_UCS2: case K_UCS2BE: case K_UCS2LE: return (int64_t)(s.len / 2);
+    case K_UCS4: case K_UCS4BE: case K_UCS4LE: case K_UTF32: case K_UTF32BE: case K_UTF32LE: return (int64_t)(s.len / 4);
+    default: break;
     }
     Cps c = decode_v(s, e);
     size_t n = c.n;
     free(c.a);
-    return phpn_int((int64_t)n);
+    return (int64_t)n;
+}
+PHPN_BUILTIN(mb_strlen) {
+    (void)self_;
+    int e = enc_arg(argc > 1 ? ARG(1) : PHPN_NULL, "mb_strlen", 2, "encoding");
+    return phpn_int(mb_len(S(ARG(0)), e));
 }
 
 static void range_of(int64_t len, int64_t start, bool has_len, int64_t l, int64_t *from, int64_t *cnt) {
@@ -1183,6 +1194,8 @@ static void range_of(int64_t len, int64_t start, bool has_len, int64_t l, int64_
 
 PHPN_BUILTIN(mb_substr) {
     (void)self_;
+    if (phpn_to_int(ARG(1)) == INT64_MIN) phpn_throwf(&cls_ValueError, "mb_substr(): Argument #2 ($start) must be between %lld and %lld", (long long)(INT64_MIN + 1), (long long)INT64_MAX);
+    if (HAS(2) && phpn_to_int(ARG(2)) == INT64_MIN) phpn_throwf(&cls_ValueError, "mb_substr(): Argument #3 ($length) must be between %lld and %lld", (long long)(INT64_MIN + 1), (long long)INT64_MAX);
     int e = enc_arg(argc > 3 ? ARG(3) : PHPN_NULL, "mb_substr", 4, "encoding");
     Value s = S(ARG(0));
     MbKind k = mb_kinds[e];
@@ -1270,8 +1283,13 @@ static bool is_ignorable(uint32_t c) { return case_prop(c) == 2; }
 static Cps convert_case(const uint32_t *in, size_t n, int mode, bool turkish) {
     Cps o = {0};
     bool title = false;
+    /* PHP converts 64 code points at a time and looks back for final sigma only through the current chunk and what
+       is left of the previous chunk's output in its buffer */
+    size_t cur = 0, prev = 0, prevn = 0;
+    bool have_prev = false;
     for (size_t i = 0; i < n; i++) {
         uint32_t w = in[i];
+        if (i && i % 64 == 0) { prev = cur; prevn = o.n - cur; cur = o.n; have_prev = true; }
         if (w == MB_BAD) { cps_push(&o, w); continue; }
         if (turkish && (w == 'i' || w == 'I' || w == 0x130 || w == 0x131)) {
             if ((mode == 0 || mode == 4 || ((mode == 2 || mode == 6) && !title)) && w == 'i') { cps_push(&o, 0x130); goto prop; }
@@ -1286,9 +1304,17 @@ static Cps convert_case(const uint32_t *in, size_t n, int mode, bool turkish) {
         case 1: case 2: {
             bool lower = mode == 1 || title;
             if (lower && w == 0x3A3) {
-                size_t j = i;
-                bool before = false, after = false;
-                while (j-- > 0) { if (in[j] == MB_BAD || !is_ignorable(in[j])) { before = in[j] != MB_BAD && is_cased(in[j]); break; } }
+                size_t j = i, cstart = i - i % 64;
+                bool before = false, after = false, found = false;
+                while (j-- > cstart) { if (in[j] == MB_BAD || !is_ignorable(in[j])) { before = in[j] != MB_BAD && is_cased(in[j]); found = true; break; } }
+                if (!found && have_prev) {
+                    size_t written = o.n - cur;
+                    for (size_t k = prevn; k-- > written;) {
+                        uint32_t q = o.a[prev + k];
+                        if (q != MB_BAD && is_cased(q)) { before = true; break; }
+                        if (q == MB_BAD || !is_ignorable(q)) break;
+                    }
+                }
                 for (j = i + 1; j < n; j++) { if (in[j] == MB_BAD || !is_ignorable(in[j])) { after = in[j] != MB_BAD && is_cased(in[j]); break; } }
                 if (before && !after) { cps_push(&o, 0x3C2); break; }
             }
@@ -1526,8 +1552,10 @@ PHPN_BUILTIN(mb_str_pad) {
     Value pad = HAS(2) ? S(ARG(2)) : phpn_str(" ", 1);
     int64_t type = HAS(3) ? phpn_to_int(ARG(3)) : 1;
     int e = enc_arg(argc > 4 ? ARG(4) : PHPN_NULL, "mb_str_pad", 5, "encoding");
-    if (pad.len == 0) phpn_throwf(&cls_ValueError, "mb_str_pad(): Argument #3 ($pad_string) must be a non-empty string");
+    if (len < 0 || len <= mb_len(s, e)) return s;
+    if (pad.len == 0) phpn_throwf(&cls_ValueError, "mb_str_pad(): Argument #3 ($pad_string) must not be empty");
     if (type < 0 || type > 2) phpn_throwf(&cls_ValueError, "mb_str_pad(): Argument #4 ($pad_type) must be STR_PAD_LEFT, STR_PAD_RIGHT, or STR_PAD_BOTH");
+    if (mb_len(pad, e) == 0) phpn_throwf(&cls_ValueError, "mb_str_pad(): Argument #3 ($pad_string) must not be empty");
     Cps c = decode_v(s, e), p = decode_v(pad, e);
     if ((int64_t)c.n >= len) { free(c.a); free(p.a); return s; }
     int64_t total = len - (int64_t)c.n, left = type == 0 ? total : type == 2 ? total / 2 : 0, right = total - left;
