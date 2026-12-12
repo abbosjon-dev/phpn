@@ -59,8 +59,34 @@ Custom allocator + conservative **mark & sweep GC**:
   it released (depth first). Stale words the check does not count: pointers into array entry tables and to the
   objects the running pass destructed (marked after the classification, so memory stays safe). `gc_collect_cycles()`
   destructs held cycles and counts their objects and non-empty arrays, then collects them. At exit: the globals,
-  last to first (a probe collection per variable), then every remaining object in creation order. A program with
-  such a destructor compiles each top-level statement into its own function so its temporaries die with it.
+  last to first (a probe collection per variable), then every remaining object in creation order.
+- `__destruct` stale words: a check must not count the copies of a pointer that C code left in dead stack slots
+  (spill slots, argument copies, sret slots). The frame of the PHP function that runs the check is scanned as a
+  region (`frame_top_above`): in the region only the words the generated code passes as live (`PHPN_STMT_L`,
+  `PHPN_LIVE_CHECK`: the variables and live temporaries of the statement) count (exact), or, on the web, any word
+  except one that points to a candidate, a dropped object or a held one (fuzzy). Regions: at the top level
+  (`sp == phpn_main_sp`, `phpn_main` is `noinline`) exact up to `phpn_main_top`; in a function on Windows x64 exact
+  from `RtlVirtualUnwind` to the caller's frame, minus the slots where the frame saved the caller's callee-saved
+  registers (`KNONVOLATILE_CONTEXT_POINTERS`: they hold the caller's values, scanned normally); in a function on the
+  web fuzzy up to the caller's frame (`PFrame.sp`, the wasm shadow stack pointer at the call). Other native code
+  scans function frames conservatively (callee-saved registers of callers are saved inside them, unlocated). Win64
+  passes a `Value` argument by reference to a caller copy and returns it through an sret slot, wasm32 does the same and
+  keeps `-O0`-style allocas and ASYNCIFY spill slots: these were the stale copies that made destructors late there.
+  A check scans the main stack only up to `phpn_main_top` (`main_stack_end`): main()'s and the startup frames hold
+  no PHP value. Callee-saved registers are cleared before a check (`PHPN_CLOBBER_SAVED`: also xmm6-15 on Windows,
+  d8-d15 on aarch64). Candidates dropped by a return move to the end of the candidate list (`phpn_dtor_scope_exit`),
+  so a function's locals are destructed after what was dropped before the call, as in PHP.
+- `__destruct` owning variables (src/Compiler/OwnVars.php): a local (or the top level's variables, when no include
+  or `$GLOBALS` can reach them) whose every assignment is `new C(...)` of a program class with a destructor and no
+  magic accessors, whose constructor does not leak `$this` (a "this-safe" scan of the constructor and the methods it
+  calls), and that is only read by `->`, method calls and comparisons, gets a flag `ow_x`. Overwrite, `unset()`, a
+  return or the end of the function call `phpn_own_release` while the flag says the variable still owns the object:
+  the object leaves the finalizer set and candidate list, its destructor runs, then what it referenced is dropped as
+  usual. No search, no collection. An array variable `$a = []` whose elements are only written from such `new` and
+  read by `count`/`array_key_*`/element access gets the same through `phpn_own_dim_set`, `phpn_own_dim_append`,
+  `phpn_own_unset_dim` and `phpn_own_release_arr` (elements in order). Any other use (a copy, a by-reference, a
+  closure, `compact`) clears the flag or rejects the variable, so the slow path stays correct; in a function with a
+  `try` the flag is `volatile` (it must survive a longjmp). `new C;` as a statement uses `phpn_new_release`.
 - Built with `-fsanitize=address`, freed blocks and the unused tail of each block are poisoned, so
   AddressSanitizer reports use-after-free of GC memory (its use-after-return mode is turned off: the
   conservative stack scan cannot see ASan's heap-allocated frames).
