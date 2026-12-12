@@ -636,6 +636,21 @@ final class CodeGen
                     }
                 }
             }
+            if ($node instanceof A\Foreach_) {
+                // foreach ($a as $this), as $this => ..., as [$this]: zend_compile_foreach()
+                $targets = [$node->keyVar, $node->valueVar];
+                while ($targets) {
+                    $t = array_pop($targets);
+                    if ($t instanceof A\Variable && $t->name === 'this') {
+                        $this->error('Cannot re-assign $this', $node);
+                    }
+                    if ($t instanceof A\ArrayLit) {
+                        foreach ($t->items as $it) {
+                            $targets[] = $it?->value;
+                        }
+                    }
+                }
+            }
             if ($node instanceof A\Return_ && $inFinally) {
                 $found[] = [$node->fileIdx, $node->line, 8192, 'Returning from a finally block is deprecated'];
             }
@@ -3913,9 +3928,12 @@ final class CodeGen
         // the storage may be a reference bound to a typed property (a boxed variable, a property, an element)
         $checked = !($a->target instanceof A\Variable) || ($this->scope->vars[$a->target->name]['boxed'] ?? false);
         $strict = $this->isStrict($a) ? 'true' : 'false';
+        // a property __get gives: the new value goes to __set (phpn_rw_end())
+        $end = fn (string $res) => $a->target instanceof A\PropFetch && $this->thisSlot($a->target, true) === null
+            ? "Value {$p}_r = $res; phpn_rw_end($p); {$p}_r;" : "$res;";
         if ($a->op === '.') {
             if ($checked) {
-                return "({ Value $r = $rhs; Value *$p = " . $ptr() . "; phpn_rconcat_assign($p, $r, $strict); })";
+                return "({ Value $r = $rhs; Value *$p = " . $ptr() . '; ' . $end("phpn_rconcat_assign($p, $r, $strict)") . ' })';
             }
             if ($a->target instanceof A\Variable) {
                 return 'phpn_concat_assign(' . $this->var($a->target->name, 'ptr') . ", $rhs)";
@@ -3928,9 +3946,9 @@ final class CodeGen
         }
         $info = $this->typedPropInfoC($a->target);
         if ($info !== null) { // a typed property checks the result
-            return "({ Value $r = $rhs; Value *$p = " . $ptr() . "; *$p = phpn_pchk($p, $fn(*$p, $r), $strict, $info); })";
+            return "({ Value $r = $rhs; Value *$p = " . $ptr() . '; ' . $end("(*$p = phpn_pchk($p, $fn(*$p, $r), $strict, $info))") . ' })';
         }
-        return "({ Value $r = $rhs; Value *$p = " . $ptr() . "; *$p = phpn_rchk($p, $fn(*$p, $r), $strict); })";
+        return "({ Value $r = $rhs; Value *$p = " . $ptr() . '; ' . $end("(*$p = phpn_rchk($p, $fn(*$p, $r), $strict))") . ' })';
     }
 
     /**
@@ -3967,16 +3985,19 @@ final class CodeGen
         $op = $e->inc ? 1 : 2;
         $strict = $this->isStrict($e) ? 'true' : 'false';
         $info = $this->typedPropInfoC($e->target); // the typed property itself (phpn_pchk_op)
+        // a property __get gives: the new value goes to __set (phpn_rw_end())
+        $end = $e->target instanceof A\PropFetch && $this->thisSlot($e->target, true) === null ? " phpn_rw_end($p);" : '';
         if ($info !== null) {
             $t = $this->tmp();
-            return "({ Value *$p = $ptr; Value $t = *$p; *$p = phpn_pchk_op($p, $t, $fn($t), $strict, $op, $info); "
+            return "({ Value *$p = $ptr; Value $t = *$p; *$p = phpn_pchk_op($p, $t, $fn($t), $strict, $op, $info);$end "
                 . ($e->prefix ? "*$p" : $t) . '; })';
         }
         if ($e->prefix) {
-            return "({ Value *$p = $ptr; *$p = phpn_rchk_op($p, $fn(*$p), $strict, $op); })";
+            return $end === '' ? "({ Value *$p = $ptr; *$p = phpn_rchk_op($p, $fn(*$p), $strict, $op); })"
+                : "({ Value *$p = $ptr; Value {$p}_r = *$p = phpn_rchk_op($p, $fn(*$p), $strict, $op);$end {$p}_r; })";
         }
         $t = $this->tmp();
-        return "({ Value *$p = $ptr; Value $t = *$p; *$p = phpn_rchk_op($p, $fn($t), $strict, $op); $t; })";
+        return "({ Value *$p = $ptr; Value $t = *$p; *$p = phpn_rchk_op($p, $fn($t), $strict, $op);$end $t; })";
     }
 
     private function constFetch(A\ConstFetch $e): string

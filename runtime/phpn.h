@@ -1050,6 +1050,11 @@ static inline Value phpn_prop_assign(Value obj, const char *name, uint32_t len, 
     }
     return phpn_prop_assign_slow(obj, name, len, cache, scope, v);
 }
+/* $o->p op= v / $o->p++ where __get gives the value (a missing or inaccessible property): phpn_prop_rw() returns
+   phpn_rw_magic_slot holding what __get returned, and phpn_rw_end() then passes the new value to __set (or writes it) */
+extern Value *phpn_rw_magic_slot;
+void phpn_prop_rw_flush(void);
+static inline void phpn_rw_end(Value *p) { if (__builtin_expect(p == phpn_rw_magic_slot, 0)) phpn_prop_rw_flush(); }
 static inline Value *phpn_prop_rw(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
     int slot;
     if (cache && obj.t == T_OBJECT && obj.o->lazy == 0 && phpn_pc_get(cache, obj.o->cls, &slot)) {

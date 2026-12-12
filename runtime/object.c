@@ -876,12 +876,41 @@ Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache,
 /* $o->p += 1, $o->p++, $o->p .= 's': a read, then a direct write (hooked properties are compiled as get + assign) */
 const PPropInfo *phpn_rw_prop;
 
+Value *phpn_rw_magic_slot;
+static struct { Value obj; Value name; PClass *scope; Value v; } rw_magic; /* a GC root */
+
+void phpn_prop_rw_flush(void) {
+    Value obj = rw_magic.obj, name = rw_magic.name, v = *phpn_rw_magic_slot;
+    PClass *scope = rw_magic.scope;
+    phpn_rw_magic_slot = NULL;
+    rw_magic.obj = rw_magic.name = PHPN_NULL; /* v stays: the expression's result is read from it */
+    phpn_prop_assign_slow(obj, name.s->data, name.len, NULL, scope, v);
+}
+
 Value *phpn_prop_rw_slow(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
     LAZY_FIX(obj, name, len, scope, 0);
     phpn_rw_prop = NULL;
     if (obj.t == T_OBJECT) {
         int denied, slot;
         if (!phpn_pc_get(cache, obj.o->cls, &slot)) slot = find_prop(obj.o->cls, name, len, scope, &denied);
+        /* zend_std_get_property_ptr_ptr(): with __get, a property that is missing, unset or inaccessible is read with
+           __get and written back with __set (zend_assign_op_overloaded_property()) */
+        if (magic_of(obj.o->cls, 0, "__get")
+            && (slot == -2 || (slot == -1 && !(obj.o->dyn && phpn_arr_lookup_cstr(obj.o->dyn, name, len)))
+                || (slot >= 0 && obj.o->props[slot].t == T_UNDEF && !obj.o->cls->props[slot].type
+                    && !(obj.o->cls->props[slot].pflags & PF_HOOKED)))) {
+            Value r;
+            if (call_magic(obj.o, "__get", 0, name, len, 1, NULL, &r)) {
+                static bool rooted;
+                if (!rooted) { phpn_gc_add_root(&rw_magic, sizeof rw_magic); rooted = true; }
+                rw_magic.obj = obj;
+                rw_magic.name = phpn_str(name, len);
+                rw_magic.scope = scope;
+                rw_magic.v = phpn_deref(r);
+                phpn_rw_magic_slot = &rw_magic.v;
+                return phpn_rw_magic_slot;
+            }
+        }
         if (slot >= 0) phpn_rw_prop = &obj.o->cls->props[slot];
         if (slot >= 0 && obj.o->props[slot].t == T_UNDEF && obj.o->cls->props[slot].type && !(obj.o->cls->props[slot].pflags & PF_HOOKED))
             phpn_throwf(&cls_Error, "Typed property %s::$%s must not be accessed before initialization",
