@@ -301,3 +301,29 @@ for ($k = 0; $k < 3; $k++) {
     echo $b->alpha, ' ', $b->beta, ' ';
 }
 echo "\n";
+
+// ---- a receiver held in a class-typed property
+final class Leaf
+{
+    public function __construct(public ?Leaf $next = null, public int $v = 1)
+    {
+    }
+
+    public function total(): int
+    {
+        return $this->v + ($this->next === null ? 0 : $this->next->total());
+    }
+
+    public function broken(): int
+    {
+        return $this->next->total();
+    }
+}
+
+$l = new Leaf(new Leaf(new Leaf(null, 3), 2));
+echo $l->total(), "\n";
+try {
+    (new Leaf())->broken();
+} catch (Error $e) {
+    echo $e->getMessage(), "\n";
+}

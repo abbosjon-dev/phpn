@@ -1583,6 +1583,11 @@ trait ClassGen
         } elseif ($recv instanceof A\Variable && isset($this->scope->paramClasses[$recv->name])) {
             $c = $this->scope->paramClasses[$recv->name];
             $nullable = true;
+        } elseif ($recv instanceof A\PropFetch && !$this->lazyObjects && ($pc = $this->receiverClass($recv)) !== null
+            && ($this->isThis($recv->obj) ? $this->scope->thisFixed : !$recv->obj instanceof A\PropFetch)) {
+            // a property typed with a class (`?Node $left`): it holds null or an instance of that class
+            $c = $pc;
+            $nullable = true;
         } else {
             return null;
         }

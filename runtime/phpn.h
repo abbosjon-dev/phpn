@@ -482,8 +482,7 @@ static inline size_t phpn_obj_type_slot(const PType *t, const PClass *c) {
 /* a value that a type accepts as it is (no coercion), decided without a call: a scalar of a listed type, an object of
  * exactly the declared class, or of a class already seen to pass (interfaces, parent classes, `static`, object) */
 static inline bool phpn_type_fast(Value v, const PType *t) {
-    if (v.t != T_OBJECT && v.t != T_BOOL) return (t->mask & (1u << v.t)) != 0;
-    if (v.t == T_BOOL) return (t->mask & TY_BOOL) != 0;
+    if (v.t != T_OBJECT) return (t->mask >> v.t) & 1; /* (bool: TY_BOOL is the bit of T_BOOL) */
     if (t->ncls == 1 && t->cls[0] == v.o->cls) return true;
     const PObjTypeOk *e = &phpn_obj_type_ok[phpn_obj_type_slot(t, v.o->cls)];
     return e->t == t && e->c == v.o->cls;
