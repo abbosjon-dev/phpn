@@ -589,42 +589,63 @@ static void dec_gb18030(int ti, const unsigned char *s, size_t n, Cps *o) {
     }
 }
 
+/* HZ: ~{ and ~} switch GB 2312 on and off, ~~ is a tilde, ~ newline nothing; in GB 2312 a lead byte of a row that has
+   characters takes the next byte with it, valid or not */
 static void dec_hz(int ti, const unsigned char *s, size_t n, Cps *o) {
     const MbTable *t = &mb_tables[ti];
     bool gb = false;
     size_t i = 0;
     while (i < n) {
         unsigned c = s[i];
-        if (c == '~' && i + 1 < n) {
+        if (c == '~') {
+            if (i + 1 >= n) break;
             unsigned d = s[i + 1];
-            if (d == '{') { gb = true; i += 2; continue; }
-            if (d == '}') { gb = false; i += 2; continue; }
-            if (d == '~') { cps_push(o, '~'); i += 2; continue; }
-            if (d == '\n') { i += 2; continue; }
-            cps_push(o, MB_BAD); i++; continue;
+            i += 2;
+            if (d == '{' && !gb) gb = true;
+            else if (d == '}' && gb) gb = false;
+            else if (d == '~' && !gb) cps_push(o, '~');
+            else if (d != '\n') cps_push(o, MB_BAD);
+            continue;
         }
-        if (c >= 0x80) { cps_push(o, MB_BAD); i++; continue; }
-        if (!gb) { cps_push(o, c); i++; continue; }
-        if (c < 0x21 || c == 0x7F || i + 1 >= n) { cps_push(o, c < 0x21 ? c : MB_BAD); i++; continue; }
-        cps_push(o, db_lookup(t, (c | 0x80) << 8 | (s[i + 1] | 0x80)));
+        if (!gb) { cps_push(o, c < 0x80 ? c : MB_BAD); i++; continue; }
+        if (c < 0x21 || c > 0x7E || !db_lead(t, c | 0x80)) { cps_push(o, MB_BAD); i++; continue; }
+        if (i + 1 >= n) { cps_push(o, MB_BAD); break; }
+        unsigned d = s[i + 1];
         i += 2;
+        /* PHP's HZ maps 0x212C to U+2225 rather than U+2016 */
+        cps_push(o, d >= 0x21 && d <= 0x7E ? (c == 0x21 && d == 0x2C ? 0x2225 : db_lookup(t, (c | 0x80) << 8 | (d | 0x80))) : MB_BAD);
     }
 }
 
+/* ISO-2022-KR: ESC $ ) C (anywhere; it also ends SO), SO and SI around KS X 1001 */
 static void dec_2022kr(int ti, const unsigned char *s, size_t n, Cps *o) {
     const MbTable *t = &mb_tables[ti];
     bool so = false;
     size_t i = 0;
     while (i < n) {
         unsigned c = s[i];
-        if (c == 0x1B && i + 3 < n && s[i + 1] == '$' && s[i + 2] == ')' && s[i + 3] == 'C') { i += 4; continue; }
+        if (c == 0x1B) {
+            size_t r = n - i - 1; /* bytes after ESC */
+            if (r >= 3 && s[i + 2] == ')') {
+                /* a four-byte escape: valid only as ESC $ ) C */
+                if (s[i + 1] == '$' && s[i + 3] == 'C') so = false; else cps_push(o, MB_BAD);
+                i += 4;
+                continue;
+            }
+            cps_push(o, MB_BAD);
+            i += r == 0 ? 1 : s[i + 1] == '$' ? (r >= 2 ? 3 : 2) : 2;
+            continue;
+        }
         if (c == 0x0E) { so = true; i++; continue; }
         if (c == 0x0F) { so = false; i++; continue; }
         if (c >= 0x80) { cps_push(o, MB_BAD); i++; continue; }
-        if (!so || c < 0x21) { cps_push(o, c); i++; continue; }
-        if (i + 1 >= n) { cps_push(o, MB_BAD); i++; continue; }
-        cps_push(o, db_lookup(t, (c | 0x80) << 8 | (s[i + 1] | 0x80)));
+        if (!so) { cps_push(o, c); i++; continue; }
+        if (c < 0x21 || c == 0x7F) { cps_push(o, MB_BAD); i++; continue; }
+        if (i + 1 >= n) { cps_push(o, MB_BAD); break; }
+        unsigned d = s[i + 1];
         i += 2;
+        /* 0x2266 and 0x2267 (euro and registered sign, late additions to EUC-KR) are not decoded */
+        cps_push(o, d >= 0x21 && d <= 0x7E && !(c == 0x22 && (d == 0x66 || d == 0x67)) ? db_lookup(t, (c | 0x80) << 8 | (d | 0x80)) : MB_BAD);
     }
 }
 
@@ -998,6 +1019,46 @@ static void mob_sjis_put(MobSt *st, const uint32_t *a, size_t n, ErrMode *em, bo
     }
 }
 
+/* the stateful encoders whose substitutes go through their own state (HZ, ISO-2022-KR) */
+typedef struct StEnc { int e, ti, mode; Buf *b; ErrMode *em; void (*put)(struct StEnc *, uint32_t); } StEnc;
+static void st_error(StEnc *st, uint32_t cp) {
+    st->em->errors++;
+    uint32_t marker[16];
+    size_t m = enc_marker(cp, st->em, marker);
+    ErrMode *saved = st->em, sub = *saved;
+    if (saved->mode == 1 && saved->subst != '?') sub.subst = '?'; else sub.mode = 0;
+    st->em = &sub;
+    for (size_t k = 0; k < m; k++) st->put(st, marker[k]);
+    st->em = saved;
+}
+static uint32_t st_gl_code(StEnc *st, uint32_t cp) { /* the two GL bytes of a 94x94 character, or MB_BAD */
+    uint32_t k = cp == MB_BAD ? MB_BAD : enc_lookup(st->ti, cp);
+    return k != MB_BAD && k <= 0xFFFF && (k >> 8) >= 0xA1 && (k & 0xFF) >= 0xA1 ? k & 0x7F7F : MB_BAD;
+}
+static void hz_put(StEnc *st, uint32_t cp) {
+    if (cp < 0x80) {
+        if (st->mode) { buf_put(st->b, "~}", 2); st->mode = 0; }
+        if (cp == '~') buf_put(st->b, "~~", 2); else buf_c(st->b, (int)cp);
+        return;
+    }
+    uint32_t k = cp == 0x2016 ? MB_BAD : st_gl_code(st, cp);
+    if (k == MB_BAD) { st_error(st, cp); return; }
+    if (!st->mode) { buf_put(st->b, "~{", 2); st->mode = 1; }
+    buf_c(st->b, (int)(k >> 8)); buf_c(st->b, (int)(k & 0xFF));
+}
+static void kr_put(StEnc *st, uint32_t cp) {
+    if (cp < 0x80) {
+        if (st->mode) { buf_c(st->b, 0x0F); st->mode = 0; }
+        buf_c(st->b, (int)cp);
+        return;
+    }
+    uint32_t k = st_gl_code(st, cp);
+    if (k == MB_BAD && cp >= 0x2121 && cp <= 0x8080) k = cp; /* as PHP: an unmapped code point there goes out as is */
+    if (k == MB_BAD) { st_error(st, cp); return; }
+    if (!st->mode) { buf_c(st->b, 0x0E); st->mode = 1; }
+    buf_c(st->b, (int)(k >> 8)); buf_c(st->b, (int)(k & 0xFF));
+}
+
 static void mb_encode_cps(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *em) {
     MbKind k = mb_kinds[e];
     switch (k.kind) {
@@ -1108,42 +1169,11 @@ static void mb_encode_cps(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *
     case K_JIS: enc_jis(e, k.tab, k.flags, true, cp, n, b, em); return;
     case K_2022JP: enc_jis(e, k.tab, 0, false, cp, n, b, em); return;
     case K_JV: enc_jv(e, k.flags, k.tab, cp, n, b, em); return;
-    case K_HZ: {
-        bool gb = false;
-        for (size_t i = 0; i < n; i++) {
-            uint32_t c = cp[i];
-            if (c < 0x80) {
-                if (gb) { buf_put(b, "~}", 2); gb = false; }
-                if (c == '~') buf_put(b, "~~", 2); else buf_c(b, (int)c);
-                continue;
-            }
-            uint32_t code = c == MB_BAD ? MB_BAD : enc_lookup(k.tab, c);
-            if (code == MB_BAD || code < 0xA1A1) { if (gb) { buf_put(b, "~}", 2); gb = false; } enc_error(e, c, b, em); continue; }
-            if (!gb) { buf_put(b, "~{", 2); gb = true; }
-            buf_c(b, (int)(code >> 8 & 0x7F)); buf_c(b, (int)(code & 0x7F));
-        }
-        if (gb) buf_put(b, "~}", 2);
-        return;
-    }
-    case K_2022KR: {
-        bool so = false, header = false;
-        for (size_t i = 0; i < n; i++) {
-            uint32_t c = cp[i];
-            if (c < 0x80) { if (so) { buf_c(b, 0x0F); so = false; } buf_c(b, (int)c); continue; }
-            uint32_t code = c == MB_BAD ? MB_BAD : enc_lookup(k.tab, c);
-            if (code == MB_BAD || code < 0xA1A1) { if (so) { buf_c(b, 0x0F); so = false; } enc_error(e, c, b, em); continue; }
-            if (!header) {
-                Buf nb = {0};
-                buf_put(&nb, "\x1B$)C", 4);
-                buf_put(&nb, b->d, b->n);
-                free(b->d);
-                *b = nb;
-                header = true;
-            }
-            if (!so) { buf_c(b, 0x0E); so = true; }
-            buf_c(b, (int)(code >> 8 & 0x7F)); buf_c(b, (int)(code & 0x7F));
-        }
-        if (so) buf_c(b, 0x0F);
+    case K_HZ: case K_2022KR: {
+        StEnc st = {e, k.tab, 0, b, em, k.kind == K_HZ ? hz_put : kr_put};
+        if (k.kind == K_2022KR && n) buf_put(b, "\x1B$)C", 4);
+        for (size_t i = 0; i < n; i++) st.put(&st, cp[i]);
+        if (st.mode) { if (k.kind == K_HZ) buf_put(b, "~}", 2); else buf_c(b, 0x0F); }
         return;
     }
     }
