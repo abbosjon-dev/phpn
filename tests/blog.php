@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 /**
  * End-to-end test of examples/blog: builds the binary, migrates and seeds a temporary SQLite database, starts the
- * server on a free port and checks the site (comments and their moderation, search, the RSS and Atom feeds), the
- * admin (image uploads, autosave, two-factor authentication), the
+ * server on a free port and checks the site (comments and their moderation, search, the RSS and Atom feeds, tags,
+ * author pages, the sitemap, robots.txt, meta tags, Open Graph, JSON-LD, slug redirects), the admin (image uploads,
+ * autosave, two-factor authentication, the author profile and avatar), the
  * API, the RSS feed and the health check over HTTP; also the application key (APP_KEY: encrypted 2FA secrets, signed
  * session cookies, key rotation, no start in production without it).
  *
@@ -107,12 +108,12 @@ check('blog help', $code === 0 && has($out, 'serve', 'migrate', 'seed', 'user:cr
 check('unknown command: exit 1', $code === 1 && has($out, 'Unknown command'));
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate', $code === 0 && has($out, '001_create_users', '005_posts_full_text_search', '006_create_uploads', '007_create_drafts', '008_two_factor_auth',
-    '009_encrypt_totp_secrets', '010_upload_variants', '011_comment_moderation') && !str_contains($out, 'warning'), $out);
+    '009_encrypt_totp_secrets', '010_upload_variants', '011_comment_moderation', '012_author_profiles', '013_post_slug_history') && !str_contains($out, 'warning'), $out);
 $fts = str_contains($out, 'FTS5');
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate again: nothing to do', $code === 0 && has($out, 'Nothing to migrate'), $out);
 [$code, $out] = blog($bin, $env, 'migrate:status');
-check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 11, $out);
+check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 13, $out);
 [$code, $out] = blog($bin, $env, 'seed');
 check('seed', $code === 0 && has($out, 'Seeded 13 posts', $adminEmail) && !str_contains($out, $adminPassword), $out);
 [$code, $out] = blog($bin, $env, 'seed');
@@ -1036,6 +1037,372 @@ foreach ([...$extra, $evilSlug] as $slug) {
     http('DELETE', "/api/posts/$slug", null, ['Authorization' => "Bearer $apiToken"]);
 }
 
+// ---- authors, tags and SEO: robots.txt, sitemap, canonical links, meta tags, Open Graph, JSON-LD, slug redirects
+/**
+ * The <head> of a page, parsed with DOMDocument: meta name/property => contents, link rel => hrefs, the JSON-LD
+ * blocks (json_decode()d; null for invalid JSON) and the raw text.
+ * @return array{meta: array<string, list<string>>, links: array<string, list<string>>, ld: list<mixed>, raw: string, title: string}
+ */
+function head_of(string $html): array
+{
+    $raw = preg_match('~<head>(.*?)</head>~s', $html, $m) ? $m[1] : '';
+    $prev = libxml_use_internal_errors(true);
+    $doc = new DOMDocument();
+    $doc->loadHTML('<?xml encoding="utf-8"?><html><head>' . $raw . '</head><body></body></html>', LIBXML_NONET);
+    libxml_clear_errors();
+    libxml_use_internal_errors($prev);
+    $out = ['meta' => [], 'links' => [], 'ld' => [], 'raw' => $raw, 'title' => (string)$doc->getElementsByTagName('title')->item(0)?->textContent];
+    foreach ($doc->getElementsByTagName('meta') as $el) {
+        $key = $el->getAttribute('name') ?: $el->getAttribute('property');
+        if ($key !== '') {
+            $out['meta'][$key][] = $el->getAttribute('content');
+        }
+    }
+    foreach ($doc->getElementsByTagName('link') as $el) {
+        $out['links'][$el->getAttribute('rel')][] = $el->getAttribute('href');
+    }
+    foreach ($doc->getElementsByTagName('script') as $el) {
+        if ($el->getAttribute('type') === 'application/ld+json') {
+            $out['ld'][] = json_decode($el->textContent, true);
+        }
+    }
+    return $out;
+}
+
+function meta_of(array $head, string $key): string
+{
+    return $head['meta'][$key][0] ?? '';
+}
+
+/** the sitemaps.org 0.9 schema (the parts the blog writes), to validate sitemaps with DOMDocument::schemaValidateSource() */
+const SITEMAP_XSD = <<<'XSD'
+<?xml version="1.0" encoding="UTF-8"?>
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="http://www.sitemaps.org/schemas/sitemap/0.9"
+  xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" elementFormDefault="qualified">
+  <xsd:simpleType name="loc"><xsd:restriction base="xsd:anyURI"><xsd:minLength value="12"/><xsd:maxLength value="2048"/></xsd:restriction></xsd:simpleType>
+  <xsd:simpleType name="lastmod"><xsd:union memberTypes="xsd:date xsd:dateTime"/></xsd:simpleType>
+  <xsd:element name="urlset"><xsd:complexType><xsd:sequence>
+    <xsd:element name="url" minOccurs="0" maxOccurs="50000"><xsd:complexType><xsd:sequence>
+      <xsd:element name="loc" type="loc"/><xsd:element name="lastmod" type="lastmod" minOccurs="0"/>
+    </xsd:sequence></xsd:complexType></xsd:element>
+  </xsd:sequence></xsd:complexType></xsd:element>
+  <xsd:element name="sitemapindex"><xsd:complexType><xsd:sequence>
+    <xsd:element name="sitemap" maxOccurs="50000"><xsd:complexType><xsd:sequence>
+      <xsd:element name="loc" type="loc"/><xsd:element name="lastmod" type="lastmod" minOccurs="0"/>
+    </xsd:sequence></xsd:complexType></xsd:element>
+  </xsd:sequence></xsd:complexType></xsd:element>
+</xsd:schema>
+XSD;
+
+/** a sitemap or sitemap index checked against SITEMAP_XSD: [the document or the errors, its <loc> => <lastmod>] */
+function sitemap_doc(string $xml): array
+{
+    $doc = xml_doc($xml);
+    if (!$doc instanceof DOMDocument) {
+        return [$doc, []];
+    }
+    $prev = libxml_use_internal_errors(true);
+    $valid = $doc->schemaValidateSource(SITEMAP_XSD);
+    $errors = implode('; ', array_map(static fn ($e) => trim($e->message), libxml_get_errors()));
+    libxml_clear_errors();
+    libxml_use_internal_errors($prev);
+    $locs = [];
+    foreach ($doc->getElementsByTagNameNS('http://www.sitemaps.org/schemas/sitemap/0.9', 'loc') as $loc) {
+        $locs[$loc->textContent] = (string)$loc->parentNode->getElementsByTagName('lastmod')->item(0)?->textContent;
+    }
+    return [$valid ? $doc : ($errors ?: 'invalid'), $locs];
+}
+
+$jar = [];
+$login();
+$token = csrf(http('GET', '/admin')['body']);
+$base = "http://127.0.0.1:$port";
+$w3c = '~^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$~';
+
+$r = http('GET', '/robots.txt', null, [], false);
+check('robots.txt: disallows /admin, names the sitemap (absolute URL)', $r['status'] === 200 && str_starts_with(header_of($r, 'content-type'), 'text/plain')
+    && has($r['body'], "User-agent: *\n", "Disallow: /admin\n", "Sitemap: $base/sitemap.xml\n"), $r['body']);
+
+$published = (int)$pdoT->query('SELECT COUNT(*) FROM posts WHERE published = 1')->fetchColumn();
+$tagCount = (int)$pdoT->query('SELECT COUNT(DISTINCT pt.tag_id) FROM post_tag pt JOIN posts p ON p.id = pt.post_id AND p.published = 1')->fetchColumn();
+$r = http('GET', '/sitemap.xml', null, [], false);
+[$sdoc, $locs] = sitemap_doc($r['body']);
+$lastmods = array_filter($locs, static fn (string $l): bool => preg_match($w3c, $l) === 1);
+check('sitemap.xml: valid sitemaps.org 0.9 XML (DOMDocument + schema): home, /tags, every tag, the author, every published post, each with <lastmod>',
+    $r['status'] === 200 && str_starts_with(header_of($r, 'content-type'), 'application/xml') && $sdoc instanceof DOMDocument
+    && $sdoc->documentElement->localName === 'urlset' && count($locs) === 2 + $tagCount + 1 + $published && count($lastmods) === count($locs)
+    && isset($locs["$base/"], $locs["$base/tags"], $locs["$base/tags/security"], $locs["$base/authors/admin"], $locs["$base/posts/writing-posts-in-markdown"])
+    && !isset($locs["$base/posts/ideas-for-the-next-posts"]) && !preg_grep('~^http://[^/]+/(admin|search|login)~', array_keys($locs)),
+    is_string($sdoc) ? $sdoc : json_encode([count($locs), $tagCount, $published]));
+$postMods = array_filter($locs, static fn (string $l): bool => str_contains($l, '/posts/'), ARRAY_FILTER_USE_KEY);
+check('sitemap.xml: <lastmod> is the post\'s last change; the home page\'s the newest post\'s; the author\'s the profile\'s when newer', ($locs["$base/posts/hello-world"] ?? '') === '2020-01-01T00:00:00Z'
+    && ($locs["$base/"] ?? '') === max($postMods) && ($locs["$base/authors/admin"] ?? '') > max($postMods), json_encode(array_slice($locs, 0, 5)));
+$lm = header_of($r, 'last-modified');
+check('sitemap.xml: Last-Modified; If-Modified-Since -> 304', $lm !== '' && http('GET', '/sitemap.xml', null, ['If-Modified-Since' => $lm], false)['status'] === 304);
+check('sitemap parts only exist for a sitemap index -> 404', http('GET', '/sitemap-1.xml', null, [], false)['status'] === 404);
+
+// tags: the index, pages with pagination, a feed per tag; slugs unique and stable
+$tagPosts = [];
+$api = static function (array $data) use ($auth): array {
+    $r = http('POST', '/api/posts', json_encode($data + ['published' => true]), $auth);
+    return json_decode($r['body'], true)['data'] ?? [];
+};
+for ($i = 1; $i <= 6; $i++) {
+    $tagPosts[] = $api(['title' => "Paging $i", 'body' => "Paging post $i.", 'tags' => ['Paging test', $i % 2 ? 'C' : 'C++']])['slug'] ?? '';
+}
+$tagPosts[] = $api(['title' => 'Sharp', 'body' => 'C sharp.', 'tags' => ['c#', 'c++']])['slug'] ?? '';
+$r = http('GET', '/tags', null, [], false);
+$h = head_of($r['body']);
+check('/tags: every tag with its number of posts, canonical', $r['status'] === 200 && has($r['body'], '<h1 class="page-title">Tags', 'href="/tags/paging-test">#Paging test</a>',
+    '<span class="count">6 posts</span>', 'href="/tags/security">#security</a>') && ($h['links']['canonical'][0] ?? '') === "$base/tags"
+    && meta_of($h, 'robots') === '', $r['body']);
+check('tag slugs: unique ("C" c, "C++" c-2, "c#" c-3) and stable ("c++" is the tag "C++")', has($r['body'], 'href="/tags/c">#C</a>', 'href="/tags/c-2">#C++</a>',
+    'href="/tags/c-3">#c#</a>') && substr_count($r['body'], 'href="/tags/c-2"') === 1 && str_contains(http('GET', '/tags/c-2')['body'], 'Sharp')
+    && (int)$pdoT->query("SELECT COUNT(*) FROM tags WHERE slug IN ('c', 'c-2', 'c-3', 'c-4')")->fetchColumn() === 3);
+$r = http('GET', '/tags/paging-test', null, [], false);
+$h = head_of($r['body']);
+$r2 = http('GET', '/tags/paging-test?page=2', null, [], false);
+check('tag page: 5 posts a page, a pager, canonical per page, its feed announced', $r['status'] === 200 && substr_count($r['body'], '<article class="card">') === 5
+    && has($r['body'], 'Page 1 of 2', 'href="/tags/paging-test?page=2"', 'href="/tags/paging-test/feed.xml"') && substr_count($r2['body'], '<article class="card">') === 1
+    && ($h['links']['canonical'][0] ?? '') === "$base/tags/paging-test" && (head_of($r2['body'])['links']['canonical'][0] ?? '') === "$base/tags/paging-test?page=2"
+    && in_array("$base/tags/paging-test/feed.xml", $h['links']['alternate'] ?? [], true) && meta_of($h, 'description') === '6 posts tagged “Paging test” on Test blog.');
+$r = http('GET', '/tags/paging-test/feed.xml', null, [], false);
+$d = xml_doc($r['body']);
+$fx = @simplexml_load_string($r['body']);
+$fx?->registerXPathNamespace('atom', 'http://www.w3.org/2005/Atom');
+check('tag feed: well-formed RSS of the tag\'s posts only, its own self link and title', $r['status'] === 200 && str_starts_with(header_of($r, 'content-type'), 'application/rss+xml')
+    && $d instanceof DOMDocument && $fx !== false && count($fx->channel->item) === 6 && (string)$fx->channel->title === 'Test blog · #Paging test'
+    && (string)($fx->xpath('//atom:link[@rel="self"]/@href')[0] ?? '') === "$base/tags/paging-test/feed.xml" && (string)$fx->channel->link === "$base/tags/paging-test"
+    && !str_contains($r['body'], 'Sharp'), is_string($d) ? $d : substr($r['body'], 0, 500));
+check('tag feed of an unknown tag: 404', http('GET', '/tags/nope/feed.xml', null, [], false)['status'] === 404);
+
+// a post with a hostile title and an uploaded image: meta tags escaped, og:image the image's large copy, JSON-LD
+$hostile = 'Evil "quotes" & \'apos\' <script>alert(1)</script></script><b>bold</b>';
+$photo = null;
+if (function_exists('imagecreatetruecolor')) {
+    $im = imagecreatetruecolor(1600, 900);
+    imagefilledrectangle($im, 0, 0, 1599, 899, imagecolorallocate($im, 30, 120, 200));
+    ob_start();
+    imagejpeg($im, null, 70);
+    [$mb, $mct] = multipart(['post' => 'new'], ['image' => ['cover.jpg', 'image/jpeg', (string)ob_get_clean()]]);
+    $photo = json_decode(http('POST', '/admin/uploads', $mb, ['Content-Type' => $mct, 'Accept' => 'application/json', 'X-CSRF-Token' => $token])['body'], true);
+}
+$photoUrl = $photo['url'] ?? '';
+$r = http('POST', '/admin/posts', ['_token' => $token, 'title' => $hostile, 'slug' => 'hostile', 'tags' => 'Paging test, <x>',
+    'body' => "First \"line\" with <i>markup</i> & **bold**.\n\n![cover]($photoUrl)\n\nMore text.", 'published' => '1']);
+$hostileId = (int)(preg_match('~/admin/posts/(\d+)/edit~', header_of($r, 'location'), $m) ? $m[1] : 0);
+$r = http('GET', '/posts/hostile', null, [], false);
+$h = head_of($r['body']);
+$ld = $h['ld'][0] ?? null;
+check('post page: <title>, description, og:* and twitter:* escaped (the hostile title round-trips, no markup gets out)', $r['status'] === 200
+    && $h['title'] === "$hostile · Test blog" && meta_of($h, 'og:title') === $hostile && meta_of($h, 'twitter:title') === $hostile
+    && meta_of($h, 'description') === 'First "line" with <i>markup</i> & bold.' && meta_of($h, 'og:description') === meta_of($h, 'description')
+    && !str_contains($h['raw'], '<script>alert') && !str_contains($h['raw'], '<b>bold') && !str_contains($h['raw'], '<i>markup')
+    && substr_count($h['raw'], '</script>') === 1 && has($h['raw'], '&lt;script&gt;alert(1)&lt;/script&gt;', '&quot;quotes&quot;'), $h['raw']);
+check('post page: canonical, og:type article, og:url, article:* times, author and tags, twitter card', ($h['links']['canonical'][0] ?? '') === "$base/posts/hostile"
+    && meta_of($h, 'og:url') === "$base/posts/hostile" && meta_of($h, 'og:type') === 'article' && meta_of($h, 'og:site_name') === 'Test blog'
+    && preg_match($w3c, meta_of($h, 'article:published_time')) === 1 && meta_of($h, 'article:author') === "$base/authors/admin"
+    && ($h['meta']['article:tag'] ?? []) === ['<x>', 'Paging test'] && meta_of($h, 'twitter:card') === 'summary_large_image' && meta_of($h, 'robots') === '', json_encode($h['meta']));
+$photoBase = substr(basename($photoUrl), 0, 32);
+check('og:image: the post\'s first image, its 1200 wide copy, absolute, with its size', $photo === null || (meta_of($h, 'og:image') === "$base/uploads/$photoBase-1200.jpg"
+    && meta_of($h, 'og:image:width') === '1200' && meta_of($h, 'og:image:height') === '675' && meta_of($h, 'twitter:image') === meta_of($h, 'og:image')
+    && http('GET', "/uploads/$photoBase-1200.jpg", null, [], false)['status'] === 200), json_encode($h['meta']));
+check('JSON-LD BlogPosting: valid JSON with the required fields, the title unchanged, "<" written as \\u003C', is_array($ld) && $ld['@context'] === 'https://schema.org'
+    && $ld['@type'] === 'BlogPosting' && $ld['headline'] === $hostile && $ld['url'] === "$base/posts/hostile" && $ld['mainEntityOfPage']['@id'] === "$base/posts/hostile"
+    && preg_match($w3c, $ld['datePublished'] ?? '') === 1 && preg_match($w3c, $ld['dateModified'] ?? '') === 1 && $ld['author'] === ['@type' => 'Person', 'name' => 'Admin', 'url' => "$base/authors/admin"]
+    && $ld['image'] === ($photo !== null ? "$base/uploads/$photoBase-1200.jpg" : "$base/og-image.png") && $ld['keywords'] === ['<x>', 'Paging test']
+    && $ld['description'] === meta_of($h, 'description') && ($ld['publisher']['name'] ?? '') === 'Test blog' && str_contains($h['raw'], '\u003Cscript\u003E'), json_encode($ld));
+$r = http('GET', '/posts/writing-posts-in-markdown', null, [], false);
+$h = head_of($r['body']);
+$og = http('GET', '/og-image.png', null, [], false);
+$ogSize = @getimagesizefromstring($og['body']);
+check('a post without images: the default og:image (/og-image.png, a 1200x630 PNG drawn with GD)', meta_of($h, 'og:image') === "$base/og-image.png"
+    && meta_of($h, 'og:image:width') === '1200' && ($h['ld'][0]['image'] ?? '') === "$base/og-image.png" && $og['status'] === 200
+    && header_of($og, 'content-type') === 'image/png' && $ogSize !== false && $ogSize[0] === 1200 && $ogSize[1] === 630
+    && http('GET', '/og-image.png', null, ['If-None-Match' => header_of($og, 'etag')], false)['status'] === 304);
+check('post page: the author\'s name links to the author page', has($r['body'], '· by <a rel="author" href="/authors/admin">Admin</a>'));
+
+// noindex: drafts, search, admin pages, login, errors; not public pages
+$noindex = static fn (string $path, bool $cookies = true): bool => meta_of(head_of(http('GET', $path, null, [], $cookies)['body']), 'robots') === 'noindex, nofollow';
+check('noindex on drafts (admin view), search, admin pages, login and 404 pages; not on public pages', $noindex('/posts/ideas-for-the-next-posts') && $noindex('/search?q=php', false)
+    && $noindex('/admin') && $noindex('/admin/profile') && $noindex('/admin/posts/new') && $noindex('/login', false) && $noindex('/posts/nope', false)
+    && !$noindex('/', false) && !$noindex('/posts/hostile', false) && !$noindex('/tags', false) && !$noindex('/authors/admin', false));
+check('no canonical link on search results and admin pages', !isset(head_of(http('GET', '/search?q=php', null, [], false)['body'])['links']['canonical'])
+    && !isset(head_of(http('GET', '/admin')['body'])['links']['canonical']));
+$h = head_of(http('GET', '/?page=2&lang=en', null, [], false)['body']);
+check('home: canonical without ?lang (page 2 keeps ?page=2), JSON-LD Blog', ($h['links']['canonical'][0] ?? '') === "$base/?page=2"
+    && ($h['ld'][0]['@type'] ?? '') === 'Blog' && ($h['ld'][0]['url'] ?? '') === "$base/");
+
+// slug changes: the old address answers 301 with the new one, without chains; live posts win over old addresses
+$r = http('POST', '/admin/posts', ['_token' => $token, 'title' => 'Moving post', 'body' => 'It moves.', 'published' => '1']);
+$movingId = (int)(preg_match('~/admin/posts/(\d+)/edit~', header_of($r, 'location'), $m) ? $m[1] : 0);
+http('POST', "/admin/posts/$movingId", ['_token' => $token, 'title' => 'Moving post', 'slug' => 'moved-post', 'body' => 'It moves.', 'published' => '1']);
+$r = http('GET', '/posts/moving-post', null, [], false);
+check('slug changed: /posts/<old> -> 301 to /posts/<new>', $r['status'] === 301 && header_of($r, 'location') === '/posts/moved-post'
+    && http('GET', '/posts/moved-post', null, [], false)['status'] === 200, json_encode($r['headers']));
+http('POST', "/admin/posts/$movingId", ['_token' => $token, 'title' => 'Moving post', 'slug' => 'moved-again', 'body' => 'It moves.', 'published' => '1']);
+$r1 = http('GET', '/posts/moving-post?lang=uz', null, [], false);
+$r2 = http('GET', '/posts/moved-post', null, [], false);
+check('changed again: every old slug -> 301 straight to the newest (no chain), the query kept', $r1['status'] === 301 && header_of($r1, 'location') === '/posts/moved-again?lang=uz'
+    && $r2['status'] === 301 && header_of($r2, 'location') === '/posts/moved-again'
+    && (int)$pdoT->query("SELECT COUNT(*) FROM post_slugs WHERE post_id = $movingId")->fetchColumn() === 2);
+[$sdoc, $locs] = sitemap_doc(http('GET', '/sitemap.xml', null, [], false)['body']);
+check('sitemap: only the current slug', $sdoc instanceof DOMDocument && isset($locs["$base/posts/moved-again"]) && !isset($locs["$base/posts/moving-post"]) && !isset($locs["$base/posts/moved-post"]));
+$r = http('PATCH', '/api/posts/moved-again', '{"slug": "moved-by-api"}', $auth);
+check('a slug changed through the API redirects too', $r['status'] === 200 && header_of(http('GET', '/posts/moved-again', null, [], false), 'location') === '/posts/moved-by-api'
+    && header_of(http('GET', '/posts/moving-post', null, [], false), 'location') === '/posts/moved-by-api');
+$r = http('POST', '/admin/posts', ['_token' => $token, 'title' => 'Takes the old address', 'slug' => 'moving-post', 'body' => 'Mine now.', 'published' => '1']);
+$takerId = (int)(preg_match('~/admin/posts/(\d+)/edit~', header_of($r, 'location'), $m) ? $m[1] : 0);
+$r = http('GET', '/posts/moving-post', null, [], false);
+check('a new post may take an old address: it is served, no redirect', $r['status'] === 200 && has($r['body'], 'Mine now.')
+    && header_of(http('GET', '/posts/moved-post', null, [], false), 'location') === '/posts/moved-by-api');
+http('POST', "/admin/posts/$movingId", ['_token' => $token, 'title' => 'Moving post', 'slug' => 'moved-by-api', 'body' => 'It moves.']);
+check('the old address of a draft: 404 for visitors, 301 for the admin', http('GET', '/posts/moved-post', null, [], false)['status'] === 404
+    && http('GET', '/posts/moved-post')['status'] === 301);
+check('unknown slug: still 404', http('GET', '/posts/never-existed', null, [], false)['status'] === 404);
+
+// author profiles: the public page, editing, avatars (square 64 and 256 pixel copies)
+$r = http('GET', '/authors/admin', null, [], false);
+$h = head_of($r['body']);
+$person = $h['ld'][0] ?? null;
+$adminPosts = (int)$pdoT->query("SELECT COUNT(*) FROM posts p JOIN users u ON u.id = p.user_id WHERE u.slug = 'admin' AND p.published = 1")->fetchColumn();
+check('author page: name, bio (Markdown), links, published posts with a pager, canonical, og:type profile', $r['status'] === 200
+    && has($r['body'], '<h1>Admin</h1>', 'Writes about <strong>compiling PHP</strong>', 'href="https://github.com/abbosjon-dev/phpn" rel="me nofollow noopener">github.com/abbosjon-dev/phpn</a>',
+        "$adminPosts posts", 'Page 1 of ' . (int)ceil($adminPosts / 5), 'href="/authors/admin?page=2"')
+    && !str_contains($r['body'], 'Ideas for the next posts') && ($h['links']['canonical'][0] ?? '') === "$base/authors/admin" && meta_of($h, 'og:type') === 'profile'
+    && str_starts_with(meta_of($h, 'description'), 'Writes about compiling PHP'), substr($r['body'], 0, 4000));
+check('author page: JSON-LD Person with name, url, description, sameAs', is_array($person) && $person['@type'] === 'Person' && $person['name'] === 'Admin'
+    && $person['url'] === "$base/authors/admin" && str_starts_with($person['description'] ?? '', 'Writes about compiling PHP')
+    && $person['sameAs'] === ['https://github.com/abbosjon-dev/phpn'] && !isset($person['image']), json_encode($person));
+check('author page 2; unknown author: 404', substr_count(http('GET', '/authors/admin?page=2', null, [], false)['body'], '<article class="card">') === min(5, $adminPosts - 5)
+    && http('GET', '/authors/nobody', null, [], false)['status'] === 404);
+$r = http('GET', '/admin/profile');
+check('admin: profile form (multipart, avatar field), linked from the posts page', $r['status'] === 200 && has($r['body'], 'action="/admin/profile" enctype="multipart/form-data"',
+    'name="avatar"', 'name="bio"', 'name="links"', 'value="admin"') && str_contains(http('GET', '/admin')['body'], 'href="/admin/profile"'));
+check('profile: POST without the CSRF token -> 419', http('POST', '/admin/profile', ['name' => 'X'])['status'] === 419);
+$profile = static function (array $fields, ?array $avatar = null) use (&$token): array {
+    [$b, $ct] = multipart($fields + ['_token' => $token], $avatar !== null ? ['avatar' => $avatar] : []);
+    return http('POST', '/admin/profile', $b, ['Content-Type' => $ct]);
+};
+$hostileBio = "I write **bold** things <script>alert(1)</script> and [a link](javascript:alert(1)) and [ok](https://example.com).";
+$fields = ['name' => 'Ada <Lovelace>', 'slug' => 'ada', 'bio' => $hostileBio, 'links' => "https://example.com/me\r\nhttps://github.com/ada"];
+$r = $profile(['links' => "javascript:alert(1)"] + $fields);
+check('profile: a link that is not http(s) -> 422, the input kept', $r['status'] === 422 && has($r['body'], 'Not a web address', 'javascript:alert(1)</textarea>', 'value="ada"'));
+$r = $profile(['links' => implode("\n", array_map(fn ($i) => "https://e$i.example", range(1, 6)))] + $fields);
+check('profile: at most 5 links', $r['status'] === 422 && has($r['body'], 'At most 5 links.'));
+$r = $profile(['name' => ''] + $fields);
+check('profile: the name is required', $r['status'] === 422 && has($r['body'], 'Display name is required.'));
+$r = $profile($fields, ['evil.svg', 'image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>']);
+check('profile: an SVG avatar is refused (422), nothing saved', $r['status'] === 422 && has($r['body'], 'Only JPEG, PNG, WebP and GIF images can be uploaded.')
+    && http('GET', '/authors/ada', null, [], false)['status'] === 404);
+$avatarOk = false;
+if (function_exists('imagecreatetruecolor')) {
+    // 600 x 400, red left of the middle third, green in it, blue right of it: the square copy keeps the green middle
+    $im = imagecreatetruecolor(600, 400);
+    imagefilledrectangle($im, 0, 0, 199, 399, imagecolorallocate($im, 220, 30, 30));
+    imagefilledrectangle($im, 200, 0, 399, 399, imagecolorallocate($im, 30, 180, 60));
+    imagefilledrectangle($im, 400, 0, 599, 399, imagecolorallocate($im, 30, 30, 220));
+    ob_start();
+    imagejpeg($im, null, 85);
+    $avatarJpeg = exif_jpeg((string)ob_get_clean(), [0x10F => [2, 'AvatarCam']]);
+    $r = $profile($fields, ['me.jpg', 'image/jpeg', $avatarJpeg]);
+    $avatar = (string)$pdoT->query("SELECT avatar FROM users WHERE slug = 'ada'")->fetchColumn();
+    $ab = substr($avatar, 0, 32);
+    $sizes = [];
+    foreach ([64, 256] as $s) {
+        $v = http('GET', "/uploads/$ab-$s.jpg", null, [], false);
+        $img = @imagecreatefromstring($v['body']);
+        $px = $img ? imagecolorsforindex($img, imagecolorat($img, intdiv($s, 2), intdiv($s, 2))) : [];
+        $edge = $img ? imagecolorsforindex($img, imagecolorat($img, 2, intdiv($s, 2))) : [];
+        $sizes[$s] = $v['status'] === 200 && header_of($v, 'content-type') === 'image/jpeg' && $img && imagesx($img) === $s && imagesy($img) === $s
+            && ($px['green'] ?? 0) > 140 && ($edge['red'] ?? 0) > 150 && !str_contains($v['body'], 'AvatarCam') && !str_contains($v['body'], 'Exif');
+    }
+    $avatarOk = $r['status'] === 303 && header_of($r, 'location') === '/admin/profile' && preg_match('~^[a-f0-9]{32}\.jpg$~', $avatar) === 1 && !in_array(false, $sizes, true)
+        && is_file("$uploads/$ab-64.jpg") && is_file("$uploads/$ab-256.jpg") && !is_file("$uploads/$avatar") && http('GET', "/uploads/$avatar", null, [], false)['status'] === 404;
+    check('avatar: square 64 and 256 pixel JPEG copies cut from the middle, without EXIF; the upload itself not kept', $avatarOk, json_encode([$r['status'], $avatar, $sizes]));
+}
+$r = http('GET', '/authors/ada', null, [], false);
+$h = head_of($r['body']);
+$person = $h['ld'][0] ?? null;
+check('profile saved: new address /authors/ada, the name escaped, the bio Markdown rendered with HTML as text and no javascript: link', $r['status'] === 200
+    && has($r['body'], '<h1>Ada &lt;Lovelace&gt;</h1>', 'I write <strong>bold</strong> things &lt;script&gt;alert(1)&lt;/script&gt;', 'href="https://example.com" rel="nofollow noopener">ok</a>',
+        'href="https://example.com/me" rel="me nofollow noopener"', 'href="https://github.com/ada" rel="me nofollow noopener"')
+    && !str_contains($r['body'], '<script>alert') && !str_contains($r['body'], 'href="javascript') && http('GET', '/authors/admin', null, [], false)['status'] === 404, substr($r['body'], 0, 5000));
+check('author page with an avatar: <img> of the 256 copy with srcset, og:image the avatar, twitter card "summary", JSON-LD image', !$avatarOk || (has($r['body'],
+    "<img class=\"avatar\" src=\"/uploads/$ab-256.jpg\" srcset=\"/uploads/$ab-64.jpg 64w, /uploads/$ab-256.jpg 256w\"")
+    && meta_of($h, 'og:image') === "$base/uploads/$ab-256.jpg" && meta_of($h, 'og:image:width') === '256' && meta_of($h, 'twitter:card') === 'summary'
+    && ($person['image'] ?? '') === "$base/uploads/$ab-256.jpg" && $person['name'] === 'Ada <Lovelace>' && $person['sameAs'] === ['https://example.com/me', 'https://github.com/ada']), json_encode($h['meta']));
+$r = http('GET', '/posts/hostile', null, [], false);
+check('posts link the renamed author; JSON-LD and article:author follow', has($r['body'], '<a rel="author" href="/authors/ada">Ada &lt;Lovelace&gt;</a>')
+    && (head_of($r['body'])['ld'][0]['author']['url'] ?? '') === "$base/authors/ada" && str_contains(http('GET', '/')['body'], 'href="/authors/ada">Ada &lt;Lovelace&gt;</a>'));
+[$code, $out] = blog($bin, $env + ['BLOG_PASSWORD' => 'another password'], 'user:create', 'second@example.com', 'Ada');
+$secondSlug = (string)$pdoT->query("SELECT slug FROM users WHERE email = 'second@example.com'")->fetchColumn();
+$r = $profile(['slug' => $secondSlug] + $fields);
+check('author slugs are unique: a new user "Ada" gets ada-2; taking it -> 422', $code === 0 && $secondSlug === 'ada-2' && $r['status'] === 422
+    && has($r['body'], 'This URL name is already used by another author.'), $out . $secondSlug);
+if ($avatarOk) {
+    $png = imagecreatetruecolor(300, 300);
+    imagealphablending($png, false);
+    imagefilledrectangle($png, 0, 0, 299, 299, imagecolorallocatealpha($png, 0, 0, 0, 127));
+    imagesavealpha($png, true);
+    ob_start();
+    imagepng($png);
+    $r = $profile($fields, ['me.png', 'image/png', (string)ob_get_clean()]);
+    $avatar2 = (string)$pdoT->query("SELECT avatar FROM users WHERE slug = 'ada'")->fetchColumn();
+    $v = http('GET', '/uploads/' . substr($avatar2, 0, 32) . '-64.png', null, [], false);
+    $img = @imagecreatefromstring($v['body']);
+    clearstatcache();
+    check('a new avatar (PNG, transparency kept) replaces the old one: its files are deleted', $r['status'] === 303 && str_ends_with($avatar2, '.png') && $avatar2 !== $avatar
+        && $img && imagesx($img) === 64 && imagecolorsforindex($img, imagecolorat($img, 5, 5))['alpha'] === 127
+        && !is_file("$uploads/$ab-64.jpg") && !is_file("$uploads/$ab-256.jpg") && http('GET', "/uploads/$ab-64.jpg", null, [], false)['status'] === 404);
+    $r = $profile(['remove_avatar' => '1'] + $fields);
+    clearstatcache();
+    check('remove the avatar: files and row gone, the initial shown instead', $r['status'] === 303 && $pdoT->query("SELECT avatar FROM users WHERE slug = 'ada'")->fetchColumn() === null
+        && glob("$uploads/" . substr($avatar2, 0, 32) . '*') === [] && str_contains(http('GET', '/authors/ada', null, [], false)['body'], '<span class="avatar initials" aria-hidden="true">A</span>'));
+}
+$r = $profile(['name' => 'Admin', 'slug' => '', 'bio' => '', 'links' => '']);
+check('profile: an empty URL name is made from the name again', $r['status'] === 303 && http('GET', '/authors/admin', null, [], false)['status'] === 200);
+
+// a large sitemap: more than 5000 addresses -> a sitemap index of parts of 5000
+$pdoT->beginTransaction();
+$ins = $pdoT->prepare("INSERT INTO posts (title, slug, body, published, published_at, created_at, updated_at) VALUES (?, ?, 'Bulk.', 1, ?, ?, ?)");
+for ($i = 1; $i <= 5100; $i++) {
+    $at = gmdate('Y-m-d H:i:s', 1700000000 + $i * 60);
+    $ins->execute(["Bulk $i", "bulk-$i", $at, $at, $at]);
+}
+$pdoT->commit();
+$r = http('GET', '/sitemap.xml', null, [], false);
+[$idx, $parts] = sitemap_doc($r['body']);
+$total = 0;
+$partsOk = [];
+foreach (array_keys($parts) as $n => $loc) {
+    [$pd, $pl] = sitemap_doc(http('GET', str_replace($base, '', $loc), null, [], false)['body']);
+    $partsOk[] = $pd instanceof DOMDocument && $pd->documentElement->localName === 'urlset' && count($pl) === ($n === 0 ? 5000 : count($pl)) && max($pl) === $parts[$loc];
+    $total += count($pl);
+}
+$expected = 2 + (int)$pdoT->query('SELECT COUNT(DISTINCT pt.tag_id) FROM post_tag pt JOIN posts p ON p.id = pt.post_id AND p.published = 1')->fetchColumn()
+    + (int)$pdoT->query('SELECT COUNT(DISTINCT user_id) FROM posts WHERE published = 1 AND user_id IS NOT NULL')->fetchColumn()
+    + (int)$pdoT->query('SELECT COUNT(*) FROM posts WHERE published = 1')->fetchColumn();
+check('more than 5000 addresses: /sitemap.xml is a valid <sitemapindex> of /sitemap-1.xml and -2.xml (valid, 5000 + the rest, <lastmod> the newest of each)',
+    $r['status'] === 200 && $idx instanceof DOMDocument && $idx->documentElement->localName === 'sitemapindex' && array_keys($parts) === ["$base/sitemap-1.xml", "$base/sitemap-2.xml"]
+    && !in_array(false, $partsOk, true) && $total === $expected && $total > 5100, is_string($idx) ? $idx : json_encode([$parts, $partsOk, $total, $expected]));
+check('sitemap parts out of range -> 404', http('GET', '/sitemap-3.xml', null, [], false)['status'] === 404 && http('GET', '/sitemap-0.xml', null, [], false)['status'] === 404
+    && http('GET', '/sitemap-01.xml', null, [], false)['status'] === 404 && http('GET', '/sitemap-x.xml', null, [], false)['status'] === 404);
+$pdoT->exec("DELETE FROM posts WHERE slug LIKE 'bulk-%'");
+[$sdoc] = sitemap_doc(http('GET', '/sitemap.xml', null, [], false)['body']);
+check('back under 5000: a <urlset> again', $sdoc instanceof DOMDocument && $sdoc->documentElement->localName === 'urlset' && http('GET', '/sitemap-1.xml', null, [], false)['status'] === 404);
+
+foreach ($tagPosts as $slug) {
+    http('DELETE', "/api/posts/$slug", null, $auth);
+}
+foreach ([$hostileId, $movingId, $takerId] as $pid) {
+    http('POST', "/admin/posts/$pid/delete", ['_token' => $token]);
+}
+check('test posts deleted: their tags and old slugs with them', (int)$pdoT->query("SELECT COUNT(*) FROM tags WHERE slug IN ('c', 'c-2', 'c-3', 'paging-test', 'x')")->fetchColumn() === 0
+    && (int)$pdoT->query('SELECT COUNT(*) FROM post_slugs')->fetchColumn() === 0 && http('GET', '/tags/paging-test', null, [], false)['status'] === 404);
+$logout();
+$jar = [];
+
 // ---- health, assets
 $r = http('GET', '/api/health');
 $j = json_decode($r['body'], true);
@@ -1080,6 +1447,18 @@ check('key rotation: secrets:reencrypt with APP_PREVIOUS_KEYS', $code === 0 && h
     && str_starts_with($enc2, 'v2:') && $enc2 !== $enc, $out);
 [$code, $out] = blog($bin, $rotEnv, 'secrets:reencrypt');
 check('... a second run has nothing to do', $code === 0 && has($out, '0 re-encrypted'), $out);
+// a database from before migration 012: every user gets a unique URL name for the author page
+$lpdo->exec('DROP INDEX users_slug');
+foreach (['slug', 'bio', 'links', 'avatar', 'updated_at'] as $col) {
+    $lpdo->exec("ALTER TABLE users DROP COLUMN $col");
+}
+$lpdo->exec('DROP TABLE post_slugs');
+$lpdo->exec("DELETE FROM migrations WHERE name IN ('012_author_profiles', '013_post_slug_history')");
+$lpdo->exec("INSERT INTO users (email, name, password_hash, created_at) VALUES ('ann@example.com', 'Admin', 'x', '2026-01-01 00:00:00'), ('zed@example.com', '', 'x', '2026-01-01 00:00:00')");
+[$code, $out] = blog($bin, $rotEnv, 'migrate');
+$slugs = $lpdo->query('SELECT email, slug FROM users ORDER BY id')->fetchAll(PDO::FETCH_KEY_PAIR);
+check('migrations 012 and 013 on an older database: unique author slugs from the names (or the e-mail)', $code === 0 && has($out, '012_author_profiles', '013_post_slug_history')
+    && $slugs === [$adminEmail => 'admin', 'ann@example.com' => 'admin-2', 'zed@example.com' => 'zed'], $out . json_encode($slugs));
 // this database also stands in for an SQLite without FTS5: no index, so search falls back to LIKE
 foreach (['DROP TRIGGER posts_ai', 'DROP TRIGGER posts_au', 'DROP TRIGGER posts_ad', 'DROP TABLE posts_fts'] as $sql) {
     $lpdo->exec($sql);
@@ -1119,7 +1498,7 @@ $server = null;
 if (($pg = $opt('pgsql')) !== null) {
     $u = parse_url($pg);
     $pdo = new PDO(sprintf('pgsql:host=%s;port=%d;dbname=%s', $u['host'], $u['port'] ?? 5432, ltrim($u['path'], '/')), $u['user'] ?? null, $u['pass'] ?? null);
-    $pdo->exec('DROP TABLE IF EXISTS uploads, drafts, recovery_codes, post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
+    $pdo->exec('DROP TABLE IF EXISTS post_slugs, uploads, drafts, recovery_codes, post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
     $pgEnv = ['DATABASE_URL' => $pg, 'COMMENT_MODERATION' => '0'] + $env;
     [$code, $out] = blog($bin, $pgEnv, 'migrate');
     check('PostgreSQL: migrate', $code === 0 && has($out, '005_posts_full_text_search', 'LIKE'), $out);
@@ -1154,7 +1533,7 @@ if (($pg = $opt('pgsql')) !== null) {
     proc_terminate($server);
     proc_close($server);
     $server = null;
-    $pdo->exec('DROP TABLE IF EXISTS uploads, drafts, recovery_codes, post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
+    $pdo->exec('DROP TABLE IF EXISTS post_slugs, uploads, drafts, recovery_codes, post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
 }
 
 echo "\n$pass passed, $fail failed\n";
