@@ -661,23 +661,31 @@ extern int phpn_line;
 /* before a __destruct check from generated code: the callee-saved registers that hold nothing the function still
  * needs are zeroed (the compiler saves the live ones around it), so that a stale copy of a dropped object in one of
  * them does not look like a reference to the conservative scan */
-#if defined(__x86_64__) && defined(_WIN32)
+#if defined(__x86_64__) && defined(_WIN32) && defined(PHPN_DTOR_PROGRAM)
 /* (Windows x64 also keeps xmm6-xmm15 across calls: a Value copied through one of them is cleared as well, and the
- * compiler saves a live one in the frame, where the scan sees it) */
+ * compiler saves a live one in the frame, where the scan sees it. Only in a program with destructors: the 160 bytes
+ * that every function with a check then saves would make deep recursion use up a generator's stack sooner) */
 #define PHPN_CLOBBER_SAVED() __asm__ volatile("xorl %%ebx, %%ebx\n\txorl %%esi, %%esi\n\txorl %%edi, %%edi\n\txorl %%r12d, %%r12d\n\t" \
     "xorl %%r13d, %%r13d\n\txorl %%r14d, %%r14d\n\txorl %%r15d, %%r15d\n\t" \
     "xorps %%xmm6, %%xmm6\n\txorps %%xmm7, %%xmm7\n\txorps %%xmm8, %%xmm8\n\txorps %%xmm9, %%xmm9\n\txorps %%xmm10, %%xmm10\n\t" \
     "xorps %%xmm11, %%xmm11\n\txorps %%xmm12, %%xmm12\n\txorps %%xmm13, %%xmm13\n\txorps %%xmm14, %%xmm14\n\txorps %%xmm15, %%xmm15" \
     ::: "rbx", "rsi", "rdi", "r12", "r13", "r14", "r15", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", \
     "xmm14", "xmm15", "memory")
+#elif defined(__x86_64__) && defined(_WIN32)
+#define PHPN_CLOBBER_SAVED() __asm__ volatile("xorl %%ebx, %%ebx\n\txorl %%esi, %%esi\n\txorl %%edi, %%edi\n\txorl %%r12d, %%r12d\n\t" \
+    "xorl %%r13d, %%r13d\n\txorl %%r14d, %%r14d\n\txorl %%r15d, %%r15d" ::: "rbx", "rsi", "rdi", "r12", "r13", "r14", "r15", "memory")
 #elif defined(__x86_64__)
 #define PHPN_CLOBBER_SAVED() __asm__ volatile("xorl %%ebx, %%ebx\n\txorl %%r12d, %%r12d\n\txorl %%r13d, %%r13d\n\t" \
     "xorl %%r14d, %%r14d\n\txorl %%r15d, %%r15d" ::: "rbx", "r12", "r13", "r14", "r15", "memory")
-#elif defined(__aarch64__)
+#elif defined(__aarch64__) && defined(PHPN_DTOR_PROGRAM)
 #define PHPN_CLOBBER_SAVED() __asm__ volatile("mov x19, xzr\n\tmov x20, xzr\n\tmov x21, xzr\n\tmov x22, xzr\n\tmov x23, xzr\n\t" \
     "mov x24, xzr\n\tmov x25, xzr\n\tmov x26, xzr\n\tmov x27, xzr\n\tmov x28, xzr\n\t" \
     "fmov d8, xzr\n\tfmov d9, xzr\n\tfmov d10, xzr\n\tfmov d11, xzr\n\tfmov d12, xzr\n\tfmov d13, xzr\n\tfmov d14, xzr\n\tfmov d15, xzr" \
     ::: "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "memory")
+#elif defined(__aarch64__)
+#define PHPN_CLOBBER_SAVED() __asm__ volatile("mov x19, xzr\n\tmov x20, xzr\n\tmov x21, xzr\n\tmov x22, xzr\n\tmov x23, xzr\n\t" \
+    "mov x24, xzr\n\tmov x25, xzr\n\tmov x26, xzr\n\tmov x27, xzr\n\tmov x28, xzr" ::: "x19", "x20", "x21", "x22", "x23", \
+    "x24", "x25", "x26", "x27", "x28", "memory")
 #else
 #define PHPN_CLOBBER_SAVED() ((void)0)
 #endif
