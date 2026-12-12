@@ -4607,6 +4607,10 @@ final class CodeGen
         if ($outer->cls !== null) {
             $create = "phpn_closure_bound($cname, " . ($bindThis ? $outer->thisC : 'PHPN_NULL') . ', ' . ($outer->scopeExprC ?? "&{$outer->cls->cname}") . ', '
                 . ($outer->calledC ?? 'NULL') . ', ' . count($captures) . ', ' . $this->valueArray($capC) . ')';
+        } elseif ($outer->dynScope) {
+            // inside a closure created outside a class: inherits its $this and class scope once that one is bound
+            $create = "phpn_closure_bound($cname, " . ($bindThis ? 'self_->this_' : 'PHPN_NULL') . ', self_->scope, self_->called, '
+                . count($captures) . ', ' . $this->valueArray($capC) . ')';
         } elseif ($outer->thisC === 'phpn_scope_this(sc)') {
             // in a dynamically included file: bound to the includer's $this (when it has one) and class scope, as PHP
             // does for a closure in a method; the body finds them through the closure (dynScope below)
@@ -4626,7 +4630,7 @@ final class CodeGen
         if ($outer->cls !== null) {
             $this->scope->scopeExprC = 'self_->scope'; // Closure::bind($fn, $obj, Other::class) changes it
         }
-        if ($outer->cls === null && !$c->isStatic && !$c->isArrow) {
+        if ($outer->cls === null && !$c->isStatic) {
             // outside a class: $this and the class scope are those it gets from bindTo() / Closure::bind() / call()
             $this->scope->thisC = 'phpn_closure_this(self_)';
             $this->scope->dynScope = true;
