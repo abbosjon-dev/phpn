@@ -189,12 +189,25 @@ static inline PObj *phpn_lazy_full(PObj *o) { return __builtin_expect(o->lazy !=
 void phpn_lazy_gc_mark(bool (*marked)(void *), void (*mark)(void *));
 void phpn_lazy_gc_sweep(bool (*marked)(void *));
 
-/* the result of an expression statement is dropped (`$fail('msg');`, `Route::resource(...)->only(...);`, `new X;`):
- * PHP calls the object's __destruct right away when that was its last reference; a collection tells (gc.c) */
-void phpn_discard_slow(PObj *o);
+/* __destruct when the last reference goes (runtime/gc.c, "eager __destruct"). While objects of a class with a
+ * destructor declared by the program exist (phpn_eager_live), the places where a last reference may go report it:
+ * a dropped value (overwritten or unset variable, property or element; a discarded call result or `new X;`), a
+ * function return or an exception unwinding below phpn_dtor_watch. A check at the start of the next statement (or
+ * before the next output) finds out which of those objects nothing references any more and runs their destructors. */
+extern size_t phpn_eager_live;
+extern int phpn_dtor_watch;
+void phpn_dtor_drop_slow(Value old, bool strong);
+void phpn_dtor_scope_exit(int depth);
+void phpn_dtor_unwind(void);
+void phpn_discard_slow(Value v);
 void phpn_new_discard(PClass *c, int argc, Value *argv); /* `new X(...);` */
+/* old: the value a slot held before a write (strong: the slot was unset or set to null) */
+static inline void phpn_dtor_drop(Value old, bool strong) {
+    if (__builtin_expect((uint32_t)(old.t - T_ARRAY) <= T_OBJECT - T_ARRAY && phpn_eager_live != 0, 0)) phpn_dtor_drop_slow(old, strong);
+}
+/* the result of an expression statement is dropped (`$fail('msg');`, `Route::resource(...)->only(...);`) */
 static inline void phpn_discard(Value v) {
-    if (v.t == T_OBJECT && __builtin_expect((v.o->cls->flags & CLS_EAGER_DTOR) != 0, 0)) phpn_discard_slow(v.o);
+    if (__builtin_expect((uint32_t)(v.t - T_ARRAY) <= T_OBJECT - T_ARRAY && phpn_eager_live != 0, 0)) phpn_discard_slow(v);
 }
 
 /* inline caches of property slots and methods, one per access site in the generated code. They are polymorphic:
@@ -518,7 +531,11 @@ static inline int phpn_frame_push_obj(const PFnInfo *fi, int line, PObj *obj) {
     phpn_frames[d].obj = obj;
     return d;
 }
-static inline void phpn_frame_pop(int *d) { phpn_depth = *d; phpn_line = phpn_frames[*d].line; }
+static inline void phpn_frame_pop(int *d) {
+    phpn_depth = *d;
+    phpn_line = phpn_frames[*d].line;
+    if (__builtin_expect(*d < phpn_dtor_watch, 0)) phpn_dtor_scope_exit(*d); /* its locals may have held the last reference */
+}
 #define PHPN_FRAME(fi) int phpn_fr_ __attribute__((cleanup(phpn_frame_pop))) = phpn_frame_push(fi, phpn_line)
 #define PHPN_FRAME_OBJ(fi, o) int phpn_fr_ __attribute__((cleanup(phpn_frame_pop))) = phpn_frame_push_obj(fi, phpn_line, o)
 #define PHPN_FRAME_ARGS(c, v) (phpn_frames[phpn_fr_].argv = (v), phpn_frames[phpn_fr_].argc = (c))
@@ -577,6 +594,10 @@ void *phpn_realloc(void *p, size_t n);
 void phpn_free(void *p);
 void phpn_gc_init(void);
 void phpn_gc_add_root(void *p, size_t n);
+void phpn_gc_add_const_root(void *p, size_t n); /* literal constants (never hold an object) */
+void phpn_gc_add_global(Value *slot);           /* a global variable of the program (in symbol table order) */
+size_t phpn_gc_collect_cycles(void);            /* gc_collect_cycles(): the objects and arrays of the garbage cycles */
+size_t phpn_gc_collect_cycles_clean(void);      /* the same, called right after PHPN_CLOBBER_SAVED() */
 void phpn_gc_collect(void);
 void phpn_gc_shutdown(void);
 void phpn_gc_register_finalizer(PObj *o);
@@ -595,7 +616,36 @@ extern int phpn_line;
 #define PHPN_LOC_FILE(l) ((unsigned)(l) >> PHPN_LOC_SHIFT)
 #define PHPN_LOC_LINE(l) ((int)((unsigned)(l) & ((1u << PHPN_LOC_SHIFT) - 1)))
 /* at the start of every statement: line number and pending __destruct calls */
-#define PHPN_STMT(l) do { phpn_line = (l); if (__builtin_expect(phpn_dtor_pending, 0)) phpn_run_dtors(); } while (0)
+/* before a __destruct check from generated code: the callee-saved registers that hold nothing the function still
+ * needs are zeroed (the compiler saves the live ones around it), so that a stale copy of a dropped object in one of
+ * them does not look like a reference to the conservative scan */
+#if defined(__x86_64__) && defined(_WIN32)
+#define PHPN_CLOBBER_SAVED() __asm__ volatile("xorl %%ebx, %%ebx\n\txorl %%esi, %%esi\n\txorl %%edi, %%edi\n\txorl %%r12d, %%r12d\n\t" \
+    "xorl %%r13d, %%r13d\n\txorl %%r14d, %%r14d\n\txorl %%r15d, %%r15d" ::: "rbx", "rsi", "rdi", "r12", "r13", "r14", "r15", "memory")
+#elif defined(__x86_64__)
+#define PHPN_CLOBBER_SAVED() __asm__ volatile("xorl %%ebx, %%ebx\n\txorl %%r12d, %%r12d\n\txorl %%r13d, %%r13d\n\t" \
+    "xorl %%r14d, %%r14d\n\txorl %%r15d, %%r15d" ::: "rbx", "r12", "r13", "r14", "r15", "memory")
+#elif defined(__aarch64__)
+#define PHPN_CLOBBER_SAVED() __asm__ volatile("mov x19, xzr\n\tmov x20, xzr\n\tmov x21, xzr\n\tmov x22, xzr\n\tmov x23, xzr\n\t" \
+    "mov x24, xzr\n\tmov x25, xzr\n\tmov x26, xzr\n\tmov x27, xzr\n\tmov x28, xzr" ::: "x19", "x20", "x21", "x22", "x23", \
+    "x24", "x25", "x26", "x27", "x28", "memory")
+#else
+#define PHPN_CLOBBER_SAVED() ((void)0)
+#endif
+/* phpn_run_dtors() right after PHPN_CLOBBER_SAVED(): the caller keeps nothing in registers, so a __destruct check
+ * need not scan the registers nor the runtime's own frames below the caller */
+void phpn_run_dtors_clean(void);
+#define PHPN_DTOR_POINT() do { if (__builtin_expect(phpn_dtor_pending, 0)) { PHPN_CLOBBER_SAVED(); phpn_run_dtors_clean(); } } while (0)
+#define PHPN_STMT(l) do { phpn_line = (l); if (__builtin_expect(phpn_dtor_pending, 0)) { PHPN_CLOBBER_SAVED(); phpn_run_dtors_clean(); } } while (0)
+/* before output (echo, print, var_dump...): destructors due run first, as PHP ran them before the output started */
+static inline void phpn_dtor_point(void) { if (__builtin_expect(phpn_dtor_pending, 0)) phpn_run_dtors(); }
+void phpn_echo(Value v);
+static inline void phpn_echo_v(Value v) { if (__builtin_expect(phpn_dtor_pending, 0)) { PHPN_CLOBBER_SAVED(); phpn_run_dtors_clean(); } phpn_echo(v); }
+void phpn_write(const char *s, size_t n);
+static inline void phpn_echo_lit(const char *s, size_t n) {
+    if (__builtin_expect(phpn_dtor_pending, 0)) { PHPN_CLOBBER_SAVED(); phpn_run_dtors_clean(); }
+    phpn_write(s, n);
+}
 
 Value phpn_str(const char *s, size_t n);
 Value phpn_str_cstr(const char *s);
@@ -631,6 +681,10 @@ Value phpn_key_norm(Value k);
 /* literal builders */
 void phpn_lit_set(Value *arr, Value key, Value val);
 void phpn_lit_push(Value *arr, Value val);
+/* Result of an array literal: the temporary's stack slot is cleared (the store survives
+ * optimisation) so a stale copy does not keep the array alive for the conservative scan
+ * once the array itself is dropped; it matters for prompt __destruct of its elements. */
+static inline Value phpn_tmp_take(Value *t) { Value r = *t; t->p = NULL; __asm__ volatile("" : : "r"(t) : "memory"); return r; }
 void phpn_lit_set_k(Value *arr, Value key, uint64_t h, Value val);
 void phpn_lit_spread(Value *arr, Value src);
 void phpn_args_spread(Value *arr, Value src);
@@ -832,7 +886,9 @@ static inline Value phpn_gen_refarg(Value *p) {
 static inline void phpn_sep(Value *v) {
     if (v->t == T_ARRAY && v->a->rc > 1) { v->a->rc--; v->a = phpn_arr_dup(v->a); }
 }
+Value phpn_assign_drop(Value *dst, Value v);
 static inline Value phpn_assign(Value *dst, Value v) {
+    if (__builtin_expect((uint32_t)(dst->t - T_ARRAY) <= T_OBJECT - T_ARRAY && phpn_eager_live != 0, 0)) return phpn_assign_drop(dst, v);
     if (dst->t == T_ARRAY && dst->a->rc > 1) dst->a->rc--;
     *dst = v;
     return v;

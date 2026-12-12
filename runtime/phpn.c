@@ -633,6 +633,7 @@ bool phpn_arr_del(PArr *a, Value key) {
         if (!(key.t == T_INT && (uint64_t)key.i < a->used)) return false;
         if ((uint64_t)key.i == a->used - 1) { /* last element: stays packed */
             slot_drop(&a->e[key.i].val);
+            a->e[key.i].val = PHPN_NULL; /* no stale reference for the collector */
             a->used--;
             a->count--;
             return true;
@@ -642,6 +643,7 @@ bool phpn_arr_del(PArr *a, Value key) {
     PEntry *e = arr_find(a, key, key_hash(key));
     if (!e) return false;
     slot_drop(&e->val);
+    e->val = PHPN_NULL;
     e->key.t = T_UNDEF;
     a->count--;
     return true;
@@ -1297,7 +1299,23 @@ void phpn_unset_dim(Value *base, Value key) {
     if (base->t == T_OBJECT) { aa_call(*base, "offsetUnset", 1, &key); return; }
     if (base->t != T_ARRAY) return;
     phpn_sep(base);
-    phpn_arr_del(base->a, phpn_key_norm(key));
+    key = phpn_key_norm(key);
+    Value old = PHPN_NULL;
+    if (phpn_eager_live) {
+        Value *p = phpn_arr_lookup(base->a, key);
+        if (p) old = *p;
+    }
+    phpn_arr_del(base->a, key);
+    phpn_dtor_drop(old, true);
+}
+
+/* phpn_assign() over an array, object or closure while objects with __destruct exist: the old value is dropped */
+Value phpn_assign_drop(Value *dst, Value v) {
+    Value old = *dst;
+    if (old.t == T_ARRAY && old.a->rc > 1) old.a->rc--;
+    *dst = v;
+    phpn_dtor_drop_slow(old, v.t == T_NULL);
+    return v;
 }
 
 /* ================= conversions ================= */
@@ -2464,7 +2482,9 @@ Value phpn_closure_new(PCallFn fn, const char *name, int n, Value *caps) {
     c->scope = NULL;
     c->called = NULL;
     c->n = n;
-    for (int i = 0; i < n; i++) c->cap[i] = caps[i];
+    /* the captures move into the closure: the caller's array is a temporary (a compound literal in a frame that
+     * lives on), whose stale copy would keep a captured object alive for the conservative scan (__destruct) */
+    for (int i = 0; i < n; i++) { c->cap[i] = caps[i]; ((volatile Value *)caps)[i].p = NULL; }
     Value v;
     v.t = T_CLOSURE;
     v.len = 0;
@@ -2661,6 +2681,7 @@ void phpn_bargc_fail(const char *fname, int argc, int min, int max) {
 /* ================= output ================= */
 
 void phpn_echo(Value v) {
+    phpn_dtor_point();
     if (v.t == T_STRING) { phpn_write(v.s->data, v.len); return; }
     if (v.t == T_INT) { char b[32]; phpn_write(b, phpn_fmt_int(b, v.i)); return; }
     Value s = phpn_to_str(v);

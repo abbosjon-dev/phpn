@@ -85,6 +85,7 @@ typedef struct Page {
      * allocation rotation, left writable for the next cycle */
     bool retired;
     size_t rotation;
+    uint32_t gbase;    /* __destruct classification: the index of its first garbage block */
     uint64_t alloc_bits[PAGE_SIZE / 16 / 64];
     uint64_t mark_bits[PAGE_SIZE / 16 / 64];
 } Page;
@@ -141,7 +142,7 @@ static size_t n_large, cap_large;
 
 static uintptr_t heap_lo = UINTPTR_MAX, heap_hi = 0;
 
-typedef struct { void *p; size_t n; } Root;
+typedef struct { void *p; size_t n; bool konst; /* literal constants: never an object */ } Root;
 static Root *roots;
 static size_t n_roots, cap_roots;
 
@@ -581,7 +582,12 @@ void phpn_gc_add_root(void *p, size_t n) {
         cap_roots = cap_roots ? cap_roots * 2 : 256;
         roots = xrealloc(roots, cap_roots * sizeof(Root));
     }
-    roots[n_roots++] = (Root){p, n};
+    roots[n_roots++] = (Root){p, n, false};
+}
+
+void phpn_gc_add_const_root(void *p, size_t n) {
+    phpn_gc_add_root(p, n);
+    roots[n_roots - 1].konst = true;
 }
 
 
@@ -918,14 +924,84 @@ NO_ASAN static void scan_between(char *lo, char *hi) {
     scan_range(lo, (size_t)(hi - lo));
 }
 
+/* scan_stack(): where the stack scan starts (NULL: here); a __destruct check from generated code starts at the
+ * frame of that code, and then the registers hold nothing of it (see clean_top) */
+static char *scan_from;
+
+/* objects kept out of the stack scan's sight (a candidate of a __destruct check must not look referenced because the
+ * checker holds it): the address with its bits flipped */
+#define HIDE(p) ((uintptr_t)(p) ^ (uintptr_t)0x5A5A5A5A5A5A5A5Aull)
+#define UNHIDE(h) ((PObj *)((h) ^ (uintptr_t)0x5A5A5A5A5A5A5A5Aull))
+
+/* A __destruct check at a statement boundary (scan_from set): the generated code holds no pointer into an array's
+ * entry table across statements, but its frame keeps stale ones that inlined array operations spilled (a slot an
+ * assignment wrote). Such words do not keep the objects of the table alive for the decision what to destruct;
+ * they are marked after it (deferred_entries), so the memory stays whatever they are. */
+enum { FIN_REGULAR, FIN_EAGER, FIN_CYCLES };
+static int fin_mode;          /* the kind of the collection that is running (see queue_finalizers) */
+static bool defer_entries;
+static uintptr_t *dent;
+static size_t n_dent, cap_dent;
+
+/* the objects destructed by the running __destruct pass (hidden): the frames above it do not reference them (the
+ * classification found no reference there), so a word there is a stale copy, which the check after a destructor
+ * (that finds what the object released) does not count either */
+#define MAX_DONE 256
+static uintptr_t done_h[MAX_DONE];
+static size_t n_done;
+
+/* a stack word that a __destruct check does not count (see above) */
+static bool stale_word(uintptr_t w) {
+    if (w < heap_lo || w >= heap_hi) return false;
+    uintptr_t start;
+    Page *pg = page_find(w);
+    if (pg) {
+        if (pg->kind == K_ENTRIES) return true;
+        size_t idx = block_index(pg, w);
+        if (idx >= pg->nblocks) return false;
+        start = (uintptr_t)(pg->base + idx * pg->size);
+    } else {
+        Large *l = large_find(w);
+        if (!l) return false;
+        if (l->kind == K_ENTRIES) return true;
+        start = (uintptr_t)l->start;
+    }
+    for (size_t i = 0; i < n_done; i++)
+        if (done_h[i] == HIDE(start)) return true;
+    return false;
+}
+
+NO_ASAN static void scan_stack_between(char *lo, char *hi) {
+    if (!defer_entries) { scan_between(lo, hi); return; }
+    if (lo > hi) { char *t = lo; lo = hi; hi = t; }
+    uintptr_t a = ((uintptr_t)lo + 7) & ~(uintptr_t)7;
+    for (; a + sizeof(uintptr_t) <= (uintptr_t)hi; a += sizeof(uintptr_t)) {
+        uintptr_t w = *(uintptr_t *)a;
+        if (!stale_word(w)) { mark_word(w); continue; }
+        if (n_dent == cap_dent) { cap_dent = cap_dent ? cap_dent * 2 : 64; dent = xrealloc(dent, cap_dent * sizeof(uintptr_t)); }
+        dent[n_dent++] = w;
+    }
+}
+
+static void mark_deferred_entries(void) {
+    for (size_t i = 0; i < n_dent; i++) mark_word(dent[i]);
+    n_dent = 0;
+    drain();
+}
+
 /* current stack + the chain of callers that resumed generators */
 NO_ASAN __attribute__((noinline)) static void scan_stack(void) {
     volatile char here;
+    char *lo = scan_from ? scan_from : (char *)&here;
+    defer_entries = scan_from && fin_mode == FIN_EAGER;
     PGen *g = phpn_cur_gen;
-    if (!g) { scan_between((char *)&here, (char *)stack_bottom); return; }
-    scan_between((char *)&here, g->stack_top);
-    for (; g; g = g->caller_gen)
-        scan_between((char *)g->caller_sp, g->caller_gen ? g->caller_gen->stack_top : (char *)stack_bottom);
+    if (!g) scan_stack_between(lo, (char *)stack_bottom);
+    else {
+        scan_stack_between(lo, g->stack_top);
+        for (; g; g = g->caller_gen)
+            scan_stack_between((char *)g->caller_sp, g->caller_gen ? g->caller_gen->stack_top : (char *)stack_bottom);
+    }
+    defer_entries = false;
 }
 
 #if defined(__EMSCRIPTEN__) && !defined(PHPN_WEB_JSPI)
@@ -1193,16 +1269,6 @@ static void record_pause(double t0, double t_mark, int kind) {
         fprintf(stderr, "[gc] pause %s %.3fms heap=%zuKB\n", kind == P_FULL ? "full" : kind == P_STEP ? "step" : kind == P_MINOR ? "minor" : "final", pause * 1e3, live_bytes >> 10);
 }
 
-/* phpn_discard(): objects with __destruct that a check found still referenced, kept hidden (not as pointers, so the
- * stack scan does not see them): a fluent method returning $this does not cost a collection each time */
-#define HIDE(p) ((uintptr_t)(p) ^ (uintptr_t)0x5A5A5A5A5A5A5A5Aull)
-static uintptr_t recent_alive[8];
-static unsigned recent_next;
-static void forget_alive(PObj *o) {
-    for (int k = 0; k < 8; k++)
-        if (recent_alive[k] == HIDE(o)) recent_alive[k] = 0;
-}
-
 /* the roots besides the registers: registered globals, objects queued for __destruct, the stack(s) */
 NO_ASAN static void mark_roots(void) {
     for (size_t i = 0; i < n_roots; i++) scan_range(roots[i].p, roots[i].n);
@@ -1221,20 +1287,327 @@ static bool lazy_marked(void *p) { return is_marked(p); }
 static void lazy_mark_one(void *p) { mark_word((uintptr_t)p); drain_serial(); }
 static void lazy_mark(void) { phpn_lazy_gc_mark(lazy_marked, lazy_mark_one); }
 
-/* "resurrect" garbage objects that have __destruct and queue them */
+/* ---------------- __destruct: which garbage objects are destructed now ----------------
+ * PHP destructs an object the moment its reference count drops to zero; objects in garbage cycles (and what only they
+ * reference) wait for the cycle collector. phpn has no reference counts, so after the marking it simulates them on
+ * the garbage: every garbage block is a node, a pointer from one garbage block to another an edge, and the garbage
+ * is peeled from the blocks nothing points to (Kahn's algorithm). A garbage object with __destruct that the peeling
+ * reaches had its last reference dropped ("free": destructed now); the peeling stops there, as PHP releases an
+ * object's properties only after its destructor (a check after the destructor finds what that released). A garbage
+ * object with __destruct that the peeling never reaches is held by a garbage cycle ("held"): a __destruct check
+ * keeps it until gc_collect_cycles(), the end of the program, or until 10000 of them pile up (PHP's automatic cycle
+ * collection: GC_THRESHOLD_DEFAULT roots) at a collection. */
+static size_t cycles_found;   /* FIN_CYCLES: objects and arrays freed as part of garbage cycles (gc_collect_cycles()) */
+static size_t queued_last;    /* objects the last classification queued for __destruct */
+/* the end of the program: the object a global variable held (hidden), and what became of it (0 referenced, 1 held
+ * by a garbage cycle, 2 released) */
+static uintptr_t probe_h;
+static int probe_state;
+#define HELD_LIMIT 10000
+
+/* __destruct checks (see "eager __destruct" below): candidates, in the order they were dropped or created */
+typedef struct { uintptr_t h; int cdepth; bool checked; } Cand;
+#define MAX_CAND 128
+static Cand cand[MAX_CAND];
+static size_t n_cand;
+static bool cand_overflow; /* candidates were lost: the next check is a full collection */
+static bool check_req;     /* a check runs at the next statement */
+static bool cascade_req;   /* a check runs after the next destructor (what it released) */
+static bool cascade_top;   /* the check runs right after a destructor: what it finds runs next (depth first) */
+static size_t pend_floor;  /* phpn_run_dtors(): the pending objects below this belong to an outer run */
+/* a check from generated code (phpn_run_dtors_clean()): the top of the runtime's frames below the PHP code's; the
+ * check scans neither them nor the registers (PHPN_CLOBBER_SAVED() left nothing of the PHP code there) */
+static char *clean_top;
+static int pend_owner = -1; /* ... started at this frame depth */
+
+static size_t cand_pos(PObj *o) {
+    uintptr_t h = HIDE(o);
+    for (size_t i = 0; i < n_cand; i++)
+        if (cand[i].h == h) return i;
+    return SIZE_MAX;
+}
+
+/* the dense index of a garbage block: pages get a base (Page.gbase), large blocks one each */
+static uint32_t *large_gbase;
+static size_t gtotal;
+
+static inline uint64_t page_dead(const Page *pg, uint32_t w) {
+    uint64_t pad = (w == pg->nwords - 1 && pg->nblocks % 64) ? ~0ULL << (pg->nblocks % 64) : 0;
+    return pg->alloc_bits[w] & ~(pg->mark_bits[w] | pad);
+}
+
+/* the garbage node a word points into, or -1 */
+NO_ASAN static inline int64_t gnode(uintptr_t w) {
+    if (w < heap_lo || w >= heap_hi) return -1;
+    Page *pg = page_find(w);
+    if (pg) {
+        if (pg->kind == K_ATOMIC) return -1;
+        size_t idx = block_index(pg, w);
+        if (idx >= pg->nblocks) return -1;
+        uint32_t wi = (uint32_t)(idx >> 6);
+        uint64_t bit = 1ULL << (idx & 63);
+        uint64_t d = page_dead(pg, wi);
+        if (!(d & bit)) return -1;
+        size_t n = pg->gbase;
+        for (uint32_t k = 0; k < wi; k++) n += (size_t)__builtin_popcountll(page_dead(pg, k));
+        return (int64_t)(n + (size_t)__builtin_popcountll(d & (bit - 1)));
+    }
+    Large *l = large_find(w);
+    if (!l || l->marked || l->kind == K_ATOMIC) return -1;
+    return large_gbase[l - larges];
+}
+
+/* the blocks of the garbage, in index order: f(index, start, size, kind) */
+#define FOR_GARBAGE(...) do { \
+        size_t gi_ = 0; \
+        for (size_t t_ = 0; t_ < n_pages; t_++) { \
+            Page *pg_ = all_pages[t_]; \
+            if (pg_->kind == K_ATOMIC) continue; \
+            for (uint32_t w_ = 0; w_ < pg_->nwords; w_++) \
+                for (uint64_t d_ = page_dead(pg_, w_); d_; d_ &= d_ - 1, gi_++) { \
+                    size_t g = gi_; \
+                    char *gp = pg_->base + ((size_t)w_ * 64 + (size_t)__builtin_ctzll(d_)) * pg_->size; \
+                    size_t gn = pg_->size; int gk = pg_->kind; (void)g; (void)gp; (void)gn; (void)gk; \
+                    __VA_ARGS__ \
+                } \
+        } \
+        for (size_t l_ = 0; l_ < n_large; l_++) { \
+            Large *lg_ = &larges[l_]; \
+            if (lg_->marked || lg_->kind == K_ATOMIC) continue; \
+            size_t g = gi_++; char *gp = lg_->start; size_t gn = lg_->size; int gk = lg_->kind; \
+            (void)g; (void)gp; (void)gn; (void)gk; \
+            __VA_ARGS__ \
+        } \
+    } while (0)
+
+/* the garbage nodes a block points to: f(child index) for each pointer */
+#define FOR_CHILDREN(P_, N_, K_, ...) do { \
+        if ((K_) == K_ENTRIES) { \
+            PEntry *e_ = (PEntry *)(P_), *ee_ = e_ + (N_) / sizeof(PEntry); \
+            for (; e_ < ee_; e_++) { \
+                int64_t c; \
+                if (e_->key.t == T_STRING && (c = gnode((uintptr_t)e_->key.s)) >= 0) { __VA_ARGS__ } \
+                if (e_->val.t >= T_STRING && (c = gnode((uintptr_t)e_->val.p)) >= 0) { __VA_ARGS__ } \
+            } \
+        } else { \
+            uintptr_t a_ = ((uintptr_t)(P_) + 7) & ~(uintptr_t)7, end_ = (uintptr_t)(P_) + (N_); \
+            for (; a_ + sizeof(uintptr_t) <= end_; a_ += sizeof(uintptr_t)) { \
+                int64_t c = gnode(*(uintptr_t *)a_); \
+                if (c >= 0) { __VA_ARGS__ } \
+            } \
+        } \
+    } while (0)
+
+/* the program's classes, sorted (a garbage block whose first word is one of them is an object, for the count of
+ * gc_collect_cycles()) */
+static PClass **cls_sorted;
+static size_t n_cls_sorted;
+static int cmp_ptr(const void *a, const void *b) {
+    uintptr_t x = *(const uintptr_t *)a, y = *(const uintptr_t *)b;
+    return x < y ? -1 : x > y;
+}
+static bool known_class(PClass *c) {
+    if (!cls_sorted) {
+        cls_sorted = xmalloc(sizeof(PClass *) * (size_t)(phpn_class_table_len + 1));
+        for (int i = 0; i < phpn_class_table_len; i++) cls_sorted[n_cls_sorted++] = phpn_class_table[i].cls;
+        qsort(cls_sorted, n_cls_sorted, sizeof(PClass *), cmp_ptr);
+    }
+    size_t lo = 0, hi = n_cls_sorted;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if ((uintptr_t)cls_sorted[mid] < (uintptr_t)c) lo = mid + 1; else hi = mid;
+    }
+    return lo < n_cls_sorted && cls_sorted[lo] == c;
+}
+/* what PHP's cycle collector counts: objects and arrays (not an object's table of dynamic properties) */
+NO_ASAN static int gc_node_type(char *p, size_t n, int kind) {
+    if (kind != K_SCAN || n < sizeof(PObj)) return 0;
+    if (known_class(*(PClass **)p)) return 1;
+    if (n >= sizeof(PArr)) {
+        PArr *a = (PArr *)p;
+        /* (an empty array is PHP's immutable empty array, not a value of the cycle) */
+        if (a->rc >= 0 && a->count > 0 && a->count <= a->used && a->used <= a->cap && a->cap > 0 && a->e) {
+            int k;
+            size_t bs = block_size(a->e, &k);
+            if (bs && k == K_ENTRIES && bs >= (size_t)a->cap * sizeof(PEntry)) return 2;
+        }
+    }
+    return 0;
+}
+
+static void pending_push(PObj *o, bool top) {
+    if (n_pending == cap_pending) { cap_pending = cap_pending ? cap_pending * 2 : 64; pending = xrealloc(pending, cap_pending * sizeof(PObj *)); }
+    if (top || n_pending == 0) { pending[n_pending++] = o; return; }
+    /* below the others (they were queued first), but above an outer run's floor */
+    size_t at = pend_floor < n_pending ? pend_floor : n_pending;
+    memmove(&pending[at + 1], &pending[at], (n_pending - at) * sizeof(PObj *));
+    pending[at] = o;
+    n_pending++;
+}
+
+static void fin_set_rebuild(void);
+static void cand_add(PObj *o, int cdepth);
+
+typedef struct { PObj *o; size_t key; } FinOrd;
+static int cmp_finord(const void *a, const void *b) {
+    size_t x = ((const FinOrd *)a)->key, y = ((const FinOrd *)b)->key;
+    return x < y ? -1 : x > y;
+}
+
+/* queue the garbage objects that have __destruct (see above); they and what they reference survive this collection */
 static void queue_finalizers(void) {
-    size_t j = 0;
+    queued_last = 0;
+    size_t ng = 0;
+    for (size_t i = 0; i < n_final; i++) ng += !is_marked(finalizable[i]);
+    if (probe_h && !is_marked(UNHIDE(probe_h)) && !ng) probe_state = 2; /* garbage that releases no destructor */
+    if (!ng && fin_mode != FIN_CYCLES) return;
+    /* the blocks of the current allocation runs that were not handed out yet are free (sweep() would free them):
+     * their stale contents must not look like references */
+    for (int c = 0; c < N_CLASSES; c++)
+        for (int k = 0; k < N_KINDS; k++) {
+            Run *r = &runs[c][k];
+            for (char *p = r->next; p && p < r->end; p += size_classes[c]) {
+                Page *pg = page_find((uintptr_t)p);
+                size_t idx = block_index(pg, (uintptr_t)p);
+                pg->alloc_bits[idx >> 6] &= ~(1ULL << (idx & 63));
+                pg->nfree++;
+                live_bytes -= pg->size;
+            }
+            r->next = r->end = NULL;
+        }
+    /* index the garbage */
+    gtotal = 0;
+    for (size_t t = 0; t < n_pages; t++) {
+        Page *pg = all_pages[t];
+        pg->gbase = (uint32_t)gtotal;
+        if (pg->kind == K_ATOMIC) continue;
+        for (uint32_t w = 0; w < pg->nwords; w++) gtotal += (size_t)__builtin_popcountll(page_dead(pg, w));
+    }
+    large_gbase = xrealloc(large_gbase, (n_large + 1) * sizeof(uint32_t));
+    for (size_t i = 0; i < n_large; i++) {
+        large_gbase[i] = (uint32_t)gtotal;
+        if (!larges[i].marked && larges[i].kind != K_ATOMIC) gtotal++;
+    }
+    uint32_t *indeg = calloc(gtotal + 1, sizeof(uint32_t));
+    uint8_t *st = calloc(gtotal + 1, 1); /* 1: has __destruct (finalizable), 2: freed (peeled) */
+    size_t *stack = xmalloc((gtotal + 1) * sizeof(size_t));
+    if (!indeg || !st) oom(gtotal * 5);
+    FOR_GARBAGE({ FOR_CHILDREN(gp, gn, gk, { indeg[c]++; }); });
+    for (size_t i = 0; i < n_final; i++) {
+        PObj *o = finalizable[i];
+        if (is_marked(o)) continue;
+        int64_t g = gnode((uintptr_t)o);
+        if (g >= 0) st[g] |= 1;
+    }
+    uint32_t *indeg2 = fin_mode == FIN_CYCLES ? xmalloc((gtotal + 1) * sizeof(uint32_t)) : NULL;
+    if (indeg2) memcpy(indeg2, indeg, gtotal * sizeof(uint32_t));
+    /* peel: a node nothing points to is freed, which releases what it points to (but not through an object with
+     * __destruct: its destructor runs first) */
+    size_t sp = 0;
+    for (size_t g = 0; g < gtotal; g++)
+        if (!indeg[g]) stack[sp++] = g;
+    /* the children of a node by index: find its block again (the garbage is walked in index order) */
+    char **gstart = xmalloc((gtotal + 1) * sizeof(char *));
+    FOR_GARBAGE({ gstart[g] = gp; });
+    while (sp) {
+        size_t g = stack[--sp];
+        st[g] |= 2;
+        if (st[g] & 1) continue;
+        int kind;
+        size_t n = block_size(gstart[g], &kind);
+        FOR_CHILDREN(gstart[g], n, kind, { if (!--indeg[c]) stack[sp++] = (size_t)c; });
+    }
+    if (indeg2) {
+        /* gc_collect_cycles(): what stays after peeling through the destructors as well is what PHP's collector
+         * frees (cycles and what only they reference) */
+        uint8_t *fr = calloc(gtotal + 1, 1);
+        sp = 0;
+        for (size_t g = 0; g < gtotal; g++)
+            if (!indeg2[g]) stack[sp++] = g;
+        while (sp) {
+            size_t g = stack[--sp];
+            fr[g] = 1;
+            int kind;
+            size_t n = block_size(gstart[g], &kind);
+            FOR_CHILDREN(gstart[g], n, kind, { if (!--indeg2[c]) stack[sp++] = (size_t)c; });
+        }
+        /* an object's dynamic properties table is not counted */
+        for (size_t g = 0; g < gtotal; g++)
+            if (!fr[g]) {
+                int kind;
+                size_t n = block_size(gstart[g], &kind);
+                if (gc_node_type(gstart[g], n, kind) == 1 && ((PObj *)gstart[g])->dyn) {
+                    int64_t d = gnode((uintptr_t)((PObj *)gstart[g])->dyn);
+                    if (d >= 0) fr[d] = 2;
+                }
+            }
+        for (size_t g = 0; g < gtotal; g++)
+            if (!fr[g]) {
+                int kind;
+                size_t n = block_size(gstart[g], &kind);
+                cycles_found += gc_node_type(gstart[g], n, kind) != 0;
+            }
+        free(fr);
+        free(indeg2);
+    }
+    if (probe_h && !is_marked(UNHIDE(probe_h))) {
+        int64_t g = gnode((uintptr_t)UNHIDE(probe_h));
+        probe_state = g >= 0 && (st[g] & 2) ? 2 : 1;
+    }
+    /* free ones: in the order the program dropped them (the check's candidates), then by creation */
+    FinOrd *fr = xmalloc((ng + 1) * sizeof(FinOrd)), *held = xmalloc((ng + 1) * sizeof(FinOrd));
+    size_t nfr = 0, nheld = 0, j = 0;
     for (size_t i = 0; i < n_final; i++) {
         PObj *o = finalizable[i];
         if (is_marked(o)) { finalizable[j++] = o; continue; }
-        if (n_pending == cap_pending) { cap_pending = cap_pending ? cap_pending * 2 : 64; pending = xrealloc(pending, cap_pending * sizeof(PObj *)); }
-        pending[n_pending++] = o;
-        forget_alive(o);
-        mark_word((uintptr_t)o);
+        int64_t g = gnode((uintptr_t)o);
+        if (g >= 0 && (st[g] & 2)) {
+            size_t p = cand_pos(o);
+            fr[nfr++] = (FinOrd){o, p != SIZE_MAX ? p : MAX_CAND + (size_t)o->id};
+        } else {
+            held[nheld++] = (FinOrd){o, (size_t)o->id};
+        }
+    }
+    qsort(fr, nfr, sizeof(FinOrd), cmp_finord);
+    qsort(held, nheld, sizeof(FinOrd), cmp_finord);
+    bool take_held = fin_mode == FIN_CYCLES || (fin_mode == FIN_REGULAR && nheld >= HELD_LIMIT);
+    size_t nq = nfr + (take_held ? nheld : 0);
+    FinOrd *q = xmalloc((nq + 1) * sizeof(FinOrd));
+    memcpy(q, fr, nfr * sizeof(FinOrd));
+    if (take_held) memcpy(q + nfr, held, nheld * sizeof(FinOrd));
+    /* queued last to first: the first is on top of the stack */
+    if (cascade_top) {
+        for (size_t i = nq; i-- > 0;) pending_push(q[i].o, true);
+    } else {
+        for (size_t i = 0; i < nq; i++) pending_push(q[i].o, false);
+    }
+    for (size_t i = 0; i < nq; i++) {
+        if (q[i].o->cls->flags & CLS_EAGER_DTOR) phpn_eager_live--;
+        mark_word((uintptr_t)q[i].o);
         drain();
-        phpn_dtor_pending = 1;
+    }
+    if (!take_held) {
+        for (size_t i = 0; i < nheld; i++) {
+            finalizable[j++] = held[i].o;
+            mark_word((uintptr_t)held[i].o);
+            drain();
+            /* those under a destructed object: a check after its destructor finds them */
+            if (nfr) cand_add(held[i].o, 1);
+        }
+        if (nfr && nheld) cascade_req = true;
     }
     n_final = j;
+    queued_last = nq;
+    if (probe_state == 1) { mark_word((uintptr_t)UNHIDE(probe_h)); drain(); } /* the variable gets it back */
+    if (nq) phpn_dtor_pending = 1;
+    fin_set_rebuild();
+    free(q);
+    free(fr);
+    free(held);
+    free(gstart);
+    free(stack);
+    free(st);
+    free(indeg);
 }
 
 /* the end of every collection (stop-the-world, or the final pause of an incremental one): marking from what is on
@@ -1250,6 +1623,7 @@ static void finish_collection(double t0, int kind) {
     scan_suspended_gens();
     lazy_mark();
     queue_finalizers();
+    mark_deferred_entries();
     lazy_mark();
     phpn_lazy_gc_sweep(lazy_marked);
 
@@ -1295,7 +1669,7 @@ static void collect_stw(void) {
     /* no setjmp here: wasm has no registers to spill (scan_wasm_locals covers the locals), and a function that
      * calls setjmp gets every call in its body routed through a JavaScript invoke_* trampoline — with drain()
      * inlined (-O2) that made marking, and so allocation-heavy programs, about 2x slower */
-    scan_wasm_locals();
+    if (!scan_from) scan_wasm_locals();
 #else
     jmp_buf regs; /* pointers held in registers get spilled to the stack */
     __builtin_unwind_init();
@@ -1304,7 +1678,7 @@ static void collect_stw(void) {
     clear_marks();
     mark_roots();
 #ifndef __EMSCRIPTEN__
-    scan_range((char *)regs, sizeof regs);
+    if (!scan_from) scan_range((char *)regs, sizeof regs);
 #endif
     finish_collection(t0, P_FULL);
     gc_running = false;
@@ -1628,7 +2002,7 @@ static void inc_finish(void) {
     setjmp(regs);
     acc_n = 0;
     mark_roots();
-    scan_range((char *)regs, sizeof regs);
+    if (!scan_from) scan_range((char *)regs, sizeof regs);
     for (size_t t = 0; t < n_pages; t++) {
         Page *pg = all_pages[t];
         unsigned m = grain_all & ~(unsigned)pg->prot;
@@ -1758,7 +2132,7 @@ static void collect_minor(void) {
     setjmp(regs);
     size_t before = last_live, heap = live_bytes;
     mark_roots();
-    scan_range((char *)regs, sizeof regs);
+    if (!scan_from) scan_range((char *)regs, sizeof regs);
     /* the remembered set: the old blocks in writable grains */
     for (size_t t = 0; t < n_pages; t++) {
         Page *pg = all_pages[t];
@@ -1773,6 +2147,7 @@ static void collect_minor(void) {
     scan_suspended_gens();
     lazy_mark();
     queue_finalizers();
+    mark_deferred_entries();
     lazy_mark();
     phpn_lazy_gc_sweep(lazy_marked);
     double t_mark = now_secs();
@@ -1965,53 +2340,425 @@ void phpn_gc_init(void) {
     phpn_gc_add_root(&phpn_retref, sizeof(void *));
 }
 
-/* ---------------- __destruct ---------------- */
+static int cmp_double(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
 
-/* zero the dead stack below the caller, where the frames of the calls that made and returned the object were: the
- * conservative stack scan must not find a stale copy of its address there */
+/* ---------------- eager __destruct ----------------
+ * PHP calls __destruct when the last reference to an object goes away. phpn has no reference counts, so the program
+ * reports the moments a last reference may have gone (only while objects of a class with a destructor declared by
+ * the program exist, phpn_eager_live): a variable, property or element that held an object or array is overwritten
+ * or unset (phpn_dtor_drop()), a function returns below the depth where such an object was made or dropped
+ * (phpn_frame_pop() against phpn_dtor_watch), an exception unwinds past it, a call result or `new` is discarded.
+ * The objects concerned are the candidates; at the start of the next statement (or before the next output) a check
+ * decides: a quick search from the stack and the globals that finds every candidate shows they are all still
+ * referenced; otherwise a full collection tells, and queue_finalizers() picks what PHP would destruct now.
+ * A candidate's cdepth: the returns of frames below it can still drop it (where it was made, or where the check last
+ * found it alive). Checks that keep finding nothing back off (futile_work), except for an unset or a null
+ * assignment, `new X;` and a dropped call result. */
+size_t phpn_eager_live;
+int phpn_dtor_watch;
+static size_t futile_work, futile_skip, futile_level;
+#define FUTILE_LIMIT ((size_t)4 << 20) /* words of futile checking before the checks back off */
+#define SEARCH_BUDGET ((size_t)1 << 20) /* words a quick search may scan */
+
+/* the finalizable objects as a set (is this object's destructor still to run?) */
+static PObj **fin_set;
+static size_t fin_set_cap;
+static inline size_t fin_slot(PObj *o) { return (size_t)(((uint64_t)(uintptr_t)o >> 4) * 0x9E3779B97F4A7C15ull >> 32) & (fin_set_cap - 1); }
+static void fin_set_put(PObj *o) {
+    size_t i = fin_slot(o);
+    while (fin_set[i]) i = (i + 1) & (fin_set_cap - 1);
+    fin_set[i] = o;
+}
+static void fin_set_rebuild(void) {
+    size_t cap = 64;
+    while (cap < n_final * 2 + 16) cap *= 2;
+    if (cap != fin_set_cap) { free(fin_set); fin_set = xmalloc(cap * sizeof(PObj *)); fin_set_cap = cap; }
+    memset(fin_set, 0, cap * sizeof(PObj *));
+    for (size_t i = 0; i < n_final; i++) fin_set_put(finalizable[i]);
+}
+static bool fin_has(PObj *o) {
+    if (!fin_set_cap) return false;
+    for (size_t i = fin_slot(o); fin_set[i]; i = (i + 1) & (fin_set_cap - 1))
+        if (fin_set[i] == o) return true;
+    return false;
+}
+
+static void watch_update(void) {
+    int w = 0;
+    for (size_t i = 0; i < n_cand; i++)
+        if (cand[i].cdepth > w) w = cand[i].cdepth;
+    phpn_dtor_watch = w;
+}
+
+static void cand_add(PObj *o, int cdepth) {
+    uintptr_t h = HIDE(o);
+    for (size_t i = 0; i < n_cand; i++)
+        if (cand[i].h == h) {
+            if (cdepth > cand[i].cdepth) cand[i].cdepth = cdepth;
+            cand[i].checked = false;
+            goto watch;
+        }
+    if (n_cand == MAX_CAND) {
+        /* full: the oldest candidate a check found alive goes (most likely held by the heap) */
+        size_t k = 0;
+        while (k < n_cand && !cand[k].checked) k++;
+        if (k == n_cand) { cand_overflow = true; return; }
+        memmove(&cand[k], &cand[k + 1], (n_cand - k - 1) * sizeof(Cand));
+        n_cand--;
+    }
+    cand[n_cand++] = (Cand){h, cdepth, false};
+watch:
+    if (cdepth > phpn_dtor_watch) phpn_dtor_watch = cdepth;
+}
+
+static void request_check(bool strong) {
+    if (!strong && futile_skip) { futile_skip--; return; }
+    check_req = true;
+    phpn_dtor_pending = 1;
+}
+
+void phpn_gc_register_finalizer(PObj *o) {
+    if (n_final == cap_final) { cap_final = cap_final ? cap_final * 2 : 64; finalizable = xrealloc(finalizable, cap_final * sizeof(PObj *)); }
+    finalizable[n_final++] = o;
+    if (n_final * 2 + 16 > fin_set_cap) fin_set_rebuild(); else fin_set_put(o);
+    if (o->cls->flags & CLS_EAGER_DTOR) {
+        phpn_eager_live++;
+        cand_add(o, phpn_depth + 1); /* passed to a call, the callee's return may drop it */
+    }
+}
+
+/* the objects with __destruct a dropped value may have held the last reference to: a bounded walk (arrays,
+ * properties, closures); false when it did not see everything */
+#define WALK_MAX 64
+NO_ASAN static bool walk_drop(Value v, int cdepth, void **seen, int *nseen, bool *found) {
+    void *p;
+    switch (v.t) {
+    case T_ARRAY: p = v.a; break;
+    case T_OBJECT: p = v.o; break;
+    case T_CLOSURE: p = v.c; break;
+    case T_REF: return walk_drop(*v.p, cdepth, seen, nseen, found);
+    default: return true;
+    }
+    if (!p) return true;
+    for (int i = 0; i < *nseen; i++)
+        if (seen[i] == p) return true;
+    if (*nseen == WALK_MAX) return false;
+    seen[(*nseen)++] = p;
+    if (v.t == T_OBJECT) {
+        PObj *o = v.o;
+        if (o->cls->flags & CLS_EAGER_DTOR && fin_has(o)) { cand_add(o, cdepth); *found = true; return true; }
+        if (o->cls == &cls_Generator || o->lazy) return false; /* holds what its own stack or record holds */
+        for (int i = 0; i < o->cls->n_props; i++)
+            if (o->props[i].t >= T_ARRAY && !walk_drop(o->props[i], cdepth, seen, nseen, found)) return false;
+        return !o->dyn || walk_drop(phpn_arr_value(o->dyn), cdepth, seen, nseen, found);
+    }
+    if (v.t == T_CLOSURE) {
+        PClosure *c = v.c;
+        if (c->this_.t >= T_ARRAY && !walk_drop(c->this_, cdepth, seen, nseen, found)) return false;
+        for (int i = 0; i < c->n; i++)
+            if (c->cap[i].t >= T_ARRAY && !walk_drop(c->cap[i], cdepth, seen, nseen, found)) return false;
+        return true;
+    }
+    PArr *a = v.a;
+    if (a->rc >= PHPN_RC_PINNED) return true; /* a constant array: no objects */
+    if (a->count > 256) return false;
+    for (uint32_t i = 0; i < a->used; i++) {
+        PEntry *e = &a->e[i];
+        if (e->key.t == T_UNDEF || e->val.t < T_ARRAY) continue;
+        if (!walk_drop(e->val, cdepth, seen, nseen, found)) return false;
+    }
+    return true;
+}
+
+void phpn_dtor_drop_slow(Value old, bool strong) {
+    if (gc_running) return;
+    void *seen[WALK_MAX];
+    int nseen = 0;
+    bool found = false;
+    if (!walk_drop(old, phpn_depth, seen, &nseen, &found)) cand_overflow = found = true;
+    if (found) request_check(strong);
+}
+
+void phpn_dtor_scope_exit(int depth) {
+    if (depth >= phpn_dtor_watch) return;
+    phpn_dtor_watch = depth;
+    if (n_cand || cand_overflow) request_check(false);
+}
+
+/* ---- the quick search: are all candidates still referenced? A breadth-first walk from the stack, then the
+ * globals, over the heap (conservatively, as the marking), with its own visited set; it gives up past
+ * SEARCH_BUDGET words. It can only prove that a candidate is referenced, never that it is not. */
+static uintptr_t *vis;
+static uint32_t *vis_stamp;
+static size_t vis_cap;
+static uint32_t vis_gen;
+static size_t vis_n; /* entries of the current generation */
+static Range *sq;
+static size_t sq_head, sq_n, sq_cap;
+static uintptr_t cand_tab[2 * MAX_CAND * 2]; /* open addressing: block start -> candidate index + 1 (packed) */
+static size_t srch_left, srch_work;
+static bool srch_found[MAX_CAND];
+static bool srch_skip_entries;
+#define CTAB_SIZE (sizeof cand_tab / sizeof cand_tab[0] / 2)
+
+static inline size_t ptr_hash(uintptr_t p) { return (size_t)(((uint64_t)p >> 4) * 0x9E3779B97F4A7C15ull >> 32); }
+
+static bool vis_insert(uintptr_t p) {
+    if (!vis_cap || (vis_n + 1) * 2 > vis_cap) {
+        /* grow (rehash the current generation) */
+        size_t cap = vis_cap ? vis_cap * 2 : 4096;
+        uintptr_t *nv = xmalloc(cap * sizeof(uintptr_t));
+        uint32_t *ns = calloc(cap, sizeof(uint32_t));
+        if (!ns) oom(cap * 4);
+        for (size_t i = 0; i < vis_cap; i++)
+            if (vis_stamp[i] == vis_gen) {
+                size_t k = ptr_hash(vis[i]) & (cap - 1);
+                while (ns[k]) k = (k + 1) & (cap - 1);
+                nv[k] = vis[i];
+                ns[k] = vis_gen;
+            }
+        free(vis);
+        free(vis_stamp);
+        vis = nv;
+        vis_stamp = ns;
+        vis_cap = cap;
+    }
+    size_t k = ptr_hash(p) & (vis_cap - 1);
+    while (vis_stamp[k] == vis_gen) {
+        if (vis[k] == p) return false;
+        k = (k + 1) & (vis_cap - 1);
+    }
+    vis[k] = p;
+    vis_stamp[k] = vis_gen;
+    vis_n++;
+    return true;
+}
+
+static bool vis_has(uintptr_t p) {
+    if (!vis_cap) return false;
+    for (size_t k = ptr_hash(p) & (vis_cap - 1); vis_stamp[k] == vis_gen; k = (k + 1) & (vis_cap - 1))
+        if (vis[k] == p) return true;
+    return false;
+}
+
+NO_ASAN static void srch_word(uintptr_t w) {
+    if (w < heap_lo || w >= heap_hi) return;
+    if (srch_skip_entries && stale_word(w)) return; /* (see defer_entries) */
+    char *start;
+    size_t size;
+    int kind;
+    Page *pg = page_find(w);
+    if (pg) {
+        size_t idx = block_index(pg, w);
+        if (idx >= pg->nblocks || !((pg->alloc_bits[idx >> 6] >> (idx & 63)) & 1)) return;
+        start = pg->base + idx * pg->size;
+        size = pg->size;
+        kind = pg->kind;
+    } else {
+        Large *l = large_find(w);
+        if (!l) return;
+        start = l->start;
+        size = l->size;
+        kind = l->kind;
+    }
+    if (kind == K_ATOMIC) return;
+    size_t k = ptr_hash((uintptr_t)start) % CTAB_SIZE;
+    for (; cand_tab[2 * k]; k = (k + 1) % CTAB_SIZE)
+        if (cand_tab[2 * k] == (uintptr_t)start) {
+            size_t ci = cand_tab[2 * k + 1] - 1;
+            if (!srch_found[ci]) { srch_found[ci] = true; srch_left--; }
+            break;
+        }
+    if (!vis_insert((uintptr_t)start)) return;
+    if (sq_head + sq_n == sq_cap) {
+        if (sq_head) { memmove(sq, sq + sq_head, sq_n * sizeof(Range)); sq_head = 0; }
+        else { sq_cap = sq_cap ? sq_cap * 2 : 1024; sq = xrealloc(sq, sq_cap * sizeof(Range)); }
+    }
+    sq[sq_head + sq_n++] = (Range){start, kind == K_ENTRIES ? size | ENTRIES_FLAG : size};
+}
+
+NO_ASAN static void srch_range(char *lo, char *hi) {
+    if (lo > hi) { char *t = lo; lo = hi; hi = t; }
+    uintptr_t a = ((uintptr_t)lo + 7) & ~(uintptr_t)7;
+    for (; a + sizeof(uintptr_t) <= (uintptr_t)hi && srch_left; a += sizeof(uintptr_t)) srch_word(*(uintptr_t *)a);
+    srch_work += (size_t)(hi - lo) / 8;
+}
+
+NO_ASAN static void srch_drain(void) {
+    while (sq_n && srch_left && srch_work < SEARCH_BUDGET) {
+        Range r = sq[sq_head++];
+        sq_n--;
+        size_t n = r.n & ~ENTRIES_FLAG;
+        if (r.n & ENTRIES_FLAG) {
+            PEntry *e = (PEntry *)r.p, *end = e + n / sizeof(PEntry);
+            for (; e < end && srch_left; e++) {
+                if (e->val.t >= T_ARRAY && e->val.t <= T_REF) srch_word((uintptr_t)e->val.p);
+            }
+            srch_work += n / 16;
+        } else {
+            srch_range(r.p, r.p + n);
+        }
+    }
+}
+
+#if defined(__EMSCRIPTEN__) && !defined(PHPN_WEB_JSPI)
+static void srch_cb(void *begin, void *end) { srch_range((char *)begin, (char *)end); }
+#endif
+
+/* true: every candidate was found referenced */
+NO_ASAN static __attribute__((noinline)) bool quick_search(void) {
+    vis_gen++;
+    if (!vis_gen) { vis_gen = 1; if (vis_stamp) memset(vis_stamp, 0, vis_cap * sizeof(uint32_t)); }
+    vis_n = 0;
+    sq_head = sq_n = 0;
+    srch_work = 0;
+    memset(cand_tab, 0, sizeof cand_tab);
+    for (size_t i = 0; i < n_cand; i++) {
+        srch_found[i] = false;
+        uintptr_t s = (uintptr_t)UNHIDE(cand[i].h);
+        size_t k = ptr_hash(s) % CTAB_SIZE;
+        while (cand_tab[2 * k]) k = (k + 1) % CTAB_SIZE;
+        cand_tab[2 * k] = s;
+        cand_tab[2 * k + 1] = i + 1;
+    }
+    srch_left = n_cand;
+#ifdef __EMSCRIPTEN__
+#ifndef PHPN_WEB_JSPI
+    extern const int phpn_web_spilled __attribute__((weak));
+    if (!&phpn_web_spilled) phpn_web_scan_registers(srch_cb);
+#endif
+#else
+    jmp_buf regs;
+    if (!clean_top) {
+        __builtin_unwind_init();
+        setjmp(regs);
+        srch_range((char *)regs, (char *)regs + sizeof regs);
+    }
+#endif
+    volatile char here;
+    char *lo = clean_top ? clean_top : (char *)&here;
+    PGen *g = phpn_cur_gen;
+    srch_skip_entries = clean_top != NULL;
+    if (!g) srch_range(lo, (char *)stack_bottom);
+    else {
+        srch_range(lo, g->stack_top);
+        for (; g; g = g->caller_gen)
+            srch_range((char *)g->caller_sp, g->caller_gen ? g->caller_gen->stack_top : (char *)stack_bottom);
+    }
+    srch_skip_entries = false;
+    srch_drain();
+    for (size_t i = 0; i < n_pending && srch_left; i++) srch_word((uintptr_t)pending[i]);
+    for (size_t i = 0; i < n_roots && srch_left; i++)
+        if (!roots[i].konst) srch_range(roots[i].p, (char *)roots[i].p + roots[i].n);
+    srch_drain();
+    /* the stacks of the suspended generators the search reached (as scan_suspended_gens()) */
+    if (srch_left && phpn_n_gens) {
+        bool *done = calloc(phpn_n_gens, 1);
+        size_t ng = phpn_n_gens;
+        for (bool changed = true; changed && srch_left && done && srch_work < SEARCH_BUDGET;) {
+            changed = false;
+            for (size_t i = 0; i < ng && i < phpn_n_gens && srch_left; i++) {
+                PGen *x = phpn_gens[i];
+                bool live = x->state == 1 || (x->state == 2 && x->step);
+                if (done[i] || !live || x->susp_gen || !vis_has((uintptr_t)x)) continue;
+                done[i] = true;
+                srch_range((char *)x->sp, x->stack_top);
+                srch_drain();
+                changed = true;
+            }
+        }
+        free(done);
+    }
+    return srch_left == 0;
+}
+
+/* zero the dead stack below the caller, where the frames of the calls that made and dropped the objects were: the
+ * conservative stack scan must not find stale copies of their addresses there */
 static __attribute__((noinline)) void clear_dead_stack(void) {
     volatile char pad[32768];
     memset((char *)pad, 0, sizeof pad);
     __asm__ volatile("" ::"r"(pad) : "memory");
 }
 
-/* is the object (hidden) garbage now? A full collection queues it for __destruct when nothing references it */
-static __attribute__((noinline)) bool discard_check(uintptr_t h) {
-    size_t i;
-    for (i = 0; i < n_final && HIDE(finalizable[i]) != h; i++) {}
-    if (i == n_final) return false; /* already destructed */
-    for (int k = 0; k < 8; k++)
-        if (recent_alive[k] == h) return false;
-    clear_dead_stack();
-    phpn_gc_collect();
-    for (i = 0; i < n_pending; i++)
-        if (HIDE(pending[i]) == h) return true;
-    recent_alive[recent_next++ & 7] = h;
-    return false;
+static void futile(size_t work) {
+    futile_work += work;
+    if (futile_work > FUTILE_LIMIT) {
+        futile_work = 0;
+        if (futile_level < 20) futile_level++;
+        futile_skip = (size_t)1 << futile_level;
+    }
 }
 
-static __attribute__((noinline)) uintptr_t new_hidden(PClass *c, int argc, Value *argv) {
+static __attribute__((noinline)) void dtor_check(void) {
+    check_req = false;
+    cascade_req = false;
+    if (gc_running || !stack_bottom) return;
+    if (!n_cand && !cand_overflow) return;
+    int depth = phpn_depth;
+    bool full = cand_overflow;
+    if (!full) {
+        size_t j = 0;
+        for (size_t i = 0; i < n_cand; i++)
+            if (fin_has(UNHIDE(cand[i].h))) cand[j++] = cand[i];
+        n_cand = j;
+        if (!n_cand) { watch_update(); return; }
+        clear_dead_stack();
+        if (quick_search()) {
+            /* all referenced: the returns below this depth may still drop them */
+            j = 0;
+            for (size_t i = 0; i < n_cand; i++) {
+                if (cand[i].cdepth > depth) cand[i].cdepth = depth;
+                cand[i].checked = true;
+                if (cand[i].cdepth > 0) cand[j++] = cand[i];
+            }
+            n_cand = j;
+            watch_update();
+            futile(srch_work);
+            return;
+        }
+    }
+    clear_dead_stack();
+    fin_mode = FIN_EAGER;
+    scan_from = clean_top;
+    phpn_gc_collect();
+    scan_from = NULL;
+    fin_mode = FIN_REGULAR;
+    cand_overflow = false;
+    size_t j = 0;
+    for (size_t i = 0; i < n_cand; i++) {
+        if (!fin_has(UNHIDE(cand[i].h))) continue;
+        if (cand[i].cdepth > depth) cand[i].cdepth = depth;
+        cand[i].checked = true;
+        if (cand[i].cdepth > 0 || cascade_req) cand[j++] = cand[i];
+    }
+    n_cand = j;
+    watch_update();
+    if (queued_last) { futile_work = 0; futile_skip = 0; futile_level = 0; }
+    else futile(live_bytes / 8 + 4096);
+}
+
+/* `new X(...);`: the object is made and dropped */
+static __attribute__((noinline)) PObj *new_obj(PClass *c, int argc, Value *argv) {
     Value o = phpn_new(c);
     if (c->ctor) c->ctor(o, c, argc, argv);
-    return HIDE(o.o);
+    return o.o;
 }
 
 void phpn_new_discard(PClass *c, int argc, Value *argv) {
-    uintptr_t h = new_hidden(c, argc, argv);
-    if (!(c->flags & CLS_EAGER_DTOR) || gc_disabled || gc_running || !stack_bottom) return;
-    if (discard_check(h)) phpn_run_dtors();
+    PObj *o = new_obj(c, argc, argv);
+    if (phpn_eager_live) phpn_discard_slow(phpn_obj_value(o));
 }
 
-void phpn_discard_slow(PObj *o) {
-    if (gc_disabled || gc_running || !stack_bottom) return;
-    uintptr_t h = HIDE(o);
-    o = NULL;
-    if (discard_check(h)) phpn_run_dtors();
-}
-
-void phpn_gc_register_finalizer(PObj *o) {
-    if (n_final == cap_final) { cap_final = cap_final ? cap_final * 2 : 64; finalizable = xrealloc(finalizable, cap_final * sizeof(PObj *)); }
-    finalizable[n_final++] = o;
+void phpn_discard_slow(Value v) {
+    if (gc_running) return;
+    void *seen[WALK_MAX];
+    int nseen = 0;
+    bool found = false;
+    if (!walk_drop(v, phpn_depth, seen, &nseen, &found)) cand_overflow = found = true;
+    if (found) request_check(true);
 }
 
 static void call_dtor(PObj *o) {
@@ -2020,24 +2767,164 @@ static void call_dtor(PObj *o) {
     if (m && m->fn) m->fn(phpn_obj_value(o), o->cls, 0, NULL);
 }
 
-void phpn_run_dtors(void) {
+static void run_dtors(char *top) {
+    size_t entry_done = n_done; /* a run inside a destructor keeps the outer run's */
+    bool entry_cascade = cascade_req; /* (the destructor that runs it is not done yet) */
+    cascade_req = false;
+    clean_top = top;
     phpn_dtor_pending = 0;
-    while (n_pending) {
-        /* call in creation order (by id) */
-        size_t best = 0;
-        for (size_t i = 1; i < n_pending; i++) if (pending[i]->id < pending[best]->id) best = i;
-        PObj *o = pending[best];
-        pending[best] = pending[--n_pending];
+    /* a run inside a destructor only runs what was queued since that destructor started; a run at a depth an
+     * earlier run had (it was left by an exception) owns everything */
+    if (pend_owner >= phpn_depth) { pend_floor = 0; pend_owner = -1; }
+    size_t floor = pend_floor < n_pending ? pend_floor : n_pending;
+    if (check_req) dtor_check();
+    while (n_pending > floor) {
+        PObj *o = pending[--n_pending];
+        size_t saved = pend_floor;
+        int saved_owner = pend_owner;
+        pend_floor = n_pending;
+        pend_owner = phpn_depth;
         call_dtor(o);
+        if (n_done < MAX_DONE) done_h[n_done++] = HIDE(o);
+        pend_floor = saved;
+        pend_owner = saved_owner;
+        clean_top = top;
+        if (check_req || cascade_req) {
+            cascade_top = true;
+            dtor_check();
+            cascade_top = false;
+        }
     }
+    clean_top = NULL;
+    n_done = entry_done;
+    cascade_req |= entry_cascade;
 }
 
-static int cmp_double(const void *a, const void *b) {
-    double x = *(const double *)a, y = *(const double *)b;
-    return x < y ? -1 : x > y;
+/* an exception: a run it leaves does not end normally (what it destructed is forgotten) */
+void phpn_dtor_unwind(void) { n_done = 0; }
+
+void phpn_run_dtors(void) { run_dtors(NULL); }
+
+/* from generated code after PHPN_CLOBBER_SAVED(): the caller's frame ends where this one's begins (its CFA) */
+__attribute__((noinline)) void phpn_run_dtors_clean(void) {
+#if defined(__EMSCRIPTEN__) || !(defined(__x86_64__) || defined(__aarch64__))
+    run_dtors(NULL);
+#else
+    run_dtors((char *)__builtin_dwarf_cfa());
+#endif
 }
 
-void phpn_gc_shutdown(void) {
+/* gc_collect_cycles(): a full collection that also destructs and frees garbage cycles; their objects and arrays.
+ * top: the frame of the generated code that called it (phpn_gc_collect_cycles_clean()), or NULL */
+static size_t collect_cycles(char *top) {
+    if (phpn_dtor_pending) run_dtors(top);
+    cycles_found = 0;
+    clear_dead_stack();
+    fin_mode = FIN_CYCLES;
+    scan_from = top;
+    phpn_gc_collect();
+    scan_from = NULL;
+    fin_mode = FIN_REGULAR;
+    size_t n = cycles_found;
+    if (n_pending) {
+        /* PHP frees the cycles after their destructors, in the same run: a collection that is not counted, so
+         * that the next gc_collect_cycles() does not count them again */
+        run_dtors(top);
+        clear_dead_stack();
+        scan_from = top;
+        phpn_gc_collect();
+        scan_from = NULL;
+    }
+    run_dtors(top);
+    return n;
+}
+
+size_t phpn_gc_collect_cycles(void) { return collect_cycles(NULL); }
+
+/* a direct call from generated code after PHPN_CLOBBER_SAVED() (see phpn_run_dtors_clean()) */
+__attribute__((noinline)) size_t phpn_gc_collect_cycles_clean(void) {
+#if defined(__EMSCRIPTEN__) || !(defined(__x86_64__) || defined(__aarch64__))
+    return collect_cycles(NULL);
+#else
+    return collect_cycles((char *)__builtin_dwarf_cfa());
+#endif
+}
+
+/* the program's global variables, in the order of PHP's symbol table: at the end, the objects they hold alone are
+ * destructed first, from the last variable to the first */
+static Value **globals;
+static size_t n_globals, cap_globals;
+void phpn_gc_add_global(Value *slot) {
+    phpn_gc_add_root(slot, sizeof(Value));
+    if (n_globals == cap_globals) { cap_globals = cap_globals ? cap_globals * 2 : 64; globals = xrealloc(globals, cap_globals * sizeof(Value *)); }
+    globals[n_globals++] = slot;
+}
+
+/* does the value reach an object whose destructor is still to run (or may it: false only when the walk saw all) */
+static bool reaches_dtor(Value v) {
+    void *seen[WALK_MAX];
+    int nseen = 0;
+    bool found = false;
+    size_t saved_n = n_cand;
+    bool saved_over = cand_overflow;
+    bool all = walk_drop(v, 0, seen, &nseen, &found);
+    n_cand = saved_n; /* (walk_drop adds candidates) */
+    cand_overflow = saved_over;
+    return found || !all;
+}
+
+/* PHP's shutdown_destructors(): a global variable holding an object no one else references releases it (its
+ * destructor, then what it referenced), from the last variable to the first, until a pass releases nothing */
+static __attribute__((noinline)) bool release_global(Value *slot, char *top) {
+    Value v = *slot;
+    if (v.t != T_OBJECT && v.t != T_CLOSURE) return false;
+    if (!reaches_dtor(v)) return false;
+    uintptr_t h = HIDE(v.p);
+    uint32_t t = v.t;
+    v = PHPN_NULL;
+    *slot = PHPN_NULL;
+    n_cand = 0;
+    cand_overflow = false;
+    /* released when the collection found it free: queued (it has a destructor) or peeled (it has none) */
+    probe_h = h;
+    probe_state = 0;
+    clear_dead_stack();
+    fin_mode = FIN_EAGER;
+    scan_from = top;
+    phpn_gc_collect();
+    scan_from = NULL;
+    fin_mode = FIN_REGULAR;
+    int state = probe_state;
+    probe_h = 0;
+    if (state == 2) { phpn_run_dtors(); return true; }
+    Value r;
+    r.t = t;
+    r.len = 0;
+    r.p = (Value *)(void *)UNHIDE(h);
+    *slot = r;
+    return false;
+}
+
+static int cmp_obj_id_desc(const void *a, const void *b) {
+    uint32_t x = (*(PObj *const *)a)->id, y = (*(PObj *const *)b)->id;
+    return x > y ? -1 : x < y;
+}
+
+__attribute__((noinline)) void phpn_gc_shutdown(void) {
+    static bool done;
+    if (done) return;
+    done = true;
+    /* the frames below this one's are dead script code (or, after exit(), the frames calling it): a variable is
+     * released when nothing above this frame and no root holds it (the callers' registers are saved below it) */
+#ifdef __EMSCRIPTEN__
+    /* the web: no frame address to start from, and the wasm locals are scanned conservatively; the script has
+     * ended (or exit() ends it), so the probes look at the roots and the heap only */
+    char *top = (char *)stack_bottom;
+#elif !(defined(__x86_64__) || defined(__aarch64__))
+    char *top = NULL;
+#else
+    char *top = (char *)__builtin_dwarf_cfa();
+#endif
     if (gc_stats_on()) {
         if (n_pauses) qsort(gc_pauses, n_pauses, sizeof(double), cmp_double);
         /* nearest rank: the smallest pause that at least p% of the pauses do not exceed */
@@ -2056,13 +2943,29 @@ void phpn_gc_shutdown(void) {
 #endif
     }
     phpn_run_dtors();
-    /* objects still alive at program exit — in reverse order like PHP (last created first) */
+    /* the global variables, last to first, while a pass releases something */
+    if (phpn_eager_live && stack_bottom && !gc_running) {
+        bool again = true;
+        while (again && phpn_eager_live) {
+            again = false;
+            for (size_t i = n_globals; i-- > 0;)
+                if (release_global(globals[i], top)) again = true;
+        }
+    }
+    phpn_run_dtors();
+    /* then every object whose destructor has not run, in creation order (PHP's zend_objects_store_call_destructors) */
+    n_cand = 0;
+    cand_overflow = false;
+    phpn_dtor_watch = 0;
     while (n_final) {
-        size_t best = 0;
-        for (size_t i = 1; i < n_final; i++) if (finalizable[i]->id > finalizable[best]->id) best = i;
-        PObj *o = finalizable[best];
-        finalizable[best] = finalizable[--n_final];
-        call_dtor(o);
+        /* queued together, the oldest on top (the pending stack keeps them from being collected) */
+        qsort(finalizable, n_final, sizeof(PObj *), cmp_obj_id_desc);
+        for (size_t i = 0; i < n_final; i++) {
+            if (finalizable[i]->cls->flags & CLS_EAGER_DTOR) phpn_eager_live--;
+            pending_push(finalizable[i], true);
+        }
+        n_final = 0;
+        fin_set_rebuild();
         phpn_run_dtors();
     }
 }

@@ -1029,7 +1029,9 @@ trait ClassGen
                         $call = "{$a['pre']}phpn_ctor_spread($o, &{$info->cname}, {$a['argc']}, {$a['argv']}); ";
                     }
                 }
-                return "({ $line Value $o = phpn_new(&{$info->cname}); $call$o; })";
+                // phpn_tmp_take(): the temporary outlives the constructor call in a stack slot of this frame, cleared
+                // after it (a stale copy would keep the object alive for the conservative scan of a __destruct check)
+                return "({ $line Value $o = phpn_new(&{$info->cname}); $call" . ($call !== '' ? "phpn_tmp_take(&$o); })" : "$o; })");
             }
             $clsExpr = $this->calledC($e);
         } else {
@@ -1053,10 +1055,10 @@ trait ClassGen
         }
         $a = $this->callArgs($args, [], $this->methodRefPos('__construct'), true);
         if ($a['n'] === null) {
-            return "({ $line PClass *$k = $clsExpr; Value $o = phpn_new($k); {$a['pre']}phpn_ctor_spread($o, $k, {$a['argc']}, {$a['argv']}); $o; })";
+            return "({ $line PClass *$k = $clsExpr; Value $o = phpn_new($k); {$a['pre']}phpn_ctor_spread($o, $k, {$a['argc']}, {$a['argv']}); phpn_tmp_take(&$o); })";
         }
         return "({ $line PClass *$k = $clsExpr; Value $o = phpn_new($k); {$a['pre']}"
-            . "if ({$k}->ctor) {$k}->ctor($o, $k, {$a['argc']}, {$a['argv']}); $o; })";
+            . "if ({$k}->ctor) {$k}->ctor($o, $k, {$a['argc']}, {$a['argv']}); phpn_tmp_take(&$o); })";
     }
 
     private function isThis(A\Expr $e): bool
@@ -1750,6 +1752,10 @@ trait ClassGen
         $this->emit("if (PHPN_SETJMP($tr.jb) == 0) {");
         $this->tryStack[] = ['pop' => "phpn_try_top = $tr.prev;", 'finally' => $t->finally, 'loops' => count($this->loops)];
         $this->body($t->body);
+        if ($this->programHasDestructor()) {
+            // a destructor that a statement of the block made due (a dropped temporary) runs inside the try, as in PHP
+            $this->emit('    PHPN_DTOR_POINT();');
+        }
         array_pop($this->tryStack);
         $this->emit("    phpn_try_top = $tr.prev;");
         $this->emit('} else {');

@@ -262,8 +262,14 @@ final class CodeGen
             if (isset($info['vars']['argc'])) {
                 $this->emit('g_' . self::mangle('argc') . ' = phpn_int(phpn_argv_value().a->count);');
             }
-            $this->inferMain($program);
-            $this->stmts($program);
+            // a program with destructors: each top-level statement is a function of its own (splitMainStmts());
+            // the main scope's variables stay C globals (no native locals of phpn_main() for typed ones)
+            if ($this->programHasDestructor() && !self::hasGoto($program)) {
+                $this->splitMainStmts($program);
+            } else {
+                $this->inferMain($program);
+                $this->stmts($program);
+            }
             return $this->out;
         });
 
@@ -1957,10 +1963,95 @@ final class CodeGen
     /* ======================= statements ======================= */
 
     /** @param A\Stmt[] $stmts */
+    /** the main scope's statements are compiled into one function each (splitMainStmts()) */
+    private bool $mainSplit = false;
+
+    /** a class of the program declares __destruct (CLS_EAGER_DTOR) */
+    private ?bool $hasDtor = null;
+
+    private function programHasDestructor(): bool
+    {
+        if ($this->hasDtor !== null) {
+            return $this->hasDtor;
+        }
+        $this->hasDtor = false;
+        foreach ($this->classes as $c) {
+            $d = $c->methods['__destruct'] ?? null;
+            if ($d && !$d['abstract'] && !str_starts_with((string)($this->files[$d['node']->fileIdx] ?? ''), dirname(__DIR__, 2) . '/lib/')) {
+                return $this->hasDtor = true;
+            }
+        }
+        return false;
+    }
+
+    /** @param A\Stmt[] $stmts */
+    private static function hasGoto(array $stmts): bool
+    {
+        $found = false;
+        $walk = function ($n) use (&$walk, &$found): void {
+            if ($found || $n instanceof A\FunctionDecl || $n instanceof A\ClassDecl || $n instanceof A\Closure) {
+                return;
+            }
+            if ($n instanceof A\Goto_ || $n instanceof A\Label) {
+                $found = true;
+                return;
+            }
+            if (is_array($n)) {
+                foreach ($n as $v) {
+                    $walk($v);
+                }
+            } elseif ($n instanceof A\Node) {
+                foreach (get_object_vars($n) as $v) {
+                    if (is_array($v) || $v instanceof A\Node) {
+                        $walk($v);
+                    }
+                }
+            }
+        };
+        $walk($stmts);
+        return $found;
+    }
+
+    /**
+     * The main scope of a program with destructors: each top-level statement is a function of its own, which
+     * phpn_main() calls (false: a `return` ended the script). The temporaries a statement leaves in its C frame
+     * (spilled object pointers, argument arrays) are gone when it returns, so the conservative stack scan of a
+     * __destruct check at the next statement does not see them (an object is destructed when the variable that
+     * held it is unset, as in PHP). The variables of the main scope are C globals, so nothing else changes.
+     *
+     * @param A\Stmt[] $program
+     */
+    private function splitMainStmts(array $program): void
+    {
+        $prelude = $this->out;
+        $calls = [];
+        $this->mainSplit = true;
+        foreach ($program as $s) {
+            $this->out = [];
+            $this->indent = 1;
+            $this->stmt($s);
+            if (!$this->out) {
+                continue;
+            }
+            $name = 'phpn_main_' . count($calls);
+            $this->protos[] = "static bool $name(void);";
+            $this->defs[] = "static __attribute__((noinline)) bool $name(void) {\n" . implode("\n", $this->out) . "\n    return true;\n}\n";
+            $calls[] = "    if (!$name()) return;";
+        }
+        $this->mainSplit = false;
+        $this->out = array_merge($prelude, $calls);
+    }
+
     private function stmts(array $stmts): void
     {
         foreach ($stmts as $s) {
             $this->stmt($s);
+        }
+        $last = $stmts ? $stmts[count($stmts) - 1] : null;
+        if (($last instanceof A\ExprStmt || $last instanceof A\Unset_) && $this->programHasDestructor()) {
+            // what the last statement of a block dropped is destructed before the block ends (the end of a function
+            // or of a fiber, a try block), as PHP frees a temporary at the end of its statement
+            $this->emit('PHPN_DTOR_POINT();');
         }
     }
 
@@ -2000,14 +2091,14 @@ final class CodeGen
             case $s instanceof A\Echo_:
                 foreach ($s->exprs as $e) {
                     if ($e instanceof A\StrLit) {
-                        $this->emit('phpn_write(' . $this->cStr($e->value) . ', ' . strlen($e->value) . ');');
+                        $this->emit('phpn_echo_lit(' . $this->cStr($e->value) . ', ' . strlen($e->value) . ');');
                     } else {
-                        $this->emit('phpn_echo(' . $this->expr($e) . ');');
+                        $this->emit('phpn_echo_v(' . $this->expr($e) . ');');
                     }
                 }
                 return;
             case $s instanceof A\InlineHtml:
-                $this->emit('phpn_write(' . $this->cStr($s->text) . ', ' . strlen($s->text) . ');');
+                $this->emit('phpn_echo_lit(' . $this->cStr($s->text) . ', ' . strlen($s->text) . ');');
                 return;
             case $s instanceof A\ExprStmt:
                 if (!$s->voidCast && ($w = $this->noDiscardMsg($s->expr)) !== null) {
@@ -2689,7 +2780,7 @@ final class CodeGen
                 $this->emit('(void)' . $this->expr($s->expr) . ';');
             }
             $this->unwindTry();
-            $this->emit('return;');
+            $this->emit($this->mainSplit ? 'return false;' : 'return;');
             return;
         }
         $e = $s->expr;
@@ -3303,7 +3394,7 @@ final class CodeGen
                     $kc = is_int($key) ? "phpn_int($key)" : $this->strConst($key);
                     $code .= "phpn_lit_set(&$t, $kc, " . $this->copyExpr($val) . '); ';
                 }
-                return $code . "$t; })";
+                return $code . "phpn_tmp_take(&$t); })";
             }
         }
         $t = $this->tmp();
@@ -3327,7 +3418,7 @@ final class CodeGen
                 $code .= "{ Value $k = " . $this->expr($item->key) . "; phpn_lit_set(&$t, $k, " . $this->copyExpr($item->value) . '); } ';
             }
         }
-        return $code . "$t; })";
+        return $code . "phpn_tmp_take(&$t); })";
     }
 
     /** Pointer to a writable location (Value*) */
@@ -3894,6 +3985,10 @@ final class CodeGen
         }
         if (in_array($lc, ['func_get_args', 'func_num_args', 'func_get_arg'], true) && !isset($this->functions[$lc])) {
             return $this->funcArgsCall($lc, $e);
+        }
+        if ($lc === 'gc_collect_cycles' && !isset($this->functions[$lc]) && !$e->args) {
+            // from a clean point: the stale slots below this frame and the registers do not keep a cycle alive
+            return '({ PHPN_CLOBBER_SAVED(); phpn_int((int64_t)phpn_gc_collect_cycles_clean()); })';
         }
         if ($lc === 'extract' && !isset($this->functions[$lc]) && count($e->args) >= 1 && count($e->args) <= 3
             && !array_filter($e->args, fn ($a) => $a->unpack || $a->name !== null)) {
@@ -4963,10 +5058,12 @@ final class CodeGen
             $src[] = '';
         }
         $src[] = 'static void phpn_register_roots(void) {';
-        $src[] = '    phpn_gc_add_root(K, sizeof K);';
-        $src[] = '    phpn_gc_add_root(CA, sizeof CA);';
+        $src[] = '    phpn_gc_add_const_root(K, sizeof K);';
+        $src[] = '    phpn_gc_add_const_root(CA, sizeof CA);';
         foreach (array_keys($this->globals) as $g) {
-            $src[] = '    phpn_gc_add_root(&g_' . self::mangle((string)$g) . ', sizeof(Value));';
+            // a global bound by reference (`global $x`, `&`) is a reference in PHP's symbol table: not released first
+            $src[] = isset($this->boxedGlobals[$g]) ? '    phpn_gc_add_root(&g_' . self::mangle((string)$g) . ', sizeof(Value));'
+                : '    phpn_gc_add_global(&g_' . self::mangle((string)$g) . ');';
         }
         foreach ($this->userConsts as $c) {
             $src[] = "    phpn_gc_add_root(&$c, sizeof(Value));";
