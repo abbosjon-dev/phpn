@@ -166,6 +166,12 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Fixed
 
+- `Phpn\Http\Server::listen(workers: N)` lost connections that arrived while it started: the supervisor's
+  SO_REUSEPORT socket was closed once the workers were forked, resetting the connections the kernel had already queued
+  on it. All the worker sockets are now opened before forking and each stays open in the worker that accepts from it.
+  The tests `27_http_ws` (a pid-derived port that could be taken or shared; now port 0) and `41_ws_server` (arrow
+  functions waited on a copy of `$log`, so every wait ran out its 5 s deadline and a slow first connection on a loaded
+  machine failed the run) are reliable.
 - `Phpn\Crypt` with a key generated into the database (no `APP_KEY`): when the raw key began or ended with a space,
   tab, newline or NUL byte (about one key in twenty), the encrypter trimmed it and used another key, so `v1.` payloads
   and values signed with `Security` did not verify.
