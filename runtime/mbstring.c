@@ -428,9 +428,10 @@ static void dec_db(int ti, int flags, const unsigned char *s, size_t n, Cps *o) 
             i++;
             continue;
         }
-        if ((flags & F_EUC3) && c == 0x8F && i + 2 < n) {
-            uint32_t v = db_lookup(t, 0x8F0000u | (uint32_t)s[i + 1] << 8 | s[i + 2]);
-            if (v != MB_BAD) { cps_push(o, v); i += 3; continue; }
+        if ((flags & F_EUC3) && c == 0x8F) { /* JIS X 0212: three bytes, good or bad; a truncated one ends the string */
+            if (i + 2 < n) { cps_push(o, db_lookup(t, 0x8F0000u | (uint32_t)s[i + 1] << 8 | s[i + 2])); i += 3; }
+            else { cps_push(o, MB_BAD); i = n; }
+            continue;
         }
         uint32_t v1 = db_lookup(t, c);
         if (i + 1 < n) {
@@ -439,8 +440,11 @@ static void dec_db(int ti, int flags, const unsigned char *s, size_t n, Cps *o) 
         }
         if (v1 != MB_BAD) { cps_push(o, v1); i++; continue; }
         cps_push(o, MB_BAD);
-        /* an invalid two-byte code: the trail byte goes with it unless it is ASCII */
-        i += (db_lead(t, c) && i + 1 < n && s[i + 1] >= 0x40 && s[i + 1] != 0x7F) ? 2 : 1;
+        /* an invalid two-byte code: whether the trail byte goes with it is the reference's (mb_badm/mb_badi) */
+        if (i + 1 < n && mb_badm[ti]) {
+            unsigned tr = s[i + 1];
+            i += (mb_badm[ti][mb_badi[ti][c - 0x80]][tr >> 3] >> (tr & 7) & 1) ? 2 : 1;
+        } else i += (db_lead(t, c) && i + 1 < n && s[i + 1] >= 0x40 && s[i + 1] != 0x7F) ? 2 : 1;
     }
 }
 
@@ -858,6 +862,9 @@ static void uu_dec(const unsigned char *s, size_t n, Buf *b) {
 }
 
 /* the whole conversion of a string (byte transforms included) */
+/* the conversion errors of mb_convert_encoding() so far (mb_get_info('illegal_chars')) */
+static int64_t mb_illegal_chars;
+
 static Value convert_str(Value s, int to, int from) {
     MbKind kt = mb_kinds[to], kf = mb_kinds[from];
     if (kf.flags & F_NOWCHAR) {
@@ -893,9 +900,12 @@ static Value convert_str(Value s, int to, int from) {
         return buf_value(&b);
     }
     Cps c = decode_v(s, from);
-    Value r = encode_v(c.a, c.n, to);
+    Buf b = {0};
+    ErrMode m = cur_err();
+    mb_encode_cps(to, c.a, c.n, &b, &m);
+    mb_illegal_chars += (int64_t)m.errors;
     free(c.a);
-    return r;
+    return buf_value(&b);
 }
 
 /* the string in the encoding, as code points (internal API for the functions below) */
@@ -1200,6 +1210,18 @@ PHPN_BUILTIN(mb_str_split) {
         for (size_t i = 0; i < s.len; i += (size_t)len) phpn_arr_push(r.a, phpn_str(s.s->data + i, s.len - i < (size_t)len ? s.len - i : (size_t)len));
         return r;
     }
+    if (mb_mblen[e]) { /* split the bytes by the lead-byte table, as PHP */
+        const uint8_t *t = mb_mblen[e];
+        const unsigned char *p = (const unsigned char *)s.s->data;
+        size_t i = 0;
+        while (i < s.len) {
+            size_t st = i;
+            for (int64_t q = 0; q < len && i < s.len; q++) i += t[p[i]];
+            if (i > s.len) i = s.len;
+            phpn_arr_push(r.a, phpn_str(s.s->data + st, i - st));
+        }
+        return r;
+    }
     Cps c = decode_v(s, e);
     for (size_t i = 0; i < c.n; i += (size_t)len) {
         size_t m = c.n - i < (size_t)len ? c.n - i : (size_t)len;
@@ -1319,48 +1341,91 @@ PHPN_BUILTIN(mb_lcfirst) { (void)self_; return first_fn(argc, argv, false, "mb_l
 
 /* ---- searching */
 
-static int64_t cps_find(const Cps *h, const Cps *nd, int64_t from, bool rev, int64_t limit) {
-    if (!rev) {
-        for (int64_t i = from; i + (int64_t)nd->n <= (int64_t)h->n; i++) {
-            size_t k = 0;
-            while (k < nd->n && h->a[i + (int64_t)k] == nd->a[k] && nd->a[k] != MB_BAD) k++;
-            if (k == nd->n) return i;
-        }
-        return -1;
-    }
-    for (int64_t i = limit; i >= from; i--) {
-        if (i < 0 || i + (int64_t)nd->n > (int64_t)h->n) continue;
-        size_t k = 0;
-        while (k < nd->n && h->a[i + (int64_t)k] == nd->a[k] && nd->a[k] != MB_BAD) k++;
-        if (k == nd->n) return i;
-    }
-    return -1;
-}
-
 static void fold_cps(Cps *c, int e) {
     Cps o = convert_case(c->a, c->n, 7, enc_turkish(e));
     free(c->a);
     *c = o;
 }
 
-/* mb_strpos & co: the position in code points, -1 not found */
+/* ---- searching, as PHP's mb_find_strpos(): UTF-8 strings are searched as bytes, other encodings (and the folded
+   strings of the case-insensitive variants) after a conversion to UTF-8 that marks each error with a 0xFF byte */
+
+static void badutf8_cps(const uint32_t *a, size_t n, Buf *b) {
+    for (size_t i = 0; i < n; i++) {
+        uint32_t c = a[i];
+        if (c == MB_BAD || c > 0x10FFFF) buf_c(b, 0xFF);
+        else put_utf8(b, c);
+    }
+}
+/* the string as searched: raw (UTF-8, unless `conv`) or converted; `fold`: simple case folding first */
+static Buf search_form(Value s, int e, bool fold, bool conv) {
+    Buf b = {0};
+    if (!fold && !conv && mb_kinds[e].kind == K_UTF8) { buf_put(&b, s.s->data, s.len); return b; }
+    Cps c = decode_v(s, e);
+    if (fold) fold_cps(&c, e);
+    badutf8_cps(c.a, c.n, &b);
+    free(c.a);
+    return b;
+}
+static int64_t u8_count(const unsigned char *p, size_t n) { /* mb_fast_strlen_utf8: the bytes that are not continuations */
+    int64_t r = 0;
+    for (size_t i = 0; i < n; i++) if ((signed char)p[i] >= -64) r++;
+    return r;
+}
+/* offset_to_pointer_utf8(): -1 for an offset outside the string */
+static int64_t u8_offset(const unsigned char *p, int64_t start, int64_t end, int64_t off) {
+    const uint8_t *t = mb_mblen[utf8_index()];
+    if (off < 0) {
+        int64_t pos = end;
+        while (off < 0) {
+            if (pos <= start) return -1;
+            unsigned char c = p[--pos];
+            if (c < 0x80 || (c & 0xC0) != 0x80) off++;
+        }
+        return pos;
+    }
+    int64_t pos = start;
+    while (off-- > 0) {
+        if (pos >= end) return -1;
+        pos += t ? t[p[pos]] : 1;
+    }
+    return pos > end ? end : pos;
+}
+static int64_t mem_find(const unsigned char *h, int64_t from, int64_t to, const unsigned char *nd, size_t nn) {
+    if (nn == 0) return from <= to ? from : -1;
+    for (int64_t i = from; i + (int64_t)nn <= to; i++) if (h[i] == nd[0] && memcmp(h + i, nd, nn) == 0) return i;
+    return -1;
+}
+static int64_t mem_rfind(const unsigned char *h, int64_t from, int64_t to, const unsigned char *nd, size_t nn) {
+    if (nn == 0) return to >= from ? to : -1;
+    for (int64_t i = to - (int64_t)nn; i >= from; i--) if (h[i] == nd[0] && memcmp(h + i, nd, nn) == 0) return i;
+    return -1;
+}
+/* the character position of the needle, -1 not found, -2 bad offset */
+static int64_t find_strpos(Buf *h, Buf *nd, int64_t off, bool rev) {
+    const unsigned char *hp = (const unsigned char *)h->d, *np = (const unsigned char *)nd->d;
+    int64_t hl = (int64_t)h->n;
+    int64_t op = u8_offset(hp, 0, hl, off);
+    if (op < 0) return -2;
+    if (hl < (int64_t)nd->n) return -1;
+    int64_t f;
+    if (!rev) f = mem_find(hp, op, hl, np, nd->n);
+    else if (off >= 0) f = mem_rfind(hp, op, hl, np, nd->n);
+    else {
+        int64_t nl = u8_count(np, nd->n);
+        int64_t q = u8_offset(hp, op, hl, nl);
+        if (q < 0) q = hl;
+        f = mem_rfind(hp, 0, q, np, nd->n);
+    }
+    return f < 0 ? -1 : u8_count(hp, (size_t)f);
+}
 static int64_t pos_impl(int argc, Value *argv, bool ci, bool rev, const char *fn) {
     int e = enc_arg(argc > 3 ? ARG(3) : PHPN_NULL, fn, 4, "encoding");
-    Cps h = decode_v(S(ARG(0)), e), nd = decode_v(S(ARG(1)), e);
-    if (ci) { fold_cps(&h, e); fold_cps(&nd, e); }
-    int64_t cnt = (int64_t)h.n, off = argc > 2 && ARG(2).t != T_NULL ? phpn_to_int(ARG(2)) : 0;
-    if (off > cnt || off < -cnt) { free(h.a); free(nd.a); phpn_throwf(&cls_ValueError, "%s(): Argument #3 ($offset) must be contained in argument #1 ($haystack)", fn); }
-    int64_t r;
-    if (!rev) {
-        if (off < 0) off += cnt;
-        r = cps_find(&h, &nd, off, false, 0);
-    } else {
-        int64_t from = off >= 0 ? off : 0, to = cnt - (int64_t)nd.n;
-        if (off < 0) { int64_t lim = cnt + off; if (-off >= (int64_t)nd.n) to = lim; else to = cnt - (int64_t)nd.n; }
-        if (off < 0 && -off < (int64_t)nd.n) to = cnt - (int64_t)nd.n;
-        r = cps_find(&h, &nd, from, true, to);
-    }
-    free(h.a); free(nd.a);
+    int64_t off = argc > 2 && ARG(2).t != T_NULL ? phpn_to_int(ARG(2)) : 0;
+    Buf h = search_form(S(ARG(0)), e, ci, false), nd = search_form(S(ARG(1)), e, ci, false);
+    int64_t r = find_strpos(&h, &nd, off, rev);
+    free(h.d); free(nd.d);
+    if (r == -2) phpn_throwf(&cls_ValueError, "%s(): Argument #3 ($offset) must be contained in argument #1 ($haystack)", fn);
     return r;
 }
 PHPN_BUILTIN(mb_strpos) { (void)self_; int64_t r = pos_impl(argc, argv, false, false, "mb_strpos"); return r < 0 ? FALSE_V : phpn_int(r); }
@@ -1370,21 +1435,14 @@ PHPN_BUILTIN(mb_strripos) { (void)self_; int64_t r = pos_impl(argc, argv, true, 
 
 static Value strstr_impl(int argc, Value *argv, bool ci, bool rev, const char *fn) {
     int e = enc_arg(argc > 3 ? ARG(3) : PHPN_NULL, fn, 4, "encoding");
-    Cps h = decode_v(S(ARG(0)), e), nd = decode_v(S(ARG(1)), e);
-    Cps hf = h, nf = nd;
-    if (ci) {
-        hf = convert_case(h.a, h.n, 7, enc_turkish(e));
-        nf = convert_case(nd.a, nd.n, 7, enc_turkish(e));
-    }
-    int64_t p = rev ? (nf.n == 0 && false ? -1 : cps_find(&hf, &nf, 0, true, (int64_t)hf.n - (int64_t)nf.n)) : cps_find(&hf, &nf, 0, false, 0);
-    if (rev && nf.n == 0) p = -1;
-    Value r;
-    if (p < 0) r = FALSE_V;
-    else if (argc > 2 && phpn_truthy(ARG(2))) r = encode_v(h.a, (size_t)p, e);
-    else r = encode_v(h.a + p, h.n - (size_t)p, e);
-    if (ci) { free(hf.a); free(nf.a); }
-    free(h.a); free(nd.a);
-    return r;
+    Buf h = search_form(S(ARG(0)), e, ci, false), nd = search_form(S(ARG(1)), e, ci, false);
+    int64_t n = find_strpos(&h, &nd, 0, rev);
+    free(h.d); free(nd.d);
+    if (n < 0) return FALSE_V;
+    Value enc = phpn_str_cstr(mb_names[e].name);
+    bool part = argc > 2 && phpn_truthy(ARG(2));
+    Value a[4] = {S(ARG(0)), phpn_int(part ? 0 : n), part ? phpn_int(n) : PHPN_NULL, enc};
+    return phpn_b_mb_substr(NULL, 4, a);
 }
 PHPN_BUILTIN(mb_strstr) { (void)self_; return strstr_impl(argc, argv, false, false, "mb_strstr"); }
 PHPN_BUILTIN(mb_stristr) { (void)self_; return strstr_impl(argc, argv, true, false, "mb_stristr"); }
@@ -1393,12 +1451,14 @@ PHPN_BUILTIN(mb_strrichr) { (void)self_; return strstr_impl(argc, argv, true, tr
 
 PHPN_BUILTIN(mb_substr_count) {
     (void)self_;
+    Value hs = S(ARG(0)), ns = S(ARG(1));
+    if (ns.len == 0) phpn_throwf(&cls_ValueError, "mb_substr_count(): Argument #2 ($needle) must not be empty");
     int e = enc_arg(argc > 2 ? ARG(2) : PHPN_NULL, "mb_substr_count", 3, "encoding");
-    Cps h = decode_v(S(ARG(0)), e), nd = decode_v(S(ARG(1)), e);
-    if (nd.n == 0) { free(h.a); free(nd.a); phpn_throwf(&cls_ValueError, "mb_substr_count(): Argument #2 ($needle) must not be empty"); }
+    Buf h = search_form(hs, e, false, true), nd = search_form(ns, e, false, true);
+    if (nd.n == 0) { free(h.d); free(nd.d); phpn_throwf(&cls_ValueError, "mb_substr_count(): Argument #2 ($needle) must not be empty"); }
     int64_t n = 0, p = 0;
-    while ((p = cps_find(&h, &nd, p, false, 0)) >= 0) { n++; p += (int64_t)nd.n; }
-    free(h.a); free(nd.a);
+    while ((p = mem_find((const unsigned char *)h.d, p, (int64_t)h.n, (const unsigned char *)nd.d, nd.n)) >= 0) { n++; p += (int64_t)nd.n; }
+    free(h.d); free(nd.d);
     return phpn_int(n);
 }
 
@@ -1556,13 +1616,39 @@ PHPN_BUILTIN(mb_strcut) {
     Value s = S(ARG(0));
     int e = enc_arg(argc > 3 ? ARG(3) : PHPN_NULL, "mb_strcut", 4, "encoding");
     int64_t len = (int64_t)s.len, from = phpn_to_int(ARG(1));
-    int64_t l = HAS(2) ? phpn_to_int(ARG(2)) : len;
+    int64_t l = HAS(2) && ARG(2).t != T_NULL ? phpn_to_int(ARG(2)) : len;
     if (from < 0) { from += len; if (from < 0) from = 0; }
-    if (from > len) return phpn_str("", 0);
     if (l < 0) { l = len - from + l; if (l < 0) l = 0; }
-    if (from + l > len) l = len - from;
+    if (from > len || l == 0) return phpn_str("", 0);
     MbKind k = mb_kinds[e];
     const unsigned char *p = (const unsigned char *)s.s->data;
+    /* as PHP: the encoding's own cut (UTF-8, UTF-16), fixed-width units, the lead-byte table, then decoding */
+    if (k.kind == K_UTF8) {
+        int64_t a = from;
+        while (a > 0 && a < len && (p[a] & 0xC0) == 0x80) a--;
+        int64_t b = a + l;
+        if (b >= len) return phpn_str(s.s->data + a, (size_t)(len - a));
+        while (b > a && (p[b] & 0xC0) == 0x80) b--;
+        return phpn_str(s.s->data + a, (size_t)(b - a));
+    }
+    if (k.kind == K_UTF16 || k.kind == K_UTF16BE || k.kind == K_UTF16LE) {
+        bool le = k.kind == K_UTF16LE;
+        if (k.kind == K_UTF16) {
+            if (l < 2 || len < 2) return phpn_str("", 0);
+            if (p[0] == 0xFF && p[1] == 0xFE) { le = true; if (from < 2) from = 2; }
+            else if (p[0] == 0xFE && p[1] == 0xFF && from < 2) from = 2;
+            if (from > len) return phpn_str("", 0);
+        }
+        if (l > len - from) l = len - from;
+        from &= ~1LL;
+        l &= ~1LL;
+        if (l < 2 || len - from < 2) return phpn_str("", 0);
+        int64_t b = from + l;
+        if (b > len) b = len;
+        unsigned hi = le ? p[b - 1] : p[b - 2];
+        if (hi >= 0xD8 && hi <= 0xDB) b -= 2;
+        return phpn_str(s.s->data + from, (size_t)(b - from));
+    }
     int unit = 0;
     switch (k.kind) {
     case K_UCS4: case K_UCS4BE: case K_UCS4LE: case K_UTF32: case K_UTF32BE: case K_UTF32LE: unit = 4; break;
@@ -1570,28 +1656,26 @@ PHPN_BUILTIN(mb_strcut) {
     case K_8BIT: case K_ASCII: case K_SB: case K_7BIT: unit = 1; break;
     }
     if (unit) {
-        int64_t a = from / unit * unit, b = (from + l) / unit * unit;
+        int64_t a = from / unit * unit;
+        if (l > len - a) l = len - a;
+        return phpn_str(s.s->data + a, (size_t)(l / unit * unit));
+    }
+    if (mb_mblen[e] && k.kind != K_GB18030) {
+        const uint8_t *t = mb_mblen[e];
+        int64_t q = from, a = 0, m = 0;
+        while (a < q) a += (m = t[p[a]]);
+        if (a > q) a -= m;
+        int64_t b;
+        if (l >= len - a) b = len;
+        else {
+            int64_t z = a + l;
+            b = a;
+            while (b < z) b += (m = t[p[b]]);
+            if (b > z) b -= m;
+        }
         return phpn_str(s.s->data + a, (size_t)(b - a));
     }
-    /* the character boundaries by decoding prefixes (UTF-8: continuation bytes; others: decode) */
-    if (k.kind == K_UTF8) {
-        int64_t a = from;
-        while (a > 0 && (p[a] & 0xC0) == 0x80) a--;
-        int64_t b = from + l;
-        if (b > len) b = len;
-        if (b < len) while (b > a && (p[b] & 0xC0) == 0x80) b--;
-        return phpn_str(s.s->data + a, (size_t)(b - a));
-    }
-    if (k.kind == K_UTF16 || k.kind == K_UTF16BE || k.kind == K_UTF16LE) {
-        bool le = k.kind == K_UTF16LE;
-        int64_t a = from & ~1LL, b = (from + l) & ~1LL;
-        #define HI(i) (le ? p[(i) + 1] : p[i])
-        if (a >= 2 && a < len && HI(a) >= 0xDC && HI(a) <= 0xDF && HI(a - 2) >= 0xD8 && HI(a - 2) <= 0xDB) a -= 2;
-        if (b >= 2 && b < len && HI(b) >= 0xDC && HI(b) <= 0xDF && HI(b - 2) >= 0xD8 && HI(b - 2) <= 0xDB) b -= 2;
-        #undef HI
-        if (b < a) b = a;
-        return phpn_str(s.s->data + a, (size_t)(b - a));
-    }
+    if (from + l > len) l = len - from;
     /* multi-byte and stateful encodings: walk the characters */
     Cps c = {0};
     int64_t pos = 0, a = -1, bpos = 0;
@@ -1755,5 +1839,7 @@ PHPN_BUILTIN(__mb_detect) {
     if (r < 0) r = detect(S(ARG(0)), l, n, false);
     return r < 0 ? FALSE_V : phpn_str_cstr(mb_names[r].name);
 }
+/* __mb_illegal(): mb_get_info('illegal_chars') */
+PHPN_BUILTIN(__mb_illegal) { (void)self_; (void)argc; (void)argv; return phpn_int(mb_illegal_chars); }
 /* __mb_width(cp) */
 PHPN_BUILTIN(__mb_width) { (void)self_; (void)argc; return phpn_int(cp_width((uint32_t)phpn_to_int(ARG(0)))); }

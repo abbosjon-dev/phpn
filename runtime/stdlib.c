@@ -1,4 +1,4 @@
-/* phpn standard library (part 2): files, streams, json_decode, date/time, UTF-8 (mb_*),
+/* phpn standard library (part 2): files, streams, json_decode, date/time, UTF-8 helpers,
  * extra string/array/math functions, hashes (md5, sha1, sha256, crc32). */
 #define _GNU_SOURCE
 #include "phpn.h"
@@ -2300,7 +2300,7 @@ PHPN_BUILTIN(checkdate) {
     return phpn_bool(d <= max);
 }
 
-/* ===================== UTF-8 (mb_*) ===================== */
+/* ===================== UTF-8 helpers ===================== */
 
 static int utf8_decode(const unsigned char *s, size_t n, size_t *i, uint32_t *cp) {
     unsigned char c = s[*i];
@@ -3670,23 +3670,7 @@ PHPN_BUILTIN(clamp) {
 PHPN_BUILTIN(fpow) { (void)self_; (void)argc; return phpn_float(pow(phpn_to_float(ARG(0)), phpn_to_float(ARG(1)))); }
 PHPN_BUILTIN(lcg_value) { (void)self_; (void)argc; (void)argv; uint64_t r; phpn_os_random(&r, sizeof r); return phpn_float((double)(r >> 11) / 9007199254740992.0); }
 
-/* ===================== more UTF-8 (mb_*) ===================== */
-
-
-/* mb_stristr / mb_strrchr / mb_strrichr: find the character position, then split the original string there */
-
-
-/* display width: East Asian wide/fullwidth characters count 2 (as mbstring) */
-
-
-/* mb_trim family (PHP 8.4): Unicode white space, or the given characters */
-
-
-
-
-/* mb_detect_encoding(string, encodings = "ASCII, UTF-8"): the first candidate the string is valid in */
-
-/* mb_convert_encoding(string, to, from = UTF-8): UTF-8, ISO-8859-1 (Latin-1) and ASCII */
+/* the mb_* functions are in runtime/mbstring.c */
 
 /* ===================== classes ===================== */
 

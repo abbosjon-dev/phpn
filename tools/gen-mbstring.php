@@ -57,6 +57,32 @@ foreach (mb_list_encodings() as $e) {
 }
 $o .= "};\n#define MB_N_NAMES " . count(mb_list_encodings()) . "\n\n";
 
+// the character length of each lead byte, for the encodings PHP walks by a table (mblen_table: mb_str_split(),
+// mb_strcut()): the encodings whose mb_str_split() returns the bytes as they are, with characters of several lengths
+$tabs = [];
+$ptr = [];
+foreach (mb_list_encodings() as $e) {
+    $t = [];
+    $raw = true;
+    for ($b = 0; $b < 256 && $raw; $b++) {
+        $in = chr($b) . 'AAAAAAAA';
+        $chunk = @mb_str_split($in, 1, $e)[0] ?? '';
+        $raw = $chunk !== '' && $chunk === substr($in, 0, strlen($chunk));
+        $t[] = strlen($chunk);
+    }
+    if (!$raw || count(array_unique($t)) < 2) {
+        $ptr[] = 'NULL';
+        continue;
+    }
+    $key = implode(',', $t);
+    if (!isset($tabs[$key])) {
+        $tabs[$key] = 'mblen_' . count($tabs);
+        $o .= "static const uint8_t {$tabs[$key]}[256] = {" . $key . "};\n";
+    }
+    $ptr[] = $tabs[$key];
+}
+$o .= "static const uint8_t *const mb_mblen[] = {" . implode(', ', $ptr) . "};\n\n";
+
 // single-byte: 256 code points (0xFFFF: no character)
 foreach (SB as $e) {
     $t = [];
@@ -127,6 +153,30 @@ foreach (DB as $e => $kind) {
         }
     }
     $n = cname($e);
+    // invalid two-byte sequences: whether the reference takes the trail byte with the lead (one bit per lead and trail)
+    mb_substitute_character(0xFFFD);
+    $masks = [];
+    $idx = [];
+    for ($l = 0x80; $l < 0x100; $l++) {
+        $m = array_fill(0, 32, 0);
+        for ($t = 0; $t < 0x100; $t++) {
+            $u = mb_convert_encoding(chr($l) . chr($t) . "\n\n\n\n", 'UTF-32BE', $e);
+            if ($u === "\0\0\xFF\xFD" . str_repeat("\0\0\0\n", 4)) {
+                $m[$t >> 3] |= 1 << ($t & 7);
+            }
+        }
+        $key = implode(',', $m);
+        if (!isset($masks[$key])) {
+            $masks[$key] = count($masks);
+        }
+        $idx[] = $masks[$key];
+    }
+    mb_substitute_character('none');
+    $o .= "static const uint8_t dbm_$n" . "[][32] = {";
+    foreach ($masks as $key => $_) {
+        $o .= "\n    {" . implode(',', array_map(fn($v) => sprintf('0x%02X', $v), explode(',', $key))) . '},';
+    }
+    $o .= "\n};\nstatic const uint8_t dbi_$n" . "[128] = {" . implode(',', $idx) . "};\n";
     $pairs = $pairs3 = [];
     foreach ($dec as $code => $cp) {
         if ($cp > 0xFFFF) {
@@ -151,7 +201,17 @@ foreach (SB as $e) {
 foreach ($dbinfo as $e => [$n, $c, $c3, $ov, $as]) {
     $o .= sprintf("    {\"%s\", NULL, db_%s, %d, db3_%s, %d, dbo_%s, %d, dba_%s, %d},\n", $e, $n, $c, $n, $c3, $n, $ov, $n, $as);
 }
-$o .= "};\n#define MB_N_TABLES " . (count(SB) + count($dbinfo)) . "\n\n";
+$o .= "};\n#define MB_N_TABLES " . (count(SB) + count($dbinfo)) . "\n";
+// per table: the invalid-sequence masks (NULL for the single-byte tables)
+$o .= "static const uint8_t (*const mb_badm[])[32] = {" . str_repeat('NULL, ', count(SB));
+foreach ($dbinfo as [$n]) {
+    $o .= "dbm_$n, ";
+}
+$o .= "};\nstatic const uint8_t *const mb_badi[] = {" . str_repeat('NULL, ', count(SB));
+foreach ($dbinfo as [$n]) {
+    $o .= "dbi_$n, ";
+}
+$o .= "};\n\n";
 
 // case mapping: per code point the simple upper/lower/title/fold mappings, the full ones where they differ, and the
 // case properties of the title mode (1 cased, 2 case-ignorable)
