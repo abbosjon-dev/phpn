@@ -379,6 +379,9 @@ static int b64v(unsigned c, bool imap) {
     return -1;
 }
 
+/* UTF-7 / UTF7-IMAP: a base64 run ends with one error for leftover bits, a pending high surrogate, or (IMAP)
+   a missing '-'; in IMAP, a non-'-' terminator is consumed with that error, and '&' before a non-base64 byte
+   is an error with that byte; base64 is not allowed for what IMAP writes directly */
 static void dec_utf7(const unsigned char *s, size_t n, Cps *o, bool imap) {
     size_t i = 0;
     unsigned shift = imap ? '&' : '+';
@@ -392,30 +395,33 @@ static void dec_utf7(const unsigned char *s, size_t n, Cps *o, bool imap) {
         }
         i++;
         if (i < n && s[i] == '-') { cps_push(o, shift); i++; continue; }
-        uint32_t bits = 0; int nb = 0; uint32_t hi = 0; bool any = false, bad = false;
+        if (imap && (i >= n || b64v(s[i], true) < 0)) { cps_push(o, MB_BAD); if (i < n) i++; continue; }
+        uint32_t bits = 0, hi = 0; int nb = 0;
         while (i < n && b64v(s[i], imap) >= 0) {
-            bits = bits << 6 | (uint32_t)b64v(s[i], imap);
+            bits = (bits << 6 | (uint32_t)b64v(s[i], imap)) & 0xFFFFFF;
             nb += 6;
             i++;
-            any = true;
-            if (nb >= 16) {
-                nb -= 16;
-                uint32_t w = bits >> nb & 0xFFFF;
-                if (hi) {
-                    if (w >= 0xDC00 && w <= 0xDFFF) cps_push(o, 0x10000 + ((hi - 0xD800) << 10) + (w - 0xDC00));
-                    else { cps_push(o, MB_BAD); if (!(w >= 0xD800 && w <= 0xDBFF)) cps_push(o, w >= 0xDC00 && w <= 0xDFFF ? MB_BAD : w); }
-                    hi = w >= 0xD800 && w <= 0xDBFF && hi == 0 ? w : 0;
-                } else if (w >= 0xD800 && w <= 0xDBFF) hi = w;
-                else if (w >= 0xDC00 && w <= 0xDFFF) cps_push(o, MB_BAD);
-                else if (imap && w >= 0x20 && w <= 0x7E) cps_push(o, MB_BAD);
-                else cps_push(o, w);
+            if (nb < 16) continue;
+            nb -= 16;
+            uint32_t w = bits >> nb & 0xFFFF;
+            if (hi) {
+                if (w >= 0xDC00 && w <= 0xDFFF) { cps_push(o, 0x10000 + ((hi - 0xD800) << 10) + (w - 0xDC00)); hi = 0; continue; }
+                cps_push(o, MB_BAD);
+                hi = 0;
             }
+            if (w >= 0xD800 && w <= 0xDBFF) hi = w;
+            else if ((w >= 0xDC00 && w <= 0xDFFF) || (imap && w >= 0x20 && w <= 0x7E && w != '&')) cps_push(o, MB_BAD);
+            else cps_push(o, w);
         }
-        if (hi) cps_push(o, MB_BAD);
-        if (nb >= 6 || (bits & ((1u << nb) - 1))) bad = true;
-        if (bad || (imap && !any)) cps_push(o, MB_BAD);
+        bool bad = hi || nb >= 6 || (bits & ((1u << nb) - 1));
         if (i < n && s[i] == '-') i++;
-        else if (imap) { if (i < n || any) cps_push(o, MB_BAD); }
+        else if (imap) {
+            /* at the end, leftover bits that are not zero are an error of their own */
+            if (i >= n && nb > 0 && nb < 6 && (hi || (bits & ((1u << nb) - 1)))) cps_push(o, MB_BAD);
+            bad = true;
+            if (i < n) i++;
+        }
+        if (bad) cps_push(o, MB_BAD);
     }
 }
 
@@ -735,43 +741,54 @@ static void put_code(Buf *b, uint32_t code) {
 
 static const char b64c[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+/* UTF-7 writes only RFC 2152's set D (and space, tab, CR, LF, NUL) directly; base64 is closed with '-' before a
+   character that could be read as part of it, and always at the end. UTF7-IMAP writes 0x20-0x7E directly ('&' as
+   "&-") and always closes with '-'. Substitutes go through the same state. */
+typedef struct { Buf *b; bool imap, in; uint32_t bits; int nb; } U7Enc;
+static void u7_put(U7Enc *st, uint32_t c) {
+    Buf *b = st->b;
+    bool direct = st->imap ? (c >= 0x20 && c <= 0x7E)
+        : (c < 0x80 && (isalnum((int)c) || (c && strchr("'(),-./:? \t\r\n", (int)c)) || c == 0));
+    if (direct) {
+        if (st->in) {
+            if (st->nb) { int v = (int)(st->bits << (6 - st->nb) & 63); buf_c(b, v == 63 && st->imap ? ',' : b64c[v]); }
+            st->nb = 0; st->bits = 0;
+            if (st->imap || isalnum((int)c) || c == '/' || c == '-' || c == 0) buf_c(b, '-');
+            st->in = false;
+        }
+        buf_c(b, (int)c);
+        if (st->imap && c == '&') buf_c(b, '-');
+        return;
+    }
+    if (!st->in) { buf_c(b, st->imap ? '&' : '+'); st->in = true; }
+    uint32_t units[2]; int nu = 0;
+    if (c >= 0x10000) { units[nu++] = 0xD800 + ((c - 0x10000) >> 10); units[nu++] = 0xDC00 + ((c - 0x10000) & 0x3FF); }
+    else units[nu++] = c;
+    for (int u = 0; u < nu; u++) {
+        st->bits = st->bits << 16 | units[u];
+        st->nb += 16;
+        while (st->nb >= 6) { st->nb -= 6; int v = (int)(st->bits >> st->nb & 63); buf_c(b, v == 63 && st->imap ? ',' : b64c[v]); }
+        st->bits &= (1u << st->nb) - 1;
+    }
+}
 static void enc_utf7(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *em, bool imap) {
-    bool in = false;
-    uint32_t bits = 0; int nb = 0;
-    char shift = imap ? '&' : '+';
-    #define FLUSH_B64() do { if (nb) { int v = (int)(bits << (6 - nb) & 63); buf_c(b, v == 63 && imap ? ',' : b64c[v]); } nb = 0; bits = 0; } while (0)
+    (void)e;
+    U7Enc st = {b, imap, false, 0, 0};
     for (size_t i = 0; i < n; i++) {
         uint32_t c = cp[i];
-        bool direct = imap ? (c >= 0x20 && c <= 0x7E && c != '&')
-            : (c < 0x80 && (isalnum((int)c) || strchr("'(),-./:? \t\r\n!\"#$%&*;<=>@[]^_`{|}", (int)c)) && c != 0);
         if (c == MB_BAD || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) {
-            if (in) { FLUSH_B64(); buf_c(b, '-'); in = false; }
-            enc_error(e, c, b, em);
+            em->errors++;
+            uint32_t marker[16];
+            size_t m = enc_marker(c, em, marker);
+            for (size_t k = 0; k < m; k++) u7_put(&st, marker[k]);
             continue;
         }
-        if (direct) {
-            if (in) {
-                FLUSH_B64();
-                if (imap || isalnum((int)c) || c == '+' || c == '/' || c == '-') buf_c(b, '-');
-                in = false;
-            }
-            buf_c(b, (int)c);
-            continue;
-        }
-        if (c == (uint32_t)shift && !in) { buf_c(b, shift); buf_c(b, '-'); continue; }
-        if (!in) { buf_c(b, shift); in = true; }
-        uint32_t units[2]; int nu = 0;
-        if (c >= 0x10000) { units[nu++] = 0xD800 + ((c - 0x10000) >> 10); units[nu++] = 0xDC00 + ((c - 0x10000) & 0x3FF); }
-        else units[nu++] = c;
-        for (int u = 0; u < nu; u++) {
-            bits = bits << 16 | units[u];
-            nb += 16;
-            while (nb >= 6) { nb -= 6; int v = (int)(bits >> nb & 63); buf_c(b, v == 63 && imap ? ',' : b64c[v]); }
-            bits &= (1u << nb) - 1;
-        }
+        u7_put(&st, c);
     }
-    if (in) { FLUSH_B64(); if (imap || true) buf_c(b, '-'); }
-    #undef FLUSH_B64
+    if (st.in) {
+        if (st.nb) { int v = (int)(st.bits << (6 - st.nb) & 63); buf_c(b, v == 63 && imap ? ',' : b64c[v]); }
+        buf_c(b, '-');
+    }
 }
 
 static void enc_jis(int e, int ti, int flags, bool is_jis, const uint32_t *cp, size_t n, Buf *b, ErrMode *em) {
@@ -937,9 +954,17 @@ static void dec_jv(int v, int ti, const unsigned char *s, size_t n, Cps *o, bool
 typedef struct { int e, v, ti, mode; Buf *b; ErrMode *em; } JvEnc;
 static const char *const jv_esc[] = {"\x1B(B", "\x1B(J", "\x1B(I", "\x1B$B", "\x1B$(D", "\x1B$(?"};
 
+/* set while mb_strcut re-encodes JIS: PHP's encoder there writes half-width kana as two bytes 0x00, code
+   in the JIS X 0208 mode */
+static bool jv_cut_kana;
 static void jv_out(JvEnc *st, uint32_t r) {
     int set = (int)(r >> 16);
     if (set == 2 && st->v == JV_50222) set = 6;
+    if (set == 2 && st->v == JV_JIS && jv_cut_kana) {
+        if (st->mode != 3) { buf_put(st->b, jv_esc[3], 3); st->mode = 3; }
+        buf_c(st->b, 0); buf_c(st->b, (int)(r & 0xFF));
+        return;
+    }
     if (set != st->mode) {
         if (st->mode == 6) buf_c(st->b, 0x0F);
         if (set == 6) buf_c(st->b, 0x0E);
@@ -1344,6 +1369,22 @@ static int parse_list(Value v, int *out, int max, const char *fn, int argn, cons
     return n;
 }
 
+/* UTF-7 for mb_check_encoding(): outside base64, only set D, set O (less '\\' and '~') and NUL, TAB, CR, LF;
+   an empty base64 run must end with '-' */
+static bool utf7_direct_ok(Value s) {
+    const unsigned char *p = (const unsigned char *)s.s->data;
+    for (size_t i = 0; i < s.len;) {
+        unsigned ch = p[i++];
+        if (ch == '+') {
+            size_t st = i;
+            while (i < s.len && b64v(p[i], false) >= 0) i++;
+            if (i < s.len && p[i] == '-') i++;
+            else if (i == st && i < s.len) return false;
+        } else if (!(ch == 0 || ch == '\t' || ch == '\n' || ch == '\r' || (ch >= 0x20 && ch <= 0x7D && ch != '\\'))) return false;
+    }
+    return true;
+}
+
 /* mb_detect_encoding()'s choice: the candidate with the fewest errors (strict: none), then the fewest unusual code
    points, then the first */
 static bool cp_rare(uint32_t c) {
@@ -1357,11 +1398,17 @@ static int detect(Value s, const int *list, int n, bool strict) {
         if (k.flags & F_NOWCHAR) continue;
         Cps c = decode_v(s, list[i]);
         size_t bad = 0, rare = 0;
-        for (size_t j = 0; j < c.n; j++) { if (c.a[j] == MB_BAD) bad++; else if (cp_rare(c.a[j])) rare++; }
+        /* as PHP: 40 for a supplementary code point, 30 for a rare one, 6 for ASCII punctuation, 1 otherwise */
+        for (size_t j = 0; j < c.n; j++) {
+            uint32_t w = c.a[j];
+            if (w == MB_BAD) bad++;
+            else rare += w > 0xFFFF ? 40 : cp_rare(w) ? 30 : w >= 0x21 && w <= 0x2F ? 6 : 1;
+        }
         bool odd = (k.kind == K_UTF16 || k.kind == K_UTF16BE || k.kind == K_UTF16LE || k.kind == K_UCS2 || k.kind == K_UCS2BE || k.kind == K_UCS2LE) && (s.len & 1);
         free(c.a);
+        if (k.kind == K_UTF7 && !utf7_direct_ok(s)) bad++;
         if (strict && (bad || odd)) continue;
-        size_t score = bad * 100000 + rare * 10 + (k.kind == K_UTF7 && memchr(s.s->data, '+', s.len) == NULL ? 0 : 0);
+        size_t score = bad * 100000 + rare;
         if (best < 0 || score < best_score) { best = list[i]; best_score = score; }
     }
     return best;
@@ -1519,6 +1566,7 @@ PHPN_BUILTIN(mb_check_encoding) {
     Cps c = decode_v(s, e);
     bool ok = true;
     for (size_t i = 0; i < c.n; i++) if (c.a[i] == MB_BAD) { ok = false; break; }
+    if (ok && k.kind == K_UTF7) ok = utf7_direct_ok(s);
     if (ok && (k.kind == K_UTF7 || k.kind == K_UTF7IMAP || k.kind == K_HZ || k.kind == K_2022KR || k.kind == K_2022JP || k.kind == K_JIS || (k.kind == K_DB && k.mob < 0))) {
         /* stateful and multi-byte encodings: what decodes must encode back to the same bytes */
         ErrMode m = {0, 0, 0};
@@ -2043,6 +2091,83 @@ PHPN_BUILTIN(mb_chr) {
     return buf_value(&b);
 }
 
+/* mb_strcut of the stateful encodings, as PHP does it: the decoder takes the bytes before `start`
+   (its state carries over, what it had output is dropped), then the bytes are fed one by one while
+   the re-encoded and closed output still fits in the length; the first length-20 bytes go in at once.
+   The decoder state after j bytes is modelled by decoding the prefix: the code points it shares with
+   the whole string are out, the rest is what closing the stream adds (an error there is dropped
+   from the final output). */
+typedef struct { int e; const unsigned char *p; int64_t len; Cps all; size_t c0; bool drop; } Cut;
+static size_t cut_prefix(Cut *c, int64_t j, Cps *t) {
+    *t = (Cps){0};
+    mb_decode(c->e, c->p, (size_t)j, t);
+    size_t k = 0;
+    while (k < t->n && k < c->all.n && t->a[k] == c->all.a[k]) k++;
+    /* at the end of the string, a last error is what closing the stream reports */
+    if (j == c->len && k == t->n && k > 0 && t->a[k - 1] == MB_BAD) {
+        int kd = mb_kinds[c->e].kind;
+        bool imap = kd == K_UTF7IMAP;
+        /* except in UTF-7, where a byte that is wrong in itself is reported at once */
+        if (!((kd == K_UTF7 || imap) && j > 0 && b64v(c->p[j - 1], imap) < 0 && c->p[j - 1] != (imap ? '&' : '+'))) k--;
+    }
+    /* what the next few bytes change was still pending (an incomplete sequence) */
+    for (int64_t m = j + 1; m <= j + 4 && m < c->len && k > 0; m++) {
+        Cps u = {0};
+        mb_decode(c->e, c->p, (size_t)m, &u);
+        size_t q = 0;
+        while (q < k && q < u.n && u.a[q] == t->a[q]) q++;
+        k = q;
+        free(u.a);
+    }
+    return k;
+}
+static Buf cut_out(Cut *c, int64_t j, bool final) {
+    Cps t;
+    size_t k = cut_prefix(c, j, &t);
+    size_t t_n = t.n;
+    Cps seg = {0};
+    for (size_t i = c->c0; i < t.n; i++) {
+        if (t.a[i] == MB_BAD && (c->drop || (final && i >= k))) continue;
+        if (t.a[i] == MB_BAD && i > k && t.a[i - 1] == MB_BAD) continue; /* closing the stream reports one error */
+        cps_push(&seg, t.a[i]);
+    }
+    free(t.a);
+    Buf o = {0};
+    ErrMode em = {c->drop ? 0 : 1, '?', 0};
+    jv_cut_kana = true;
+    mb_encode_cps(c->e, seg.a, seg.n, &o, &em);
+    jv_cut_kana = false;
+    /* PHP's ISO-2022-KR encoder writes its header when the stream closes, even with nothing in it */
+    if (final && o.n == 0 && t_n > c->c0 && mb_kinds[c->e].kind == K_2022KR) buf_put(&o, "\x1B$)C", 4);
+    free(seg.a);
+    return o;
+}
+static Value strcut_stateful(int e, const unsigned char *p, int64_t len, int64_t from, int64_t l) {
+    if (l > len - from) l = len - from;
+    if (l <= 0) return phpn_str("", 0);
+    Cut c = {e, p, len, {0}, 0, mb_kinds[e].kind == K_JV && !strcmp(mb_names[e].name, "ISO-2022-JP")};
+    mb_decode(e, p, (size_t)len, &c.all);
+    Cps t;
+    c.c0 = cut_prefix(&c, from, &t);
+    free(t.a);
+    int64_t k = 0;
+    if (l >= 20) {
+        Buf o = cut_out(&c, from + l - 20, false);
+        if ((int64_t)o.n <= l) k = l - 20;
+        free(o.d);
+    }
+    while (from + k < len) {
+        Buf o = cut_out(&c, from + k + 1, false);
+        bool fits = (int64_t)o.n <= l;
+        free(o.d);
+        if (!fits) break;
+        k++;
+    }
+    Buf r = cut_out(&c, from + k, true);
+    free(c.all.a);
+    return buf_value(&r);
+}
+
 /* mb_strcut(string, start, length = null, encoding = null): a byte range, moved back to character boundaries */
 PHPN_BUILTIN(mb_strcut) {
     (void)self_;
@@ -2086,58 +2211,38 @@ PHPN_BUILTIN(mb_strcut) {
     switch (k.kind) {
     case K_UCS4: case K_UCS4BE: case K_UCS4LE: case K_UTF32: case K_UTF32BE: case K_UTF32LE: unit = 4; break;
     case K_UCS2: case K_UCS2BE: case K_UCS2LE: unit = 2; break;
-    case K_8BIT: case K_ASCII: case K_SB: case K_7BIT: unit = 1; break;
+    case K_8BIT: case K_ASCII: case K_SB: case K_7BIT: case K_UUENCODE: unit = 1; break;
     }
     if (unit) {
         int64_t a = from / unit * unit;
         if (l > len - a) l = len - a;
         return phpn_str(s.s->data + a, (size_t)(l / unit * unit));
     }
-    if (mb_mblen[e] && k.kind != K_GB18030) {
+    if (mb_mblen[e] || k.kind == K_GB18030) {
+        /* lead-byte lengths; GB18030 has four-byte codes, told by the second byte */
         const uint8_t *t = mb_mblen[e];
+        #define CHLEN(i) (t ? (int64_t)t[p[i]] : p[i] >= 0x81 && p[i] <= 0xFE && (i) + 1 < len && p[(i) + 1] >= 0x30 && p[(i) + 1] <= 0x39 ? 4 : p[i] >= 0x81 && p[i] <= 0xFE ? 2 : 1)
         int64_t q = from, a = 0, m = 0;
-        while (a < q) a += (m = t[p[a]]);
+        while (a < q) { m = CHLEN(a); a += m; }
         if (a > q) a -= m;
         int64_t b;
-        if (l >= len - a) b = len;
+        if (k.kind == K_GB18030) {
+            if (l > len - from) l = len - from;
+            int64_t z = a + l;
+            b = a;
+            while (b < z) { m = CHLEN(b); b += m; }
+            if (b > z) b -= m;
+        } else if (l >= len - a) b = len;
         else {
             int64_t z = a + l;
             b = a;
-            while (b < z) b += (m = t[p[b]]);
+            while (b < z) { m = CHLEN(b); b += m; }
             if (b > z) b -= m;
         }
+        #undef CHLEN
         return phpn_str(s.s->data + a, (size_t)(b - a));
     }
-    if (from + l > len) l = len - from;
-    /* multi-byte and stateful encodings: walk the characters */
-    Cps c = {0};
-    int64_t pos = 0, a = -1, bpos = 0;
-    Cps all = {0};
-    (void)all;
-    /* decode byte by byte boundaries: find the starting byte of each character by decoding growing prefixes */
-    int64_t *starts = malloc(sizeof(int64_t) * (size_t)(len + 2));
-    int ns = 0;
-    {
-        size_t prev = 0;
-        for (int64_t i = 1; i <= len; i++) {
-            Cps t = {0};
-            mb_decode(e, p, (size_t)i, &t);
-            if (t.n > prev) { for (size_t q = prev; q < t.n; q++) starts[ns++] = i - 1; prev = t.n; }
-            free(t.a);
-        }
-    }
-    (void)c; (void)pos; (void)bpos;
-    /* starts[k]: the byte where character k ended being recognised; use the boundaries between them */
-    int64_t *bound = malloc(sizeof(int64_t) * (size_t)(ns + 2));
-    int nb = 0;
-    bound[nb++] = 0;
-    for (int q = 0; q < ns; q++) bound[nb++] = starts[q] + 1;
-    a = 0;
-    for (int q = 0; q < nb; q++) if (bound[q] <= from) a = bound[q];
-    int64_t b = a;
-    for (int q = 0; q < nb; q++) if (bound[q] <= from + l && bound[q] >= a) b = bound[q];
-    free(starts); free(bound);
-    return phpn_str(s.s->data + a, (size_t)(b - a));
+    return strcut_stateful(e, p, len, from, l);
 }
 
 /* ---- numeric entities */
