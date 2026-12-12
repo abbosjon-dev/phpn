@@ -1108,11 +1108,19 @@ void phpn_prop_unset(Value obj, const char *name, uint32_t len, PClass *scope) {
         if ((p->pflags & PF_HOOKED) && !hook_active(o, p)) phpn_throwf(&cls_Error, "Cannot unset hooked property %s::$%s", o->cls->name, p->name);
         if (p->readonly && o->props[slot].t != T_UNDEF) phpn_throwf(&cls_Error, "Cannot unset readonly property %s::$%s", p->decl->name, name);
         if (!can_set(p, scope)) aviz_error(p, "unset", scope);
+        Value old = o->props[slot];
         slot_release(&o->props[slot], p);
-        o->props[slot].t = T_UNDEF;
+        o->props[slot] = (Value){.t = T_UNDEF}; /* no stale reference for the collector */
+        phpn_dtor_drop(old.t == T_REF ? *old.p : old, true);
         return;
     }
-    if (o->dyn) phpn_arr_del(o->dyn, phpn_key_norm(phpn_str(name, len)));
+    if (o->dyn) {
+        Value key = phpn_key_norm(phpn_str(name, len));
+        Value *pv = phpn_eager_live ? phpn_arr_lookup(o->dyn, key) : NULL;
+        Value old = pv ? *pv : PHPN_NULL;
+        phpn_arr_del(o->dyn, key);
+        phpn_dtor_drop(old, true);
+    }
 }
 
 /* Iterate over the properties visible from scope (foreach, get_object_vars: get hooks are called, virtual properties
@@ -1665,12 +1673,16 @@ static void print_uncaught(Value ex) {
 void phpn_throw(Value ex) {
     if (!phpn_instanceof(ex, &cls_Throwable)) phpn_throwf(&cls_Error, "Can only throw objects");
     if (!phpn_try_top) {
-        if (phpn_uncaught_handler(ex)) phpn_terminate(0); /* set_exception_handler(): PHP exits with 0 after it */
+        if (phpn_uncaught_handler(ex)) { phpn_run_shutdown(); phpn_gc_shutdown(); phpn_terminate(0); } /* set_exception_handler(): PHP exits with 0 after it */
         print_uncaught(ex);
+        phpn_run_shutdown(); /* then the destructors, as PHP runs them after an uncaught exception */
+        phpn_gc_shutdown();
         phpn_terminate(255);
     }
     phpn_exception = ex;
     phpn_depth = phpn_try_top->depth;
+    phpn_dtor_unwind();
+    if (phpn_depth < phpn_dtor_watch) phpn_dtor_scope_exit(phpn_depth); /* the frames it unwinds drop their locals */
     phpn_silence = phpn_try_top->silence;
     n_magic_guards = phpn_try_top->guards; /* an exception out of __get/__set ends its guard */
     PHPN_LONGJMP(phpn_try_top->jb, 1);

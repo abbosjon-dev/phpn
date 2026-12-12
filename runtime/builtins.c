@@ -1149,6 +1149,7 @@ PHPN_BUILTIN(get_debug_type) { (void)self_; (void)argc; return phpn_str_cstr(php
 
 PHPN_BUILTIN(var_dump) {
     (void)self_;
+    phpn_dtor_point();
     for (int i = 0; i < argc; i++) phpn_var_dump(ARG(i), 1);
     return PHPN_NULL;
 }
@@ -1160,6 +1161,7 @@ PHPN_BUILTIN(print_r) {
         phpn_print_r(ARG(0), 0, &out);
         return out;
     }
+    phpn_dtor_point();
     phpn_print_r(ARG(0), 0, NULL);
     return phpn_bool(true);
 }
@@ -2084,8 +2086,7 @@ PHPN_BUILTIN(memory_get_peak_usage) { (void)self_; (void)argc; (void)argv; retur
 PHPN_BUILTIN(memory_reset_peak_usage) { (void)self_; (void)argc; (void)argv; phpn_gc_reset_peak(); return PHPN_NULL; }
 PHPN_BUILTIN(gc_collect_cycles) {
     (void)self_; (void)argc; (void)argv;
-    phpn_gc_collect();
-    return phpn_int((int64_t)phpn_gc_freed_last);
+    return phpn_int((int64_t)phpn_gc_collect_cycles());
 }
 PHPN_BUILTIN(gc_enable) { (void)self_; (void)argc; (void)argv; phpn_gc_enable(true); return PHPN_NULL; }
 PHPN_BUILTIN(gc_disable) { (void)self_; (void)argc; (void)argv; phpn_gc_enable(false); return PHPN_NULL; }

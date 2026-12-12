@@ -48,7 +48,19 @@ Custom allocator + conservative **mark & sweep GC**:
 - String builders that own their buffer (`.=` in a loop, `implode`, `str_replace`, `sprintf`,
   `json_encode`, `preg_replace`, `json_decode` strings) grow it in place and free the old copy at once
   instead of leaving it for the GC; the result is trimmed to an exact-size copy when that saves memory.
-- `__destruct` runs at the start of the next statement after GC finds the object; the rest run at program exit (in reverse order).
+- `__destruct` (gc.c, "__destruct"): no reference counts. While objects of a class with a program-declared
+  destructor exist (`phpn_eager_live`), the places where a last reference may go (an assignment over an array,
+  closure or object; `unset()` of an element or property; a discarded statement result; a return below the depth
+  of a candidate; an exception unwinding) walk the dropped value (bounded) for such objects, the candidates. At the
+  next statement or echo a check runs from a clean point (callee-saved registers cleared, the runtime's own frames
+  skipped): a quick breadth-first search from the stack and roots that only proves candidates referenced, else a
+  full collection that classifies the garbage (Kahn peel: a finalizable object the peel reaches is free, one under
+  it or in a cycle is held). Free ones are destructed in drop order, then a check after each destructor finds what
+  it released (depth first). Stale words the check does not count: pointers into array entry tables and to the
+  objects the running pass destructed (marked after the classification, so memory stays safe). `gc_collect_cycles()`
+  destructs held cycles and counts their objects and non-empty arrays, then collects them. At exit: the globals,
+  last to first (a probe collection per variable), then every remaining object in creation order. A program with
+  such a destructor compiles each top-level statement into its own function so its temporaries die with it.
 - Built with `-fsanitize=address`, freed blocks and the unused tail of each block are poisoned, so
   AddressSanitizer reports use-after-free of GC memory (its use-after-return mode is turned off: the
   conservative stack scan cannot see ASan's heap-allocated frames).
@@ -159,7 +171,7 @@ collections free the blocks allocated since the last collection that are already
   marking time per surviving MB over the garbage a major collection frees); after two that cost more, the minor
   collections stop until the next major collection, and the program is collected as without generations.
   `PHPN_GC_ADAPT=0` turns this off (tests).
-- `__destruct`: a young object found unreachable by a minor collection is queued as before; an old one only by a
+- `__destruct`: a young object found unreachable by a minor collection is queued as in a full one; an old one only by a
   major collection or `gc_collect_cycles()`, which is always a full collection. `PHPN_GC_STRESS=N` makes every
   8th forced collection a major one and the others minor.
 - `PHPN_GC_STATS=1` adds a line with the minor and major collections, the longest minor pause, the bytes promoted

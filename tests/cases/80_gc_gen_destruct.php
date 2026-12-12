@@ -1,9 +1,8 @@
 <?php
 // phpn-test: no-web (wasm locals are scanned conservatively, so dropped cycles can stay reachable)
-// Generational GC and __destruct. phpn calls a destructor when the collector finds the object unreachable (the next
-// statement after a collection) or at exit, not when the last reference goes away as PHP does, so this test only
-// looks at the destructor log at points where both agree: after gc_collect_cycles(), which is always a full
-// collection. In between, minor collections run all the time (tiny nursery): they must find young garbage with a
+// Generational GC and __destruct. phpn finds that the last reference went away with the collector (a check at the
+// next statement), so this test looks at the destructor log at points where any order of the checks agrees with
+// PHP: after gc_collect_cycles(), which is always a full collection. In between, minor collections run all the time (tiny nursery): they must find young garbage with a
 // destructor, must not run the destructor of a young object that only an old object (or a generator, a closure, a
 // static variable) still references, and old garbage waits for a major collection. Objects dropped together are
 // dropped in creation order, the order in which phpn runs the destructors of one batch.

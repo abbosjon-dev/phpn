@@ -173,6 +173,9 @@ The second round (each has a differential test in `tests/cases/83_*.php`):
   array element or property as it runs, also after the function that called it returned.
 - **`ReflectionProperty::__toString()`**, `array_walk()` over an object (PHP's deprecation, by reference),
   `array_splice()` with an object as the replacement, `foreach` by reference over a lazy object.
+- **`__destruct` timing**: destructors run when the last reference goes away (unset, reassignment, return, array
+  element or property removal, temporaries), in PHP's order; `gc_collect_cycles()` destructs garbage cycles and
+  returns PHP's count; at the end globals are released last to first, then the rest in creation order.
 - **Builtins called by name**: a builtin called through a string, `call_user_func()` or as a callback with too few
   arguments throws `ArgumentCountError` ("strlen() expects exactly 1 argument, 0 given").
 - **Yield by reference**: `function &gen()` (functions, methods, closures, `getIterator()`) yields references to
@@ -221,8 +224,8 @@ The third round (each has a differential test in `tests/cases/92_*.php`):
 
 The largest groups of the remaining failures:
 
-- lazy objects (`ReflectionClass::newLazyGhost()` / `newLazyProxy()`: 195 of 228 tests pass; the rest test when
-  destructors run or `debug_zval_dump()`), `spl_autoload_register()`, `class_alias()` and `debug_print_backtrace()`;
+- lazy objects (`ReflectionClass::newLazyGhost()` / `newLazyProxy()`: 195 of 228 tests pass; the rest test
+  `debug_zval_dump()` or destructor details), `spl_autoload_register()`, `class_alias()` and `debug_print_backtrace()`;
 - references inside arrays returned by array functions; references to properties in property hooks;
 - errors PHP raises when a class is linked at run time (a class that uses traits with incompatible properties is
   rejected at compile time, so output before the class declaration is not printed); the type checks of property

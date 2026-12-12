@@ -148,6 +148,13 @@ All notable changes to phpn are documented in this file. The format is based on
 - `tests/run.php`: "phpn-test: compile-error" marks a test that PHP rejects with a compile-time fatal error; it
   passes when phpn's build fails with the same message and line.
 
+- `__destruct` runs when the last reference goes away, as in PHP: `unset()`, reassignment, a local going out of
+  scope (return or exception), removing an array element or a property, temporaries (`new Foo;`,
+  `(new Foo)->m()`, `f(new Foo)`), in PHP's order (an object, then what it referenced, depth first). Garbage cycles
+  are destructed by `gc_collect_cycles()`, which returns PHP's count; at the end of the program the global variables
+  release their objects from the last to the first, then the rest go in creation order (also after an uncaught
+  exception). Only classes that declare a destructor pay for it; no reference counts were added.
+
 ### Changed
 
 - `Phpn\Crypt` encrypts with XChaCha20-Poly1305 (`v2:` payloads) instead of HMAC-SHA-256 in counter mode; `v1.`
