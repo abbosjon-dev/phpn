@@ -13,7 +13,9 @@ an admin area and a JSON API, on SQLite or PostgreSQL, ready to deploy with Dock
 | Admin | login with `password_hash()`, server-side sessions, CSRF tokens on every form, editor with live preview |
 | Editor | image uploads (type checked by the bytes, random names), autosaved drafts with a restore prompt |
 | 2FA | TOTP (RFC 6238) with a QR code drawn in PHP, recovery codes, rate-limited code step |
-| Browsing | pagination, tag pages, full-text search with marked snippets (SQLite FTS5, otherwise `LIKE` / `ILIKE`) |
+| Browsing | pagination, a tag index (`/tags`) and tag pages with their own RSS feed, full-text search with marked snippets (SQLite FTS5, otherwise `LIKE` / `ILIKE`) |
+| Authors | a public page per author (`/authors/{slug}`): name, bio in Markdown, links, avatar (square 64 / 256 px copies), their posts; edited at `/admin/profile` |
+| SEO | `/sitemap.xml` (an index of parts above 5000 addresses), `/robots.txt`, canonical links, descriptions, Open Graph and Twitter cards, JSON-LD (`BlogPosting`, `Person`), `noindex` where it belongs, 301 from old post slugs |
 | Feeds | RSS 2.0 (`/feed.xml`) and Atom (`/atom.xml`): the 20 newest posts, absolute links, `Last-Modified` |
 | API | `GET /api/posts`, `GET /api/posts/{slug}`, `POST/PUT/PATCH/DELETE` with a Bearer token, `/api/health` |
 | Database | SQLite by default, PostgreSQL via `DATABASE_URL`; `./blog migrate`, `./blog seed` |
@@ -40,6 +42,7 @@ src/Http/App.php          routes + what applies to every request: language, sess
 src/Http/*Controller.php  Site, Auth, Admin, Security, Api
 src/Uploads.php           image checks (magic bytes, dimensions), random names, UPLOAD_DIR; Multipart.php parses bodies
 src/Totp.php, TwoFactor.php, QrCode.php   RFC 6238 codes, recovery codes, a QR encoder that draws SVG
+src/Authors.php, Sitemap.php, OgImage.php   author profiles, /sitemap.xml, the default link preview picture
 src/Posts.php ...         queries and validation on PDO (Database: SQLite / PostgreSQL)
 templates/*.php           plain PHP templates
 ```
@@ -141,6 +144,53 @@ Atom entries have a `tag:` URI as their id, which stays the same when a post's U
 from the post's last edit; the feed's `updated`, RSS `lastBuildDate` and the `Last-Modified` header are the newest
 edit, and a reader that sends `If-Modified-Since` gets `304`.
 
+### Authors and tags
+
+Every user has a public page, `/authors/{slug}` (migration `012_author_profiles` adds `slug`, `bio`, `links`,
+`avatar` to `users` and gives existing users a unique slug from their name): the display name, the bio rendered by
+the same Markdown renderer as posts (raw HTML stays text, only `http(s)`, `mailto` and relative links), up to five
+links (`rel="me nofollow noopener"`), the avatar and the author's published posts, five a page. *Admin*, *Profile*
+(`/admin/profile`, a multipart form) edits the signed-in user's own profile. An avatar goes through the same byte
+checks as post images; `Uploads::storeAvatar()` then cuts a square from the middle with `imagecopyresampled()`,
+turns it upright from the EXIF orientation and writes 64 and 256 pixel copies without metadata (PNG keeps its
+transparency, everything else becomes JPEG). The uploaded file itself is not kept; a new avatar or *Remove the
+avatar* deletes the old copies. Post pages and post cards link the author's name.
+
+![An author page](../screenshots/blog-author.png)
+
+`/tags` lists every tag that has published posts, by name, with the number of posts (the most used set larger);
+`/tags/{slug}` is paginated and has its own RSS feed, `/tags/{slug}/feed.xml`, announced in the page's head. Tags are
+edited as a comma-separated list in the post editor. A tag is found by its name in any letter case (`PHP` and `php`
+are one tag) and gets its slug once, when it is created: names that make the same slug get `-2`, `-3`... (`C` is
+`/tags/c`, `C++` is `/tags/c-2`), and a slug never changes while the tag exists.
+
+![The tag index](../screenshots/blog-tags.png)
+
+### Search engines and link previews
+
+- **`/sitemap.xml`** (sitemaps.org 0.9): the home page, `/tags`, every tag page, every author with published posts
+  and every published post, each with `<lastmod>` (a post's last edit; a tag's or author's newest post; the home
+  page's newest post), `Last-Modified` and `304`. Above `Sitemap::MAX_URLS` (5000) addresses it becomes a
+  `<sitemapindex>` of `/sitemap-1.xml`, `/sitemap-2.xml`, ... in a stable order (new posts only change the last part).
+- **`/robots.txt`**: `Disallow: /admin` and `/login`, and `Sitemap:` with the absolute URL.
+- **In every page's head** (`templates/layout.php`, from the `seo` data a page passes to `View::page()`): the
+  description (a post's excerpt, an author's bio), `<link rel="canonical">` (without `?lang=`, with `?page=` after
+  page 1), Open Graph (`og:type` article / profile / website, `og:image` with its size, `article:published_time`,
+  `article:author`, `article:tag`) and a Twitter card. A post's picture is the largest copy of its first uploaded
+  image, an author's their avatar; otherwise `/og-image.png`, a 1200 x 630 PNG the binary draws with the image
+  functions. Everything is escaped with `htmlspecialchars()`.
+- **JSON-LD**: `BlogPosting` on posts (headline, description, dates, author with URL, image, keywords, publisher),
+  `Person` on author pages (name, URL, description, image, `sameAs` links), `Blog` on the home page. `View::jsonLd()`
+  encodes with `JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT`, so a title such as `</script>` cannot
+  end the script element.
+- **`noindex`** (`<meta name="robots" content="noindex, nofollow">`) on the admin, the login, search results, error
+  pages and drafts.
+- **Slug changes**: when a post's URL name changes (editor or API), the old one is kept in `post_slugs` (migration
+  `013_post_slug_history`) and `/posts/<old>` answers `301` with the current address, the query string kept — no
+  chains, since every old slug points at the post. A new post may take an old address; it then wins.
+
+![The head of a post page](../screenshots/blog-seo-head.png)
+
 ### Search
 
 Migration `005_posts_full_text_search` creates an FTS5 index (`posts_fts`, external content, kept in sync with
@@ -165,9 +215,11 @@ php tests/blog.php --pgsql postgres://phpn:phpn@127.0.0.1:5432/phpn_test
 ```
 
 The script builds the binary, migrates and seeds a temporary database, starts the server (two workers) on a free
-port and checks about 225 things over HTTP: pages, pagination, search (marked snippets, the index following every
+port and checks about 275 things over HTTP: pages, pagination, search (marked snippets, the index following every
 change, the `LIKE` fallback), comments (CSRF, validation, rate limits, moderation, the e-mail to the author), both
-feeds (well-formed XML checked with `DOMDocument`, escaping, the 20-post limit, updated dates),
+feeds (well-formed XML checked with `DOMDocument`, escaping, the 20-post limit, updated dates), the sitemap
+(validated with `DOMDocument::schemaValidateSource()`, the index above 5000 addresses), meta tags and JSON-LD of
+hostile titles (parsed back with `DOMDocument` and `json_decode()`), slug redirects, tags, author pages, avatars,
 login and CSRF rejection, creating/editing/deleting posts, image uploads (malicious files included), autosave,
 two-factor authentication (RFC 6238 test vectors, recovery codes, replay, rate limits), the API with and without a
 token and the health check. CI runs it on every push.
@@ -194,7 +246,8 @@ curl localhost:8080/api/health
 ```
 
 `tests/blog-docker.sh --build` builds the image and checks it against a real Docker engine: `migrate` and `seed` on
-a volume, `/`, a post page, `/api/health`, `/feed.xml`, `/atom.xml` and an API write from the host, non-root processes, the
+a volume, `/`, a post page, `/api/health`, `/feed.xml`, `/atom.xml`, `/sitemap.xml`, `/robots.txt`, an author page,
+`/og-image.png` and an API write from the host, non-root processes, the
 Docker health check, `docker exec`, data surviving `docker restart` and a new container, a clean exit on SIGTERM and a
 fresh root-owned volume, and that the server refuses to start without `APP_KEY`. CI runs it on every push (the `blog-docker` job of `.github/workflows/ci.yml`).
 

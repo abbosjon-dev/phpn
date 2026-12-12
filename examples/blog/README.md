@@ -11,7 +11,13 @@ A small but complete blog written in plain PHP 8.6 (no framework) and compiled b
   type and a year of caching; resized, upright copies without metadata, served through `srcset`), autosaved drafts with a restore prompt, and two-factor authentication (TOTP with a
   QR code, recovery codes; the secrets encrypted with the application key)
 - pagination, full-text search with the words marked in escaped snippets (SQLite FTS5 when available, `LIKE` /
-  `ILIKE` otherwise), tag pages, RSS 2.0 (`/feed.xml`) and Atom (`/atom.xml`) feeds
+  `ILIKE` otherwise), a tag index (`/tags`), tag pages with their own feed (`/tags/{slug}/feed.xml`), RSS 2.0
+  (`/feed.xml`) and Atom (`/atom.xml`) feeds
+- author pages (`/authors/{slug}`: bio in Markdown, links, avatar in 64 and 256 px, the author's posts), edited at
+  `/admin/profile`
+- search engines and link previews: `/sitemap.xml` (a sitemap index above 5000 addresses), `/robots.txt`, canonical
+  links, descriptions, Open Graph and Twitter cards, JSON-LD (`BlogPosting`, `Person`), `noindex` on the admin,
+  search and drafts, and `301` from a post's old slugs
 - JSON API: `/api/posts`, `/api/posts/{slug}`, Bearer-token writes, `/api/health`
 - SQLite by default, PostgreSQL through `DATABASE_URL`; migrations and a seed command
 - English UI with an Uzbek translation (`lang/en.json`, `lang/uz.json`; `?lang=uz`)
@@ -25,9 +31,10 @@ blog/
 ├── blog.php            entry point: the command line (serve, migrate, seed, user:create, health)
 ├── phpn.json           name, PSR-4 autoload (Blog\ -> src/), templates compiled in
 ├── src/                Config, Database, Migrator, Seeder, Posts, Comments, CommentMail, Search, Users, Markdown, Feed, View,
-│                       Uploads, Multipart, Drafts, Totp, TwoFactor, QrCode ...
+│                       Uploads, Multipart, Drafts, Totp, TwoFactor, QrCode, Authors, Sitemap, OgImage ...
 │   └── Http/           App (routes, sessions, CSRF, errors), Router, Context, controllers
-├── templates/          plain PHP templates (layout, home, post, search, login, admin/: posts, form, comments, security)
+├── templates/          plain PHP templates (layout, home, post, tags, author, search, login, admin/: posts, form,
+│                       comments, security, profile)
 ├── public/             style.css, admin.js, favicon.svg (embedded in the binary)
 ├── lang/               en.json, uz.json (embedded in the binary)
 ├── Dockerfile          the container image (tests/blog-docker.sh checks it)
@@ -200,6 +207,25 @@ curl -X DELETE localhost:8080/api/posts/hello -H "Authorization: Bearer $API_TOK
 
 Errors are JSON: `401` without a valid token, `404`, `422 {"error": "Validation failed", "errors": {"title": "..."}}`.
 
+## Authors, tags and SEO
+
+**Authors**: every user has a page at `/authors/{slug}` with the display name, a bio in Markdown (HTML stays text),
+up to five `http(s)` links, an avatar and their published posts (paginated). *Admin*, *Profile* edits your own: the
+avatar can be JPEG, PNG, WebP or GIF; the blog keeps only two square copies cut from the middle (64 and 256 pixels,
+upright, without metadata). Migration `012_author_profiles` gives existing users a unique slug from their name.
+
+**Tags** are edited in the post editor (comma-separated). `/tags` lists them with their number of posts,
+`/tags/{slug}` is paginated and has an RSS feed, `/tags/{slug}/feed.xml`. A tag's slug is made once and stays; names
+that make the same slug get `-2`, `-3`... (`C` and `C++`); `PHP` and `php` are the same tag.
+
+**SEO**: `/sitemap.xml` lists the home page, the tags, the authors and the published posts with `<lastmod>`; above
+5000 addresses it is an index of `/sitemap-1.xml`, `/sitemap-2.xml`... `/robots.txt` keeps crawlers out of `/admin`
+and names the sitemap. Every page has a description, a canonical link (`APP_URL` or the request's host), Open Graph
+and Twitter card tags (`og:image`: the post's first uploaded image, the author's avatar, or `/og-image.png`, drawn by
+the binary) and JSON-LD (`BlogPosting`, `Person`); the admin, the login, search results, errors and drafts are
+`noindex`. When a post's slug changes, the old one is kept (`post_slugs`, migration `013_post_slug_history`) and
+`/posts/<old>` redirects with `301`. Set `APP_URL` in production so these absolute URLs use your domain.
+
 ## Tests
 
 `php tests/blog.php` (from the repository root) builds the binary, migrates and seeds a temporary database, starts
@@ -210,7 +236,10 @@ dates, `304`), search (marks, snippets, pagination, the index following creates,
 fallback), uploads (every accepted type, malicious files such as SVG, HTML, polyglots
 and oversized or traversal-named files being refused, caching headers, deletion with the post, the resized copies:
 EXIF orientation applied, metadata stripped, PNG transparency kept, `srcset` on the post page), autosave and its
-restore prompt, and two-factor authentication: the RFC 6238 test vectors, enrolment, login with a code and with
+restore prompt, the SEO features (the sitemap validated against the sitemaps.org schema with DOMDocument, the
+sitemap index above 5000 addresses, meta tags and JSON-LD of a hostile title parsed back and checked, `noindex`,
+301 redirects after slug changes), tags (index, pagination, per-tag feed, unique and stable slugs), author pages and
+profile editing (escaped Markdown bio, link validation, square avatar copies), and two-factor authentication: the RFC 6238 test vectors, enrolment, login with a code and with
 recovery codes, replay, rate limiting and turning it off. The application key: the secret stored encrypted, signed
 session cookies (a wrong signature or a bare token is no session), no start in production without `APP_KEY`, a key
 generated in development, migration 009 encrypting plain secrets, and a key rotation with `secrets:reencrypt`. `--pgsql postgres://user:pass@host/db` repeats the database checks on PostgreSQL. CI runs

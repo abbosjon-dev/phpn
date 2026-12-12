@@ -20,6 +20,16 @@ All notable changes to phpn are documented in this file. The format is based on
 - `getimagesize()`, `getimagesizefromstring()` (JPEG, PNG, GIF, BMP, WebP), `image_type_to_mime_type()`,
   `image_type_to_extension()`, `exif_imagetype()` and a minimal `exif_read_data()` (JPEG: IFD0, Exif and GPS tags such
   as `Orientation`).
+- examples/blog: author profiles (migration `012_author_profiles`): `/authors/{slug}` with a Markdown bio, links, an
+  avatar (square 64 and 256 px copies made with the image functions, no metadata) and the author's posts, paginated;
+  `/admin/profile` edits them; post pages link the author. Tags: a `/tags` index with counts, paginated tag pages, a
+  feed per tag (`/tags/{slug}/feed.xml`), unique and stable tag slugs (`C` and `C++`: `c`, `c-2`; `PHP` = `php`).
+  SEO: `/sitemap.xml` (a sitemap index of 5000-address parts when larger), `Sitemap:` in `/robots.txt`, canonical
+  links, descriptions from the excerpt, Open Graph and Twitter cards (`og:image`: the post's first image, the avatar,
+  or a generated `/og-image.png`), JSON-LD `BlogPosting` / `Person` / `Blog`, `noindex` on the admin, login, search,
+  errors and drafts, and `301` from a post's old slugs (migration `013_post_slug_history`).
+- templates/blog (`phpn new blog`): `/sitemap.xml`, `/robots.txt`, a description, canonical link and Open Graph tags
+  on every page, `noindex` on the admin, the login and drafts.
 - examples/blog: comment moderation (migration `011_comment_moderation`, `COMMENT_MODERATION`, default on): new
   comments wait in `/admin/comments` (waiting / approved / spam tabs; approve, mark as spam, delete), only approved
   ones are shown and counted; the comment form now carries a CSRF token (from a signed visitor cookie, no session);
