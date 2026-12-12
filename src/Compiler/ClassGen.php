@@ -1265,9 +1265,9 @@ trait ClassGen
         $o = $this->tmp();
         [$pre, $n, $len] = $this->propName($e->name);
         $cache = is_string($e->name) ? $this->newCache('PPropCache') : 'NULL';
-        // a top-level statement of a program with destructors (splitMainStmts()): the out-of-line write, so the
-        // inlined fast path leaves no object pointers in the statement's frame for a __destruct check to find
-        $fn = $this->mainSplit ? 'phpn_prop_assign_slow' : 'phpn_prop_assign';
+        // the top level of a program with destructors: the out-of-line write, so the inlined fast path leaves no
+        // object pointers in phpn_main's frame for a __destruct check to find
+        $fn = $this->scope->kind === 'main' && $this->programHasDestructor() ? 'phpn_prop_assign_slow' : 'phpn_prop_assign';
         return "({ Value $v = $cval; Value $o = " . $this->expr($e->obj) . "; {$pre}$fn($o, $n, $len, $cache, "
             . $this->scopeC() . ", $v); })";
     }
