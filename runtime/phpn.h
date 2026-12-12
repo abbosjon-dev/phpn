@@ -97,7 +97,10 @@ enum { RES_STREAM = 1, RES_SOCKET, RES_SERVER, RES_FILTER, RES_CONTEXT, RES_PROC
 /* a user-space stream or directory (PRes.user): the builtin's call goes to lib/stream_wrapper.php */
 Value phpn_ustream_call(const char *fn, int argc, Value *argv);
 void phpn_default_ctx(void); /* runtime/stdlib.c: the default stream context, made on first use */
-#define PHPN_USTREAM(v) ((v).t == T_RESOURCE && (v).r->user)
+#define PHPN_USTREAM(v) ((v).t == T_RESOURCE && (v).r->user && !(v).r->closed)
+bool phpn_us_path(Value p); /* the path's scheme is served by a user wrapper (or an unregistered built-in one) */
+#define PHPN_USTREAM_ARG0(fn) do { if (argc > 0 && PHPN_USTREAM(phpn_deref(argv[0]))) return phpn_ustream_call(fn, argc, argv); } while (0)
+#define PHPN_UPATH(fn) do { if (argc > 0 && phpn_us_path(argv[0])) return phpn_ustream_call(fn, argc, argv); } while (0)
 /* the type get_resource_type() and var_dump() name ("stream", "stream-context", ...) */
 const char *phpn_res_type(const PRes *r);
 /* runtime/net.c: read from a socket (like PHP: available bytes, does not wait to fill) */

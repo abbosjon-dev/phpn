@@ -61,7 +61,7 @@ final class Driver
      * collect(), config()) declares it itself, and phpn's would replace it (function_exists() checks are folded).
      */
     /** modules providing standard PHP classes and functions, whose names PHP matches case-insensitively (new Datetime, Count_Chars()) */
-    private const PHP_NAME_MODULES = ['url', 'compat', 'std_extra', 'tokenizer', 'datetime', 'std_new', 'random', 'bcmath', 'uri', 'duration',
+    private const PHP_NAME_MODULES = ['url', 'stream_wrapper', 'compat', 'std_extra', 'tokenizer', 'datetime', 'std_new', 'random', 'bcmath', 'uri', 'duration',
         'spl', 'spl_ds', 'spl_file', 'stream_filter', 'proc', 'weak', 'fiber', 'reflection', 'serialize', 'password', 'sodium', 'imageinfo',
         'attributes', 'ini'];
 
@@ -98,6 +98,7 @@ final class Driver
         'bearer' => ['title' => 'bearer() helper', 'detect' => '/(?<![\\w$>:])(?<!function )bearer\\s*\\(/', 'lib' => ['lib/kit_bearer.php'], 'requires' => ['http', 'web']],
         'shell' => ['title' => 'shell commands', 'detect' => '/(?<![\\w$>:\\\\])(?<!function )(exec|system|passthru)\\s*\\(/', 'lib' => ['lib/shell.php']],
         // proc_open(), proc_close(), proc_get_status(), proc_terminate(), proc_nice(): lib/proc.php over runtime/mod_proc.c
+        'stream_wrapper' => ['title' => 'user stream wrappers', 'detect' => '/\\b(stream_wrapper_register|stream_register_wrapper|stream_wrapper_unregister|stream_wrapper_restore|stream_get_wrappers)\\b/', 'lib' => ['lib/stream_wrapper.php']],
         'proc' => ['title' => 'processes (proc_open)', 'detect' => '/\\bproc_(open|close|get_status|terminate|nice)\\b/', 'lib' => ['lib/proc.php'], 'c' => ['mod_proc.c']],
         // password_hash() / password_verify() (bcrypt; crypt() and hash_equals() are in the runtime)
         'password' => ['title' => 'password hashing', 'detect' => '/\\bpassword_(hash|verify|needs_rehash|get_info|algos)\\s*\\(/', 'lib' => ['lib/password.php']],

@@ -260,7 +260,7 @@ PHPN_BUILTIN(stream_socket_get_name) {
     return phpn_str_cstr(out);
 }
 
-PHPN_BUILTIN(stream_set_timeout) {
+PHPN_BUILTIN(stream_set_timeout) { PHPN_USTREAM_ARG0("stream_set_timeout");
     (void)self_;
     PRes *r = sock_arg(ARG(0), "stream_set_timeout");
 #ifdef _WIN32
@@ -272,7 +272,7 @@ PHPN_BUILTIN(stream_set_timeout) {
 #endif
 }
 
-PHPN_BUILTIN(stream_set_blocking) {
+PHPN_BUILTIN(stream_set_blocking) { PHPN_USTREAM_ARG0("stream_set_blocking");
     (void)self_; (void)argc;
     if (ARG(0).t == T_RESOURCE && ARG(0).r->pipe && !ARG(0).r->closed) { /* proc_open() pipes */
 #ifndef _WIN32
@@ -436,7 +436,7 @@ static void report(int level, Value msg, int loc) {
     int r = phpn_error_dispatch(level, msg.s->data, msg.len, loc); /* set_error_handler(), @, error_reporting() */
     if (r == 2) return;
     if (r == 1) { if (level == 256) phpn_exit(phpn_int(255)); return; }
-    const char *kind = level == 256 ? "Fatal error" : level == 1024 ? "Notice" : (level == 16384 || level == 8192) ? "Deprecated" : "Warning";
+    const char *kind = level == 256 ? "Fatal error" : (level == 1024 || level == 8) ? "Notice" : (level == 16384 || level == 8192) ? "Deprecated" : "Warning";
     phpn_print_error_loc(kind, msg.s->data, msg.len, loc);
     if (level == 256) phpn_exit(phpn_int(255));
 }
@@ -457,6 +457,20 @@ PHPN_BUILTIN(user_error) { return phpn_b_trigger_error(self_, argc, argv); }
 PHPN_BUILTIN(__warn_caller) {
     (void)self_; (void)argc;
     report(2, ARG(0), phpn_depth > 0 ? phpn_frames[phpn_depth - 1].line : phpn_line); /* E_WARNING, like internal functions */
+    return PHPN_NULL;
+}
+
+PHPN_BUILTIN(__notice_caller) {
+    (void)self_; (void)argc;
+    report(8, ARG(0), phpn_depth > 0 ? phpn_frames[phpn_depth - 1].line : phpn_line);
+    return PHPN_NULL;
+}
+
+/* user-space streams (lib/stream_wrapper.php): a diagnostic at the line of the file function the program called */
+int phpn_ustream_line;
+PHPN_BUILTIN(__ustream_warn) {
+    (void)self_; (void)argc;
+    report((int)phpn_to_int(ARG(0)), ARG(1), phpn_ustream_line);
     return PHPN_NULL;
 }
 

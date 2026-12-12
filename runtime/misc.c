@@ -389,6 +389,14 @@ static Value last_dir;
 static bool last_dir_root;
 
 PHPN_BUILTIN(opendir) {
+    if (argc > 0 && phpn_us_path(ARG(0))) {
+        Value r = phpn_ustream_call("opendir", argc, argv);
+        if (r.t == T_RESOURCE) {
+            if (!last_dir_root) { last_dir_root = true; phpn_gc_add_root(&last_dir, sizeof last_dir); }
+            last_dir = r;
+        }
+        return r;
+    }
     phpn_default_ctx();
     (void)self_; (void)argc;
     Value p = S(ARG(0));
@@ -426,14 +434,14 @@ static DirRes *dir_arg(int argc, Value *argv, const char *fn) {
     if (h.r->closed) phpn_throwf(&cls_TypeError, "%s(): supplied resource is not a valid Directory resource", fn);
     return (DirRes *)h.r;
 }
-PHPN_BUILTIN(readdir) {
+PHPN_BUILTIN(readdir) { { Value h_ = argc > 0 && ARG(0).t != T_NULL ? ARG(0) : last_dir; if (PHPN_USTREAM(h_)) return phpn_ustream_call("readdir", 1, &h_); }
     (void)self_;
     DirRes *d = dir_arg(argc, argv, "readdir");
     if (d->pos >= d->names.a->count) return FALSE_V;
     return d->names.a->e[d->pos++].val;
 }
-PHPN_BUILTIN(rewinddir) { (void)self_; dir_arg(argc, argv, "rewinddir")->pos = 0; return PHPN_NULL; }
-PHPN_BUILTIN(closedir) {
+PHPN_BUILTIN(rewinddir) { { Value h_ = argc > 0 && ARG(0).t != T_NULL ? ARG(0) : last_dir; if (PHPN_USTREAM(h_)) return phpn_ustream_call("rewinddir", 1, &h_); } (void)self_; dir_arg(argc, argv, "rewinddir")->pos = 0; return PHPN_NULL; }
+PHPN_BUILTIN(closedir) { { Value h_ = argc > 0 && ARG(0).t != T_NULL ? ARG(0) : last_dir; if (PHPN_USTREAM(h_)) return phpn_ustream_call("closedir", 1, &h_); }
     (void)self_;
     DirRes *d = dir_arg(argc, argv, "closedir");
     d->r.closed = true;

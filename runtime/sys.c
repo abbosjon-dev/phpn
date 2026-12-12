@@ -198,7 +198,7 @@ PHPN_BUILTIN(__phpn_replace) {
 #endif
 }
 
-PHPN_BUILTIN(chmod) {
+PHPN_BUILTIN(chmod) { PHPN_UPATH("chmod");
     (void)self_; (void)argc;
     Value p = S(ARG(0));
     int mode = (int)phpn_to_int(ARG(1));

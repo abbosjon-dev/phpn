@@ -124,6 +124,65 @@ static PRes *ctx_arg(Value v, const char *fn, const char *pname) {
     if (v.r->kind != RES_CONTEXT && v.r->wfilter.t != T_ARRAY && v.r->kind != RES_STREAM) return NULL;
     return v.r;
 }
+/* ===================== user-space streams =====================
+ * stream_wrapper_register() (lib/stream_wrapper.php) installs a hook and the schemes it serves; a file function given
+ * a path with such a scheme (or a user-space stream resource, PRes.user) hands its arguments to the hook, which runs
+ * the wrapper's methods with PHP's stream semantics (buffering, chunk size, eof, stat cache). */
+static Value us_hook, us_schemes;
+extern int phpn_ustream_line;
+PHPN_BUILTIN(__ustream_setup) { /* (dispatch callable, [scheme => 1 user wrapper | 0 disabled built-in]) */
+    (void)self_; (void)argc;
+    static bool rooted;
+    if (!rooted) { rooted = true; phpn_gc_add_root(&us_hook, sizeof(Value)); phpn_gc_add_root(&us_schemes, sizeof(Value)); }
+    us_hook = ARG(0);
+    us_schemes = phpn_copy(ARG(1));
+    return PHPN_NULL;
+}
+Value phpn_ustream_call(const char *fn, int argc, Value *argv) {
+    Value args = phpn_arr((uint32_t)argc);
+    for (int i = 0; i < argc; i++) phpn_arr_push(args.a, phpn_copy(phpn_deref(argv[i])));
+    static int depth;
+    int saved = phpn_ustream_line;
+    if (depth == 0) phpn_ustream_line = phpn_line; /* a file function the wrapper code calls reports at the program's line */
+    depth++;
+    Value a[2] = {phpn_str_cstr(fn), args};
+    Value r = phpn_call_value(us_hook, 2, a);
+    depth--;
+    phpn_ustream_line = saved;
+    return r;
+}
+/* the scheme of a path is served by the hook (a user wrapper, or a built-in one that was unregistered) */
+bool phpn_us_path(Value p) {
+    if (us_schemes.t != T_ARRAY || us_schemes.a->count == 0) return false;
+    p = phpn_deref(p);
+    if (p.t != T_STRING) return false;
+    const char *s = p.s->data;
+    uint32_t i = 0;
+    while (i < p.len && (isalnum((unsigned char)s[i]) || s[i] == '+' || s[i] == '-' || s[i] == '.')) i++;
+    char lc[64];
+    if (i > 1 && i < sizeof lc && i + 2 < p.len && s[i] == ':' && s[i + 1] == '/' && s[i + 2] == '/') {
+        for (uint32_t k = 0; k < i; k++) lc[k] = (char)tolower((unsigned char)s[k]);
+        lc[i] = 0;
+    } else if (i + 1 < p.len && s[i] == ':' && i == 4 && strncasecmp(s, "data", 4) == 0) {
+        strcpy(lc, "data");
+    } else {
+        strcpy(lc, "file"); /* a plain path: the file:// wrapper */
+    }
+    return phpn_arr_lookup(us_schemes.a, phpn_str_cstr(lc)) != NULL;
+}
+#define USTREAM(fn) do { if (argc > 0 && PHPN_USTREAM(phpn_deref(ARG(0)))) return phpn_ustream_call(fn, argc, argv); } while (0)
+#define UPATH(fn) do { if (argc > 0 && phpn_us_path(ARG(0))) return phpn_ustream_call(fn, argc, argv); } while (0)
+PHPN_BUILTIN(__ustream_new) { /* (mode, dir): a user-space stream resource; lib/stream_wrapper.php keeps its state by id */
+    (void)self_; (void)argc;
+    Value r = phpn_res_new(NULL, false);
+    r.r->user = true;
+    if (phpn_truthy(ARG(1))) r.r->kind = 77; /* RES_DIR (runtime/misc.c) */
+    Value m = S(ARG(0));
+    snprintf(r.r->mode, sizeof r.r->mode, "%s", m.s->data);
+    return r;
+}
+PHPN_BUILTIN(__ustream_closed) { (void)self_; (void)argc; if (ARG(0).t == T_RESOURCE) ARG(0).r->closed = true; return PHPN_NULL; }
+
 /* PHP makes the default context (a resource, so it takes an id) the first time a file function needs one */
 void phpn_default_ctx(void) { if (default_ctx.t != T_RESOURCE) default_ctx = ctx_new(); }
 
@@ -218,7 +277,7 @@ Value phpn_res_stderr(void) { init_std(); return res_err; }
 
 static FILE *stream_arg(Value v, const char *fn) {
     if (v.t != T_RESOURCE) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($stream) must be of type resource, %s given", fn, phpn_value_name(v));
-    if (v.r->closed) phpn_throwf(&cls_TypeError, "%s(): supplied resource is not a valid stream resource", fn);
+    if (v.r->closed) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($stream) must be an open stream resource", fn);
     if (v.r->fp == stdin) fflush(stdout); /* show output before an interactive prompt */
     if (!v.r->fp) phpn_throwf(&cls_TypeError, "%s(): supplied resource is not a valid stream resource", fn);
     return v.r->fp;
@@ -258,7 +317,7 @@ static FILE *phpn_tmpfp(void) {
     return fp;
 }
 
-PHPN_BUILTIN(fopen) {
+PHPN_BUILTIN(fopen) { UPATH("fopen");
     phpn_default_ctx();
     (void)self_; (void)argc;
     char *path = cstr(ARG(0)), *mode = cstr(ARG(1));
@@ -286,7 +345,7 @@ PHPN_BUILTIN(fopen) {
     return r;
 }
 
-PHPN_BUILTIN(stream_get_meta_data) {
+PHPN_BUILTIN(stream_get_meta_data) { USTREAM("stream_get_meta_data");
     (void)self_; (void)argc;
     FILE *fp = stream_arg(ARG(0), "stream_get_meta_data");
     PRes *r = ARG(0).r;
@@ -319,7 +378,7 @@ PHPN_BUILTIN(stream_get_meta_data) {
     return a;
 }
 
-PHPN_BUILTIN(fclose) {
+PHPN_BUILTIN(fclose) { USTREAM("fclose");
     (void)self_; (void)argc;
     if (ARG(0).t == T_RESOURCE && ARG(0).r->kind == RES_SERVER && !ARG(0).r->closed) {
         close(ARG(0).r->fd);
@@ -342,7 +401,7 @@ PHPN_BUILTIN(fclose) {
     return phpn_bool(true);
 }
 
-PHPN_BUILTIN(fgets) {
+PHPN_BUILTIN(fgets) { USTREAM("fgets");
     (void)self_;
     FILE *fp = stream_rarg(ARG(0), "fgets");
     int64_t max = HAS(1) ? phpn_to_int(ARG(1)) - 1 : -1;
@@ -360,7 +419,7 @@ PHPN_BUILTIN(fgets) {
     return out;
 }
 
-PHPN_BUILTIN(fgetc) {
+PHPN_BUILTIN(fgetc) { USTREAM("fgetc");
     (void)self_; (void)argc;
     int c = fgetc(stream_rarg(ARG(0), "fgetc"));
     if (c == EOF) return FALSE_V;
@@ -384,7 +443,7 @@ static size_t pipe_read(PRes *r, char *buf, size_t n) {
 #endif
 }
 
-PHPN_BUILTIN(fread) {
+PHPN_BUILTIN(fread) { USTREAM("fread");
     (void)self_; (void)argc;
     FILE *fp = stream_rarg(ARG(0), "fread");
     int64_t n = phpn_to_int(ARG(1));
@@ -396,7 +455,7 @@ PHPN_BUILTIN(fread) {
     return phpn_str(d, got);
 }
 
-PHPN_BUILTIN(fwrite) {
+PHPN_BUILTIN(fwrite) { USTREAM("fwrite");
     (void)self_;
     FILE *fp = stream_warg(ARG(0), "fwrite");
     Value s = S(ARG(1));
@@ -414,7 +473,7 @@ PHPN_BUILTIN(fwrite) {
     return phpn_int((int64_t)w);
 }
 
-PHPN_BUILTIN(feof) {
+PHPN_BUILTIN(feof) { USTREAM("feof");
     (void)self_; (void)argc;
     FILE *fp = stream_rarg(ARG(0), "feof");
     if (ARG(0).r->kind == RES_SOCKET || ARG(0).r->pipe) return phpn_bool(feof(fp)); /* don't block on a socket or pipe */
@@ -428,16 +487,16 @@ PHPN_BUILTIN(feof) {
     return phpn_bool(false);
 }
 
-PHPN_BUILTIN(fflush) { (void)self_; (void)argc; return phpn_bool(fflush(stream_warg(ARG(0), "fflush")) == 0); }
-PHPN_BUILTIN(rewind) { (void)self_; (void)argc; rewind(stream_arg(ARG(0), "rewind")); return phpn_bool(true); }
-PHPN_BUILTIN(ftell) { (void)self_; (void)argc; return phpn_int(ftell(stream_arg(ARG(0), "ftell"))); }
-PHPN_BUILTIN(fseek) {
+PHPN_BUILTIN(fflush) { USTREAM("fflush"); (void)self_; (void)argc; return phpn_bool(fflush(stream_warg(ARG(0), "fflush")) == 0); }
+PHPN_BUILTIN(rewind) { USTREAM("rewind"); (void)self_; (void)argc; rewind(stream_arg(ARG(0), "rewind")); return phpn_bool(true); }
+PHPN_BUILTIN(ftell) { USTREAM("ftell"); (void)self_; (void)argc; return phpn_int(ftell(stream_arg(ARG(0), "ftell"))); }
+PHPN_BUILTIN(fseek) { USTREAM("fseek");
     (void)self_;
     int whence = HAS(2) ? (int)phpn_to_int(ARG(2)) : SEEK_SET;
     return phpn_int(fseek(stream_arg(ARG(0), "fseek"), (long)phpn_to_int(ARG(1)), whence) == 0 ? 0 : -1);
 }
 
-PHPN_BUILTIN(stream_get_contents) {
+PHPN_BUILTIN(stream_get_contents) { USTREAM("stream_get_contents");
     (void)self_; (void)argc;
     FILE *fp = stream_rarg(ARG(0), "stream_get_contents");
     Value out = phpn_str("", 0);
@@ -492,7 +551,7 @@ PHPN_BUILTIN(readline) {
 
 /* ===================== files ===================== */
 
-PHPN_BUILTIN(file_get_contents) {
+PHPN_BUILTIN(file_get_contents) { UPATH("file_get_contents");
     phpn_default_ctx();
     (void)self_; (void)argc;
     char *path = cstr(ARG(0));
@@ -509,7 +568,7 @@ PHPN_BUILTIN(file_get_contents) {
     return out;
 }
 
-PHPN_BUILTIN(file_put_contents) {
+PHPN_BUILTIN(file_put_contents) { UPATH("file_put_contents");
     phpn_default_ctx();
     (void)self_;
     char *path = cstr(ARG(0));
@@ -553,18 +612,18 @@ static bool stat_of(Value p, struct stat *st) { char *path = cstr(p); return sta
 
 /* a file compiled into the program for dynamic includes exists even where the original is not on disk (another machine) */
 static bool compiled_in(Value p) { Value s = phpn_to_str(p); return phpn_inc_table_len > 0 && phpn_inc_compiled(s.s->data, s.len); }
-PHPN_BUILTIN(file_exists) { (void)self_; (void)argc; struct stat st; return phpn_bool(stat_of(ARG(0), &st) || compiled_in(ARG(0))); }
-PHPN_BUILTIN(is_file) { (void)self_; (void)argc; struct stat st; return phpn_bool(stat_of(ARG(0), &st) ? S_ISREG(st.st_mode) : compiled_in(ARG(0))); }
-PHPN_BUILTIN(is_dir) { (void)self_; (void)argc; struct stat st; return phpn_bool(stat_of(ARG(0), &st) && S_ISDIR(st.st_mode)); }
-PHPN_BUILTIN(is_readable) { (void)self_; (void)argc; return phpn_bool(access(cstr(ARG(0)), R_OK) == 0 || compiled_in(ARG(0))); }
-PHPN_BUILTIN(is_writable) { (void)self_; (void)argc; return phpn_bool(access(cstr(ARG(0)), W_OK) == 0); }
-PHPN_BUILTIN(filesize) {
+PHPN_BUILTIN(file_exists) { UPATH("file_exists"); (void)self_; (void)argc; struct stat st; return phpn_bool(stat_of(ARG(0), &st) || compiled_in(ARG(0))); }
+PHPN_BUILTIN(is_file) { UPATH("is_file"); (void)self_; (void)argc; struct stat st; return phpn_bool(stat_of(ARG(0), &st) ? S_ISREG(st.st_mode) : compiled_in(ARG(0))); }
+PHPN_BUILTIN(is_dir) { UPATH("is_dir"); (void)self_; (void)argc; struct stat st; return phpn_bool(stat_of(ARG(0), &st) && S_ISDIR(st.st_mode)); }
+PHPN_BUILTIN(is_readable) { UPATH("is_readable"); (void)self_; (void)argc; return phpn_bool(access(cstr(ARG(0)), R_OK) == 0 || compiled_in(ARG(0))); }
+PHPN_BUILTIN(is_writable) { UPATH("is_writable"); (void)self_; (void)argc; return phpn_bool(access(cstr(ARG(0)), W_OK) == 0); }
+PHPN_BUILTIN(filesize) { UPATH("filesize");
     (void)self_; (void)argc;
     struct stat st;
     if (!stat_of(ARG(0), &st)) { phpn_warn("filesize(): stat failed for %s", cstr(ARG(0))); return FALSE_V; }
     return phpn_int((int64_t)st.st_size);
 }
-PHPN_BUILTIN(filemtime) {
+PHPN_BUILTIN(filemtime) { UPATH("filemtime");
     (void)self_; (void)argc;
     struct stat st;
     if (!stat_of(ARG(0), &st)) { phpn_warn("filemtime(): stat failed for %s", cstr(ARG(0))); return FALSE_V; }
@@ -587,7 +646,7 @@ static int mkdir_p(char *path, mode_t mode) {
     return mkdir(path, mode);
 }
 
-PHPN_BUILTIN(mkdir) {
+PHPN_BUILTIN(mkdir) { UPATH("mkdir");
     phpn_default_ctx();
     (void)self_;
     char *path = cstr(ARG(0));
@@ -597,13 +656,13 @@ PHPN_BUILTIN(mkdir) {
     if (r != 0) { phpn_warn("mkdir(): %s", strerror(errno)); return FALSE_V; }
     return phpn_bool(true);
 }
-PHPN_BUILTIN(rmdir) {
+PHPN_BUILTIN(rmdir) { UPATH("rmdir");
     phpn_default_ctx();
     (void)self_; (void)argc;
     if (rmdir(cstr(ARG(0))) != 0) { phpn_warn("rmdir(): %s", strerror(errno)); return FALSE_V; }
     return phpn_bool(true);
 }
-PHPN_BUILTIN(unlink) {
+PHPN_BUILTIN(unlink) { UPATH("unlink");
     phpn_default_ctx();
     (void)self_; (void)argc;
     char *p = cstr(ARG(0));
@@ -621,6 +680,7 @@ PHPN_BUILTIN(unlink) {
     return phpn_bool(true);
 }
 PHPN_BUILTIN(rename) {
+    if (phpn_us_path(ARG(0)) || phpn_us_path(ARG(1))) return phpn_ustream_call("rename", argc, argv);
     phpn_default_ctx();
     (void)self_; (void)argc;
     char *from = cstr(ARG(0)), *to = cstr(ARG(1));
@@ -628,6 +688,7 @@ PHPN_BUILTIN(rename) {
     return phpn_bool(true);
 }
 PHPN_BUILTIN(copy) {
+    if (phpn_us_path(ARG(0)) || phpn_us_path(ARG(1))) return phpn_ustream_call("copy", argc, argv);
     phpn_default_ctx();
     (void)self_; (void)argc;
     struct stat st;
@@ -656,7 +717,7 @@ PHPN_BUILTIN(copy) {
     return phpn_bool(phpn_b_file_put_contents(NULL, 2, a).t == T_INT);
 }
 /* touch($filename, $mtime = null, $atime = null): creates the file, then sets its times (atime defaults to mtime) */
-PHPN_BUILTIN(touch) {
+PHPN_BUILTIN(touch) { UPATH("touch");
     (void)self_;
     char *p = cstr(ARG(0));
     struct stat st;
@@ -679,7 +740,7 @@ PHPN_BUILTIN(touch) {
 
 static int cmpstr(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
-PHPN_BUILTIN(scandir) {
+PHPN_BUILTIN(scandir) { UPATH("scandir");
     phpn_default_ctx();
     (void)self_;
     if (HAS(1) && (uint64_t)phpn_to_int(ARG(1)) > 2)
@@ -4072,14 +4133,14 @@ static Value stat_array(struct stat *st) {
     for (int i = 0; i < 13; i++) phpn_arr_set(r.a, phpn_str_cstr(keys[i]), phpn_int(v[i]));
     return r;
 }
-PHPN_BUILTIN(stat) {
+PHPN_BUILTIN(stat) { UPATH("stat");
     (void)self_; (void)argc;
     struct stat st;
     char *p = cstr(ARG(0));
     if (stat(p, &st) != 0) { phpn_warn("stat(): stat failed for %s", p); return FALSE_V; }
     return stat_array(&st);
 }
-PHPN_BUILTIN(fstat) {
+PHPN_BUILTIN(fstat) { USTREAM("fstat");
     (void)self_; (void)argc;
     struct stat st;
     FILE *fp = stream_arg(ARG(0), "fstat");
@@ -4087,12 +4148,12 @@ PHPN_BUILTIN(fstat) {
     if (fstat(fileno(fp), &st) != 0) return FALSE_V;
     return stat_array(&st);
 }
-PHPN_BUILTIN(fileperms) {
+PHPN_BUILTIN(fileperms) { UPATH("fileperms");
     (void)self_; (void)argc;
     struct stat st;
     return stat(cstr(ARG(0)), &st) == 0 ? phpn_int(st.st_mode) : FALSE_V;
 }
-PHPN_BUILTIN(is_link) {
+PHPN_BUILTIN(is_link) { UPATH("is_link");
     (void)self_; (void)argc;
 #ifdef _WIN32
     (void)argv;
@@ -4102,7 +4163,10 @@ PHPN_BUILTIN(is_link) {
     return phpn_bool(lstat(cstr(ARG(0)), &st) == 0 && S_ISLNK(st.st_mode));
 #endif
 }
-PHPN_BUILTIN(clearstatcache) { (void)self_; (void)argc; (void)argv; return PHPN_NULL; } /* nothing is cached */
+PHPN_BUILTIN(clearstatcache) { /* nothing is cached, but the stat cache of user wrappers (lib/stream_wrapper.php) */
+    if (us_schemes.t == T_ARRAY) phpn_ustream_call("clearstatcache", argc, argv);
+    return PHPN_NULL;
+}
 
 /* fileinode(), fileowner(), ...: one stat() field, false (with PHP's warning) when the file does not exist */
 static Value stat_field(Value p, const char *fn, int field) {
@@ -4117,12 +4181,12 @@ static Value stat_field(Value p, const char *fn, int field) {
         default: return phpn_int((int64_t)st.st_ctime);
     }
 }
-PHPN_BUILTIN(fileinode) { (void)self_; (void)argc; return stat_field(ARG(0), "fileinode", 0); }
-PHPN_BUILTIN(fileowner) { (void)self_; (void)argc; return stat_field(ARG(0), "fileowner", 1); }
-PHPN_BUILTIN(filegroup) { (void)self_; (void)argc; return stat_field(ARG(0), "filegroup", 2); }
-PHPN_BUILTIN(fileatime) { (void)self_; (void)argc; return stat_field(ARG(0), "fileatime", 3); }
-PHPN_BUILTIN(filectime) { (void)self_; (void)argc; return stat_field(ARG(0), "filectime", 4); }
-PHPN_BUILTIN(filetype) {
+PHPN_BUILTIN(fileinode) { UPATH("fileinode"); (void)self_; (void)argc; return stat_field(ARG(0), "fileinode", 0); }
+PHPN_BUILTIN(fileowner) { UPATH("fileowner"); (void)self_; (void)argc; return stat_field(ARG(0), "fileowner", 1); }
+PHPN_BUILTIN(filegroup) { UPATH("filegroup"); (void)self_; (void)argc; return stat_field(ARG(0), "filegroup", 2); }
+PHPN_BUILTIN(fileatime) { UPATH("fileatime"); (void)self_; (void)argc; return stat_field(ARG(0), "fileatime", 3); }
+PHPN_BUILTIN(filectime) { UPATH("filectime"); (void)self_; (void)argc; return stat_field(ARG(0), "filectime", 4); }
+PHPN_BUILTIN(filetype) { UPATH("filetype");
     (void)self_; (void)argc;
     struct stat st;
     char *path = cstr(ARG(0));
@@ -4140,7 +4204,7 @@ PHPN_BUILTIN(filetype) {
     if (S_ISFIFO(st.st_mode)) return phpn_str_cstr("fifo");
     return phpn_str_cstr("unknown");
 }
-PHPN_BUILTIN(lstat) {
+PHPN_BUILTIN(lstat) { UPATH("lstat");
     (void)self_; (void)argc;
     struct stat st;
     char *p = cstr(ARG(0));
@@ -4245,9 +4309,9 @@ static Value chown_impl(int argc, Value *argv, const char *fn, bool group, bool 
     return phpn_bool(true);
 #endif
 }
-PHPN_BUILTIN(chown) { (void)self_; return chown_impl(argc, argv, "chown", false, false); }
-PHPN_BUILTIN(chgrp) { (void)self_; return chown_impl(argc, argv, "chgrp", true, false); }
-PHPN_BUILTIN(lchown) { (void)self_; return chown_impl(argc, argv, "lchown", false, true); }
+PHPN_BUILTIN(chown) { UPATH("chown"); (void)self_; return chown_impl(argc, argv, "chown", false, false); }
+PHPN_BUILTIN(chgrp) { UPATH("chgrp"); (void)self_; return chown_impl(argc, argv, "chgrp", true, false); }
+PHPN_BUILTIN(lchown) { UPATH("lchown"); (void)self_; return chown_impl(argc, argv, "lchown", false, true); }
 PHPN_BUILTIN(lchgrp) { (void)self_; return chown_impl(argc, argv, "lchgrp", true, true); }
 PHPN_BUILTIN(fnmatch) {
     (void)self_;
@@ -4257,7 +4321,7 @@ PHPN_BUILTIN(fnmatch) {
     if (strlen(pat) >= 4096) { phpn_warn("fnmatch(): Filename exceeds the maximum allowed length of %d characters", 4096); return FALSE_V; }
     return phpn_bool(fnmatch(pat, s, flags) == 0);
 }
-PHPN_BUILTIN(is_executable) {
+PHPN_BUILTIN(is_executable) { UPATH("is_executable");
     (void)self_; (void)argc;
     struct stat st;
     char *p = cstr(ARG(0));
@@ -4268,7 +4332,7 @@ PHPN_BUILTIN(is_executable) {
     return phpn_bool(stat(p, &st) == 0 && !S_ISDIR(st.st_mode) && access(p, X_OK) == 0);
 #endif
 }
-PHPN_BUILTIN(ftruncate) {
+PHPN_BUILTIN(ftruncate) { USTREAM("ftruncate");
     (void)self_; (void)argc;
     FILE *fp = stream_arg(ARG(0), "ftruncate");
     int64_t size = phpn_to_int(ARG(1));
@@ -4280,7 +4344,7 @@ PHPN_BUILTIN(ftruncate) {
     return phpn_bool(ftruncate(fileno(fp), (off_t)size) == 0);
 #endif
 }
-PHPN_BUILTIN(fpassthru) {
+PHPN_BUILTIN(fpassthru) { USTREAM("fpassthru");
     (void)self_; (void)argc;
     FILE *fp = stream_rarg(ARG(0), "fpassthru");
     char buf[8192];
@@ -4290,17 +4354,17 @@ PHPN_BUILTIN(fpassthru) {
 }
 
 /* stream buffering knobs: phpn streams are C stdio streams with their own buffering */
-PHPN_BUILTIN(stream_set_chunk_size) { (void)self_; (void)argc; stream_arg(ARG(0), "stream_set_chunk_size"); return phpn_int(8192); }
-PHPN_BUILTIN(stream_set_write_buffer) { (void)self_; (void)argc; stream_arg(ARG(0), "stream_set_write_buffer"); return phpn_int(0); }
-PHPN_BUILTIN(stream_set_read_buffer) { (void)self_; (void)argc; stream_arg(ARG(0), "stream_set_read_buffer"); return phpn_int(0); }
-PHPN_BUILTIN(stream_is_local) { (void)self_; (void)argc; return phpn_bool(true); }
-PHPN_BUILTIN(stream_supports_lock) {
+PHPN_BUILTIN(stream_set_chunk_size) { USTREAM("stream_set_chunk_size"); (void)self_; (void)argc; stream_arg(ARG(0), "stream_set_chunk_size"); return phpn_int(8192); }
+PHPN_BUILTIN(stream_set_write_buffer) { USTREAM("stream_set_write_buffer"); (void)self_; (void)argc; stream_arg(ARG(0), "stream_set_write_buffer"); return phpn_int(0); }
+PHPN_BUILTIN(stream_set_read_buffer) { USTREAM("stream_set_read_buffer"); (void)self_; (void)argc; stream_arg(ARG(0), "stream_set_read_buffer"); return phpn_int(0); }
+PHPN_BUILTIN(stream_is_local) { USTREAM("stream_is_local"); (void)self_; (void)argc; return phpn_bool(true); }
+PHPN_BUILTIN(stream_supports_lock) { USTREAM("stream_supports_lock");
     (void)self_; (void)argc;
     Value uri = ARG(0).t == T_RESOURCE ? ARG(0).r->uri : PHPN_NULL;
     return phpn_bool(ARG(0).t == T_RESOURCE && !ARG(0).r->is_std && !(uri.t == T_STRING && uri.len > 6 && memcmp(uri.s->data, "php://", 6) == 0));
 }
-PHPN_BUILTIN(stream_isatty) { (void)self_; (void)argc; FILE *fp = stream_arg(ARG(0), "stream_isatty"); return phpn_bool(isatty(fileno(fp))); }
-PHPN_BUILTIN(fsync) {
+PHPN_BUILTIN(stream_isatty) { USTREAM("stream_isatty"); (void)self_; (void)argc; FILE *fp = stream_arg(ARG(0), "stream_isatty"); return phpn_bool(isatty(fileno(fp))); }
+PHPN_BUILTIN(fsync) { USTREAM("fsync");
     (void)self_; (void)argc;
     FILE *fp = stream_warg(ARG(0), "fsync");
     if (fflush(fp) != 0) return phpn_bool(false);
@@ -4310,7 +4374,7 @@ PHPN_BUILTIN(fsync) {
     return phpn_bool(fsync(fileno(fp)) == 0);
 #endif
 }
-PHPN_BUILTIN(stream_copy_to_stream) {
+PHPN_BUILTIN(stream_copy_to_stream) { if (PHPN_USTREAM(phpn_deref(ARG(0))) || PHPN_USTREAM(phpn_deref(ARG(1)))) return phpn_ustream_call("stream_copy_to_stream", argc, argv);
     (void)self_;
     FILE *in = stream_rarg(ARG(0), "stream_copy_to_stream");
     int64_t max = HAS(2) && ARG(2).t != T_NULL ? phpn_to_int(ARG(2)) : -1;
@@ -4328,7 +4392,7 @@ PHPN_BUILTIN(stream_copy_to_stream) {
     return phpn_int(total);
 }
 /* stream_get_line($stream, $length, $ending): like fgets, but the ending is any string and is not returned */
-PHPN_BUILTIN(stream_get_line) {
+PHPN_BUILTIN(stream_get_line) { USTREAM("stream_get_line");
     (void)self_;
     FILE *fp = stream_rarg(ARG(0), "stream_get_line");
     int64_t max = phpn_to_int(ARG(1));
@@ -4348,7 +4412,7 @@ PHPN_BUILTIN(stream_get_line) {
     return phpn_str_own_finish(out);
 }
 
-PHPN_BUILTIN(flock) {
+PHPN_BUILTIN(flock) { USTREAM("flock");
     (void)self_; (void)argc;
     FILE *fp = stream_arg(ARG(0), "flock");
 #if defined(_WIN32) || defined(__EMSCRIPTEN__)
