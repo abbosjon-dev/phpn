@@ -29,6 +29,23 @@ final class Token
         '__trait__', '__property__', '__halt_compiler',
     ];
 
+    /** a reserved word: not a function, constant or goto label name */
+    public static function isKeyword(string $v): bool
+    {
+        return in_array(strtolower($v), self::KEYWORDS, true);
+    }
+
+    /** a keyword as PHP names its token: lowercase, magic constants in capitals, die as exit (both are T_EXIT) */
+    private static function keywordName(string $v): string
+    {
+        $lc = strtolower($v);
+        return match (true) {
+            $lc === 'die' => 'exit',
+            str_starts_with($lc, '__') && str_ends_with($lc, '__') => strtoupper($lc),
+            default => $lc,
+        };
+    }
+
     /** the token as PHP's syntax errors name it: identifier "foo", variable "$x", integer "1", token "," */
     public function describe(): string
     {
@@ -41,7 +58,7 @@ final class Token
             'float' => 'floating-point number "' . $v . '"',
             'string' => 'double-quoted string "' . $v . '"',
             'ident' => match (true) {
-                in_array(strtolower($v), self::KEYWORDS, true) => 'token "' . $v . '"',
+                self::isKeyword($v) => 'token "' . self::keywordName($v) . '"',
                 str_starts_with($v, '\\') => 'fully qualified name "' . $v . '"',
                 str_contains($v, '\\') => 'namespaced name "' . $v . '"',
                 default => 'identifier "' . $v . '"',

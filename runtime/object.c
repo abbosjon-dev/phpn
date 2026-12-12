@@ -154,6 +154,7 @@ PHPN_BUILTIN(class_alias) {
     const char *a = an.s->data;
     size_t alen = an.len;
     if (alen && *a == '\\') { a++; alen--; }
+    phpn_reserved_name_deprecation(a, alen, "a class alias");
     if (class_find(a, alen)) {
         phpn_warn("Cannot redeclare class %.*s", (int)alen, a);
         return phpn_bool(false);
@@ -647,6 +648,8 @@ Value phpn_lazy_target(Value obj, const char *name, uint32_t len, PClass *scope,
     do { if ((obj).t == T_OBJECT && __builtin_expect((obj).o->lazy != 0, 0)) (obj) = phpn_lazy_target(obj, name, len, scope, kind); } while (0)
 
 static Value non_object_read(Value obj, const char *name, uint32_t len, bool quiet) {
+    /* a Closure is an object without properties */
+    if (obj.t == T_CLOSURE) { if (!quiet) phpn_warn("Undefined property: Closure::$%.*s", (int)len, name); return PHPN_NULL; }
     if (!quiet) phpn_warn("Attempt to read property \"%.*s\" on %s", (int)len, name, phpn_value_name(obj));
     return PHPN_NULL;
 }
@@ -771,6 +774,7 @@ static bool check_write(PObj *o, int slot, PClass *scope, bool direct) {
 }
 
 static Value *prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, bool direct) {
+    if (obj.t == T_CLOSURE) phpn_throwf(&cls_Error, "Cannot create dynamic property Closure::$%.*s", (int)len, name);
     if (obj.t != T_OBJECT) phpn_throwf(&cls_Error, "Attempt to assign property \"%.*s\" on %s", (int)len, name, phpn_value_name(obj));
     PObj *o = obj.o;
     int slot = lookup_slot(o, name, len, cache, scope);
@@ -1669,6 +1673,7 @@ void phpn_iter_begin(PIter *it, Value v, PClass *scope) {
             it->a = arr.a;
             return;
         }
+        if (v.t == T_CLOSURE) return; /* an object without properties: nothing to iterate */
         if (v.t == T_NULL) phpn_warn("foreach() argument must be of type array|object, null given");
         else phpn_warn("foreach() argument must be of type array|object, %s given", phpn_value_name(v));
         return;
