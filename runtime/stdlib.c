@@ -358,11 +358,13 @@ PHPN_BUILTIN(stream_get_meta_data) { USTREAM("stream_get_meta_data");
         META("blocked", phpn_bool(true));
         META("eof", phpn_bool(fp && feof(fp)));
     }
-    if (r->pipe) { /* proc_open() pipes: STDIO streams without a wrapper or uri */
-        META("timed_out", phpn_bool(false));
-        META("blocked", phpn_bool(true));
-        META("eof", phpn_bool(fp && feof(fp)));
-        META("stream_type", phpn_str_cstr("STDIO"));
+    if (r->pipe || (r->pflags & 0x80)) { /* proc_open() pipes (STDIO) and stream_socket_pair() sockets: no wrapper or uri */
+        if (r->pipe) {
+            META("timed_out", phpn_bool(false));
+            META("blocked", phpn_bool(true));
+            META("eof", phpn_bool(fp && feof(fp)));
+        }
+        META("stream_type", phpn_str_cstr(r->pflags & 0x80 ? "generic_socket" : "STDIO"));
         META("mode", phpn_str_cstr(r->mode));
         META("unread_bytes", phpn_int(0));
         META("seekable", phpn_bool(false));
@@ -3260,86 +3262,156 @@ PHPN_BUILTIN(escapeshellcmd) {
     return phpn_str_own_finish(out);
 }
 
-/* str_getcsv(string, separator = ",", enclosure = "\"", escape = "\\") — one record */
-static Value csv_parse(const char *d, size_t n, char sep, char enc, int esc) {
-    Value row = phpn_arr(8);
-    size_t i = 0;
-    for (;;) {
-        Value f = phpn_str("", 0);
-        while (i < n && (d[i] == ' ' || d[i] == '\t') && d[i] != sep) i++; /* leading blanks before an enclosure */
-        size_t save = i;
-        if (i < n && d[i] == enc) {
-            i++;
-            for (;;) {
-                if (i >= n) break;
-                char c = d[i];
-                if (esc >= 0 && c == (char)esc && esc != enc && i + 1 < n) { phpn_str_append_own(&f, d + i, 2); i += 2; continue; }
-                if (c == enc) {
-                    if (i + 1 < n && d[i + 1] == enc) { phpn_str_append_own(&f, &enc, 1); i += 2; continue; }
-                    i++;
-                    break;
-                }
-                phpn_str_append_own(&f, &c, 1);
-                i++;
-            }
-            while (i < n && d[i] != sep) { if (d[i] != '\r' && d[i] != '\n') phpn_str_append_own(&f, d + i, 1); i++; }
-        } else {
-            i = save;
-            size_t st = i;
-            while (i < n && d[i] != sep) i++;
-            size_t e = i;
-            while (e > st && (d[e - 1] == '\n' || d[e - 1] == '\r')) e--;
-            phpn_str_append_own(&f, d + st, e - st);
-        }
-        phpn_arr_push(row.a, phpn_str_own_finish(f));
-        if (i >= n) break;
-        i++; /* separator */
-    }
-    return row;
+/* PHP's php_fgetcsv() (ext/standard/file.c), byte by byte: the record in buf (a line, with its line end); a field
+   whose enclosure stays open continues on the next line of the stream (fgets_args: the arguments of fgets(), or
+   NULL for str_getcsv()). NULL return: a blank line. */
+static size_t csv_trail(const char *p, size_t len) { /* length without the trailing "\r\n", "\n" or "\r" */
+    if (len && p[len - 1] == '\n') return len >= 2 && p[len - 2] == '\r' ? len - 2 : len - 1;
+    if (len && p[len - 1] == '\r') return len - 1;
+    return len;
 }
-static void csv_opts(int argc, Value *argv, int first, char *sep, char *enc, int *esc) {
+typedef struct { char *d; size_t n, cap; } CsvBuf;
+static void cb_put(CsvBuf *b, const char *s, size_t n) {
+    if (b->n + n + 1 > b->cap) { b->cap = (b->n + n + 1) * 2; b->d = realloc(b->d, b->cap); }
+    memcpy(b->d + b->n, s, n);
+    b->n += n;
+}
+static bool csv_record(Value line, int fgets_argc, Value *fgets_args, char delimiter, char enclosure, int esc, Value *out) {
+    Value bufv = line;
+    const char *buf = bufv.s->data;
+    size_t buf_len = bufv.len;
+    const char *bptr = buf, *limit = buf + csv_trail(buf, buf_len), *line_end = limit;
+    size_t line_end_len = buf_len - (size_t)(limit - buf);
+    CsvBuf t = {0};
+    Value values = phpn_arr(4);
+    bool first = true;
+    int inc;
+    do {
+        t.n = 0;
+        size_t comp_end;
+        inc = bptr < limit ? 1 : 0;
+        if (inc == 1) {
+            const char *tmp = bptr;
+            while (tmp < limit && *tmp != delimiter && isspace((unsigned char)*tmp)) tmp++;
+            if (tmp < limit && *tmp == enclosure) bptr = tmp;
+        }
+        if (first && bptr == line_end) { free(t.d); return false; }
+        first = false;
+        if (inc != 0 && *bptr == enclosure) {
+            int state = 0;
+            bptr++;
+            const char *hunk = bptr;
+            for (;;) {
+                if (inc == 0) {
+                    if (state == 2) { cb_put(&t, hunk, (size_t)(bptr - hunk - 1)); hunk = bptr; goto quit2; }
+                    if (state == 1) { cb_put(&t, hunk, (size_t)(bptr - hunk)); hunk = bptr; }
+                    if (hunk != line_end) { cb_put(&t, hunk, (size_t)(bptr - hunk)); hunk = bptr; }
+                    cb_put(&t, line_end, line_end_len); /* the embedded line end */
+                    Value more = fgets_args ? phpn_b_fgets(NULL, fgets_argc, fgets_args) : FALSE_V;
+                    if (more.t != T_STRING) {
+                        if (bptr > limit) { if (hunk == bptr) --hunk; --bptr; }
+                        goto quit2;
+                    }
+                    bufv = more;
+                    buf = bufv.s->data;
+                    buf_len = bufv.len;
+                    bptr = hunk = buf;
+                    line_end = limit = buf + csv_trail(buf, buf_len);
+                    line_end_len = buf_len - (size_t)(limit - buf);
+                    state = 0;
+                } else if (state == 1) { /* escaped */
+                    bptr++;
+                    state = 0;
+                } else if (state == 2) { /* an embedded enclosure, or the real one */
+                    if (*bptr != enclosure) { cb_put(&t, hunk, (size_t)(bptr - hunk - 1)); hunk = bptr; goto quit2; }
+                    cb_put(&t, hunk, (size_t)(bptr - hunk));
+                    bptr++;
+                    hunk = bptr;
+                    state = 0;
+                } else {
+                    if (*bptr == enclosure) state = 2;
+                    else if (esc >= 0 && *bptr == (char)esc) state = 1;
+                    bptr++;
+                }
+                inc = bptr < limit ? 1 : 0;
+            }
+        quit2:
+            while (inc != 0 && *bptr != delimiter) { bptr++; inc = bptr < limit ? 1 : 0; }
+            cb_put(&t, hunk, (size_t)(bptr - hunk));
+            bptr += inc;
+            comp_end = t.n;
+        } else {
+            const char *hunk = bptr;
+            while (inc != 0 && *bptr != delimiter) { bptr++; inc = bptr < limit ? 1 : 0; }
+            cb_put(&t, hunk, (size_t)(bptr - hunk));
+            comp_end = csv_trail(t.d ? t.d : "", t.n);
+            if (bptr < limit && *bptr == delimiter) bptr++;
+        }
+        phpn_arr_push(values.a, phpn_str(t.d ? t.d : "", comp_end));
+    } while (inc > 0);
+    free(t.d);
+    *out = values;
+    return true;
+}
+static Value csv_blank(void) { Value r = phpn_arr(1); phpn_arr_push(r.a, PHPN_NULL); return r; }
+/* the separator, enclosure and escape arguments (from argument index first); an escape that is not given is
+   deprecated (its default changes) — unless no_escape_deprecation (SplFileObject passes its own) */
+static void csv_opts(const char *fn, int argc, Value *argv, int first, char *sep, char *enc, int *esc) {
     *sep = ','; *enc = '"'; *esc = '\\';
-    if (argc > first && ARG(first).t != T_NULL) { Value v = S(ARG(first)); if (v.len != 1) phpn_throwf(&cls_ValueError, "Argument #%d ($separator) must be a single character", first + 1); *sep = v.s->data[0]; }
-    if (argc > first + 1 && ARG(first + 1).t != T_NULL) { Value v = S(ARG(first + 1)); if (v.len != 1) phpn_throwf(&cls_ValueError, "Argument #%d ($enclosure) must be a single character", first + 2); *enc = v.s->data[0]; }
-    if (argc > first + 2 && ARG(first + 2).t != T_NULL) { Value v = S(ARG(first + 2)); *esc = v.len ? (unsigned char)v.s->data[0] : -1; }
+    if (argc > first && ARG(first).t != T_NULL) { Value v = S(ARG(first)); if (v.len != 1) phpn_throwf(&cls_ValueError, "%s(): Argument #%d ($separator) must be a single character", fn, first + 1); *sep = v.s->data[0]; }
+    if (argc > first + 1 && ARG(first + 1).t != T_NULL) { Value v = S(ARG(first + 1)); if (v.len != 1) phpn_throwf(&cls_ValueError, "%s(): Argument #%d ($enclosure) must be a single character", fn, first + 2); *enc = v.s->data[0]; }
+    if (argc > first + 2 && ARG(first + 2).t != T_UNDEF) {
+        Value v = S(ARG(first + 2));
+        if (v.len > 1) phpn_throwf(&cls_ValueError, "%s(): Argument #%d ($escape) must be empty or a single character", fn, first + 3);
+        *esc = v.len ? (unsigned char)v.s->data[0] : -1;
+    } else {
+        char m[160];
+        snprintf(m, sizeof m, "%s(): the $escape parameter must be provided as its default value will change", fn);
+        phpn_error(8192, m);
+    }
 }
 PHPN_BUILTIN(str_getcsv) {
     (void)self_;
     char sep, enc; int esc;
-    csv_opts(argc, argv, 1, &sep, &enc, &esc);
     Value s = S(ARG(0));
-    if (s.len == 0) { Value r = phpn_arr(1); phpn_arr_push(r.a, PHPN_NULL); return r; }
-    return csv_parse(s.s->data, s.len, sep, enc, esc);
+    csv_opts("str_getcsv", argc, argv, 1, &sep, &enc, &esc);
+    Value r;
+    if (!csv_record(s, 0, NULL, sep, enc, esc, &r)) return csv_blank();
+    return r;
+}
+/* __csv_record(line, stream|null, sep, enc, esc|""): one record for SplFileObject (lib/spl_file.php) */
+PHPN_BUILTIN(__csv_record) {
+    (void)self_; (void)argc;
+    Value s = S(ARG(0)), e = S(ARG(4));
+    Value r, fa[1] = {ARG(1)};
+    bool st = ARG(1).t == T_RESOURCE;
+    if (!csv_record(s, 1, st ? fa : NULL, S(ARG(2)).s->data[0], S(ARG(3)).s->data[0], e.len ? (unsigned char)e.s->data[0] : -1, &r)) return csv_blank();
+    return r;
 }
 
-/* fgetcsv(stream, length = null, separator, enclosure, escape): a record may span lines inside an enclosure */
+/* fgetcsv(stream, length = null, separator, enclosure, escape) */
 PHPN_BUILTIN(fgetcsv) {
     (void)self_;
     char sep, enc; int esc;
-    csv_opts(argc, argv, 2, &sep, &enc, &esc);
-    Value line = phpn_b_fgets(NULL, 1, argv);
+    if (!PHPN_USTREAM(phpn_deref(ARG(0)))) stream_rarg(ARG(0), "fgetcsv");
+    csv_opts("fgetcsv", argc, argv, 2, &sep, &enc, &esc);
+    int64_t len = argc > 1 && ARG(1).t != T_NULL ? phpn_to_int(ARG(1)) : 0;
+    if (len < 0 || len == INT64_MAX) phpn_throwf(&cls_ValueError, "fgetcsv(): Argument #2 ($length) must be between 0 and %lld", (long long)(INT64_MAX - 1));
+    Value fa[2] = {ARG(0), phpn_int(len + 1)};
+    Value line = phpn_b_fgets(NULL, len > 0 ? 2 : 1, fa);
     if (line.t != T_STRING) return FALSE_V;
-    for (;;) { /* an odd number of enclosure characters: the field continues on the next line */
-        bool in = false;
-        for (uint32_t i = 0; i < line.len; i++) {
-            char c = line.s->data[i];
-            if (in && esc >= 0 && c == (char)esc && esc != enc) { i++; continue; }
-            if (c == enc) in = !in;
-        }
-        if (!in) break;
-        Value more = phpn_b_fgets(NULL, 1, argv);
-        if (more.t != T_STRING) break;
-        line = phpn_concat(line, more);
-    }
-    if (line.len == 1 && line.s->data[0] == '\n') { Value r = phpn_arr(1); phpn_arr_push(r.a, PHPN_NULL); return r; }
-    return csv_parse(line.s->data, line.len, sep, enc, esc);
+    Value r;
+    if (!csv_record(line, 1, fa, sep, enc, esc, &r)) return csv_blank();
+    return r;
 }
 
 /* fputcsv(stream, fields, separator, enclosure, escape, eol = "\n") */
 PHPN_BUILTIN(fputcsv) {
     (void)self_;
     char sep, enc; int esc;
-    csv_opts(argc, argv, 2, &sep, &enc, &esc);
+    if (!PHPN_USTREAM(phpn_deref(ARG(0)))) stream_warg(ARG(0), "fputcsv");
+    PArr *a0 = arr_arg(ARG(1), "fputcsv", 2).a; (void)a0;
+    csv_opts("fputcsv", argc, argv, 2, &sep, &enc, &esc);
     Value eol = argc > 5 && ARG(5).t != T_NULL ? S(ARG(5)) : phpn_str("\n", 1);
     PArr *a = arr_arg(ARG(1), "fputcsv", 2).a;
     Value out = phpn_str("", 0);
@@ -3356,11 +3428,11 @@ PHPN_BUILTIN(fputcsv) {
         if (!quote) { phpn_str_append_own(&out, f.s->data, f.len); continue; }
         phpn_str_append_own(&out, &enc, 1);
         bool escaped = false;
-        for (uint32_t i = 0; i < f.len; i++) {
+        for (uint32_t i = 0; i < f.len; i++) { /* as php_fputcsv() */
             char c = f.s->data[i];
-            if (escaped) escaped = false;
-            else if (esc >= 0 && c == (char)esc) escaped = true;
-            else if (c == enc) phpn_str_append_own(&out, &enc, 1);
+            if (esc >= 0 && c == (char)esc) escaped = true;
+            else if (!escaped && c == enc) phpn_str_append_own(&out, &enc, 1);
+            else escaped = false;
             phpn_str_append_own(&out, &c, 1);
         }
         phpn_str_append_own(&out, &enc, 1);

@@ -267,32 +267,30 @@ class SplFileObject extends SplFileInfo implements RecursiveIterator, SeekableIt
         return true;
     }
 
-    private function readCsv(bool $silent): bool
+    /** spl_filesystem_file_read_csv(): the next line (empty ones skipped with SKIP_EMPTY) parsed by php_fgetcsv(), which
+     * reads the following lines of a field whose enclosure stays open */
+    private function readCsv(bool $silent, ?string $d = null, ?string $e = null, ?string $esc = null): bool
     {
         do {
             $pos = ftell($this->fp);
-            $ok = $this->readRaw($silent, $this->line !== null ? 1 : 0, true);
-        } while ($ok && $this->line === '' && !$this->atEof && ($this->flags & self::SKIP_EMPTY));
-        if (!$ok) {
-            return false;
-        }
-        if ($this->line === '' || $this->line === "\n" || $this->line === "\r\n") {
-            $this->row = [null];
-            return true;
-        }
-        // let fgetcsv() parse from the line's start: a quoted field may continue on the following lines
-        $line = $this->line;
-        fseek($this->fp, $pos);
-        $row = fgetcsv($this->fp, 0, $this->delimiter, $this->enclosure, $this->escape);
+            if (!$this->readRaw($silent, $this->line !== null || $this->row !== null ? 1 : 0, true)) {
+                return false;
+            }
+            $l = $this->line;
+        } while (($l === '' || (($this->flags & self::READ_CSV) && ($this->flags & self::DROP_NEW_LINE) && ($l === "\n" || $l === "\r\n")))
+            && ($this->flags & self::SKIP_EMPTY));
+        $row = __csv_record($l, $this->fp, $d ?? $this->delimiter, $e ?? $this->enclosure, $esc ?? $this->escape);
         $end = ftell($this->fp);
-        if ($this->memory) {
-            $this->atEof = feof($this->fp);
-        } elseif ($end - $pos > strlen($line)) {
-            fseek($this->fp, $end - 1);
-            $this->atEof = fgetc($this->fp) !== "\n";
-            fseek($this->fp, $end);
+        if (is_int($pos) && is_int($end) && $end - $pos > strlen($l)) { // the record went on over more lines
+            if ($this->memory) {
+                $this->atEof = feof($this->fp);
+            } else {
+                fseek($this->fp, $end - 1);
+                $this->atEof = fgetc($this->fp) !== "\n";
+                fseek($this->fp, $end);
+            }
         }
-        $this->row = $row === false ? [null] : $row;
+        $this->row = $row;
         return true;
     }
 
@@ -415,17 +413,45 @@ class SplFileObject extends SplFileInfo implements RecursiveIterator, SeekableIt
         }
     }
 
+    /** setCsvControl() with an escape argument: the default escape is no longer used (no deprecation) */
+    private bool $escapeDefault = true;
+
+    /** the escape argument, or the object's (null: the default one, which is deprecated) */
+    private function csvEscape(int $given, int $n, string $method, string $escape): ?string
+    {
+        if ($given >= $n) {
+            if (strlen($escape) > 1) {
+                throw new ValueError("SplFileObject::$method(): Argument #$n (\$escape) must be empty or a single character");
+            }
+            return $escape;
+        }
+        return $this->escapeDefault ? null : $this->escape;
+    }
+
+    private static function csvChar(string $c, int $n, string $method, string $what): void
+    {
+        if (strlen($c) !== 1) {
+            throw new ValueError("SplFileObject::$method(): Argument #$n (\$$what) must be a single character");
+        }
+    }
+
     #[\Deprecated(since: '8.6')]
     public function fgetcsv(string $separator = ',', string $enclosure = '"', string $escape = '\\'): array|false
     {
-        $saved = [$this->delimiter, $this->enclosure, $this->escape];
-        [$this->delimiter, $this->enclosure, $this->escape] = [$separator, $enclosure, $escape];
-        try {
-            if (!$this->readCsv(true)) {
-                return false;
-            }
-        } finally {
-            [$this->delimiter, $this->enclosure, $this->escape] = $saved;
+        $n = func_num_args();
+        if ($n >= 1) {
+            self::csvChar($separator, 1, 'fgetcsv', 'separator');
+        }
+        if ($n >= 2) {
+            self::csvChar($enclosure, 2, 'fgetcsv', 'enclosure');
+        }
+        $escape = $this->csvEscape($n, 3, 'fgetcsv', $escape);
+        if ($escape === null) {
+            __deprecated_caller('SplFileObject::fgetcsv(): the $escape parameter must be provided, as its default value will change, either explicitly or via SplFileObject::setCsvControl()');
+            $escape = $this->escape;
+        }
+        if (!$this->readCsv(true, $n >= 1 ? $separator : null, $n >= 2 ? $enclosure : null, $escape)) {
+            return false;
         }
         return $this->row;
     }
@@ -433,20 +459,37 @@ class SplFileObject extends SplFileInfo implements RecursiveIterator, SeekableIt
     #[\Deprecated(since: '8.6')]
     public function fputcsv(array $fields, string $separator = ',', string $enclosure = '"', string $escape = '\\', string $eol = "\n"): int|false
     {
+        $n = func_num_args();
+        if ($n >= 2) {
+            self::csvChar($separator, 2, 'fputcsv', 'separator');
+        } else {
+            $separator = $this->delimiter;
+        }
+        if ($n >= 3) {
+            self::csvChar($enclosure, 3, 'fputcsv', 'enclosure');
+        } else {
+            $enclosure = $this->enclosure;
+        }
+        $escape = $this->csvEscape($n, 4, 'fputcsv', $escape);
+        if ($escape === null) {
+            __deprecated_caller('SplFileObject::fputcsv(): the $escape parameter must be provided, as its default value will change, either explicitly or via SplFileObject::setCsvControl()');
+            $escape = $this->escape;
+        }
         return fputcsv($this->fp, $fields, $separator, $enclosure, $escape, $eol);
     }
 
     #[\Deprecated(since: '8.6')]
     public function setCsvControl(string $separator = ',', string $enclosure = '"', string $escape = '\\'): void
     {
-        if (strlen($separator) !== 1) {
-            throw new ValueError('SplFileObject::setCsvControl(): Argument #1 ($separator) must be a single character');
-        }
-        if (strlen($enclosure) !== 1) {
-            throw new ValueError('SplFileObject::setCsvControl(): Argument #2 ($enclosure) must be a single character');
-        }
-        if (strlen($escape) > 1) {
-            throw new ValueError('SplFileObject::setCsvControl(): Argument #3 ($escape) must be empty or a single character');
+        self::csvChar($separator, 1, 'setCsvControl', 'separator');
+        self::csvChar($enclosure, 2, 'setCsvControl', 'enclosure');
+        if (func_num_args() >= 3) {
+            if (strlen($escape) > 1) {
+                throw new ValueError('SplFileObject::setCsvControl(): Argument #3 ($escape) must be empty or a single character');
+            }
+            $this->escapeDefault = false;
+        } else {
+            __deprecated_caller('SplFileObject::setCsvControl(): the $escape parameter must be provided as its default value will change');
         }
         [$this->delimiter, $this->enclosure, $this->escape] = [$separator, $enclosure, $escape];
     }

@@ -114,12 +114,31 @@ trait __PhpnSplArray
         __warn_caller(is_int($k) ? "Undefined array key $k" : "Undefined array key \"$k\"");
     }
 
+    /** the properties of a backing object that are elements: PHP skips the private and protected ones (mangled names) */
+    private static function __phpn_props(object $o): array
+    {
+        $r = [];
+        foreach (get_mangled_object_vars($o) as $k => $v) {
+            if (!is_string($k) || $k === '' || $k[0] !== "\0") {
+                $r[$k] = $v;
+            }
+        }
+        return $r;
+    }
+
+    /** the keys an iteration visits */
+    private function __phpn_iterKeys(): array
+    {
+        $a = &$this->__phpn_a();
+        return array_keys(is_object($a) ? self::__phpn_props($a) : $a);
+    }
+
     public function offsetExists(mixed $key): bool
     {
         $k = $this->__phpn_key($key, 'isset');
         $a = &$this->__phpn_a();
         if (is_object($a)) {
-            return array_key_exists($k, get_object_vars($a));
+            return array_key_exists($k, self::__phpn_props($a));
         }
         return array_key_exists($k, $a);
     }
@@ -143,7 +162,7 @@ trait __PhpnSplArray
         $k = $this->__phpn_key($key);
         $a = &$this->__phpn_a();
         if (is_object($a)) {
-            $vars = get_object_vars($a);
+            $vars = self::__phpn_props($a);
             if (!array_key_exists($k, $vars)) {
                 self::__phpn_undef($k);
                 return null;
@@ -172,7 +191,7 @@ trait __PhpnSplArray
         }
         $k = $this->__phpn_key($key);
         if (is_object($a)) {
-            $a->{$k} = $value;
+            @$a->{$k} = $value; // PHP writes to the property table: no dynamic-property deprecation
             return;
         }
         $a[$k] = $value;
@@ -210,7 +229,7 @@ trait __PhpnSplArray
     public function count(): int
     {
         $a = &$this->__phpn_a();
-        return is_object($a) ? count(get_object_vars($a)) : count($a);
+        return is_object($a) ? count(self::__phpn_props($a)) : count($a);
     }
 
     public function __phpn_getFlags(): int
@@ -230,9 +249,9 @@ trait __PhpnSplArray
         $this->__phpn_sorting++;
         try {
             if (is_object($a)) {
-                $vars = get_object_vars($a);
+                $vars = self::__phpn_props($a);
                 self::__phpn_sortArr($fn, $vars, $args);
-                foreach (array_keys(get_object_vars($a)) as $k) {
+                foreach (array_keys(self::__phpn_props($a)) as $k) {
                     unset($a->{$k});
                 }
                 foreach ($vars as $k => $v) {
@@ -459,7 +478,7 @@ class ArrayIterator implements SeekableIterator, ArrayAccess, Serializable, Coun
     {
         $this->__phpn_fl = $flags;
         $this->__phpn_set($array, 'ArrayIterator::__construct');
-        $this->__phpn_keys = array_keys($this->getArrayCopy());
+        $this->__phpn_keys = $this->__phpn_iterKeys();
     }
 
     /** ArrayObject::getIterator(): an iterator over the elements of $ao (no constructor, no deprecation) */
@@ -469,14 +488,14 @@ class ArrayIterator implements SeekableIterator, ArrayAccess, Serializable, Coun
         $it->__phpn_st = $ao;
         $it->__phpn_other = true;
         $it->__phpn_fl = $ao->__phpn_flags() & ~ArrayObject::STD_PROP_LIST;
-        $it->__phpn_keys = array_keys($ao->getArrayCopy());
+        $it->__phpn_keys = $it->__phpn_iterKeys();
         return $it;
     }
 
     /** the keys, refreshed when elements were added or removed since the last look */
     private function __phpn_sync(): void
     {
-        $keys = array_keys($this->getArrayCopy());
+        $keys = $this->__phpn_iterKeys();
         if ($keys === $this->__phpn_keys) {
             return;
         }
@@ -499,7 +518,7 @@ class ArrayIterator implements SeekableIterator, ArrayAccess, Serializable, Coun
         }
         $a = &$this->__phpn_a();
         $k = $this->__phpn_keys[$this->__phpn_pos];
-        return is_object($a) ? get_object_vars($a)[$k] : $a[$k];
+        return is_object($a) ? self::__phpn_props($a)[$k] : $a[$k];
     }
 
     public function key(): string|int|null
@@ -516,7 +535,7 @@ class ArrayIterator implements SeekableIterator, ArrayAccess, Serializable, Coun
 
     public function rewind(): void
     {
-        $this->__phpn_keys = array_keys($this->getArrayCopy());
+        $this->__phpn_keys = $this->__phpn_iterKeys();
         $this->__phpn_pos = 0;
     }
 
