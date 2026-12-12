@@ -277,7 +277,7 @@ PHPN_BUILTIN(str_split) {
     Value s = S(ARG(0)); int64_t n = HAS(1) ? phpn_to_int(ARG(1)) : 1;
     if (n < 1) phpn_throwf(&cls_ValueError, "str_split(): Argument #2 ($length) must be greater than 0");
     Value r = phpn_arr(8);
-    if (s.len == 0) { phpn_arr_push(r.a, phpn_str("", 0)); return r; }
+    if (s.len == 0) return r; /* PHP 8.2: an empty array */
     for (uint32_t i = 0; i < s.len; i += (uint32_t)n)
         phpn_arr_push(r.a, phpn_str(s.s->data + i, (size_t)(s.len - i < n ? s.len - i : n)));
     return r;
@@ -1056,7 +1056,7 @@ PHPN_BUILTIN(get_mangled_object_vars) {
     (void)self_; (void)argc;
     if (ARG(0).t != T_OBJECT)
         phpn_throwf(&cls_TypeError, "get_mangled_object_vars(): Argument #1 ($object) must be of type object, %s given", phpn_value_name(ARG(0)));
-    return phpn_cast(ARG(0), T_ARRAY);
+    return phpn_props_array(ARG(0));
 }
 
 PHPN_BUILTIN(spl_object_id) {
@@ -1949,6 +1949,17 @@ static void vx(Value *out, Value v, int level) {
             phpn_concat_assign(out, phpn_str_cstr(c->name));
             phpn_concat_assign(out, phpn_str("::__set_state(array(\n", 21));
         }
+        PArr *pf;
+        bool has_pf = c != &cls_stdClass && phpn_props_for(o, &pf);
+        if (has_pf) { /* ArrayObject: its elements */
+            FOREACH(pf, e) {
+                vx_spaces(out, level + 2);
+                vx(out, e->key, level + 2);
+                phpn_concat_assign(out, phpn_str(" => ", 4));
+                vx(out, e->val, level + 2);
+                phpn_concat_assign(out, phpn_str(",\n", 2));
+            }
+        } else
         for (int i = 0; i < c->n_props; i++) {
             Value pv;
             if (!phpn_prop_value(o, i, &pv)) continue;
@@ -1958,7 +1969,7 @@ static void vx(Value *out, Value v, int level) {
             vx(out, pv, level + 2);
             phpn_concat_assign(out, phpn_str(",\n", 2));
         }
-        if (o->dyn) FOREACH(o->dyn, e) {
+        if (o->dyn && !has_pf) FOREACH(o->dyn, e) {
             vx_spaces(out, level + 2);
             /* property names are strings in PHP ('0' => ...), even when they look like integers */
             if (e->key.t == T_INT) vx_str(out, phpn_str(buf, (size_t)snprintf(buf, sizeof buf, "%lld", (long long)e->key.i)));
@@ -2025,6 +2036,7 @@ PHPN_BUILTIN(dirname) {
 
 PHPN_BUILTIN(memory_get_usage) { (void)self_; (void)argc; (void)argv; return phpn_int((int64_t)phpn_gc_live()); }
 PHPN_BUILTIN(memory_get_peak_usage) { (void)self_; (void)argc; (void)argv; return phpn_int((int64_t)phpn_gc_peak()); }
+PHPN_BUILTIN(memory_reset_peak_usage) { (void)self_; (void)argc; (void)argv; phpn_gc_reset_peak(); return PHPN_NULL; }
 PHPN_BUILTIN(gc_collect_cycles) {
     (void)self_; (void)argc; (void)argv;
     phpn_gc_collect();

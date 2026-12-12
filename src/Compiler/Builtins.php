@@ -55,7 +55,7 @@ final class Builtins
         'feof' => [1, 1], 'fflush' => [1, 1], 'rewind' => [1, 1], 'ftell' => [1, 1], 'fseek' => [2, 3],
         'stream_get_contents' => [1, 3],
         // sockets (runtime/net.c; PHP part in lib/net.php)
-        'getmypid' => [0, 0], 'ctype_digit' => [1, 1], 'ctype_alpha' => [1, 1], 'ctype_alnum' => [1, 1], 'ctype_space' => [1, 1], 'ctype_upper' => [1, 1], 'ctype_lower' => [1, 1], 'ctype_xdigit' => [1, 1], 'ctype_punct' => [1, 1], 'ctype_cntrl' => [1, 1], 'ctype_print' => [1, 1], 'ctype_graph' => [1, 1], 'is_resource' => [1, 1], 'get_resource_type' => [1, 1], 'get_resource_id' => [1, 1], 'trigger_error' => [1, 2], 'user_error' => [1, 2], '__warn_caller' => [1, 1],
+        'getmypid' => [0, 0], 'setlocale' => [2, -1], 'get_html_translation_table' => [0, 3], 'ini_parse_quantity' => [1, 1], 'get_include_path' => [0, 0], 'set_include_path' => [1, 1], 'gettimeofday' => [0, 1], 'getrusage' => [0, 1], 'getmyuid' => [0, 0], 'getmygid' => [0, 0], 'getmyinode' => [0, 0], 'getlastmod' => [0, 0], 'get_current_user' => [0, 0], 'sys_getloadavg' => [0, 0], 'time_nanosleep' => [2, 2], 'time_sleep_until' => [1, 1], 'inet_pton' => [1, 1], 'inet_ntop' => [1, 1], 'ip2long' => [1, 1], 'long2ip' => [1, 1], 'strcoll' => [2, 2], 'memory_reset_peak_usage' => [0, 0], 'error_get_last' => [0, 0], 'error_clear_last' => [0, 0], 'stream_context_create' => [0, 2], 'stream_context_get_options' => [1, 1], 'stream_context_set_option' => [2, 4], 'stream_context_set_options' => [2, 2], 'stream_context_set_params' => [2, 2], 'stream_context_get_params' => [1, 1], 'stream_context_get_default' => [0, 1], 'stream_context_set_default' => [1, 1], 'symlink' => [2, 2], 'link' => [2, 2], 'linkinfo' => [1, 1], 'umask' => [0, 1], 'chown' => [2, 2], 'chgrp' => [2, 2], 'lchown' => [2, 2], 'lchgrp' => [2, 2], 'fnmatch' => [2, 3], 'localeconv' => [0, 0], 'ctype_digit' => [1, 1], 'ctype_alpha' => [1, 1], 'ctype_alnum' => [1, 1], 'ctype_space' => [1, 1], 'ctype_upper' => [1, 1], 'ctype_lower' => [1, 1], 'ctype_xdigit' => [1, 1], 'ctype_punct' => [1, 1], 'ctype_cntrl' => [1, 1], 'ctype_print' => [1, 1], 'ctype_graph' => [1, 1], 'is_resource' => [1, 1], 'get_resource_type' => [1, 1], 'get_resource_id' => [1, 1], 'trigger_error' => [1, 2], 'user_error' => [1, 2], '__warn_caller' => [1, 1], '__deprecated_caller' => [1, 1],
         // processes (runtime/proc.c; pcntl_waitpid — lib/prelude)
         'pcntl_fork' => [0, 0], '__waitpid' => [2, 2], 'pcntl_wifexited' => [1, 1], 'pcntl_wexitstatus' => [1, 1],
         'pcntl_wifsignaled' => [1, 1], 'pcntl_wtermsig' => [1, 1], 'posix_kill' => [2, 2], 'posix_getpid' => [0, 0],
@@ -79,7 +79,7 @@ final class Builtins
         'str_ireplace' => [3, 4], 'wordwrap' => [1, 4], 'nl2br' => [1, 2], 'htmlspecialchars' => [1, 4], 'strip_tags' => [1, 2],
         'addslashes' => [1, 1], 'vsprintf' => [2, 2], 'strcasecmp' => [2, 2], 'strncasecmp' => [3, 3], 'strncmp' => [3, 3],
         'strnatcmp' => [2, 2], 'strnatcasecmp' => [2, 2], 'str_word_count' => [1, 3], 'levenshtein' => [2, 5],
-        'similar_text' => [2, 2], 'base64_encode' => [1, 1], 'base64_decode' => [1, 2], 'bin2hex' => [1, 1], 'hex2bin' => [1, 1],
+        'base64_encode' => [1, 1], 'base64_decode' => [1, 2], 'bin2hex' => [1, 1], 'hex2bin' => [1, 1],
         'urlencode' => [1, 1], 'rawurlencode' => [1, 1], 'urldecode' => [1, 1], 'http_build_query' => [1, 4],
         'md5' => [1, 2], 'sha1' => [1, 2], 'crc32' => [1, 1], 'hash' => [2, 4], 'random_bytes' => [1, 1],
         'hash_hmac' => [3, 4], 'hash_equals' => [2, 2], 'crypt' => [2, 2], 'uniqid' => [0, 2],
@@ -216,9 +216,70 @@ final class Builtins
         'array_splice' => [2, 4], 'array_walk' => [2, 3], 'array_walk_recursive' => [2, 3], 'natsort' => [1, 1], 'natcasesort' => [1, 1],
         'next' => [1, 1], 'prev' => [1, 1], 'reset' => [1, 1], 'end' => [1, 1], 'settype' => [2, 2],
         // [min, max, position of the by-reference argument]
-        'preg_match' => [2, 5, 2], 'preg_match_all' => [2, 5, 2],
+        'preg_match' => [2, 5, 2], 'similar_text' => [2, 3, 2], 'preg_match_all' => [2, 5, 2],
         // -1: prefer-ref, every writable argument is passed as T_REF in argv (ref is NULL)
-        'sscanf' => [2, -1, -1], 'array_multisort' => [1, -1, -1],
+        'sscanf' => [2, -1, -1], 'fscanf' => [2, -1, -1], 'array_multisort' => [1, -1, -1],
+    ];
+
+    /**
+     * Functions PHP 8.6 declares #[\Deprecated]: a call gives "Function f() is deprecated since <since>, <message>"
+     * (E_DEPRECATED) before it runs. name => [since, message]
+     */
+    public const DEPRECATED = [
+        'strftime' => ['8.1', 'use IntlDateFormatter::format() instead'], 'gmstrftime' => ['8.1', 'use IntlDateFormatter::format() instead'],
+        'date_sunrise' => ['8.1', 'use date_sun_info() instead'], 'date_sunset' => ['8.1', 'use date_sun_info() instead'],
+        'mb_regex_encoding' => ['8.6', 'because the underlying library is no longer maintained'],
+        'mb_ereg' => ['8.6', 'because the underlying library is no longer maintained'],
+        'mb_eregi' => ['8.6', 'because the underlying library is no longer maintained'],
+        'mb_ereg_replace' => ['8.6', 'because the underlying library is no longer maintained'],
+        'mb_eregi_replace' => ['8.6', 'because the underlying library is no longer maintained'],
+        'mb_ereg_replace_callback' => ['8.6', 'because the underlying library is no longer maintained'],
+        'mb_split' => ['8.6', 'because the underlying library is no longer maintained'],
+        'mb_ereg_match' => ['8.6', 'because the underlying library is no longer maintained'],
+        'mb_ereg_search' => ['8.6', 'because the underlying library is no longer maintained'],
+        'mb_ereg_search_pos' => ['8.6', 'because the underlying library is no longer maintained'],
+        'mb_ereg_search_regs' => ['8.6', 'because the underlying library is no longer maintained'],
+        'mb_ereg_search_init' => ['8.6', 'because the underlying library is no longer maintained'],
+        'mb_ereg_search_getregs' => ['8.6', 'because the underlying library is no longer maintained'],
+        'mb_ereg_search_getpos' => ['8.6', 'because the underlying library is no longer maintained'],
+        'mb_ereg_search_setpos' => ['8.6', 'because the underlying library is no longer maintained'],
+        'mb_regex_set_options' => ['8.6', 'because the underlying library is no longer maintained'],
+        'strptime' => ['8.2', 'use date_parse_from_format() (for locale-independent parsing), or IntlDateFormatter::parse() (for locale-dependent parsing) instead'],
+        'metaphone' => ['8.6', 'use a userland phonetic matching library instead'], 'assert_options' => ['8.3', ''],
+        'strcoll' => ['8.6', 'use Collator::compare() instead'],
+        'utf8_encode' => ['8.2', 'visit the php.net documentation for various alternatives'],
+        'utf8_decode' => ['8.2', 'visit the php.net documentation for various alternatives'],
+        'socket_set_timeout' => ['8.5', 'use stream_set_timeout() instead'], 'doubleval' => ['8.6', 'use floatval() instead'],
+        'is_integer' => ['8.6', 'use is_int() instead'], 'is_long' => ['8.6', 'use is_int() instead'],
+        'is_double' => ['8.6', 'use is_float() instead'], 'spl_classes' => ['8.6', 'use ReflectionExtension::getClassNames() instead'],
+        'spl_object_hash' => ['8.6', 'consider using spl_object_id() instead'], 'lcg_value' => ['8.4', 'use \\Random\\Randomizer::getFloat() instead'],
+        'curl_close' => ['8.5', 'as it has no effect since PHP 8.0'], 'curl_share_close' => ['8.5', 'as it has no effect since PHP 8.0'],
+        'finfo_close' => ['8.5', 'as finfo objects are freed automatically'], 'imagedestroy' => ['8.5', 'as it has no effect since PHP 8.0'],
+        'openssl_x509_free' => ['8.0', 'as OpenSSLCertificate objects are freed automatically'],
+        'openssl_pkey_free' => ['8.0', 'as OpenSSLAsymmetricKey objects are freed automatically'],
+        'openssl_free_key' => ['8.0', 'as OpenSSLAsymmetricKey objects are freed automatically'],
+        'intlcal_set' => ['8.4', 'use IntlCalendar::set(), IntlCalendar::setDate(), or IntlCalendar::setDateTime() instead'],
+        'intlgregcal_create_instance' => ['8.4', 'use IntlGregorianCalendar::__construct(), IntlGregorianCalendar::createFromDate(), or IntlGregorianCalendar::createFromDateTime() instead'],
+    ];
+
+    /** constants PHP 8.6 declares #[\Deprecated]: name => [since, message] */
+    public const DEPRECATED_CONSTANTS = [
+        'E_STRICT' => ['8.4', 'the error level was removed'],
+        'DATE_RFC7231' => ['8.5', 'as this format ignores the associated timezone and always uses GMT'],
+        'SUNFUNCS_RET_TIMESTAMP' => ['8.4', 'as date_sunrise() and date_sunset() were deprecated in 8.1'],
+        'SUNFUNCS_RET_STRING' => ['8.4', 'as date_sunrise() and date_sunset() were deprecated in 8.1'],
+        'SUNFUNCS_RET_DOUBLE' => ['8.4', 'as date_sunrise() and date_sunset() were deprecated in 8.1'],
+        'MT_RAND_PHP' => ['8.3', 'as it uses a biased non-standard variant of Mt19937'],
+        'CURLOPT_BINARYTRANSFER' => ['8.4', 'as it had no effect since 5.1.2'],
+        'MB_ONIGURUMA_VERSION' => ['8.6', 'because the underlying library is no longer maintained'],
+        'FILTER_SANITIZE_STRING' => ['8.1', 'use htmlspecialchars() instead'],
+        'FILTER_SANITIZE_STRIPPED' => ['8.1', 'use htmlspecialchars() instead'],
+        'U_MULTIPLE_DECIMAL_SEPERATORS' => ['8.3', 'use U_MULTIPLE_DECIMAL_SEPARATORS instead'],
+        'SORT_LOCALE_STRING' => ['8.6', 'use one of the Collator::*sort*() methods instead'],
+        'ASSERT_ACTIVE' => ['8.3', 'as assert_options() is deprecated'], 'ASSERT_CALLBACK' => ['8.3', 'as assert_options() is deprecated'],
+        'ASSERT_BAIL' => ['8.3', 'as assert_options() is deprecated'], 'ASSERT_WARNING' => ['8.3', 'as assert_options() is deprecated'],
+        'ASSERT_EXCEPTION' => ['8.3', 'as assert_options() is deprecated'],
+        'FILE_TEXT' => ['8.1', 'as the constant has no effect'], 'FILE_BINARY' => ['8.1', 'as the constant has no effect'],
     ];
 
     public const ALIASES = [

@@ -205,7 +205,8 @@ PHPN_BUILTIN(chmod) {
 #ifdef _WIN32
     return phpn_bool(_wchmod(widen(p.s->data), (mode & 0200) ? (_S_IREAD | _S_IWRITE) : _S_IREAD) == 0);
 #else
-    return phpn_bool(chmod(p.s->data, (mode_t)mode) == 0);
+    if (chmod(p.s->data, (mode_t)mode) != 0) { phpn_warn("chmod(): %s", strerror(errno)); return phpn_bool(false); }
+    return phpn_bool(true);
 #endif
 }
 

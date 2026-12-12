@@ -169,6 +169,27 @@ PHPN_BUILTIN_REF(sscanf) {
     return phpn_int(assigned);
 }
 
+/* fscanf($stream, $format, &...$vars): sscanf() on the next line; false at the end of the stream */
+Value phpn_b_fgets(PClosure *self_, int argc, Value *argv);
+PHPN_BUILTIN_REF(fscanf) {
+    (void)ref;
+    if (argc < 2) phpn_throwf(&cls_ArgumentCountError, "fscanf() expects at least 2 arguments, %d given", argc);
+    Value stream = phpn_deref(argv[0]);
+    Value line = phpn_b_fgets(NULL, 1, &stream);
+    if (line.t != T_STRING) return phpn_bool(false);
+    Value fmt = S(phpn_deref(argv[1]));
+    int assigned;
+    Value r = do_sscanf(line, fmt, &assigned);
+    if (argc == 2) return assigned == -1 ? PHPN_NULL : r;
+    if ((uint32_t)(argc - 2) != r.a->count)
+        phpn_throwf(&cls_ValueError, "Variable is not assigned by any conversion specifiers");
+    for (int i = 2; i < argc; i++) {
+        Value v = r.a->e[i - 2].val;
+        if (argv[i].t == T_REF && v.t != T_NULL) phpn_assign(argv[i].p, v);
+    }
+    return phpn_int(assigned);
+}
+
 /* ===================== array_multisort ===================== */
 
 typedef struct { Value *col; int order, flags; } MsCol;

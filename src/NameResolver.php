@@ -100,6 +100,9 @@ final class NameResolver
         if (in_array($lc, ['self', 'static', 'parent'], true)) {
             return $name;
         }
+        if (str_starts_with($lc, 'namespace\\')) {
+            return $this->prefix(substr($name, 10)); // namespace\Foo is relative to the current namespace
+        }
         $parts = explode('\\', $name);
         $first = strtolower($parts[0]);
         if (isset($this->useClass[$first])) {

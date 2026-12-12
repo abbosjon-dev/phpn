@@ -511,6 +511,18 @@ static bool je_value(JE *e, Value v) {
             if (ob->cls->n_props < 2) { e->err = JE_NON_BACKED_ENUM; jo_c(o, '0'); return false; }
             return je_value(e, ob->props[1]);
         }
+        PArr *pf;
+        if (!ob->lazy && phpn_props_for(ob, &pf)) { /* ArrayObject: its elements, as an object */
+            if (busy_has(e, ob)) {
+                e->err = JE_RECURSION;
+                jo_put(o, "null", 4);
+                return false;
+            }
+            busy_push(e, ob);
+            bool ok = je_object_props(e, phpn_cast(phpn_arr_value(pf), T_OBJECT).o);
+            busy_pop(e, ob);
+            return ok;
+        }
         return je_object_props(e, ob);
     }
     case T_CLOSURE: /* a Closure object has no properties */

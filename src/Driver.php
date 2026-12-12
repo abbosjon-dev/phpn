@@ -60,6 +60,11 @@ final class Driver
      * detected in the program's own code only. A package that calls a function of the same name (Laravel's abort(),
      * collect(), config()) declares it itself, and phpn's would replace it (function_exists() checks are folded).
      */
+    /** modules providing standard PHP classes and functions, whose names PHP matches case-insensitively (new Datetime, Count_Chars()) */
+    private const PHP_NAME_MODULES = ['url', 'compat', 'std_extra', 'tokenizer', 'datetime', 'std_new', 'random', 'bcmath', 'uri', 'duration',
+        'spl', 'spl_ds', 'spl_file', 'stream_filter', 'weak', 'fiber', 'reflection', 'serialize', 'password', 'sodium', 'imageinfo',
+        'attributes', 'ini'];
+
     private const APP_HELPER_MODULES = ['kit', 'web', 'config', 'i18n', 'bearer', 'fetch', 'notify', 'push_client', 'test'];
 
     private const MODULES = [
@@ -150,6 +155,11 @@ final class Driver
         // (lib/interp.php, runtime/mod_interp.c; docs/language/eval-include.md). Enabled by phpn.json "eval": "interpreter",
         // or automatically (with a warning) when the program's own code needs it: Driver::evalInterpreter()
         'compat' => ['title' => 'less common standard functions', 'detect' => '/\\b(mb_split|filter_var|filter_var_array)\\s*\\(/', 'lib' => ['lib/compat.php'], 'requires' => ['url']],
+        'std_extra' => ['title' => 'standard functions written in PHP', 'detect' => '/(?<![\\w$>:\\\\])(?<!function )(count_chars|str_shuffle|convert_uu(en|de)code|preg_filter|dir|assert_options)\\s*\\(|\\bDirectory\\b/',
+            'lib' => ['lib/std_extra.php']],
+        'ini' => ['title' => 'parse_ini_string() / parse_ini_file()', 'detect' => '/\\bparse_ini_(string|file)\\b/', 'lib' => ['lib/ini.php']],
+        'attributes' => ['title' => 'attribute classes', 'detect' => '/\\bSensitiveParameter\\b|\\bnew\\s+\\\\?(Attribute|ReturnTypeWillChange|AllowDynamicProperties|SensitiveParameter(?:Value)?|Override|Deprecated|NoDiscard|DelayedTargetValidation)\\b|\\b(Attribute|ReturnTypeWillChange|AllowDynamicProperties|SensitiveParameter(?:Value)?|Override|Deprecated|NoDiscard|DelayedTargetValidation)::|[\'"]\\\\?(Attribute|ReturnTypeWillChange|AllowDynamicProperties|SensitiveParameter(?:Value)?|Override|Deprecated|NoDiscard|DelayedTargetValidation)[\'"]|\\bReflection(Class|Object|Function|Method|Property|Parameter|ClassConstant|Attribute)\\b/',
+            'lib' => ['lib/attributes.php']],
         'compact' => ['title' => 'compact()', 'detect' => '/\\b(?:compact|get_defined_vars)\\s*\\(/', 'c' => ['mod_compact.c']],
         'tokenizer' => ['title' => 'token_get_all()', 'detect' => '/\\b(token_get_all|token_name)\\s*\\(/', 'lib' => ['lib/tokenizer.php']],
         'interp' => ['title' => 'eval() interpreter', 'detect' => '/(?!)/', 'lib' => ['lib/interp.php'], 'c' => ['mod_interp.c']],
@@ -735,7 +745,8 @@ final class Driver
             if ($name === 'notify' && preg_match('/^\\s*function\\s+notify\\s*\\(/mi', $text)) {
                 continue; // the program has its own notify()
             }
-            if (preg_match($m['detect'], $text)) {
+            if (preg_match($m['detect'], $text)
+                || (in_array($name, self::PHP_NAME_MODULES, true) && preg_match($m['detect'] . 'i', $text))) {
                 $this->enableModule($name);
             }
         }

@@ -1449,7 +1449,7 @@ final class CodeGen
         foreach ($locals as $c) {
             $this->emit($this->declLine($c));
         }
-        $this->emitFrame($fn->name);
+        $this->emitFrame($fn->name, params: $fn->params);
         $this->emitDeprecated($fn->attrs, 'Function ' . ltrim($fn->name, '\\') . '()');
         $this->emitParamChecks($fn->params, $fn->name, $fn);
         $this->typedParamsEnd($typedParams);
@@ -1522,7 +1522,7 @@ final class CodeGen
         $this->protos[] = "$sig;";
         $this->out = [];
         $this->indent = 1;
-        $this->emitFrame($fn->name, args: true);
+        $this->emitFrame($fn->name, args: true, params: $fn->params);
         $this->emitDeprecated($fn->attrs, 'Function ' . ltrim($fn->name, '\\') . '()');
         [$checks, $args] = $this->dynamicParams($fn->name, $fn->params, true);
         foreach (explode("\n", rtrim($checks)) as $line) {
@@ -1981,7 +1981,7 @@ final class CodeGen
      */
     private function isInternalFile(int $fileIdx): bool
     {
-        return $this->internalFiles[$fileIdx] ??= preg_match('#/lib/(fiber|sodium|openssl)\.php$#', (string)($this->files[$fileIdx] ?? '')) === 1
+        return $this->internalFiles[$fileIdx] ??= preg_match('#/lib/(fiber|sodium|openssl|spl)\.php$#', (string)($this->files[$fileIdx] ?? '')) === 1
             && str_starts_with((string)$this->files[$fileIdx], dirname(__DIR__, 2) . '/');
     }
 
@@ -2260,6 +2260,14 @@ final class CodeGen
         $this->emit("{$l['brk']}:;");
     }
 
+    /** phpn_line for an expression evaluated apart from a statement (the condition and step of for) */
+    private function emitExprLine(A\Expr $e): void
+    {
+        if ($e->line && !$this->isInternalFile($e->fileIdx)) {
+            $this->emit('PHPN_STMT(' . self::loc($e->fileIdx, $e->line) . ');');
+        }
+    }
+
     private function genFor(A\For_ $s): void
     {
         $l = $this->pushLoop();
@@ -2272,6 +2280,7 @@ final class CodeGen
         $this->indent++;
         if ($s->cond) {
             $conds = $s->cond; // not the node's own array: a function body may be generated twice (NumGen)
+            $this->emitExprLine($conds[0]);
             $last = array_pop($conds);
             foreach ($conds as $e) {
                 $this->emit($this->exprStmt($e) . ';');
@@ -2281,6 +2290,11 @@ final class CodeGen
         $this->indent--;
         $this->body($s->body);
         $this->emit("    {$l['cont']}:;");
+        if ($s->step) {
+            $this->indent++;
+            $this->emitExprLine($s->step[0]); // the line of the step expressions, not of the body's last statement
+            $this->indent--;
+        }
         foreach ($s->step as $e) {
             $this->emit('    ' . $this->exprStmt($e) . ';');
         }
@@ -2304,7 +2318,9 @@ final class CodeGen
         $this->emit("PIter $it; Value $k, $v;");
         $this->emit("phpn_iter_begin(&$it, " . $this->expr($s->subject) . ', ' . $this->scopeC() . ');');
         $l = $this->pushLoop();
-        $this->emit("while (phpn_iter_next(&$it, &$k, &$v)) {");
+        // each step runs on the foreach's line (a generator resumed or Iterator::next() called by it shows that line)
+        $ln = $s->line && !$this->isInternalFile($s->fileIdx) ? 'phpn_line = ' . self::loc($s->fileIdx, $s->line) . ', ' : '';
+        $this->emit("while (({$ln}phpn_iter_next(&$it, &$k, &$v))) {");
         $this->indent++;
         if ($s->keyVar !== null) {
             $this->emit($this->assignTo($s->keyVar, $k) . ';');
@@ -3729,7 +3745,12 @@ final class CodeGen
             }
             $this->error("Undefined constant \"$name\"", $e);
         }
-        return is_array($c) ? $this->strConst($c[1]) : $c;
+        $r = is_array($c) ? $this->strConst($c[1]) : $c;
+        if (isset(Builtins::DEPRECATED_CONSTANTS[$name]) && !$this->isLibFile($e->fileIdx)) {
+            [$since, $msg] = Builtins::DEPRECATED_CONSTANTS[$name];
+            $r = '(phpn_error(8192, ' . $this->cStr("Constant $name is deprecated since $since, $msg") . "), $r)";
+        }
+        return $r;
     }
 
     /** define(), defined(), constant() */
@@ -3859,6 +3880,17 @@ final class CodeGen
 
     /* ---------------- calls ---------------- */
 
+    /** calls whose #[\Deprecated] deprecation is already emitted (call() is entered again for the call itself) */
+    private array $deprecatedDone = [];
+
+    /** a file of phpn's own library (lib/, src/): its calls of deprecated functions give no deprecation */
+    private function isLibFile(int $fileIdx): bool
+    {
+        $file = (string)($this->files[$fileIdx] ?? '');
+        $root = dirname(__DIR__, 2);
+        return str_starts_with($file, "$root/lib/") || str_starts_with($file, "$root/src/");
+    }
+
     private function call(A\Call $e): string
     {
         $name = ltrim($e->name, '\\');
@@ -3873,6 +3905,32 @@ final class CodeGen
         }
         if (in_array($lc, ['define', 'defined', 'constant'], true) && !isset($this->functions[$lc])) {
             return $this->constCall($lc, $e);
+        }
+        if (isset(Builtins::DEPRECATED[$lc]) && !isset($this->deprecatedDone[spl_object_id($e)])
+            && (!isset($this->functions[$lc]) || $this->isLibFile($this->functions[$lc]->fileIdx)) && !$this->isLibFile($e->fileIdx)) {
+            // a function PHP declares #[\Deprecated]: the deprecation when the call starts, after its arguments
+            $this->deprecatedDone[spl_object_id($e)] = true;
+            [$since, $msg] = Builtins::DEPRECATED[$lc];
+            $text = "Function $lc() is deprecated since $since" . ($msg !== '' ? ", $msg" : '');
+            $n = count($e->args);
+            $last = $n > 0 ? $e->args[$n - 1] : null;
+            $fn = $this->functions[$lc] ?? null;
+            $lastRef = isset(Builtins::REF_FUNCS[Builtins::resolve($lc)])
+                || ($fn !== null && ($fn->params[min($n - 1, count($fn->params) - 1)] ?? null)?->byRef);
+            if ($last !== null && !$last->unpack && $last->name === null && !$lastRef && !$last->value instanceof A\DefaultArg) {
+                $after = new A\Call('__phpn_after_args', [new A\Arg($last->value), new A\Arg(new A\StrLit($text))]);
+                $after->line = $last->value->line ?: $e->line;
+                $after->fileIdx = $e->fileIdx;
+                $e2 = clone $e;
+                $e2->args[$n - 1] = new A\Arg($after);
+                $this->deprecatedDone[spl_object_id($e2)] = true;
+                return $this->call($e2);
+            }
+            return '(phpn_error(8192, ' . $this->cStr($text) . '), ' . $this->call($e) . ')';
+        }
+        if ($lc === '__phpn_after_args') {
+            $t = $this->tmp();
+            return "({ Value $t = " . $this->expr($e->args[0]->value) . '; phpn_error(8192, ' . $this->cStr($e->args[1]->value->value) . "); $t; })";
         }
         if ($lc === 'get_class' && count($e->args) === 0) {
             return $this->strConst($this->scope->cls?->name() ?? $this->error('get_class() without arguments must be called from within a class', $e));
@@ -4422,7 +4480,7 @@ final class CodeGen
         $this->indent = 1;
         $this->emit('(void)self_;');
         $this->emitFrame($clName, $outer->cls?->name(), $bindThis ? '->' : '::',
-            $bindThis ? '(self_->this_.t == T_OBJECT ? self_->this_.o : NULL)' : null, true);
+            $bindThis ? '(self_->this_.t == T_OBJECT ? self_->this_.o : NULL)' : null, true, $c->params);
         $errName = $outer->cls !== null ? $outer->cls->name() . '::' . $clName : $clName; // "C::{closure:...}(): Argument #1 ..."
         [$checks, $args] = $this->dynamicParams($errName, $c->params, false);
         foreach (explode("\n", rtrim($checks)) as $line) {
@@ -4698,6 +4756,10 @@ final class CodeGen
         $cond = $max >= 0 ? ($min > 0 ? "argc < $min || argc > $max" : "argc > $max") : "argc < $min";
         $fi = $this->builtinFrameInfo($target);
         $frame = $fi !== null ? "    PHPN_BUILTIN_FRAME(&$fi, argc, argv);\n" : '';
+        if (isset(Builtins::DEPRECATED[$display])) {
+            [$since, $msg] = Builtins::DEPRECATED[$display];
+            $frame .= '    phpn_error(8192, ' . $this->cStr("Function $display() is deprecated since $since" . ($msg !== '' ? ", $msg" : '')) . ");\n";
+        }
         if ($min === 0 && $max < 0) {
             return "static Value fa_$display(PClosure *self_, int argc, Value *argv) {\n{$frame}    return phpn_b_$target(self_, argc, argv);\n}";
         }

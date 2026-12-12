@@ -2071,6 +2071,7 @@ void phpn_gc_shutdown(void) {
 
 size_t phpn_gc_live(void) { return live_bytes; }
 size_t phpn_gc_peak(void) { return peak_bytes; }
+void phpn_gc_reset_peak(void) { peak_bytes = live_bytes; }
 void phpn_gc_enable(bool on) { gc_disabled = on ? 0 : 1; }
 bool phpn_gc_enabled(void) { return !gc_disabled; }
 

@@ -415,6 +415,7 @@ class SplFileObject extends SplFileInfo implements RecursiveIterator, SeekableIt
         }
     }
 
+    #[\Deprecated(since: '8.6')]
     public function fgetcsv(string $separator = ',', string $enclosure = '"', string $escape = '\\'): array|false
     {
         $saved = [$this->delimiter, $this->enclosure, $this->escape];
@@ -429,11 +430,13 @@ class SplFileObject extends SplFileInfo implements RecursiveIterator, SeekableIt
         return $this->row;
     }
 
+    #[\Deprecated(since: '8.6')]
     public function fputcsv(array $fields, string $separator = ',', string $enclosure = '"', string $escape = '\\', string $eol = "\n"): int|false
     {
         return fputcsv($this->fp, $fields, $separator, $enclosure, $escape, $eol);
     }
 
+    #[\Deprecated(since: '8.6')]
     public function setCsvControl(string $separator = ',', string $enclosure = '"', string $escape = '\\'): void
     {
         if (strlen($separator) !== 1) {
@@ -448,6 +451,7 @@ class SplFileObject extends SplFileInfo implements RecursiveIterator, SeekableIt
         [$this->delimiter, $this->enclosure, $this->escape] = [$separator, $enclosure, $escape];
     }
 
+    #[\Deprecated(since: '8.6')]
     public function getCsvControl(): array
     {
         return [$this->delimiter, $this->enclosure, $this->escape];
@@ -603,7 +607,7 @@ class DirectoryIterator extends SplFileInfo implements SeekableIterator
     public function __construct(string $directory)
     {
         if ($directory === '') {
-            throw new ValueError(static::class . '::__construct(): Argument #1 ($directory) cannot be empty');
+            throw new ValueError(static::class . '::__construct(): Argument #1 ($directory) must not be empty');
         }
         $list = is_dir($directory) ? @scandir($directory, SCANDIR_SORT_NONE) : false;
         if ($list === false) {

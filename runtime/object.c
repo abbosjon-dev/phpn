@@ -38,6 +38,14 @@ static Value frame_args(const PFrame *f) {
     for (int i = 0; i < f->argc; i++) {
         Value v = phpn_deref(f->argv[i]);
         if (v.t == T_UNDEF) continue; /* a skipped optional argument (named arguments) */
+        if (f->fi->sensitive & (1ull << (i < 63 ? i : 63))) {
+            PClass *c = phpn_class_find("SensitiveParameterValue", 23);
+            if (c) {
+                Value o = phpn_new(c), arg = phpn_copy(v);
+                phpn_method_call_slow(o, "__construct", 11, NULL, c, 1, &arg);
+                v = o;
+            }
+        }
         phpn_arr_push(a, phpn_copy(v));
     }
     return phpn_arr_value(a);
@@ -671,6 +679,13 @@ static Value prop_get(Value obj, const char *name, uint32_t len, PPropCache *cac
         }
         Value v = o->props[slot];
         if (v.t == T_UNDEF) {
+            if (!o->cls->props[slot].type) {
+                /* an untyped property is undefined only after unset(): __get, else "Undefined property" (as PHP) */
+                Value r;
+                if (magic_get(o, name, len, quiet, &r)) return r;
+                if (!quiet) phpn_warn("Undefined property: %s::$%.*s", o->cls->name, (int)len, name);
+                return PHPN_NULL;
+            }
             if (quiet) return PHPN_NULL;
             phpn_throwf(&cls_Error, "Typed property %s::$%s must not be accessed before initialization",
                         o->cls->props[slot].decl->name, o->cls->props[slot].name);
@@ -838,7 +853,9 @@ Value *phpn_prop_rw(Value obj, const char *name, uint32_t len, PPropCache *cache
             phpn_throwf(&cls_Error, "Typed property %s::$%s must not be accessed before initialization",
                         obj.o->cls->props[slot].decl->name, obj.o->cls->props[slot].name);
         /* $o->x .= v, $o->x++ on a property that does not exist: read as null with PHP's warning */
-        if (slot == -1 && !(obj.o->dyn && phpn_arr_lookup(obj.o->dyn, phpn_key_norm(phpn_str(name, len))))
+        bool unset_slot = slot >= 0 && obj.o->props[slot].t == T_UNDEF && !obj.o->cls->props[slot].type
+            && !(obj.o->cls->props[slot].pflags & PF_HOOKED);
+        if (((slot == -1 && !(obj.o->dyn && phpn_arr_lookup(obj.o->dyn, phpn_key_norm(phpn_str(name, len))))) || unset_slot)
             && !phpn_find_method(obj.o->cls, "__get", 5))
             phpn_warn("Undefined property: %s::$%.*s", obj.o->cls->name, (int)len, name);
     }
@@ -1025,7 +1042,8 @@ bool phpn_prop_isset(Value obj, const char *name, uint32_t len, PPropCache *cach
         Value v = hooked_get(obj, slot, &raw);
         if (!raw) return v.t != T_NULL;
     }
-    if (slot >= 0) return o->props[slot].t != T_UNDEF && phpn_pval(o->props[slot]).t != T_NULL;
+    if (slot >= 0 && (o->props[slot].t != T_UNDEF || o->cls->props[slot].type))
+        return o->props[slot].t != T_UNDEF && phpn_pval(o->props[slot]).t != T_NULL;
     if (slot == -1 && o->dyn) {
         Value *v = phpn_arr_lookup(o->dyn, phpn_key_norm(phpn_str(name, len)));
         if (v) return v->t != T_NULL;
@@ -1524,8 +1542,22 @@ Value phpn_obj_to_str(Value v) {
 
 void phpn_escape(void *p) { __asm__ volatile("" : : "r"(p) : "memory"); }
 
-void phpn_slot_undef(Value obj, int slot) {
+/* $this->p .= v / $this->p++ on an unset() or uninitialized property (the slot reads as null afterwards) */
+void phpn_slot_undef_rw(Value obj, int slot) {
     const PPropInfo *p = &obj.o->cls->props[slot];
+    if (p->type) phpn_slot_undef(obj, slot);
+    if (!phpn_find_method(obj.o->cls, "__get", 5)) phpn_warn("Undefined property: %s::$%s", obj.o->cls->name, p->name);
+    obj.o->props[slot] = PHPN_NULL;
+}
+
+Value phpn_slot_undef(Value obj, int slot) {
+    const PPropInfo *p = &obj.o->cls->props[slot];
+    if (!p->type) {
+        Value r;
+        if (magic_get(obj.o, p->name, p->len, false, &r)) return r;
+        phpn_warn("Undefined property: %s::$%s", obj.o->cls->name, p->name);
+        return PHPN_NULL;
+    }
     phpn_throwf(&cls_Error, "Typed property %s::$%s must not be accessed before initialization", p->decl->name, p->name);
 }
 

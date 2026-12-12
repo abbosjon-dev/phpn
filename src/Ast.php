@@ -107,6 +107,8 @@ final class Param extends Node
     public int $promoteSetVis = 0;
     public bool $promoteFinal = false;
     public array $hooks = [];
+    /** #[\SensitiveParameter]: stack traces show the argument as a SensitiveParameterValue */
+    public bool $sensitive = false;
     public bool $virtual = false;
 }
 

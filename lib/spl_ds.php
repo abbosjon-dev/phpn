@@ -706,12 +706,12 @@ class RecursiveArrayIterator extends ArrayIterator implements RecursiveIterator
     public function hasChildren(): bool
     {
         $c = $this->current();
-        return is_array($c) || (is_object($c) && !($this->getFlags() & self::CHILD_ARRAYS_ONLY));
+        return is_array($c) || (is_object($c) && !($this->__phpn_getFlags() & self::CHILD_ARRAYS_ONLY));
     }
 
     public function getChildren(): ?RecursiveArrayIterator
     {
-        return new static($this->current(), $this->getFlags());
+        return new static($this->current(), $this->__phpn_getFlags());
     }
 }
 

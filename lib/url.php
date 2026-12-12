@@ -14,45 +14,86 @@ function parse_str(string $string, &$result): void
             continue;
         }
         $kv = explode('=', $pair, 2);
+        // the name is not binary safe (main/php_variables.c): it ends at a NUL byte
         $key = urldecode($kv[0]);
-        $val = urldecode($kv[1] ?? '');
-        if ($key === '') {
-            continue;
+        if (($z = strpos($key, "\0")) !== false) {
+            $key = substr($key, 0, $z);
         }
-        // keys of the form a[b][]=1
-        $p = strpos($key, '[');
-        if ($p === false || $p === 0 || !str_ends_with($key, ']')) {
-            $result[str_replace(['.', ' '], '_', $key)] = $val;
-            continue;
-        }
-        $path = [substr($key, 0, $p)];
-        preg_match_all('/\[([^\]]*)\]/', substr($key, $p), $m);
-        foreach ($m[1] as $part) {
-            $path[] = $part;
-        }
-        $result = __parse_str_set($result, $path, $val);
+        __parse_str_register($result, $key, urldecode($kv[1] ?? ''));
     }
 }
 
-function __parse_str_set(array $arr, array $path, string $val): array
+/** php_register_variable_ex(): "a.b c" becomes a_b_c, "a[x][]" nests arrays, an unterminated "[" becomes "_" */
+function __parse_str_register(array &$arr, string $name, string $val): void
 {
-    $k = array_shift($path);
-    if ($path === []) {
-        if ($k === '') {
-            $arr[] = $val;
+    $name = ltrim($name, ' ');
+    $n = strlen($name);
+    $var = '';
+    $i = 0;
+    $isArray = false;
+    for (; $i < $n; $i++) {
+        $c = $name[$i];
+        if ($c === ' ' || $c === '.') {
+            $var .= '_';
+        } elseif ($c === '[') {
+            $isArray = true;
+            break;
         } else {
-            $arr[$k] = $val;
+            $var .= $c;
         }
-        return $arr;
     }
-    if ($k === '') {
-        $arr[] = __parse_str_set([], $path, $val);
+    if ($var === '') {
+        return;
+    }
+    $index = $var;
+    $target = &$arr;
+    if ($isArray) {
+        $ip = $i; // at '['
+        while (true) {
+            $ip++;
+            $start = $ip;
+            if ($ip < $n && $name[$ip] === ' ') {
+                $ip++;
+            }
+            if ($ip < $n && $name[$ip] === ']') {
+                $idx = null;
+            } else {
+                $close = strpos($name, ']', $ip);
+                if ($close === false) {
+                    // not an index: at the first level the '[' and the rest become part of the name (a_b), deeper
+                    // the rest is dropped (the C code un-terminates the name only there)
+                    if ($start === $i + 1) {
+                        $index .= '_' . strtr(substr($name, $start), ' .[', '___');
+                    }
+                    break;
+                }
+                $idx = substr($name, $start, $close - $start);
+                $ip = $close;
+            }
+            if ($index === null) {
+                $target[] = [];
+                $k = array_key_last($target);
+            } else {
+                $k = $index;
+                if (!isset($target[$k]) || !is_array($target[$k])) {
+                    $target[$k] = [];
+                }
+            }
+            $target = &$target[$k];
+            $index = $idx;
+            $ip++;
+            if ($ip < $n && $name[$ip] === '[') {
+                continue;
+            }
+            break;
+        }
+    }
+    if ($index === null) {
+        $target[] = $val;
     } else {
-        $arr[$k] = __parse_str_set(is_array($arr[$k] ?? null) ? $arr[$k] : [], $path, $val);
+        $target[$index] = $val;
     }
-    return $arr;
 }
-
 
 function parse_url(string $url, int $component = -1): mixed
 {

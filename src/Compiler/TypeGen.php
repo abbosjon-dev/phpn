@@ -27,11 +27,19 @@ trait TypeGen
 
     /** Frame for the stack trace: at function entry (the cleanup attribute pops it on return) */
     /** $args: the function takes argc/argv, recorded in the frame when stack traces may show arguments */
-    private function emitFrame(string $fn, ?string $cls = null, string $type = '->', ?string $obj = null, bool $args = false): void
+    /** $params: the declared parameters, whose #[\SensitiveParameter] ones traces show as SensitiveParameterValue;
+     *  $internal: a method of a class PHP implements in C (Generator): the code it runs shows as "[internal function]" */
+    private function emitFrame(string $fn, ?string $cls = null, string $type = '->', ?string $obj = null, bool $args = false, array $params = [], bool $internal = false): void
     {
         $n = count($this->typeDefs);
+        $mask = '0';
+        foreach ($params as $i => $p) {
+            if ($p->sensitive) {
+                $mask .= ' | ' . ($p->variadic || $i >= 63 ? '(~0ull << ' . min($i, 63) . ')' : '(1ull << ' . $i . ')');
+            }
+        }
         $this->typeDefs[] = "static const PFnInfo fi_$n = {" . $this->cStr($fn) . ', ' . ($cls === null ? 'NULL' : $this->cStr($cls))
-            . ', ' . $this->cStr($type) . '};';
+            . ', ' . $this->cStr($type) . ($mask === '0' && !$internal ? '' : ', ' . ($internal ? 1 : 0) . ", $mask") . '};';
         $this->emit($obj !== null ? "PHPN_FRAME_OBJ(&fi_$n, $obj);" : "PHPN_FRAME(&fi_$n);");
         if ($args && $this->traceArgs) {
             $this->emit('PHPN_FRAME_ARGS(argc, argv);');
@@ -187,6 +195,12 @@ trait TypeGen
                 continue;
             }
             $lv = $this->var($p->name);
+            if ($this->isInternalFile($node->fileIdx) && $p->type !== null
+                && preg_match('/^\??(int|float|string|bool|array)(\|(int|float|string|bool|array|null))*$/i', $p->type)) {
+                // a method of a class PHP implements in C (lib/spl.php): its TypeError names no call site
+                $this->emit("$lv = phpn_barg($lv, $ty, $strict, $fn, " . ($i + 1) . ", $name);");
+                continue;
+            }
             $this->emit("$lv = phpn_param($lv, $ty, $strict, $fn, " . ($i + 1) . ", $name, $decl);");
         }
     }

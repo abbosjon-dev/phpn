@@ -684,7 +684,7 @@ trait ClassGen
         $this->out = [];
         $this->indent = 1;
         $this->emit('(void)this_; (void)called_;');
-        $this->emitFrame($m->name, $c->name(), $m->static ? '::' : '->', $m->static ? null : '(this_.t == T_OBJECT ? this_.o : NULL)', true);
+        $this->emitFrame($m->name, $c->name(), $m->static ? '::' : '->', $m->static ? null : '(this_.t == T_OBJECT ? this_.o : NULL)', true, $m->params, $c->name() === 'Generator');
         $this->emitDeprecated($m->attrs, 'Method ' . $c->name() . '::' . $m->name . '()');
         [$checks, $args] = $this->dynamicParams($c->name() . '::' . $m->name, $m->params, false);
         foreach (explode("\n", rtrim($checks)) as $line) {
@@ -1124,8 +1124,10 @@ trait ClassGen
         }
         $slot = $this->thisSlot($e, true);
         if ($slot !== null) {
-            // the slot, or the box of a property that is a reference
-            return 'phpn_pslot(&' . $this->scope->thisC . ".o->props[$slot])";
+            // the slot, or the box of a property that is a reference; a compound assignment first reads it (an
+            // unset() property warns, an uninitialized typed one throws)
+            return $rw ? 'phpn_pslot_rw(' . $this->scope->thisC . ", $slot)"
+                : 'phpn_pslot(&' . $this->scope->thisC . ".o->props[$slot])";
         }
         [$pre, $n, $len] = $this->propName($e->name);
         $cache = is_string($e->name) ? $this->newCache('PPropCache') : 'NULL';
@@ -1661,8 +1663,8 @@ trait ClassGen
         $isClass = strtolower($e->name) === 'class';
         if (is_string($e->class)) {
             $lcName = strtolower(ltrim($e->class, '\\'));
-            if ($isClass && !in_array($lcName, ['self', 'parent', 'static'], true) && !isset($this->classes[$lcName])) {
-                return $this->strConst(ltrim($e->class, '\\')); // Foo::class is the resolved name, the class need not exist
+            if ($isClass && !in_array($lcName, ['self', 'parent', 'static'], true)) {
+                return $this->strConst(ltrim($e->class, '\\')); // Foo::class is the resolved name as written, the class need not exist
             }
             $info = $this->resolveClassName($e->class, $e);
             if ($info === null) {
