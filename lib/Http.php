@@ -409,11 +409,34 @@ class Server
             fwrite(STDERR, "phpn http: listening on http://$addr" . ($workers > 1 ? " ($workers processes)" : '') . "\n");
         }
         if ($multi) {
-            // each worker opens its own SO_REUSEPORT socket: the kernel balances connections evenly
-            // (no "thundering herd"); the supervisor closes its own once the workers have started
+            // each worker accepts on its own SO_REUSEPORT socket: the kernel balances connections evenly
+            // (no "thundering herd"). All of them are opened here, before forking, and worker i keeps the i-th:
+            // the kernel queues a connection on any socket of the group from the moment it listens, so a socket
+            // closed with connections in its queue resets them — every socket must stay open in the worker that
+            // accepts from it. (Opening them in the workers and closing the supervisor's lost the connections
+            // that arrived in between.)
             $real = (int)substr($addr, strrpos($addr, ':') + 1);
             $bindHost = str_contains($host, ':') && !str_starts_with($host, '[') ? "[$host]" : $host;
-            $this->worker = __prefork($workers, fn () => fclose($server));
+            $socks = [$server];
+            // (an inherited socket: the workers share its queue; Windows: no fork, one process keeps $server)
+            if ($inherited === false && PHP_OS_FAMILY !== 'Windows') {
+                for ($i = 1; $i < $workers; $i++) {
+                    $s = __sock_server("tcp://$bindHost:$real", 511, true);
+                    if ($s === false) {
+                        [, $msg] = __sock_error();
+                        throw new \RuntimeException("Cannot listen on $host:$real — $msg");
+                    }
+                    $socks[] = $s;
+                }
+            }
+            $closeAll = function () use (&$socks): void {
+                foreach ($socks as $s) {
+                    if (is_resource($s)) {
+                        fclose($s);
+                    }
+                }
+            };
+            $this->worker = __prefork($workers, $closeAll); // the supervisor closes its copies once they have started
             if ($this->worker === 0) {
                 return; // supervisor: workers have finished
             }
@@ -421,15 +444,18 @@ class Server
                 $this->worker = 0;
                 $multi = false;
             } elseif ($inherited === false) {
-                if (is_resource($server)) {
-                    fclose($server); // already closed in a respawned worker
-                }
+                $server = $socks[$this->worker - 1];
+                unset($socks[$this->worker - 1]);
+                $closeAll(); // the other workers' sockets (already closed in a respawned worker)
+            }
+            if ($multi && $inherited === false && !is_resource($server)) {
+                // a respawned worker: the supervisor closed its copy of the dead worker's socket — open a new one
                 $server = __sock_server("tcp://$bindHost:$real", 511, true);
                 if ($server === false) {
                     [, $msg] = __sock_error();
                     throw new \RuntimeException("Worker {$this->worker}: cannot listen — $msg");
                 }
-            } // inherited socket: the workers share its queue
+            }
         }
         stream_set_blocking($server, false);
         foreach ($this->starting as $fn) {

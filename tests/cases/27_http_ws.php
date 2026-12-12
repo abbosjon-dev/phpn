@@ -6,7 +6,32 @@ use Phpn\Http\Request;
 use Phpn\Http\Server;
 use Phpn\Http\WebSocket;
 
-$port = 21000 + getmypid() % 20000;
+// The servers listen on a port the kernel picks (port 0) and report it through a file: a port derived from the pid
+// could already be taken (another test, or a client's ephemeral port) or, in multi-process mode (SO_REUSEPORT), be
+// silently shared with an unrelated server.
+$portFile = tempnam(sys_get_temp_dir(), 'phpn27');
+
+/** writes the server's port for the parent (called by listen() once the socket is bound) */
+function reportPort(string $file): \Closure
+{
+    return function (string $addr) use ($file): void {
+        file_put_contents($file, substr($addr, strrpos($addr, ':') + 1) . "\n");
+    };
+}
+
+/** waits for the port written by reportPort() */
+function awaitPort(string $file): int
+{
+    for ($i = 0; $i < 1000; $i++) {
+        $s = (string)@file_get_contents($file);
+        if (str_ends_with($s, "\n")) {
+            file_put_contents($file, '');
+            return (int)$s;
+        }
+        usleep(10000);
+    }
+    exit("the server did not start\n");
+}
 
 function connect(int $port)
 {
@@ -122,9 +147,10 @@ if ($pid === 0) {
             fwrite(STDERR, "closed $code\n");
         },
     );
-    $app->listen('127.0.0.1', $port, maxRequests: 6);
+    $app->listen('127.0.0.1', 0, maxRequests: 6, onReady: reportPort($portFile));
     exit(0);
 }
+$port = awaitPort($portFile);
 
 $c = connect($port);
 [$st, $h, $b] = http($c, 'GET', '/hello/Ali?x=1');
@@ -165,15 +191,15 @@ pcntl_waitpid($pid, $status);
 echo 'server exited: ', pcntl_wexitstatus($status), "\n";
 
 // ---------- 2) multi-process mode ----------
-$port++;
 $pid = pcntl_fork();
 if ($pid === 0) {
     $app = new Server();
     $app->log = false;
     $app->get('/pid', fn () => Phpn\Http\Response::text((string)getmypid()));
-    $app->listen('127.0.0.1', $port, workers: 4);
+    $app->listen('127.0.0.1', 0, onReady: reportPort($portFile), workers: 4);
     exit(3); // the supervisor ends up here after SIGTERM
 }
+$port = awaitPort($portFile);
 $pids = [];
 $ok = 0;
 for ($i = 0; $i < 40; $i++) {
@@ -187,3 +213,4 @@ echo "200 responses: $ok/40, not the server pid: ", var_export(!isset($pids[(str
 posix_kill($pid, SIGTERM);
 pcntl_waitpid($pid, $status);
 echo 'supervisor exited: ', pcntl_wexitstatus($status), "\n";
+unlink($portFile);
