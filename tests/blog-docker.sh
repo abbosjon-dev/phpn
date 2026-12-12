@@ -4,7 +4,8 @@
 #   tests/blog-docker.sh --build                  # build phpn-blog:test from this checkout, then check it
 #   tests/blog-docker.sh --image phpn-blog:ci     # check an image built before
 #
-# Checks: `migrate` and `seed` on a named volume, the server answering /, a post page, /api/health, /feed.xml, /atom.xml and
+# Checks: `migrate` and `seed` on a named volume, the server answering /, a post page, /api/health, /feed.xml, /atom.xml,
+# /sitemap.xml, /robots.txt, an author page, the default link preview image (/og-image.png) and
 # an API write from the host, every process running as user 65532 (not root), the Docker health check turning
 # healthy, `docker exec <c> blog ...`, data surviving `docker restart` and a new container on the same volume, a
 # clean exit on SIGTERM, and a fresh root-owned volume (the way Fly.io mounts one) being handed to the blog user.
@@ -152,6 +153,17 @@ expect 200 '<rss version="2.0"' "GET /feed.xml"
 http "$base/atom.xml"
 expect 200 '<feed xmlns="http://www.w3.org/2005/Atom"' "GET /atom.xml"
 grep -qF "/posts/$slug" "$tmp/body" || fail "the feed has no /posts/$slug"
+http "$base/sitemap.xml"
+expect 200 '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' "GET /sitemap.xml"
+grep -qF "/posts/$slug</loc><lastmod>" "$tmp/body" || fail "the sitemap has no /posts/$slug with <lastmod>"
+grep -qF "/authors/admin</loc>" "$tmp/body" || fail "the sitemap has no /authors/admin"
+http "$base/robots.txt"
+expect 200 "Sitemap: $base/sitemap.xml" "GET /robots.txt names the sitemap"
+http "$base/authors/admin"
+expect 200 '"@type": "Person"' "GET /authors/admin (author page with JSON-LD)"
+type=$(curl -sS -o "$tmp/og.png" -w '%{content_type}' "$base/og-image.png")
+[ "$type" = image/png ] && [ "$(head -c 8 "$tmp/og.png" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ] || fail "GET /og-image.png: $type"
+ok "GET /og-image.png: a PNG drawn with the image module"
 
 http "$base/assets/style.css"
 expect 200 '{' "GET /assets/style.css (embedded in the binary)"
