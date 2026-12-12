@@ -107,7 +107,10 @@ enum { CLS_ABSTRACT = 1, CLS_INTERFACE = 2, CLS_FINAL = 4, CLS_ENUM = 8, CLS_TRA
        /* __destruct declared by the program (not phpn's lib): phpn_discard() checks for it */
        CLS_EAGER_DTOR = 1 << 12,
        /* #[\AllowDynamicProperties] on the class or a parent; a class of phpn's prelude or lib (internal in PHP) */
-       CLS_ALLOW_DYN = 1 << 15, CLS_INTERNAL = 1 << 16 }; /* (1 << 13: CLS_INTERP, runtime/mod_interp.c) */
+       CLS_ALLOW_DYN = 1 << 15, CLS_INTERNAL = 1 << 16,
+       /* a class declared at run time by eval()'d code (runtime/mod_interp.c): the compiler's whole-program view of the
+        * class hierarchy does not cover it, so calls bound at compile time check for it */
+       CLS_INTERP = 1 << 13 };
 
 typedef Value (*PMethodFn)(Value self, PClass *called, int argc, Value *argv);
 /* type descriptor (runtime/types.c) */
@@ -157,6 +160,8 @@ struct PClass {
     int flags;
     PMethodFn dtor;
     const char *const *traits; int n_traits; /* the traits the declaration uses (class_uses()) */
+    /* runtime/object.c: __get, __set, __isset, __unset of the class, looked up on first use (bit k of magic_known) */
+    const PMethodInfo *magic_m[4]; unsigned magic_known;
 };
 
 /* lazy: OBJ_LAZY* flags of a lazy object (PHP 8.4, runtime/lazy.c); in the padding after id, so PObj keeps its size */
@@ -291,6 +296,15 @@ static inline Value phpn_method_call(Value obj, const char *name, uint32_t len, 
     return phpn_method_call_slow(obj, name, len, cache, scope, argc, argv);
 }
 Value phpn_static_call(PClass *cls, const char *name, uint32_t len, PClass *scope, Value this_, int argc, Value *argv);
+/* static::name(...), $cls::name(...): a static method found in the site's inline cache (keyed by the class) is called
+ * directly; the runtime fills the cache only with an accessible, static, non-abstract method */
+Value phpn_static_call_slow(PClass *cls, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, Value this_, int argc, Value *argv);
+static inline Value phpn_static_call_ic(PClass *cls, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, Value this_,
+                                        int argc, Value *argv) {
+    const PMethodInfo *m;
+    if (phpn_mc_get(cache, cls, &m)) return m->fn((Value){.t = T_NULL}, cls, argc, argv);
+    return phpn_static_call_slow(cls, name, len, cache, scope, this_, argc, argv);
+}
 /* named arguments mapped to positions by the signature of the method actually called (receiver not known at compile time) */
 Value phpn_method_call_named(Value obj, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, int argc, Value *argv,
                              int nn, const char *const *names, Value *nvals);
@@ -299,7 +313,9 @@ Value phpn_static_call_named(PClass *cls, const char *name, uint32_t len, PClass
 Value *phpn_static_prop(PClass *cls, const char *name, PClass *scope);
 Value phpn_class_const(PClass *cls, const char *name);
 bool phpn_instanceof_cls(PClass *c, PClass *target);
-static inline bool phpn_instanceof(Value v, PClass *target) { return v.t == T_OBJECT && phpn_instanceof_cls(v.o->cls, target); }
+static inline bool phpn_instanceof(Value v, PClass *target) {
+    return v.t == T_OBJECT && (v.o->cls == target || phpn_instanceof_cls(v.o->cls, target));
+}
 /* a class by name; one that is not known runs the spl_autoload_register() loaders first */
 PClass *phpn_class_lookup(const char *name, size_t len, bool fatal);
 /* a class by name, without autoloading (instanceof, class_exists($n, false), phpn's own classes) */
@@ -693,9 +709,13 @@ Value phpn_arr(uint32_t cap);
  * of the arrays in it) is pinned high, so a write to any copy separates it first */
 #define PHPN_RC_PINNED (INT64_MAX / 4)
 Value phpn_const_arr(Value *slot, Value v);
+/* `[]`: one shared, pinned empty array (as PHP's immutable empty array); a write separates it first */
+extern Value phpn_empty_arr_v;
+static inline Value phpn_arr_empty(void) { return phpn_empty_arr_v; }
 static inline Value phpn_arr_value(PArr *a) { Value v; v.t = T_ARRAY; v.len = 0; v.a = a; return v; }
 PArr *phpn_arr_dup(PArr *a);
 Value *phpn_arr_lookup(PArr *a, Value key);
+Value *phpn_arr_lookup_cstr(PArr *a, const char *s, size_t n); /* the key a string names, without making it */
 /* r was built from the elements of `from` as stored (a sort, array_shift() ...): it keeps their references; while
  * `from` stays alive (shared), each reference gains r as a holder */
 void phpn_arr_took_refs(PArr *r, PArr *from);

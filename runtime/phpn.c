@@ -25,6 +25,7 @@ __attribute__((used, aligned(64))) __thread char phpn_tls_align[64];
 /* ================= I/O and errors ================= */
 
 static char phpn_outbuf[1 << 16];
+Value phpn_empty_arr_v;
 static int phpn_argc;
 static char **phpn_argv;
 
@@ -32,6 +33,8 @@ void phpn_init(int argc, char **argv) {
     phpn_argc = argc;
     phpn_argv = argv;
     phpn_gc_init();
+    phpn_gc_add_root(&phpn_empty_arr_v, sizeof(Value));
+    phpn_const_arr(&phpn_empty_arr_v, phpn_arr(4));
 #ifdef __EMSCRIPTEN__
     extern void phpn_web_main_stack(void);
     phpn_web_main_stack();
@@ -599,6 +602,23 @@ Value *phpn_arr_lookup(PArr *a, Value key) {
     PEntry *e = arr_find(a, key, key_hash_lazy(a, key));
     if (!e) return NULL;
     return e->val.t == T_REF ? e->val.p : &e->val;
+}
+
+/* the element with the key that the string s names ("12" is the int key 12), without making a key string */
+Value *phpn_arr_lookup_cstr(PArr *a, const char *s, size_t n) {
+    int64_t iv;
+    if (str_is_int_key(s, n, &iv)) return phpn_arr_lookup(a, phpn_int(iv));
+    if (a->packed || !a->count) return NULL;
+    uint64_t h = hash_bytes(s, n);
+    uint32_t p = (uint32_t)h & a->mask;
+    for (;;) {
+        uint32_t i = a->idx[p];
+        if (!i) return NULL;
+        PEntry *e = &a->e[i - 1];
+        if (e->h == h && e->key.t == T_STRING && e->key.len == n && memcmp(e->key.s->data, s, n) == 0)
+            return e->val.t == T_REF ? e->val.p : &e->val;
+        p = (p + 1) & a->mask;
+    }
 }
 
 static Value *arr_slot_raw(PArr *a, Value key) {
