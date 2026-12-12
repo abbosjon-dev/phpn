@@ -564,6 +564,10 @@ function runOne(string $file, array $opt): array
         $phpnSrc = preg_match('/^<\?php\s/', $phpnSrc) ? preg_replace('/^<\?php\s/', "<?php $pre", $phpnSrc, 1) : "<?php $pre?>" . $phpnSrc;
     }
     $env = getenv();
+    // as run-tests.php: tests that start PHP themselves (proc_open, shell_exec) run the reference PHP
+    $env['TEST_PHP_EXECUTABLE'] = phpnRefPhp();
+    $env['TEST_PHP_EXECUTABLE_ESCAPED'] = escapeshellarg(phpnRefPhp());
+    $env['TEST_PHP_EXTRA_ARGS'] = '-n';
     foreach (preg_split('/\r?\n/', trim($t['ENV'] ?? '')) as $l) {
         if (str_contains($l, '=')) {
             [$k, $v] = explode('=', $l, 2);

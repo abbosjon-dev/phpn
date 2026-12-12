@@ -274,6 +274,13 @@ PHPN_BUILTIN(stream_set_timeout) {
 
 PHPN_BUILTIN(stream_set_blocking) {
     (void)self_; (void)argc;
+    if (ARG(0).t == T_RESOURCE && ARG(0).r->pipe && !ARG(0).r->closed) { /* proc_open() pipes */
+#ifndef _WIN32
+        int fl = fcntl(ARG(0).r->fd, F_GETFL);
+        fcntl(ARG(0).r->fd, F_SETFL, phpn_truthy(ARG(1)) ? (fl & ~O_NONBLOCK) : (fl | O_NONBLOCK));
+#endif
+        return phpn_bool(true);
+    }
     PRes *r = sock_arg(ARG(0), "stream_set_blocking");
     set_nonblock(r->fd, !phpn_truthy(ARG(1)));
     return phpn_bool(true);

@@ -56,7 +56,7 @@ static Value arr_arg(Value v, const char *fn, int n) {
 /* ===================== resources ===================== */
 
 /* as in PHP's CLI: STDIN, STDOUT, STDERR are resources 1-3 (4 is the script's file), the first one opened is 5 */
-static uint32_t next_res_id = 5;
+static uint32_t next_res_id = 4;
 static Value res_in, res_out, res_err;
 
 Value phpn_res_new(FILE *fp, bool is_std) {
@@ -75,7 +75,7 @@ Value phpn_res_new(FILE *fp, bool is_std) {
 
 const char *phpn_res_type(const PRes *r) {
     if (r->closed) return "Unknown";
-    return r->kind == RES_FILTER ? "stream filter" : r->kind == RES_CONTEXT ? "stream-context" : "stream";
+    return r->kind == RES_FILTER ? "stream filter" : r->kind == RES_CONTEXT ? "stream-context" : r->kind == RES_PROC ? "process" : "stream";
 }
 
 /* ===================== stream contexts =====================
@@ -124,6 +124,9 @@ static PRes *ctx_arg(Value v, const char *fn, const char *pname) {
     if (v.r->kind != RES_CONTEXT && v.r->wfilter.t != T_ARRAY && v.r->kind != RES_STREAM) return NULL;
     return v.r;
 }
+/* PHP makes the default context (a resource, so it takes an id) the first time a file function needs one */
+void phpn_default_ctx(void) { if (default_ctx.t != T_RESOURCE) default_ctx = ctx_new(); }
+
 PHPN_BUILTIN(stream_context_create) {
     (void)self_;
     Value c = ctx_new();
@@ -256,6 +259,7 @@ static FILE *phpn_tmpfp(void) {
 }
 
 PHPN_BUILTIN(fopen) {
+    phpn_default_ctx();
     (void)self_; (void)argc;
     char *path = cstr(ARG(0)), *mode = cstr(ARG(1));
     FILE *fp;
@@ -290,10 +294,20 @@ PHPN_BUILTIN(stream_get_meta_data) {
     bool php = strncmp(uri, "php://", 6) == 0, mem = php && strcmp(uri, "php://memory") == 0, temp = php && strcmp(uri, "php://temp") == 0;
     Value a = phpn_arr(9);
 #define META(k, v) phpn_arr_set(a.a, phpn_str_cstr(k), v)
-    if (!mem && !temp) { /* memory streams have no such entries */
+    if (!mem && !temp && !r->pipe) { /* memory streams have no such entries */
         META("timed_out", phpn_bool(false));
         META("blocked", phpn_bool(true));
         META("eof", phpn_bool(fp && feof(fp)));
+    }
+    if (r->pipe) { /* proc_open() pipes: STDIO streams without a wrapper or uri */
+        META("timed_out", phpn_bool(false));
+        META("blocked", phpn_bool(true));
+        META("eof", phpn_bool(fp && feof(fp)));
+        META("stream_type", phpn_str_cstr("STDIO"));
+        META("mode", phpn_str_cstr(r->mode));
+        META("unread_bytes", phpn_int(0));
+        META("seekable", phpn_bool(false));
+        return a;
     }
     META("wrapper_type", phpn_str_cstr(php ? "PHP" : "plainfile"));
     META("stream_type", phpn_str_cstr(mem ? "MEMORY" : temp ? "TEMP" : "STDIO"));
@@ -354,6 +368,22 @@ PHPN_BUILTIN(fgetc) {
     return phpn_str(&ch, 1);
 }
 
+/* a pipe of proc_open(): what is available (at least one byte, or the end), as read(2) returns */
+static size_t pipe_read(PRes *r, char *buf, size_t n) {
+#ifdef _WIN32
+    int c = fgetc(r->fp);
+    if (c == EOF) return 0;
+    buf[0] = (char)c;
+    if (n == 1) return 1;
+    DWORD avail = 0;
+    PeekNamedPipe((HANDLE)_get_osfhandle(r->fd), NULL, 0, NULL, &avail, NULL);
+    size_t want = n - 1 < avail ? n - 1 : avail;
+    return 1 + (want ? fread(buf + 1, 1, want, r->fp) : 0);
+#else
+    return phpn_sock_read(r, buf, n);
+#endif
+}
+
 PHPN_BUILTIN(fread) {
     (void)self_; (void)argc;
     FILE *fp = stream_rarg(ARG(0), "fread");
@@ -361,7 +391,8 @@ PHPN_BUILTIN(fread) {
     if (n <= 0) phpn_throwf(&cls_ValueError, "fread(): Argument #2 ($length) must be greater than 0");
     char *d;
     Value r = phpn_str_alloc((size_t)n, &d);
-    size_t got = ARG(0).r->kind == RES_SOCKET ? phpn_sock_read(ARG(0).r, d, (size_t)n) : fread(d, 1, (size_t)n, fp);
+    size_t got = ARG(0).r->kind == RES_SOCKET ? phpn_sock_read(ARG(0).r, d, (size_t)n)
+               : ARG(0).r->pipe ? pipe_read(ARG(0).r, d, (size_t)n) : fread(d, 1, (size_t)n, fp);
     return phpn_str(d, got);
 }
 
@@ -386,7 +417,7 @@ PHPN_BUILTIN(fwrite) {
 PHPN_BUILTIN(feof) {
     (void)self_; (void)argc;
     FILE *fp = stream_rarg(ARG(0), "feof");
-    if (ARG(0).r->kind == RES_SOCKET) return phpn_bool(feof(fp)); /* don't block on a socket */
+    if (ARG(0).r->kind == RES_SOCKET || ARG(0).r->pipe) return phpn_bool(feof(fp)); /* don't block on a socket or pipe */
     /* php://memory reports EOF only once a read went past the end (as C streams do); files and php://temp
        as soon as everything was read */
     Value uri = ARG(0).r->uri;
@@ -462,6 +493,7 @@ PHPN_BUILTIN(readline) {
 /* ===================== files ===================== */
 
 PHPN_BUILTIN(file_get_contents) {
+    phpn_default_ctx();
     (void)self_; (void)argc;
     char *path = cstr(ARG(0));
     FILE *fp = strcmp(path, "php://stdin") == 0 ? stdin : fopen(path, "rb");
@@ -478,6 +510,7 @@ PHPN_BUILTIN(file_get_contents) {
 }
 
 PHPN_BUILTIN(file_put_contents) {
+    phpn_default_ctx();
     (void)self_;
     char *path = cstr(ARG(0));
     int64_t flags = HAS(2) ? phpn_to_int(ARG(2)) : 0;
@@ -555,6 +588,7 @@ static int mkdir_p(char *path, mode_t mode) {
 }
 
 PHPN_BUILTIN(mkdir) {
+    phpn_default_ctx();
     (void)self_;
     char *path = cstr(ARG(0));
     mode_t mode = HAS(1) ? (mode_t)phpn_to_int(ARG(1)) : 0777;
@@ -564,11 +598,13 @@ PHPN_BUILTIN(mkdir) {
     return phpn_bool(true);
 }
 PHPN_BUILTIN(rmdir) {
+    phpn_default_ctx();
     (void)self_; (void)argc;
     if (rmdir(cstr(ARG(0))) != 0) { phpn_warn("rmdir(): %s", strerror(errno)); return FALSE_V; }
     return phpn_bool(true);
 }
 PHPN_BUILTIN(unlink) {
+    phpn_default_ctx();
     (void)self_; (void)argc;
     char *p = cstr(ARG(0));
     int rc = unlink(p);
@@ -585,12 +621,14 @@ PHPN_BUILTIN(unlink) {
     return phpn_bool(true);
 }
 PHPN_BUILTIN(rename) {
+    phpn_default_ctx();
     (void)self_; (void)argc;
     char *from = cstr(ARG(0)), *to = cstr(ARG(1));
     if (rename(from, to) != 0) { phpn_warn("rename(): %s", strerror(errno)); return FALSE_V; }
     return phpn_bool(true);
 }
 PHPN_BUILTIN(copy) {
+    phpn_default_ctx();
     (void)self_; (void)argc;
     struct stat st;
     char *src = cstr(ARG(0));
@@ -642,6 +680,7 @@ PHPN_BUILTIN(touch) {
 static int cmpstr(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 PHPN_BUILTIN(scandir) {
+    phpn_default_ctx();
     (void)self_;
     if (HAS(1) && (uint64_t)phpn_to_int(ARG(1)) > 2)
         phpn_throwf(&cls_ValueError, "scandir(): Argument #2 ($sorting_order) must be one of the SCANDIR_SORT_ASCENDING, SCANDIR_SORT_DESCENDING, or SCANDIR_SORT_NONE constants");

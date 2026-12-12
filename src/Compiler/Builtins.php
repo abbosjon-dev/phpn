@@ -179,6 +179,7 @@ final class Builtins
         'fetch_thread' => ['__fetch_thread_start' => [5, 5], '__fetch_thread_poll' => [1, 1], '__fetch_thread_cancel' => [1, 1]],
         'sign' => ['__phpn_sign' => [3, 3], '__phpn_verify' => [4, 4], '__phpn_p256' => [0, 1], '__phpn_ecdh' => [2, 2], '__phpn_aes_gcm' => [4, 4]],
         'notify' => ['notify' => [1, 3]],
+        'proc' => ['__proc_spawn' => [5, 5], '__proc_wait' => [2, 2], '__proc_close' => [2, 2], '__proc_kill' => [3, 3], '__proc_nice' => [1, 1]],
         'crypto' => ['__aead' => [6, 6], '__secretbox' => [4, 4], '__stream' => [5, 5], '__aes' => [6, 6], '__aes_gcm' => [6, 6]],
         'random' => ['__rnd_seed' => [3, 3], '__rnd_generate' => [1, 1], '__rnd_jump' => [3, 3], '__rnd' => [2, 5]],
         'bcmath' => ['__bc' => [2, 6]],

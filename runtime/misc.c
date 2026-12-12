@@ -389,6 +389,7 @@ static Value last_dir;
 static bool last_dir_root;
 
 PHPN_BUILTIN(opendir) {
+    phpn_default_ctx();
     (void)self_; (void)argc;
     Value p = S(ARG(0));
     char *path = phpn_alloc_atomic(p.len + 1);
