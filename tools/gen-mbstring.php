@@ -1,7 +1,9 @@
 <?php
-// Generates runtime/mbdata.h: the mbstring encodings (names, MIME names, aliases, in mb_list_encodings() order) and
+// Generates runtime/mbdata.h and runtime/mbdata_ext.h: the mbstring encodings (names, MIME names, aliases, in mb_list_encodings() order) and
 // the conversion tables of the single-byte and double-byte encodings, taken from a reference PHP (8.6) with mbstring:
-//   /path/to/php -n tools/gen-mbstring.php > runtime/mbdata.h
+//   /path/to/php -n tools/gen-mbstring.php
+// mbdata_ext.h holds the large tables of the rarer encodings (JIS X 0213, CNS 11643, GB18030's four-byte codes, the
+// mobile emoji): runtime/mod_mbext.c, linked only into programs that name one of them.
 // Decoding tables list every byte sequence the reference decodes to one code point; the encoder inverts them (lowest
 // code first) and an override list gives the code points the reference encodes differently (or not at all).
 if (!extension_loaded('mbstring')) {
@@ -213,6 +215,130 @@ foreach ($dbinfo as [$n]) {
 }
 $o .= "};\n\n";
 
+// SJIS-mac: the codes that stand for a sequence of code points (code, up to 5 code points, 0-padded)
+$seq = [];
+mb_substitute_character('none');
+$decAll = function (string $b): ?array {
+    $ill = mb_get_info('illegal_chars');
+    $u = mb_convert_encoding($b, 'UTF-32BE', 'SJIS-mac');
+    return mb_get_info('illegal_chars') !== $ill ? null : array_values(unpack('N*', $u));
+};
+for ($b = 0x80; $b < 0x100; $b++) {
+    if (count($r = $decAll(chr($b)) ?? []) > 1) {
+        $seq[] = [$b, ...array_pad($r, 5, 0)];
+    }
+}
+for ($l = 0x81; $l <= 0xFC; $l++) {
+    if ($decAll(chr($l)) !== null) {
+        continue;
+    }
+    for ($t = 0x40; $t <= 0xFC; $t++) {
+        if (count($r = $decAll(chr($l) . chr($t)) ?? []) > 1) {
+            $seq[] = [$l << 8 | $t, ...array_pad($r, 5, 0)];
+        }
+    }
+}
+$o .= "static const uint32_t mb_macjp_seq[][6] = {";
+foreach ($seq as $i => $r) {
+    $o .= ($i % 4 === 0 ? "\n    " : ' ') . vsprintf('{0x%X,0x%X,0x%X,0x%X,0x%X,0x%X},', $r);
+}
+$o .= "\n};\n#define MB_MACJP_SEQ_N " . count($seq) . "\n\n";
+
+// ISO-2022-JP family: the two-byte sets as each variant decodes and encodes them, as differences from a base (the EUC
+// table of the variant, the 0x8F three-byte codes of EUC-JP for JIS X 0212, and a linear user-defined area), and the
+// code points the variant encodes otherwise than the base. Keys: set << 16 | code; sets 1 JIS X 0201 Roman, 2 kana,
+// 3 JIS X 0208, 4 JIS X 0212, 5 user-defined (ESC $ ( ?).
+const JV = ['ISO-2022-JP' => ['EUC-JP', 0], 'JIS' => ['EUC-JP', 1], 'ISO-2022-JP-MS' => ['CP51932', 2], 'CP50220' => ['CP51932', 3],
+    'CP50221' => ['CP51932', 3], 'CP50222' => ['CP51932', 3], 'ISO-2022-JP-KDDI' => ['EUC-JP', 2]];
+function jvBaseDec(string $v, int $set, int $lead, int $trail): ?int
+{
+    [$base, $kind] = JV[$v];
+    if ($set === 3) {
+        if ($lead <= 0x7E) {
+            return one(chr($lead | 0x80) . chr($trail | 0x80), $base);
+        }
+        return $kind === 3 && $lead <= 0x92 ? 0xE000 + ($lead - 0x7F) * 94 + $trail - 0x21 : null;
+    }
+    if ($set === 4) {
+        return $kind !== 2 ? one("\x8F" . chr($lead | 0x80) . chr($trail | 0x80), 'EUC-JP') : null;
+    }
+    return $kind === 2 && $v === 'ISO-2022-JP-MS' && $lead <= 0x34 ? 0xE000 + ($lead - 0x21) * 94 + $trail - 0x21 : null;
+}
+function jvOne(string $bytes, string $enc): ?int
+{
+    $ill = mb_get_info('illegal_chars');
+    $u = mb_convert_encoding($bytes, 'UTF-32BE', $enc);
+    return strlen($u) === 4 && mb_get_info('illegal_chars') === $ill ? unpack('N', $u)[1] : null;
+}
+/** the (set << 16 | code) of a single code point's encoding, null: none */
+function jvParse(string $r): ?int
+{
+    if ($r === '') {
+        return null;
+    }
+    if (str_ends_with($r, "\x1B(B")) {
+        $r = substr($r, 0, -3);
+    }
+    $set = 0;
+    foreach (["\x1B(J" => 1, "\x1B(I" => 2, "\x1B\$B" => 3, "\x1B\$(D" => 4, "\x1B\$(?" => 5] as $esc => $k) {
+        if (str_starts_with($r, $esc)) {
+            $set = $k;
+            $r = substr($r, strlen($esc));
+        }
+    }
+    if ($r[0] === "\x0E" && strlen($r) === 3) {
+        return 2 << 16 | ord($r[1]);
+    }
+    return strlen($r) === 1 ? $set << 16 | ord($r) : (strlen($r) === 2 ? $set << 16 | ord($r[0]) << 8 | ord($r[1]) : null);
+}
+function jvBaseEnc(string $v, int $cp): ?int
+{
+    [$base, $kind] = JV[$v];
+    if ($cp < 0x80) {
+        return $cp;
+    }
+    if ($cp >= 0xE000 && $cp < 0xE758 && ($v === 'ISO-2022-JP-MS' || $kind === 3)) {
+        $k = $cp - 0xE000;
+        return $v === 'ISO-2022-JP-MS' ? 5 << 16 | intdiv($k, 94) + 0x21 << 8 | $k % 94 + 0x21 : 3 << 16 | intdiv($k, 94) + 0x7F << 8 | $k % 94 + 0x21;
+    }
+    $r = mb_convert_encoding(pack('N', $cp), $base, 'UTF-32BE');
+    if (strlen($r) === 2 && ord($r[0]) >= 0xA1) {
+        return 3 << 16 | (ord($r[0]) & 0x7F) << 8 | (ord($r[1]) & 0x7F);
+    }
+    if (strlen($r) === 3 && $r[0] === "\x8F" && $kind === 1) {
+        return 4 << 16 | (ord($r[1]) & 0x7F) << 8 | (ord($r[2]) & 0x7F);
+    }
+    return null;
+}
+$o .= "/* ISO-2022-JP family: decoding differences (set << 16 | code, code point; 0xFFFFFFFF none) and encoding differences\n   (code point, set << 16 | code; 0xFFFFFFFF none) from the base of each variant */\n";
+$jvinfo = [];
+foreach (JV as $v => [$base, $kind]) {
+    $dec = [];
+    foreach ([3 => "\x1B\$B", 4 => "\x1B\$(D", 5 => "\x1B\$(?"] as $set => $esc) {
+        for ($l = 0x21; $l <= 0xA0; $l++) {
+            for ($t = 0x21; $t <= 0x7E; $t++) {
+                $got = jvOne($esc . chr($l) . chr($t) . "\x1B(B", $v);
+                if ($got !== jvBaseDec($v, $set, $l, $t)) {
+                    $dec[] = [$set << 16 | $l << 8 | $t, $got ?? 0xFFFFFFFF];
+                }
+            }
+        }
+    }
+    $enc = [];
+    $range = array_merge(range(0x80, 0xD7FF), range(0xE000, 0xFFFF), range(0x1F000, 0x1FFFF));
+    foreach ($range as $cp) {
+        $got = jvParse(mb_convert_encoding(pack('N', $cp), $v, 'UTF-32BE'));
+        if ($got !== jvBaseEnc($v, $cp)) {
+            $enc[] = [$cp, $got ?? 0xFFFFFFFF];
+        }
+    }
+    $n = cname($v);
+    $o .= emitPairs("jvd_$n", $dec ?: [[0xFFFFFFFF, 0]], 'uint32_t');
+    $o .= emitPairs("jve_$n", $enc ?: [[0xFFFFFFFF, 0]], 'uint32_t');
+    $jvinfo[] = sprintf('{"%s", "%s", %d, jvd_%s, %d, jve_%s, %d}', $v, $base, $kind, $n, count($dec), $n, count($enc));
+}
+$o .= "static const MbJisVariant mb_jv[] = {\n    " . implode(",\n    ", $jvinfo) . "\n};\n#define MB_N_JV " . count(JV) . "\n\n";
+
 // case mapping: per code point the simple upper/lower/title/fold mappings, the full ones where they differ, and the
 // case properties of the title mode (1 cased, 2 case-ignorable)
 function u32(array $cps): string
@@ -318,4 +444,127 @@ for ($cp = 0; $cp < 0x10000; $cp++) {
     }
 }
 $o .= "\n};\n#define MB_ENTITIES_N $i\n";
-echo $o;
+
+// ---------------------------------------------------------------- runtime/mbdata_ext.h: linked only into programs that
+// name one of these encodings (module mbstring_ext, runtime/mod_mbext.c)
+$x = "/* Generated by tools/gen-mbstring.php from PHP " . PHP_VERSION . "'s mbstring: do not edit. */\n\n";
+
+// mobile emoji: SJIS-Mobile#* over CP932, UTF-8-Mobile#* over UTF-8 (keys and codes: the private-use code point),
+// ISO-2022-JP-KDDI over its JIS variant (keys and codes: 3 << 16 | JIS X 0208 code). dec: (key, code point, second
+// code point or 0; 0xFFFFFFFF: invalid), enc: (code point, code; 0xFFFFFFFF none), pair: (code point, code point, code)
+function mobDec(string $bytes, string $enc): ?array
+{
+    $ill = mb_get_info('illegal_chars');
+    $u = mb_convert_encoding($bytes, 'UTF-32BE', $enc);
+    return mb_get_info('illegal_chars') !== $ill ? null : array_values(unpack('N*', $u));
+}
+function mobEnc(array $cps, string $enc): ?string
+{
+    $ill = mb_get_info('illegal_chars');
+    $r = mb_convert_encoding(pack('N*', ...$cps), $enc, 'UTF-32BE');
+    return mb_get_info('illegal_chars') !== $ill ? null : $r;
+}
+function mobCode(?string $r, string $kind): ?int
+{
+    if ($r === null) {
+        return null;
+    }
+    if ($kind === 'utf8') {
+        $u = unpack('N*', mb_convert_encoding($r, 'UTF-32BE', 'UTF-8'));
+        return count($u) === 1 ? $u[1] : null;
+    }
+    if ($kind === 'jis') {
+        $c = jvParse($r);
+        return $c;
+    }
+    return strlen($r) === 2 ? ord($r[0]) << 8 | ord($r[1]) : (strlen($r) === 1 ? ord($r) : null);
+}
+const MOBILE = ['SJIS-Mobile#DOCOMO' => ['CP932', 'sjis'], 'SJIS-Mobile#KDDI' => ['CP932', 'sjis'], 'SJIS-Mobile#SOFTBANK' => ['CP932', 'sjis'],
+    'UTF-8-Mobile#DOCOMO' => ['UTF-8', 'utf8'], 'UTF-8-Mobile#KDDI-A' => ['UTF-8', 'utf8'], 'UTF-8-Mobile#KDDI-B' => ['UTF-8', 'utf8'],
+    'UTF-8-Mobile#SOFTBANK' => ['UTF-8', 'utf8'], 'ISO-2022-JP-KDDI' => ['', 'jis']];
+mb_substitute_character('none');
+$mobinfo = [];
+foreach (MOBILE as $e => [$base, $kind]) {
+    $dec = [];
+    if ($kind === 'sjis') {
+        for ($l = 0x81; $l <= 0xFC; $l++) {
+            for ($t = 0x40; $t <= 0xFC; $t++) {
+                $b = chr($l) . chr($t);
+                $got = mobDec($b, $e);
+                if ($got !== mobDec($b, $base)) {
+                    $dec[] = [$l << 8 | $t, $got[0] ?? 0xFFFFFFFF, $got[1] ?? 0];
+                }
+            }
+        }
+        if ($e === 'SJIS-Mobile#SOFTBANK') { // the emoji escapes: ESC $ <page> <char>... SI (key 0x1B << 16 | page << 8 | char)
+            for ($p = 0x21; $p <= 0x7E; $p++) {
+                for ($c = 0x21; $c <= 0x7F; $c++) {
+                    $got = mobDec("\x1B\$" . chr($p) . chr($c) . "\x0F", $e);
+                    if ($got !== null) {
+                        $dec[] = [0x1B << 16 | $p << 8 | $c, $got[0], $got[1] ?? 0];
+                    }
+                }
+            }
+        }
+    } elseif ($kind === 'utf8') {
+        for ($cp = 0xE000; $cp < 0xF900; $cp++) {
+            $got = mobDec(mb_convert_encoding(pack('N', $cp), 'UTF-8', 'UTF-32BE'), $e);
+            if ($got !== [$cp]) {
+                $dec[] = [$cp, $got[0] ?? 0xFFFFFFFF, $got[1] ?? 0];
+            }
+        }
+    } else {
+        for ($l = 0x21; $l <= 0x7E; $l++) {
+            for ($t = 0x21; $t <= 0x7E; $t++) {
+                $got = mobDec("\x1B\$B" . chr($l) . chr($t) . "\x1B(B", $e);
+                if ($got !== null && count($got) === 2) {
+                    $dec[] = [3 << 16 | $l << 8 | $t, $got[0], $got[1]];
+                }
+            }
+        }
+    }
+    $enc = [];
+    if ($kind !== 'jis') {
+        foreach ([[0x80, 0xD7FF], [0xE000, 0xFFFF], [0x1F000, 0x1FFFF], [0xFE000, 0xFEFFF]] as [$a, $z]) {
+            for ($cp = $a; $cp <= $z; $cp++) {
+                $got = mobCode(mobEnc([$cp], $e), $kind);
+                $want = $kind === 'utf8' ? $cp : mobCode(mobEnc([$cp], $base), $kind);
+                if ($got !== $want) {
+                    $enc[] = [$cp, $got ?? 0xFFFFFFFF];
+                }
+            }
+        }
+    }
+    $pair = [];
+    foreach (array_merge([0x23, 0x2A], range(0x30, 0x39)) as $k) {
+        $got = mobEnc([$k, 0x20E3], $e);
+        if ($got !== null && $got !== mobEnc([$k], $e) . mobEnc([0x20E3], $e)) {
+            $pair[] = [$k, 0x20E3, mobCode($got, $kind)];
+        }
+    }
+    for ($a = 0x1F1E6; $a <= 0x1F1FF; $a++) {
+        for ($b = 0x1F1E6; $b <= 0x1F1FF; $b++) {
+            $got = mobEnc([$a, $b], $e);
+            $c = $got === null ? null : mobCode($got, $kind);
+            if ($c !== null) {
+                $pair[] = [$a, $b, $c];
+            }
+        }
+    }
+    $n = cname($e);
+    $x .= "static const uint32_t mbm_dec_{$n}[][3] = {";
+    foreach ($dec ?: [[0xFFFFFFFF, 0, 0]] as $i => $r) {
+        $x .= ($i % 6 === 0 ? "\n    " : ' ') . vsprintf('{0x%X,0x%X,0x%X},', $r);
+    }
+    $x .= "\n};\n" . emitPairs("mbm_enc_$n", $enc ?: [[0xFFFFFFFF, 0]], 'uint32_t');
+    $x .= "static const uint32_t mbm_pair_{$n}[][3] = {";
+    foreach ($pair ?: [[0, 0, 0]] as $i => $r) {
+        $x .= ($i % 6 === 0 ? "\n    " : ' ') . vsprintf('{0x%X,0x%X,0x%X},', $r);
+    }
+    $x .= "\n};\n";
+    $mobinfo[] = sprintf('{"%s", mbm_dec_%s, %d, mbm_enc_%s, %d, mbm_pair_%s, %d}', $e, $n, count($dec), $n, count($enc), $n, count($pair));
+}
+$x .= "static const MbMobile mb_mobile[] = {\n    " . implode(",\n    ", $mobinfo) . "\n};\n\n";
+
+file_put_contents(__DIR__ . '/../runtime/mbdata.h', $o);
+file_put_contents(__DIR__ . '/../runtime/mbdata_ext.h', $x);
