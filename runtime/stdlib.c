@@ -2317,140 +2317,18 @@ static int utf8_decode(const unsigned char *s, size_t n, size_t *i, uint32_t *cp
 }
 
 /* starting byte positions by code point */
-static size_t *char_offsets(Value s, size_t *count) {
-    size_t *offs = phpn_alloc_atomic(sizeof(size_t) * (s.len + 1));
-    size_t i = 0, n = 0;
-    uint32_t cp;
-    while (i < s.len) { offs[n++] = i; utf8_decode((const unsigned char *)s.s->data, s.len, &i, &cp); }
-    offs[n] = s.len;
-    *count = n;
-    return offs;
-}
 
-PHPN_BUILTIN(mb_strlen) { (void)self_; (void)argc; size_t n; char_offsets(S(ARG(0)), &n); return phpn_int((int64_t)n); }
 
-PHPN_BUILTIN(mb_substr) {
-    (void)self_;
-    Value s = S(ARG(0));
-    size_t n;
-    size_t *o = char_offsets(s, &n);
-    int64_t len = (int64_t)n, start = phpn_to_int(ARG(1));
-    if (start < 0) { start += len; if (start < 0) start = 0; }
-    if (start > len) return phpn_str("", 0);
-    int64_t cnt = len - start;
-    if (HAS(2)) { int64_t l = phpn_to_int(ARG(2)); if (l < 0) { cnt = len - start + l; if (cnt < 0) cnt = 0; } else if (l < cnt) cnt = l; }
-    return phpn_str(s.s->data + o[start], o[start + cnt] - o[start]);
-}
 
-PHPN_BUILTIN(mb_str_split) {
-    (void)self_;
-    Value s = S(ARG(0));
-    int64_t k = HAS(1) ? phpn_to_int(ARG(1)) : 1;
-    if (k < 1) phpn_throwf(&cls_ValueError, "mb_str_split(): Argument #2 ($length) must be greater than 0");
-    size_t n;
-    size_t *o = char_offsets(s, &n);
-    Value r = phpn_arr((uint32_t)n);
-    for (size_t i = 0; i < n; i += (size_t)k) {
-        size_t e = i + (size_t)k < n ? i + (size_t)k : n;
-        phpn_arr_push(r.a, phpn_str(s.s->data + o[i], o[e] - o[i]));
-    }
-    return r;
-}
 
 /* Unicode upper/lower case table (Latin-1, Latin Extended-A, Greek, Cyrillic — including Uzbek letters).
  * Does not depend on the platform's towupper (no ICU in the Android static binary). */
-static uint32_t case_map(uint32_t c, bool upper) {
-    if (c < 0x80) return upper ? (uint32_t)toupper((int)c) : (uint32_t)tolower((int)c);
-    if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return upper ? c : c + 0x20;
-    if (c >= 0xE0 && c <= 0xFE && c != 0xF7) return upper ? c - 0x20 : c;
-    if (c == 0xFF) return upper ? 0x178 : c;
-    if (c == 0x178) return upper ? c : 0xFF;
-    if ((c >= 0x100 && c <= 0x12F) || (c >= 0x132 && c <= 0x137) || (c >= 0x14A && c <= 0x177))
-        return upper ? (c & ~1u) : (c | 1u);
-    if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E))
-        return upper ? ((c & 1u) ? c : c - 1) : ((c & 1u) ? c + 1 : c);
-    if ((c >= 0x391 && c <= 0x3A1) || (c >= 0x3A3 && c <= 0x3AB)) return upper ? c : c + 0x20;
-    if ((c >= 0x3B1 && c <= 0x3C1) || (c >= 0x3C3 && c <= 0x3CB)) return upper ? c - 0x20 : c;
-    if (c == 0x3C2) return upper ? 0x3A3 : c;
-    if (c >= 0x400 && c <= 0x40F) return upper ? c : c + 0x50;
-    if (c >= 0x450 && c <= 0x45F) return upper ? c - 0x50 : c;
-    if (c >= 0x410 && c <= 0x42F) return upper ? c : c + 0x20;
-    if (c >= 0x430 && c <= 0x44F) return upper ? c - 0x20 : c;
-    if ((c >= 0x460 && c <= 0x481) || (c >= 0x48A && c <= 0x4BF) || (c >= 0x4D0 && c <= 0x52F))
-        return upper ? (c & ~1u) : (c | 1u);
-    if (c >= 0x4C1 && c <= 0x4CE) return upper ? ((c & 1u) ? c : c - 1) : ((c & 1u) ? c + 1 : c);
-    return upper ? (uint32_t)towupper((wint_t)c) : (uint32_t)towlower((wint_t)c);
-}
 
-static Value mb_case(Value s, int mode) {
-    s = S(s);
-    Value out = phpn_str("", 0);
-    size_t i = 0;
-    uint32_t cp;
-    bool word_start = true;
-    while (i < s.len) {
-        utf8_decode((const unsigned char *)s.s->data, s.len, &i, &cp);
-        uint32_t r = cp;
-        if (mode == 0) r = case_map(cp, true);
-        else if (mode == 1) r = case_map(cp, false);
-        else r = case_map(cp, word_start);
-        word_start = iswspace((wint_t)cp) || cp == '-';
-        utf8_put(&out, r);
-    }
-    return out;
-}
-PHPN_BUILTIN(mb_strtoupper) { (void)self_; (void)argc; return mb_case(ARG(0), 0); }
-PHPN_BUILTIN(mb_strtolower) { (void)self_; (void)argc; return mb_case(ARG(0), 1); }
-PHPN_BUILTIN(mb_convert_case) { (void)self_; (void)argc; return mb_case(ARG(0), (int)phpn_to_int(ARG(1))); }
 
-PHPN_BUILTIN(mb_strpos) {
-    (void)self_;
-    Value h = S(ARG(0)), n = S(ARG(1));
-    size_t cnt;
-    size_t *o = char_offsets(h, &cnt);
-    int64_t off = HAS(2) ? phpn_to_int(ARG(2)) : 0;
-    if (off < 0) off += (int64_t)cnt;
-    if (off < 0 || off > (int64_t)cnt) phpn_throwf(&cls_ValueError, "mb_strpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)");
-    int64_t p = find_bytes(h.s->data, h.len, n.s->data, n.len, o[off], false);
-    if (p < 0) return FALSE_V;
-    for (size_t i = 0; i <= cnt; i++) if ((int64_t)o[i] == p) return phpn_int((int64_t)i);
-    return FALSE_V;
-}
 
-PHPN_BUILTIN(mb_substr_count) {
-    (void)self_; (void)argc;
-    return phpn_b_substr_count(NULL, 2, argv);
-}
 
-PHPN_BUILTIN(mb_str_pad) {
-    (void)self_;
-    Value s = S(ARG(0));
-    int64_t len = phpn_to_int(ARG(1));
-    Value pad = HAS(2) ? S(ARG(2)) : phpn_str(" ", 1);
-    int64_t type = HAS(3) ? phpn_to_int(ARG(3)) : 1;
-    size_t sn, pn;
-    char_offsets(s, &sn);
-    size_t *po = char_offsets(pad, &pn);
-    if ((int64_t)sn >= len || pn == 0) return s;
-    int64_t total = len - (int64_t)sn, left = type == 0 ? total : type == 2 ? total / 2 : 0, right = total - left;
-    Value out = phpn_str("", 0);
-    for (int64_t i = 0; i < left; i++) { size_t k = (size_t)i % pn; phpn_concat_assign(&out, phpn_str(pad.s->data + po[k], po[k + 1] - po[k])); }
-    phpn_concat_assign(&out, s);
-    for (int64_t i = 0; i < right; i++) { size_t k = (size_t)i % pn; phpn_concat_assign(&out, phpn_str(pad.s->data + po[k], po[k + 1] - po[k])); }
-    return out;
-}
 
-PHPN_BUILTIN(mb_internal_encoding) { (void)self_; return argc > 0 ? phpn_bool(true) : phpn_str("UTF-8", 5); }
 
-PHPN_BUILTIN(mb_strrev) {
-    (void)self_; (void)argc;
-    Value s = S(ARG(0));
-    size_t n;
-    size_t *o = char_offsets(s, &n);
-    Value out = phpn_str("", 0);
-    for (size_t i = n; i > 0; i--) phpn_concat_assign(&out, phpn_str(s.s->data + o[i - 1], o[i] - o[i - 1]));
-    return out;
-}
 
 /* setlocale(): PHP's LC_* constants are glibc's numbers (src/Compiler/Builtins.php); mapped to the C library's.
  * The C library's LC_NUMERIC stays "C" (phpn formats numbers with the C library, PHP with its own locale-independent
@@ -3794,263 +3672,21 @@ PHPN_BUILTIN(lcg_value) { (void)self_; (void)argc; (void)argv; uint64_t r; phpn_
 
 /* ===================== more UTF-8 (mb_*) ===================== */
 
-static int64_t mb_pos_impl(int argc, Value *argv, bool ci, bool rev, const char *fn) {
-    Value h = S(ARG(0)), nd = S(ARG(1));
-    if (ci) { h = mb_case(h, 1); nd = mb_case(nd, 1); }
-    size_t cnt;
-    size_t *o = char_offsets(h, &cnt);
-    int64_t off = argc > 2 && ARG(2).t != T_NULL ? phpn_to_int(ARG(2)) : 0;
-    if (off > (int64_t)cnt || off < -(int64_t)cnt)
-        phpn_throwf(&cls_ValueError, "%s(): Argument #3 ($offset) must be contained in argument #1 ($haystack)", fn);
-    if (!rev) {
-        if (off < 0) off += (int64_t)cnt;
-        int64_t p = find_bytes(h.s->data, h.len, nd.s->data, nd.len, o[off], false);
-        if (p < 0) return -1;
-        for (size_t i = 0; i <= cnt; i++) if ((int64_t)o[i] == p) return (int64_t)i;
-        return -1;
-    }
-    /* last occurrence: start at or after the offset (offset >= 0), or ending before -offset characters from the end */
-    size_t nn;
-    char_offsets(nd, &nn);
-    int64_t from = off >= 0 ? off : 0, to = (int64_t)cnt - (int64_t)nn;
-    if (off < 0 && -off >= (int64_t)nn) to = (int64_t)cnt + off;
-    for (int64_t i = to; i >= from; i--) {
-        if (i < 0) break;
-        if (o[i] + nd.len <= h.len && memcmp(h.s->data + o[i], nd.s->data, nd.len) == 0) return i;
-    }
-    return -1;
-}
-PHPN_BUILTIN(mb_stripos) { (void)self_; int64_t r = mb_pos_impl(argc, argv, true, false, "mb_stripos"); return r < 0 ? FALSE_V : phpn_int(r); }
-PHPN_BUILTIN(mb_strrpos) { (void)self_; int64_t r = mb_pos_impl(argc, argv, false, true, "mb_strrpos"); return r < 0 ? FALSE_V : phpn_int(r); }
-PHPN_BUILTIN(mb_strripos) { (void)self_; int64_t r = mb_pos_impl(argc, argv, true, true, "mb_strripos"); return r < 0 ? FALSE_V : phpn_int(r); }
 
-PHPN_BUILTIN(mb_strstr) {
-    (void)self_;
-    Value h = S(ARG(0)), nd = S(ARG(1));
-    int64_t p = find_bytes(h.s->data, h.len, nd.s->data, nd.len, 0, false);
-    if (p < 0) return FALSE_V;
-    bool before = argc > 2 && phpn_truthy(ARG(2));
-    return before ? phpn_str(h.s->data, (size_t)p) : phpn_str(h.s->data + p, h.len - (size_t)p);
-}
 /* mb_stristr / mb_strrchr / mb_strrichr: find the character position, then split the original string there */
-static Value mb_strstr_impl(int argc, Value *argv, bool ci, bool rev, const char *fn) {
-    Value a[2] = { ARG(0), ARG(1) };
-    int64_t c = mb_pos_impl(2, a, ci, rev, fn);
-    if (c < 0) return FALSE_V;
-    Value h = S(ARG(0));
-    size_t cnt;
-    size_t p = char_offsets(h, &cnt)[c];
-    bool before = argc > 2 && phpn_truthy(ARG(2));
-    return before ? phpn_str(h.s->data, p) : phpn_str(h.s->data + p, h.len - p);
-}
-PHPN_BUILTIN(mb_stristr) { (void)self_; return mb_strstr_impl(argc, argv, true, false, "mb_stristr"); }
-PHPN_BUILTIN(mb_strrchr) { (void)self_; return mb_strstr_impl(argc, argv, false, true, "mb_strrchr"); }
-PHPN_BUILTIN(mb_strrichr) { (void)self_; return mb_strstr_impl(argc, argv, true, true, "mb_strrichr"); }
 
-PHPN_BUILTIN(mb_ord) {
-    (void)self_; (void)argc;
-    Value s = S(ARG(0));
-    if (s.len == 0) phpn_throwf(&cls_ValueError, "mb_ord(): Argument #1 ($string) must not be empty");
-    uint32_t cp;
-    size_t adv;
-    return html_next_char((const unsigned char *)s.s->data, s.len, 0, &cp, &adv) ? phpn_int(cp) : FALSE_V;
-}
-PHPN_BUILTIN(mb_chr) {
-    (void)self_; (void)argc;
-    int64_t c = phpn_to_int(ARG(0));
-    if (c < 0 || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) return FALSE_V;
-    Value out = phpn_str("", 0);
-    utf8_put(&out, (uint32_t)c);
-    return out;
-}
 
 /* display width: East Asian wide/fullwidth characters count 2 (as mbstring) */
-static int cp_width(uint32_t c) {
-    if ((c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0x303E) || (c >= 0x3041 && c <= 0x33FF) || (c >= 0x3400 && c <= 0x4DBF)
-        || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xA000 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF)
-        || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFF60) || (c >= 0xFFE0 && c <= 0xFFE6) || (c >= 0x1F300 && c <= 0x1F64F)
-        || (c >= 0x1F900 && c <= 0x1F9FF) || (c >= 0x20000 && c <= 0x3FFFD))
-        return 2;
-    return 1;
-}
-PHPN_BUILTIN(mb_strwidth) {
-    (void)self_; (void)argc;
-    Value s = S(ARG(0));
-    size_t i = 0;
-    int64_t w = 0;
-    uint32_t cp;
-    while (i < s.len) { utf8_decode((const unsigned char *)s.s->data, s.len, &i, &cp); w += cp_width(cp); }
-    return phpn_int(w);
-}
-PHPN_BUILTIN(mb_strimwidth) {
-    (void)self_;
-    Value s = S(ARG(0));
-    int64_t start = phpn_to_int(ARG(1)), width = phpn_to_int(ARG(2));
-    Value marker = argc > 3 ? S(ARG(3)) : phpn_str("", 0);
-    size_t cnt;
-    size_t *o = char_offsets(s, &cnt);
-    if (start < 0) start += (int64_t)cnt;
-    if (start < 0 || start > (int64_t)cnt) phpn_throwf(&cls_ValueError, "mb_strimwidth(): Argument #2 ($start) is out of range");
-    int64_t total = 0;
-    uint32_t cp;
-    for (size_t k = (size_t)start; k < cnt; k++) { size_t i = o[k]; utf8_decode((const unsigned char *)s.s->data, s.len, &i, &cp); total += cp_width(cp); }
-    if (width < 0) width += total;
-    if (total <= width) return phpn_str(s.s->data + o[start], s.len - o[start]);
-    int64_t mw = 0;
-    { size_t i = 0; while (i < marker.len) { utf8_decode((const unsigned char *)marker.s->data, marker.len, &i, &cp); mw += cp_width(cp); } }
-    int64_t avail = width - mw, w = 0;
-    size_t k = (size_t)start;
-    while (k < cnt) {
-        size_t i = o[k];
-        utf8_decode((const unsigned char *)s.s->data, s.len, &i, &cp);
-        if (w + cp_width(cp) > avail) break;
-        w += cp_width(cp);
-        k++;
-    }
-    Value out = phpn_str(s.s->data + o[start], o[k] - o[start]);
-    return phpn_concat(out, marker);
-}
 
-static Value mb_first(Value s, bool upper) {
-    s = S(s);
-    if (s.len == 0) return s;
-    size_t i = 0;
-    uint32_t cp;
-    utf8_decode((const unsigned char *)s.s->data, s.len, &i, &cp);
-    Value out = phpn_str("", 0);
-    utf8_put(&out, case_map(cp, upper));
-    phpn_str_append_own(&out, s.s->data + i, s.len - i);
-    return phpn_str_own_finish(out);
-}
-PHPN_BUILTIN(mb_ucfirst) { (void)self_; (void)argc; return mb_first(ARG(0), true); }
-PHPN_BUILTIN(mb_lcfirst) { (void)self_; (void)argc; return mb_first(ARG(0), false); }
 
 /* mb_trim family (PHP 8.4): Unicode white space, or the given characters */
-static bool mb_is_space(uint32_t c) {
-    return c == ' ' || (c >= 0x09 && c <= 0x0D) || c == 0x00 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A)
-        || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 || c == 0x180E;
-}
-static Value mb_trim_impl(int argc, Value *argv, int mode) {
-    Value s = S(ARG(0));
-    Value chars = argc > 1 && ARG(1).t != T_NULL ? S(ARG(1)) : PHPN_NULL;
-    size_t cn = 0, *co = chars.t == T_STRING ? char_offsets(chars, &cn) : NULL;
-    size_t cnt;
-    size_t *o = char_offsets(s, &cnt);
-    #define IN_SET(k) ({ size_t i_ = o[k]; uint32_t c_; utf8_decode((const unsigned char *)s.s->data, s.len, &i_, &c_); bool r_ = false; \
-        if (!co) r_ = mb_is_space(c_); else for (size_t j_ = 0; j_ < cn && !r_; j_++) r_ = co[j_ + 1] - co[j_] == o[k + 1] - o[k] && memcmp(chars.s->data + co[j_], s.s->data + o[k], o[k + 1] - o[k]) == 0; r_; })
-    size_t a = 0, b = cnt;
-    if (mode != 2) while (a < b && IN_SET(a)) a++;
-    if (mode != 1) while (b > a && IN_SET(b - 1)) b--;
-    #undef IN_SET
-    return phpn_str(s.s->data + o[a], o[b] - o[a]);
-}
-PHPN_BUILTIN(mb_trim) { (void)self_; return mb_trim_impl(argc, argv, 0); }
-PHPN_BUILTIN(mb_ltrim) { (void)self_; return mb_trim_impl(argc, argv, 1); }
-PHPN_BUILTIN(mb_rtrim) { (void)self_; return mb_trim_impl(argc, argv, 2); }
 
-static bool utf8_valid(Value s) {
-    size_t i = 0;
-    while (i < s.len) {
-        uint32_t cp;
-        size_t adv;
-        if (!html_next_char((const unsigned char *)s.s->data, s.len, i, &cp, &adv)) return false;
-        i += adv;
-    }
-    return true;
-}
 
-static int enc_kind(Value e) { /* 0 UTF-8, 1 ISO-8859-1, 2 ASCII, -1 unsupported */
-    e = S(e);
-    char b[32];
-    size_t n = e.len < sizeof b - 1 ? e.len : sizeof b - 1;
-    for (size_t i = 0; i < n; i++) b[i] = (char)toupper((unsigned char)e.s->data[i]);
-    b[n] = 0;
-    if (!strcmp(b, "UTF-8") || !strcmp(b, "UTF8")) return 0;
-    if (!strcmp(b, "ISO-8859-1") || !strcmp(b, "LATIN1") || !strcmp(b, "ISO8859-1") || !strcmp(b, "WINDOWS-1252") || !strcmp(b, "CP1252")) return 1;
-    if (!strcmp(b, "ASCII") || !strcmp(b, "US-ASCII")) return 2;
-    return -1;
-}
 
-PHPN_BUILTIN(mb_check_encoding) {
-    (void)self_;
-    if (argc == 0 || ARG(0).t == T_NULL) return phpn_bool(true);
-    int k = argc > 1 && ARG(1).t != T_NULL ? enc_kind(ARG(1)) : 0;
-    if (k < 0) phpn_throwf(&cls_ValueError, "mb_check_encoding(): Argument #2 ($encoding) must be a valid encoding (phpn supports UTF-8, ISO-8859-1, ASCII)");
-    if (ARG(0).t == T_ARRAY) {
-        FOREACH(ARG(0).a, e) {
-            Value a[2] = {e->key, argc > 1 ? ARG(1) : PHPN_NULL}, b[2] = {e->val, a[1]};
-            if (!phpn_truthy(phpn_b_mb_check_encoding(NULL, 2, a)) || !phpn_truthy(phpn_b_mb_check_encoding(NULL, 2, b))) return phpn_bool(false);
-        }
-        return phpn_bool(true);
-    }
-    Value s = S(ARG(0));
-    if (k == 1) return phpn_bool(true);
-    if (k == 2) { for (uint32_t i = 0; i < s.len; i++) if ((unsigned char)s.s->data[i] > 127) return phpn_bool(false); return phpn_bool(true); }
-    return phpn_bool(utf8_valid(s));
-}
 
 /* mb_detect_encoding(string, encodings = "ASCII, UTF-8"): the first candidate the string is valid in */
-PHPN_BUILTIN(mb_detect_encoding) {
-    (void)self_;
-    Value s = S(ARG(0));
-    Value list = argc > 1 && ARG(1).t != T_NULL ? ARG(1) : phpn_str("ASCII, UTF-8", 12);
-    Value names = phpn_arr(4);
-    if (list.t == T_ARRAY) { FOREACH(list.a, e) phpn_arr_push(names.a, S(e->val)); }
-    else {
-        Value l = S(list);
-        uint32_t st = 0;
-        for (uint32_t i = 0; i <= l.len; i++) {
-            if (i == l.len || l.s->data[i] == ',') {
-                uint32_t a = st, b = i;
-                while (a < b && l.s->data[a] == ' ') a++;
-                while (b > a && l.s->data[b - 1] == ' ') b--;
-                if (b - a == 4 && strncasecmp(l.s->data + a, "auto", 4) == 0) {  /* mbstring.language neutral: ASCII, UTF-8 */
-                    phpn_arr_push(names.a, phpn_str("ASCII", 5));
-                    phpn_arr_push(names.a, phpn_str("UTF-8", 5));
-                } else if (b > a) phpn_arr_push(names.a, phpn_str(l.s->data + a, b - a));
-                st = i + 1;
-            }
-        }
-    }
-    bool ascii = true;
-    for (uint32_t i = 0; i < s.len; i++) if ((unsigned char)s.s->data[i] > 127) { ascii = false; break; }
-    FOREACH(names.a, e) {
-        int k = enc_kind(e->val);
-        if (k < 0) phpn_throwf(&cls_ValueError, "mb_detect_encoding(): Argument #2 ($encodings) contains invalid encoding \"%.*s\"", (int)e->val.len, e->val.s->data);
-        if ((k == 2 && ascii) || (k == 0 && utf8_valid(s)) || k == 1)
-            return phpn_str_cstr(k == 0 ? "UTF-8" : k == 1 ? "ISO-8859-1" : "ASCII");
-    }
-    if (!(argc > 2 && phpn_truthy(ARG(2)))) { /* not strict: the closest candidate (the first one) */
-        FOREACH(names.a, e) { int k = enc_kind(e->val); return phpn_str_cstr(k == 0 ? "UTF-8" : k == 1 ? "ISO-8859-1" : "ASCII"); }
-    }
-    return FALSE_V;
-}
 
 /* mb_convert_encoding(string, to, from = UTF-8): UTF-8, ISO-8859-1 (Latin-1) and ASCII */
-PHPN_BUILTIN(mb_convert_encoding) {
-    (void)self_;
-    int to = enc_kind(ARG(1));
-    int from = argc > 2 && ARG(2).t != T_NULL ? (ARG(2).t == T_ARRAY ? 0 : enc_kind(ARG(2))) : 0;
-    if (to < 0 || from < 0) phpn_throwf(&cls_ValueError, "mb_convert_encoding(): phpn supports only UTF-8, ISO-8859-1 and ASCII");
-    if (ARG(0).t == T_ARRAY) {
-        Value r = phpn_arr(ARG(0).a->count);
-        FOREACH(ARG(0).a, e) { Value a[3] = {e->val, ARG(1), argc > 2 ? ARG(2) : PHPN_NULL}; phpn_arr_set(r.a, e->key, phpn_b_mb_convert_encoding(NULL, 3, a)); }
-        return r;
-    }
-    Value s = S(ARG(0)), out = phpn_str("", 0);
-    size_t i = 0;
-    while (i < s.len) {
-        uint32_t cp;
-        size_t adv = 1;
-        if (from == 0) { if (!html_next_char((const unsigned char *)s.s->data, s.len, i, &cp, &adv)) cp = '?'; }
-        else cp = (unsigned char)s.s->data[i];
-        if (from == 2 && cp > 127) cp = '?';
-        i += adv;
-        if (to == 0) utf8_put(&out, cp);
-        else { char c = (char)(cp < (to == 1 ? 256u : 128u) ? cp : '?'); phpn_str_append_own(&out, &c, 1); }
-    }
-    return phpn_str_own_finish(out);
-}
 
 /* ===================== classes ===================== */
 
