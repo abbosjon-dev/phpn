@@ -110,7 +110,7 @@ web app (WebAssembly, installable PWA) and a server.
 <div class="phpn-bench" markdown>
 <div markdown>
 
-The [benchmark suite](internals/performance.md) runs eleven programs with PHP 8.6 (with and without the JIT) and
+The [benchmark suite](internals/performance.md) runs sixteen programs with PHP 8.6 (with and without the JIT) and
 with phpn binaries. phpn is **4.5–5× faster on function calls and numeric loops**, **about 3× faster on objects and
 method calls**, about **1.4–2× faster on arrays, formatting, JSON and an ORM-like workload**, and about as fast as PHP
 on code that spends its time in string, regex and SQLite library calls. The WebAssembly build trades speed for running anywhere.
