@@ -161,6 +161,11 @@ foreach ($programs as $file) {
     exec(escapeshellarg($phpBin) . ' ' . escapeshellarg($file) . ' 2>&1', $refOut, $refCode);
     $expected = implode("\n", $refOut) . "\n";
     $refOut = [];
+    // programs/<name>.expected: the output every engine must print (checks the reference PHP too)
+    if (is_file("$benchDir/programs/$name.expected") && file_get_contents("$benchDir/programs/$name.expected") !== $expected) {
+        echo "  php: OUTPUT DIFFERS FROM programs/$name.expected\n    actual: " . trim(substr($expected, 0, 500)) . "\n";
+        $expected = (string)file_get_contents("$benchDir/programs/$name.expected");
+    }
     $r = ['expected' => trim($expected), 'engines' => []];
     $cmds = [];
     foreach ($active as $eng) {

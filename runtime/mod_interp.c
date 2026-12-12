@@ -233,7 +233,6 @@ typedef struct IClass {
     Value *default_vals;
 } IClass;
 
-#define CLS_INTERP (1 << 13)
 
 enum { CTL_NONE = 0, CTL_BREAK, CTL_CONTINUE, CTL_RETURN };
 

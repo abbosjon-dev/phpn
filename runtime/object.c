@@ -502,12 +502,42 @@ void phpn_rec_leave(const void *p) {
 }
 
 /* calls the magic method if it exists and there is no recursion */
+/* kind 0..3: __get, __set, __isset, __unset (a class's methods do not change once it is declared) */
+static const PMethodInfo *magic_of(PClass *c, int kind, const char *mname) {
+    if (!(c->magic_known & (1u << kind))) {
+        c->magic_m[kind] = phpn_find_method(c, mname, strlen(mname));
+        c->magic_known |= 1u << kind;
+    }
+    return c->magic_m[kind];
+}
+
+/* the property name passed to __get/__set/__isset/__unset as a string: the same names come again and again (a
+ * constant at the access site), so the strings are kept in a small cache keyed by the name's address and checked by
+ * content (strings are immutable) instead of being made anew on every call */
+static struct { const char *p; uint32_t len; Value s; } magic_names[64];
+static bool magic_names_rooted;
+
+static Value magic_name(const char *name, uint32_t len) {
+    size_t i = (((uintptr_t)name >> 3) ^ len) & 63;
+    if (magic_names[i].p == name && magic_names[i].len == len && memcmp(magic_names[i].s.s->data, name, len) == 0)
+        return magic_names[i].s;
+    if (!magic_names_rooted) {
+        phpn_gc_add_root(magic_names, sizeof magic_names);
+        magic_names_rooted = true;
+    }
+    Value s = phpn_str(name, len);
+    magic_names[i].p = name;
+    magic_names[i].len = len;
+    magic_names[i].s = s;
+    return s;
+}
+
 static bool call_magic(PObj *o, const char *mname, int kind, const char *name, uint32_t len, int argc, Value *extra, Value *out) {
-    const PMethodInfo *m = phpn_find_method(o->cls, mname, strlen(mname));
+    const PMethodInfo *m = kind >= 0 && kind < 4 ? magic_of(o->cls, kind, mname) : phpn_find_method(o->cls, mname, strlen(mname));
     if (!m || guard_active(o, name, len, kind) || n_magic_guards >= MAGIC_GUARDS_MAX) return false;
     MagicGuard *g = &magic_guards[n_magic_guards++];
     g->o = o; g->name = name; g->len = len; g->kind = kind;
-    Value args[2] = {phpn_str(name, len), argc > 1 ? *extra : PHPN_NULL};
+    Value args[2] = {magic_name(name, len), argc > 1 ? *extra : PHPN_NULL};
     Value r = m->fn(phpn_obj_value(o), o->cls, argc, args);
     n_magic_guards--;
     if (out) *out = r;
@@ -581,7 +611,7 @@ Value phpn_lazy_target(Value obj, const char *name, uint32_t len, PClass *scope,
                 static const char *const magic[] = {"__get", "__set", "__isset", "__unset"};
                 const char *m = magic[kind & 3];
                 if (phpn_find_method(o->cls, m, strlen(m)) && !guard_active(o, name, len, kind & 3)) return obj;
-                if (kind == 4 && phpn_find_method(o->cls, "__isset", 7) && !guard_active(o, name, len, 2)) return obj;
+                if (kind == 4 && magic_of(o->cls, 2, "__isset") && !guard_active(o, name, len, 2)) return obj;
             }
         }
         if (o->lazy & OBJ_LAZY_INIT) {
@@ -607,7 +637,7 @@ Value phpn_lazy_target(Value obj, const char *name, uint32_t len, PClass *scope,
         const char *m = magic[kind & 3];
         if (phpn_find_method(o->cls, m, strlen(m)) && !guard_active(o, name, len, kind & 3)) return obj;
         /* kind 4: a quiet read (isset($o->p['k']), ??), which asks __isset first */
-        if (kind == 4 && phpn_find_method(o->cls, "__isset", 7) && !guard_active(o, name, len, 2)) return obj;
+        if (kind == 4 && magic_of(o->cls, 2, "__isset") && !guard_active(o, name, len, 2)) return obj;
     }
     PObj *t = phpn_lazy_init(o);
     return phpn_obj_value(t);
@@ -693,7 +723,7 @@ static Value prop_get(Value obj, const char *name, uint32_t len, PPropCache *cac
         return phpn_pval(v);
     }
     if (o->dyn) {
-        Value *v = phpn_arr_lookup(o->dyn, phpn_key_norm(phpn_str(name, len)));
+        Value *v = phpn_arr_lookup_cstr(o->dyn, name, len);
         if (v) return *v;
     }
     Value r;
@@ -827,10 +857,10 @@ Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache,
     if (obj.t == T_OBJECT) {
         PObj *o = obj.o;
         int slot;
-        if (!phpn_pc_get(cache, o->cls, &slot) && phpn_find_method(o->cls, "__get", 5)) {
+        if (!phpn_pc_get(cache, o->cls, &slot) && magic_of(o->cls, 0, "__get")) {
             int denied;
             slot = find_prop(o->cls, name, len, scope, &denied);
-            if (slot == -2 || (slot == -1 && !(o->dyn && phpn_arr_lookup(o->dyn, phpn_key_norm(phpn_str(name, len)))))) {
+            if (slot == -2 || (slot == -1 && !(o->dyn && phpn_arr_lookup_cstr(o->dyn, name, len)))) {
                 Value *p = magic_get_w(o, name, len);
                 if (p) return p;
             }
@@ -842,7 +872,7 @@ Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache,
 /* $o->p += 1, $o->p++, $o->p .= 's': a read, then a direct write (hooked properties are compiled as get + assign) */
 const PPropInfo *phpn_rw_prop;
 
-Value *phpn_prop_rw(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
+Value *phpn_prop_rw_slow(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
     LAZY_FIX(obj, name, len, scope, 0);
     phpn_rw_prop = NULL;
     if (obj.t == T_OBJECT) {
@@ -855,18 +885,19 @@ Value *phpn_prop_rw(Value obj, const char *name, uint32_t len, PPropCache *cache
         /* $o->x .= v, $o->x++ on a property that does not exist: read as null with PHP's warning */
         bool unset_slot = slot >= 0 && obj.o->props[slot].t == T_UNDEF && !obj.o->cls->props[slot].type
             && !(obj.o->cls->props[slot].pflags & PF_HOOKED);
-        if (((slot == -1 && !(obj.o->dyn && phpn_arr_lookup(obj.o->dyn, phpn_key_norm(phpn_str(name, len))))) || unset_slot)
-            && !phpn_find_method(obj.o->cls, "__get", 5))
+        if (((slot == -1 && !(obj.o->dyn && phpn_arr_lookup_cstr(obj.o->dyn, name, len))) || unset_slot)
+            && !magic_of(obj.o->cls, 0, "__get"))
             phpn_warn("Undefined property: %s::$%.*s", obj.o->cls->name, (int)len, name);
     }
     return prop_w(obj, name, len, cache, scope, true);
 }
 
-Value phpn_prop_assign(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, Value v) {
+Value phpn_prop_assign_slow(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, Value v) {
     LAZY_FIX(obj, name, len, scope, 1);
     if (obj.t == T_OBJECT) {
         int denied, slot;
-        if (!phpn_pc_get(cache, obj.o->cls, &slot)) slot = find_prop(obj.o->cls, name, len, scope, &denied);
+        bool cached = phpn_pc_get(cache, obj.o->cls, &slot);
+        if (!cached) slot = find_prop(obj.o->cls, name, len, scope, &denied);
         if (slot >= 0) {
             const PPropInfo *p = &obj.o->cls->props[slot];
             if ((p->pflags & PF_HOOKED) && !hook_active(obj.o, p)) {
@@ -878,18 +909,17 @@ Value phpn_prop_assign(Value obj, const char *name, uint32_t len, PPropCache *ca
                 if (p->pflags & PF_VIRTUAL)
                     phpn_throwf(&cls_Error, "Cannot write to get-only virtual property %s::$%s", obj.o->cls->name, p->name);
             } else {
+                /* an untyped property after unset(): __set, as for a property that is not there */
+                if (obj.o->props[slot].t == T_UNDEF && !p->type && call_magic(obj.o, "__set", 1, name, len, 2, &v, NULL)) return v;
                 check_write(obj.o, slot, scope, true);
             }
             if (p->ty) v = phpn_prop_check(v, p->ty, p->strict, p->decl->name, p->name);
+        } else if (!cached) {
+            /* not declared (or not accessible): __set, unless it is a dynamic property that exists */
+            PObj *o = obj.o;
+            bool dyn_exists = slot == -1 && o->dyn && phpn_arr_lookup_cstr(o->dyn, name, len);
+            if (!dyn_exists && call_magic(o, "__set", 1, name, len, 2, &v, NULL)) return v;
         }
-    }
-    int cached_slot;
-    if (obj.t == T_OBJECT && !phpn_pc_get(cache, obj.o->cls, &cached_slot)) {
-        PObj *o = obj.o;
-        int denied;
-        int slot = find_prop(o->cls, name, len, scope, &denied);
-        bool dyn_exists = slot == -1 && o->dyn && phpn_arr_lookup(o->dyn, phpn_key_norm(phpn_str(name, len)));
-        if ((slot == -2 || (slot == -1 && !dyn_exists)) && call_magic(o, "__set", 1, name, len, 2, &v, NULL)) return v;
     }
     Value *slot = prop_w(obj, name, len, cache, scope, true);
     return phpn_assign(slot, phpn_rchk(slot, v, cur_strict()));
@@ -904,14 +934,14 @@ static int ref_slot(PObj *o, const char *name, uint32_t len, PPropCache *cache, 
     if (!phpn_pc_get(cache, o->cls, &slot)) {
         slot = find_prop(o->cls, name, len, scope, &denied);
         if (slot == -2) {
-            if (phpn_find_method(o->cls, "__get", 5)) { *magic = true; return -1; }
+            if (magic_of(o->cls, 0, "__get")) { *magic = true; return -1; }
             deny_prop(o->cls, denied);
         }
         if (slot >= 0 && !(o->cls->props[slot].pflags & PF_HOOKED)) phpn_pc_set(cache, o->cls, slot);
     }
     if (slot < 0) {
         Value key = phpn_key_norm(phpn_str(name, len));
-        if (!(o->dyn && phpn_arr_lookup(o->dyn, key)) && phpn_find_method(o->cls, "__get", 5)) *magic = true;
+        if (!(o->dyn && phpn_arr_lookup(o->dyn, key)) && magic_of(o->cls, 0, "__get")) *magic = true;
         return -1;
     }
     const PPropInfo *p = &o->cls->props[slot];
@@ -1012,8 +1042,8 @@ Value phpn_prop_bind(Value obj, const char *name, uint32_t len, PClass *scope, V
     int denied;
     int slot = find_prop(o->cls, name, len, scope, &denied);
     Value key = phpn_key_norm(phpn_str(name, len));
-    if (slot == -2 || (slot == -1 && !(o->dyn && phpn_arr_lookup(o->dyn, key)) && (phpn_find_method(o->cls, "__get", 5) || phpn_find_method(o->cls, "__set", 5)))) {
-        if (phpn_find_method(o->cls, "__get", 5)) magic_get_w(o, name, len);
+    if (slot == -2 || (slot == -1 && !(o->dyn && phpn_arr_lookup(o->dyn, key)) && (magic_of(o->cls, 0, "__get") || magic_of(o->cls, 1, "__set")))) {
+        if (magic_of(o->cls, 0, "__get")) magic_get_w(o, name, len);
         else if (slot == -2) deny_prop(o->cls, denied);
         phpn_throwf(&cls_Error, "Cannot assign by reference to overloaded object");
     }
@@ -1054,7 +1084,7 @@ bool phpn_prop_isset(Value obj, const char *name, uint32_t len, PPropCache *cach
     if (slot >= 0 && (o->props[slot].t != T_UNDEF || o->cls->props[slot].type))
         return o->props[slot].t != T_UNDEF && phpn_pval(o->props[slot]).t != T_NULL;
     if (slot == -1 && o->dyn) {
-        Value *v = phpn_arr_lookup(o->dyn, phpn_key_norm(phpn_str(name, len)));
+        Value *v = phpn_arr_lookup_cstr(o->dyn, name, len);
         if (v) return v->t != T_NULL;
     }
     Value r;
@@ -1075,7 +1105,7 @@ bool phpn_prop_column(Value obj, const char *name, uint32_t len, Value *out) {
         return true;
     }
     if (slot == -1 && o->dyn) {
-        Value *v = phpn_arr_lookup(o->dyn, phpn_key_norm(phpn_str(name, len)));
+        Value *v = phpn_arr_lookup_cstr(o->dyn, name, len);
         if (v) { *out = phpn_copy(phpn_deref(*v)); return true; }
     }
     if (slot >= 0) { /* hooked */
@@ -1099,7 +1129,7 @@ void phpn_prop_unset(Value obj, const char *name, uint32_t len, PClass *scope) {
         if (call_magic(o, "__unset", 3, name, len, 1, NULL, NULL)) return;
         deny_prop(o->cls, denied);
     }
-    if (slot == -1 && !(o->dyn && phpn_arr_lookup(o->dyn, phpn_key_norm(phpn_str(name, len))))) {
+    if (slot == -1 && !(o->dyn && phpn_arr_lookup_cstr(o->dyn, name, len))) {
         call_magic(o, "__unset", 3, name, len, 1, NULL, NULL);
         return;
     }
@@ -1195,17 +1225,32 @@ Value phpn_clone_with(Value v, Value with, PClass *scope) {
 
 /* ===================== methods ===================== */
 
+/* m (NUL-terminated) equals the len bytes of name, ASCII case-insensitively (method names) */
+static inline bool name_eq_ci(const char *m, const char *name, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        unsigned char a = (unsigned char)m[i], b = (unsigned char)name[i];
+        if (a == b) {
+            if (a == 0) return false; /* a NUL in name: m ends here */
+            continue;
+        }
+        if (a - 'A' < 26u) a |= 0x20;
+        if (b - 'A' < 26u) b |= 0x20;
+        if (a != b) return false;
+    }
+    return m[len] == 0;
+}
+
 const PMethodInfo *phpn_find_method(PClass *c, const char *name, size_t len) {
     if (len == 0) return NULL;
     uint32_t slot = name_hash_ci(name, len, (uint32_t)((uintptr_t)c >> 4) * 2654435761u) & (LOOKUP_CACHE - 1);
     const PMethodInfo *hit = __atomic_load_n(&method_cache[slot], __ATOMIC_RELAXED);
-    if (hit && hit >= c->methods && hit < c->methods + c->n_methods && strncasecmp(hit->name, name, len) == 0 && hit->name[len] == 0)
+    if (hit && hit >= c->methods && hit < c->methods + c->n_methods && name_eq_ci(hit->name, name, len))
         return hit;
     unsigned char f = (unsigned char)name[0] | 0x20; /* the same transform on both sides: equal names pass, most others not */
     for (int i = 0; i < c->n_methods; i++) {
         const PMethodInfo *m = &c->methods[i];
         if (((unsigned char)m->name[0] | 0x20) != f) continue;
-        if (strlen(m->name) == len && strncasecmp(m->name, name, len) == 0) {
+        if (name_eq_ci(m->name, name, len)) {
             __atomic_store_n(&method_cache[slot], m, __ATOMIC_RELAXED);
             return m;
         }
@@ -1295,6 +1340,13 @@ Value phpn_static_call(PClass *cls, const char *name, uint32_t len, PClass *scop
     if (m->is_static) return m->fn(PHPN_NULL, cls, argc, argv);
     if (this_.t == T_OBJECT && phpn_instanceof_cls(this_.o->cls, m->decl)) return m->fn(this_, this_.o->cls, argc, argv);
     phpn_throwf(&cls_Error, "Non-static method %s::%s() cannot be called statically", m->decl->name, m->name);
+}
+
+Value phpn_static_call_slow(PClass *cls, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, Value this_, int argc, Value *argv) {
+    bool denied;
+    const PMethodInfo *m = resolve_method(cls, name, len, scope, &denied);
+    if (m && !denied && m->is_static && !m->is_abstract) phpn_mc_set(cache, cls, m);
+    return phpn_static_call(cls, name, len, scope, this_, argc, argv);
 }
 
 /* ---- named arguments by the called method's own signature ---- */
@@ -1563,7 +1615,7 @@ void phpn_escape(void *p) { __asm__ volatile("" : : "r"(p) : "memory"); }
 void phpn_slot_undef_rw(Value obj, int slot) {
     const PPropInfo *p = &obj.o->cls->props[slot];
     if (p->type) phpn_slot_undef(obj, slot);
-    if (!phpn_find_method(obj.o->cls, "__get", 5)) phpn_warn("Undefined property: %s::$%s", obj.o->cls->name, p->name);
+    if (!magic_of(obj.o->cls, 0, "__get")) phpn_warn("Undefined property: %s::$%s", obj.o->cls->name, p->name);
     obj.o->props[slot] = PHPN_NULL;
 }
 

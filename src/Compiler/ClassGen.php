@@ -704,6 +704,7 @@ trait ClassGen
         $this->scope->cls = $c;
         $this->scope->calledC = 'called_';
         $this->scope->thisC = $m->static ? null : 'this_';
+        $this->scope->thisFixed = !$m->static;
         $this->loops = [];
         $this->tryStack = [];
         $this->includeStack = [];
@@ -1117,7 +1118,8 @@ trait ClassGen
     /** slot known at compile time for $this->x (or null) */
     private function thisSlot(A\PropFetch $e, bool $forWrite): ?int
     {
-        if ($this->lazyObjects || !$this->isThis($e->obj) || !is_string($e->name) || $e->nullsafe || !$this->scope->cls || $this->scope->thisC === null) {
+        if ($this->lazyObjects || !$this->isThis($e->obj) || !is_string($e->name) || $e->nullsafe || !$this->scope->cls || $this->scope->thisC === null
+            || !$this->scope->thisFixed) {
             return null;
         }
         $f = $this->scope->cls->findProp($e->name, $this->scope->cls);
@@ -1137,6 +1139,39 @@ trait ClassGen
             return null;
         }
         return $slot;
+    }
+
+    /**
+     * $param->x read where $param is a class-typed parameter the body never rebinds: the slot, when every compiled class
+     * the object can be (that class and its subclasses) has the property accessible from here in the same slot and
+     * without hooks; [slot, guard] (the guard sends null and classes declared by eval()'d code to the runtime)
+     */
+    private function paramSlot(A\PropFetch $e): ?array
+    {
+        if ($this->lazyObjects || !is_string($e->name) || $e->nullsafe || !$e->obj instanceof A\Variable
+            || !isset($this->scope->paramClasses[$e->obj->name]) || isset($this->hookedProps[$e->name])) {
+            return null;
+        }
+        $c = $this->scope->paramClasses[$e->obj->name];
+        if ($c->isInterface() || $c->isTrait()) {
+            return null;
+        }
+        $sc = $this->scope->cls;
+        $slot = null;
+        foreach ($this->classes as $k) {
+            if ($k !== $c && !$k->isSubclassOf($c)) {
+                continue;
+            }
+            $f = $k->findProp($e->name, $sc);
+            if ($f === null || !ClassInfo::canAccess($f[1]['vis'], $f[1]['decl'], $sc) || ($slot !== null && $f[0] !== $slot)) {
+                return null;
+            }
+            $slot = $f[0];
+        }
+        if ($slot === null) {
+            return null;
+        }
+        return [$slot, ($c->decl->flags & A\ClassDecl::FINAL) ? '%o.t == T_OBJECT' : '%o.t == T_OBJECT && !(%o.o->cls->flags & CLS_INTERP)'];
     }
 
     private function propName(string|A\Expr $name): array
@@ -1160,6 +1195,11 @@ trait ClassGen
         $o = $this->tmp();
         $obj = $quiet ? $this->quiet($e->obj) : $this->expr($e->obj);
         $call = "$fn($o, $n, $len, $cache, " . $this->scopeC() . ')';
+        if (($ps = $this->paramSlot($e)) !== null) {
+            [$slot, $guard] = $ps;
+            $get = ($quiet ? 'phpn_slot_get_quiet(' : 'phpn_slot_get(') . "$o, $slot)";
+            return "({ Value $o = $obj; (" . str_replace('%o', $o, $guard) . ") ? $get : $call; })";
+        }
         if ($e->nullsafe) {
             return "({ Value $o = $obj; $o.t == T_NULL ? PHPN_NULL : ({ $pre$call; }); })";
         }
@@ -1220,7 +1260,10 @@ trait ClassGen
         $o = $this->tmp();
         [$pre, $n, $len] = $this->propName($e->name);
         $cache = is_string($e->name) ? $this->newCache('PPropCache') : 'NULL';
-        return "({ Value $v = $cval; Value $o = " . $this->expr($e->obj) . "; {$pre}phpn_prop_assign($o, $n, $len, $cache, "
+        // a top-level statement of a program with destructors (splitMainStmts()): the out-of-line write, so the
+        // inlined fast path leaves no object pointers in the statement's frame for a __destruct check to find
+        $fn = $this->mainSplit ? 'phpn_prop_assign_slow' : 'phpn_prop_assign';
+        return "({ Value $v = $cval; Value $o = " . $this->expr($e->obj) . "; {$pre}$fn($o, $n, $len, $cache, "
             . $this->scopeC() . ", $v); })";
     }
 
@@ -1317,7 +1360,11 @@ trait ClassGen
             if (!$n instanceof A\Node || $n instanceof A\FunctionDecl || $n instanceof A\ClassDecl) {
                 return;
             }
-            if ($n instanceof A\Assign || $n instanceof A\IncDec) {
+            if ($n instanceof A\VarVar || $n instanceof A\DynEval || $n instanceof A\DynInclude
+                || ($n instanceof A\Call && in_array(Builtins::resolve(strtolower(ltrim($n->fallback ?? $n->name, '\\'))),
+                    ['extract', 'parse_str', 'mb_parse_str'], true))) {
+                $bad['*'] = true; // variables by name at run time: any parameter may be rebound
+            } elseif ($n instanceof A\Assign || $n instanceof A\IncDec) {
                 $mark($n->target);
             } elseif ($n instanceof A\AssignRef) {
                 $mark($n->target);
@@ -1370,7 +1417,7 @@ trait ClassGen
             }
         };
         $walk($body);
-        return array_diff_key($out, $bad);
+        return isset($bad['*']) ? [] : array_diff_key($out, $bad);
     }
 
     /** what must agree for compile-time binding: parameter names, which are optional, the variadic one */
@@ -1498,10 +1545,93 @@ trait ClassGen
         [$npre, $n, $len] = $this->propName($e->name);
         $cache = is_string($e->name) ? $this->newCache('PMethodCache') : 'NULL';
         $call = ($a['n'] === null ? 'phpn_method_call_spread(' : 'phpn_method_call(') . "$o, $n, $len, $cache, " . $this->scopeC() . ", {$a['argc']}, {$a['argv']})";
+        $dv = is_string($e->name) && $a['n'] !== null && !$e->nullsafe ? $this->devirtualize($e->obj, strtolower($e->name)) : null;
+        if ($dv !== null) {
+            // bound at compile time: a direct call (the C compiler can inline it); the guard sends objects the
+            // compile-time view does not cover (null, classes declared by eval()'d code) through the inline cache
+            [$cfn, $guard] = $dv;
+            $direct = "$cfn($o, $o.o->cls, {$a['argc']}, {$a['argv']})";
+            if ($guard === null) {
+                return "({ {$a['pre']}Value $o = $obj; $direct; })";
+            }
+            $av = $this->tmp();
+            $guard = str_replace('%o', $o, $guard);
+            $direct = "$cfn($o, $o.o->cls, {$a['argc']}, $av)";
+            $call = "phpn_method_call($o, $n, $len, $cache, " . $this->scopeC() . ", {$a['argc']}, $av)";
+            return "({ {$a['pre']}Value $o = $obj; Value *$av = {$a['argv']}; ($guard) ? $direct : $call; })";
+        }
         if ($e->nullsafe) {
             return "({ {$a['pre']}Value $o = $obj; $o.t == T_NULL ? PHPN_NULL : ({ $npre$call; }); })";
         }
         return "({ {$a['pre']}Value $o = $obj; $npre$call; })";
+    }
+
+    /**
+     * A method call `$recv->name()` that whole-program knowledge binds at compile time: the receiver's class is known
+     * ($this in a method, a class-typed parameter the body never rebinds) and every compiled class the object can be
+     * an instance of (that class and its subclasses that are not abstract) resolves the name to the same accessible
+     * instance method — a private method of the calling class (it takes precedence), a final method, a method of a
+     * final class, or one that no subclass overrides.
+     * @return array{0: string, 1: ?string}|null [C function, guard (%o: the receiver; null: none needed)]
+     */
+    private function devirtualize(A\Expr $recv, string $lc): ?array
+    {
+        $sc = $this->scope->cls;
+        if ($this->isThis($recv)) {
+            if (!$this->scope->thisFixed || $sc === null || $this->scope->thisC === null) {
+                return null;
+            }
+            $c = $sc;
+            $nullable = false;
+        } elseif ($recv instanceof A\Variable && isset($this->scope->paramClasses[$recv->name])) {
+            $c = $this->scope->paramClasses[$recv->name];
+            $nullable = true;
+        } elseif ($recv instanceof A\PropFetch && !$this->lazyObjects && ($pc = $this->receiverClass($recv)) !== null
+            && ($this->isThis($recv->obj) ? $this->scope->thisFixed : !$recv->obj instanceof A\PropFetch)) {
+            // a property typed with a class (`?Node $left`): it holds null or an instance of that class
+            $c = $pc;
+            $nullable = true;
+        } else {
+            return null;
+        }
+        if ($c->isInterface() || $c->isTrait()) {
+            return null;
+        }
+        $mi = $c->methods[$lc] ?? null;
+        $guards = $nullable ? ['%o.t == T_OBJECT'] : [];
+        // the calling class's private method takes precedence over the receiver's (resolve_method in runtime/object.c)
+        $own = $sc !== null ? ($sc->methods[$lc] ?? null) : null;
+        if ($own !== null && $own['vis'] === A\Vis::PRIVATE && $own['decl'] === $sc && $c->isSubclassOf($sc)) {
+            return $own['static'] || $own['abstract'] ? null : [$own['cfn'], $guards ? implode(' && ', $guards) : null];
+        }
+        if ($mi === null || $mi['static'] || !ClassInfo::canAccess($mi['vis'], $mi['decl'], $sc)) {
+            return null;
+        }
+        if ($sc !== null && isset($sc->methods[$lc]) && $sc->methods[$lc]['vis'] === A\Vis::PRIVATE && $c->isSubclassOf($sc)) {
+            return null; // a private method of a parent of the calling class: resolved at run time
+        }
+        $impl = null;
+        foreach ($this->classes as $k) {
+            if ($k !== $c && !$k->isSubclassOf($c)) {
+                continue;
+            }
+            if ($k->isAbstract() || $k->isInterface() || $k->isTrait()) {
+                continue;
+            }
+            $km = $k->methods[$lc] ?? null;
+            if ($km === null || $km['static'] || $km['abstract'] || ($impl !== null && $km['cfn'] !== $impl['cfn'])) {
+                return null;
+            }
+            $impl = $km;
+        }
+        if ($impl === null) {
+            return null;
+        }
+        // a class declared by eval()'d code may extend a class here and override the method
+        if (!($impl['final'] ?? false) && !($c->decl->flags & A\ClassDecl::FINAL)) {
+            $guards[] = '!(%o.o->cls->flags & CLS_INTERP)';
+        }
+        return [$impl['cfn'], $guards ? implode(' && ', $guards) : null];
     }
 
     private function staticCall(A\StaticCall $e): string
@@ -1616,6 +1746,11 @@ trait ClassGen
             $cls = $this->calledC($e);
         } else {
             $cls = 'phpn_class_of_value(' . $this->expr($e->class) . ')';
+        }
+        if ($a['n'] !== null && $this->scope->scopeExprC === null && !$this->scope->dynScope) {
+            // an inline cache keyed by the class (the scope is fixed here: not a closure, which can be rebound)
+            return self::wrap($pre, "phpn_static_call_ic($cls, " . $this->cStr($name) . ', ' . strlen($name) . ', '
+                . $this->newCache('PMethodCache') . ', ' . $this->scopeC() . ', ' . $this->thisOrNull() . ", $argc, $argv)");
         }
         return self::wrap($pre, "$rt$cls, " . $this->cStr($name) . ', ' . strlen($name) . ', ' . $this->scopeC()
             . ', ' . $this->thisOrNull() . ", $argc, $argv)");
@@ -2164,6 +2299,7 @@ trait ClassGen
         $this->scope->closureName = $closureName;
         $this->scope->cls = $cls;
         $this->scope->thisC = $hasThis ? 'g_->this_' : null;
+        $this->scope->thisFixed = $hasThis && $closureName === null;
         $this->scope->calledC = $hasCalled ? 'g_->called' : null;
         $this->scope->isGenerator = true;
         $this->scope->genByRef = $byRef;

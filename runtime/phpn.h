@@ -118,7 +118,10 @@ enum { CLS_ABSTRACT = 1, CLS_INTERFACE = 2, CLS_FINAL = 4, CLS_ENUM = 8, CLS_TRA
        /* __destruct declared by the program (not phpn's lib): phpn_discard() checks for it */
        CLS_EAGER_DTOR = 1 << 12,
        /* #[\AllowDynamicProperties] on the class or a parent; a class of phpn's prelude or lib (internal in PHP) */
-       CLS_ALLOW_DYN = 1 << 15, CLS_INTERNAL = 1 << 16 }; /* (1 << 13: CLS_INTERP, runtime/mod_interp.c) */
+       CLS_ALLOW_DYN = 1 << 15, CLS_INTERNAL = 1 << 16,
+       /* a class declared at run time by eval()'d code (runtime/mod_interp.c): the compiler's whole-program view of the
+        * class hierarchy does not cover it, so calls bound at compile time check for it */
+       CLS_INTERP = 1 << 13 };
 
 typedef Value (*PMethodFn)(Value self, PClass *called, int argc, Value *argv);
 /* type descriptor (runtime/types.c) */
@@ -168,6 +171,8 @@ struct PClass {
     int flags;
     PMethodFn dtor;
     const char *const *traits; int n_traits; /* the traits the declaration uses (class_uses()) */
+    /* runtime/object.c: __get, __set, __isset, __unset of the class, looked up on first use (bit k of magic_known) */
+    const PMethodInfo *magic_m[4]; unsigned magic_known;
 };
 
 /* lazy: OBJ_LAZY* flags of a lazy object (PHP 8.4, runtime/lazy.c); in the padding after id, so PObj keeps its size */
@@ -290,7 +295,7 @@ static inline Value phpn_prop_get_quiet(Value obj, const char *name, uint32_t le
     return phpn_prop_get_quiet_slow(obj, name, len, cache, scope);
 }
 Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope);
-Value phpn_prop_assign(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, Value v);
+Value phpn_prop_assign_slow(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, Value v);
 bool phpn_prop_isset(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope);
 void phpn_prop_unset(Value obj, const char *name, uint32_t len, PClass *scope);
 Value phpn_method_call_slow(Value obj, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, int argc, Value *argv);
@@ -302,6 +307,15 @@ static inline Value phpn_method_call(Value obj, const char *name, uint32_t len, 
     return phpn_method_call_slow(obj, name, len, cache, scope, argc, argv);
 }
 Value phpn_static_call(PClass *cls, const char *name, uint32_t len, PClass *scope, Value this_, int argc, Value *argv);
+/* static::name(...), $cls::name(...): a static method found in the site's inline cache (keyed by the class) is called
+ * directly; the runtime fills the cache only with an accessible, static, non-abstract method */
+Value phpn_static_call_slow(PClass *cls, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, Value this_, int argc, Value *argv);
+static inline Value phpn_static_call_ic(PClass *cls, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, Value this_,
+                                        int argc, Value *argv) {
+    const PMethodInfo *m;
+    if (phpn_mc_get(cache, cls, &m)) return m->fn((Value){.t = T_NULL}, cls, argc, argv);
+    return phpn_static_call_slow(cls, name, len, cache, scope, this_, argc, argv);
+}
 /* named arguments mapped to positions by the signature of the method actually called (receiver not known at compile time) */
 Value phpn_method_call_named(Value obj, const char *name, uint32_t len, PMethodCache *cache, PClass *scope, int argc, Value *argv,
                              int nn, const char *const *names, Value *nvals);
@@ -310,7 +324,9 @@ Value phpn_static_call_named(PClass *cls, const char *name, uint32_t len, PClass
 Value *phpn_static_prop(PClass *cls, const char *name, PClass *scope);
 Value phpn_class_const(PClass *cls, const char *name);
 bool phpn_instanceof_cls(PClass *c, PClass *target);
-static inline bool phpn_instanceof(Value v, PClass *target) { return v.t == T_OBJECT && phpn_instanceof_cls(v.o->cls, target); }
+static inline bool phpn_instanceof(Value v, PClass *target) {
+    return v.t == T_OBJECT && (v.o->cls == target || phpn_instanceof_cls(v.o->cls, target));
+}
 /* a class by name; one that is not known runs the spl_autoload_register() loaders first */
 PClass *phpn_class_lookup(const char *name, size_t len, bool fatal);
 /* a class by name, without autoloading (instanceof, class_exists($n, false), phpn's own classes) */
@@ -323,7 +339,7 @@ Value phpn_clone(Value v);
 /* clone($obj, ['prop' => $value]) (PHP 8.5): the properties are assigned in the caller's scope after __clone() */
 Value phpn_clone_with(Value v, Value with, PClass *scope);
 bool phpn_prop_value(PObj *o, int i, Value *out);
-Value *phpn_prop_rw(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope);
+Value *phpn_prop_rw_slow(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope);
 /* the declared property whose slot the last phpn_prop_rw() returned (NULL: a dynamic property, or none) */
 extern const struct PPropInfo *phpn_rw_prop;
 /* a static property for writing: checks its set visibility (asymmetric visibility) */
@@ -454,7 +470,7 @@ Value phpn_param_slow(Value v, const PType *t, bool strict, const char *fn, int 
 Value phpn_ret_slow(Value v, const PType *t, bool strict, const char *fn);
 __attribute__((noreturn)) void phpn_ret_none(const PType *t, const char *fn);
 __attribute__((noreturn)) void phpn_never_returned(const char *fn);
-Value phpn_prop_check(Value v, const PType *t, bool strict, const char *cls, const char *prop);
+Value phpn_prop_check_slow(Value v, const PType *t, bool strict, const char *cls, const char *prop);
 /* v checked against t (coerced into *out unless strict); false: not accepted */
 bool phpn_type_accepts(Value v, const PType *t, bool strict, Value *out);
 bool phpn_is_callable_value(Value v);
@@ -467,15 +483,33 @@ static inline Value phpn_barg(Value v, const PType *t, bool strict, const char *
     if (t->mask & (1u << v.t)) return v;
     return phpn_barg_slow(v, t, strict, fn, argn, pname);
 }
+/* the (type, class) pairs known to pass (runtime/types.c): whether an object matches a type depends only on its class */
+#define PHPN_OBJ_TYPE_OK 512
+typedef struct { const PType *t; const PClass *c; } PObjTypeOk;
+extern PObjTypeOk phpn_obj_type_ok[PHPN_OBJ_TYPE_OK];
+static inline size_t phpn_obj_type_slot(const PType *t, const PClass *c) {
+    return (((uintptr_t)t >> 3) ^ ((uintptr_t)c >> 4) * 31) & (PHPN_OBJ_TYPE_OK - 1);
+}
+/* a value that a type accepts as it is (no coercion), decided without a call: a scalar of a listed type, an object of
+ * exactly the declared class, or of a class already seen to pass (interfaces, parent classes, `static`, object) */
+static inline bool phpn_type_fast(Value v, const PType *t) {
+    if (v.t != T_OBJECT) return (t->mask >> v.t) & 1; /* (bool: TY_BOOL is the bit of T_BOOL) */
+    if (t->ncls == 1 && t->cls[0] == v.o->cls) return true;
+    const PObjTypeOk *e = &phpn_obj_type_ok[phpn_obj_type_slot(t, v.o->cls)];
+    return e->t == t && e->c == v.o->cls;
+}
 static inline Value phpn_param(Value v, const PType *t, bool strict, const char *fn, int argn, const char *pname, int decl) {
-    if (v.t != T_OBJECT && v.t != T_BOOL && (t->mask & (1u << v.t))) return v;
-    if (v.t == T_OBJECT && t->ncls == 1 && t->cls[0] == v.o->cls) return v; /* an object of exactly the declared class */
+    if (__builtin_expect(phpn_type_fast(v, t), 1)) return v;
     return phpn_param_slow(v, t, strict, fn, argn, pname, decl);
 }
 static inline Value phpn_ret(Value v, const PType *t, bool strict, const char *fn) {
-    if (v.t != T_OBJECT && v.t != T_BOOL && (t->mask & (1u << v.t))) return v;
-    if (v.t == T_OBJECT && t->ncls == 1 && t->cls[0] == v.o->cls) return v;
+    if (__builtin_expect(phpn_type_fast(v, t), 1)) return v;
     return phpn_ret_slow(v, t, strict, fn);
+}
+/* a value assigned to a typed property */
+static inline Value phpn_prop_check(Value v, const PType *t, bool strict, const char *cls, const char *prop) {
+    if (__builtin_expect(phpn_type_fast(v, t), 1)) return v;
+    return phpn_prop_check_slow(v, t, strict, cls, prop);
 }
 
 /* ---------- exceptions ---------- */
@@ -685,9 +719,13 @@ Value phpn_arr(uint32_t cap);
  * of the arrays in it) is pinned high, so a write to any copy separates it first */
 #define PHPN_RC_PINNED (INT64_MAX / 4)
 Value phpn_const_arr(Value *slot, Value v);
+/* `[]`: one shared, pinned empty array (as PHP's immutable empty array); a write separates it first */
+extern Value phpn_empty_arr_v;
+static inline Value phpn_arr_empty(void) { return phpn_empty_arr_v; }
 static inline Value phpn_arr_value(PArr *a) { Value v; v.t = T_ARRAY; v.len = 0; v.a = a; return v; }
 PArr *phpn_arr_dup(PArr *a);
 Value *phpn_arr_lookup(PArr *a, Value key);
+Value *phpn_arr_lookup_cstr(PArr *a, const char *s, size_t n); /* the key a string names, without making it */
 /* r was built from the elements of `from` as stored (a sort, array_shift() ...): it keeps their references; while
  * `from` stays alive (shared), each reference gains r as a holder */
 void phpn_arr_took_refs(PArr *r, PArr *from);
@@ -929,6 +967,32 @@ static inline Value phpn_assign(Value *dst, Value v) {
 }
 /* an assignment to a variable that may be bound to a typed property by reference */
 static inline Value phpn_rassign(Value *dst, Value v, bool strict) { return phpn_assign(dst, phpn_rchk(dst, v, strict)); }
+/* $obj->name = v and $obj->name += v / ++ with the slot in the site's inline cache (a declared, accessible property
+ * without hooks): written in place when nothing else applies — the slot is initialized and not a reference, the
+ * property is neither readonly nor has asymmetric visibility, and the value matches its type without coercion.
+ * Everything else (lazy objects, __set after unset(), coercion, errors) takes the runtime path. */
+static inline Value phpn_prop_assign(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, Value v) {
+    int slot;
+    if (cache && obj.t == T_OBJECT && obj.o->lazy == 0 && phpn_pc_get(cache, obj.o->cls, &slot)) {
+        Value *s = &obj.o->props[slot];
+        const PPropInfo *p = &obj.o->cls->props[slot];
+        if (s->t != T_UNDEF && s->t != T_REF && !p->readonly && !p->set_vis && (!p->ty || phpn_type_fast(v, p->ty)))
+            return phpn_assign(s, v);
+    }
+    return phpn_prop_assign_slow(obj, name, len, cache, scope, v);
+}
+static inline Value *phpn_prop_rw(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
+    int slot;
+    if (cache && obj.t == T_OBJECT && obj.o->lazy == 0 && phpn_pc_get(cache, obj.o->cls, &slot)) {
+        Value *s = &obj.o->props[slot];
+        const PPropInfo *p = &obj.o->cls->props[slot];
+        if (s->t != T_UNDEF && !p->readonly && !p->set_vis) {
+            phpn_rw_prop = p;
+            return phpn_pslot(s);
+        }
+    }
+    return phpn_prop_rw_slow(obj, name, len, cache, scope);
+}
 
 /* index access */
 Value phpn_dim_get_slow(Value base, Value key);

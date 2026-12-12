@@ -1,7 +1,7 @@
 # Performance
 
 How fast is a phpn binary compared with running the same file with `php`? The suite in
-[`bench/`](https://github.com/abbosjon-dev/phpn/tree/main/bench) answers this with eleven small programs.
+[`bench/`](https://github.com/abbosjon-dev/phpn/tree/main/bench) answers this with sixteen small programs.
 Short version: phpn is **4.5–5× faster on function calls and numeric loops**, **about 3× faster on objects and
 method calls**, about **1.4–2× faster on arrays, formatting, JSON and an ORM-like workload**, and **about as fast as
 PHP (0.8–1.4×) on code that is mostly string, regex and SQLite work done by builtins and libraries**. Overall
@@ -44,6 +44,10 @@ produced identical output on all engines.
 | `sqlite` | PDO + SQLite in memory: 100k prepared inserts in a transaction, aggregates, 50k lookups |
 | `orm` | ORM-like workload with a large live heap (~200 MB): 20k customer and 80k order objects with line arrays in identity maps, queries with closures (`array_filter`, `usort`, `array_map`), updates over 6 rounds |
 | `service` | a server-like run: a 150k-product catalog and 30k sessions stay live while 50k short requests build arrays, objects and strings that die at the end of each request (the garbage collector benchmark for the generational mode) |
+| `props` | typed and untyped property reads and writes from inside and outside the class, `+=` and `++` on properties, nullable typed properties, `private(set)`, static properties |
+| `calls` | method calls: instance, static, `static::`, private, final, through an interface, through `$this`, typed scalar parameters |
+| `newobj` | `new` in a loop with constructor promotion, value objects (`withX()` copies), `stdClass` with dynamic properties, arrays of small objects |
+| `dynamic` | closures bound to objects (`Closure::bind`, `fn` using `$this`), `instanceof`, `__get`/`__set`/`__isset`, `$obj->$name` |
 
 ## Engines
 
@@ -649,6 +653,98 @@ the hash table's lines are evicted more often. `bench/regress.php` (compiled cod
 `83_interp_arrays_fast_paths` (appends and reads around the prefetch distance and across table growth, big arrays
 copied, separated, freed and collected, holes and string keys, nested writes, `foreach` mutating its array, element
 references with copies, `array_slice` on lists, lists with holes and hashes).
+
+### Object-oriented code (December 2026)
+
+A round on objects. Four micro-benchmarks were added because `oop` and `binary_trees` cover only part of what
+object-oriented PHP does: `props` (property reads and writes), `calls` (every kind of method call), `newobj`
+(allocation, constructor promotion, `stdClass`) and `dynamic` (bound closures, `instanceof`, magic `__get`). Each has
+a `programs/<name>.expected` file with PHP 8.6's output, which `bench/run.php` checks every engine against (the
+reference PHP too).
+
+**Profile before** (perf on `-O2` binaries built with `PHPN_STRIP=0`, callgrind for instruction counts):
+
+- `props`: about 40% of the time in the write path: `phpn_prop_assign` → `prop_w` → `check_write` →
+  `phpn_prop_check` → `check` → `matches`. Reads from inside the class already had a direct slot access, but writes
+  from outside (and every typed write) went through the full lookup and type check even on an inline cache hit.
+- `calls`: `static::` calls looked the method up by name each time (`phpn_find_method`, `strncasecmp`); instance
+  calls on `$this` and on typed parameters went through the polymorphic cache and `m->fn` pointer, and the callee's
+  prologue spent about 100 instructions per call copying and checking scalar parameters.
+- `newobj`: allocation and zeroing (the garbage collector, not touched here); `[]` allocated an 8-entry array each
+  time; a `stdClass` dynamic property built a key string per access and looked the property up twice.
+- `dynamic`: `$f()` on a closure went through `phpn_resolve_callable`; each `__get` call looked `__get` up by name and
+  built the name string again; `instanceof` was an out-of-line call.
+- `orm` and `service` are dominated by garbage collector marking (`drain_serial`) and array lookups, so they move
+  only a little.
+
+**What changed** (`runtime/phpn.h`, `runtime/object.c`, `runtime/types.c`, `runtime/phpn.c`,
+`src/Compiler/ClassGen.php`, `src/Compiler/CodeGen.php`):
+
+- **Inline property writes.** `phpn_prop_assign()` and `phpn_prop_rw()` (compound assignment, `++`) are inline: on an
+  inline cache hit, for an object that is not lazy, a slot that is set and not a reference, a property that is not
+  readonly and has no `private(set)`/`protected(set)`, and a value whose type matches without coercion, the write is
+  a store. Everything else (coercion, `TypeError`, readonly, hooks, references with type sources, `__set`) takes the
+  previous code path.
+- **Cheaper type tests.** A shared cache of (type, class) results (`phpn_obj_type_ok`) and an inline
+  `phpn_type_fast()` (scalar: a mask test; object: the exact class, then the cache) answer parameter, return and
+  property checks without a call; `instanceof` tests the exact class inline.
+- **Calls bound at compile time.** A call on `$this` in a method, on a parameter with a class type that the function
+  never reassigns (no `$$name`, `extract()`, `eval`, `include`), or on a property with a class type, calls the
+  compiled method directly when every compiled class that can be the receiver uses the same method. The calling
+  class's private method wins, as in PHP. Unless the method or the class is `final`, the call checks at run time that
+  the object's class was not declared by `eval()` (`CLS_INTERP`), and falls back to the dynamic call otherwise.
+  Reading `$param->prop` on such a parameter uses the slot directly too.
+- **`static::method()` and `$class::method()`** calls of static methods have an inline cache keyed by the class
+  (`self::` and `parent::` calls were already bound at compile time).
+- **Scalar parameters.** An argument whose type is exactly the declared `int`/`float`/`string`/`bool` is taken as is,
+  without the copy, dereference and type check.
+- **`[]` is a shared, copy-on-write empty array** (`phpn_arr_empty()`) instead of an 8-entry allocation.
+- **Magic methods.** `__get`/`__set`/`__isset`/`__unset` are looked up once per class (`PClass.magic_m`), and the
+  property-name strings passed to them come from a small cache. Dynamic properties are looked up with the name bytes
+  (`phpn_arr_lookup_cstr()`), without building a key string. Method lookup compares names without `strncasecmp`.
+- **Closure calls** (`$f()`, `call_user_func` with a closure) call the closure's function directly.
+
+Fixed on the way: a closure created in a method and rebound to another class (`Closure::bind($fn, $obj, Other::class)`)
+read `$this->prop` at the slot of the original class; writing to an untyped declared property after `unset()` did not
+call `__set`; an arrow function at the top level of a file could not use `$this` once bound (`Closure::bind`). In a
+program with destructors, top-level property writes call the out-of-line function, so the inline fast path leaves no
+object pointer in the statement's frame for the conservative `__destruct` check to see.
+
+**Results.** CPU time in ms, median of 7 interleaved runs (`measure`), `-O2`. The machine was shared and heavily
+loaded (load average 17–20 on the VM during the run), so compare within a row. "phpn before" is the commit before
+this round with the four new programs copied in.
+
+| Program | PHP 8.6 | PHP 8.6 + JIT | phpn before | phpn after | after vs PHP |
+|---|---:|---:|---:|---:|---:|
+| props | 356 | 206 | 272 | **130** | 2.7× |
+| calls | 534 | 229 | 160 | **130** | 4.1× |
+| newobj | 487 | 359 | 421 | **282** | 1.7× |
+| dynamic | 385 | 260 | 389 | **254** | 1.5× |
+| oop | 377 | 196 | 191 | **142** | 2.7× |
+| binary_trees | 736 | 531 | 234 | **220** | 3.3× |
+| orm | 1408 | 1276 | 860 | **838** | 1.7× |
+| service | 1514 | 1419 | 1432 | **1394** | 1.1× |
+
+Instructions (callgrind, millions), which the load does not affect:
+
+| Program | phpn before | phpn after | change |
+|---|---:|---:|---:|
+| props | 5,440 | 2,572 | −53% |
+| calls | 2,912 | 2,373 | −19% |
+| newobj | 5,099 | 3,667 | −28% |
+| dynamic | 5,629 | 4,240 | −25% |
+| oop | 3,407 | 2,817 | −17% |
+| binary_trees | 2,851 | 2,739 | −4% |
+
+`dynamic` was slower than PHP before (0.99×) and `newobj` barely faster (1.16×); both now beat PHP, and every program
+of the round is at least as fast as PHP with the JIT (`dynamic` and `service` only just). What remains: in `newobj` the time is allocation and zeroing in the collector; in
+`dynamic`, `__get` calls (a frame and an argument array per call) and `Closure::bind` (a new closure object each
+time); in `orm` and `service`, marking the large live heap. Test: `93_oop_fast_paths` (writes of every value kind
+with coercion and `TypeError` through a warm cache, readonly and `private(set)` errors, references to typed
+properties, the shared empty array written to, `__set` after `unset()`, `stdClass` properties, compile-time bound
+calls with private precedence, `final`, overrides, `null` receivers and a subclass declared by `eval()`, `static::`,
+a parameter reassigned through `$$name`, closures rebound to other classes, arrow functions, `__get` mutating its
+name argument).
 
 ## Binary size
 

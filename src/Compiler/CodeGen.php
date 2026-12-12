@@ -16,6 +16,8 @@ final class Scope
     public ?ClassInfo $cls = null;
     /** C expression for $this (null = no object context) */
     public ?string $thisC = null;
+    /** $this is always an instance of $cls (a method, or a method's generator; not a closure, which can be rebound) */
+    public bool $thisFixed = false;
     /** C expression for static:: (PClass*) */
     public ?string $calledC = null;
     /** C expression for the class scope of member access when it is not fixed (a closure, rebound by Closure::bind) */
@@ -1756,6 +1758,9 @@ final class CodeGen
      * @param A\Param[] $params
      * @return array{0: string, 1: string[]} [check code, argument expressions]
      */
+    /** parameter types whose values need no copy (phpn_copy() only counts array references) */
+    private const PARAM_FAST_TAGS = ['int' => 'T_INT', 'float' => 'T_FLOAT', 'string' => 'T_STRING', 'bool' => 'T_BOOL'];
+
     private function dynamicParams(string $displayName, array $params, bool $allowRef): array
     {
         $required = 0;
@@ -1788,7 +1793,14 @@ final class CodeGen
             }
             $def = $p->default !== null ? $this->constExpr($p->default) : 'PHPN_NULL';
             // T_UNDEF: parameter skipped with named arguments -> default value
-            $args[] = "(argc > $i && argv[$i].t != T_UNDEF ? phpn_copy(phpn_deref(argv[$i])) : $def)";
+            $arg = "(argc > $i && argv[$i].t != T_UNDEF ? phpn_copy(phpn_deref(argv[$i])) : $def)";
+            // a parameter declared with one scalar type: an argument of exactly that type is taken as it is (the
+            // type check that follows then passes at once)
+            $tag = $p->type !== null ? (self::PARAM_FAST_TAGS[strtolower(ltrim($p->type, '\\'))] ?? null) : null;
+            if ($tag !== null) {
+                $arg = "(argc > $i && argv[$i].t == $tag ? argv[$i] : $arg)";
+            }
+            $args[] = $arg;
         }
         return [$code, $args];
     }
@@ -3442,7 +3454,7 @@ final class CodeGen
         }
         $n = count($e->items);
         if ($n === 0) {
-            return 'phpn_arr(8)';
+            return 'phpn_arr_empty()';
         }
         // an array of constants only (['html', 'js'], ['a' => 1, 'b' => [2, 3]]): built the first time it is
         // evaluated and shared after that, as PHP shares immutable arrays (runtime/phpn.c phpn_const_arr())
@@ -4607,6 +4619,10 @@ final class CodeGen
         if ($outer->cls !== null) {
             $create = "phpn_closure_bound($cname, " . ($bindThis ? $outer->thisC : 'PHPN_NULL') . ', ' . ($outer->scopeExprC ?? "&{$outer->cls->cname}") . ', '
                 . ($outer->calledC ?? 'NULL') . ', ' . count($captures) . ', ' . $this->valueArray($capC) . ')';
+        } elseif ($outer->dynScope) {
+            // inside a closure created outside a class: inherits its $this and class scope once that one is bound
+            $create = "phpn_closure_bound($cname, " . ($bindThis ? 'self_->this_' : 'PHPN_NULL') . ', self_->scope, self_->called, '
+                . count($captures) . ', ' . $this->valueArray($capC) . ')';
         } elseif ($outer->thisC === 'phpn_scope_this(sc)') {
             // in a dynamically included file: bound to the includer's $this (when it has one) and class scope, as PHP
             // does for a closure in a method; the body finds them through the closure (dynScope below)
@@ -4626,7 +4642,7 @@ final class CodeGen
         if ($outer->cls !== null) {
             $this->scope->scopeExprC = 'self_->scope'; // Closure::bind($fn, $obj, Other::class) changes it
         }
-        if ($outer->cls === null && !$c->isStatic && !$c->isArrow) {
+        if ($outer->cls === null && !$c->isStatic) {
             // outside a class: $this and the class scope are those it gets from bindTo() / Closure::bind() / call()
             $this->scope->thisC = 'phpn_closure_this(self_)';
             $this->scope->dynScope = true;

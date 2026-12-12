@@ -185,6 +185,16 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Changed
 
+- Object-oriented code is faster ([details](docs/internals/performance.md#object-oriented-code-december-2026)):
+  property writes that hit the inline cache with a value of the right type are a store; type checks of parameters,
+  return values and properties test the class inline; calls on `$this`, on parameters with a class type and on
+  properties with a class type are bound at compile time when every compiled receiver class shares the method
+  (checked at run time against classes declared by `eval()`); `static::` and `$class::` calls have an inline cache;
+  arguments of exactly the declared scalar type are taken without a check; `[]` is a shared empty array; magic
+  `__get`/`__set` lookups, dynamic property lookups and closure calls are cheaper. CPU time vs before: `props`
+  −52%, `newobj` −33%, `dynamic` −35%, `oop` −26%, `calls` −19%, `binary_trees` −6%. Four micro-benchmarks
+  (`props`, `calls`, `newobj`, `dynamic`) were added to `bench/`, and `bench/run.php` checks the output against
+  `programs/<name>.expected` when there is one.
 - `Phpn\Crypt` encrypts with XChaCha20-Poly1305 (`v2:` payloads) instead of HMAC-SHA-256 in counter mode; `v1.`
   payloads still decrypt and report `needsRotation()`. Two-factor secrets of `Phpn\TwoFactor` are bound to their
   column. Session cookies and signed URLs verify against `APP_PREVIOUS_KEYS` too.
@@ -221,6 +231,11 @@ All notable changes to phpn are documented in this file. The format is based on
 ### Fixed
 
 - `array_pop()` copied the whole array on every call (O(n) per pop); it now removes the element in place.
+- A closure created in a method and rebound to another class (`Closure::bind($fn, $obj, Other::class)`) read
+  `$this->prop` at the slot of the original class.
+- Writing to an untyped declared property after `unset()` did not call `__set()`.
+- An arrow function at the top level of a file that uses `$this` (to be bound later with `Closure::bind()`) failed to
+  compile with "Using $this when not in object context".
 - `Phpn\Http\Server::listen(workers: N)` lost connections that arrived while it started: the supervisor's
   SO_REUSEPORT socket was closed once the workers were forked, resetting the connections the kernel had already queued
   on it. All the worker sockets are now opened before forking and each stays open in the worker that accepts from it.
