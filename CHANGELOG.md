@@ -128,6 +128,25 @@ All notable changes to phpn are documented in this file. The format is based on
   `./blog key:generate` and `./blog secrets:reencrypt` (key rotation), refuses to start with `APP_ENV=production`
   (the container image) without `APP_KEY` and generates one into `.env` in development. The starter blog of
   `phpn new blog` signs its session cookie the same way.
+- Generators that yield by reference (`function &gen()`, also methods and closures): `yield $x`, `yield $k => $arr[$i]`,
+  `yield $this->p` and `yield self::$s` give references, so `foreach (gen() as &$v)` changes the variable, element or
+  property (and `$v` stays a reference to the last one after the loop); a value that is not a variable gives PHP's
+  notice "Only variable references should be yielded by reference"; `foreach` by reference over a generator that
+  yields by value throws PHP's `Exception`; `yield from` in such a generator is PHP's compile error.
+- Generator methods and closures with by-reference parameters: the caller's variable, array element or property is
+  kept by reference while the generator runs (also after the function that called it returned).
+- `ReflectionClass::getStaticProperties()`, `getStaticPropertyValue()`, `setStaticPropertyValue()` (with the type
+  check of a typed static property) and `getDefaultProperties()`, `ReflectionProperty::isInitialized()`, `getType()`,
+  `hasType()`, `hasDefaultValue()`, `getDefaultValue()`, `isReadOnly()` and `isDefault()`; `ReflectionObject` lists
+  and finds the object's dynamic properties.
+- Compile-time checks of property declarations with PHP's fatal errors: traits that bring incompatible
+  declarations of a property into a class, a default value that does not match the property's type ("Cannot use string as default value for property A::$x of type int", "Default value for property
+  of type int may not be null. Use the nullable type ?int to allow null default value"), types a property cannot
+  have (`void`, `never`, `callable`) and redeclarations in a subclass that change static, readonly or the type
+  ("Type of B::$x must be int (as in class A)", "Type of B::$x must be omitted to match the parent definition in
+  class A", "Cannot redeclare static A::$x as non static B::$x", ...).
+- `tests/run.php`: "phpn-test: compile-error" marks a test that PHP rejects with a compile-time fatal error; it
+  passes when phpn's build fails with the same message and line.
 
 ### Changed
 
@@ -202,6 +221,12 @@ All notable changes to phpn are documented in this file. The format is based on
   - Reading a declared untyped property after `unset()` calls `__get` / `__isset`, or warns "Undefined property"
     (it threw the typed-property "must not be accessed before initialization" error; a compound assignment such as
     `$this->p .= 'x'` read garbage).
+- `ReflectionClass::getProperties()` lists static and instance properties in declaration order (they were listed
+  instance properties first), and static properties report their declared default value.
+- A function's `static` variable passed to a generator's by-reference parameter is shared with the generator (it was
+  copied); `$r = &$static`, `$static = &$x` (for the rest of the call, as in PHP) and `[&$static]` work.
+- The access level and final property errors of a redeclared property are reported on the line of the class, as PHP
+  does.
 - `Phpn\Crypt` with a key generated into the database (no `APP_KEY`): when the raw key began or ended with a space,
   tab, newline or NUL byte (about one key in twenty), the encrypter trimmed it and used another key, so `v1.` payloads
   and values signed with `Security` did not verify.

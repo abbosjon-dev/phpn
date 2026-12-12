@@ -30,6 +30,8 @@ final class Scope
     public bool $retNullable = false;
     public bool $retNever = false;
     public bool $isGenerator = false;
+    /** function &gen(): its yields give references */
+    public bool $genByRef = false;
     /** type inference: typed locals (name => 'i'|'f'|'n') and the analyzer */
     public array $kinds = [];
     public ?TypeInfer $ti = null;
@@ -66,6 +68,7 @@ final class CodeGen
     use ClassGen;
     use TypeGen;
     use NumGen;
+    use PropCheck;
 
     private const ARITH = ['+' => 'phpn_add', '-' => 'phpn_sub', '*' => 'phpn_mul', '/' => 'phpn_div', '%' => 'phpn_mod',
         '**' => 'phpn_pow', '&' => 'phpn_band', '|' => 'phpn_bor', '^' => 'phpn_bxor', '<<' => 'phpn_shl', '>>' => 'phpn_shr'];
@@ -988,6 +991,23 @@ final class CodeGen
                     }
                 }
             }
+            if ($this->yieldRefs && $node instanceof A\Yield_ && $node->value instanceof A\Variable) {
+                $refs[$node->value->name] = true; // function &gen(): yield $x gives a reference to $x
+            }
+            // a variable passed to a by-reference parameter of a generator method or closure: boxed, so the generator
+            // can keep the reference after the call returns
+            $gpos = null;
+            if (($node instanceof A\MethodCall || $node instanceof A\StaticCall) && is_string($node->name)) {
+                $gpos = $this->genMethodRefParams[strtolower($node->name)] ?? null;
+            } elseif ($node instanceof A\CallValue && $this->genClosureRefPos) {
+                $gpos = $this->genClosureRefPos;
+            }
+            foreach ($gpos ?? [] as $i => $_) {
+                $arg = $node->args[$i] ?? null;
+                if ($arg instanceof A\Arg && $arg->name === null && $arg->value instanceof A\Variable) {
+                    $refs[$arg->value->name] = true;
+                }
+            }
             if ($node instanceof A\Call && $this->genRefParams) {
                 $pos = $this->genRefParams[strtolower(ltrim($node->name, '\\'))]
                     ?? ($node->fallback !== null ? $this->genRefParams[strtolower(ltrim($node->fallback, '\\'))] ?? null : null);
@@ -1276,6 +1296,11 @@ final class CodeGen
         if ($typed !== null) {
             return $typed;
         }
+        if (str_starts_with($c, 'sb:')) {
+            // a static variable used by reference: a pointer to its box
+            [, $p, $st] = explode(':', $c);
+            return "Value *$p = phpn_static_box(&$st);";
+        }
         if (str_starts_with($c, 'rh:')) {
             // a by-reference parameter that `$p = &...` rebinds: the binding it holds (released at the end of the scope)
             $c = substr($c, 3);
@@ -1315,6 +1340,20 @@ final class CodeGen
                 foreach ($node->params as $i => $p) {
                     if ($p->byRef && !$p->variadic) {
                         $this->genRefParams[strtolower(ltrim($node->name, '\\'))][$i] = true;
+                    }
+                }
+            }
+            if ($node instanceof A\MethodDecl && $node->body !== null && self::containsYield($node->body)) {
+                foreach ($node->params as $i => $p) {
+                    if ($p->byRef && !$p->variadic) {
+                        $this->genMethodRefParams[strtolower($node->name)][$i] = true;
+                    }
+                }
+            }
+            if ($node instanceof A\Closure && !$node->isArrow && self::containsYield($node->body)) {
+                foreach ($node->params as $i => $p) {
+                    if ($p->byRef && !$p->variadic) {
+                        $this->genClosureRefPos[$i] = true;
                     }
                 }
             }
@@ -1374,6 +1413,12 @@ final class CodeGen
 
     /** @var array<string, true> use (&$x) variables of the current closure */
     private array $closureByRef = [];
+    /** collectScope() of a by-reference generator's body: the variables it yields are boxed */
+    private bool $yieldRefs = false;
+    /** @var array<string, array<int, true>> generator methods (by lower-case name, any class) => by-reference parameter positions */
+    private array $genMethodRefParams = [];
+    /** @var array<int, true> by-reference parameter positions of generator closures */
+    private array $genClosureRefPos = [];
     /** @var array<string, array<int, true>> generator functions => their by-reference parameter positions */
     private array $genRefParams = [];
 
@@ -1381,12 +1426,24 @@ final class CodeGen
      * builtin called by name ([-1]: from this position on, every argument) — a call through a value passes them as T_REF */
     private array $closureRefPos = [];
 
-    private function bindStatic(string $name, string $fnKey): void
+    /**
+     * $boxed: the variable is used by reference (`$r = &$s`, `$s = &$x`, passed to a generator's by-reference parameter):
+     * the static storage holds a reference to a box (phpn_static_box()) and the function binds a local pointer to it, so
+     * references share it and `$s = &$x` rebinds the variable for this call only, as in PHP. Returns the C names
+     * bindFunctionScope() declares for it.
+     */
+    private function bindStatic(string $name, string $fnKey, bool $boxed = false): array
     {
         $c = 's_' . self::mangle($fnKey) . '_' . self::mangle($name);
         $this->staticDecls[$c] = "static Value $c;\nstatic bool {$c}_init;";
         $this->gcRoots[] = $c;
-        $this->scope->vars[$name] = ['lv' => $c, 'ptr' => "&$c", 'local' => false];
+        if ($boxed) {
+            $p = 'sv' . substr($c, 1);
+            $this->scope->vars[$name] = ['lv' => "(*$p)", 'ptr' => $p, 'local' => false, 'boxed' => true, 'rebind' => true, 'static' => $c];
+            return ["sb:$p:$c", "rh:$p"];
+        }
+        $this->scope->vars[$name] = ['lv' => $c, 'ptr' => "&$c", 'local' => false, 'static' => $c];
+        return [];
     }
 
     private function bindLocal(string $name): string
@@ -1459,9 +1516,10 @@ final class CodeGen
             // a by-reference parameter: the generator gets a reference to the caller's storage (phpn_gen_refarg)
             $vals = array_map(fn ($p) => $p->byRef ? 'phpn_gen_refarg(v_' . self::mangle($p->name) . ')' : $this->var($p->name), $fn->params);
             $this->out = array_values(array_filter($this->out, fn ($l) => !preg_match('/^\s*Value v_\w+ = PHPN_NULL;$/', $l)));
-            $this->emit("return phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', PHPN_NULL, NULL, NULL);');
+            $new = "phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', PHPN_NULL, NULL, NULL)';
+            $this->emit('return ' . ($fn->byRefReturn ? "phpn_gen_by_ref($new)" : $new) . ';');
             $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
-            $this->genGeneratorBody($gb, $fn->params, $fn->body, null, false, false, [], $fn->name, $fn->name . '()');
+            $this->genGeneratorBody($gb, $fn->params, $fn->body, null, false, false, [], $fn->name, $fn->name . '()', null, $fn->byRefReturn);
             $this->genFunctionWrapper($lc, $fn, $cname);
             return;
         }
@@ -1668,9 +1726,9 @@ final class CodeGen
             if (isset($this->scope->vars[$name]) && in_array($name, $exclude, true)) {
                 $this->error("Duplicate declaration of static variable \$$name");
             }
-            $this->bindStatic($name, $fnKey);
+            $staticLocals[] = $this->bindStatic($name, $fnKey, isset($info['refs'][$name]));
         }
-        $locals = [];
+        $locals = array_merge(...($staticLocals ?? [[]]));
         foreach ($info['vars'] as $name => $_) {
             if (in_array($name, $exclude, true) || isset($info['globals'][$name]) || isset($info['statics'][$name])) {
                 continue;
@@ -2112,15 +2170,16 @@ final class CodeGen
                 return;
             case $s instanceof A\StaticVar:
                 foreach ($s->vars as [$name, $init]) {
-                    $c = $this->var($name);
+                    $lv = $this->var($name);
+                    $c = $this->scope->vars[$name]['static'] ?? $lv;
                     try {
                         $val = $init !== null ? $this->constExpr($init) : 'PHPN_NULL';
                     } catch (CompileError) {
                         // PHP 8.3+: any expression, evaluated when the statement first runs
-                        $this->emit("if (!{$c}_init) { Value st_ = " . $this->copyExpr($init) . "; {$c}_init = true; $c = st_; }");
+                        $this->emit("if (!{$c}_init) { Value st_ = " . $this->copyExpr($init) . "; {$c}_init = true; $lv = st_; }");
                         continue;
                     }
-                    $this->emit("if (!{$c}_init) { {$c}_init = true; $c = $val; }");
+                    $this->emit("if (!{$c}_init) { {$c}_init = true; $lv = $val; }");
                 }
                 return;
             case $s instanceof A\ConstDecl:
@@ -2382,7 +2441,9 @@ final class CodeGen
         $this->emit("    phpn_sep($fs);");
         $this->emit("    if ({$fs}->a->e[$i].key.t == T_UNDEF) continue;");
         // an element that is a reference: $v shares its box (an element of a temporary array: a box of its own)
-        $this->emit('    ' . $bindTo($simple ? "{$fs}->a->e[$i].val.t == T_REF ? {$fs}->a->e[$i].val.p : &{$fs}->a->e[$i].val"
+        // (in a generator that yields by reference, each element becomes a reference: it may be yielded)
+        $this->emit('    ' . $bindTo($simple ? ($this->scope->genByRef && $writable ? "phpn_dim_ref($fs, {$fs}->a->e[$i].key)"
+                : "{$fs}->a->e[$i].val.t == T_REF ? {$fs}->a->e[$i].val.p : &{$fs}->a->e[$i].val")
             : ($list ? "phpn_dim_w($fs, {$fs}->a->e[$i].key)"
                 : ($writable ? "phpn_dim_ref($fs, {$fs}->a->e[$i].key)" : "phpn_retref_box(phpn_copy(phpn_deref({$fs}->a->e[$i].val)))"))));
         if ($s->keyVar !== null) {
@@ -2397,8 +2458,9 @@ final class CodeGen
         array_pop($this->loops);
         if ($simple) {
             // after the loop $v is an independent copy (no dangling pointer if the array is reallocated); over the
-            // properties of an object it stays a reference to the last one, as in PHP (a box does not move)
-            $this->emit("if ({$fs}->t == T_OBJECT && !{$i}o.iter) { " . ($vh !== null ? "phpn_ref_hold($vp); $vh = $vp; " : '') . '}');
+            // properties of an object, or what a generator yielded by reference, it stays a reference to the last one,
+            // as in PHP (a box does not move)
+            $this->emit("if ({$fs}->t == T_OBJECT && (!{$i}o.iter || {$i}o.it.kind == 3)) { " . ($vh !== null ? "phpn_ref_hold($vp); $vh = $vp; " : '') . '}');
             $this->emit("else { Value *nb_ = phpn_box(); *nb_ = phpn_copy(*$vp); $vp = nb_; " . ($vh !== null ? "$vh = nb_; " : '') . '}');
         }
         $this->indent--;
@@ -4401,7 +4463,8 @@ final class CodeGen
         foreach ($e->args as $arg) {
             $spread = $spread || $arg->unpack;
         }
-        $a = $this->callArgs($e->args, [$e->callee], $this->closureRefPos, $spread);
+        // by-reference parameters of generator closures: 'g' (callArgs() makes an array element a reference)
+        $a = $this->callArgs($e->args, [$e->callee], array_replace($this->closureRefPos, array_fill_keys(array_keys($this->genClosureRefPos), 'g')), $spread);
         $fn = $spread ? 'phpn_call_value_spread' : 'phpn_call_value';
         return self::wrap($a['pre'], "$fn({$a['lead'][0]}, {$a['argc']}, {$a['argv']})");
     }
@@ -4500,19 +4563,22 @@ final class CodeGen
         $closureBody = $c->isArrow ? [new A\Return_($c->arrowExpr)] : $c->body;
         if (self::containsYield($closureBody)) {
             foreach ($c->params as $p) {
-                if ($p->byRef) { // the caller's variable is not known to outlive the call (functions: prepassRefs)
-                    $this->error('By-reference parameters in generator closures are not supported yet', $p);
+                if ($p->byRef && $p->variadic) {
+                    $this->error('Variadic by-reference parameters in generator closures are not supported yet', $p);
                 }
             }
             $gb = "gbc_$id";
-            $vals = array_map(fn ($p) => $this->var($p->name), $c->params);
-            $this->emit("return phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', self_->this_, self_->called, self_);');
+            // a by-reference parameter: the generator keeps a reference to the caller's storage (phpn_gen_refarg)
+            $vals = array_map(fn ($p) => $p->byRef ? 'phpn_gen_refarg(' . $this->var($p->name, 'ptr') . ')' : $this->var($p->name), $c->params);
+            $new = "phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', self_->this_, self_->called, self_)';
+            $this->emit('return ' . ($c->byRefReturn ? "phpn_gen_by_ref($new)" : $new) . ';');
             $sig = "static Value $cname(PClosure *self_, int argc, Value *argv)";
             $this->protos[] = "$sig;";
             $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
             $cls = $outer->cls;
             [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack] = $saved;
-            $this->genGeneratorBody($gb, $c->params, $closureBody, $cls, $bindThis, $outer->calledC !== null, $captures, $clName, null, $clName);
+            $this->genGeneratorBody($gb, $c->params, $closureBody, $cls, $bindThis, $outer->calledC !== null, $captures, $clName, null, $clName,
+                $c->byRefReturn);
             return $create;
         }
         foreach ($captures as $i => $name) {

@@ -929,6 +929,40 @@ PHPN_BUILTIN(debug_backtrace) {
 /* __class_members($classOrObject): the properties and methods for ReflectionClass::getProperties() / getMethods()
    (lib/reflection.php): [name, visibility, static, declaring class, abstract] rows, those the class declares first,
    then its parent's and so on, as PHP lists them; a parent's private properties are left out */
+typedef struct { int ord, seq; } MemberRow;
+static int member_row_cmp(const void *a, const void *b) {
+    const MemberRow *x = a, *y = b;
+    return x->ord != y->ord ? (x->ord < y->ord ? -1 : 1) : (x->seq < y->seq ? -1 : x->seq > y->seq);
+}
+
+/* __static_prop($class, $name, $op, $value): a static property the class has (its own, or a parent's that is not
+ * private) for Reflection (lib/reflection.php), any visibility. op 0: [] when it is uninitialized (a typed one without
+ * a value yet), else [value]; op 1: assigns $value (checked against its type, coercive); null: no such property */
+PHPN_BUILTIN(__static_prop) {
+    (void)self_;
+    PClass *c = ARG(0).t == T_STRING ? phpn_class_lookup(ARG(0).s->data, ARG(0).len, false) : NULL;
+    if (!c) return PHPN_NULL;
+    Value n = S(ARG(1));
+    for (int i = 0; i < c->n_statics; i++) {
+        const PStaticInfo *p = &c->statics[i];
+        if (strlen(p->name) != n.len || memcmp(p->name, n.s->data, n.len) != 0) continue;
+        if (p->vis == VIS_PRIVATE && p->decl != c) return PHPN_NULL;
+        Value *slot = phpn_pslot(p->slot);
+        if (phpn_to_int(ARG(2)) == 0) {
+            Value r = phpn_arr(1);
+            if (slot->t != T_UNDEF) phpn_arr_push(r.a, phpn_copy(*slot));
+            return r;
+        }
+        Value v = argc > 3 ? phpn_copy(ARG(3)) : PHPN_NULL;
+        PBox *b = phpn_box_of(slot);
+        if (b && b->ty) v = phpn_ref_check(b, v, 0, 0);
+        else if (p->info && p->info->ty) v = phpn_prop_check(v, p->info->ty, false, p->decl->name, p->name);
+        phpn_assign(slot, v);
+        return phpn_bool(true);
+    }
+    return PHPN_NULL;
+}
+
 PHPN_BUILTIN(__class_members) {
     (void)self_; (void)argc;
     PClass *c = ARG(0).t == T_OBJECT ? ARG(0).o->cls : (ARG(0).t == T_STRING ? phpn_class_lookup(ARG(0).s->data, ARG(0).len, false) : NULL);
@@ -942,7 +976,11 @@ PHPN_BUILTIN(__class_members) {
     Value *defs = scratch->props;
     for (int i = 0; i < c->n_props; i++) defs[i].t = T_UNDEF;
     if (c->init_props) c->init_props(defs);
+    /* the rows of one class level, sorted by declaration order (static and instance properties mixed, as in PHP) */
+    MemberRow *lrows = malloc(sizeof(MemberRow) * (size_t)(c->n_props + c->n_statics + 1));
     for (PClass *lvl = c; lvl; lvl = lvl->parent) {
+        int nl = 0;
+        Value level = phpn_arr(8); /* the rows (reachable for the GC while they are sorted) */
         for (int i = 0; i < c->n_props; i++) {
             const PPropInfo *p = &c->props[i];
             if (p->decl != lvl || (p->vis == VIS_PRIVATE && lvl != c)) continue;
@@ -954,7 +992,9 @@ PHPN_BUILTIN(__class_members) {
             bool has_def = defs[i].t != T_UNDEF && !(p->pflags & PF_VIRTUAL);
             phpn_arr_push(row.a, phpn_bool(has_def)); phpn_arr_push(row.a, has_def ? phpn_copy(phpn_pval(defs[i])) : PHPN_NULL);
             phpn_arr_push(row.a, phpn_int(p->set_vis)); phpn_arr_push(row.a, phpn_int(p->pflags));
-            phpn_arr_push(props.a, row);
+            lrows[nl] = (MemberRow){p->ord, nl};
+            phpn_arr_push(level.a, row);
+            nl++;
         }
         for (int i = 0; i < c->n_statics; i++) {
             const PStaticInfo *p = &c->statics[i];
@@ -964,12 +1004,16 @@ PHPN_BUILTIN(__class_members) {
             phpn_arr_push(row.a, phpn_bool(true)); phpn_arr_push(row.a, phpn_str_cstr(lvl->name));
             phpn_arr_push(row.a, p->info && p->info->type ? phpn_str_cstr(p->info->type) : PHPN_NULL);
             phpn_arr_push(row.a, phpn_bool(false));
-            /* a static property: its current value stands for the default */
-            Value sv = p->slot ? phpn_pval(*p->slot) : (Value){.t = T_UNDEF};
+            /* its declared default value (when not known: its current value) */
+            Value sv = p->def ? *p->def : p->slot ? phpn_pval(*p->slot) : (Value){.t = T_UNDEF};
             phpn_arr_push(row.a, phpn_bool(sv.t != T_UNDEF)); phpn_arr_push(row.a, sv.t != T_UNDEF ? phpn_copy(sv) : PHPN_NULL);
             phpn_arr_push(row.a, phpn_int(p->set_vis)); phpn_arr_push(row.a, phpn_int(0));
-            phpn_arr_push(props.a, row);
+            lrows[nl] = (MemberRow){p->ord, nl};
+            phpn_arr_push(level.a, row);
+            nl++;
         }
+        qsort(lrows, (size_t)nl, sizeof(MemberRow), member_row_cmp);
+        for (int i = 0; i < nl; i++) phpn_arr_push(props.a, phpn_copy(level.a->e[lrows[i].seq].val));
         for (int i = 0; i < c->n_methods; i++) {
             const PMethodInfo *m = &c->methods[i];
             if (seen_m[i] || m->decl != lvl || strncmp(m->name, "__phpn", 6) == 0) continue;
@@ -991,6 +1035,7 @@ PHPN_BUILTIN(__class_members) {
         phpn_arr_push(methods.a, row);
     }
     free(seen_m);
+    free(lrows);
     Value r = phpn_arr(2);
     phpn_arr_set(r.a, phpn_str_cstr("props"), props);
     phpn_arr_set(r.a, phpn_str_cstr("methods"), methods);

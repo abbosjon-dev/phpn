@@ -168,7 +168,9 @@ trait ClassGen
             // promoted properties are declared where the constructor is (the order var_dump() & co. show)
             usort($props, fn ($a, $b) => $a->line <=> $b->line);
         }
+        $ord = 0;
         foreach ($props as $p) {
+            $ord++; // the declaration order (ReflectionClass::getProperties() mixes static and instance properties in it)
             if ($c->isInterface()) {
                 if (!$p->hooks) {
                     $this->error('Interfaces may only include hooked properties', $p);
@@ -197,25 +199,46 @@ trait ClassGen
             if ($p->hooks) {
                 $this->hookedProps[$p->name] = true;
             }
+            $this->checkPropDecl($p, $c);
+            // a redeclaration of a parent's property must keep it static or not
+            $exS = $c->statics[$p->name] ?? null;
+            if ($exS !== null && $exS['vis'] !== A\Vis::PRIVATE && !$p->static) {
+                $this->checkPropRedecl($p, $exS, true, $c, $d);
+            }
             if ($p->static) {
+                foreach ($c->props as $ex) {
+                    if ($ex['name'] === $p->name && $ex['vis'] !== A\Vis::PRIVATE) {
+                        $this->checkPropRedecl($p, $ex, false, $c, $d);
+                    }
+                }
+                if ($exS !== null && $exS['vis'] !== A\Vis::PRIVATE) {
+                    if ($p->vis > $exS['vis']) {
+                        $this->error("Access level to {$d->name}::\${$p->name} must be " . A\Vis::name($exS['vis'])
+                            . " (as in class {$exS['decl']->name()})" . ($exS['vis'] === A\Vis::PROTECTED ? ' or weaker' : ''), $d);
+                    }
+                    $this->checkPropRedeclType($p, $exS, $c, $d);
+                }
                 $c->statics[$p->name] = ['name' => $p->name, 'vis' => $p->vis, 'decl' => $c, 'default' => $p->default,
                     'cvar' => 'sp_' . self::mangle($d->name) . '_' . self::mangle($p->name), 'setVis' => $p->setVis,
-                    'type' => $p->type];
+                    'type' => $p->type, 'ord' => $ord];
                 continue;
             }
             $info = ['name' => $p->name, 'vis' => $p->vis, 'decl' => $c, 'default' => $p->default,
                 'type' => $p->type, 'readonly' => $p->readonly, 'setVis' => $p->setVis, 'hooks' => $p->hooks,
-                'virtual' => $p->virtual, 'final' => $p->final || $p->setVis === A\Vis::PRIVATE, 'abstract' => $p->abstract];
+                'virtual' => $p->virtual, 'final' => $p->final || $p->setVis === A\Vis::PRIVATE, 'abstract' => $p->abstract,
+                'ord' => $ord];
             $slot = null;
             foreach ($c->props as $i => $ex) {
                 if ($ex['name'] === $p->name && $ex['vis'] !== A\Vis::PRIVATE) {
+                    $this->checkPropRedecl($p, $ex, false, $c, $d);
                     if (!empty($ex['final'])) {
-                        $this->error("Cannot override final property {$ex['decl']->name()}::\${$p->name}", $p);
+                        $this->error("Cannot override final property {$ex['decl']->name()}::\${$p->name}", $d);
                     }
                     if ($p->vis > $ex['vis']) {
                         $this->error("Access level to {$d->name}::\${$p->name} must be " . A\Vis::name($ex['vis'])
-                            . " (as in class {$ex['decl']->name()})" . ($ex['vis'] === A\Vis::PROTECTED ? ' or weaker' : ''), $p);
+                            . " (as in class {$ex['decl']->name()})" . ($ex['vis'] === A\Vis::PROTECTED ? ' or weaker' : ''), $d);
                     }
+                    $this->checkPropRedeclType($p, $ex, $c, $d);
                     $exSet = self::setVisOf($ex);
                     if (self::setVisOf($info) > $exSet && !$ex['virtual']) {
                         $this->error("Set access level of {$d->name}::\${$p->name} must be " . A\Vis::name($exSet) . '(set)'
@@ -469,12 +492,14 @@ trait ClassGen
             if ($s['decl'] !== $c) {
                 continue;
             }
-            $this->staticDecls[$s['cvar']] = "static Value {$s['cvar']};";
+            // {cvar}_d: the declared default value (ReflectionClass::getDefaultProperties())
+            $this->staticDecls[$s['cvar']] = "static Value {$s['cvar']};\nstatic Value {$s['cvar']}_d;";
             $this->gcRoots[] = $s['cvar'];
+            $this->gcRoots[] = $s['cvar'] . '_d';
             // a typed static property without a default value starts uninitialized (phpn_static_init_chk)
             $val = $s['default'] ? self::floatDefault($s['type'] ?? null, $this->withClassScope($c, fn () => $this->constExpr($s['default'])))
                 : (($s['type'] ?? null) !== null ? '(Value){.t = T_UNDEF}' : 'PHPN_NULL');
-            $this->classInit[] = "    {$s['cvar']} = $val;";
+            $this->classInit[] = "    {$s['cvar']} = phpn_copy({$s['cvar']}_d = $val);";
         }
 
         // properties and default values
@@ -505,7 +530,7 @@ trait ClassGen
             }
             $propRows[] = '{' . $this->cStr($p['name']) . ', ' . strlen($p['name']) . ", {$p['vis']}, &{$p['decl']->cname}, "
                 . ($p['readonly'] ? 'true' : 'false') . ", $type, $tyC, $strictP, $setVis, "
-                . ($flags ? implode(' | ', $flags) : '0') . ", $get, $set}";
+                . ($flags ? implode(' | ', $flags) : '0') . ", $get, $set, " . ($p['ord'] ?? 0) . '}';
             if (!empty($p['virtual'])) {
                 $val = '(Value){.t = T_UNDEF}';
             } elseif ($p['default'] !== null) {
@@ -542,7 +567,8 @@ trait ClassGen
                     . ", {$s['vis']}, &{$c->cname}, false, " . $this->cStr($s['type']) . ", $tyC, $strictP, 0, 0, NULL, NULL};";
             }
             $info = ($s['type'] ?? null) !== null ? "&spi_{$s['cvar']}" : 'NULL';
-            $staticRows[] = '{' . $this->cStr((string)$name) . ", &{$s['cvar']}, {$s['vis']}, &{$s['decl']->cname}, $sv, $info}";
+            $staticRows[] = '{' . $this->cStr((string)$name) . ", &{$s['cvar']}, {$s['vis']}, &{$s['decl']->cname}, $sv, $info, &{$s['cvar']}_d, "
+                . ($s['ord'] ?? 0) . '}';
         }
         $constRows = [];
         foreach ($c->consts as $name => $k) {
@@ -709,20 +735,22 @@ trait ClassGen
         $this->setReturnType($m->returnType, $display, $m);
         if (self::containsYield($m->body)) {
             foreach ($m->params as $p) {
-                if ($p->byRef) { // the caller's variable is not known to outlive the call (functions: prepassRefs)
-                    $this->error('By-reference parameters in generator methods are not supported yet', $p);
+                if ($p->byRef && $p->variadic) {
+                    $this->error('Variadic by-reference parameters in generator methods are not supported yet', $p);
                 }
             }
             $gb = 'gb_' . self::mangle($d = $c->name()) . '_' . self::mangle(strtolower($m->name));
-            $vals = array_map(fn ($p) => $this->var($p->name), $m->params);
-            $this->emit("return phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', '
-                . ($m->static ? 'PHPN_NULL' : 'this_') . ', called_, NULL);');
+            // a by-reference parameter: the generator keeps a reference to the caller's storage (phpn_gen_refarg)
+            $vals = array_map(fn ($p) => $p->byRef ? 'phpn_gen_refarg(' . $this->var($p->name, 'ptr') . ')' : $this->var($p->name), $m->params);
+            $new = "phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', '
+                . ($m->static ? 'PHPN_NULL' : 'this_') . ', called_, NULL)';
+            $this->emit('return ' . ($m->byRefReturn ? "phpn_gen_by_ref($new)" : $new) . ';');
             $sig = "static Value $fn(Value this_, PClass *called_, int argc, Value *argv)";
             $this->protos[] = "$sig;";
             $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
             [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack] = $saved;
             $this->genGeneratorBody($gb, $m->params, $m->body, $c, !$m->static, true, [], $display,
-                ($m->traitName ?? $c->name()) . '::' . $m->name . '()');
+                ($m->traitName ?? $c->name()) . '::' . $m->name . '()', null, $m->byRefReturn);
             return;
         }
         // constructor property promotion
@@ -809,8 +837,10 @@ trait ClassGen
         // ($refPos[-1]: position of a variadic by-reference parameter, it and all the following arguments)
         $argC = function (int $i, A\Expr $x) use ($refPos): string {
             if ((isset($refPos[$i]) || (isset($refPos[-1]) && $i >= $refPos[-1])) && self::isWritable($x) && self::refableArg($x)) {
-                // a property or a static property becomes a reference (a typed property keeps checking the writes)
-                if (($x instanceof A\PropFetch && !$x->nullsafe) || $x instanceof A\StaticPropFetch) {
+                // a property or a static property becomes a reference (a typed property keeps checking the writes);
+                // so does an array element passed to a generator ('g'), which keeps the reference after the call
+                if (($x instanceof A\PropFetch && !$x->nullsafe) || $x instanceof A\StaticPropFetch
+                    || ($refPos[$i] ?? null) === 'g' && $x instanceof A\Index) {
                     return 'phpn_mkref(' . $this->refSourcePtr($x, $x) . ')';
                 }
                 return 'phpn_mkref(' . $this->lvalPtr($x) . ')';
@@ -866,6 +896,24 @@ trait ClassGen
             foreach ($m['node']->params as $i => $p) {
                 if ($p->byRef) {
                     $pos[$p->variadic ? -1 : $i] = $p->variadic ? min($i, $pos[-1] ?? $i) : true;
+                }
+            }
+        }
+        // generator methods: 'g' (callArgs() makes an array element a reference)
+        foreach ($this->genMethodRefParams[$lc] ?? [] as $i => $_) {
+            $pos[$i] = 'g';
+        }
+        return $pos;
+    }
+
+    /** by-reference positions of a known method: 'g' for those of a generator (see callArgs()) */
+    private function methodNodeRefPos(A\MethodDecl $m): array
+    {
+        $pos = self::paramRefPos($m->params);
+        if ($m->body !== null && self::containsYield($m->body)) {
+            foreach ($pos as $i => $v) {
+                if ($i >= 0) {
+                    $pos[$i] = 'g';
                 }
             }
         }
@@ -1490,7 +1538,7 @@ trait ClassGen
             $rm = $ri?->methods[strtolower($e->name)] ?? null;
             if ($rm !== null) {
                 $args = $this->bindNamedArgs($args, $rm['node']->params, $ri->name() . '::' . $rm['name'], $e, false);
-                $refPos = self::paramRefPos($rm['node']->params);
+                $refPos = $this->methodNodeRefPos($rm['node']);
             }
         }
         if ($rm === null && self::hasNamedArgs($args)) {
@@ -1886,9 +1934,9 @@ trait ClassGen
         foreach ($d->methods as $md) {
             $ownMethods[strtolower($md->name)] = true;
         }
-        $ownProps = [];
+        $ownProps = []; // name => [PropDecl, the class or trait that declares it]
         foreach ($d->props as $p) {
-            $ownProps[$p->name] = true;
+            $ownProps[$p->name] = [$p, $d->name];
         }
         $collected = []; // lc => [MethodDecl, trait lc]
         $perTrait = [];
@@ -1910,8 +1958,11 @@ trait ClassGen
             }
             foreach ($mem['props'] as $p) {
                 if (!isset($ownProps[$p->name])) {
-                    $ownProps[$p->name] = true;
+                    $ownProps[$p->name] = [$p, $t->name()];
                     $d->props[] = clone $p;
+                } elseif (!$this->propsCompatible($ownProps[$p->name][0], $p, $c)) {
+                    $this->error("{$ownProps[$p->name][1]} and {$t->name()} define the same property (\${$p->name}) in the composition of "
+                        . "{$d->name}. However, the definition differs and is considered incompatible. Class was composed", $d);
                 }
             }
             foreach ($mem['consts'] as $k) {
@@ -2098,7 +2149,8 @@ trait ClassGen
      * @param A\Param[] $params
      */
     private function genGeneratorBody(string $gbName, array $params, array $body, ?ClassInfo $cls, bool $hasThis, bool $hasCalled,
-                                      array $captures, string $display, ?string $where = null, ?string $closureName = null): void
+                                      array $captures, string $display, ?string $where = null, ?string $closureName = null,
+                                      bool $byRef = false): void
     {
         $saved = [$this->scope, $this->out, $this->indent, $this->loops, $this->tryStack, $this->includeStack];
         $this->scope = new Scope('func', $display);
@@ -2108,6 +2160,7 @@ trait ClassGen
         $this->scope->thisC = $hasThis ? 'g_->this_' : null;
         $this->scope->calledC = $hasCalled ? 'g_->called' : null;
         $this->scope->isGenerator = true;
+        $this->scope->genByRef = $byRef;
         $this->loops = [];
         $this->tryStack = [];
         $this->includeStack = [];
@@ -2130,7 +2183,13 @@ trait ClassGen
                 $this->emit('Value ' . $this->bindLocal($n) . " = phpn_copy(g_->closure->cap[$i]);");
             }
         }
-        $locals = $this->bindFunctionScope($body, $display . '#gen', $names);
+        // function &gen(): the variables it yields are boxed (the consumer's foreach binds to them)
+        $this->yieldRefs = $byRef;
+        try {
+            $locals = $this->bindFunctionScope($body, $display . '#gen', $names);
+        } finally {
+            $this->yieldRefs = false;
+        }
         foreach ($locals as $l) {
             $this->emit($this->declLine($l));
         }
@@ -2149,9 +2208,31 @@ trait ClassGen
             $this->error('The "yield" expression can only be used inside a function', $e);
         }
         if ($e instanceof A\YieldFrom) {
+            if ($this->scope->genByRef) {
+                $this->error('Cannot use "yield from" inside a by-reference generator', $e);
+            }
             return 'phpn_gen_yield_from(g_, ' . $this->expr($e->expr) . ')';
         }
-        $val = $e->value !== null ? $this->copyExpr($e->value) : 'PHPN_NULL';
+        if ($this->scope->genByRef && $e->value !== null) {
+            // function &gen(): a reference to the storage the operand names (the consumer's foreach binds to it)
+            $v = $e->value;
+            if (($v instanceof A\Variable && $v->name !== 'this') || ($v instanceof A\PropFetch && !$v->nullsafe)
+                || $v instanceof A\StaticPropFetch || ($v instanceof A\Index && self::refableArg($v))) {
+                $val = 'phpn_mkref(' . $this->refSourcePtr($v, $e) . ')';
+            } elseif (self::isCallExpr($v) && !($v instanceof A\Call && !($this->functions[strtolower(ltrim($v->name, '\\'))] ?? null)?->byRefReturn)) {
+                // yield f(): the storage a function that returns by reference returned
+                $t = $this->tmp();
+                $val = "({ Value $t = " . $this->expr($v) . "; Value *{$t}p = phpn_retref_match($t, phpn_depth); if (!{$t}p) { "
+                    . 'phpn_error(8, "Only variable references should be yielded by reference"); '
+                    . "{$t}p = phpn_retref_box(phpn_copy($t)); } phpn_mkref({$t}p); })";
+            } else {
+                $t = $this->tmp();
+                $val = "({ Value $t = " . $this->copyExpr($v) . '; phpn_error(8, "Only variable references should be yielded by reference"); '
+                    . "phpn_mkref(phpn_retref_box($t)); })";
+            }
+        } else {
+            $val = $e->value !== null ? $this->copyExpr($e->value) : 'PHPN_NULL';
+        }
         if ($e->key !== null) {
             $k = $this->tmp();
             return "({ Value $k = " . $this->expr($e->key) . "; phpn_gen_yield(g_, $k, $val); })";

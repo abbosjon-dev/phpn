@@ -722,7 +722,7 @@ static void resume_in(PGen *g) {
         phpn_line = caller_line;
         if (in->state != GEN_DONE && !in->has_exc) {
             g->cur_key = in->cur_key;
-            g->cur_val = in->cur_val;
+            g->cur_val = phpn_deref(in->cur_val);
             return;
         }
         /* the delegate finished or threw: g goes on after its yield from */
@@ -886,7 +886,7 @@ PHPN_BUILTIN(__phpn_gen) {
     switch (op) {
     case 0: /* current */
         ensure_started(g);
-        return g->state == GEN_DONE ? PHPN_NULL : g->cur_val;
+        return g->state == GEN_DONE ? PHPN_NULL : phpn_copy(phpn_deref(g->cur_val));
     case 1: /* key */
         ensure_started(g);
         return g->state == GEN_DONE ? PHPN_NULL : g->cur_key;
@@ -909,7 +909,7 @@ PHPN_BUILTIN(__phpn_gen) {
         g->moved = true;
         g->sent = arg;
         resume(g);
-        return g->state == GEN_DONE ? PHPN_NULL : g->cur_val;
+        return g->state == GEN_DONE ? PHPN_NULL : phpn_copy(phpn_deref(g->cur_val));
     case 6: /* getReturn */
         if (g->state != GEN_DONE || g->exception.t != T_NULL)
             phpn_throwf(&cls_Exception, "Cannot get return value of a generator that hasn't returned");
@@ -921,7 +921,7 @@ PHPN_BUILTIN(__phpn_gen) {
         g->pending_throw = arg;
         g->moved = true;
         resume(g);
-        return g->state == GEN_DONE ? PHPN_NULL : g->cur_val;
+        return g->state == GEN_DONE ? PHPN_NULL : phpn_copy(phpn_deref(g->cur_val));
     }
     return PHPN_NULL;
 }
@@ -940,8 +940,18 @@ bool phpn_gen_iter_next(PIter *it, Value *k, Value *v) {
     }
     if (g->state == GEN_DONE) return false;
     *k = g->cur_key;
-    *v = g->cur_val;
+    *v = phpn_deref(g->cur_val);
     return true;
+}
+
+Value phpn_gen_by_ref(Value gen) {
+    gen_of(gen)->by_ref = true;
+    return gen;
+}
+
+Value *phpn_gen_cur_ref(Value gen) {
+    PGen *g = gen_of(gen);
+    return g->state != GEN_DONE && g->cur_val.t == T_REF ? g->cur_val.p : NULL;
 }
 
 /* ---------- Fiber (lib/fiber.php) ----------

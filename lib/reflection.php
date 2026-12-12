@@ -180,6 +180,61 @@ class ReflectionClass implements Stringable
         return $out;
     }
 
+    /** the static properties (a parent's private ones are not the class's) with their current values; an
+     * uninitialized typed one is left out */
+    public function getStaticProperties(): array
+    {
+        $out = [];
+        foreach (__class_members($this->name)['props'] ?? [] as [$n, , $static]) {
+            if ($static && ($v = __static_prop($this->name, $n, 0)) !== null && $v !== []) {
+                $out[$n] = $v[0];
+            }
+        }
+        return $out;
+    }
+
+    public function getStaticPropertyValue(string $name, mixed $default = null): mixed
+    {
+        $v = __static_prop($this->name, $name, 0);
+        if ($v === null) {
+            if (func_num_args() > 1) {
+                return $default;
+            }
+            throw new ReflectionException("Property {$this->name}::\$$name does not exist");
+        }
+        if ($v === []) {
+            if (func_num_args() > 1) {
+                return $default;
+            }
+            throw new Error("Typed property {$this->name}::\$$name must not be accessed before initialization");
+        }
+        return $v[0];
+    }
+
+    public function setStaticPropertyValue(string $name, mixed $value): void
+    {
+        if (__static_prop($this->name, $name, 1, $value) === null) {
+            throw new ReflectionException("Property {$this->name}::\$$name does not exist");
+        }
+    }
+
+    /** the default values: static properties first, then the instance ones (those that have a default value) */
+    public function getDefaultProperties(): array
+    {
+        $static = $instance = [];
+        foreach (__class_members($this->name)['props'] ?? [] as $row) {
+            [$n, , $isStatic, , , , $hasDefault, $default, , $flags] = $row + [9 => 0];
+            if ($hasDefault && !($flags & 4)) {
+                if ($isStatic) {
+                    $static[$n] = $default;
+                } else {
+                    $instance[$n] = $default;
+                }
+            }
+        }
+        return $static + $instance;
+    }
+
     /** @return ReflectionMethod[] $filter: ReflectionMethod::IS_* bits */
     public function getMethods(?int $filter = null): array
     {
@@ -287,9 +342,36 @@ class ReflectionClass implements Stringable
 
 class ReflectionObject extends ReflectionClass
 {
+    private object $object;
+
     public function __construct(object $object)
     {
         parent::__construct($object);
+        $this->object = $object;
+    }
+
+    public function getProperty(string $name): ReflectionProperty
+    {
+        return new ReflectionProperty($this->object, $name);
+    }
+
+    public function hasProperty(string $name): bool
+    {
+        return property_exists($this->object, $name);
+    }
+
+    /** the declared properties, then the object's dynamic ones (public) */
+    public function getProperties(?int $filter = null): array
+    {
+        $out = parent::getProperties($filter);
+        if ($filter === null || ($filter & ReflectionProperty::IS_PUBLIC)) {
+            foreach (get_object_vars($this->object) as $n => $_) {
+                if (!property_exists($this->name, (string)$n)) {
+                    $out[] = new ReflectionProperty($this->object, (string)$n);
+                }
+            }
+        }
+        return $out;
     }
 }
 
@@ -409,6 +491,64 @@ class ReflectionProperty implements Stringable
 
     public function setAccessible(bool $accessible): void
     {
+    }
+
+    /** the row of __class_members() for this property (null: a dynamic property) */
+    private function row(): ?array
+    {
+        foreach (__class_members($this->class)['props'] ?? [] as $row) {
+            if ($row[0] === $this->name && $row[3] === $this->class) {
+                return $row;
+            }
+        }
+        return null;
+    }
+
+    public function hasType(): bool
+    {
+        return ($this->row()[4] ?? null) !== null;
+    }
+
+    public function getType(): ?ReflectionType
+    {
+        $t = $this->row()[4] ?? null;
+        return $t === null ? null : ReflectionType::of($t);
+    }
+
+    public function isReadOnly(): bool
+    {
+        return (bool)($this->row()[5] ?? false);
+    }
+
+    public function isDefault(): bool
+    {
+        return $this->row() !== null;
+    }
+
+    public function hasDefaultValue(): bool
+    {
+        return (bool)($this->row()[6] ?? false);
+    }
+
+    public function getDefaultValue(): mixed
+    {
+        return $this->row()[7] ?? null;
+    }
+
+    /** whether the property has a value: a typed property before its first assignment, or one unset(), has none */
+    public function isInitialized(?object $object = null): bool
+    {
+        if ($this->isStaticProp()) {
+            return __static_prop($this->class, $this->name, 0) !== [];
+        }
+        if ($object === null) {
+            throw new TypeError('ReflectionProperty::isInitialized(): Argument #1 ($object) must be provided for instance properties');
+        }
+        if (!$object instanceof $this->class) {
+            throw new ReflectionException('Given object is not an instance of the class this property was declared in');
+        }
+        $n = $this->name;
+        return \Closure::bind(fn () => array_key_exists($n, get_object_vars($this)), $object, $this->class)();
     }
 
     /** lazy objects (PHP 8.4): the property is not initialized by the initializer; it gets its default value */

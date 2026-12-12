@@ -960,7 +960,12 @@ bool phpn_obj_ref_begin(Value obj, PClass *scope, PObjRefIter *st) {
     PClass *c = obj.o->cls;
     st->pos = 0;
     st->iter = c == &cls_Generator || phpn_find_method(c, "getIterator", 11) || (phpn_find_method(c, "valid", 5) && phpn_find_method(c, "current", 7));
-    if (st->iter) phpn_iter_begin(&st->it, obj, scope);
+    if (st->iter) {
+        phpn_iter_begin(&st->it, obj, scope);
+        /* a generator (also one that getIterator() returned) must yield by reference */
+        if (st->it.kind == 3 && !((PGen *)(intptr_t)st->it.obj.o->props[0].i)->by_ref)
+            phpn_throwf(&cls_Exception, "You can only iterate a generator by-reference if it declared that it yields by-reference");
+    }
     return true;
 }
 
@@ -968,6 +973,10 @@ Value *phpn_obj_ref_next(Value obj, PObjRefIter *st, PClass *scope, Value *key) 
     if (st->iter) {
         Value v;
         if (!phpn_iter_next(&st->it, key, &v)) { phpn_iter_end(&st->it); return NULL; }
+        if (st->it.kind == 3) { /* function &gen(): the storage it yielded */
+            Value *r = phpn_gen_cur_ref(st->it.obj);
+            if (r) return r;
+        }
         return phpn_retref_box(phpn_copy(v));
     }
     uint32_t *pos = &st->pos;

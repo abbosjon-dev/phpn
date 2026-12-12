@@ -119,7 +119,8 @@ typedef struct PType { uint32_t mask; int ncls; PClass *const *cls; const char *
 /* set_vis: visibility of writes when it differs (asymmetric visibility, PHP 8.4; a public readonly property is implicitly
  * protected(set)); get/set: property hooks (methods "$name::get" / "$name::set"); pflags: PF_* */
 typedef struct PPropInfo { const char *name; uint32_t len; int vis; PClass *decl; bool readonly; const char *type; const PType *ty; bool strict;
-                 int set_vis; int pflags; PMethodFn get; PMethodFn set; } PPropInfo;
+                 int set_vis; int pflags; PMethodFn get; PMethodFn set;
+                 int ord; /* declaration order in its class, static properties counted (Reflection); 0: unknown */ } PPropInfo;
 enum { PF_GET = 1, PF_SET = 2, PF_VIRTUAL = 4 /* hooked property without a backing value */ };
 #define PF_HOOKED (PF_GET | PF_SET | PF_VIRTUAL)
 /* parameter of a method, for named arguments resolved at run time (flags: PARAM_OPTIONAL, PARAM_VARIADIC) */
@@ -137,7 +138,8 @@ static inline const char *phpn_param_def(const PParamInfo *p) {
 typedef struct { const char *name; PMethodFn fn; int vis; PClass *decl; bool is_static; bool is_abstract;
                  const PParamInfo *params; int n_params; const char *ret_type; /* declared return type or NULL */ } PMethodInfo;
 /* info: a typed static property's type (the type source of a reference to it), NULL when it has none */
-typedef struct { const char *name; Value *slot; int vis; PClass *decl; int set_vis; const struct PPropInfo *info; } PStaticInfo;
+/* def: the declared default value (NULL: unknown); ord: as in PPropInfo */
+typedef struct { const char *name; Value *slot; int vis; PClass *decl; int set_vis; const struct PPropInfo *info; Value *def; int ord; } PStaticInfo;
 typedef struct { const char *name; Value (*get)(void); int vis; PClass *decl; } PConstInfo;
 
 struct PClass {
@@ -370,6 +372,7 @@ typedef struct PGen {
     bool has_exc, throw_in, moved, scanned;
     bool in_deleg; /* resumed: its delegate runs, it stays at its yield */
     bool threw;    /* a Fiber that ended with an exception */
+    bool by_ref;   /* function &gen(): its yields give references (cur_val T_REF to a box), foreach (... as &$v) binds them */
     struct PGen *susp_gen; /* a Fiber suspended inside a generator that runs in it: that generator (for the GC) */
     Value (*body)(struct PGen *g);
     /* a stackless generator (the eval() interpreter's): step(g) runs the body on the caller's stack up to its next
@@ -417,6 +420,10 @@ Value phpn_gen_new_step(bool (*step)(PGen *), int argc, Value *argv, Value this_
 Value phpn_gen_yield(PGen *g, Value key, Value val);
 Value phpn_gen_yield_auto(PGen *g, Value val);
 Value phpn_gen_yield_from(PGen *g, Value src);
+/* function &gen(): marks the new generator as one that yields by reference */
+Value phpn_gen_by_ref(Value gen);
+/* the storage the generator object's current yield refers to (a by-reference generator), or NULL */
+Value *phpn_gen_cur_ref(Value gen);
 
 /* ---------- type checks ---------- */
 Value phpn_param_slow(Value v, const PType *t, bool strict, const char *fn, int argn, const char *pname, int decl);
@@ -839,6 +846,11 @@ static inline Value phpn_gen_refarg(Value *p) {
     Value *nb = phpn_retref_box(phpn_copy(*p));
     phpn_box_of(nb)->rc = 1;
     return (Value){.t = T_REF, .len = 0, .p = nb};
+}
+/* a function's static variable used by reference: its storage becomes a box (the static holds T_REF to it) */
+static inline Value *phpn_static_box(Value *s) {
+    if (s->t != T_REF) { Value *b = phpn_box(); *b = *s; *s = phpn_mkref(b); }
+    return s->p;
 }
 static inline void phpn_sep(Value *v) {
     if (v->t == T_ARRAY && v->a->rc > 1) { v->a->rc--; v->a = phpn_arr_dup(v->a); }

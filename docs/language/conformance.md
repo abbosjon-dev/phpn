@@ -175,6 +175,18 @@ The second round (each has a differential test in `tests/cases/83_*.php`):
   `array_splice()` with an object as the replacement, `foreach` by reference over a lazy object.
 - **Builtins called by name**: a builtin called through a string, `call_user_func()` or as a callback with too few
   arguments throws `ArgumentCountError` ("strlen() expects exactly 1 argument, 0 given").
+- **Yield by reference**: `function &gen()` (functions, methods, closures, `getIterator()`) yields references to
+  variables, array elements, properties, static properties and what a function returning by reference returned;
+  `foreach (gen() as &$v)` writes through them, with PHP's notice for values and its exception for a generator that
+  yields by value; by-reference parameters of generator methods and closures, and `static` variables passed to them,
+  stay shared with the caller (`Zend/tests/generators`: 101 to 110 of 187).
+- **Property declarations**: PHP's compile-time fatal errors for a default value that does not match the type, a
+  `void` / `never` / `callable` property, an incompatible redeclaration in a subclass (static, readonly, type) and
+  incompatible properties of traits (`typed_properties_*`: 72 to 89 of 119).
+- **Reflection of properties**: `getProperties()` in declaration order (static and instance mixed),
+  `getStaticProperties()`, `get/setStaticPropertyValue()`, `getDefaultProperties()`, `ReflectionProperty::isInitialized()`,
+  `getType()`, `hasDefaultValue()`, `getDefaultValue()`, `isReadOnly()`, `isDefault()`, dynamic properties of
+  `ReflectionObject` (the 52 tests of `ext/reflection/tests` that use these: 2 to 24).
 
 The third round (each has a differential test in `tests/cases/92_*.php`):
 
@@ -211,10 +223,10 @@ The largest groups of the remaining failures:
 
 - lazy objects (`ReflectionClass::newLazyGhost()` / `newLazyProxy()`: 195 of 228 tests pass; the rest test when
   destructors run or `debug_zval_dump()`), `spl_autoload_register()`, `class_alias()` and `debug_print_backtrace()`;
-- references inside arrays returned by array functions; yield by reference (`function &g()`); by-reference parameters
-  of generator methods and closures; references to properties in property hooks;
-- compile-time checks of property declarations (an invalid default value or type, an incompatible redeclaration in a
-  subclass) that PHP reports as fatal errors;
+- references inside arrays returned by array functions; references to properties in property hooks;
+- errors PHP raises when a class is linked at run time (a class that uses traits with incompatible properties is
+  rejected at compile time, so output before the class declaration is not printed); the type checks of property
+  defaults that only constants defined at run time give;
 - `var_dump` of closures and object ids that differ from PHP's numbering;
 - the stack frame of a builtin whose own argument check fails before it calls a callback;
 - tests that inspect the engine itself (opcache, GC counts, memory limits, stack limits).

@@ -84,7 +84,7 @@ static const char *const kind_names[] = {
     X(ConstDecl, consts) X(ClassConst, name) X(ClassConst, value) X(ClassConst, vis) X(PropDecl, name)                \
     X(PropDecl, default) X(PropDecl, vis) X(PropDecl, static) X(PropDecl, readonly) X(PropDecl, type)                  \
     X(PropDecl, setVis) X(PropDecl, virtual) X(PropDecl, hooks)                                                        \
-    X(MethodDecl, name) X(MethodDecl, params) X(MethodDecl, body) X(MethodDecl, vis) X(MethodDecl, static)             \
+    X(MethodDecl, byRefReturn) X(FunctionDecl, byRefReturn) X(Closure, byRefReturn) X(MethodDecl, name) X(MethodDecl, params) X(MethodDecl, body) X(MethodDecl, vis) X(MethodDecl, static)             \
     X(MethodDecl, abstract) X(MethodDecl, returnType) X(ClassDecl, traits) X(ClassDecl, name) X(ClassDecl, parent)    \
     X(ClassDecl, interfaces) X(ClassDecl, flags) X(ClassDecl, consts) X(ClassDecl, props) X(ClassDecl, methods)        \
     X(New_, anonClass) X(New_, class) X(New_, args) X(PropFetch, obj) X(PropFetch, name) X(PropFetch, nullsafe)       \
@@ -1449,8 +1449,14 @@ static Value call_ifunc(IFunc *fn, Value this_, PClass *cls, PClass *called, PCl
             ctx = cv.c;
         }
         Code *c = fn->code ? fn->code : compile_func(fn);
-        if (c->stackless) return phpn_gen_new_step(vm_gen_step, argc, argv, this_, called, ctx);
-        return phpn_gen_new(gen_body, argc, argv, this_, called, ctx);
+        Value g = c->stackless ? phpn_gen_new_step(vm_gen_step, argc, argv, this_, called, ctx)
+                               : phpn_gen_new(gen_body, argc, argv, this_, called, ctx);
+        /* function &gen(): foreach by reference over it is allowed (its values are yielded as copies here) */
+        int k = kind(fn->decl);
+        Value br = k == K_FunctionDecl ? FLD(fn->decl, FunctionDecl, byRefReturn)
+                 : k == K_MethodDecl ? FLD(fn->decl, MethodDecl, byRefReturn)
+                 : k == K_Closure ? FLD(fn->decl, Closure, byRefReturn) : PHPN_NULL;
+        return flag(br) ? phpn_gen_by_ref(g) : g;
     }
     return vm_invoke(fn, this_, cls, called, clo, argc, argv, NULL);
 }
@@ -6002,6 +6008,8 @@ static PClass *declare_class(Frame *f, Value decl) {
                 statics[at].slot = slot;
                 statics[at].vis = vis ? vis : VIS_PUBLIC;
                 statics[at].decl = c;
+                statics[at].def = NULL;
+                statics[at].ord = 0;
                 Value d = FLD(pd, PropDecl, default);
                 if (d.t != T_NULL) {
                     Value pair = phpn_arr(2);
