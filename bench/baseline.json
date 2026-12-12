@@ -6,11 +6,15 @@
     "programs": {
         "arrays": 1.813,
         "binary_trees": 3.335,
+        "calls": 4.108,
+        "dynamic": 1.516,
         "fib": 4.22,
         "format": 1.163,
         "json": 1.284,
         "mandelbrot": 4.255,
+        "newobj": 1.727,
         "oop": 3.042,
+        "props": 2.738,
         "regex": 1.278,
         "strings": 1.249
     }
