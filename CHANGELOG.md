@@ -181,7 +181,10 @@ All notable changes to phpn are documented in this file. The format is based on
   `(new Foo)->m()`, `f(new Foo)`), in PHP's order (an object, then what it referenced, depth first). Garbage cycles
   are destructed by `gc_collect_cycles()`, which returns PHP's count; at the end of the program the global variables
   release their objects from the last to the first, then the rest go in creation order (also after an uncaught
-  exception). Only classes that declare a destructor pay for it; no reference counts were added.
+  exception). Only classes that declare a destructor pay for it; no reference counts were added. The timing is the
+  same on native targets, Windows x64 and the web (ASYNCIFY and JSPI). A variable that holds the only reference to an
+  object it created (or an array of them) releases it without a collection: a loop dropping 220000 objects runs in
+  about 0.02 s (as PHP), instead of about 1 s.
 
 ### Changed
 

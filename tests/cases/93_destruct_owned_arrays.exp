@@ -1,0 +1,55 @@
+make x1
+make y1
+make n0
+hello x1 3 x 0
+make x2
+drop x1
+after overwrite
+drop y1
+after unset
+y gone
+x,0
+drop x2b
+drop n0
+after reset
+make w0
+make w1
+make w2
+drop w0
+make w3
+drop w1
+make w4
+drop w2
+make w5
+drop w3
+window: 2
+drop w4
+drop w5
+after window
+make pool0
+make pool1
+make pool2
+drop pool0
+drop pool1
+drop pool2
+3
+make copied
+make other
+drop other
+kept copied
+drop copied
+make shared
+make m0
+make m0b
+drop m0
+shared still here: shared
+drop m0b
+drop shared
+make it0
+make it1
+0 it0
+1 it1
+drop it0
+drop it1
+after iteration
+end

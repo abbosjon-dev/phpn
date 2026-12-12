@@ -1,0 +1,36 @@
+open t1
+close t1
+t1
+after t1
+open t2
+close t2
+2
+after t2
+open kept
+kept kept
+open kept2
+close kept
+after overwrite
+close kept2
+after null
+open outer
+freed open c0-a
+open c0-b
+close c0-a
+close c0-b
+2
+outer still outer
+open f1
+close f1
+f1
+after f1
+open root
+open lvl2
+open lvl1
+close lvl1
+close lvl2
+close root
+lvl1<lvl2<root
+after chain
+close outer
+end

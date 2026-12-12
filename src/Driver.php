@@ -1066,7 +1066,14 @@ final class Driver
             foreach ($variants as [$mode, $out]) {
                 $this->webAsync = $mode;
                 $src = $c;
-                if ($mode !== null && $mode !== 'asyncify') {
+                // a program with destructors that never suspends (an ASYNCIFY build forced by PHPN_WEB_ASYNC): it gets
+                // --spill-pointers as well, so that the GC sees the live wasm locals in the frames on the C stack (the
+                // stale ones a __destruct check does not count, runtime/gc.c) instead of unwinding every local of every
+                // frame, dead ones included. Not when it suspends: the spill code runs after the ASYNCIFY transform,
+                // so a rewind runs each frame's stack allocation again and the stack would leak at every switch
+                $spill = $mode !== null && ($mode !== 'asyncify'
+                    || (str_contains($c, "phpn_main_top = PHPN_SP_NOW();") && !$this->webBlocks($c)));
+                if ($spill) {
                     $src .= "\n/* the .wasm gets --spill-pointers (runtime/gc.c) */\nconst int phpn_web_spilled = 1;\n";
                 }
                 $objs = $this->runtimeObjects();
@@ -1105,7 +1112,7 @@ final class Driver
                         ['-o', $out], $this->linkFlags());
                     $this->run($cmd, 'C compilation failed (this is a phpn bug — please report it with the source file)');
                 }
-                if ($mode !== null && $mode !== 'asyncify') {
+                if ($spill) {
                     $this->webSpill(preg_replace('/\.(html|js)$/i', '.wasm', $out));
                 }
             }
@@ -1317,13 +1324,18 @@ final class Driver
         if ($env === 'asyncify') {
             return 'asyncify';
         }
-        // (the eval() interpreter runs generators made at run time)
-        $blocks = $this->useUi || isset($this->modules['fetch_web']) || isset($this->modules['push_client']) || str_contains($c, 'phpn_gen_new(')
-            || isset($this->modules['interp']) || isset($this->modules['fiber']);
-        if (!$blocks) {
+        if (!$this->webBlocks($c)) {
             return 'none';
         }
         return $jspi && getenv('PHPN_WEB_JSPI') !== '0' ? 'auto' : 'asyncify';
+    }
+
+    /** does the program switch stacks (a generator, a fiber, a blocking web call): it needs JSPI or ASYNCIFY */
+    private function webBlocks(string $c): bool
+    {
+        // (the eval() interpreter runs generators made at run time)
+        return $this->useUi || isset($this->modules['fetch_web']) || isset($this->modules['push_client']) || str_contains($c, 'phpn_gen_new(')
+            || isset($this->modules['interp']) || isset($this->modules['fiber']);
     }
 
     /**

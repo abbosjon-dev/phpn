@@ -221,6 +221,18 @@ void phpn_dtor_scope_exit(int depth);
 void phpn_dtor_unwind(void);
 void phpn_discard_slow(Value v);
 void phpn_new_discard(PClass *c, int argc, Value *argv); /* `new X(...);` */
+/* owning variables (src/Compiler/OwnVars.php): the old value an owning variable held the only reference to */
+void phpn_own_release(Value v);
+void phpn_own_release_arr(Value v); /* the objects of an owning array variable */
+Value phpn_own_assign_arr(Value *dst, Value v);
+Value phpn_own_dim_set(Value *base, Value key, Value v);
+Value phpn_own_dim_append(Value *base, Value v);
+void phpn_own_unset_dim(Value *base, Value key);
+Value phpn_new_own(PClass *c); /* phpn_new() of `$x = new C(...)` (C's constructor keeps no $this) */
+void phpn_new_release(PClass *c, int argc, Value *argv); /* `new X(...);` (a constructor that keeps no $this) */
+/* holds no array, object or closure (nothing a __destruct check could destruct) */
+#define PHPN_OWN_PLAIN(v) ((uint32_t)((v).t - T_ARRAY) > T_OBJECT - T_ARRAY)
+static inline Value phpn_own_assign(Value *dst, Value v) { Value old = *dst; *dst = v; phpn_own_release(old); return v; }
 /* old: the value a slot held before a write (strong: the slot was unset or set to null) */
 static inline void phpn_dtor_drop(Value old, bool strong) {
     if (__builtin_expect((uint32_t)(old.t - T_ARRAY) <= T_OBJECT - T_ARRAY && phpn_eager_live != 0, 0)) phpn_dtor_drop_slow(old, strong);
@@ -539,7 +551,22 @@ typedef struct PFnInfo_ { const char *fn, *cls, *type; int internal; unsigned lo
 /* argv/argc: the arguments, for the "args" of a stack trace (recorded when the program may show them, see
  * CodeGen::$traceArgs; argc 0 otherwise) */
 typedef struct { const PFnInfo *fi; int line; PObj *obj; /* $this of a method (debug_backtrace()) */
-                 const Value *argv; int argc; } PFrame;
+                 const Value *argv; int argc;
+                 char *sp; /* WebAssembly: the stack pointer of the function at its entry (its frame's lowest address;
+                            * __destruct checks: where the frame of the function it calls ends, see frame_top_above()) */
+               } PFrame;
+/* the current stack pointer of the calling function (the lowest address of its frame) */
+#if defined(__EMSCRIPTEN__)
+#define PHPN_SP() ((char *)emscripten_stack_get_current())
+#elif defined(__x86_64__)
+#define PHPN_SP() ({ char *sp_; __asm__ volatile("mov %%rsp, %0" : "=r"(sp_)); sp_; })
+#elif defined(__aarch64__)
+#define PHPN_SP() ({ char *sp_; __asm__ volatile("mov %0, sp" : "=r"(sp_)); sp_; })
+#else
+#define PHPN_SP() ((char *)__builtin_frame_address(0))
+#endif
+/* the main scope's frame (phpn_main()): its stack pointer, and where it ends (main()'s stack pointer) */
+extern char *phpn_main_sp, *phpn_main_top;
 #define PHPN_MAX_DEPTH 100000
 extern PFrame phpn_frames[PHPN_MAX_DEPTH];
 extern int phpn_depth;
@@ -576,6 +603,9 @@ static inline int phpn_frame_push(const PFnInfo *fi, int line) {
     if (PHPN_JS_LOW(d)) phpn_js_stack_check();
 #endif
     phpn_frames[d].fi = fi;
+#if defined(__EMSCRIPTEN__)
+    phpn_frames[d].sp = PHPN_SP(); /* (native code: the checks do not use it) */
+#endif
     phpn_frames[d].line = line;
     phpn_frames[d].obj = NULL;
     phpn_frames[d].argc = 0;
@@ -676,12 +706,27 @@ extern int phpn_line;
 /* before a __destruct check from generated code: the callee-saved registers that hold nothing the function still
  * needs are zeroed (the compiler saves the live ones around it), so that a stale copy of a dropped object in one of
  * them does not look like a reference to the conservative scan */
-#if defined(__x86_64__) && defined(_WIN32)
+#if defined(__x86_64__) && defined(_WIN32) && defined(PHPN_DTOR_PROGRAM)
+/* (Windows x64 also keeps xmm6-xmm15 across calls: a Value copied through one of them is cleared as well, and the
+ * compiler saves a live one in the frame, where the scan sees it. Only in a program with destructors: the 160 bytes
+ * that every function with a check then saves would make deep recursion use up a generator's stack sooner) */
+#define PHPN_CLOBBER_SAVED() __asm__ volatile("xorl %%ebx, %%ebx\n\txorl %%esi, %%esi\n\txorl %%edi, %%edi\n\txorl %%r12d, %%r12d\n\t" \
+    "xorl %%r13d, %%r13d\n\txorl %%r14d, %%r14d\n\txorl %%r15d, %%r15d\n\t" \
+    "xorps %%xmm6, %%xmm6\n\txorps %%xmm7, %%xmm7\n\txorps %%xmm8, %%xmm8\n\txorps %%xmm9, %%xmm9\n\txorps %%xmm10, %%xmm10\n\t" \
+    "xorps %%xmm11, %%xmm11\n\txorps %%xmm12, %%xmm12\n\txorps %%xmm13, %%xmm13\n\txorps %%xmm14, %%xmm14\n\txorps %%xmm15, %%xmm15" \
+    ::: "rbx", "rsi", "rdi", "r12", "r13", "r14", "r15", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", \
+    "xmm14", "xmm15", "memory")
+#elif defined(__x86_64__) && defined(_WIN32)
 #define PHPN_CLOBBER_SAVED() __asm__ volatile("xorl %%ebx, %%ebx\n\txorl %%esi, %%esi\n\txorl %%edi, %%edi\n\txorl %%r12d, %%r12d\n\t" \
     "xorl %%r13d, %%r13d\n\txorl %%r14d, %%r14d\n\txorl %%r15d, %%r15d" ::: "rbx", "rsi", "rdi", "r12", "r13", "r14", "r15", "memory")
 #elif defined(__x86_64__)
 #define PHPN_CLOBBER_SAVED() __asm__ volatile("xorl %%ebx, %%ebx\n\txorl %%r12d, %%r12d\n\txorl %%r13d, %%r13d\n\t" \
     "xorl %%r14d, %%r14d\n\txorl %%r15d, %%r15d" ::: "rbx", "r12", "r13", "r14", "r15", "memory")
+#elif defined(__aarch64__) && defined(PHPN_DTOR_PROGRAM)
+#define PHPN_CLOBBER_SAVED() __asm__ volatile("mov x19, xzr\n\tmov x20, xzr\n\tmov x21, xzr\n\tmov x22, xzr\n\tmov x23, xzr\n\t" \
+    "mov x24, xzr\n\tmov x25, xzr\n\tmov x26, xzr\n\tmov x27, xzr\n\tmov x28, xzr\n\t" \
+    "fmov d8, xzr\n\tfmov d9, xzr\n\tfmov d10, xzr\n\tfmov d11, xzr\n\tfmov d12, xzr\n\tfmov d13, xzr\n\tfmov d14, xzr\n\tfmov d15, xzr" \
+    ::: "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "memory")
 #elif defined(__aarch64__)
 #define PHPN_CLOBBER_SAVED() __asm__ volatile("mov x19, xzr\n\tmov x20, xzr\n\tmov x21, xzr\n\tmov x22, xzr\n\tmov x23, xzr\n\t" \
     "mov x24, xzr\n\tmov x25, xzr\n\tmov x26, xzr\n\tmov x27, xzr\n\tmov x28, xzr" ::: "x19", "x20", "x21", "x22", "x23", \
@@ -693,6 +738,23 @@ extern int phpn_line;
  * need not scan the registers nor the runtime's own frames below the caller */
 void phpn_run_dtors_clean(void);
 #define PHPN_DTOR_POINT() do { if (__builtin_expect(phpn_dtor_pending, 0)) { PHPN_CLOBBER_SAVED(); phpn_run_dtors_clean(); } } while (0)
+/* The same with what the calling function's frame holds that is alive (its variables, $this, the arrays its
+ * foreach loops iterate...: words, CodeGen::liveWords()). The frame's other words are stale copies (temporaries of
+ * earlier statements: Value arguments passed by reference to a copy and results returned through memory on
+ * Windows x64 and WebAssembly, the -O0 temporaries and spill slots of WebAssembly): one that points to an object the
+ * check is about (a candidate) or to what the program dropped does not keep it alive (see runtime/gc.c). */
+void phpn_run_dtors_live(char *sp, const uintptr_t *live, size_t n);
+size_t phpn_gc_collect_cycles_live(char *sp, const uintptr_t *live, size_t n);
+#if defined(__EMSCRIPTEN__)
+#define PHPN_SP_NOW() ((char *)emscripten_stack_get_current())
+#else
+#define PHPN_SP_NOW() PHPN_SP()
+#endif
+#define PHPN_LIVE_CHECK(...) do { if (__builtin_expect(phpn_dtor_pending, 0)) { PHPN_CLOBBER_SAVED(); \
+    const uintptr_t phpn_lv_[] = {0, __VA_ARGS__}; phpn_run_dtors_live(PHPN_SP_NOW(), phpn_lv_, sizeof phpn_lv_ / sizeof phpn_lv_[0]); } } while (0)
+#define PHPN_STMT_L(l, ...) do { phpn_line = (l); PHPN_LIVE_CHECK(__VA_ARGS__); } while (0)
+#define PHPN_GC_CYCLES_L(...) ({ PHPN_CLOBBER_SAVED(); const uintptr_t phpn_lv_[] = {0, __VA_ARGS__}; \
+    phpn_gc_collect_cycles_live(PHPN_SP_NOW(), phpn_lv_, sizeof phpn_lv_ / sizeof phpn_lv_[0]); })
 #define PHPN_STMT(l) do { phpn_line = (l); if (__builtin_expect(phpn_dtor_pending, 0)) { PHPN_CLOBBER_SAVED(); phpn_run_dtors_clean(); } } while (0)
 /* before output (echo, print, var_dump...): destructors due run first, as PHP ran them before the output started */
 static inline void phpn_dtor_point(void) { if (__builtin_expect(phpn_dtor_pending, 0)) phpn_run_dtors(); }

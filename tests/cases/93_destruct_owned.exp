@@ -1,0 +1,82 @@
+make loop0
+hello loop0
+make loop1
+drop loop0
+hello loop1
+make loop2
+drop loop1
+hello loop2
+after loop
+drop loop2
+after unset
+make s-a
+make s-b
+drop s-a
+drop s-b2
+hello s-a / hello s-b2
+make param
+make local
+in withParam param local
+drop param
+drop local
+after withParam
+make outer
+make inner
+drop outer
+drop inner
+after outer
+make reg
+reg still registered: 1
+drop reg
+after clearing the registry
+make fluent
+drop fluent2
+after fluent
+make leaky
+leaked
+leaky kept: leaky
+drop leaky
+after leaky
+make shared
+x dropped
+drop shared
+y dropped
+make bird
+make bird2
+phoenix bird
+saved: bird
+after phoenix
+caught: from destructor
+make temp
+drop temp
+after temp
+make call
+drop call
+hello call
+after call
+make depth2
+make depth1
+make depth0
+drop depth0
+drop depth1
+drop depth2
+18
+make guard
+work
+make guard2
+drop guard
+finally
+drop guard2
+after guarded
+make captured
+captured
+drop captured
+after closure
+make global
+global sees global
+make global2
+drop global
+after global
+drop global2
+end
+phoenix bird2

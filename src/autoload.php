@@ -20,6 +20,7 @@ require_once __DIR__ . '/Compiler/TypeGen.php';
 require_once __DIR__ . '/Compiler/PropCheck.php';
 require_once __DIR__ . '/Compiler/TypeInfer.php';
 require_once __DIR__ . '/Compiler/NumGen.php';
+require_once __DIR__ . '/Compiler/OwnVars.php';
 require_once __DIR__ . '/Compiler/CodeGen.php';
 require_once __DIR__ . '/Dialect/Bootstrap.php';
 require_once __DIR__ . '/Dialect/Tpl.php';
