@@ -1422,7 +1422,7 @@ PHPN_BUILTIN(mb_internal_encoding) {
     if (!HAS(0)) return phpn_str_cstr(mb_names[internal_enc()].name);
     Value v = S(ARG(0));
     int e = mb_find(v.s->data, v.len);
-    if (e < 0 || (mb_kinds[e].flags & F_NOWCHAR) || mb_kinds[e].kind == K_HTML)
+    if (e < 0)
         phpn_throwf(&cls_ValueError, "mb_internal_encoding(): Argument #1 ($encoding) must be a valid encoding, \"%s\" given", v.s->data);
     mb_internal = e;
     return phpn_bool(true);
@@ -1523,6 +1523,7 @@ PHPN_BUILTIN(mb_convert_encoding) {
         FOREACH(ARG(0).a, e) {
             Value key = e->key, val = phpn_deref(e->val);
             if (key.t == T_STRING) { Value a[3] = {key, ARG(1), HAS(2) ? ARG(2) : PHPN_NULL}; key = phpn_b_mb_convert_encoding(NULL, HAS(2) ? 3 : 2, a); }
+            if (val.t == T_OBJECT) { phpn_error(2, "mb_convert_encoding(): Object is not supported"); continue; }
             if (val.t == T_STRING || val.t == T_ARRAY) { Value a[3] = {val, ARG(1), HAS(2) ? ARG(2) : PHPN_NULL}; val = phpn_b_mb_convert_encoding(NULL, HAS(2) ? 3 : 2, a); }
             else val = phpn_copy(val);
             phpn_arr_set(r.a, key, val);
