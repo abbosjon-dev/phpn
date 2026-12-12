@@ -283,7 +283,7 @@ final class __PhpnMbRe
                     $out .= '\\' . $d;
                     continue;
                 }
-                $out .= $m[(int)$d][0] ?? '';
+                $out .= array_key_exists((int)$d, $m) ? ($m[(int)$d][0] ?? '') : '\\' . $d;
                 continue;
             }
             if ($d === 'k' && $i + 2 < $n && ($rep[$i + 2] === '<' || $rep[$i + 2] === "'")) {
