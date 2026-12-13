@@ -157,6 +157,42 @@ pass, 98 fail) after. The remaining mbstring failures are mostly:
 - `mb_encode_mimeheader` line folding, the array/object recursion warnings of `mb_convert_encoding`,
   `mb_check_encoding` and `mb_convert_variables`, and the `mbstring.internal_encoding` ini deprecation.
 
+### Fifth round: compile-time checks of the Zend engine
+
+The fifth round ran the whole of `Zend/tests` (5723 tests, 244 skipped) and grouped the failures by cause. The
+largest groups at the start of the round:
+
+| Cause | Tests |
+|---|---|
+| output differs for another reason (each cause small) | 719 |
+| a compile-time `Fatal error` PHP raises and phpn does not | 621 |
+| the text of an uncaught exception differs | 260 |
+| a different or unexpected exception | 103 |
+| a missing `Warning` | 72 |
+| a diagnostic with different text | 71 |
+| `var_dump()` / `print_r()` of a closure | 67 |
+| a missing `Deprecated` | 64 |
+
+The round worked on the compile-time checks: the signatures of magic methods (argument counts, by-reference
+arguments, `static`, visibility, parameter and return types, `#[\NoDiscard]` on `void`), the magic methods and
+properties an enum may not have, `Throwable` / `UnitEnum` / `BackedEnum` implemented by the wrong kind of class, an
+interface implemented twice, final class constants and constants inherited ambiguously or with a weaker visibility,
+the PHP 8.4 and 8.6 deprecations of `_`, `let`, `is` and `readonly` as names, keywords as labels, constant and function
+names, and `$this` as a `foreach` variable. It also added PHP's dump of closures and compound assignments to magic
+properties (`$o->p .= 'x'` and `$o->p++` through `__get` and `__set`).
+
+Whole `Zend/tests`: 53.6% (2935 pass, 2544 fail) before, 57.1% (3128 pass, 2351 fail) after; 193 tests went from
+fail to pass and none from pass to fail. By directory: `magic_methods` 68 to 110 of 161, `enum` 85 to 115 of 149,
+`deprecated_identifiers` 2 to 26 of 26, `return_types` 39 to 55 of 86, `first_class_callable` 22 to 37 of 71, `exit`
+5 to 17 of 24, `closures` 55 to 71 of 138, `errmsg` 28 to 36 of 52, `constants` 52 to 59 of 93. The missing
+compile-time errors went from 621 to 518 and the closure dumps from 67 to 29.
+
+The `Zend/tests` part of the sample of the third round (the other directories were not run again):
+
+| Directory | Tests | Skipped | Before | After |
+|---|---|---|---|---|
+| `Zend/tests` (1 in 5) | 1145 | 60 | 50.8% (551) | 54.4% (590) |
+
 ## What was fixed
 
 The most common causes of failure, fixed together with the runner (each has a differential test in
@@ -271,6 +307,25 @@ The third round (each has a differential test in `tests/cases/92_*.php`):
 - **Unset properties**: reading a declared, untyped property after `unset()` calls `__get` / `__isset` or warns
   "Undefined property" (it threw the typed-property "must not be accessed before initialization" error).
 
+The fifth round (each has a differential test in `tests/cases/95_zend_*.php`):
+
+- **Magic methods**: PHP's compile-time checks of their signatures ("cannot take arguments", "must take exactly 1
+  argument", "cannot take arguments by reference", static and non-static, the visibility warning, "Parameter #1 ($name)
+  must be of type string when declared", "Return type must be bool when declared", no return type on `__construct` /
+  `__destruct`, `#[\NoDiscard]` on a `void` magic method, the nullable `__debugInfo` deprecation). `$o->p .= 'x'`,
+  `$o->p++` and the other compound assignments on a magic property call `__get` then `__set`.
+- **Enums and interfaces**: "Enum X cannot include magic method", properties from a trait, `cases` / `from` /
+  `tryFrom` declared by the enum, `Throwable` implemented by a class that does not extend `Exception` or `Error`,
+  `UnitEnum` / `BackedEnum` implemented by the wrong kind of class, an interface implemented twice.
+- **Class constants**: `final` constants (override, private final), constants inherited from two interfaces,
+  the visibility a redeclared constant must keep.
+- **Names**: the deprecations of `_`, `let`, `is` and `readonly` as class, class alias, function and constant names
+  (PHP 8.4 and 8.6), at compile time and in `define()` / `class_alias()`; keywords as labels, `goto` targets, constant
+  and function names give PHP's parse errors; `$this` as a `foreach` key or value.
+- **Closures**: `var_dump()` and `print_r()` of a closure show its name, file, line, static variables, bound `$this`
+  and parameters, and closures take object ids as other objects do; reading a property of a closure warns and
+  writing one throws.
+
 ## Known gaps
 
 The largest groups of the remaining failures:
@@ -281,6 +336,6 @@ The largest groups of the remaining failures:
 - errors PHP raises when a class is linked at run time (a class that uses traits with incompatible properties is
   rejected at compile time, so output before the class declaration is not printed); the type checks of property
   defaults that only constants defined at run time give;
-- `var_dump` of closures and object ids that differ from PHP's numbering;
+- object ids that differ from PHP's numbering (PHP reuses the id of a freed object);
 - the stack frame of a builtin whose own argument check fails before it calls a callback;
 - tests that inspect the engine itself (opcache, GC counts, memory limits, stack limits).

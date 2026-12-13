@@ -8,6 +8,17 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Added
 
+- PHP conformance, fifth round ([results](docs/language/conformance.md#fifth-round-compile-time-checks-of-the-zend-engine);
+  `Zend/tests` 53.6% to 57.1%):
+  - PHP's compile-time checks of magic method signatures (argument counts and types, by-reference arguments,
+    `static`, visibility, return types, `#[\NoDiscard]` on `void`), of enums (magic methods, trait properties,
+    `cases` / `from` / `tryFrom`), of `Throwable` / `UnitEnum` / `BackedEnum` and interfaces implemented twice, of
+    final, ambiguous and less visible class constants, and of `$this` as a `foreach` variable.
+  - The PHP 8.4 / 8.6 deprecations of `_`, `let`, `is` and `readonly` as class, alias, function and constant names;
+    keywords as labels and constant or function names give PHP's parse errors.
+  - `var_dump()` / `print_r()` of closures show name, file, line, static variables, `$this` and parameters as PHP
+    does; a closure property read warns and a write throws.
+  - Compound assignments and `++` / `--` on a property served by `__get` / `__set` call both.
 - PHP conformance, fourth round ([results](docs/language/conformance.md#fourth-round-processes-streams-mbstring-csv)):
   - `proc_open()` with pipes, files, `cwd`, `env`, the array command form, `proc_get_status()`, `proc_close()`,
     `proc_terminate()` (POSIX and Windows; the web target reports that processes are not supported);
