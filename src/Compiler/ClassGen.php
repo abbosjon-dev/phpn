@@ -107,11 +107,17 @@ trait ClassGen
             $c->allIfaces = $p->allIfaces;
         }
 
+        $named = [];
         foreach ($d->interfaces as $iname) {
             $i = $this->classes[strtolower($iname)] ?? $this->error("Interface \"$iname\" not found", $d);
             if (!$i->isInterface()) {
                 $this->error("{$d->name} cannot implement {$i->name()} - it is not an interface", $d);
             }
+            if (isset($named[$i->lc()])) {
+                $kind = $c->isInterface() ? 'Interface' : (($d->flags & A\ClassDecl::ENUM) ? 'Enum' : (($d->flags & A\ClassDecl::TRAIT) ? 'Trait' : 'Class'));
+                $this->error("$kind {$d->name} cannot implement previously implemented interface {$i->name()}", $d);
+            }
+            $named[$i->lc()] = true;
             $this->buildClass($i, $stack);
             $c->directIfaces[] = $i;
             $c->allIfaces[$i->lc()] = $i;
@@ -126,10 +132,15 @@ trait ClassGen
             }
         }
 
+        if (!$c->isInterface() && !isset($this->lenientFiles[$d->fileIdx])) {
+            $this->checkSpecialInterfaces($c);
+        }
+
         if ($d->traits) {
             $this->applyTraits($c, $stack);
         }
 
+        $this->checkConstInheritance($c);
         $own = [];
         foreach ($d->consts as $k) {
             if (isset($own['c:' . $k->name])) {
@@ -313,6 +324,15 @@ trait ClassGen
                 'cfn' => $m->abstract ? 'NULL' : 'm_' . self::mangle($d->name) . '_' . self::mangle($lc)];
         }
 
+        if ($d->flags & A\ClassDecl::ENUM) {
+            // zend_verify_enum_magic_methods(): only __call, __callStatic, __debugInfo and __invoke are allowed
+            foreach (['__construct', '__destruct', '__clone', '__get', '__set', '__unset', '__isset', '__toString',
+                         '__serialize', '__unserialize', '__sleep', '__wakeup', '__set_state'] as $magic) {
+                if (isset($own['m:' . strtolower($magic)])) {
+                    $this->error("Enum {$d->name} cannot include magic method $magic", $d);
+                }
+            }
+        }
         // a class with __toString is automatically Stringable (PHP 8)
         if (isset($c->methods['__tostring']) && isset($this->classes['stringable']) && $c->lc() !== 'stringable') {
             $str = $this->classes['stringable'];
@@ -2109,6 +2129,9 @@ trait ClassGen
             }
             foreach ($mem['props'] as $p) {
                 if (!isset($ownProps[$p->name])) {
+                    if ($d->flags & A\ClassDecl::ENUM) {
+                        $this->error("Enum {$d->name} cannot include properties", $d);
+                    }
                     $ownProps[$p->name] = [$p, $t->name()];
                     $d->props[] = clone $p;
                 } elseif (!$this->propsCompatible($ownProps[$p->name][0], $p, $c)) {
@@ -2164,6 +2187,278 @@ trait ClassGen
         }
     }
 
+    /**
+     * do_inherit_constant_check(): the class's own constants (and enum cases) against those of the parent, then of each
+     * interface it names: a final constant cannot be overridden, a constant inherited from two places is ambiguous, and
+     * an overriding constant cannot be less visible.
+     */
+    private function checkConstInheritance(ClassInfo $c): void
+    {
+        $d = $c->decl;
+        $kind = fn (ClassInfo $x) => $x->isInterface() ? 'interface' : (($x->decl->flags & A\ClassDecl::ENUM) ? 'enum'
+            : (($x->decl->flags & A\ClassDecl::TRAIT) ? 'trait' : 'class'));
+        $table = [];
+        foreach ($c->consts as $n => $k) {
+            if ($k['decl'] === $c) {
+                $table[$n] = $k; // enum cases
+            }
+        }
+        foreach ($d->consts as $k) {
+            if ($k->final && $k->vis === A\Vis::PRIVATE) {
+                $this->error("Private constant {$d->name}::{$k->name} cannot be final as it is not visible to other classes", $k);
+            }
+            $table[$k->name] = ['decl' => $c, 'node' => $k, 'vis' => $k->vis];
+        }
+        $inherit = function (string $n, array $pk) use (&$table, $c, $d, $kind): void {
+            $ck = $table[$n] ?? null;
+            if ($ck === null) {
+                if ($pk['vis'] !== A\Vis::PRIVATE) {
+                    $table[$n] = $pk;
+                }
+                return;
+            }
+            if ($pk['decl'] !== $ck['decl'] && !empty($pk['node']->final)) {
+                $this->error("{$ck['decl']->name()}::$n cannot override final constant {$pk['decl']->name()}::$n", $d);
+            }
+            if ($ck['decl'] !== $pk['decl'] && $ck['decl'] !== $c) {
+                $this->error(ucfirst($kind($c)) . " {$d->name} inherits both {$ck['decl']->name()}::$n and {$pk['decl']->name()}::$n,"
+                    . ' which is ambiguous', $d);
+            }
+            if ($ck['vis'] > $pk['vis']) {
+                $this->error("Access level to {$d->name}::$n must be " . A\Vis::name($pk['vis']) . " (as in {$kind($pk['decl'])} "
+                    . "{$pk['decl']->name()})" . ($pk['vis'] === A\Vis::PUBLIC ? '' : ' or weaker'), $d);
+            }
+        };
+        if ($c->parent !== null) {
+            foreach ($c->parent->consts as $n => $pk) {
+                $inherit($n, $pk);
+            }
+        }
+        foreach ($d->interfaces as $iname) {
+            $i = $this->classes[strtolower($iname)] ?? null;
+            foreach ($i?->consts ?? [] as $n => $pk) {
+                $inherit($n, $pk);
+            }
+        }
+    }
+
+    /** the interfaces only some classes may implement: Throwable (zend_implement_throwable), UnitEnum and BackedEnum */
+    private function checkSpecialInterfaces(ClassInfo $c): void
+    {
+        $d = $c->decl;
+        $enum = ($d->flags & A\ClassDecl::ENUM) !== 0;
+        if (isset($c->allIfaces['throwable'])) {
+            $root = $c;
+            while ($root->parent !== null) {
+                $root = $root->parent;
+            }
+            if (!in_array($root->lc(), ['exception', 'error'], true)) {
+                $this->error(($enum ? "Enum {$d->name} cannot implement interface Throwable"
+                    : (($d->flags & A\ClassDecl::TRAIT) ? 'Trait' : 'Class') . " {$d->name} cannot implement interface Throwable, extend Exception or Error instead"), $d);
+            }
+        }
+        if (!$enum && isset($c->allIfaces['unitenum'])) {
+            $this->error("Non-enum class {$d->name} cannot implement interface UnitEnum", $d);
+        }
+        if ($enum && $d->enumType === null && isset($c->allIfaces['backedenum'])) {
+            $this->error("Non-backed enum {$d->name} cannot implement interface BackedEnum", $d);
+        }
+    }
+
+    /* ======================= magic methods ======================= */
+
+    /**
+     * zend_check_magic_method_implementation(): the signature rules of the magic methods a class declares, checked when
+     * the method is compiled (compile errors; a magic method that is not public is a compile-time warning, and a
+     * nullable __debugInfo() return type a deprecation: both go to $found as [fileIdx, line, level, message]).
+     */
+    private function checkMagicMethods(A\ClassDecl $d, array &$found): void
+    {
+        $cn = str_contains($d->name, "\0") ? strstr($d->name, "\0", true) : $d->name;
+        foreach ($d->methods as $m) {
+            $lc = strtolower($m->name);
+            if ($m->hookProp !== null || !str_starts_with($lc, '__')) {
+                continue;
+            }
+            $name = "$cn::{$m->name}";
+            $args = function (int $n) use ($m, $name): void {
+                $num = count(array_filter($m->params, fn ($p) => !$p->variadic));
+                if ($num !== $n) {
+                    $this->error("Method $name() " . match ($n) {
+                        0 => 'cannot take arguments', 1 => 'must take exactly 1 argument', default => "must take exactly $n arguments",
+                    }, $m);
+                }
+                foreach ($m->params as $p) {
+                    if ($p->byRef) {
+                        $this->error("Method $name() cannot take arguments by reference", $m);
+                    }
+                }
+            };
+            $nonStatic = function () use ($m, $name): void {
+                if ($m->static) {
+                    $this->error("Method $name() cannot be static", $m);
+                }
+            };
+            $static = function () use ($m, $name): void {
+                if (!$m->static) {
+                    $this->error("Method $name() must be static", $m);
+                }
+            };
+            $public = function () use ($m, $name, &$found): void {
+                if ($m->vis !== A\Vis::PUBLIC) {
+                    $found[] = [$m->fileIdx, $m->line, 2, "The magic method $name() must have public visibility"];
+                }
+            };
+            $argType = function (int $i, string $want) use ($m, $name): void {
+                $t = $m->params[$i]->type ?? null;
+                if ($t !== null && !array_intersect(self::magicTypeParts($t), [$want, 'mixed'])) {
+                    $this->error("$name(): Parameter #" . ($i + 1) . " (\${$m->params[$i]->name}) must be of type $want when declared", $m);
+                }
+            };
+            $retType = function (array $allowed, string $shown) use ($m, $name): void {
+                if ($allowed === ['void'] && isset($m->attrs['nodiscard'])) {
+                    $this->error("Method $name cannot be #[\\NoDiscard]", $m);
+                }
+                if ($m->returnType === null) {
+                    return;
+                }
+                $parts = self::magicTypeParts($m->returnType);
+                if (in_array('never', $parts, true)) {
+                    return;
+                }
+                $scalar = ['null', 'bool', 'true', 'false', 'int', 'float', 'string', 'array', 'object', 'void', 'mixed', 'iterable', 'callable'];
+                $complex = false;
+                foreach ($parts as $p) {
+                    if ($p === 'iterable') { // array|Traversable
+                        $complex = true;
+                        $p = 'array';
+                    } elseif (!in_array($p, $scalar, true)) {
+                        $complex = true; // a class type (static and self included)
+                        continue;
+                    }
+                    $ok = in_array($p, $allowed, true) || (($p === 'true' || $p === 'false') && in_array('bool', $allowed, true));
+                    if (!$ok) {
+                        $this->error("$name(): Return type must be $shown when declared", $m);
+                    }
+                }
+                if ($complex && $allowed !== ['object']) {
+                    $this->error("$name(): Return type must be $shown when declared", $m);
+                }
+            };
+            $noReturnType = function () use ($m, $name): void {
+                if ($m->returnType !== null) {
+                    $this->error("Method $name() cannot declare a return type", $m);
+                }
+                if (isset($m->attrs['nodiscard'])) {
+                    $this->error("Method $name cannot be #[\\NoDiscard]", $m);
+                }
+            };
+            switch ($lc) {
+                case '__construct':
+                    $nonStatic();
+                    $noReturnType();
+                    break;
+                case '__destruct':
+                    $args(0);
+                    $nonStatic();
+                    $noReturnType();
+                    break;
+                case '__clone':
+                    $args(0);
+                    $nonStatic();
+                    $retType(['void'], 'void');
+                    break;
+                case '__get':
+                    $args(1);
+                    $nonStatic();
+                    $public();
+                    $argType(0, 'string');
+                    break;
+                case '__set':
+                case '__unset':
+                case '__isset':
+                    $args($lc === '__set' ? 2 : 1);
+                    $nonStatic();
+                    $public();
+                    $argType(0, 'string');
+                    $lc === '__isset' ? $retType(['bool'], 'bool') : $retType(['void'], 'void');
+                    break;
+                case '__call':
+                case '__callstatic':
+                    $args(2);
+                    $lc === '__call' ? $nonStatic() : $static();
+                    $public();
+                    $argType(0, 'string');
+                    $argType(1, 'array');
+                    break;
+                case '__tostring':
+                    $args(0);
+                    $nonStatic();
+                    $public();
+                    $retType(['string'], 'string');
+                    break;
+                case '__debuginfo':
+                    $args(0);
+                    $nonStatic();
+                    $public();
+                    $retType(['array', 'null'], '?array');
+                    if ($m->returnType !== null && in_array('null', self::magicTypeParts($m->returnType), true)) {
+                        $found[] = [$m->fileIdx, $m->line, 8192, "Returning null from $cn::__debugInfo() is deprecated, make the return type"
+                            . ' non-nullable and return an empty array instead'];
+                    }
+                    break;
+                case '__serialize':
+                case '__sleep':
+                    $args(0);
+                    $nonStatic();
+                    $public();
+                    $retType(['array'], 'array');
+                    break;
+                case '__unserialize':
+                    $args(1);
+                    $nonStatic();
+                    $public();
+                    $argType(0, 'array');
+                    $retType(['void'], 'void');
+                    break;
+                case '__set_state':
+                    $args(1);
+                    $static();
+                    $public();
+                    $argType(0, 'array');
+                    $retType(['object'], 'object');
+                    break;
+                case '__invoke':
+                    $nonStatic();
+                    $public();
+                    break;
+                case '__wakeup':
+                    $args(0);
+                    $nonStatic();
+                    $public();
+                    $retType(['void'], 'void');
+                    break;
+            }
+        }
+    }
+
+    /** the parts of a type declaration, lowercase, without the leading ? (which adds null) */
+    private static function magicTypeParts(string $t): array
+    {
+        $t = strtolower(trim($t));
+        $parts = [];
+        if (str_starts_with($t, '?')) {
+            $parts[] = 'null';
+            $t = substr($t, 1);
+        }
+        foreach (preg_split('/[|&()]/', $t) as $p) {
+            if (($p = ltrim(trim($p), '\\')) !== '') {
+                $parts[] = $p;
+            }
+        }
+        return $parts;
+    }
+
     /* ======================= enums ======================= */
 
     private function prepareEnum(ClassInfo $c): void
@@ -2207,7 +2502,13 @@ trait ClassGen
             $c->consts[$cname] = ['decl' => $c, 'node' => $node, 'vis' => A\Vis::PUBLIC, 'case' => [$cname, $cval],
                 'getter' => 'cc_' . self::mangle($d->name) . '_' . self::mangle($cname)];
         }
-        // automatic static methods
+        // automatic static methods (zend_enum_register_funcs(): an own method of that name is a redeclaration)
+        foreach ($d->methods as $md) {
+            $lcm = strtolower($md->name);
+            if ($lcm === 'cases' || ($d->enumType !== null && ($lcm === 'from' || $lcm === 'tryfrom'))) {
+                $this->error("Cannot redeclare {$d->name}::$lcm()", $md);
+            }
+        }
         $mk = function (string $mname, array $params) use ($c, $d): void {
             $md = new A\MethodDecl($mname, $params, [], A\Vis::PUBLIC, true, false, false);
             $c->methods[strtolower($mname)] = ['name' => $mname, 'vis' => A\Vis::PUBLIC, 'decl' => $c, 'static' => true,

@@ -235,6 +235,7 @@ final class ClassConst extends Node
 {
     /** attributes phpn acts on (#[\Deprecated]): name => Arg[] */
     public array $attrs = [];
+    public bool $final = false;
 
     public function __construct(public string $name, public Expr $value, public int $vis = Vis::PUBLIC) {}
 }

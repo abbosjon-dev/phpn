@@ -591,6 +591,15 @@ final class CodeGen
                 return;
             }
             if ($node instanceof A\ClassDecl) {
+                if (!str_contains($node->name, '@') && ($m = self::reservedNameDeprecation(substr(strrchr('\\' . $node->name, '\\'), 1), match (true) {
+                    ($node->flags & A\ClassDecl::ENUM) !== 0 => 'an enum name',
+                    ($node->flags & A\ClassDecl::INTERFACE) !== 0 => 'an interface name',
+                    ($node->flags & A\ClassDecl::TRAIT) !== 0 => 'a trait name',
+                    default => 'a class name',
+                })) !== null) {
+                    $found[] = [$node->fileIdx, $node->line, 8192, $m];
+                }
+                $this->checkMagicMethods($node, $found);
                 $cls[] = $node->name;
                 foreach (get_object_vars($node) as $k => $v) {
                     if ($k !== 'line' && (is_array($v) || $v instanceof A\Node)) {
@@ -599,6 +608,10 @@ final class CodeGen
                 }
                 array_pop($cls);
                 return;
+            }
+            if ($node instanceof A\FunctionDecl
+                && in_array(strtolower($short = substr(strrchr('\\' . $node->name, '\\'), 1)), ['readonly', 'let', 'is'], true)) {
+                $found[] = [$node->fileIdx, $node->line, 8192, "Calling a function \"$short\" is deprecated since 8.6"];
             }
             if ($node instanceof A\FunctionDecl || $node instanceof A\MethodDecl || $node instanceof A\Closure) {
                 $inFinally = false; // a function of its own
@@ -620,6 +633,21 @@ final class CodeGen
                         && !in_array('null', array_map('strtolower', preg_split('/[|&()]/', $t)), true) && strtolower($t) !== 'mixed') {
                         $found[] = [$p->fileIdx, $p->line ?: $node->line, 8192, "$fname(): Implicitly marking parameter \${$p->name}"
                             . ' as nullable is deprecated, the explicit nullable type must be used instead'];
+                    }
+                }
+            }
+            if ($node instanceof A\Foreach_) {
+                // foreach ($a as $this), as $this => ..., as [$this]: zend_compile_foreach()
+                $targets = [$node->keyVar, $node->valueVar];
+                while ($targets) {
+                    $t = array_pop($targets);
+                    if ($t instanceof A\Variable && $t->name === 'this') {
+                        $this->error('Cannot re-assign $this', $node);
+                    }
+                    if ($t instanceof A\ArrayLit) {
+                        foreach ($t->items as $it) {
+                            $targets[] = $it?->value;
+                        }
                     }
                 }
             }
@@ -649,6 +677,28 @@ final class CodeGen
         \Phpn\Lexer::$deprecations = [];
         usort($found, fn ($a, $b) => [$a[0], $a[1]] <=> [$b[0], $b[1]]);
         return array_map(fn ($d) => 'phpn_line = ' . self::loc($d[0], $d[1]) . "; phpn_error({$d[2]}, " . $this->cStr($d[3]) . ');', $found);
+    }
+
+    /** zend_register_constant(): a constant named "_", "let" or "is" (also in a namespace) is deprecated (8.6) */
+    public static function constNameDeprecation(string $name): ?string
+    {
+        foreach (['_', 'let', 'is'] as $w) {
+            if (($w === '_' ? $name === $w : strcasecmp($name, $w) === 0) || str_ends_with($name, '\\' . $w)) {
+                return "Calling a constant \"$w\" is deprecated since 8.6";
+            }
+        }
+        return null;
+    }
+
+    /** zend_assert_valid_class_name(): "_" (8.4), "let" and "is" (8.6) as the unqualified name of a class */
+    public static function reservedNameDeprecation(string $short, string $type): ?string
+    {
+        return match (true) {
+            $short === '_' => "Using \"_\" as $type is deprecated since 8.4",
+            strcasecmp($short, 'let') === 0 => "Using \"let\" as $type is deprecated since 8.6",
+            strcasecmp($short, 'is') === 0 => "Using \"is\" as $type is deprecated since 8.6",
+            default => null,
+        };
     }
 
     private function error(string $msg, ?A\Node $node = null, string $hint = ''): never
@@ -1444,6 +1494,7 @@ final class CodeGen
     private function bindStatic(string $name, string $fnKey, bool $boxed = false): array
     {
         $c = 's_' . self::mangle($fnKey) . '_' . self::mangle($name);
+        $this->fnStatics[$fnKey][$name] = $c;
         $this->staticDecls[$c] = "static Value $c;\nstatic bool {$c}_init;";
         $this->gcRoots[] = $c;
         if ($boxed) {
@@ -1630,6 +1681,7 @@ final class CodeGen
         $this->scope = new Scope('func', $lc);
         $w = 'fw_' . self::mangle($lc);
         $this->fnParams[$w] = [$fn->name, $fn->params];
+        $this->fnKeyOf[$w] = $lc;
         $wsig = "static Value $w(PClosure *self_, int argc, Value *argv)";
         $this->protos[] = "$wsig;";
         $this->defs[] = "$wsig {\n    (void)self_;\n    return $cname(argc, argv);\n}\n";
@@ -1722,6 +1774,7 @@ final class CodeGen
         $this->scope = new Scope('func', $lc);
         $w = 'fw_' . self::mangle($lc);
         $this->fnParams[$w] = [$fn->name, $fn->params];
+        $this->fnKeyOf[$w] = $lc;
         $wsig = "static Value $w(PClosure *self_, int argc, Value *argv)";
         $this->protos[] = "$wsig;";
         [$checks, $args] = $this->dynamicParams($fn->name, $fn->params, true);
@@ -2302,6 +2355,9 @@ final class CodeGen
                 return;
             case $s instanceof A\ConstDecl:
                 foreach ($s->consts as [$name, $e]) {
+                    if (($dep = self::constNameDeprecation($name)) !== null && !$this->isLibFile($s->fileIdx)) {
+                        $this->emit('phpn_error(8192, ' . $this->cStr($dep) . ');');
+                    }
                     $this->emit($this->userConsts[$name] . ' = ' . $this->copyExpr($e) . ';');
                 }
                 return;
@@ -2777,6 +2833,7 @@ final class CodeGen
             if ($this->builtinMeta($bn) !== null) {
                 $this->byNameWrapped[$bn] = true;
                 $this->protos[] = "static Value fa_$bn(PClosure *, int, Value *);";
+                $this->fccBuiltins[$bn] = true;
                 return "phpn_closure_new(fa_$bn, " . $this->cStr($bn) . ', 0, NULL)';
             }
             if (isset(Builtins::REF_FUNCS[$bn])) {
@@ -3871,9 +3928,12 @@ final class CodeGen
         // the storage may be a reference bound to a typed property (a boxed variable, a property, an element)
         $checked = !($a->target instanceof A\Variable) || ($this->scope->vars[$a->target->name]['boxed'] ?? false);
         $strict = $this->isStrict($a) ? 'true' : 'false';
+        // a property __get gives: the new value goes to __set (phpn_rw_end())
+        $end = fn (string $res) => $a->target instanceof A\PropFetch && $this->thisSlot($a->target, true) === null
+            ? "Value {$p}_r = $res; phpn_rw_end($p); {$p}_r;" : "$res;";
         if ($a->op === '.') {
             if ($checked) {
-                return "({ Value $r = $rhs; Value *$p = " . $ptr() . "; phpn_rconcat_assign($p, $r, $strict); })";
+                return "({ Value $r = $rhs; Value *$p = " . $ptr() . '; ' . $end("phpn_rconcat_assign($p, $r, $strict)") . ' })';
             }
             if ($a->target instanceof A\Variable) {
                 return 'phpn_concat_assign(' . $this->var($a->target->name, 'ptr') . ", $rhs)";
@@ -3886,9 +3946,9 @@ final class CodeGen
         }
         $info = $this->typedPropInfoC($a->target);
         if ($info !== null) { // a typed property checks the result
-            return "({ Value $r = $rhs; Value *$p = " . $ptr() . "; *$p = phpn_pchk($p, $fn(*$p, $r), $strict, $info); })";
+            return "({ Value $r = $rhs; Value *$p = " . $ptr() . '; ' . $end("(*$p = phpn_pchk($p, $fn(*$p, $r), $strict, $info))") . ' })';
         }
-        return "({ Value $r = $rhs; Value *$p = " . $ptr() . "; *$p = phpn_rchk($p, $fn(*$p, $r), $strict); })";
+        return "({ Value $r = $rhs; Value *$p = " . $ptr() . '; ' . $end("(*$p = phpn_rchk($p, $fn(*$p, $r), $strict))") . ' })';
     }
 
     /**
@@ -3925,16 +3985,19 @@ final class CodeGen
         $op = $e->inc ? 1 : 2;
         $strict = $this->isStrict($e) ? 'true' : 'false';
         $info = $this->typedPropInfoC($e->target); // the typed property itself (phpn_pchk_op)
+        // a property __get gives: the new value goes to __set (phpn_rw_end())
+        $end = $e->target instanceof A\PropFetch && $this->thisSlot($e->target, true) === null ? " phpn_rw_end($p);" : '';
         if ($info !== null) {
             $t = $this->tmp();
-            return "({ Value *$p = $ptr; Value $t = *$p; *$p = phpn_pchk_op($p, $t, $fn($t), $strict, $op, $info); "
+            return "({ Value *$p = $ptr; Value $t = *$p; *$p = phpn_pchk_op($p, $t, $fn($t), $strict, $op, $info);$end "
                 . ($e->prefix ? "*$p" : $t) . '; })';
         }
         if ($e->prefix) {
-            return "({ Value *$p = $ptr; *$p = phpn_rchk_op($p, $fn(*$p), $strict, $op); })";
+            return $end === '' ? "({ Value *$p = $ptr; *$p = phpn_rchk_op($p, $fn(*$p), $strict, $op); })"
+                : "({ Value *$p = $ptr; Value {$p}_r = *$p = phpn_rchk_op($p, $fn(*$p), $strict, $op);$end {$p}_r; })";
         }
         $t = $this->tmp();
-        return "({ Value *$p = $ptr; Value $t = *$p; *$p = phpn_rchk_op($p, $fn($t), $strict, $op); $t; })";
+        return "({ Value *$p = $ptr; Value $t = *$p; *$p = phpn_rchk_op($p, $fn($t), $strict, $op);$end $t; })";
     }
 
     private function constFetch(A\ConstFetch $e): string
@@ -3978,14 +4041,16 @@ final class CodeGen
         if ($lc === 'define') {
             $v = $this->tmp();
             $val = $this->copyExpr($e->args[1]->value);
+            $dep = $lit !== null && ($m = self::constNameDeprecation($lit)) !== null && !$this->isLibFile($e->fileIdx)
+                ? 'phpn_error(8192, ' . $this->cStr($m) . '); ' : '';
             if ($lit !== null && isset($this->userConsts[$lit])) {
                 $c = $this->userConsts[$lit];
                 $reg = '';
-                return "({ Value $v = $val; bool {$v}_ok = $c.t == T_UNDEF; if ({$v}_ok) { $c = $v;$reg } else phpn_warn(\"Constant %s already defined, this will be an error in PHP 9\", "
+                return "({ Value $v = $val; {$dep}bool {$v}_ok = $c.t == T_UNDEF; if ({$v}_ok) { $c = $v;$reg } else phpn_warn(\"Constant %s already defined, this will be an error in PHP 9\", "
                     . $this->cStr($lit) . "); phpn_bool({$v}_ok); })";
             }
             if ($lit !== null) { // a built-in constant
-                return "({ Value $v = $val; (void)$v; phpn_warn(\"Constant %s already defined, this will be an error in PHP 9\", " . $this->cStr($lit) . '); phpn_bool(false); })';
+                return "({ Value $v = $val; (void)$v; {$dep}phpn_warn(\"Constant %s already defined, this will be an error in PHP 9\", " . $this->cStr($lit) . '); phpn_bool(false); })';
             }
             return 'phpn_const_dyn_define(' . $this->expr($arg0) . ", $val, true)";
         }
@@ -4018,13 +4083,23 @@ final class CodeGen
     /** @var array<string, array{0: string, 1: A\Param[]}> C function => [display name, parameters] (ReflectionFunction) */
     private array $fnParams = [];
     private bool $usesFnParams = false;
+    /** the program dumps values (var_dump(), print_r(), var_export()): the table also has what a Closure shows */
+    private bool $dumpsClosures = false;
+    /** @var array<string, string> C function of a function or closure (fw_*, cl_*) => its key for bindStatic() */
+    private array $fnKeyOf = [];
+    /** @var array<string, array<string, string>> bindStatic() key => static variable => its C storage */
+    private array $fnStatics = [];
+    /** @var array<string, true> built-in functions made into closures (strlen(...)): their fa_* wrappers get a row */
+    private array $fccBuiltins = [];
+    /** @var array<string, array{string, int}> closure C function => [file, line] where it is declared */
+    private array $fnWhere = [];
     /** @var array<string, list<string>> closure C function => captured variables ("&x" by reference), for getClosureUsedVariables() */
     private array $fnUses = [];
 
     private function genFnInfos(): void
     {
         $rows = [];
-        if ($this->usesFnParams) {
+        if ($this->usesFnParams || $this->dumpsClosures) {
             // only functions that were emitted (not those of stubbed package methods or of a discarded attempt)
             $defined = [];
             foreach ($this->defs as $d) {
@@ -4051,7 +4126,41 @@ final class CodeGen
                     $u = "fnu_$cfn";
                     $this->defs[] = "static const char *const {$u}[] = {" . implode(', ', array_map(fn ($n) => $this->cStr($n), $uses)) . '};';
                 }
-                $rows[] = "    {(PCallFn)$cfn, " . $this->cStr($name) . ", $t, " . count($params) . ", $u, " . count($uses) . '},';
+                $extra = '';
+                if ($this->dumpsClosures) {
+                    [$file, $line] = $this->fnWhere[$cfn] ?? [null, 0];
+                    $sv = $this->fnStatics[$this->fnKeyOf[$cfn] ?? ''] ?? [];
+                    $sn = $ss = 'NULL';
+                    if ($sv) {
+                        $sn = "fns_$cfn";
+                        $ss = "fnsv_$cfn";
+                        $this->defs[] = "static const char *const {$sn}[] = {" . implode(', ', array_map(fn ($n) => $this->cStr((string)$n), array_keys($sv))) . '};';
+                        $this->defs[] = "static Value *const {$ss}[] = {" . implode(', ', array_map(fn ($c) => "&$c", $sv)) . '};';
+                    }
+                    $extra = ', ' . ($file !== null ? $this->cStr($file) : 'NULL') . ", $line, $sn, $ss, " . count($sv);
+                }
+                $rows[] = "    {(PCallFn)$cfn, " . $this->cStr($name) . ", $t, " . count($params) . ", $u, " . count($uses) . "$extra},";
+            }
+        }
+        if ($this->dumpsClosures) {
+            // strlen(...): the parameters PHP declares (from the reflection of the PHP that runs the compiler)
+            foreach (array_keys($this->fccBuiltins) as $bn) {
+                try {
+                    $rf = new \ReflectionFunction($bn);
+                } catch (\ReflectionException) {
+                    continue;
+                }
+                $cells = [];
+                foreach ($rf->getParameters() as $rp) {
+                    $cells[] = '{' . $this->cStr($rp->getName()) . ', ' . (($rp->isOptional() ? 1 : 0) | ($rp->isVariadic() ? 2 : 0)
+                        | ($rp->isPassedByReference() ? 4 : 0)) . ', NULL}';
+                }
+                $t = 'NULL';
+                if ($cells) {
+                    $t = "fnp_fa_$bn";
+                    $this->defs[] = "static const PParamInfo {$t}[] = {" . implode(', ', $cells) . '};';
+                }
+                $rows[] = "    {(PCallFn)fa_$bn, " . $this->cStr($bn) . ", $t, " . count($cells) . ', NULL, 0},';
             }
         }
         $this->defs[] = "const PUserFnInfo phpn_fn_infos[] = {\n" . implode("\n", $rows) . ($rows ? "\n" : "    {NULL, NULL, NULL, 0, NULL, 0}\n") . "};\n"
@@ -4418,6 +4527,9 @@ final class CodeGen
         if ($name === '__fn_params' || $name === '__closure_uses') {
             $this->usesFnParams = true;
         }
+        if (in_array($name, ['var_dump', 'print_r', 'var_export'], true) && !$this->isLibFile($e->fileIdx)) {
+            $this->dumpsClosures = true; // a Closure shows its name, file, line, variables and parameters
+        }
         $countPos = ['preg_replace' => 4, 'preg_replace_callback' => 4, 'preg_replace_callback_array' => 3][$name] ?? null;
         // (a null $count is its default, filled in for a later named argument such as flags:)
         if ($countPos !== null && isset($e->args[$countPos]) && !$e->args[$countPos]->unpack
@@ -4645,6 +4757,8 @@ final class CodeGen
         $where = $this->scope->closureName ?? $this->scope->where ?? ($this->files[$c->fileIdx] ?? $this->file);
         $clName = '{closure:' . $where . ':' . $c->line . '}';
         $this->fnParams[$cname] = [$clName, $c->params];
+        $this->fnKeyOf[$cname] = "closure$id";
+        $this->fnWhere[$cname] = [(string)($this->files[$c->fileIdx] ?? $this->file), $c->line];
         $captures = $this->closureCaptures($c);
         $paramNames = array_map(fn (A\Param $p) => $p->name, $c->params);
         if ($c->isArrow) {

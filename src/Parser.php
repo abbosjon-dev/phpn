@@ -389,7 +389,7 @@ final class Parser
 
         if ($tok->type === 'ident') {
             $kw = strtolower($tok->value);
-            if ($this->isOp(':', 1) && !in_array($kw, ['default', 'else', 'case'], true)) {
+            if ($this->isOp(':', 1) && !Token::isKeyword($kw)) {
                 // label for goto
                 $this->p += 2;
                 return $this->at(new A\Label($tok->value), $line);
@@ -398,7 +398,7 @@ final class Parser
                 case 'goto':
                     $this->p++;
                     $label = $this->next();
-                    if ($label->type !== 'ident') {
+                    if ($label->type !== 'ident' || Token::isKeyword($label->value)) {
                         $this->error("syntax error, unexpected {$label->describe()}, expecting identifier");
                     }
                     $this->endStatement();
@@ -498,6 +498,9 @@ final class Parser
                     $this->p++;
                     $consts = [];
                     do {
+                        if ($this->peek()->type === 'ident' && Token::isKeyword($this->peek()->value)) {
+                            $this->error("syntax error, unexpected {$this->peek()->describe()}, expecting identifier");
+                        }
                         $name = $this->expectIdent();
                         $this->expectOp('=');
                         $consts[] = [$name, $this->parseExpr()];
@@ -750,6 +753,9 @@ final class Parser
     {
         $line = $this->next()->line;
         $byRef = $this->acceptOp('&');
+        if ($this->peek()->type === 'ident' && Token::isKeyword($this->peek()->value) && strtolower($this->peek()->value) !== 'readonly') {
+            $this->error("syntax error, unexpected {$this->peek()->describe()}, expecting \"(\"");
+        }
         $name = $this->expectIdent();
         $params = $this->parseParams();
         $ret = $this->parseOptionalReturnType();
@@ -1739,6 +1745,7 @@ final class Parser
                     $this->expectOp('=');
                     $cc = $this->at(new A\ClassConst($cname, $this->parseExpr(), $vis), $mline);
                     $cc->attrs = $cattrs;
+                    $cc->final = in_array('final', $mods, true);
                     $consts[] = $cc;
                 } while ($this->acceptOp(','));
                 $this->endStatement();
@@ -2075,9 +2082,10 @@ final class Parser
                         $k = strtolower($this->next()->value);
                     }
                     $sub = $this->expectIdent();
-                    $alias = $this->acceptKw('as') ? $this->expectIdent() : null;
+                    $alias = $this->acceptKw('as') ? $this->useAlias() : null;
                     $full = $name . '\\' . $sub;
                     $items[] = [$full, $alias ?? self::lastSegment($full), $k];
+                    $this->useNameDeprecation(end($items), $line);
                     if (!$this->acceptOp(',')) {
                         break;
                     }
@@ -2085,11 +2093,38 @@ final class Parser
                 $this->expectOp('}');
                 continue;
             }
-            $alias = $this->acceptKw('as') ? $this->expectIdent() : null;
+            $alias = $this->acceptKw('as') ? $this->useAlias() : null;
             $items[] = [$name, $alias ?? self::lastSegment($name), $kind];
+            $this->useNameDeprecation(end($items), $line);
         } while ($this->acceptOp(','));
         $this->endStatement();
         return $this->at(new A\Use_($items), $line);
+    }
+
+    /** the alias after `use X as`: an identifier (readonly is a keyword there, as in PHP's grammar) */
+    private function useAlias(): string
+    {
+        if ($this->isKw('readonly')) {
+            $this->error('syntax error, unexpected token "readonly", expecting identifier');
+        }
+        return $this->expectIdent();
+    }
+
+    /** `use ... as _ / let / is`: the deprecation PHP reports while it compiles the use statement */
+    private function useNameDeprecation(array $item, int $line): void
+    {
+        [, $alias, $kind] = $item;
+        if ($alias !== '_' && strcasecmp($alias, 'let') !== 0 && strcasecmp($alias, 'is') !== 0) {
+            return;
+        }
+        $msg = match ($kind) {
+            'class' => "Using \"$alias\" as a class name is deprecated",
+            'const' => "Using \"$alias\" as a constant name is deprecated since 8.6",
+            default => $alias === '_' ? null : "Using \"$alias\" as a function name is deprecated since 8.6",
+        };
+        if ($msg !== null) {
+            Lexer::$deprecations[] = [$this->file, $line, $msg];
+        }
     }
 
     private static function lastSegment(string $name): string

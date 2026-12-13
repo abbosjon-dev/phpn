@@ -154,6 +154,7 @@ PHPN_BUILTIN(class_alias) {
     const char *a = an.s->data;
     size_t alen = an.len;
     if (alen && *a == '\\') { a++; alen--; }
+    phpn_reserved_name_deprecation(a, alen, "a class alias");
     if (class_find(a, alen)) {
         phpn_warn("Cannot redeclare class %.*s", (int)alen, a);
         return phpn_bool(false);
@@ -647,6 +648,8 @@ Value phpn_lazy_target(Value obj, const char *name, uint32_t len, PClass *scope,
     do { if ((obj).t == T_OBJECT && __builtin_expect((obj).o->lazy != 0, 0)) (obj) = phpn_lazy_target(obj, name, len, scope, kind); } while (0)
 
 static Value non_object_read(Value obj, const char *name, uint32_t len, bool quiet) {
+    /* a Closure is an object without properties */
+    if (obj.t == T_CLOSURE) { if (!quiet) phpn_warn("Undefined property: Closure::$%.*s", (int)len, name); return PHPN_NULL; }
     if (!quiet) phpn_warn("Attempt to read property \"%.*s\" on %s", (int)len, name, phpn_value_name(obj));
     return PHPN_NULL;
 }
@@ -771,6 +774,7 @@ static bool check_write(PObj *o, int slot, PClass *scope, bool direct) {
 }
 
 static Value *prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, bool direct) {
+    if (obj.t == T_CLOSURE) phpn_throwf(&cls_Error, "Cannot create dynamic property Closure::$%.*s", (int)len, name);
     if (obj.t != T_OBJECT) phpn_throwf(&cls_Error, "Attempt to assign property \"%.*s\" on %s", (int)len, name, phpn_value_name(obj));
     PObj *o = obj.o;
     int slot = lookup_slot(o, name, len, cache, scope);
@@ -872,12 +876,41 @@ Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache,
 /* $o->p += 1, $o->p++, $o->p .= 's': a read, then a direct write (hooked properties are compiled as get + assign) */
 const PPropInfo *phpn_rw_prop;
 
+Value *phpn_rw_magic_slot;
+static struct { Value obj; Value name; PClass *scope; Value v; } rw_magic; /* a GC root */
+
+void phpn_prop_rw_flush(void) {
+    Value obj = rw_magic.obj, name = rw_magic.name, v = *phpn_rw_magic_slot;
+    PClass *scope = rw_magic.scope;
+    phpn_rw_magic_slot = NULL;
+    rw_magic.obj = rw_magic.name = PHPN_NULL; /* v stays: the expression's result is read from it */
+    phpn_prop_assign_slow(obj, name.s->data, name.len, NULL, scope, v);
+}
+
 Value *phpn_prop_rw_slow(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
     LAZY_FIX(obj, name, len, scope, 0);
     phpn_rw_prop = NULL;
     if (obj.t == T_OBJECT) {
         int denied, slot;
         if (!phpn_pc_get(cache, obj.o->cls, &slot)) slot = find_prop(obj.o->cls, name, len, scope, &denied);
+        /* zend_std_get_property_ptr_ptr(): with __get, a property that is missing, unset or inaccessible is read with
+           __get and written back with __set (zend_assign_op_overloaded_property()) */
+        if (magic_of(obj.o->cls, 0, "__get")
+            && (slot == -2 || (slot == -1 && !(obj.o->dyn && phpn_arr_lookup_cstr(obj.o->dyn, name, len)))
+                || (slot >= 0 && obj.o->props[slot].t == T_UNDEF && !obj.o->cls->props[slot].type
+                    && !(obj.o->cls->props[slot].pflags & PF_HOOKED)))) {
+            Value r;
+            if (call_magic(obj.o, "__get", 0, name, len, 1, NULL, &r)) {
+                static bool rooted;
+                if (!rooted) { phpn_gc_add_root(&rw_magic, sizeof rw_magic); rooted = true; }
+                rw_magic.obj = obj;
+                rw_magic.name = phpn_str(name, len);
+                rw_magic.scope = scope;
+                rw_magic.v = phpn_deref(r);
+                phpn_rw_magic_slot = &rw_magic.v;
+                return phpn_rw_magic_slot;
+            }
+        }
         if (slot >= 0) phpn_rw_prop = &obj.o->cls->props[slot];
         if (slot >= 0 && obj.o->props[slot].t == T_UNDEF && obj.o->cls->props[slot].type && !(obj.o->cls->props[slot].pflags & PF_HOOKED))
             phpn_throwf(&cls_Error, "Typed property %s::$%s must not be accessed before initialization",
@@ -1669,6 +1702,7 @@ void phpn_iter_begin(PIter *it, Value v, PClass *scope) {
             it->a = arr.a;
             return;
         }
+        if (v.t == T_CLOSURE) return; /* an object without properties: nothing to iterate */
         if (v.t == T_NULL) phpn_warn("foreach() argument must be of type array|object, null given");
         else phpn_warn("foreach() argument must be of type array|object, %s given", phpn_value_name(v));
         return;

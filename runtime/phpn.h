@@ -78,6 +78,7 @@ struct PClosure {
     PClass *scope;   /* class for visibility checks */
     PClass *called;  /* for static:: */
     int n;
+    uint32_t id;     /* its object id (a Closure is an object in PHP) */
     Value cap[];
 };
 
@@ -661,7 +662,12 @@ extern const char *const phpn_func_pruned;
 /* parameters of user functions and closures, for ReflectionFunction (empty unless the program uses it) */
 #define PARAM_BYREF 4
 /* uses: a closure's captured variables in the order of PClosure.cap, "&name" for use (&$name) */
-typedef struct { PCallFn fn; const char *name; const PParamInfo *params; int n_params; const char *const *uses; int n_uses; } PUserFnInfo;
+/* file, line, statics: what var_dump() shows of a closure (filled in only when the program dumps values); statics are
+   the static variables of its body (names and storage; the storage of one used by reference holds a T_REF) */
+typedef struct { PCallFn fn; const char *name; const PParamInfo *params; int n_params; const char *const *uses; int n_uses;
+                 const char *file; int line; const char *const *statics; Value *const *static_slots; int n_statics; } PUserFnInfo;
+/* what var_dump() and print_r() show of a closure: name, file, line, static, this, parameter (or function, ...) */
+PArr *phpn_closure_debug_info(Value cl);
 extern const PUserFnInfo phpn_fn_infos[];
 extern const int phpn_fn_infos_len;
 
@@ -1001,6 +1007,7 @@ Value phpn_const_dyn_get(Value name);
 Value phpn_const_dyn_get2(Value name, Value fallback);
 bool phpn_const_dyn_defined(Value name);
 Value phpn_const_dyn_define(Value name, Value v, bool warn);
+void phpn_reserved_name_deprecation(const char *s, size_t n, const char *class_type);
 
 /* copy-on-write */
 static inline Value phpn_copy(Value v) { if (v.t == T_ARRAY) v.a->rc++; return v; }
@@ -1044,6 +1051,11 @@ static inline Value phpn_prop_assign(Value obj, const char *name, uint32_t len, 
     }
     return phpn_prop_assign_slow(obj, name, len, cache, scope, v);
 }
+/* $o->p op= v / $o->p++ where __get gives the value (a missing or inaccessible property): phpn_prop_rw() returns
+   phpn_rw_magic_slot holding what __get returned, and phpn_rw_end() then passes the new value to __set (or writes it) */
+extern Value *phpn_rw_magic_slot;
+void phpn_prop_rw_flush(void);
+static inline void phpn_rw_end(Value *p) { if (__builtin_expect(p == phpn_rw_magic_slot, 0)) phpn_prop_rw_flush(); }
 static inline Value *phpn_prop_rw(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
     int slot;
     if (cache && obj.t == T_OBJECT && obj.o->lazy == 0 && phpn_pc_get(cache, obj.o->cls, &slot)) {

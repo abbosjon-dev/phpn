@@ -946,6 +946,65 @@ PHPN_BUILTIN(__fn_params) {
     return PHPN_NULL;
 }
 
+static void cdi_set(PArr *a, const char *k, Value v) { phpn_arr_set(a, phpn_str_cstr(k), v); }
+
+/* the parameters PHP shows: "$name" / "&$name" => "<required>" / "<optional>" */
+static void cdi_params(PArr *a, const PParamInfo *ps, int n) {
+    if (n == 0) return;
+    int required = 0;
+    for (int i = 0; i < n; i++) if (!(ps[i].flags & (PARAM_OPTIONAL | PARAM_VARIADIC))) required = i + 1;
+    Value r = phpn_arr(n);
+    for (int i = 0; i < n; i++) {
+        char k[256];
+        snprintf(k, sizeof k, "%s$%s", (ps[i].flags & PARAM_BYREF) ? "&" : "", ps[i].name);
+        phpn_arr_set(r.a, phpn_str_cstr(k), phpn_str_cstr(i >= required ? "<optional>" : "<required>"));
+    }
+    cdi_set(a, "parameter", r);
+}
+
+PArr *phpn_closure_debug_info(Value cl) {
+    Value r = phpn_arr(4);
+    PClosure *c = cl.c;
+    if (c->fn == fcc_trampoline) { /* $obj->m(...), Foo::m(...), $f(...) */
+        Value cb = c->cap[0];
+        PCallable pc = phpn_resolve_callable(cb);
+        if (pc.self && pc.self != c) return phpn_closure_debug_info((Value){.t = T_CLOSURE, .c = pc.self});
+        if (pc.m) {
+            char b[512];
+            snprintf(b, sizeof b, "%s::%s", pc.m->decl ? pc.m->decl->name : "", pc.m->name);
+            cdi_set(r.a, "function", phpn_str_cstr(b));
+            if (!pc.m->is_static && pc.this_.t == T_OBJECT) cdi_set(r.a, "this", phpn_copy(pc.this_));
+            cdi_params(r.a, pc.m->params, pc.m->n_params);
+            return r.a;
+        }
+        if (cb.t == T_STRING) cdi_set(r.a, "function", phpn_copy(cb));
+        return r.a;
+    }
+    const PUserFnInfo *f = NULL;
+    for (int i = 0; i < phpn_fn_infos_len; i++) if (phpn_fn_infos[i].fn == c->fn) { f = &phpn_fn_infos[i]; break; }
+    const char *name = f ? f->name : c->name;
+    if (f && f->file && strncmp(name, "{closure", 8) == 0) {
+        cdi_set(r.a, "name", phpn_str_cstr(name));
+        cdi_set(r.a, "file", phpn_str_cstr(f->file));
+        cdi_set(r.a, "line", phpn_int(f->line));
+    } else cdi_set(r.a, strncmp(name, "{closure", 8) == 0 ? "name" : "function", phpn_str_cstr(name));
+    if (f && (f->n_uses || f->n_statics)) {
+        Value st = phpn_arr(f->n_uses + f->n_statics);
+        for (int k = 0; k < f->n_uses && k < c->n; k++) {
+            const char *n = f->uses[k];
+            Value val = c->cap[k];
+            if (n[0] == '&') { n++; val = *(Value *)(intptr_t)val.i; }
+            phpn_arr_set(st.a, phpn_str_cstr(n), phpn_copy(phpn_deref(val)));
+        }
+        for (int k = 0; k < f->n_statics; k++)
+            phpn_arr_set(st.a, phpn_str_cstr(f->statics[k]), phpn_copy(phpn_deref(*f->static_slots[k])));
+        cdi_set(r.a, "static", st);
+    }
+    if (c->this_.t == T_OBJECT) cdi_set(r.a, "this", phpn_copy(c->this_));
+    if (f) cdi_params(r.a, f->params, f->n_params);
+    return r.a;
+}
+
 /* __closure_uses($closure): the variables a closure captured (name => value), for getClosureUsedVariables() */
 PHPN_BUILTIN(__closure_uses) {
     (void)self_; (void)argc;
@@ -1127,11 +1186,31 @@ bool phpn_const_dyn_defined(Value name) {
     return const_find(name.s->data, name.len, &b) != NULL;
 }
 
+/* "_" (8.4 for classes), "let" and "is" (8.6) as a name, also as the last part of a namespaced one: PHP's deprecation
+ * when a constant is registered (class_type NULL) or a class name is checked (class_type "a class alias", ...) */
+void phpn_reserved_name_deprecation(const char *s, size_t n, const char *class_type) {
+    static const char *const words[] = {"_", "let", "is"};
+    for (int i = 0; i < 3; i++) {
+        const char *w = words[i];
+        size_t wl = strlen(w);
+        bool hit = (n == wl && (i == 0 ? memcmp(s, w, wl) == 0 : strncasecmp(s, w, wl) == 0))
+            || (n > wl && s[n - wl - 1] == '\\'
+                && (class_type ? strncasecmp(s + n - wl, w, wl) : memcmp(s + n - wl, w, wl)) == 0);
+        if (!hit) continue;
+        char msg[128];
+        if (class_type) snprintf(msg, sizeof msg, "Using \"%s\" as %s is deprecated since %s", w, class_type, i == 0 ? "8.4" : "8.6");
+        else snprintf(msg, sizeof msg, "Calling a constant \"%s\" is deprecated since 8.6", w);
+        phpn_error(8192, msg);
+        return;
+    }
+}
+
 Value phpn_const_dyn_define(Value name, Value v, bool warn) {
     name = phpn_to_str(name);
     const char *s = name.s->data;
     size_t n = name.len;
     if (n && s[0] == '\\') { s++; n--; }
+    phpn_reserved_name_deprecation(s, n, NULL);
     Value b;
     if (const_find(s, n, &b) || memmem(s, n, "::", 2)) {
         if (warn) phpn_warn("Constant %.*s already defined, this will be an error in PHP 9", (int)n, s);
@@ -2532,6 +2611,7 @@ Value phpn_closure_rebind(Value cl, Value newThis, Value newScope, bool hasScope
     PClosure *src = cl.c;
     PClosure *c = phpn_alloc(sizeof(PClosure) + sizeof(Value) * (size_t)src->n);
     memcpy(c, src, sizeof(PClosure) + sizeof(Value) * (size_t)src->n);
+    c->id = phpn_next_obj_id++; /* a new Closure object */
     phpn_next_obj_id++;
     if (newThis.t != T_NULL && newThis.t != T_OBJECT)
         phpn_throwf(&cls_TypeError, "Closure::bindTo(): Argument #1 ($newThis) must be of type ?object, %s given", phpn_value_name(newThis));
@@ -2557,7 +2637,7 @@ Value phpn_closure_this(PClosure *self) {
 
 Value phpn_closure_new(PCallFn fn, const char *name, int n, Value *caps) {
     PClosure *c = phpn_alloc(sizeof(PClosure) + sizeof(Value) * (size_t)n);
-    phpn_next_obj_id++; /* in PHP a closure is an object too — keeps ids in sync */
+    c->id = phpn_next_obj_id++; /* in PHP a closure is an object too — keeps ids in sync */
     c->fn = fn;
     c->name = name;
     c->this_ = PHPN_NULL;
@@ -2870,10 +2950,13 @@ void phpn_var_dump(Value v, int level) {
         break;
     }
     default: {
-        int n = snprintf(b, sizeof b, "object(Closure)#%u (0) {\n", 0u);
+        if (v.t != T_CLOSURE) break;
+        if (!phpn_rec_enter(v.c)) { phpn_write("*RECURSION*\n", 12); break; }
+        PArr *dbg = phpn_closure_debug_info(v);
+        int n = snprintf(b, sizeof b, "object(Closure)#%u (%u) {\n", v.c->id, dbg->count);
         phpn_write(b, (size_t)n);
-        if (level > 1) for (int i = 0; i < level - 1; i++) phpn_write(" ", 1);
-        phpn_write("}\n", 2);
+        dump_entries(dbg, level);
+        phpn_rec_leave(v.c);
     }
     }
 }
@@ -2983,7 +3066,27 @@ void phpn_print_r(Value v, int indent, Value *out) {
         outs(out, ")\n");
         return;
     }
-    if (v.t == T_CLOSURE) { outs(out, "Closure Object\n"); outsp(out, indent); outs(out, "(\n"); outsp(out, indent); outs(out, ")\n"); return; }
+    if (v.t == T_CLOSURE) {
+        outs(out, "Closure Object\n");
+        if (!phpn_rec_enter(v.c)) { outs(out, " *RECURSION*"); return; }
+        PArr *a = phpn_closure_debug_info(v);
+        outsp(out, indent);
+        outs(out, "(\n");
+        for (uint32_t i = 0; i < a->used; i++) {
+            PEntry *e = &a->e[i];
+            if (e->key.t == T_UNDEF) continue;
+            outsp(out, indent + 4);
+            outs(out, "[");
+            outf(out, e->key.s->data, e->key.len);
+            outs(out, "] => ");
+            phpn_print_r(phpn_deref(e->val), indent + 8, out);
+            outs(out, "\n");
+        }
+        phpn_rec_leave(v.c);
+        outsp(out, indent);
+        outs(out, ")\n");
+        return;
+    }
     if (v.t == T_OBJECT) {
         PObj *o = v.o;
         PClass *c = o->cls;
