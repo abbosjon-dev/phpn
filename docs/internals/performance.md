@@ -746,6 +746,95 @@ calls with private precedence, `final`, overrides, `null` receivers and a subcla
 a parameter reassigned through `$$name`, closures rebound to other classes, arrow functions, `__get` mutating its
 name argument).
 
+### orm and service: collector heap policy and array lookups (December 2026)
+
+A round on the two programs with a big live heap. Before it, `orm` was 1.7× and `service` 1.1× faster than PHP.
+
+**Profile before** (callgrind, `-O2`): `service` 5,815 M instructions: `drain_serial` (GC marking) 19.5%,
+`parse_str` 14% (a PHP-level loop over every character of every name), `usort` with a closure about 12%,
+`number_format` 11% (two separator strings allocated per call, then the result built by concatenation). `orm` 2,919 M:
+marking 18.6%, then constant-key array reads and building small arrays such as `['id' => $id, 'name' => $n]`. GCC
+also left `static inline` helpers out of line in the big generated file (`phpn_frame_push`, `phpn_param`,
+`phpn_dim_get_k`, ...), so every closure call and constant-key read paid a call. Timing shows the programs are bound
+by memory more than by instructions: with the cache simulator `service` has 20.6 M last-level data misses against
+PHP's 10.9 M (PHP executes 6,505 M instructions, phpn 4,367 M after this round). Most of phpn's are write misses
+when fresh blocks are zeroed (`memset` in the allocator: 62% of them): a collected heap hands out memory that has
+left the cache, where PHP's reference counting reuses a block that was just freed.
+
+**What changed:**
+
+- **Heap growth** (`runtime/gc.c`, `next_threshold()`): the next collection still starts after allocating as much as
+  the surviving heap, but when collecting takes more than 10% of the time since the last collection the allowance
+  rises to 1.5× (at most 256 MB more), and it falls back below 4%. `orm` (a growing heap) collects 3 times instead of
+  4. A 2× limit cut the collector time further but raised `service`'s peak memory from 250 to 380 MB without making
+  it faster, so the limit is 1.5×. `PHPN_GC_GROWTH=N` fixes it.
+- **Transparent huge pages** for the heap chunks in the stop-the-world mode (2 MB aligned, `MADV_HUGEPAGE`):
+  about 9% less CPU time for both programs in a 15-run comparison (marking and random reads of the catalog miss
+  the TLB less). `PHPN_GC_HUGE=0` turns it off. (The generational round had tried huge pages with the
+  write-protected grains, which split them; here the modes that protect memory do not use them.)
+- **Array literals with constant string keys** (`phpn_arr_shape()`): `['id' => $x, 'label' => $y]` with distinct
+  constant, non-integer-like keys is built from a template. The hash index is computed once per literal and
+  copied, and the entries are filled with the precomputed key hashes, with no lookups or inserts. The result is
+  the same array as before (same capacity, index and order).
+- **Constant-key reads** (`$row['id']`, `isset($row['id'])`): an always-inline probe of the hash index that
+  compares the key pointer and then the hash, with the old lookup out of line for everything else (packed arrays,
+  references, a missing key). The small hot helpers are `always_inline` (`PHPN_INLINE`). The binary grows by
+  4–5% for these two programs and the hello world is unchanged.
+- **Closures with class-typed parameters** get the property slots and compile-time bound calls that methods have,
+  guarded by a check that the closure still has the class scope it was compiled in (`Closure::bind()` can change
+  it).
+- **`parse_str()`**: a pair splits at `=` with `strpos`, and a plain name (no space, `.`, `[` or NUL) is stored
+  directly. The name rewriting for the rest uses `strtr`/`strpos` and no longer loops over characters. A string with a
+  NUL byte throws `ValueError`, as in PHP 8.6.
+- **`number_format()`** writes into one buffer of the final length. Fixed-point formatting (`%.2f`,
+  `number_format`) of values below 2^40 / 10^precision rounds with exact integer arithmetic when the scaled value is
+  not near a tie, and uses the decimal path otherwise.
+
+**Results.** CPU time in ms, median of interleaved runs (`measure`), `-O2`, on a shared VM (load 8–11 on 4 CPUs).
+Compare within a row. `orm` and `service`: 7 runs, peak RSS in MB. Other programs: 5 runs.
+
+| Program | PHP 8.6 | PHP 8.6 + JIT | phpn before | phpn after | after vs PHP | RSS PHP / before / after |
+|---|---:|---:|---:|---:|---:|---:|
+| orm | 1398 | 1330 | 869 | **737** | 1.90× | 193 / 207 / 228 |
+| service | 1531 | 1338 | 1361 | **1166** | 1.31× | 159 / 245 / 310 |
+
+| Program | PHP 8.6 | PHP 8.6 + JIT | phpn before | phpn after |
+|---|---:|---:|---:|---:|
+| arrays | 362 | 334 | 209 | 215 |
+| binary_trees | 623 | 451 | 205 | 191 |
+| calls | 440 | 184 | 110 | 111 |
+| dynamic | 321 | 218 | 213 | 206 |
+| fib | 449 | 175 | 117 | 117 |
+| format | 230 | 229 | 173 | **129** |
+| json | 341 | 342 | 226 | **178** |
+| mandelbrot | 292 | 235 | 67 | 67 |
+| newobj | 403 | 301 | 230 | 216 |
+| oop | 324 | 168 | 120 | 121 |
+| props | 296 | 169 | 109 | 110 |
+| regex | 229 | 221 | 195 | 185 |
+| sqlite | 267 | 268 | 260 | 254 |
+| strings | 169 | 160 | 123 | 111 |
+
+(`arrays` 209 → 215 is within the noise of this machine: its instruction count did not go up.)
+
+Instructions (callgrind, millions):
+
+| Program | PHP 8.6 | phpn before | phpn after | change |
+|---|---:|---:|---:|---:|
+| orm | | 2,919 | 2,386 | −18% |
+| service | 6,505 | 5,815 | 4,367 | −25% |
+
+The targets of the round (`orm` 2×, `service` 1.5×) were not reached: `orm` is at 1.9× and `service` at 1.3×
+(they were 1.6× and 1.1× in the same runs before). In `service`, what is left is memory traffic, not
+instructions. Marking a 117 MB live heap is still about 20% of the instructions, and allocation touches about
+twice as much cold memory as PHP. A `usort` comparison through a closure costs about 280 instructions (frame,
+argument copies and checks), and 2.1 M of them run. The next steps are a cheaper per-call closure prologue for
+callbacks, reusing freed blocks while they are still in the cache, and marking only the young part of the heap
+without page protection. Test: `95_shape_lookup_fast_paths` (shape literals with duplicate, integer-like and
+more than 64 keys, references, copies written to, lookups on packed arrays and references, `parse_str` corner cases
+including `%00` and raw NUL, `number_format` and `%.Nf` rounding near ties, closures with class-typed parameters
+rebound to another class).
+
 ## Binary size
 
 A native hello world is **222 KB** on x86-64 Linux (it was 1,000 KB before the December 2026 size work). The

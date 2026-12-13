@@ -44,6 +44,9 @@ final class Scope
     public string $typeKey = '';
     /** parameters with a class type that are never rebound in the body: name => class (receiver type for named args) */
     public array $paramClasses = [];
+    /** in a closure: the C condition that its class scope is still the one it was compiled in (Closure::bind() can
+     * change it), under which paramClasses may be used for slots and direct calls */
+    public ?string $paramGuard = null;
     /** func_get_args() & co.: the parameters of a function compiled with argc/argv (methods, closures, argv-style functions) */
     public ?array $argvParams = null;
     /** a closure created outside a class: the class scope for visibility is self_->scope (set by Closure::bind) */
@@ -3588,6 +3591,11 @@ final class CodeGen
                 return $code . "phpn_tmp_take(&$t); })";
             }
         }
+        // every key a constant string, no two the same (['id' => $id, 'name' => $n]): the index of the hash table is
+        // the same each time, so it is made once (runtime/phpn.c phpn_arr_shape()) and copied
+        if (!$hasRef && $n <= 64 && ($shape = $this->shapeLit($e)) !== null) {
+            return $shape;
+        }
         $t = $this->tmp();
         $code = "({ Value $t = phpn_arr($n); ";
         foreach ($e->items as $item) {
@@ -3610,6 +3618,34 @@ final class CodeGen
             }
         }
         return $code . "phpn_tmp_take(&$t); })";
+    }
+
+    /** @var int the shapes of array literals with constant string keys (SH<n>) */
+    private int $shapeN = 0;
+
+    /** an array literal whose keys are distinct constant strings (not integer-like): built by phpn_arr_shape() */
+    private function shapeLit(A\ArrayLit $e): ?string
+    {
+        $keys = [];
+        foreach ($e->items as $item) {
+            if ($item === null || $item->unpack || $item->byRef || !$item->key instanceof A\StrLit
+                || isset($keys[$item->key->value]) || $this->keyConst($item->key) === null) {
+                return null;
+            }
+            $keys[$item->key->value] = true;
+        }
+        $n = count($e->items);
+        $v = $this->tmp();
+        $kidx = [];
+        $code = "({ Value {$v}[$n]; ";
+        foreach ($e->items as $i => $item) {
+            $kidx[] = (int)substr($this->strConst($item->key->value), 2, -1);
+            $code .= "{$v}[$i] = " . $this->copyExpr($item->value) . '; ';
+        }
+        $sh = 'SH' . ++$this->shapeN;
+        $this->cacheDecls[] = "static const uint32_t {$sh}k[] = {" . implode(', ', $kidx) . "}; static PShape $sh = {" . $n . ", 0, NULL, {$sh}k};";
+        $t = $this->tmp();
+        return $code . "Value $t = phpn_arr_shape(&$sh, K, KH, $v); phpn_tmp_take(&$t); })";
     }
 
     /** Pointer to a writable location (Value*) */
@@ -4840,6 +4876,12 @@ final class CodeGen
         $this->emitParamChecks($c->params, $errName, $c);
         $this->setReturnType($c->returnType, $errName, $c);
         $closureBody = $c->isArrow ? [new A\Return_($c->arrowExpr)] : $c->body;
+        if (!$this->lazyObjects && !self::containsYield($closureBody)) {
+            // class-typed parameters the body never rebinds: property slots and calls bound at compile time, as in
+            // methods, while the closure keeps the class scope it was compiled in
+            $this->scope->paramClasses = $this->stableParamClasses($c->params, $closureBody);
+            $this->scope->paramGuard = 'self_->scope == ' . ($outer->cls !== null ? '&' . $outer->cls->cname : 'NULL');
+        }
         if (self::containsYield($closureBody)) {
             foreach ($c->params as $p) {
                 if ($p->byRef && $p->variadic) {

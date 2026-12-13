@@ -207,16 +207,25 @@ static inline Page *page_find(uintptr_t a) {
 
 /* pages are carved from 2 MB chunks (fewer, larger system allocations; less per-allocation overhead). Atomic pages
  * (string data) and scanned pages come from different chunks, so the scanned pages that incremental marking
- * write-protects are contiguous and a whole run of them is protected with one system call. */
+ * write-protects are contiguous and a whole run of them is protected with one system call.
+ * Linux, stop-the-world mode: the chunks are aligned to 2 MB and asked to be transparent huge pages. A big heap is then
+ * one TLB entry per 2 MB instead of per 4 KB: marking walks the whole live heap and programs read it at random
+ * (orm, service: ~9% less time; one page fault per chunk instead of 512). Not with incremental or generational
+ * marking, which write-protects the heap in 16 KB grains (that would split the huge pages again). */
 #define CHUNK_PAGES 32
 static char *chunk_next[2], *chunk_end[2];
+static bool chunk_huge;
 
 static char *page_memory(int atomic) {
     if (chunk_next[atomic] == chunk_end[atomic]) {
         void *mem = NULL;
-        if (posix_memalign(&mem, PAGE_SIZE, PAGE_SIZE * CHUNK_PAGES) != 0) oom(PAGE_SIZE * CHUNK_PAGES);
+        size_t n = PAGE_SIZE * CHUNK_PAGES;
+        if (posix_memalign(&mem, chunk_huge ? n : PAGE_SIZE, n) != 0) oom(n);
+#if defined(MAP_LARGE) && defined(MADV_HUGEPAGE)
+        if (chunk_huge) madvise(mem, n, MADV_HUGEPAGE);
+#endif
         chunk_next[atomic] = mem;
-        chunk_end[atomic] = chunk_next[atomic] + PAGE_SIZE * CHUNK_PAGES;
+        chunk_end[atomic] = chunk_next[atomic] + n;
     }
     char *p = chunk_next[atomic];
     chunk_next[atomic] += PAGE_SIZE;
@@ -675,7 +684,9 @@ static inline void maybe_share(MStack *ms);
 
 /* Blocks taken off the mark stack wait in a small FIFO, prefetched, before they are scanned: by the time a block
  * is scanned its first cache line is usually loaded (marking is bound by memory latency, not by instructions). */
+#ifndef PREFETCH_Q
 #define PREFETCH_Q 8
+#endif
 NO_ASAN static inline __attribute__((always_inline)) size_t drain_x(MStack *ms, bool par, size_t budget) {
     Range q[PREFETCH_Q];
     unsigned qh = 0, qn = 0, steps = 0;
@@ -1716,6 +1727,39 @@ static void queue_finalizers(void) {
 
 /* the end of every collection (stop-the-world, or the final pause of an incremental one): marking from what is on
  * the mark stack, generators, objects with __destruct, then the sweep */
+/* Heap growth: the next collection starts once the program has allocated growth x the heap that survived this one
+ * (at least PHPN_GC_THRESHOLD). The marking work of a collection grows with that heap, so the growth sets the share
+ * of time spent in the collector. It adapts: 1x while collecting takes a small share of the run, up to GROWTH_MAX
+ * when it takes more (a big live heap and much allocation: orm-like and server-like programs), and back down when
+ * the share drops; the extra headroom beyond 1x is capped at GROWTH_CAP bytes, so a huge heap does not double.
+ * PHPN_GC_GROWTH=N: a fixed growth of N percent (100: the heap at most doubles between collections). */
+#define GROWTH_MAX 1.5 /* 2.0 cut the collector time more, but raised the peak memory of bench/programs/service.php
+                        * from 250 to 380 MB without making it faster (more memory touched for the first time) */
+#define GROWTH_HI 0.10 /* share of time in the collector above which the growth goes up */
+#define GROWTH_LO 0.04 /* ... below which it goes down */
+#define GROWTH_CAP ((size_t)256 << 20)
+static double growth = 1.0, growth_fixed = -1, mut_from;
+static size_t next_threshold(double t0) {
+    double t1 = now_secs();
+    if (growth_fixed < 0) {
+        const char *e = getenv("PHPN_GC_GROWTH");
+        growth_fixed = e && *e && atoi(e) > 0 ? atoi(e) / 100.0 : 0;
+    }
+    if (growth_fixed > 0) {
+        growth = growth_fixed;
+    } else if (mut_from > 0) {
+        double gc = cycle_secs + (t1 - t0), all = t1 - mut_from; /* (cycle_secs: the earlier incremental steps) */
+        double share = all > 0 ? gc / all : 0;
+        if (share > GROWTH_HI) growth = growth * 1.5 < GROWTH_MAX ? growth * 1.5 : GROWTH_MAX;
+        else if (share < GROWTH_LO) growth = growth / 1.25 > 1.0 ? growth / 1.25 : 1.0;
+    }
+    mut_from = t1;
+    size_t extra = growth > 1.0 ? (size_t)((double)live_bytes * (growth - 1.0)) : 0;
+    if (growth_fixed <= 0 && extra > GROWTH_CAP) extra = GROWTH_CAP;
+    size_t want = growth >= 1.0 ? live_bytes + extra : (size_t)((double)live_bytes * growth);
+    return want > min_threshold ? want : min_threshold;
+}
+
 static void finish_collection(double t0, int kind) {
 #ifdef PAR_MARK
     par_decide();
@@ -1738,7 +1782,7 @@ static void finish_collection(double t0, int kind) {
     release_deferred();
     phpn_gc_runs++;
     since_gc = 0;
-    threshold = live_bytes > min_threshold ? live_bytes : min_threshold;
+    threshold = next_threshold(t0);
     next_poll = threshold;
 #ifdef INC_GC
     /* an incremental collection starts earlier, so that with what is allocated while it runs the heap peaks about
@@ -2329,6 +2373,10 @@ static void gc_config(void) {
     if (inc_early < 1) inc_early = 1000000;
     e = getenv("PHPN_GC_PAUSE");
     inc_pause_ms = e && *e ? atof(e) : 4;
+#if defined(MAP_LARGE) && defined(MADV_HUGEPAGE)
+    e = getenv("PHPN_GC_HUGE"); /* 0: no huge pages for the heap chunks */
+    chunk_huge = !inc_mode && !gen_mode && !(e && *e == '0');
+#endif
 #endif
 }
 
