@@ -959,9 +959,10 @@ static size_t n_done;
  * frame holds alive comes from the live words (live_w) the generated code passed. As above, such words are marked
  * after the decision. */
 static char *amb_lo, *amb_hi;
-static bool amb_exact; /* [amb_lo, amb_hi) is exactly the frame(s) of the main scope: only the live words count */
-/* Windows x64: the words of [amb_lo, amb_hi) where the function saved its caller's callee-saved registers (live for
- * the caller, see frame_top_above()) */
+static bool amb_exact; /* [amb_lo, amb_hi) is exactly the frame of the function (or of the main scope): only the
+                        * live words count */
+/* Windows x64, System V x86-64 and AArch64: the words of [amb_lo, amb_hi) where the function saved its caller's
+ * callee-saved registers (live for the caller, see frame_top_above()) */
 #define MAX_KEEP 32
 static uintptr_t keep_a[MAX_KEEP], keep_new[MAX_KEEP]; /* keep_new: what frame_top_above() found */
 static int n_keep, n_keep_new;
@@ -2626,7 +2627,8 @@ void phpn_dtor_drop_slow(Value old, bool strong) {
     if (found) request_check(strong);
 }
 
-void phpn_dtor_scope_exit(int depth) {
+/* inner_first: an exception unwound several frames at once; PHP destroyed the innermost frame's locals first */
+static void scope_exit(int depth, bool inner_first) {
     if (depth >= phpn_dtor_watch) return;
     phpn_dtor_watch = depth;
     /* the candidates the returning frames may have held are dropped now: after those dropped before (the order a
@@ -2634,12 +2636,23 @@ void phpn_dtor_scope_exit(int depth) {
     Cand moved[MAX_CAND];
     size_t j = 0, k = 0;
     for (size_t i = 0; i < n_cand; i++) {
-        if (cand[i].cdepth > depth && !cand[i].dropped) { cand[i].dropped = true; moved[k++] = cand[i]; }
-        else cand[j++] = cand[i];
+        if (cand[i].cdepth > depth && !cand[i].dropped) {
+            cand[i].dropped = true;
+            size_t at = k++;
+            if (inner_first) /* (by depth, deepest first; in drop order within a depth) */
+                for (; at > 0 && moved[at - 1].cdepth < cand[i].cdepth; at--) moved[at] = moved[at - 1];
+            moved[at] = cand[i];
+        } else {
+            cand[j++] = cand[i];
+        }
     }
     memcpy(&cand[j], moved, k * sizeof(Cand));
     if (n_cand || cand_overflow) request_check(false);
 }
+
+void phpn_dtor_scope_exit(int depth) { scope_exit(depth, false); }
+
+void phpn_dtor_unwind_exit(int depth) { scope_exit(depth, true); }
 
 /* ---- the quick search: are all candidates still referenced? A breadth-first walk from the stack, then the
  * globals, over the heap (conservatively, as the marking), with its own visited set; it gives up past
@@ -2754,8 +2767,15 @@ NO_ASAN static void srch_stack(char *lo, char *hi) {
     if (!srch_skip_entries || !amb_lo || hi <= amb_lo || lo >= amb_hi) { srch_range(lo, hi); return; }
     char *a = lo > amb_lo ? lo : amb_lo, *b = hi < amb_hi ? hi : amb_hi;
     if (lo < a) srch_range(lo, a);
-    srch_amb = true;
-    srch_range(a, b);
+    if (amb_exact) {
+        /* only the words where the frame saved its caller's registers count there (stale_word() drops the rest) */
+        for (int i = 0; i < n_keep; i++)
+            if (keep_a[i] >= (uintptr_t)a && keep_a[i] + sizeof(uintptr_t) <= (uintptr_t)b)
+                srch_range((char *)keep_a[i], (char *)keep_a[i] + sizeof(uintptr_t));
+    } else {
+        srch_amb = true;
+        srch_range(a, b);
+    }
     srch_amb = false;
     if (b < hi) srch_range(b, hi);
 }
@@ -2890,7 +2910,7 @@ static __attribute__((noinline)) void dtor_debug(const char *what) {
 
 /* the blocks whose stale copies in [amb_lo, amb_hi) a check does not count: the candidates and the dropped blocks */
 static void ign_begin(void) {
-    ign_on = amb_lo != NULL;
+    ign_on = amb_lo != NULL && !amb_exact; /* (an exact region counts none of its stale words: no table needed) */
     if (!ign_on) return;
     memset(ign_tab, 0, sizeof ign_tab);
     for (size_t i = 0; i < n_cand; i++) ign_put(cand[i].h);
@@ -2906,7 +2926,10 @@ static __attribute__((noinline)) void dtor_check(void) {
     ign_on = false;
     dtor_check_inner();
     ign_on = false;
-    n_drop = drop_pos = 0;
+    /* (what the program dropped is not forgotten: the latest MAX_DROPPED blocks. Only a fuzzy region (the web) uses
+     * it, which then still does not count a stale copy of a garbage cycle's block without a destructor (held_h names
+     * only those with one) at a later gc_collect_cycles(); an exact region counts no stale word at all, and what a
+     * frame holds alive comes from its live words either way) */
 }
 
 static __attribute__((noinline)) void dtor_check_inner(void) {
@@ -3108,6 +3131,309 @@ char *phpn_main_sp;
 
 char *phpn_main_top;
 
+/* System V x86-64 and AArch64 ELF (Linux, Android): where the frame of a PHP function ends and where its prologue saved
+ * its caller's callee-saved registers, from the DWARF call frame information (.eh_frame) of the instruction that
+ * called the check, as Windows reads its unwind information. _Unwind_Find_FDE() (libgcc, LLVM libunwind) finds the
+ * function's FDE; the CIE's and the FDE's instructions are run up to that instruction (a small interpreter of the
+ * rules that compilers emit: a CFA of the stack or frame pointer plus an offset, registers saved at an offset of
+ * it). Anything else (an expression, a register saved in another register, no FDE: code built without unwind
+ * tables) gives up: the frame is then scanned as it is (conservative). The result depends only on the instruction,
+ * so it is cached by its address. */
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__) && (defined(__x86_64__) || defined(__aarch64__)) \
+    && !defined(PHPN_NO_CFI_FRAMES)
+#define PHPN_CFI_FRAMES 1
+struct dwarf_eh_bases { void *tbase, *dbase, *func; };
+extern const void *_Unwind_Find_FDE(const void *pc, struct dwarf_eh_bases *bases);
+#if defined(__x86_64__)
+#define CFI_SP 7  /* DWARF register numbers: rsp, rbp */
+#define CFI_FP 6
+#define CFI_NREG 17
+#else
+#define CFI_SP 31 /* sp, x29 */
+#define CFI_FP 29
+#define CFI_NREG 96 /* x0-x30, sp, v0-v31 (64-95) */
+#endif
+#define CFI_MAX_SAVED 24
+typedef struct {
+    uintptr_t ip;      /* the return address into the function (0: empty entry) */
+    int8_t base;       /* the CFA is: 0 the stack pointer, 1 the frame pointer, plus off; -1: unknown */
+    uint8_t n;         /* registers saved at CFA + saved[i] */
+    int32_t off;
+    int32_t fp_slot;   /* where the frame pointer is saved (CFA + fp_slot), INT32_MIN: not saved */
+    int32_t saved[CFI_MAX_SAVED];
+} CfiEntry;
+#define CFI_CACHE 256
+static CfiEntry cfi_cache[CFI_CACHE];
+
+static uint64_t cfi_uleb(const uint8_t **p, const uint8_t *end) {
+    uint64_t r = 0;
+    unsigned s = 0;
+    while (*p < end) {
+        uint8_t b = *(*p)++;
+        if (s < 64) r |= (uint64_t)(b & 0x7f) << s;
+        s += 7;
+        if (!(b & 0x80)) break;
+    }
+    return r;
+}
+static int64_t cfi_sleb(const uint8_t **p, const uint8_t *end) {
+    int64_t r = 0;
+    unsigned s = 0;
+    uint8_t b = 0;
+    while (*p < end) {
+        b = *(*p)++;
+        if (s < 64) r |= (int64_t)((uint64_t)(b & 0x7f) << s);
+        s += 7;
+        if (!(b & 0x80)) break;
+    }
+    if (s < 64 && (b & 0x40)) r |= -((int64_t)1 << s);
+    return r;
+}
+/* skip a pointer of encoding enc (DW_EH_PE_*); false: an encoding this does not know */
+static bool cfi_skip_ptr(const uint8_t **p, const uint8_t *end, uint8_t enc) {
+    if (enc == 0xff) return true; /* omit */
+    switch (enc & 0x0f) {
+    case 0x00: *p += sizeof(void *); break;
+    case 0x01: cfi_uleb(p, end); break;
+    case 0x09: cfi_sleb(p, end); break;
+    case 0x02: case 0x0a: *p += 2; break;
+    case 0x03: case 0x0b: *p += 4; break;
+    case 0x04: case 0x0c: *p += 8; break;
+    default: return false;
+    }
+    return *p <= end;
+}
+
+typedef struct { int8_t kind; int32_t off; } CfiRule; /* kind: 0 not saved, 1 at CFA + off, 2 elsewhere (unknown) */
+typedef struct { int cfa_reg; int64_t cfa_off; bool cfa_bad; CfiRule r[CFI_NREG]; } CfiRow;
+
+/* run the instructions [p, end) up to the address target (loc: the address they start at; init: the CIE's rules,
+ * NULL while running the CIE's); false: an instruction this does not know */
+static bool cfi_run(const uint8_t *p, const uint8_t *end, uintptr_t loc, uintptr_t target, uint64_t code_al,
+                    int64_t data_al, CfiRow *row, const CfiRow *init) {
+    CfiRow stack[8];
+    int depth = 0;
+#define CFI_REG_OK(x) ((x) < CFI_NREG)
+    while (p < end) {
+        uint8_t op = *p++, lo = op & 0x3f;
+        uint64_t reg, delta = 0;
+        bool adv = false;
+        switch (op >> 6) {
+        case 1: delta = lo * code_al; adv = true; break; /* DW_CFA_advance_loc */
+        case 2: /* DW_CFA_offset */
+            reg = lo;
+            {
+                int64_t o = (int64_t)cfi_uleb(&p, end) * data_al;
+                if (CFI_REG_OK(reg)) row->r[reg] = (CfiRule){1, (int32_t)o};
+            }
+            continue;
+        case 3: /* DW_CFA_restore */
+            if (CFI_REG_OK(lo)) row->r[lo] = init ? init->r[lo] : (CfiRule){0, 0};
+            continue;
+        default: break;
+        }
+        if (!adv) {
+            switch (op) {
+            case 0x00: break; /* nop */
+            case 0x02: if (p + 1 > end) return false; delta = p[0] * code_al; p += 1; adv = true; break;
+            case 0x03: { if (p + 2 > end) return false; uint16_t v; memcpy(&v, p, 2); p += 2; delta = v * code_al; adv = true; break; }
+            case 0x04: { if (p + 4 > end) return false; uint32_t v; memcpy(&v, p, 4); p += 4; delta = v * code_al; adv = true; break; }
+            case 0x05: { /* DW_CFA_offset_extended */
+                reg = cfi_uleb(&p, end);
+                int64_t o = (int64_t)cfi_uleb(&p, end) * data_al;
+                if (CFI_REG_OK(reg)) row->r[reg] = (CfiRule){1, (int32_t)o};
+                break;
+            }
+            case 0x11: { /* DW_CFA_offset_extended_sf */
+                reg = cfi_uleb(&p, end);
+                int64_t o = cfi_sleb(&p, end) * data_al;
+                if (CFI_REG_OK(reg)) row->r[reg] = (CfiRule){1, (int32_t)o};
+                break;
+            }
+            case 0x2f: { /* DW_CFA_GNU_negative_offset_extended */
+                reg = cfi_uleb(&p, end);
+                int64_t o = -(int64_t)cfi_uleb(&p, end) * data_al;
+                if (CFI_REG_OK(reg)) row->r[reg] = (CfiRule){1, (int32_t)o};
+                break;
+            }
+            case 0x06: /* DW_CFA_restore_extended */
+                reg = cfi_uleb(&p, end);
+                if (CFI_REG_OK(reg)) row->r[reg] = init ? init->r[reg] : (CfiRule){0, 0};
+                break;
+            case 0x07: case 0x08: /* DW_CFA_undefined, DW_CFA_same_value */
+                reg = cfi_uleb(&p, end);
+                if (CFI_REG_OK(reg)) row->r[reg] = (CfiRule){0, 0};
+                break;
+            case 0x09: /* DW_CFA_register */
+                reg = cfi_uleb(&p, end);
+                cfi_uleb(&p, end);
+                if (CFI_REG_OK(reg)) row->r[reg] = (CfiRule){2, 0};
+                break;
+            case 0x14: case 0x15: /* DW_CFA_val_offset(_sf): the value is an address (CFA + n), not saved */
+                reg = cfi_uleb(&p, end);
+                if (op == 0x14) cfi_uleb(&p, end); else cfi_sleb(&p, end);
+                if (CFI_REG_OK(reg)) row->r[reg] = (CfiRule){2, 0};
+                break;
+            case 0x10: case 0x16: { /* DW_CFA_expression, DW_CFA_val_expression */
+                reg = cfi_uleb(&p, end);
+                uint64_t n = cfi_uleb(&p, end);
+                p += n;
+                if (CFI_REG_OK(reg)) row->r[reg] = (CfiRule){2, 0};
+                break;
+            }
+            case 0x0a: /* DW_CFA_remember_state */
+                if (depth == 8) return false;
+                stack[depth++] = *row;
+                break;
+            case 0x0b: /* DW_CFA_restore_state (the CFA rule too, as GCC's and LLVM's unwinders do) */
+                if (depth == 0) return false;
+                *row = stack[--depth];
+                break;
+            case 0x0c: /* DW_CFA_def_cfa */
+                row->cfa_reg = (int)cfi_uleb(&p, end);
+                row->cfa_off = (int64_t)cfi_uleb(&p, end);
+                row->cfa_bad = false;
+                break;
+            case 0x12: /* DW_CFA_def_cfa_sf */
+                row->cfa_reg = (int)cfi_uleb(&p, end);
+                row->cfa_off = cfi_sleb(&p, end) * data_al;
+                row->cfa_bad = false;
+                break;
+            case 0x0d: row->cfa_reg = (int)cfi_uleb(&p, end); break;     /* DW_CFA_def_cfa_register */
+            case 0x0e: row->cfa_off = (int64_t)cfi_uleb(&p, end); break; /* DW_CFA_def_cfa_offset */
+            case 0x13: row->cfa_off = cfi_sleb(&p, end) * data_al; break; /* DW_CFA_def_cfa_offset_sf */
+            case 0x0f: { uint64_t n = cfi_uleb(&p, end); p += n; row->cfa_bad = true; break; } /* DW_CFA_def_cfa_expression */
+            case 0x2e: cfi_uleb(&p, end); break; /* DW_CFA_GNU_args_size */
+#if defined(__aarch64__)
+            case 0x2d: break; /* DW_CFA_AARCH64_negate_ra_state (pointer authentication of the return address) */
+#endif
+            default: return false; /* (DW_CFA_set_loc and the vendor ones) */
+            }
+        }
+        if (adv) {
+            if (loc + delta > target) return true;
+            loc += delta;
+        }
+    }
+#undef CFI_REG_OK
+    return p <= end;
+}
+
+/* fill e for the call that returns to ip (the cached entry of ip) */
+static void cfi_lookup(CfiEntry *e, uintptr_t ip) {
+    e->ip = ip;
+    e->base = -1;
+    e->n = 0;
+    e->fp_slot = INT32_MIN;
+    struct dwarf_eh_bases bases;
+    uintptr_t pc = ip - 1; /* (in the call instruction: the return address may start another function's code) */
+    const uint8_t *fde = _Unwind_Find_FDE((const void *)pc, &bases);
+    if (!fde) return;
+    uint32_t len32;
+    memcpy(&len32, fde, 4);
+    if (len32 == 0 || len32 == 0xffffffffu) return; /* (64-bit DWARF: not emitted for .eh_frame) */
+    const uint8_t *fend = fde + 4 + len32, *p = fde + 4;
+    int32_t cie_off;
+    memcpy(&cie_off, p, 4);
+    const uint8_t *cie = p - cie_off;
+    p += 4;
+    uint32_t clen;
+    memcpy(&clen, cie, 4);
+    if (clen == 0 || clen == 0xffffffffu) return;
+    const uint8_t *cend = cie + 4 + clen, *c = cie + 8;
+    uint8_t ver = *c++;
+    if (ver != 1 && ver != 3 && ver != 4) return;
+    const char *aug = (const char *)c;
+    size_t alen = strnlen(aug, (size_t)(cend - c));
+    c += alen + 1;
+    if (ver == 4) c += 2; /* address size, segment selector size */
+    uint64_t code_al = cfi_uleb(&c, cend);
+    int64_t data_al = cfi_sleb(&c, cend);
+    if (ver == 1) c++; else cfi_uleb(&c, cend); /* the return address register */
+    uint8_t fde_enc = 0; /* DW_EH_PE_absptr */
+    bool z = aug[0] == 'z';
+    if (z) {
+        uint64_t n = cfi_uleb(&c, cend);
+        const uint8_t *a = c, *aend = c + n;
+        for (size_t i = 1; i < alen && a < aend; i++) {
+            switch (aug[i]) {
+            case 'R': fde_enc = *a++; break;
+            case 'L': a++; break;
+            case 'P': { uint8_t enc = *a++; if (!cfi_skip_ptr(&a, aend, enc & 0x7f)) return; break; }
+            case 'S': case 'B': case 'G': break;
+            default: i = alen; break; /* (the length tells where the data ends) */
+            }
+        }
+        c = aend;
+    } else if (alen) {
+        return;
+    }
+    if (c > cend) return;
+    /* the FDE: its start (bases.func), its length, the augmentation data, the instructions */
+    if (!cfi_skip_ptr(&p, fend, fde_enc) || !cfi_skip_ptr(&p, fend, fde_enc & 0x0f)) return;
+    if (z) { uint64_t n = cfi_uleb(&p, fend); p += n; }
+    if (p > fend) return;
+    static CfiRow init, row; /* (~1 KB on AArch64: not on the stack of the check) */
+    memset(&init, 0, sizeof init);
+    init.cfa_reg = -1;
+    uintptr_t start = (uintptr_t)bases.func;
+    if (!cfi_run(c, cend, start, (uintptr_t)-1, code_al, data_al, &init, NULL)) return;
+    row = init;
+    if (!cfi_run(p, fend, start, pc, code_al, data_al, &row, &init)) return;
+    if (row.cfa_bad || (row.cfa_reg != CFI_SP && row.cfa_reg != CFI_FP) || row.cfa_off <= 0 || row.cfa_off > (1 << 30)) return;
+    int n = 0;
+    for (int r = 0; r < CFI_NREG; r++) {
+        if (row.r[r].kind == 2) return;
+        if (row.r[r].kind == 1) {
+            if (n == CFI_MAX_SAVED) return;
+            if (r == CFI_FP) e->fp_slot = row.r[r].off;
+            e->saved[n++] = row.r[r].off;
+        }
+    }
+    e->n = (uint8_t)n;
+    e->off = (int32_t)row.cfa_off;
+    e->base = row.cfa_reg == CFI_SP ? 0 : 1;
+}
+
+/* the PHP function that called the check: the return address into it, its stack pointer and its frame pointer at the
+ * call (taken by the check's entry point, noinline, from its own frame) */
+typedef struct { uintptr_t ip; char *sp, *fp; } CallSite;
+#define CALL_SITE() ((CallSite){(uintptr_t)__builtin_return_address(0), (char *)__builtin_dwarf_cfa(), \
+                                *(char **)__builtin_frame_address(0)})
+
+/* [sp, returned) is the frame of the function at cs; keep_new: where it saved its caller's registers; NULL: unknown */
+static char *cfi_frame(const CallSite *cs, char *sp, char *top) {
+    CfiEntry *e = &cfi_cache[(cs->ip >> 2) * 0x9E3779B97F4A7C15ull >> 56 & (CFI_CACHE - 1)];
+    if (e->ip != cs->ip) cfi_lookup(e, cs->ip);
+    if (e->base < 0) return NULL;
+    char *cfa;
+    if (e->base == 1) {
+        cfa = cs->fp + e->off;
+    } else {
+        /* the stack pointer at the call: the one the function passed (read just before it), when the CFA of the
+         * check's entry point says the same (x86-64), or when the frame pointer is where the function saved its
+         * caller's (AArch64: x29 points to the frame record) */
+        cfa = sp + e->off;
+#if defined(__x86_64__)
+        if (cs->sp != sp) return NULL;
+#else
+        if (e->fp_slot == INT32_MIN || cfa + e->fp_slot != cs->fp) return NULL;
+#endif
+    }
+    if (cfa <= sp || cfa > top) return NULL;
+    for (int i = 0; i < e->n; i++) {
+        char *a = cfa + e->saved[i];
+        if (a < sp || a >= cfa) continue; /* (not in the region: scanned anyway) */
+        if (n_keep_new == MAX_KEEP) return NULL;
+        keep_new[n_keep_new++] = (uintptr_t)a;
+    }
+    return cfa;
+}
+#else
+typedef struct { char dummy; } CallSite;
+#define CALL_SITE() ((CallSite){0})
+#endif
+
 /* The part of the stack whose stale words a check from the PHP function whose stack pointer is sp does not count
  * (see amb_lo), NULL if none; *exact: only the live words count there (else only the stale words pointing to
  * candidates and dropped blocks do not).
@@ -3118,10 +3444,12 @@ char *phpn_main_top;
  *   the check makes it save all of them): keep_new.
  * - A function on WebAssembly: up to its caller's frame (when that is on the same stack, else the top of the
  *   stack), which may include the runtime's frames when the runtime called it: fuzzy.
- * - A function in other native code (System V x86-64, AArch64): none. The caller's callee-saved registers are saved
- *   in the callee's frame, at places only the DWARF unwind tables tell; the arguments and the results travel in
- *   registers there, so a function's frame holds few stale copies: it is scanned as it is. */
-static char *frame_top_above(char *sp, bool *exact) {
+ * - A function on System V x86-64 or AArch64 (Linux, Android): exactly its frame, found with the DWARF call frame
+ *   information (cfi_frame()), except the words where its prologue saved the caller's callee-saved registers (all
+ *   of them, as on Windows): keep_new. cs: where the check was called from.
+ * - Other native code (macOS, 32-bit, code without unwind tables): none, the frame is scanned as it is. */
+static char *frame_top_above(char *sp, bool *exact, const CallSite *cs) {
+    (void)cs;
     n_keep_new = 0;
     char *top = phpn_cur_gen ? phpn_cur_gen->stack_top : (char *)stack_bottom;
     if (phpn_depth == 0 && sp == phpn_main_sp) {
@@ -3167,6 +3495,14 @@ static char *frame_top_above(char *sp, bool *exact) {
     char *c = i >= 0 ? phpn_frames[i].sp : phpn_main_sp;
     if (c && c > sp && c < top) return c;
     return top;
+#elif defined(PHPN_CFI_FRAMES)
+    char *hi = cfi_frame(cs, sp, top);
+    if (!hi) {
+        n_keep_new = 0;
+        return NULL;
+    }
+    *exact = true;
+    return hi;
 #else
     return NULL;
 #endif
@@ -3189,7 +3525,8 @@ void phpn_run_dtors(void) { WITH_AMB(NULL, NULL, false, NULL, 0, run_dtors(NULL)
 __attribute__((noinline)) void phpn_run_dtors_live(char *sp, const uintptr_t *live, size_t n) {
 #if defined(__EMSCRIPTEN__) || defined(__x86_64__) || defined(__aarch64__)
     bool ex;
-    char *hi = frame_top_above(sp, &ex);
+    CallSite cs = CALL_SITE();
+    char *hi = frame_top_above(sp, &ex, &cs);
     WITH_AMB(sp, hi, ex, live, n, run_dtors(sp));
 #else
     (void)sp; (void)live; (void)n;
@@ -3264,7 +3601,8 @@ __attribute__((noinline)) size_t phpn_gc_collect_cycles_live(char *sp, const uin
     size_t r;
 #if defined(__EMSCRIPTEN__) || defined(__x86_64__) || defined(__aarch64__)
     bool ex;
-    char *hi = frame_top_above(sp, &ex);
+    CallSite cs = CALL_SITE();
+    char *hi = frame_top_above(sp, &ex, &cs);
     WITH_AMB(sp, hi, ex, live, n, r = collect_cycles(sp));
 #else
     (void)sp; (void)live; (void)n;

@@ -218,6 +218,7 @@ extern size_t phpn_eager_live;
 extern int phpn_dtor_watch;
 void phpn_dtor_drop_slow(Value old, bool strong);
 void phpn_dtor_scope_exit(int depth);
+void phpn_dtor_unwind_exit(int depth); /* (an exception: the innermost frame's first) */
 void phpn_dtor_unwind(void);
 void phpn_discard_slow(Value v);
 void phpn_new_discard(PClass *c, int argc, Value *argv); /* `new X(...);` */

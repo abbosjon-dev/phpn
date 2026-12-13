@@ -1,0 +1,108 @@
+nested
+  open l1
+  open l2
+  open l3
+  l3: one left
+  close l3
+  l3: dropped, still holding l2
+  l2 back, l1 l2
+  close l2
+  l1 back
+  close l1
+after nested
+recursion
+total   open keep3
+  open cyc3
+  close cyc3
+  depth 3 freed 2, keeps keep3
+  open keep2
+  open cyc2
+  close cyc2
+  depth 2 freed 2, keeps keep2
+  open keep1
+  open cyc1
+  close cyc1
+  depth 1 freed 2, keeps keep1
+  open keep0
+  open cyc0
+  close cyc0
+  depth 0 freed 2, keeps keep0
+  depth 0 back
+  close keep0
+  depth 1 back
+  close keep1
+  depth 2 back
+  close keep2
+  depth 3 back
+  close keep3
+8
+after recursion
+loops
+  open x0-0
+  x0- iteration 0
+  open x0-1
+  close x0-0
+  x0- iteration 1
+  open x0-2
+  close x0-1
+  x0- iteration 2
+  x0- loop done
+  close x0-2
+  outer 0
+  open x1-0
+  x1- iteration 0
+  open x1-1
+  close x1-0
+  x1- iteration 1
+  open x1-2
+  close x1-1
+  x1- iteration 2
+  x1- loop done
+  close x1-2
+  outer 1
+after loops
+cycles in a loop:   open r1
+  close r1
+  collected r1
+  open r2
+  close r2
+  collected r2
+  open r3
+  close r3
+  collected r3
+3
+try/finally
+    open g-ok
+  open in-try
+  close in-try
+  try body
+  open in-finally
+  close in-finally
+  finally, still g-ok
+  close g-ok
+returned
+  open g-throw
+  open in-try
+  close in-try
+  try body
+  open in-finally
+  close in-finally
+  finally, still g-throw
+  close g-throw
+  caught boom
+after try/finally
+  open deep2
+  open deep1
+  open deep0
+  close deep0
+  close deep1
+  close deep2
+caught bottom
+  open method
+  close method
+  method dropped
+  open closure
+  close closure
+  closure dropped
+  method end
+end

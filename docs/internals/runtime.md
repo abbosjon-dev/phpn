@@ -64,18 +64,30 @@ Custom allocator + conservative **mark & sweep GC**:
   (spill slots, argument copies, sret slots). The frame of the PHP function that runs the check is scanned as a
   region (`frame_top_above`): in the region only the words the generated code passes as live (`PHPN_STMT_L`,
   `PHPN_LIVE_CHECK`: the variables and live temporaries of the statement) count (exact), or, on the web, any word
-  except one that points to a candidate, a dropped object or a held one (fuzzy). Regions: at the top level
-  (`sp == phpn_main_sp`, `phpn_main` is `noinline`) exact up to `phpn_main_top`; in a function on Windows x64 exact
-  from `RtlVirtualUnwind` to the caller's frame, minus the slots where the frame saved the caller's callee-saved
-  registers (`KNONVOLATILE_CONTEXT_POINTERS`: they hold the caller's values, scanned normally); in a function on the
-  web fuzzy up to the caller's frame (`PFrame.sp`, the wasm shadow stack pointer at the call). Other native code
-  scans function frames conservatively (callee-saved registers of callers are saved inside them, unlocated). Win64
+  except one that points to a candidate, one of the latest 256 dropped blocks (kept across checks, so a garbage
+  cycle's object without a destructor stays ignored until `gc_collect_cycles()`) or a held one (fuzzy). Regions: at
+  the top level (`sp == phpn_main_sp`, `phpn_main` is `noinline`) exact up to `phpn_main_top`; in a function on
+  Windows x64 exact from `RtlVirtualUnwind` to the caller's frame, minus the slots where the frame saved the caller's callee-saved
+  registers (`KNONVOLATILE_CONTEXT_POINTERS`: they hold the caller's values, scanned normally); in a function on
+  System V x86-64 and AArch64 ELF (Linux, Android) the same from the DWARF call frame information (`cfi_frame()`):
+  the check's entry point (`noinline`) takes the return address into the function, its stack pointer
+  (`__builtin_dwarf_cfa()`) and its frame pointer (from its own frame record); `_Unwind_Find_FDE()` (libgcc, LLVM
+  libunwind) finds the function's FDE, and a small interpreter runs the CIE's and the FDE's instructions up to the
+  call: the CFA (stack or frame pointer plus an offset) ends the frame, and the registers saved at an offset of the CFA
+  are the caller's (kept). The result depends only on the return address and is cached by it (256 entries), so a check
+  costs no more than before. The stack pointer is checked against the call's (x86-64: the entry point's CFA; AArch64:
+  x29 must point where the frame saved its caller's x29); a CFA rule or a saved register it cannot place (an
+  expression, a register saved in another register, no unwind tables) leaves the frame conservative. In a function on
+  the web fuzzy up to the caller's frame (`PFrame.sp`, the wasm shadow stack pointer at the call). macOS and other
+  native code scan function frames conservatively (callee-saved registers of callers are saved inside them,
+  unlocated). Win64
   passes a `Value` argument by reference to a caller copy and returns it through an sret slot, wasm32 does the same and
   keeps `-O0`-style allocas and ASYNCIFY spill slots: these were the stale copies that made destructors late there.
   A check scans the main stack only up to `phpn_main_top` (`main_stack_end`): main()'s and the startup frames hold
   no PHP value. Callee-saved registers are cleared before a check (`PHPN_CLOBBER_SAVED`: also xmm6-15 on Windows,
   d8-d15 on aarch64). Candidates dropped by a return move to the end of the candidate list (`phpn_dtor_scope_exit`),
-  so a function's locals are destructed after what was dropped before the call, as in PHP.
+  so a function's locals are destructed after what was dropped before the call, as in PHP; when an exception unwinds
+  several frames at once (`phpn_dtor_unwind_exit`), the deepest frame's go first, as PHP destroys them.
 - `__destruct` owning variables (src/Compiler/OwnVars.php): a local (or the top level's variables, when no include
   or `$GLOBALS` can reach them) whose every assignment is `new C(...)` of a program class with a destructor and no
   magic accessors, whose constructor does not leak `$this` (a "this-safe" scan of the constructor and the methods it
