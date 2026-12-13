@@ -723,15 +723,15 @@ function mb_convert_variables(string $to_encoding, array|string $from_encoding, 
         throw new ValueError('mb_convert_variables(): Argument #2 ($from_encoding) must specify at least one encoding');
     }
     // as PHP: a value of another type is skipped with a warning, an object is deprecated
-    $badType = static function ($v) use (&$badType): ?string {
-        if (is_string($v) || is_object($v)) {
+    $badType = static function ($v, int $depth = 0) use (&$badType): ?string {
+        if (is_string($v) || is_object($v) || $depth > 64) {
             return null;
         }
         if (!is_array($v)) {
             return get_debug_type($v);
         }
         foreach ($v as $x) {
-            if (($t = $badType($x)) !== null) {
+            if (($t = $badType($x, $depth + 1)) !== null) {
                 return $t;
             }
         }
@@ -981,6 +981,8 @@ function mb_encode_mimeheader(string $string, ?string $charset = null, ?string $
         $line = 0;
     }
     $chunk = '';
+    $subst = mb_substitute_character();
+    mb_substitute_character(0x3F); // characters the charset lacks become '?'
     foreach (mb_str_split($text, 1, 'UTF-8') as $c) {
         $try = $chunk . $c;
         $len = strlen($prefix) + strlen($tenc(@mb_convert_encoding($try, $cs, 'UTF-8'))) + 2;
@@ -992,7 +994,9 @@ function mb_encode_mimeheader(string $string, ?string $charset = null, ?string $
         }
         $chunk = $try;
     }
-    return $out . $prefix . $tenc(@mb_convert_encoding($chunk, $cs, 'UTF-8')) . '?=';
+    $out .= $prefix . $tenc(@mb_convert_encoding($chunk, $cs, 'UTF-8')) . '?=';
+    mb_substitute_character($subst);
+    return $out;
 }
 
 function __phpn_mime_q(string $s): string

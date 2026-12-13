@@ -1387,8 +1387,9 @@ static bool utf7_direct_ok(Value s) {
 
 /* mb_detect_encoding()'s choice: the candidate with the fewest errors (strict: none), then the fewest unusual code
    points, then the first */
+/* an approximation of PHP's table of rarely used code points (enclosed CJK and CJK extension A included) */
 static bool cp_rare(uint32_t c) {
-    return (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7F || (c >= 0x80 && c < 0xA0) || (c >= 0xE000 && c <= 0xF8FF) || c == 0xFFFD || (c >= 0xFFF0 && c <= 0xFFFF);
+    return (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7F || (c >= 0x80 && c < 0xA0) || (c >= 0xE000 && c <= 0xF8FF) || (c >= 0x3200 && c <= 0x32FF) || (c >= 0x3400 && c <= 0x4DFF) || c == 0xFFFD || (c >= 0xFFF0 && c <= 0xFFFF);
 }
 static int detect(Value s, const int *list, int n, bool strict) {
     int best = -1;
