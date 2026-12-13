@@ -713,8 +713,9 @@ PHPN_BUILTIN(number_format) {
     int64_t dec = HAS(1) ? phpn_to_int(ARG(1)) : 0;
     if (dec > INT_MAX || dec < INT_MIN) /* PHP 8.6 */
         phpn_throwf(&cls_ValueError, "number_format(): Argument #2 ($decimals) must be between %d and %d", INT_MIN, INT_MAX);
-    Value dp = HAS(2) ? S(ARG(2)) : phpn_str(".", 1);
-    Value ts = HAS(3) ? S(ARG(3)) : phpn_str(",", 1);
+    Value dp = HAS(2) ? S(ARG(2)) : PHPN_NULL, ts = HAS(3) ? S(ARG(3)) : PHPN_NULL;
+    const char *dps = dp.t == T_STRING ? dp.s->data : ".", *tss = ts.t == T_STRING ? ts.s->data : ",";
+    size_t dpl = dp.t == T_STRING ? dp.len : 1, tsl = ts.t == T_STRING ? ts.len : 1;
     v = php_round(v, dec); /* a negative $decimals rounds to tens, hundreds, ... */
     if (dec < 0) dec = 0;
     bool neg = v < 0;
@@ -722,17 +723,21 @@ PHPN_BUILTIN(number_format) {
     size_t bl = phpn_fmt_fixed(buf, sizeof buf, fabs(v), (int)dec);
     if (neg) { bool allzero = true; for (char *p = buf; *p; p++) if (*p >= '1' && *p <= '9') allzero = false; if (allzero) neg = false; }
     char *dot = memchr(buf, '.', bl);
-    size_t intlen = dot ? (size_t)(dot - buf) : bl;
-    Value out = phpn_str("", 0);
-    if (neg) phpn_str_append_own(&out, "-", 1);
+    size_t intlen = dot ? (size_t)(dot - buf) : bl, fraclen = dot && dec > 0 ? bl - (size_t)(dot + 1 - buf) : 0;
+    /* the result is built in place: its length is known */
+    size_t total = (neg ? 1 : 0) + intlen + (intlen ? (intlen - 1) / 3 : 0) * tsl + (dec > 0 && dot ? dpl + fraclen : 0);
+    char *o;
+    Value out = phpn_str_alloc(total, &o);
+    if (neg) *o++ = '-';
     for (size_t i = 0; i < intlen;) {
-        if (i && (intlen - i) % 3 == 0) phpn_str_append_own(&out, ts.s->data, ts.len);
+        if (i && (intlen - i) % 3 == 0) { memcpy(o, tss, tsl); o += tsl; }
         size_t run = (intlen - i) % 3 ? (intlen - i) % 3 : 3; /* digits up to the next separator */
-        phpn_str_append_own(&out, buf + i, run);
+        memcpy(o, buf + i, run);
+        o += run;
         i += run;
     }
-    if (dec > 0) { phpn_str_append_own(&out, dp.s->data, dp.len); phpn_str_append_own(&out, dot + 1, bl - (size_t)(dot + 1 - buf)); }
-    return phpn_str_own_finish(out);
+    if (dec > 0 && dot) { memcpy(o, dps, dpl); o += dpl; memcpy(o, dot + 1, fraclen); }
+    return out;
 }
 
 /* rand()/mt_rand()/shuffle(): the same Mersenne Twister (MT19937) and range reduction as PHP,

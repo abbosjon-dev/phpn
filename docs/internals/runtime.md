@@ -41,6 +41,15 @@ Custom allocator + conservative **mark & sweep GC**:
   `PHPN_GC_THREADS=N` sets the number of marking threads (1: none); given explicitly, it also applies to
   small heaps and under `PHPN_GC_STRESS` (for testing). WebAssembly marks with one thread.
 - Reference cycles are collected.
+- Heap growth: the next collection starts once the program has allocated as much as the heap that survived the
+  last one (at least `PHPN_GC_THRESHOLD`, 32 MB), so the heap at most doubles. When collecting takes more than 10%
+  of the time since the previous collection (a big live heap and much allocation), the allowance goes up to 1.5×
+  the surviving heap (at most 256 MB more); below 4% it goes back down. `PHPN_GC_GROWTH=N` fixes it at N percent
+  of the surviving heap (100: the default doubling).
+- In the stop-the-world mode on Linux the 2 MB chunks are aligned to 2 MB and marked `MADV_HUGEPAGE`, so where
+  transparent huge pages are enabled (`madvise` or `always`) the heap uses fewer TLB entries (marking and the
+  program's random accesses to a big heap miss the TLB less). `PHPN_GC_HUGE=0` turns this off; the incremental and
+  generational modes do not use it (they write-protect 16 KB grains, which would split the huge pages).
 - `PHPN_GC_STRESS=N` — GC on every Nth allocation; `PHPN_GC_DEBUG=1` / `PHPN_GC_STATS=1` — statistics
   at exit (collections, total time, pause max/average/p50/p99, marking time, live and peak heap; in
   incremental mode also the number of steps, the longest step and final pause, and the barrier traps);

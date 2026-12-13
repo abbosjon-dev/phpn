@@ -678,6 +678,60 @@ void phpn_lit_set_k(Value *arr, Value key, uint64_t h, Value val) {
     if (e) e->val = val;
     else arr_insert(a, key, h, val);
 }
+Value phpn_dim_get_k_slow(Value base, Value key, uint64_t h) {
+    if (base.t == T_ARRAY) {
+        Value *v = phpn_arr_lookup_k(base.a, key, h);
+        if (v) return *v;
+    }
+    return phpn_dim_get_slow(base, key);
+}
+Value phpn_dim_get_quiet_k_slow(Value base, Value key, uint64_t h) {
+    if (base.t == T_ARRAY) {
+        Value *v = phpn_arr_lookup_k(base.a, key, h);
+        if (v) return *v;
+    }
+    return phpn_dim_get_quiet(base, key);
+}
+bool phpn_isset_dim_k_slow(Value base, Value key, uint64_t h) {
+    if (base.t == T_ARRAY) {
+        Value *v = phpn_arr_lookup_k(base.a, key, h);
+        if (v) return v->t != T_NULL;
+    }
+    return phpn_isset_dim(base, key);
+}
+
+Value phpn_arr_shape(PShape *sh, const Value *K, const uint64_t *KH, Value *vals) {
+    uint32_t n = sh->n, cap = n < 4 ? 4 : n;
+    if (!sh->idx) { /* what build_index() and arr_insert() make of these keys in this order */
+        uint32_t isz = 8;
+        while (isz < cap * 2) isz <<= 1;
+        uint32_t *t = calloc(isz, sizeof(uint32_t));
+        if (!t) phpn_fatal("Out of memory");
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t p = (uint32_t)KH[sh->k[i]] & (isz - 1);
+            while (t[p]) p = (p + 1) & (isz - 1);
+            t[p] = i + 1;
+        }
+        sh->isz = isz;
+        sh->idx = t;
+    }
+    uint32_t *idx = phpn_alloc_atomic(sh->isz * sizeof(uint32_t));
+    memcpy(idx, sh->idx, sh->isz * sizeof(uint32_t));
+    PArr *a = phpn_arr_new(cap);
+    PEntry *e = a->e;
+    for (uint32_t i = 0; i < n; i++) {
+        e[i].key = K[sh->k[i]];
+        e[i].val = vals[i];
+        e[i].h = KH[sh->k[i]];
+    }
+    a->used = a->count = n;
+    a->packed = false;
+    a->idx = idx;
+    a->mask = sh->isz - 1;
+    memset(vals, 0, sizeof(Value) * n); /* (no copy left in the caller's frame: see phpn_tmp_take) */
+    return phpn_arr_value(a);
+}
+
 /* [...$traversable] and f(...$traversable): the elements of an Iterator / IteratorAggregate */
 static void spread_traversable(Value *arr, Value src, bool args) {
     PIter pi;
@@ -1640,7 +1694,15 @@ bool phpn_dec_digits(double x, int prec, uint64_t *n, int *e10) {
 size_t phpn_fmt_fixed(char *buf, size_t cap, double v, int prec) {
     uint64_t n;
     double a = fabs(v);
-    if (prec >= 0 && prec <= 19 && isfinite(v) && (a == 0 || phpn_dec_scale_round(a, prec, &n))) {
+    bool near = false;
+    /* fast path: a * 10^prec (one rounding of a product of exact operands, so within 2^-13 of the exact value when it
+     * is below 2^40) clearly next to an integer N: the exact value rounds to N as well */
+    if (prec >= 0 && prec <= 15 && a < 1099511627776.0 / pow10_exact[prec]) {
+        double x = a * pow10_exact[prec];
+        n = (uint64_t)(x + 0.5);
+        near = fabs(x - (double)n) < 1e-3;
+    }
+    if (near || (prec >= 0 && prec <= 19 && isfinite(v) && (a == 0 || phpn_dec_scale_round(a, prec, &n)))) {
         if (a == 0) n = 0;
         char tmp[24];
         int nd = 0;

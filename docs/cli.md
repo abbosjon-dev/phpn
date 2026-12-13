@@ -211,6 +211,7 @@ printf 'shop\ncrud\ny\n1,3\n\n' | phpn new --interactive
 | `PHPN_CA_FILE` | CA certificates file |
 | `PHPN_GC_STRESS=N`, `PHPN_GC_DEBUG=1` | GC stress mode / statistics |
 | `PHPN_GC_STATS=1` | Print one GC summary line at exit (runs, total, max, p50 and p99 pause, live and peak heap) → [Profiling](tools/profiling.md#gc-statistics) |
+| `PHPN_GC_GROWTH=N`, `PHPN_GC_HUGE=0` | Fixed heap growth between collections (percent of the surviving heap; default adaptive, 100–150); no transparent huge pages for the heap → [Runtime](internals/runtime.md#memory) |
 | `PHPN_GC_THREADS=N` | Threads that mark big heaps (default: one per idle CPU, at most 8; 1 = no helper threads) |
 | `PHPN_GC=incremental` / `stw` | Collector mode: incremental marking (short pauses, write barrier by page protection; native targets) or stop-the-world (default; phpn.json `"gc"` sets the default of a build) → [Runtime](internals/runtime.md#incremental-mode) |
 | `PHPN_GC=generational` / `generational+incremental` | Generational collection: minor collections of the young blocks, major ones stop-the-world or incremental (native targets; the web target ignores it) → [Runtime](internals/runtime.md#generational-mode) |

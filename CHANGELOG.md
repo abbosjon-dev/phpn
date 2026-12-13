@@ -188,6 +188,14 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Changed
 
+- Programs with a big live heap are faster ([details](docs/internals/performance.md#orm-and-service-collector-heap-policy-and-array-lookups-december-2026)):
+  the collector lets the heap grow up to 1.5× between collections while collecting takes much of the time
+  (`PHPN_GC_GROWTH=N` fixes it), and the stop-the-world heap uses transparent huge pages on Linux (`PHPN_GC_HUGE=0`
+  turns this off). Array literals with constant string keys are built from a precomputed hash index. Constant-key
+  reads probe the index inline. Closures with class-typed parameters get direct property slots and bound calls.
+  `parse_str()`, `number_format()` and `%.Nf` formatting are faster. CPU time vs before: `orm` −15%, `service` −14%,
+  `format` −25%, `json` −21%.
+
 - Object-oriented code is faster ([details](docs/internals/performance.md#object-oriented-code-december-2026)):
   property writes that hit the inline cache with a value of the right type are a store; type checks of parameters,
   return values and properties test the class inline; calls on `$this`, on parameters with a class type and on
@@ -233,6 +241,7 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Fixed
 
+- `parse_str()` throws `ValueError` for a string containing a NUL byte, as PHP 8.6 does.
 - `array_pop()` copied the whole array on every call (O(n) per pop); it now removes the element in place.
 - A closure created in a method and rebound to another class (`Closure::bind($fn, $obj, Other::class)`) read
   `$this->prop` at the slot of the original class.

@@ -8,18 +8,32 @@ function rawurldecode(string $string): string
 
 function parse_str(string $string, &$result): void
 {
+    if (str_contains($string, "\0")) {
+        throw new \ValueError('parse_str(): Argument #1 ($string) must not contain any null bytes');
+    }
     $result = [];
     foreach (explode('&', $string) as $pair) {
         if ($pair === '') {
             continue;
         }
-        $kv = explode('=', $pair, 2);
+        $eq = strpos($pair, '=');
+        if ($eq === false) {
+            $key = urldecode($pair);
+            $val = '';
+        } else {
+            $key = urldecode(substr($pair, 0, $eq));
+            $val = urldecode(substr($pair, $eq + 1));
+        }
+        // a plain name (no ' ', '.', '[' or NUL): stored as it is
+        if ($key !== '' && strcspn($key, " .[\0") === strlen($key)) {
+            $result[$key] = $val;
+            continue;
+        }
         // the name is not binary safe (main/php_variables.c): it ends at a NUL byte
-        $key = urldecode($kv[0]);
         if (($z = strpos($key, "\0")) !== false) {
             $key = substr($key, 0, $z);
         }
-        __parse_str_register($result, $key, urldecode($kv[1] ?? ''));
+        __parse_str_register($result, $key, $val);
     }
 }
 
@@ -28,20 +42,10 @@ function __parse_str_register(array &$arr, string $name, string $val): void
 {
     $name = ltrim($name, ' ');
     $n = strlen($name);
-    $var = '';
-    $i = 0;
-    $isArray = false;
-    for (; $i < $n; $i++) {
-        $c = $name[$i];
-        if ($c === ' ' || $c === '.') {
-            $var .= '_';
-        } elseif ($c === '[') {
-            $isArray = true;
-            break;
-        } else {
-            $var .= $c;
-        }
-    }
+    $b = strpos($name, '[');
+    $isArray = $b !== false;
+    $i = $isArray ? $b : $n;
+    $var = strtr(substr($name, 0, $i), ' .', '__');
     if ($var === '') {
         return;
     }

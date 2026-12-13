@@ -35,6 +35,10 @@
 #include <string.h>
 #include <setjmp.h>
 
+/* small helpers of the generated code's hot paths: inlined even in a large program, where the compiler's
+ * unit-growth limits would otherwise leave them as calls */
+#define PHPN_INLINE static inline __attribute__((always_inline))
+
 enum { T_NULL = 0, T_BOOL, T_INT, T_FLOAT, T_STRING, T_ARRAY, T_CLOSURE, T_OBJECT, T_RESOURCE,
        T_UNDEF, /* internal: marker for an uninitialized typed property / "default value" in named args */
        T_REF    /* internal: argument passed by reference (&) in a call (only inside argv) */ };
@@ -367,12 +371,12 @@ Value phpn_get_object_vars_plain(Value obj, PClass *scope); /* the values of ref
 extern bool phpn_props_keep_refs;
 void phpn_escape(void *p);
 Value phpn_slot_undef(Value obj, int slot); /* an uninitialized or unset() property read */
-static inline Value phpn_slot_get(Value obj, int slot) {
+PHPN_INLINE Value phpn_slot_get(Value obj, int slot) {
     Value v = obj.o->props[slot];
     if (__builtin_expect(v.t == T_UNDEF, 0)) return phpn_slot_undef(obj, slot);
     return __builtin_expect(v.t == T_REF, 0) ? *v.p : v;
 }
-static inline Value phpn_slot_get_quiet(Value obj, int slot) {
+PHPN_INLINE Value phpn_slot_get_quiet(Value obj, int slot) {
     Value v = obj.o->props[slot];
     if (v.t == T_UNDEF) { v.t = T_NULL; v.len = 0; v.i = 0; }
     return __builtin_expect(v.t == T_REF, 0) ? *v.p : v;
@@ -504,22 +508,22 @@ static inline size_t phpn_obj_type_slot(const PType *t, const PClass *c) {
 }
 /* a value that a type accepts as it is (no coercion), decided without a call: a scalar of a listed type, an object of
  * exactly the declared class, or of a class already seen to pass (interfaces, parent classes, `static`, object) */
-static inline bool phpn_type_fast(Value v, const PType *t) {
+PHPN_INLINE bool phpn_type_fast(Value v, const PType *t) {
     if (v.t != T_OBJECT) return (t->mask >> v.t) & 1; /* (bool: TY_BOOL is the bit of T_BOOL) */
     if (t->ncls == 1 && t->cls[0] == v.o->cls) return true;
     const PObjTypeOk *e = &phpn_obj_type_ok[phpn_obj_type_slot(t, v.o->cls)];
     return e->t == t && e->c == v.o->cls;
 }
-static inline Value phpn_param(Value v, const PType *t, bool strict, const char *fn, int argn, const char *pname, int decl) {
+PHPN_INLINE Value phpn_param(Value v, const PType *t, bool strict, const char *fn, int argn, const char *pname, int decl) {
     if (__builtin_expect(phpn_type_fast(v, t), 1)) return v;
     return phpn_param_slow(v, t, strict, fn, argn, pname, decl);
 }
-static inline Value phpn_ret(Value v, const PType *t, bool strict, const char *fn) {
+PHPN_INLINE Value phpn_ret(Value v, const PType *t, bool strict, const char *fn) {
     if (__builtin_expect(phpn_type_fast(v, t), 1)) return v;
     return phpn_ret_slow(v, t, strict, fn);
 }
 /* a value assigned to a typed property */
-static inline Value phpn_prop_check(Value v, const PType *t, bool strict, const char *cls, const char *prop) {
+PHPN_INLINE Value phpn_prop_check(Value v, const PType *t, bool strict, const char *cls, const char *prop) {
     if (__builtin_expect(phpn_type_fast(v, t), 1)) return v;
     return phpn_prop_check_slow(v, t, strict, cls, prop);
 }
@@ -595,7 +599,7 @@ void phpn_js_stack_check(void);
 #else
 #define PHPN_STACK_LOW() ((uintptr_t)__builtin_frame_address(0) < (uintptr_t)phpn_stack_mark)
 #endif
-static inline int phpn_frame_push(const PFnInfo *fi, int line) {
+PHPN_INLINE int phpn_frame_push(const PFnInfo *fi, int line) {
     int d = phpn_depth;
     if (__builtin_expect(d >= PHPN_MAX_DEPTH, 0)) phpn_depth_overflow();
     if (__builtin_expect(PHPN_STACK_LOW(), 0)) phpn_stack_deeper();
@@ -612,12 +616,12 @@ static inline int phpn_frame_push(const PFnInfo *fi, int line) {
     phpn_depth = d + 1;
     return d;
 }
-static inline int phpn_frame_push_obj(const PFnInfo *fi, int line, PObj *obj) {
+PHPN_INLINE int phpn_frame_push_obj(const PFnInfo *fi, int line, PObj *obj) {
     int d = phpn_frame_push(fi, line);
     phpn_frames[d].obj = obj;
     return d;
 }
-static inline void phpn_frame_pop(int *d) {
+PHPN_INLINE void phpn_frame_pop(int *d) {
     phpn_depth = *d;
     phpn_line = phpn_frames[*d].line;
     if (__builtin_expect(*d < phpn_dtor_watch, 0)) phpn_dtor_scope_exit(*d); /* its locals may have held the last reference */
@@ -809,6 +813,10 @@ void phpn_lit_push(Value *arr, Value val);
  * once the array itself is dropped; it matters for prompt __destruct of its elements. */
 static inline Value phpn_tmp_take(Value *t) { Value r = *t; t->p = NULL; __asm__ volatile("" : : "r"(t) : "memory"); return r; }
 void phpn_lit_set_k(Value *arr, Value key, uint64_t h, Value val);
+/* ['a' => v1, 'b' => v2]: an array literal whose keys are distinct constant strings K[k[i]] (hashes KH[k[i]]); the
+ * index table, the same for every array of the literal, is made at the first call (idx) and copied. vals are cleared */
+typedef struct PShape { uint32_t n, isz; uint32_t *idx; const uint32_t *k; } PShape;
+Value phpn_arr_shape(PShape *sh, const Value *K, const uint64_t *KH, Value *vals);
 void phpn_lit_spread(Value *arr, Value src);
 void phpn_args_spread(Value *arr, Value src);
 /* f(...$assoc) where the callee is found at run time: string keys are named arguments, kept in a PHPN_NAMED_BAG
@@ -926,7 +934,7 @@ void phpn_lit_ref(Value *arr, Value key, bool has_key, Value *src);
 PArr *phpn_arr_deref_dup(PArr *a);
 static inline PArr *phpn_arr_plain(PArr *a) { return __builtin_expect(a->refs, 0) ? phpn_arr_deref_dup(a) : a; }
 static inline Value phpn_mkref(Value *p) { Value v; v.t = T_REF; v.len = 0; v.p = p; return v; }
-static inline Value phpn_deref(Value v) { return v.t == T_REF ? *v.p : v; }
+PHPN_INLINE Value phpn_deref(Value v) { return v.t == T_REF ? *v.p : v; }
 /* function &f(): its return records the storage it returns (phpn_retref) and phpn_depth inside the function, so that
  * the caller of `$x = &f()` (the depth below) binds to that storage; the value is returned as well */
 extern Value *phpn_retref;
@@ -1002,7 +1010,7 @@ bool phpn_const_dyn_defined(Value name);
 Value phpn_const_dyn_define(Value name, Value v, bool warn);
 
 /* copy-on-write */
-static inline Value phpn_copy(Value v) { if (v.t == T_ARRAY) v.a->rc++; return v; }
+PHPN_INLINE Value phpn_copy(Value v) { if (v.t == T_ARRAY) v.a->rc++; return v; }
 /* a by-reference argument a generator keeps (T_REF): the caller's box; storage that is not a box (that may not outlive
  * the call: an argument array, a temporary) is copied into a new box */
 static inline Value phpn_gen_refarg(Value *p) {
@@ -1126,26 +1134,34 @@ static inline Value *phpn_arr_lookup_k(PArr *a, Value k, uint64_t h) {
         p = (p + 1) & a->mask;
     }
 }
-static inline Value phpn_dim_get_k(Value base, Value key, uint64_t h) {
-    if (base.t == T_ARRAY) {
-        Value *v = phpn_arr_lookup_k(base.a, key, h);
-        if (v) return *v;
+/* inline part of a read with a constant key: the probe finds that very key string (keys of array literals and of
+ * $a['k'] = ... are the program's string constants) holding a plain value; anything else (an equal key in another
+ * string, a deleted entry, a reference, a miss, not an array) is decided out of line */
+PHPN_INLINE Value *phpn_arr_probe_k(Value base, Value k, uint64_t h) {
+    if (base.t != T_ARRAY || base.a->packed) return NULL;
+    PArr *a = base.a;
+    for (uint32_t p = (uint32_t)h & a->mask;; p = (p + 1) & a->mask) {
+        uint32_t s = a->idx[p];
+        if (!s) return NULL;
+        PEntry *e = &a->e[s - 1];
+        if (e->key.s == k.s) return e->key.t == T_STRING && e->key.len == k.len && e->val.t != T_REF ? &e->val : NULL;
+        if (e->h == h) return NULL;
     }
-    return phpn_dim_get_slow(base, key);
 }
-static inline Value phpn_dim_get_quiet_k(Value base, Value key, uint64_t h) {
-    if (base.t == T_ARRAY) {
-        Value *v = phpn_arr_lookup_k(base.a, key, h);
-        if (v) return *v;
-    }
-    return phpn_dim_get_quiet(base, key);
+Value phpn_dim_get_k_slow(Value base, Value key, uint64_t h);
+Value phpn_dim_get_quiet_k_slow(Value base, Value key, uint64_t h);
+bool phpn_isset_dim_k_slow(Value base, Value key, uint64_t h);
+PHPN_INLINE Value phpn_dim_get_k(Value base, Value key, uint64_t h) {
+    Value *v = phpn_arr_probe_k(base, key, h);
+    return v ? *v : phpn_dim_get_k_slow(base, key, h);
 }
-static inline bool phpn_isset_dim_k(Value base, Value key, uint64_t h) {
-    if (base.t == T_ARRAY) {
-        Value *v = phpn_arr_lookup_k(base.a, key, h);
-        if (v) return v->t != T_NULL;
-    }
-    return phpn_isset_dim(base, key);
+PHPN_INLINE Value phpn_dim_get_quiet_k(Value base, Value key, uint64_t h) {
+    Value *v = phpn_arr_probe_k(base, key, h);
+    return v ? *v : phpn_dim_get_quiet_k_slow(base, key, h);
+}
+PHPN_INLINE bool phpn_isset_dim_k(Value base, Value key, uint64_t h) {
+    Value *v = phpn_arr_probe_k(base, key, h);
+    return v ? v->t != T_NULL : phpn_isset_dim_k_slow(base, key, h);
 }
 static inline Value *phpn_dim_w_k(Value *base, Value key, uint64_t h) {
     if (base->t == T_ARRAY && base->a->rc == 1) {
@@ -1406,7 +1422,7 @@ void phpn_bargc_fail(const char *fname, int argc, int min, int max);
 static inline void phpn_bargc_check(const char *fname, int argc, int min, int max) {
     if (__builtin_expect(argc < min || (max >= 0 && argc > max), 0)) phpn_bargc_fail(fname, argc, min, max);
 }
-static inline void phpn_argc_check(const char *fname, int argc, int min, int max) {
+PHPN_INLINE void phpn_argc_check(const char *fname, int argc, int min, int max) {
     if (__builtin_expect(argc < min || (max >= 0 && argc > max), 0)) phpn_argc_fail(fname, argc, min, max);
 }
 

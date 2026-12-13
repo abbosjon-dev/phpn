@@ -1176,7 +1176,8 @@ trait ClassGen
         if ($slot === null) {
             return null;
         }
-        return [$slot, ($c->decl->flags & A\ClassDecl::FINAL) ? '%o.t == T_OBJECT' : '%o.t == T_OBJECT && !(%o.o->cls->flags & CLS_INTERP)'];
+        $guard = ($c->decl->flags & A\ClassDecl::FINAL) ? '%o.t == T_OBJECT' : '%o.t == T_OBJECT && !(%o.o->cls->flags & CLS_INTERP)';
+        return [$slot, $this->scope->paramGuard !== null ? "$guard && {$this->scope->paramGuard}" : $guard];
     }
 
     private function propName(string|A\Expr $name): array
@@ -1289,7 +1290,8 @@ trait ClassGen
                 // not in closures: Closure::bind() can change $this
                 return $this->scope->kind === 'method' && $this->scope->thisC !== null ? $this->scope->cls : null;
             }
-            return $this->scope->paramClasses[$e->name] ?? null;
+            // (a closure's: only under its scope guard, see paramSlot() and devirtualize())
+            return $this->scope->paramGuard === null ? $this->scope->paramClasses[$e->name] ?? null : null;
         }
         if ($e instanceof A\New_ && is_string($e->class)) {
             $lc = strtolower(ltrim($e->class, '\\'));
@@ -1591,6 +1593,7 @@ trait ClassGen
         } elseif ($recv instanceof A\Variable && isset($this->scope->paramClasses[$recv->name])) {
             $c = $this->scope->paramClasses[$recv->name];
             $nullable = true;
+            $scopeGuard = $this->scope->paramGuard;
         } elseif ($recv instanceof A\PropFetch && !$this->lazyObjects && ($pc = $this->receiverClass($recv)) !== null
             && ($this->isThis($recv->obj) ? $this->scope->thisFixed : !$recv->obj instanceof A\PropFetch)) {
             // a property typed with a class (`?Node $left`): it holds null or an instance of that class
@@ -1604,6 +1607,9 @@ trait ClassGen
         }
         $mi = $c->methods[$lc] ?? null;
         $guards = $nullable ? ['%o.t == T_OBJECT'] : [];
+        if (isset($scopeGuard)) {
+            $guards[] = $scopeGuard;
+        }
         // the calling class's private method takes precedence over the receiver's (resolve_method in runtime/object.c)
         $own = $sc !== null ? ($sc->methods[$lc] ?? null) : null;
         if ($own !== null && $own['vis'] === A\Vis::PRIVATE && $own['decl'] === $sc && $c->isSubclassOf($sc)) {
