@@ -722,6 +722,28 @@ function mb_convert_variables(string $to_encoding, array|string $from_encoding, 
     if (count($list) === 0 || (count($list) === 1 && trim((string)$list[0]) === '')) {
         throw new ValueError('mb_convert_variables(): Argument #2 ($from_encoding) must specify at least one encoding');
     }
+    // as PHP: a value of another type is skipped with a warning, an object is deprecated
+    $badType = static function ($v, int $depth = 0) use (&$badType): ?string {
+        if (is_string($v) || is_object($v) || $depth > 64) {
+            return null;
+        }
+        if (!is_array($v)) {
+            return get_debug_type($v);
+        }
+        foreach ($v as $x) {
+            if (($t = $badType($x, $depth + 1)) !== null) {
+                return $t;
+            }
+        }
+        return null;
+    };
+    foreach ([$var, ...$vars] as $i => $v) {
+        if (is_object($v)) {
+            __deprecated_caller('mb_convert_variables(): Passing an object for argument #' . ($i + 3) . ' $vars to mb_convert_variables() is deprecated, call get_object_vars() first instead');
+        } elseif (($t = $badType($v)) !== null) {
+            __warn_caller('mb_convert_variables(): Argument #' . ($i + 3) . ' must be of type string|array|object or only contain entries of type string|array|object, ' . $t . ' given');
+        }
+    }
     $buf = '';
     $seen = [];
     foreach ([$var, ...$vars] as $v) {
@@ -843,44 +865,137 @@ function mb_encode_mimeheader(string $string, ?string $charset = null, ?string $
     if ($transfer_encoding !== null && $transfer_encoding !== '' && strtoupper($transfer_encoding[0]) === 'Q') {
         $mode = 'Q';
     }
-    $mime = mb_preferred_mime_name($cs) ?: $cs;
-    $internal = mb_internal_encoding();
-    $u = mb_convert_encoding($string, 'UTF-8', $internal);
-    // the leading run of words that need no encoding is kept as is
-    $line = $indent;
-    $out = '';
-    $plain = '';
-    if (preg_match('/^((?:[\x21-\x7E]+[ \t]+)*)/', $u, $m) && $m[1] !== '' && preg_match('/[^\x20-\x7E]/', $u)) {
-        $plain = $m[1];
-    } elseif (!preg_match('/[^\x20-\x7E]/', $u)) {
-        return __phpn_mime_fold($string, $newline, $indent);
+    $dep = [
+        'Quoted-Printable' => 'Handling QPrint via mbstring is deprecated; use quoted_printable_encode/quoted_printable_decode instead',
+        'BASE64' => 'Handling Base64 via mbstring is deprecated; use base64_encode/base64_decode instead',
+        'UUENCODE' => 'Handling Uuencode via mbstring is deprecated; use convert_uuencode/convert_uudecode instead',
+        'HTML-ENTITIES' => 'Handling HTML entities via mbstring is deprecated; use htmlspecialchars, htmlentities, or mb_encode_numericentity/mb_decode_numericentity instead',
+    ][$cs] ?? null;
+    if ($dep !== null) {
+        __deprecated_caller('mb_encode_mimeheader(): ' . $dep);
     }
-    $rest = substr($u, strlen($plain));
-    $out .= $plain;
-    $line += strlen($plain);
-    $prefix = '=?' . $mime . '?' . $mode . '?';
-    $chars = mb_str_split($rest, 1, 'UTF-8');
-    $chunk = '';
-    $first = true;
-    $flush = function (string $chunk) use ($cs, $mode, $prefix): string {
-        $enc = mb_convert_encoding($chunk, $cs, 'UTF-8');
-        return $prefix . ($mode === 'B' ? base64_encode($enc) : __phpn_mime_q($enc)) . '?=';
+    $mime = $cs === 'Quoted-Printable' ? false : @mb_preferred_mime_name($cs);
+    if ($mime === false || $mime === '') {
+        throw new ValueError('mb_encode_mimeheader(): Argument #2 ($charset) "' . $cs . '" cannot be used for MIME header encoding');
+    }
+    if (($z = strpos($newline, "\0")) !== false) {
+        $newline = substr($newline, 0, $z);
+    }
+    $newline = substr($newline, 0, 8);
+    if ($indent < 0 || $indent >= 74) {
+        $indent = 0;
+    }
+    $u = @mb_convert_encoding($string, 'UTF-8', mb_internal_encoding());
+    if ($u === '') {
+        return '';
+    }
+    // as PHP: words of printable ASCII (but '=', '?' and '_') separated by spaces stay as they are, folded at a
+    // space before the word that takes a line past 74 columns; from the first word that needs it (or where
+    // folding fails), the rest is transfer-encoded in words of at most 75 columns
+    preg_match_all('/( *)([^ ]*)/', $u, $m, PREG_SET_ORDER);
+    $toks = [];
+    foreach ($m as [$_, $sp, $w]) {
+        if ($sp === '' && $w === '') {
+            continue;
+        }
+        $toks[] = [$sp, $w];
+    }
+    $special = static fn(string $w): bool => (bool)preg_match('/[^\x21-\x3C\x3E\x40-\x5E\x60-\x7E]/', $w);
+    $out = '';
+    $line = $indent;
+    $n = count($toks);
+    $rest = static function (int $k, bool $skipSpace) use ($toks, $n): string {
+        $r = '';
+        for ($j = $k; $j < $n; $j++) {
+            $r .= ($j === $k && $skipSpace ? substr($toks[$j][0], 1) : $toks[$j][0]) . $toks[$j][1];
+        }
+        return $r;
     };
-    foreach ($chars as $c) {
+    $encodeFrom = null; // [plain output, line length, text to encode, has separator]
+    $foldable = false;  // a single space between the current word and the previous one on this line
+    $lastSep = -1;      // offset in $out of that space
+    $lineAtSep = 0;
+    for ($k = 0; $k < $n && $encodeFrom === null; $k++) {
+        [$sp, $w] = $toks[$k];
+        if ($w === '') { // trailing spaces: a single one is dropped, unless the word before it is too long for a line
+            if ($k > 0 && strlen($sp) === 1) {
+                $pw = $toks[$k - 1];
+                if (($k === 1 ? strlen($pw[0]) + 1 : 0) + strlen($pw[1]) > 74) {
+                    $encodeFrom = $k === 1 ? ['', $indent, $rest(0, false), false] : [substr($out, 0, $lastSep) . ' ', $lineAtSep + 1, $pw[1] . $rest($k, false), true];
+                    break;
+                }
+                return $out;
+            }
+            return $out . $sp;
+        }
+        if ($k === 0) {
+            if ($special($w)) {
+                $encodeFrom = ['', $line, $rest(0, false), false];
+                break;
+            }
+            $out .= $sp;
+            $line += strlen($sp);
+        } else {
+            if ($special($w)) {
+                $encodeFrom = [$out . ' ', $line + 1, $rest($k, true), true];
+                break;
+            }
+            if (strlen($sp) >= 2 && $line + strlen($sp) > 75) {
+                $encodeFrom = [$out . ' ', $line + 1, $rest($k, true), true];
+                break;
+            }
+            $foldable = strlen($sp) === 1;
+            $lastSep = strlen($out);
+            $lineAtSep = $line;
+            $out .= $sp;
+            $line += strlen($sp);
+        }
+        $out .= $w;
+        $line += strlen($w);
+        $last = $k === $n - 1 || ($k === $n - 2 && $toks[$n - 1][1] === '');
+        if ($line > 75 && !($last && $k < $n - 1)) {
+            $more = !$last; // another word follows
+            if ($foldable && $k > 0 && (!$more || 1 + strlen($w) <= 74)) {
+                $out = substr($out, 0, $lastSep) . $newline . ' ' . $w;
+                $line = strlen($w);
+                $foldable = false;
+            } elseif ($more) {
+                // the word cannot be folded: it is encoded, with what follows
+                if ($k === 0) {
+                    $encodeFrom = ['', $indent, $rest(0, false), false];
+                } else {
+                    $encodeFrom = [substr($out, 0, $lastSep) . ' ', $lineAtSep + 1, $toks[$k][1] . $rest($k + 1, false), true];
+                }
+            }
+        }
+    }
+    if ($encodeFrom === null) {
+        return $out;
+    }
+    [$out, $line, $text, $sep] = $encodeFrom;
+    $prefix = '=?' . $mime . '?' . $mode . '?';
+    $tenc = static fn(string $b): string => $mode === 'B' ? base64_encode($b) : __phpn_mime_q($b);
+    // a word that would start too far right goes to the next line
+    if (($sep ? $line - 1 : $line) + strlen($prefix) >= 61) {
+        $out = ($sep ? substr($out, 0, -1) : $out) . $newline . ' ';
+        $line = 0;
+    }
+    $chunk = '';
+    $subst = mb_substitute_character();
+    mb_substitute_character(0x3F); // characters the charset lacks become '?'
+    foreach (mb_str_split($text, 1, 'UTF-8') as $c) {
         $try = $chunk . $c;
-        $enc = mb_convert_encoding($try, $cs, 'UTF-8');
-        $l = strlen($prefix) + 2 + ($mode === 'B' ? (int)(ceil(strlen($enc) / 3) * 4) : strlen(__phpn_mime_q($enc)));
-        if ($line + $l > 74 && $chunk !== '') {
-            $out .= $flush($chunk) . $newline . ' ';
-            $line = 1;
+        $len = strlen($prefix) + strlen($tenc(@mb_convert_encoding($try, $cs, 'UTF-8'))) + 2;
+        if ($chunk !== '' && $line + $len > 75) {
+            $out .= $prefix . $tenc(@mb_convert_encoding($chunk, $cs, 'UTF-8')) . '?=' . $newline . ' ';
+            $line = 0;
             $chunk = $c;
             continue;
         }
         $chunk = $try;
     }
-    if ($chunk !== '') {
-        $out .= $flush($chunk);
-    }
+    $out .= $prefix . $tenc(@mb_convert_encoding($chunk, $cs, 'UTF-8')) . '?=';
+    mb_substitute_character($subst);
     return $out;
 }
 
@@ -890,14 +1005,9 @@ function __phpn_mime_q(string $s): string
     $n = strlen($s);
     for ($i = 0; $i < $n; $i++) {
         $o = ord($s[$i]);
-        $r .= ($o >= 0x21 && $o <= 0x7E && $s[$i] !== '=' && $s[$i] !== '?' && $s[$i] !== '_') ? $s[$i] : sprintf('=%02X', $o);
+        $r .= (ctype_alpha($s[$i]) || strpos('!*+-/', $s[$i]) !== false) ? $s[$i] : sprintf('=%02X', $o);
     }
     return $r;
-}
-
-function __phpn_mime_fold(string $s, string $newline, int $indent): string
-{
-    return $s;
 }
 
 function mb_decode_mimeheader(string $string): string

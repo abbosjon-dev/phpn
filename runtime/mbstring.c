@@ -29,19 +29,28 @@ typedef struct {
     const uint32_t (*ascii)[2]; int nascii;/* bytes < 0x80 that do not decode to themselves */
 } MbTable;
 typedef struct { const char *name; uint32_t cp; } MbEntity;
+typedef struct {
+    const char *name, *base; int kind;      /* kind: 0 ISO-2022-JP, 1 JIS, 2 MS-like, 3 CP5022x */
+    const uint32_t (*dec)[2]; int ndec;    /* (set << 16 | code, code point) the variant decodes otherwise than its base */
+    const uint32_t (*enc)[2]; int nenc;    /* (code point, set << 16 | code) it encodes otherwise */
+} MbJisVariant;
 
 #include "mbdata.h"
+#include "mbext.h"
+
+/* the default when runtime/mod_mbext.c is not linked */
+__attribute__((weak)) const MbExt *phpn_mb_ext(void) { return NULL; }
 
 #define MB_BAD 0xFFFFFFFFu
 
 enum {
     K_UTF8, K_ASCII, K_7BIT, K_8BIT, K_UCS4, K_UCS4BE, K_UCS4LE, K_UCS2, K_UCS2BE, K_UCS2LE, K_UTF32, K_UTF32BE,
     K_UTF32LE, K_UTF16, K_UTF16BE, K_UTF16LE, K_UTF7, K_UTF7IMAP, K_BASE64, K_UUENCODE, K_HTML, K_QPRINT, K_SB, K_DB,
-    K_JIS, K_2022JP, K_2022KR, K_HZ, K_GB18030
+    K_JIS, K_2022JP, K_2022KR, K_HZ, K_GB18030, K_JV
 };
 
-typedef struct { int kind; int tab; int flags; } MbKind;
-enum { F_EUC3 = 1, F_JIS_KANA = 2, F_JIS_0212 = 4, F_CP5022X = 8, F_DEPRECATED = 16, F_NOWCHAR = 32 };
+typedef struct { int kind; int tab; int flags; int mob; } MbKind;  /* mob: mobile emoji (mb_ext->mobile), -1 none */
+enum { F_EUC3 = 1, F_JIS_KANA = 2, F_JIS_0212 = 4, F_CP5022X = 8, F_DEPRECATED = 16, F_NOWCHAR = 32, F_MACJP = 64 };
 
 static MbKind mb_kinds[MB_N_NAMES];
 static bool mb_ready;
@@ -56,7 +65,8 @@ static void mb_init(void) {
     mb_ready = true;
     for (int i = 0; i < MB_N_NAMES; i++) {
         const char *n = mb_names[i].name;
-        MbKind k = {K_SB, table_index(n), 0};
+        MbKind k = {K_SB, table_index(n), 0, -1};
+        if (!strncmp(n, "SJIS-Mobile", 11) || !strncmp(n, "UTF-8-Mobile", 12) || !strcmp(n, "ISO-2022-JP-MOBILE#KDDI")) k.mob = i;
         static const struct { const char *n; int kind; int flags; } fixed[] = {
             {"BASE64", K_BASE64, F_DEPRECATED | F_NOWCHAR}, {"UUENCODE", K_UUENCODE, F_DEPRECATED | F_NOWCHAR},
             {"HTML-ENTITIES", K_HTML, F_DEPRECATED}, {"Quoted-Printable", K_QPRINT, F_DEPRECATED | F_NOWCHAR},
@@ -64,14 +74,16 @@ static void mb_init(void) {
             {"UCS-2", K_UCS2, 0}, {"UCS-2BE", K_UCS2BE, 0}, {"UCS-2LE", K_UCS2LE, 0}, {"UTF-32", K_UTF32, 0},
             {"UTF-32BE", K_UTF32BE, 0}, {"UTF-32LE", K_UTF32LE, 0}, {"UTF-16", K_UTF16, 0}, {"UTF-16BE", K_UTF16BE, 0},
             {"UTF-16LE", K_UTF16LE, 0}, {"UTF-8", K_UTF8, 0}, {"UTF-7", K_UTF7, 0}, {"UTF7-IMAP", K_UTF7IMAP, 0},
-            {"ASCII", K_ASCII, 0}, {"JIS", K_JIS, F_JIS_KANA | F_JIS_0212}, {"ISO-2022-JP", K_2022JP, 0},
-            {"ISO-2022-JP-MS", K_JIS, F_JIS_KANA | F_CP5022X}, {"CP50220", K_JIS, F_CP5022X}, {"CP50221", K_JIS, F_JIS_KANA | F_CP5022X},
-            {"CP50222", K_JIS, F_JIS_KANA | F_CP5022X}, {"ISO-2022-JP-2004", K_2022JP, 0}, {"ISO-2022-JP-MOBILE#KDDI", K_2022JP, 0},
+            {"ASCII", K_ASCII, 0}, {"ISO-2022-JP-2004", K_2022JP, 0},
             {"ISO-2022-KR", K_2022KR, 0}, {"HZ", K_HZ, 0}, {"GB18030", K_GB18030, 0}, {"GB18030-2022", K_GB18030, 0},
         };
         for (size_t j = 0; j < sizeof fixed / sizeof fixed[0]; j++)
             if (!strcmp(fixed[j].n, n)) { k.kind = fixed[j].kind; k.flags = fixed[j].flags; k.tab = -1; }
         if (!strncmp(n, "UTF-8-Mobile", 12)) { k.kind = K_UTF8; k.tab = -1; }
+        for (int j = 0; j < MB_N_JV; j++)
+            if (!strcmp(mb_jv[j].name, n) || (!strcmp(n, "ISO-2022-JP-MOBILE#KDDI") && !strcmp(mb_jv[j].name, "ISO-2022-JP-KDDI"))) {
+                k.kind = K_JV; k.flags = j; k.tab = table_index(mb_jv[j].base);
+            }
         if (k.kind == K_SB && k.tab < 0) { /* table aliases */
             const char *t = !strcmp(n, "SJIS-win") || !strncmp(n, "SJIS-Mobile", 11) ? "CP932"
                 : !strcmp(n, "EUC-JP-2004") ? "EUC-JP" : !strcmp(n, "SJIS-2004") ? "SJIS" : "ASCII";
@@ -80,6 +92,7 @@ static void mb_init(void) {
         }
         if (k.kind == K_SB && k.tab >= 0 && !mb_tables[k.tab].sb) k.kind = K_DB;
         if (k.kind == K_DB && mb_tables[k.tab].ndb3) k.flags |= F_EUC3;
+        if (!strcmp(n, "SJIS-mac")) k.flags |= F_MACJP;
         if (k.kind == K_JIS || k.kind == K_2022JP) k.tab = table_index("eucJP-win");
         if (k.kind == K_2022JP) k.tab = table_index("EUC-JP");
         if (k.kind == K_2022KR) k.tab = table_index("EUC-KR");
@@ -229,9 +242,72 @@ table:
     return MB_BAD;
 }
 
+/* (key, value) pairs sorted by key */
+static uint32_t pairs_find(const uint32_t (*t)[2], int n, uint32_t key, bool *found) {
+    int lo = 0, hi = n - 1;
+    while (lo <= hi) {
+        int m = (lo + hi) / 2;
+        if (t[m][0] == key) { *found = true; return t[m][1]; }
+        if (t[m][0] < key) lo = m + 1; else hi = m - 1;
+    }
+    *found = false;
+    return 0;
+}
+
+/* ---------------------------------------------------------------- the tables in runtime/mod_mbext.c */
+
+static const MbExt *mb_ext_need(int e) {
+    const MbExt *x = phpn_mb_ext();
+    if (!x) phpn_throwf(&cls_Error, "The tables of encoding \"%s\" are not built into this program (phpn adds them when the source names the encoding)", mb_names[e].name);
+    return x;
+}
+
+static const MbMobile *mob_cache[MB_N_NAMES];
+static const MbMobile *mob_of(int e) {
+    if (mb_kinds[e].mob < 0) return NULL;
+    if (mob_cache[e]) return mob_cache[e];
+    const MbExt *x = mb_ext_need(e);
+    const char *n = !strcmp(mb_names[e].name, "ISO-2022-JP-MOBILE#KDDI") ? "ISO-2022-JP-KDDI" : mb_names[e].name;
+    for (int j = 0; j < x->nmobile; j++) if (!strcmp(x->mobile[j].name, n)) return mob_cache[e] = &x->mobile[j];
+    return NULL;
+}
+
+/* a mobile code: its code points (or MB_BAD) pushed, false if the code is not one of the emoji */
+static bool mob_dec(const MbMobile *m, uint32_t key, Cps *o) {
+    int lo = 0, hi = m->ndec - 1;
+    while (lo <= hi) {
+        int k = (lo + hi) / 2;
+        if (m->dec[k][0] == key) {
+            cps_push(o, m->dec[k][1]);
+            if (m->dec[k][2]) cps_push(o, m->dec[k][2]);
+            return true;
+        }
+        if (m->dec[k][0] < key) lo = k + 1; else hi = k - 1;
+    }
+    return false;
+}
+
+/* the mobile code of cp[*i] (a keycap or flag takes cp[*i + 1] too): the code, MB_BAD, or MOB_NONE (the base's) */
+#define MOB_NONE 0xFFFFFFFEu
+static uint32_t mob_enc(const MbMobile *m, const uint32_t *cp, size_t n, size_t *i, bool jis) {
+    uint32_t c = cp[*i], lone = MB_BAD;
+    bool first = false;
+    for (int k = 0; k < m->npair; k++) {
+        if (m->pair[k][0] != c) continue;
+        if (!first) lone = m->pair[k][2];
+        first = true;
+        if (*i + 1 < n && m->pair[k][1] == cp[*i + 1]) { (*i)++; return m->pair[k][2]; }
+    }
+    /* a flag's first letter alone: invalid, except in ISO-2022-JP-KDDI (the flag it starts) */
+    if (first && c >= 0x1F1E6 && c <= 0x1F1FF) return jis ? lone : MB_BAD;
+    bool f;
+    uint32_t r = pairs_find(m->enc, m->nenc, c, &f);
+    return f ? r : MOB_NONE;
+}
+
 /* ---------------------------------------------------------------- decoding */
 
-static void dec_utf8(const unsigned char *s, size_t n, Cps *o) {
+static void dec_utf8(const unsigned char *s, size_t n, Cps *o, const MbMobile *mob) {
     size_t i = 0;
     while (i < n) {
         unsigned c = s[i];
@@ -249,6 +325,7 @@ static void dec_utf8(const unsigned char *s, size_t n, Cps *o) {
             lo = 0x80; hi = 0xBF;
             i++;
         }
+        if (ok && mob && cp >= 0xE000 && cp < 0xF900 && mob_dec(mob, cp, o)) continue;
         cps_push(o, ok ? cp : MB_BAD);
     }
 }
@@ -302,6 +379,9 @@ static int b64v(unsigned c, bool imap) {
     return -1;
 }
 
+/* UTF-7 / UTF7-IMAP: a base64 run ends with one error for leftover bits, a pending high surrogate, or (IMAP)
+   a missing '-'; in IMAP, a non-'-' terminator is consumed with that error, and '&' before a non-base64 byte
+   is an error with that byte; base64 is not allowed for what IMAP writes directly */
 static void dec_utf7(const unsigned char *s, size_t n, Cps *o, bool imap) {
     size_t i = 0;
     unsigned shift = imap ? '&' : '+';
@@ -315,30 +395,33 @@ static void dec_utf7(const unsigned char *s, size_t n, Cps *o, bool imap) {
         }
         i++;
         if (i < n && s[i] == '-') { cps_push(o, shift); i++; continue; }
-        uint32_t bits = 0; int nb = 0; uint32_t hi = 0; bool any = false, bad = false;
+        if (imap && (i >= n || b64v(s[i], true) < 0)) { cps_push(o, MB_BAD); if (i < n) i++; continue; }
+        uint32_t bits = 0, hi = 0; int nb = 0;
         while (i < n && b64v(s[i], imap) >= 0) {
-            bits = bits << 6 | (uint32_t)b64v(s[i], imap);
+            bits = (bits << 6 | (uint32_t)b64v(s[i], imap)) & 0xFFFFFF;
             nb += 6;
             i++;
-            any = true;
-            if (nb >= 16) {
-                nb -= 16;
-                uint32_t w = bits >> nb & 0xFFFF;
-                if (hi) {
-                    if (w >= 0xDC00 && w <= 0xDFFF) cps_push(o, 0x10000 + ((hi - 0xD800) << 10) + (w - 0xDC00));
-                    else { cps_push(o, MB_BAD); if (!(w >= 0xD800 && w <= 0xDBFF)) cps_push(o, w >= 0xDC00 && w <= 0xDFFF ? MB_BAD : w); }
-                    hi = w >= 0xD800 && w <= 0xDBFF && hi == 0 ? w : 0;
-                } else if (w >= 0xD800 && w <= 0xDBFF) hi = w;
-                else if (w >= 0xDC00 && w <= 0xDFFF) cps_push(o, MB_BAD);
-                else if (imap && w >= 0x20 && w <= 0x7E) cps_push(o, MB_BAD);
-                else cps_push(o, w);
+            if (nb < 16) continue;
+            nb -= 16;
+            uint32_t w = bits >> nb & 0xFFFF;
+            if (hi) {
+                if (w >= 0xDC00 && w <= 0xDFFF) { cps_push(o, 0x10000 + ((hi - 0xD800) << 10) + (w - 0xDC00)); hi = 0; continue; }
+                cps_push(o, MB_BAD);
+                hi = 0;
             }
+            if (w >= 0xD800 && w <= 0xDBFF) hi = w;
+            else if ((w >= 0xDC00 && w <= 0xDFFF) || (imap && w >= 0x20 && w <= 0x7E && w != '&')) cps_push(o, MB_BAD);
+            else cps_push(o, w);
         }
-        if (hi) cps_push(o, MB_BAD);
-        if (nb >= 6 || (bits & ((1u << nb) - 1))) bad = true;
-        if (bad || (imap && !any)) cps_push(o, MB_BAD);
+        bool bad = hi || nb >= 6 || (bits & ((1u << nb) - 1));
         if (i < n && s[i] == '-') i++;
-        else if (imap) { if (i < n || any) cps_push(o, MB_BAD); }
+        else if (imap) {
+            /* at the end, leftover bits that are not zero are an error of their own */
+            if (i >= n && nb > 0 && nb < 6 && (hi || (bits & ((1u << nb) - 1)))) cps_push(o, MB_BAD);
+            bad = true;
+            if (i < n) i++;
+        }
+        if (bad) cps_push(o, MB_BAD);
     }
 }
 
@@ -416,11 +499,28 @@ static void dec_jis(int ti, int flags, const unsigned char *s, size_t n, Cps *o)
     }
 }
 
-static void dec_db(int ti, int flags, const unsigned char *s, size_t n, Cps *o) {
+static void dec_db(int ti, int flags, const unsigned char *s, size_t n, Cps *o, const MbMobile *mob) {
     const MbTable *t = &mb_tables[ti];
     size_t i = 0;
     while (i < n) {
         unsigned c = s[i];
+        if (mob && c == 0x1B && mob->ndec && mob->dec[mob->ndec - 1][0] > 0x1B0000) {
+            /* SJIS-Mobile#SOFTBANK's emoji escapes: ESC $ <page> then characters of that page up to SI */
+            if (i + 2 >= n || s[i + 1] != '$') { cps_push(o, MB_BAD); i += i + 1 < n ? 2 : 1; continue; }
+            unsigned page = s[i + 2];
+            Cps probe = {0};
+            bool any = false;
+            for (unsigned q = 0x21; q < 0x80 && !any; q++) { any = mob_dec(mob, 0x1B0000u | page << 8 | q, &probe); }
+            free(probe.a);
+            i += 3;
+            if (!any) { cps_push(o, MB_BAD); continue; }
+            while (i < n) {
+                unsigned q = s[i++];
+                if (q == 0x0F) break;
+                if (!mob_dec(mob, 0x1B0000u | page << 8 | q, o)) { cps_push(o, MB_BAD); break; }
+            }
+            continue;
+        }
         if (c < 0x80) {
             uint32_t v = c;
             for (int k = 0; k < t->nascii; k++) if (t->ascii[k][0] == c) v = t->ascii[k][1] == 0xFFFFFF ? MB_BAD : t->ascii[k][1];
@@ -432,6 +532,19 @@ static void dec_db(int ti, int flags, const unsigned char *s, size_t n, Cps *o) 
             if (i + 2 < n) { cps_push(o, db_lookup(t, 0x8F0000u | (uint32_t)s[i + 1] << 8 | s[i + 2])); i += 3; }
             else { cps_push(o, MB_BAD); i = n; }
             continue;
+        }
+        if (mob && i + 1 < n && mob_dec(mob, c << 8 | s[i + 1], o)) { i += 2; continue; }
+        if (flags & F_MACJP) { /* the codes that stand for several code points */
+            int hit = -1;
+            for (int q = 0; q < MB_MACJP_SEQ_N && hit < 0; q++) {
+                uint32_t code = mb_macjp_seq[q][0];
+                if (code == c || (code > 0xFF && i + 1 < n && code == (c << 8 | s[i + 1]))) hit = q;
+            }
+            if (hit >= 0) {
+                for (int q = 1; q < 6 && mb_macjp_seq[hit][q]; q++) cps_push(o, mb_macjp_seq[hit][q]);
+                i += mb_macjp_seq[hit][0] > 0xFF ? 2 : 1;
+                continue;
+            }
         }
         uint32_t v1 = db_lookup(t, c);
         if (i + 1 < n) {
@@ -482,49 +595,71 @@ static void dec_gb18030(int ti, const unsigned char *s, size_t n, Cps *o) {
     }
 }
 
+/* HZ: ~{ and ~} switch GB 2312 on and off, ~~ is a tilde, ~ newline nothing; in GB 2312 a lead byte of a row that has
+   characters takes the next byte with it, valid or not */
 static void dec_hz(int ti, const unsigned char *s, size_t n, Cps *o) {
     const MbTable *t = &mb_tables[ti];
     bool gb = false;
     size_t i = 0;
     while (i < n) {
         unsigned c = s[i];
-        if (c == '~' && i + 1 < n) {
+        if (c == '~') {
+            if (i + 1 >= n) break;
             unsigned d = s[i + 1];
-            if (d == '{') { gb = true; i += 2; continue; }
-            if (d == '}') { gb = false; i += 2; continue; }
-            if (d == '~') { cps_push(o, '~'); i += 2; continue; }
-            if (d == '\n') { i += 2; continue; }
-            cps_push(o, MB_BAD); i++; continue;
+            i += 2;
+            if (d == '{' && !gb) gb = true;
+            else if (d == '}' && gb) gb = false;
+            else if (d == '~' && !gb) cps_push(o, '~');
+            else if (d != '\n') cps_push(o, MB_BAD);
+            continue;
         }
-        if (c >= 0x80) { cps_push(o, MB_BAD); i++; continue; }
-        if (!gb) { cps_push(o, c); i++; continue; }
-        if (c < 0x21 || c == 0x7F || i + 1 >= n) { cps_push(o, c < 0x21 ? c : MB_BAD); i++; continue; }
-        cps_push(o, db_lookup(t, (c | 0x80) << 8 | (s[i + 1] | 0x80)));
+        if (!gb) { cps_push(o, c < 0x80 ? c : MB_BAD); i++; continue; }
+        if (c < 0x21 || c > 0x7E || !db_lead(t, c | 0x80)) { cps_push(o, MB_BAD); i++; continue; }
+        if (i + 1 >= n) { cps_push(o, MB_BAD); break; }
+        unsigned d = s[i + 1];
         i += 2;
+        /* PHP's HZ maps 0x212C to U+2225 rather than U+2016 */
+        cps_push(o, d >= 0x21 && d <= 0x7E ? (c == 0x21 && d == 0x2C ? 0x2225 : db_lookup(t, (c | 0x80) << 8 | (d | 0x80))) : MB_BAD);
     }
 }
 
+/* ISO-2022-KR: ESC $ ) C (anywhere; it also ends SO), SO and SI around KS X 1001 */
 static void dec_2022kr(int ti, const unsigned char *s, size_t n, Cps *o) {
     const MbTable *t = &mb_tables[ti];
     bool so = false;
     size_t i = 0;
     while (i < n) {
         unsigned c = s[i];
-        if (c == 0x1B && i + 3 < n && s[i + 1] == '$' && s[i + 2] == ')' && s[i + 3] == 'C') { i += 4; continue; }
+        if (c == 0x1B) {
+            size_t r = n - i - 1; /* bytes after ESC */
+            if (r >= 3 && s[i + 2] == ')') {
+                /* a four-byte escape: valid only as ESC $ ) C */
+                if (s[i + 1] == '$' && s[i + 3] == 'C') so = false; else cps_push(o, MB_BAD);
+                i += 4;
+                continue;
+            }
+            cps_push(o, MB_BAD);
+            i += r == 0 ? 1 : s[i + 1] == '$' ? (r >= 2 ? 3 : 2) : 2;
+            continue;
+        }
         if (c == 0x0E) { so = true; i++; continue; }
         if (c == 0x0F) { so = false; i++; continue; }
         if (c >= 0x80) { cps_push(o, MB_BAD); i++; continue; }
-        if (!so || c < 0x21) { cps_push(o, c); i++; continue; }
-        if (i + 1 >= n) { cps_push(o, MB_BAD); i++; continue; }
-        cps_push(o, db_lookup(t, (c | 0x80) << 8 | (s[i + 1] | 0x80)));
+        if (!so) { cps_push(o, c); i++; continue; }
+        if (c < 0x21 || c == 0x7F) { cps_push(o, MB_BAD); i++; continue; }
+        if (i + 1 >= n) { cps_push(o, MB_BAD); break; }
+        unsigned d = s[i + 1];
         i += 2;
+        /* 0x2266 and 0x2267 (euro and registered sign, late additions to EUC-KR) are not decoded */
+        cps_push(o, d >= 0x21 && d <= 0x7E && !(c == 0x22 && (d == 0x66 || d == 0x67)) ? db_lookup(t, (c | 0x80) << 8 | (d | 0x80)) : MB_BAD);
     }
 }
 
+static void dec_jv(int v, int ti, const unsigned char *s, size_t n, Cps *o, bool *strict);
 static void mb_decode(int e, const unsigned char *s, size_t n, Cps *o) {
     MbKind k = mb_kinds[e];
     switch (k.kind) {
-    case K_UTF8: dec_utf8(s, n, o); break;
+    case K_UTF8: dec_utf8(s, n, o, mob_of(e)); break;
     case K_ASCII: case K_7BIT: for (size_t i = 0; i < n; i++) cps_push(o, s[i] < 0x80 ? s[i] : MB_BAD); break;
     case K_8BIT: case K_BASE64: case K_UUENCODE: case K_QPRINT: for (size_t i = 0; i < n; i++) cps_push(o, s[i]); break;
     case K_UCS4: dec_utf32(s, n, o, 2, true); break;
@@ -543,9 +678,10 @@ static void mb_decode(int e, const unsigned char *s, size_t n, Cps *o) {
     case K_UTF7IMAP: dec_utf7(s, n, o, true); break;
     case K_HTML: dec_html(s, n, o); break;
     case K_SB: { const uint16_t *t = mb_tables[k.tab].sb; for (size_t i = 0; i < n; i++) cps_push(o, t[s[i]] == 0xFFFF ? MB_BAD : t[s[i]]); break; }
-    case K_DB: dec_db(k.tab, k.flags, s, n, o); break;
+    case K_DB: dec_db(k.tab, k.flags, s, n, o, mob_of(e)); break;
     case K_JIS: case K_2022JP: dec_jis(k.tab, k.kind == K_JIS ? k.flags : 0, s, n, o); break;
     case K_2022KR: dec_2022kr(k.tab, s, n, o); break;
+    case K_JV: dec_jv(k.flags, k.tab, s, n, o, NULL); break;
     case K_HZ: dec_hz(k.tab, s, n, o); break;
     case K_GB18030: dec_gb18030(k.tab, s, n, o); break;
     }
@@ -558,12 +694,10 @@ static void mb_encode_cps(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *
 
 static void put_hex(Buf *b, uint32_t v) { char t[16]; snprintf(t, sizeof t, "%X", v); buf_put(b, t, strlen(t)); }
 
-/* a code point the encoding lacks (or MB_BAD): the substitute, as PHP's mb_illegal_output() */
-static void enc_error(int e, uint32_t cp, Buf *b, ErrMode *em) {
-    em->errors++;
-    if (em->mode == 0) return;
-    uint32_t marker[16];
+/* the substitute of a code point the encoding lacks (or MB_BAD), as PHP's mb_illegal_output() */
+static size_t enc_marker(uint32_t cp, const ErrMode *em, uint32_t *marker) {
     size_t m = 0;
+    if (em->mode == 0) return 0;
     if (cp == MB_BAD || em->mode == 1) marker[m++] = em->subst;
     else {
         char t[16];
@@ -573,6 +707,13 @@ static void enc_error(int e, uint32_t cp, Buf *b, ErrMode *em) {
         for (char *p = t; *p; p++) marker[m++] = (uint32_t)*p;
         if (em->mode == 3) marker[m++] = ';';
     }
+    return m;
+}
+static void enc_error(int e, uint32_t cp, Buf *b, ErrMode *em) {
+    em->errors++;
+    if (em->mode == 0) return;
+    uint32_t marker[16];
+    size_t m = enc_marker(cp, em, marker);
     ErrMode sub = *em;
     if (em->mode == 1 && em->subst != '?') sub.subst = '?'; else sub.mode = 0;
     mb_encode_cps(e, marker, m, b, &sub);
@@ -600,43 +741,54 @@ static void put_code(Buf *b, uint32_t code) {
 
 static const char b64c[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+/* UTF-7 writes only RFC 2152's set D (and space, tab, CR, LF, NUL) directly; base64 is closed with '-' before a
+   character that could be read as part of it, and always at the end. UTF7-IMAP writes 0x20-0x7E directly ('&' as
+   "&-") and always closes with '-'. Substitutes go through the same state. */
+typedef struct { Buf *b; bool imap, in; uint32_t bits; int nb; } U7Enc;
+static void u7_put(U7Enc *st, uint32_t c) {
+    Buf *b = st->b;
+    bool direct = st->imap ? (c >= 0x20 && c <= 0x7E)
+        : (c < 0x80 && (isalnum((int)c) || (c && strchr("'(),-./:? \t\r\n", (int)c)) || c == 0));
+    if (direct) {
+        if (st->in) {
+            if (st->nb) { int v = (int)(st->bits << (6 - st->nb) & 63); buf_c(b, v == 63 && st->imap ? ',' : b64c[v]); }
+            st->nb = 0; st->bits = 0;
+            if (st->imap || isalnum((int)c) || c == '/' || c == '-' || c == 0) buf_c(b, '-');
+            st->in = false;
+        }
+        buf_c(b, (int)c);
+        if (st->imap && c == '&') buf_c(b, '-');
+        return;
+    }
+    if (!st->in) { buf_c(b, st->imap ? '&' : '+'); st->in = true; }
+    uint32_t units[2]; int nu = 0;
+    if (c >= 0x10000) { units[nu++] = 0xD800 + ((c - 0x10000) >> 10); units[nu++] = 0xDC00 + ((c - 0x10000) & 0x3FF); }
+    else units[nu++] = c;
+    for (int u = 0; u < nu; u++) {
+        st->bits = st->bits << 16 | units[u];
+        st->nb += 16;
+        while (st->nb >= 6) { st->nb -= 6; int v = (int)(st->bits >> st->nb & 63); buf_c(b, v == 63 && st->imap ? ',' : b64c[v]); }
+        st->bits &= (1u << st->nb) - 1;
+    }
+}
 static void enc_utf7(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *em, bool imap) {
-    bool in = false;
-    uint32_t bits = 0; int nb = 0;
-    char shift = imap ? '&' : '+';
-    #define FLUSH_B64() do { if (nb) { int v = (int)(bits << (6 - nb) & 63); buf_c(b, v == 63 && imap ? ',' : b64c[v]); } nb = 0; bits = 0; } while (0)
+    (void)e;
+    U7Enc st = {b, imap, false, 0, 0};
     for (size_t i = 0; i < n; i++) {
         uint32_t c = cp[i];
-        bool direct = imap ? (c >= 0x20 && c <= 0x7E && c != '&')
-            : (c < 0x80 && (isalnum((int)c) || strchr("'(),-./:? \t\r\n!\"#$%&*;<=>@[]^_`{|}", (int)c)) && c != 0);
         if (c == MB_BAD || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) {
-            if (in) { FLUSH_B64(); buf_c(b, '-'); in = false; }
-            enc_error(e, c, b, em);
+            em->errors++;
+            uint32_t marker[16];
+            size_t m = enc_marker(c, em, marker);
+            for (size_t k = 0; k < m; k++) u7_put(&st, marker[k]);
             continue;
         }
-        if (direct) {
-            if (in) {
-                FLUSH_B64();
-                if (imap || isalnum((int)c) || c == '+' || c == '/' || c == '-') buf_c(b, '-');
-                in = false;
-            }
-            buf_c(b, (int)c);
-            continue;
-        }
-        if (c == (uint32_t)shift && !in) { buf_c(b, shift); buf_c(b, '-'); continue; }
-        if (!in) { buf_c(b, shift); in = true; }
-        uint32_t units[2]; int nu = 0;
-        if (c >= 0x10000) { units[nu++] = 0xD800 + ((c - 0x10000) >> 10); units[nu++] = 0xDC00 + ((c - 0x10000) & 0x3FF); }
-        else units[nu++] = c;
-        for (int u = 0; u < nu; u++) {
-            bits = bits << 16 | units[u];
-            nb += 16;
-            while (nb >= 6) { nb -= 6; int v = (int)(bits >> nb & 63); buf_c(b, v == 63 && imap ? ',' : b64c[v]); }
-            bits &= (1u << nb) - 1;
-        }
+        u7_put(&st, c);
     }
-    if (in) { FLUSH_B64(); if (imap || true) buf_c(b, '-'); }
-    #undef FLUSH_B64
+    if (st.in) {
+        if (st.nb) { int v = (int)(st.bits << (6 - st.nb) & 63); buf_c(b, v == 63 && imap ? ',' : b64c[v]); }
+        buf_c(b, '-');
+    }
 }
 
 static void enc_jis(int e, int ti, int flags, bool is_jis, const uint32_t *cp, size_t n, Buf *b, ErrMode *em) {
@@ -668,12 +820,285 @@ static void enc_jis(int e, int ti, int flags, bool is_jis, const uint32_t *cp, s
     if (mode != 0) buf_put(b, "\x1B(B", 3);
 }
 
+/* ---------------------------------------------------------------- the ISO-2022-JP family
+ * ISO-2022-JP, JIS, ISO-2022-JP-MS, CP50220/1/2 and ISO-2022-JP-KDDI share a state machine; their character sets come
+ * from a base EUC table with the differences generated into mbdata.h (mb_jv). Sets: 0 ASCII, 1 JIS X 0201 Roman,
+ * 2 JIS X 0201 kana, 3 JIS X 0208, 4 JIS X 0212, 5 user-defined (ESC $ ( ?); the encoder also has 6, kana between SO
+ * and SI (CP50222). */
+enum { JV_2022JP, JV_JIS, JV_MS, JV_50220, JV_50221, JV_50222, JV_KDDI };
+
+
+static int euc_jp_ti = -2;
+static int euc_jp_table(void) { if (euc_jp_ti == -2) euc_jp_ti = table_index("EUC-JP"); return euc_jp_ti; }
+
+static uint32_t jv_dec(int v, int ti, int set, unsigned l, unsigned t) {
+    const MbJisVariant *jv = &mb_jv[v];
+    bool f;
+    uint32_t r = pairs_find(jv->dec, jv->ndec, (uint32_t)set << 16 | l << 8 | t, &f);
+    if (f) return r;
+    if (t < 0x21 || t > 0x7E) return MB_BAD;
+    if (set == 3) {
+        if (l <= 0x7E) return db_lookup(&mb_tables[ti], (l | 0x80) << 8 | (t | 0x80));
+        return jv->kind == 3 && l <= 0x92 ? 0xE000 + (l - 0x7F) * 94 + t - 0x21 : MB_BAD;
+    }
+    if (set == 4) return jv->kind != 2 ? db_lookup(&mb_tables[euc_jp_table()], 0x8F0000u | (l | 0x80) << 8 | (t | 0x80)) : MB_BAD;
+    return v == JV_MS && l <= 0x34 ? 0xE000 + (l - 0x21) * 94 + t - 0x21 : MB_BAD;
+}
+
+/* the set << 16 | code of a code point, or MB_BAD */
+static uint32_t jv_enc(int v, int ti, uint32_t cp) {
+    const MbJisVariant *jv = &mb_jv[v];
+    bool f;
+    uint32_t r = pairs_find(jv->enc, jv->nenc, cp, &f);
+    if (f) return r;
+    if (cp < 0x80) return cp;
+    if (cp >= 0xE000 && cp < 0xE758 && (v == JV_MS || jv->kind == 3)) {
+        uint32_t k = cp - 0xE000;
+        return v == JV_MS ? 5u << 16 | (k / 94 + 0x21) << 8 | (k % 94 + 0x21) : 3u << 16 | (k / 94 + 0x7F) << 8 | (k % 94 + 0x21);
+    }
+    if (cp > 0xFFFF) return MB_BAD;
+    uint32_t k = enc_lookup(ti, cp);
+    if (k == MB_BAD) return MB_BAD;
+    if (k <= 0xFFFF && (k >> 8) >= 0xA1 && (k & 0xFF) >= 0xA1) return 3u << 16 | (k & 0x7F7F);
+    if ((k >> 16) == 0x8F && jv->kind == 1) return 4u << 16 | (k & 0x7F7F);
+    return MB_BAD;
+}
+
+/* decoding; *strict (if given): mb_check_encoding()'s verdict for ISO-2022-JP and JIS, which also want the escapes
+   that variant has, SO / SI in their places and ASCII at the end */
+static void dec_jv(int v, int ti, const unsigned char *s, size_t n, Cps *o, bool *strict) {
+    const MbMobile *mob = v == JV_KDDI ? mob_of(mb_find("ISO-2022-JP-KDDI", 16)) : NULL;
+    bool famb = v == JV_MS || v == JV_KDDI;   /* consumes a bad escape whole; ESC ( J is ASCII; no SO / SI */
+    bool ok = true;
+    int set = 0;                              /* 0 ASCII, 1 Roman, 2 kana, 3 0208, 4 0212, 5 user, 7 ESC ( H */
+    bool so = false;
+    size_t i = 0;
+    while (i < n) {
+        unsigned c = s[i];
+        if (c == 0x1B) {
+            if (so) ok = false;
+            if (i + 1 >= n) { cps_push(o, MB_BAD); ok = false; break; }
+            unsigned c1 = s[i + 1];
+            int ns = -1, len = 0;
+            if (c1 == '(') {
+                if (i + 2 >= n) { cps_push(o, MB_BAD); ok = false; break; }
+                unsigned c2 = s[i + 2];
+                len = 3;
+                if (c2 == 'B') ns = 0;
+                else if (c2 == 'J') ns = famb ? 0 : 1;
+                else if (c2 == 'I') ns = 2;
+                else if (c2 == 'H' && !famb) ns = 7;
+            } else if (c1 == '$') {
+                if (i + 2 >= n) { cps_push(o, MB_BAD); ok = false; break; }
+                unsigned c2 = s[i + 2];
+                len = 3;
+                if (c2 == '@' || c2 == 'B') ns = 3;
+                else if (c2 == '(') {
+                    if (i + 3 >= n) { cps_push(o, MB_BAD); ok = false; break; }
+                    unsigned c3 = s[i + 3];
+                    len = 4;
+                    if (c3 == '@' || c3 == 'B') ns = 3;
+                    else if (c3 == 'D' && !famb) ns = 4;
+                    else if (c3 == '?' && v == JV_MS) ns = 5;
+                }
+            } else len = 2;
+            if (ns < 0) {
+                cps_push(o, MB_BAD);
+                ok = false;
+                if (famb) { i += (size_t)len; continue; }
+                /* the bytes after ESC that were read are ASCII, the one that did not fit is read again */
+                for (int k = 1; k < len - 1; k++) cps_push(o, s[i + k]);
+                i += (size_t)len - 1;
+                continue;
+            }
+            if (v == JV_2022JP && (ns == 2 || ns == 4 || ns == 7 || (len == 4 && ns == 3))) ok = false;
+            set = ns;
+            so = false;
+            i += (size_t)len;
+            continue;
+        }
+        if (!famb && (c == 0x0E || c == 0x0F)) {
+            if (v == JV_2022JP || (c == 0x0E ? so || set != 0 : !so)) ok = false;
+            so = c == 0x0E;
+            set = c == 0x0E ? 2 : 0;
+            i++;
+            continue;
+        }
+        if (c >= 0xA1 && c <= 0xDF) {
+            cps_push(o, 0xFF61 + c - 0xA1);
+            if (v == JV_2022JP) ok = false;
+            i++;
+            continue;
+        }
+        bool two = (set == 3 || set == 4 || set == 5) && c >= 0x21
+            && (c <= 0x7E || (famb && c == 0x7F && set != 4) || (mb_jv[v].kind == 3 && set != 5 && c >= 0x7F && c <= 0x97));
+        if (c >= 0x80 && !two) { cps_push(o, MB_BAD); ok = false; i++; continue; }
+        if (two) {
+            if (i + 1 >= n) { cps_push(o, MB_BAD); ok = false; break; }
+            if (mob && mob_dec(mob, (uint32_t)set << 16 | c << 8 | s[i + 1], o)) { i += 2; continue; }
+            uint32_t cp = jv_dec(v, ti, set, c, s[i + 1]);
+            if (cp == MB_BAD) ok = false;
+            cps_push(o, cp);
+            i += 2;
+            continue;
+        }
+        if (set == 1) cps_push(o, c == 0x5C ? 0xA5 : c == 0x7E ? 0x203E : c);
+        else if (set == 2 && c >= 0x21 && c <= 0x5F) cps_push(o, 0xFF61 + c - 0x21);
+        else cps_push(o, c);
+        i++;
+    }
+    if (set != 0 && set != 7) ok = false;
+    if (strict) *strict = ok;
+}
+
+typedef struct { int e, v, ti, mode; Buf *b; ErrMode *em; } JvEnc;
+static const char *const jv_esc[] = {"\x1B(B", "\x1B(J", "\x1B(I", "\x1B$B", "\x1B$(D", "\x1B$(?"};
+
+/* set while mb_strcut re-encodes JIS: PHP's encoder there writes half-width kana as two bytes 0x00, code
+   in the JIS X 0208 mode */
+static bool jv_cut_kana;
+static void jv_out(JvEnc *st, uint32_t r) {
+    int set = (int)(r >> 16);
+    if (set == 2 && st->v == JV_50222) set = 6;
+    if (set == 2 && st->v == JV_JIS && jv_cut_kana) {
+        if (st->mode != 3) { buf_put(st->b, jv_esc[3], 3); st->mode = 3; }
+        buf_c(st->b, 0); buf_c(st->b, (int)(r & 0xFF));
+        return;
+    }
+    if (set != st->mode) {
+        if (st->mode == 6) buf_c(st->b, 0x0F);
+        if (set == 6) buf_c(st->b, 0x0E);
+        else if (set != 0 || st->mode != 6) buf_put(st->b, jv_esc[set], strlen(jv_esc[set]));
+        st->mode = set;
+    }
+    if (r & 0xFF00) buf_c(st->b, (int)(r >> 8 & 0xFF));
+    buf_c(st->b, (int)(r & 0xFF));
+}
+
+static size_t enc_marker(uint32_t cp, const ErrMode *em, uint32_t *marker);
+static void jv_put(JvEnc *st, uint32_t cp);
+static void jv_error(JvEnc *st, uint32_t cp) {
+    st->em->errors++;
+    uint32_t marker[16];
+    size_t m = enc_marker(cp, st->em, marker);
+    ErrMode *saved = st->em, sub = *saved;
+    if (saved->mode == 1 && saved->subst != '?') sub.subst = '?'; else sub.mode = 0;
+    st->em = &sub;
+    for (size_t k = 0; k < m; k++) jv_put(st, marker[k]);
+    st->em = saved;
+}
+static void jv_put(JvEnc *st, uint32_t cp) {
+    uint32_t r = cp == MB_BAD ? MB_BAD : jv_enc(st->v, st->ti, cp);
+    if (r == MB_BAD) { jv_error(st, cp); return; }
+    jv_out(st, r);
+}
+
+static void enc_jv(int e, int v, int ti, const uint32_t *cp, size_t n, Buf *b, ErrMode *em) {
+    JvEnc st = {e, v, ti, 0, b, em};
+    const MbMobile *mob = mob_of(e);
+    for (size_t i = 0; i < n; i++) {
+        uint32_t c = cp[i];
+        if (mob && c != MB_BAD) {
+            uint32_t r = mob_enc(mob, cp, n, &i, true);
+            if (r != MOB_NONE) { if (r == MB_BAD) jv_error(&st, c); else jv_out(&st, r); continue; }
+        }
+        if (v == JV_50220 && c >= 0xFF61 && c <= 0xFF9F) { /* half-width kana as full-width, with the voiced marks that follow */
+            uint32_t r = jv_enc(v, ti, c);
+            if (i + 1 < n && (cp[i + 1] == 0xFF9E || cp[i + 1] == 0xFF9F)) {
+                bool d = cp[i + 1] == 0xFF9E;
+                if (d && c == 0xFF73) { r = 3u << 16 | 0x2574; i++; }
+                else if ((d && c >= 0xFF76 && c <= 0xFF84) || (c >= 0xFF8A && c <= 0xFF8E)) { r += d ? 1 : 2; i++; }
+            }
+            jv_out(&st, r);
+            continue;
+        }
+        jv_put(&st, c);
+    }
+    if (st.mode == 6) buf_c(b, 0x0F);
+    else if (st.mode != 0) buf_put(b, "\x1B(B", 3);
+}
+
+/* SJIS-Mobile#*: as PHP, the substitute of an invalid code point is encoded by a nested call that does not end the
+   text, so a keycap digit it ends with waits in the shared state: the next substitute starts with it, or it is lost */
+typedef struct { int e, ti; const MbMobile *mob; Buf *b; uint32_t pend; } MobSt;
+static void mob_sjis_put(MobSt *st, const uint32_t *a, size_t n, ErrMode *em, bool end) {
+    uint32_t tmp[24];
+    const uint32_t *t = a;
+    if (!end && st->pend && n < 23) { tmp[0] = st->pend; memcpy(tmp + 1, a, n * sizeof(uint32_t)); t = tmp; n++; st->pend = 0; }
+    for (size_t i = 0; i < n; i++) {
+        uint32_t c = t[i];
+        if (!end && i + 1 == n && c != MB_BAD) {
+            bool first = false;
+            for (int k = 0; k < st->mob->npair; k++) if (st->mob->pair[k][0] == c) first = true;
+            if (first) { st->pend = c; break; }
+        }
+        uint32_t r = c == MB_BAD ? MB_BAD : mob_enc(st->mob, t, n, &i, false);
+        if (r == MOB_NONE) r = enc_lookup(st->ti, c);
+        if (r != MB_BAD) { put_code(st->b, r); continue; }
+        em->errors++;
+        uint32_t marker[16];
+        size_t m = enc_marker(c, em, marker);
+        ErrMode sub = *em;
+        if (em->mode == 1 && em->subst != '?') sub.subst = '?'; else sub.mode = 0;
+        if (m) mob_sjis_put(st, marker, m, &sub, false);
+    }
+}
+
+/* the stateful encoders whose substitutes go through their own state (HZ, ISO-2022-KR) */
+typedef struct StEnc { int e, ti, mode; Buf *b; ErrMode *em; void (*put)(struct StEnc *, uint32_t); } StEnc;
+static void st_error(StEnc *st, uint32_t cp) {
+    st->em->errors++;
+    uint32_t marker[16];
+    size_t m = enc_marker(cp, st->em, marker);
+    ErrMode *saved = st->em, sub = *saved;
+    if (saved->mode == 1 && saved->subst != '?') sub.subst = '?'; else sub.mode = 0;
+    st->em = &sub;
+    for (size_t k = 0; k < m; k++) st->put(st, marker[k]);
+    st->em = saved;
+}
+static uint32_t st_gl_code(StEnc *st, uint32_t cp) { /* the two GL bytes of a 94x94 character, or MB_BAD */
+    uint32_t k = cp == MB_BAD ? MB_BAD : enc_lookup(st->ti, cp);
+    return k != MB_BAD && k <= 0xFFFF && (k >> 8) >= 0xA1 && (k & 0xFF) >= 0xA1 ? k & 0x7F7F : MB_BAD;
+}
+static void hz_put(StEnc *st, uint32_t cp) {
+    if (cp < 0x80) {
+        if (st->mode) { buf_put(st->b, "~}", 2); st->mode = 0; }
+        if (cp == '~') buf_put(st->b, "~~", 2); else buf_c(st->b, (int)cp);
+        return;
+    }
+    uint32_t k = cp == 0x2016 ? MB_BAD : st_gl_code(st, cp);
+    if (k == MB_BAD) { st_error(st, cp); return; }
+    if (!st->mode) { buf_put(st->b, "~{", 2); st->mode = 1; }
+    buf_c(st->b, (int)(k >> 8)); buf_c(st->b, (int)(k & 0xFF));
+}
+static void kr_put(StEnc *st, uint32_t cp) {
+    if (cp < 0x80) {
+        if (st->mode) { buf_c(st->b, 0x0F); st->mode = 0; }
+        buf_c(st->b, (int)cp);
+        return;
+    }
+    uint32_t k = st_gl_code(st, cp);
+    if (k == MB_BAD && cp >= 0x2121 && cp <= 0x8080) k = cp; /* as PHP: an unmapped code point there goes out as is */
+    if (k == MB_BAD) { st_error(st, cp); return; }
+    if (!st->mode) { buf_c(st->b, 0x0E); st->mode = 1; }
+    buf_c(st->b, (int)(k >> 8)); buf_c(st->b, (int)(k & 0xFF));
+}
+
 static void mb_encode_cps(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *em) {
     MbKind k = mb_kinds[e];
     switch (k.kind) {
-    case K_UTF8:
-        for (size_t i = 0; i < n; i++) { uint32_t c = cp[i]; if (c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) enc_error(e, c, b, em); else put_utf8(b, c); }
+    case K_UTF8: {
+        const MbMobile *mob = mob_of(e);
+        for (size_t i = 0; i < n; i++) {
+            uint32_t c = cp[i];
+            if (mob && c != MB_BAD) {
+                uint32_t r = mob_enc(mob, cp, n, &i, false);
+                if (r != MOB_NONE) { if (r == MB_BAD) enc_error(e, c, b, em); else put_utf8(b, r); continue; }
+            }
+            if (c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) enc_error(e, c, b, em); else put_utf8(b, c);
+        }
         return;
+    }
     case K_ASCII: case K_7BIT:
         for (size_t i = 0; i < n; i++) { if (cp[i] < 0x80) buf_c(b, (int)cp[i]); else enc_error(e, cp[i], b, em); }
         return;
@@ -720,9 +1145,35 @@ static void mb_encode_cps(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *
             if (code == MB_BAD) enc_error(e, cp[i], b, em); else buf_c(b, (int)code);
         }
         return;
-    case K_DB: case K_GB18030:
+    case K_DB: case K_GB18030: {
+        const MbMobile *mob = mob_of(e);
+        if (mob) { MobSt st = {e, k.tab, mob, b, 0}; mob_sjis_put(&st, cp, n, em, true); return; }
         for (size_t i = 0; i < n; i++) {
             uint32_t c = cp[i];
+            if (mob && c != MB_BAD) {
+                uint32_t r = mob_enc(mob, cp, n, &i, false);
+                if (r != MOB_NONE) { if (r == MB_BAD) enc_error(e, c, b, em); else put_code(b, r); continue; }
+            }
+            if ((k.flags & F_MACJP) && c != MB_BAD) { /* the sequences one code stands for: the longest that matches */
+                int best = -1, blen = 0, pre = 0;
+                for (int q = 0; q < MB_MACJP_SEQ_N; q++) {
+                    if (mb_macjp_seq[q][1] != c) continue;
+                    int len = 1, m = 1;
+                    while (len < 5 && mb_macjp_seq[q][len + 1]) len++;
+                    while (m < len && i + (size_t)m < n && cp[i + (size_t)m] == mb_macjp_seq[q][m + 1]) m++;
+                    if (m == len && len > blen) { best = q; blen = len; }
+                    if (m > pre) pre = m;
+                }
+                if (best >= 0) { put_code(b, mb_macjp_seq[best][0]); i += (size_t)blen - 1; continue; }
+                if (pre > 0 && enc_lookup(k.tab, c) == MB_BAD) {
+                    /* a partial sequence of a prefix that is nothing alone: each of its code points is invalid, and
+                       so is the one that broke it off */
+                    size_t stop = i + (size_t)pre + (pre > 1 && i + (size_t)pre < n ? 1 : 0);
+                    for (; i < stop; i++) enc_error(e, cp[i], b, em);
+                    i--;
+                    continue;
+                }
+            }
             uint32_t code = c == MB_BAD ? MB_BAD : enc_lookup(k.tab, c);
             if (code == MB_BAD && k.kind == K_GB18030 && c != MB_BAD && c >= 0x80 && c <= 0x10FFFF && !(c >= 0xD800 && c <= 0xDFFF)) {
                 uint32_t lin;
@@ -739,44 +1190,15 @@ static void mb_encode_cps(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *
             if (code == MB_BAD) enc_error(e, c, b, em); else put_code(b, code);
         }
         return;
+    }
     case K_JIS: enc_jis(e, k.tab, k.flags, true, cp, n, b, em); return;
     case K_2022JP: enc_jis(e, k.tab, 0, false, cp, n, b, em); return;
-    case K_HZ: {
-        bool gb = false;
-        for (size_t i = 0; i < n; i++) {
-            uint32_t c = cp[i];
-            if (c < 0x80) {
-                if (gb) { buf_put(b, "~}", 2); gb = false; }
-                if (c == '~') buf_put(b, "~~", 2); else buf_c(b, (int)c);
-                continue;
-            }
-            uint32_t code = c == MB_BAD ? MB_BAD : enc_lookup(k.tab, c);
-            if (code == MB_BAD || code < 0xA1A1) { if (gb) { buf_put(b, "~}", 2); gb = false; } enc_error(e, c, b, em); continue; }
-            if (!gb) { buf_put(b, "~{", 2); gb = true; }
-            buf_c(b, (int)(code >> 8 & 0x7F)); buf_c(b, (int)(code & 0x7F));
-        }
-        if (gb) buf_put(b, "~}", 2);
-        return;
-    }
-    case K_2022KR: {
-        bool so = false, header = false;
-        for (size_t i = 0; i < n; i++) {
-            uint32_t c = cp[i];
-            if (c < 0x80) { if (so) { buf_c(b, 0x0F); so = false; } buf_c(b, (int)c); continue; }
-            uint32_t code = c == MB_BAD ? MB_BAD : enc_lookup(k.tab, c);
-            if (code == MB_BAD || code < 0xA1A1) { if (so) { buf_c(b, 0x0F); so = false; } enc_error(e, c, b, em); continue; }
-            if (!header) {
-                Buf nb = {0};
-                buf_put(&nb, "\x1B$)C", 4);
-                buf_put(&nb, b->d, b->n);
-                free(b->d);
-                *b = nb;
-                header = true;
-            }
-            if (!so) { buf_c(b, 0x0E); so = true; }
-            buf_c(b, (int)(code >> 8 & 0x7F)); buf_c(b, (int)(code & 0x7F));
-        }
-        if (so) buf_c(b, 0x0F);
+    case K_JV: enc_jv(e, k.flags, k.tab, cp, n, b, em); return;
+    case K_HZ: case K_2022KR: {
+        StEnc st = {e, k.tab, 0, b, em, k.kind == K_HZ ? hz_put : kr_put};
+        if (k.kind == K_2022KR && n) buf_put(b, "\x1B$)C", 4);
+        for (size_t i = 0; i < n; i++) st.put(&st, cp[i]);
+        if (st.mode) { if (k.kind == K_HZ) buf_put(b, "~}", 2); else buf_c(b, 0x0F); }
         return;
     }
     }
@@ -947,10 +1369,27 @@ static int parse_list(Value v, int *out, int max, const char *fn, int argn, cons
     return n;
 }
 
+/* UTF-7 for mb_check_encoding(): outside base64, only set D, set O (less '\\' and '~') and NUL, TAB, CR, LF;
+   an empty base64 run must end with '-' */
+static bool utf7_direct_ok(Value s) {
+    const unsigned char *p = (const unsigned char *)s.s->data;
+    for (size_t i = 0; i < s.len;) {
+        unsigned ch = p[i++];
+        if (ch == '+') {
+            size_t st = i;
+            while (i < s.len && b64v(p[i], false) >= 0) i++;
+            if (i < s.len && p[i] == '-') i++;
+            else if (i == st && i < s.len) return false;
+        } else if (!(ch == 0 || ch == '\t' || ch == '\n' || ch == '\r' || (ch >= 0x20 && ch <= 0x7D && ch != '\\'))) return false;
+    }
+    return true;
+}
+
 /* mb_detect_encoding()'s choice: the candidate with the fewest errors (strict: none), then the fewest unusual code
    points, then the first */
+/* an approximation of PHP's table of rarely used code points (enclosed CJK and CJK extension A included) */
 static bool cp_rare(uint32_t c) {
-    return (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7F || (c >= 0x80 && c < 0xA0) || (c >= 0xE000 && c <= 0xF8FF) || c == 0xFFFD || (c >= 0xFFF0 && c <= 0xFFFF);
+    return (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7F || (c >= 0x80 && c < 0xA0) || (c >= 0xE000 && c <= 0xF8FF) || (c >= 0x3200 && c <= 0x32FF) || (c >= 0x3400 && c <= 0x4DFF) || c == 0xFFFD || (c >= 0xFFF0 && c <= 0xFFFF);
 }
 static int detect(Value s, const int *list, int n, bool strict) {
     int best = -1;
@@ -960,11 +1399,17 @@ static int detect(Value s, const int *list, int n, bool strict) {
         if (k.flags & F_NOWCHAR) continue;
         Cps c = decode_v(s, list[i]);
         size_t bad = 0, rare = 0;
-        for (size_t j = 0; j < c.n; j++) { if (c.a[j] == MB_BAD) bad++; else if (cp_rare(c.a[j])) rare++; }
+        /* as PHP: 40 for a supplementary code point, 30 for a rare one, 6 for ASCII punctuation, 1 otherwise */
+        for (size_t j = 0; j < c.n; j++) {
+            uint32_t w = c.a[j];
+            if (w == MB_BAD) bad++;
+            else rare += w > 0xFFFF ? 40 : cp_rare(w) ? 30 : w >= 0x21 && w <= 0x2F ? 6 : 1;
+        }
         bool odd = (k.kind == K_UTF16 || k.kind == K_UTF16BE || k.kind == K_UTF16LE || k.kind == K_UCS2 || k.kind == K_UCS2BE || k.kind == K_UCS2LE) && (s.len & 1);
         free(c.a);
+        if (k.kind == K_UTF7 && !utf7_direct_ok(s)) bad++;
         if (strict && (bad || odd)) continue;
-        size_t score = bad * 100000 + rare * 10 + (k.kind == K_UTF7 && memchr(s.s->data, '+', s.len) == NULL ? 0 : 0);
+        size_t score = bad * 100000 + rare;
         if (best < 0 || score < best_score) { best = list[i]; best_score = score; }
     }
     return best;
@@ -978,7 +1423,7 @@ PHPN_BUILTIN(mb_internal_encoding) {
     if (!HAS(0)) return phpn_str_cstr(mb_names[internal_enc()].name);
     Value v = S(ARG(0));
     int e = mb_find(v.s->data, v.len);
-    if (e < 0 || (mb_kinds[e].flags & F_NOWCHAR) || mb_kinds[e].kind == K_HTML)
+    if (e < 0)
         phpn_throwf(&cls_ValueError, "mb_internal_encoding(): Argument #1 ($encoding) must be a valid encoding, \"%s\" given", v.s->data);
     mb_internal = e;
     return phpn_bool(true);
@@ -1079,6 +1524,7 @@ PHPN_BUILTIN(mb_convert_encoding) {
         FOREACH(ARG(0).a, e) {
             Value key = e->key, val = phpn_deref(e->val);
             if (key.t == T_STRING) { Value a[3] = {key, ARG(1), HAS(2) ? ARG(2) : PHPN_NULL}; key = phpn_b_mb_convert_encoding(NULL, HAS(2) ? 3 : 2, a); }
+            if (val.t == T_OBJECT) { phpn_error(2, "mb_convert_encoding(): Object is not supported"); continue; }
             if (val.t == T_STRING || val.t == T_ARRAY) { Value a[3] = {val, ARG(1), HAS(2) ? ARG(2) : PHPN_NULL}; val = phpn_b_mb_convert_encoding(NULL, HAS(2) ? 3 : 2, a); }
             else val = phpn_copy(val);
             phpn_arr_set(r.a, key, val);
@@ -1111,10 +1557,19 @@ PHPN_BUILTIN(mb_check_encoding) {
     Value s = S(ARG(0));
     MbKind k = mb_kinds[e];
     if (k.flags & F_NOWCHAR) return phpn_bool(true);
+    if (k.kind == K_JV) {
+        Cps c = {0};
+        bool ok;
+        dec_jv(k.flags, k.tab, (const unsigned char *)s.s->data, s.len, &c, &ok);
+        if (k.flags != JV_2022JP && k.flags != JV_JIS) { ok = true; for (size_t i = 0; i < c.n; i++) if (c.a[i] == MB_BAD) { ok = false; break; } }
+        free(c.a);
+        return phpn_bool(ok);
+    }
     Cps c = decode_v(s, e);
     bool ok = true;
     for (size_t i = 0; i < c.n; i++) if (c.a[i] == MB_BAD) { ok = false; break; }
-    if (ok && k.kind != K_UTF8 && k.kind != K_8BIT && k.kind != K_ASCII && k.kind != K_SB && k.kind != K_HTML) {
+    if (ok && k.kind == K_UTF7) ok = utf7_direct_ok(s);
+    if (ok && (k.kind == K_UTF7 || k.kind == K_UTF7IMAP || k.kind == K_HZ || k.kind == K_2022KR || k.kind == K_2022JP || k.kind == K_JIS || (k.kind == K_DB && k.mob < 0))) {
         /* stateful and multi-byte encodings: what decodes must encode back to the same bytes */
         ErrMode m = {0, 0, 0};
         Buf b = {0};
@@ -1638,6 +2093,83 @@ PHPN_BUILTIN(mb_chr) {
     return buf_value(&b);
 }
 
+/* mb_strcut of the stateful encodings, as PHP does it: the decoder takes the bytes before `start`
+   (its state carries over, what it had output is dropped), then the bytes are fed one by one while
+   the re-encoded and closed output still fits in the length; the first length-20 bytes go in at once.
+   The decoder state after j bytes is modelled by decoding the prefix: the code points it shares with
+   the whole string are out, the rest is what closing the stream adds (an error there is dropped
+   from the final output). */
+typedef struct { int e; const unsigned char *p; int64_t len; Cps all; size_t c0; bool drop; } Cut;
+static size_t cut_prefix(Cut *c, int64_t j, Cps *t) {
+    *t = (Cps){0};
+    mb_decode(c->e, c->p, (size_t)j, t);
+    size_t k = 0;
+    while (k < t->n && k < c->all.n && t->a[k] == c->all.a[k]) k++;
+    /* at the end of the string, a last error is what closing the stream reports */
+    if (j == c->len && k == t->n && k > 0 && t->a[k - 1] == MB_BAD) {
+        int kd = mb_kinds[c->e].kind;
+        bool imap = kd == K_UTF7IMAP;
+        /* except in UTF-7, where a byte that is wrong in itself is reported at once */
+        if (!((kd == K_UTF7 || imap) && j > 0 && b64v(c->p[j - 1], imap) < 0 && c->p[j - 1] != (imap ? '&' : '+'))) k--;
+    }
+    /* what the next few bytes change was still pending (an incomplete sequence) */
+    for (int64_t m = j + 1; m <= j + 4 && m < c->len && k > 0; m++) {
+        Cps u = {0};
+        mb_decode(c->e, c->p, (size_t)m, &u);
+        size_t q = 0;
+        while (q < k && q < u.n && u.a[q] == t->a[q]) q++;
+        k = q;
+        free(u.a);
+    }
+    return k;
+}
+static Buf cut_out(Cut *c, int64_t j, bool final) {
+    Cps t;
+    size_t k = cut_prefix(c, j, &t);
+    size_t t_n = t.n;
+    Cps seg = {0};
+    for (size_t i = c->c0; i < t.n; i++) {
+        if (t.a[i] == MB_BAD && (c->drop || (final && i >= k))) continue;
+        if (t.a[i] == MB_BAD && i > k && t.a[i - 1] == MB_BAD) continue; /* closing the stream reports one error */
+        cps_push(&seg, t.a[i]);
+    }
+    free(t.a);
+    Buf o = {0};
+    ErrMode em = {c->drop ? 0 : 1, '?', 0};
+    jv_cut_kana = true;
+    mb_encode_cps(c->e, seg.a, seg.n, &o, &em);
+    jv_cut_kana = false;
+    /* PHP's ISO-2022-KR encoder writes its header when the stream closes, even with nothing in it */
+    if (final && o.n == 0 && t_n > c->c0 && mb_kinds[c->e].kind == K_2022KR) buf_put(&o, "\x1B$)C", 4);
+    free(seg.a);
+    return o;
+}
+static Value strcut_stateful(int e, const unsigned char *p, int64_t len, int64_t from, int64_t l) {
+    if (l > len - from) l = len - from;
+    if (l <= 0) return phpn_str("", 0);
+    Cut c = {e, p, len, {0}, 0, mb_kinds[e].kind == K_JV && !strcmp(mb_names[e].name, "ISO-2022-JP")};
+    mb_decode(e, p, (size_t)len, &c.all);
+    Cps t;
+    c.c0 = cut_prefix(&c, from, &t);
+    free(t.a);
+    int64_t k = 0;
+    if (l >= 20) {
+        Buf o = cut_out(&c, from + l - 20, false);
+        if ((int64_t)o.n <= l) k = l - 20;
+        free(o.d);
+    }
+    while (from + k < len) {
+        Buf o = cut_out(&c, from + k + 1, false);
+        bool fits = (int64_t)o.n <= l;
+        free(o.d);
+        if (!fits) break;
+        k++;
+    }
+    Buf r = cut_out(&c, from + k, true);
+    free(c.all.a);
+    return buf_value(&r);
+}
+
 /* mb_strcut(string, start, length = null, encoding = null): a byte range, moved back to character boundaries */
 PHPN_BUILTIN(mb_strcut) {
     (void)self_;
@@ -1681,58 +2213,38 @@ PHPN_BUILTIN(mb_strcut) {
     switch (k.kind) {
     case K_UCS4: case K_UCS4BE: case K_UCS4LE: case K_UTF32: case K_UTF32BE: case K_UTF32LE: unit = 4; break;
     case K_UCS2: case K_UCS2BE: case K_UCS2LE: unit = 2; break;
-    case K_8BIT: case K_ASCII: case K_SB: case K_7BIT: unit = 1; break;
+    case K_8BIT: case K_ASCII: case K_SB: case K_7BIT: case K_UUENCODE: unit = 1; break;
     }
     if (unit) {
         int64_t a = from / unit * unit;
         if (l > len - a) l = len - a;
         return phpn_str(s.s->data + a, (size_t)(l / unit * unit));
     }
-    if (mb_mblen[e] && k.kind != K_GB18030) {
+    if (mb_mblen[e] || k.kind == K_GB18030) {
+        /* lead-byte lengths; GB18030 has four-byte codes, told by the second byte */
         const uint8_t *t = mb_mblen[e];
+        #define CHLEN(i) (t ? (int64_t)t[p[i]] : p[i] >= 0x81 && p[i] <= 0xFE && (i) + 1 < len && p[(i) + 1] >= 0x30 && p[(i) + 1] <= 0x39 ? 4 : p[i] >= 0x81 && p[i] <= 0xFE ? 2 : 1)
         int64_t q = from, a = 0, m = 0;
-        while (a < q) a += (m = t[p[a]]);
+        while (a < q) { m = CHLEN(a); a += m; }
         if (a > q) a -= m;
         int64_t b;
-        if (l >= len - a) b = len;
+        if (k.kind == K_GB18030) {
+            if (l > len - from) l = len - from;
+            int64_t z = a + l;
+            b = a;
+            while (b < z) { m = CHLEN(b); b += m; }
+            if (b > z) b -= m;
+        } else if (l >= len - a) b = len;
         else {
             int64_t z = a + l;
             b = a;
-            while (b < z) b += (m = t[p[b]]);
+            while (b < z) { m = CHLEN(b); b += m; }
             if (b > z) b -= m;
         }
+        #undef CHLEN
         return phpn_str(s.s->data + a, (size_t)(b - a));
     }
-    if (from + l > len) l = len - from;
-    /* multi-byte and stateful encodings: walk the characters */
-    Cps c = {0};
-    int64_t pos = 0, a = -1, bpos = 0;
-    Cps all = {0};
-    (void)all;
-    /* decode byte by byte boundaries: find the starting byte of each character by decoding growing prefixes */
-    int64_t *starts = malloc(sizeof(int64_t) * (size_t)(len + 2));
-    int ns = 0;
-    {
-        size_t prev = 0;
-        for (int64_t i = 1; i <= len; i++) {
-            Cps t = {0};
-            mb_decode(e, p, (size_t)i, &t);
-            if (t.n > prev) { for (size_t q = prev; q < t.n; q++) starts[ns++] = i - 1; prev = t.n; }
-            free(t.a);
-        }
-    }
-    (void)c; (void)pos; (void)bpos;
-    /* starts[k]: the byte where character k ended being recognised; use the boundaries between them */
-    int64_t *bound = malloc(sizeof(int64_t) * (size_t)(ns + 2));
-    int nb = 0;
-    bound[nb++] = 0;
-    for (int q = 0; q < ns; q++) bound[nb++] = starts[q] + 1;
-    a = 0;
-    for (int q = 0; q < nb; q++) if (bound[q] <= from) a = bound[q];
-    int64_t b = a;
-    for (int q = 0; q < nb; q++) if (bound[q] <= from + l && bound[q] >= a) b = bound[q];
-    free(starts); free(bound);
-    return phpn_str(s.s->data + a, (size_t)(b - a));
+    return strcut_stateful(e, p, len, from, l);
 }
 
 /* ---- numeric entities */

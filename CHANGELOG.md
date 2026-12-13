@@ -42,6 +42,14 @@ All notable changes to phpn are documented in this file. The format is based on
     search, cut and split. New: `mb_ereg*` / `mb_split()` / `mb_regex_*` (Oniguruma syntax run as PCRE),
     `mb_convert_variables()`, `mb_encode_mimeheader()` / `mb_decode_mimeheader()`, `mb_convert_kana()`,
     `mb_language()`, `mb_http_input()` / `mb_http_output()`, `mb_parse_str()`.
+  - mbstring, stateful and rarer encodings: the ISO-2022-JP family (ISO-2022-JP, JIS, ISO-2022-JP-MS, CP50220/1/2,
+    ISO-2022-JP-KDDI), ISO-2022-KR, HZ, UTF-7 and UTF7-IMAP decode, encode and check as PHP does, invalid escapes,
+    truncated sequences and substitutes included; the mobile emoji encodings (SJIS-Mobile#DOCOMO/KDDI/SOFTBANK,
+    UTF-8-Mobile#*, ISO-2022-JP-MOBILE#KDDI, keycap and flag pairs, SoftBank escapes) and SJIS-mac's multi-code-point
+    characters; `mb_strcut()` on stateful encodings re-encodes the cut as PHP does; `mb_encode_mimeheader()` folds
+    lines as PHP does; the warnings of `mb_convert_encoding()` (objects) and `mb_convert_variables()` (other types,
+    objects). The emoji tables are linked only into programs that name one of those encodings (module
+    `mbstring_ext`).
   - CSV: `fgetcsv()` / `fputcsv()` / `str_getcsv()` port php_fgetcsv / php_fputcsv, with the PHP 8.6 deprecation
     when `$escape` is not given; `SplFileObject` / `SplTempFileObject` CSV methods match PHP.
   - `ArrayObject` / `ArrayIterator` over an object with private or protected properties see only what PHP sees.
