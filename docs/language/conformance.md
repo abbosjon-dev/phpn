@@ -148,14 +148,23 @@ also failed in the sample run; the in-place `array_pop` cleared the slot a by-re
 is fixed, so the table counts it as passing.)
 
 The whole `ext/mbstring/tests` directory (453 tests, 131 skipped): 10.6% (34 pass, 288 fail) before, 69.6% (224
-pass, 98 fail) after. The remaining mbstring failures are mostly:
+pass, 98 fail) after.
 
-- the stateful encodings (ISO-2022-JP and its variants, ISO-2022-KR, UTF-7, UTF7-IMAP, HZ, CP5022x);
-- JIS X 0213 (EUC-JP-2004, SJIS-2004, ISO-2022-JP-2004), the mobile emoji encodings (SJIS-Mobile#*,
-  UTF-8-Mobile#*), SJIS-mac's multi-code-point mappings, EUC-TW and GB18030 four-byte codes;
-- the `oom_*` tests (phpn has no `memory_limit`), the Oniguruma stack and retry limits, duplicate group names;
-- `mb_encode_mimeheader` line folding, the array/object recursion warnings of `mb_convert_encoding`,
-  `mb_check_encoding` and `mb_convert_variables`, and the `mbstring.internal_encoding` ini deprecation.
+A follow-up on mbstring made the stateful encodings (the ISO-2022-JP family with CP50220/1/2 and ISO-2022-JP-KDDI,
+ISO-2022-KR, HZ, UTF-7, UTF7-IMAP), the mobile emoji encodings and SJIS-mac's multi-code-point characters decode,
+encode and check as PHP does; `mb_strcut` on a stateful encoding re-encodes the cut as PHP does;
+`mb_encode_mimeheader` folds lines as PHP does; `mb_detect_encoding` weighs code points as PHP does (with an
+approximation of PHP's table of rare code points); and `mb_convert_encoding` / `mb_convert_variables` warn about
+objects and other types. The whole directory went from 69.6% (224 pass, 98 fail) to 77.6% (250 pass, 72 fail). The
+remaining mbstring failures are mostly:
+
+- JIS X 0213 (EUC-JP-2004, SJIS-2004, ISO-2022-JP-2004), EUC-TW, GB18030's four-byte codes and GB18030-2022;
+- detection that depends on PHP's exact table of rare code points (`gh10192_utf7`);
+- `mb_strcut` on invalid input in a stateful encoding where PHP keeps a stray escape or NUL (three lines of
+  `mb_strcut.phpt`, and ISO-2022-KR with an unmapped KS X 1001 code);
+- the recursion warnings for arrays that contain themselves by reference (phpn does not build such arrays the way
+  PHP does), the `oom_*` tests (phpn has no `memory_limit`), the Oniguruma stack and retry limits, duplicate group
+  names, and the `mbstring.internal_encoding` ini deprecation.
 
 ## What was fixed
 
