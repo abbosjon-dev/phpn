@@ -233,6 +233,16 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Fixed
 
+- `__destruct` inside functions on Linux and Android (x86-64 and AArch64): a stale copy of an object pointer that the C
+  compiler left in a function's frame (a spill slot, an argument copy) could delay its destructor to a later
+  statement, to the function's return or to the end (`gc_collect_cycles()` inside the function that made a cycle
+  returned 0 on Android x86_64; a temporary dropped in a `try` block was destructed at the function's end). The check
+  now finds the function's frame and the slots where it saved its caller's registers from the DWARF call frame
+  information (`.eh_frame`), as it does on Windows with the unwind information, and counts only what the frame holds
+  alive; the result is cached per call site, so checks cost about the same. Objects of several frames unwound by one
+  exception are destructed innermost frame first, as in PHP. On the web, `gc_collect_cycles()` in a function now
+  collects a cycle that goes through an object without a destructor (a stale copy of that object kept it).
+  Regression test `95_destruct_native_frames`.
 - `array_pop()` copied the whole array on every call (O(n) per pop); it now removes the element in place.
 - A closure created in a method and rebound to another class (`Closure::bind($fn, $obj, Other::class)`) read
   `$this->prop` at the slot of the original class.

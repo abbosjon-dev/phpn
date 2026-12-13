@@ -1734,7 +1734,7 @@ void phpn_throw(Value ex) {
     phpn_exception = ex;
     phpn_depth = phpn_try_top->depth;
     phpn_dtor_unwind();
-    if (phpn_depth < phpn_dtor_watch) phpn_dtor_scope_exit(phpn_depth); /* the frames it unwinds drop their locals */
+    if (phpn_depth < phpn_dtor_watch) phpn_dtor_unwind_exit(phpn_depth); /* the frames it unwinds drop their locals */
     phpn_silence = phpn_try_top->silence;
     n_magic_guards = phpn_try_top->guards; /* an exception out of __get/__set ends its guard */
     PHPN_LONGJMP(phpn_try_top->jb, 1);
