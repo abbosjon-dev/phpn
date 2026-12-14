@@ -95,6 +95,7 @@ $env = [
     'BLOG_TITLE' => 'Test blog',
     'UPLOAD_DIR' => "$tmp/uploads",
     'UPLOAD_MAX_MB' => '1',
+    'IMPORT_MAX_MB' => '2',
     'COMMENT_MODERATION' => '1',
     'MAIL_DRIVER' => 'log', // comment notifications: storage/logs/mail.log in the working directory
     'MAIL_FROM' => 'Test blog <blog@example.com>',
@@ -109,13 +110,13 @@ check('blog help', $code === 0 && has($out, 'serve', 'migrate', 'seed', 'user:cr
 check('unknown command: exit 1', $code === 1 && has($out, 'Unknown command'));
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate', $code === 0 && has($out, '001_create_users', '005_posts_full_text_search', '006_create_uploads', '007_create_drafts', '008_two_factor_auth',
-    '009_encrypt_totp_secrets', '010_upload_variants', '011_comment_moderation', '012_author_profiles', '013_post_slug_history', '014_post_status_and_schedule', '015_post_cover_image', '016_post_views')
+    '009_encrypt_totp_secrets', '010_upload_variants', '011_comment_moderation', '012_author_profiles', '013_post_slug_history', '014_post_status_and_schedule', '015_post_cover_image', '016_post_views', '017_post_gallery')
     && !str_contains($out, 'warning'), $out);
 $fts = str_contains($out, 'FTS5');
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate again: nothing to do', $code === 0 && has($out, 'Nothing to migrate'), $out);
 [$code, $out] = blog($bin, $env, 'migrate:status');
-check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 16, $out);
+check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 17, $out);
 [$code, $out] = blog($bin, $env, 'seed');
 check('seed', $code === 0 && has($out, 'Seeded 13 posts', $adminEmail) && !str_contains($out, $adminPassword), $out);
 [$code, $out] = blog($bin, $env, 'seed');
@@ -1165,18 +1166,19 @@ $r = http('GET', '/tags/paging-test', null, [], false);
 $h = head_of($r['body']);
 $r2 = http('GET', '/tags/paging-test?page=2', null, [], false);
 check('tag page: 5 posts a page, a pager, canonical per page, its feed announced', $r['status'] === 200 && substr_count($r['body'], '<article class="card">') === 5
-    && has($r['body'], 'Page 1 of 2', 'href="/tags/paging-test?page=2"', 'href="/tags/paging-test/feed.xml"') && substr_count($r2['body'], '<article class="card">') === 1
+    && has($r['body'], 'Page 1 of 2', 'href="/tags/paging-test?page=2"', 'href="/tag/paging-test/feed.xml"') && substr_count($r2['body'], '<article class="card">') === 1
     && ($h['links']['canonical'][0] ?? '') === "$base/tags/paging-test" && (head_of($r2['body'])['links']['canonical'][0] ?? '') === "$base/tags/paging-test?page=2"
-    && in_array("$base/tags/paging-test/feed.xml", $h['links']['alternate'] ?? [], true) && meta_of($h, 'description') === '6 posts tagged “Paging test” on Test blog.');
-$r = http('GET', '/tags/paging-test/feed.xml', null, [], false);
+    && in_array("$base/tag/paging-test/feed.xml", $h['links']['alternate'] ?? [], true) && meta_of($h, 'description') === '6 posts tagged “Paging test” on Test blog.');
+$r = http('GET', '/tag/paging-test/feed.xml', null, [], false);
 $d = xml_doc($r['body']);
 $fx = @simplexml_load_string($r['body']);
 $fx?->registerXPathNamespace('atom', 'http://www.w3.org/2005/Atom');
 check('tag feed: well-formed RSS of the tag\'s posts only, its own self link and title', $r['status'] === 200 && str_starts_with(header_of($r, 'content-type'), 'application/rss+xml')
     && $d instanceof DOMDocument && $fx !== false && count($fx->channel->item) === 6 && (string)$fx->channel->title === 'Test blog · #Paging test'
-    && (string)($fx->xpath('//atom:link[@rel="self"]/@href')[0] ?? '') === "$base/tags/paging-test/feed.xml" && (string)$fx->channel->link === "$base/tags/paging-test"
+    && (string)($fx->xpath('//atom:link[@rel="self"]/@href')[0] ?? '') === "$base/tag/paging-test/feed.xml" && (string)$fx->channel->link === "$base/tags/paging-test"
     && !str_contains($r['body'], 'Sharp'), is_string($d) ? $d : substr($r['body'], 0, 500));
-check('tag feed of an unknown tag: 404', http('GET', '/tags/nope/feed.xml', null, [], false)['status'] === 404);
+check('tag feed: the older address /tags/{slug}/feed.xml answers with the same feed', http('GET', '/tags/paging-test/feed.xml', null, [], false)['body'] === $r['body']);
+check('tag feed of an unknown tag: 404', http('GET', '/tag/nope/feed.xml', null, [], false)['status'] === 404 && http('GET', '/tags/nope/feed.xml', null, [], false)['status'] === 404);
 
 // a post with a hostile title and an uploaded image: meta tags escaped, og:image the image's large copy, JSON-LD
 $hostile = 'Evil "quotes" & \'apos\' <script>alert(1)</script></script><b>bold</b>';
@@ -1612,6 +1614,338 @@ check('deleting the post deletes its cover image (file, copies, row)', $fourth !
 $logout();
 $jar = [];
 
+// ---- per-tag and per-author feeds, the post gallery, export / import, bulk actions
+/**
+ * A multipart/form-data body with several files under one field name: $files is a list of [field, file name, type, bytes].
+ * @return array{0: string, 1: string}
+ */
+function multipart_list(array $fields, array $files): array
+{
+    $b = 'test' . bin2hex(random_bytes(8));
+    $body = '';
+    foreach ($fields as $k => $v) {
+        $body .= "--$b\r\nContent-Disposition: form-data; name=\"$k\"\r\n\r\n$v\r\n";
+    }
+    foreach ($files as [$k, $name, $type, $data]) {
+        $body .= "--$b\r\nContent-Disposition: form-data; name=\"$k\"; filename=\"$name\"\r\nContent-Type: $type\r\n\r\n$data\r\n";
+    }
+    return [$body . "--$b--\r\n", "multipart/form-data; boundary=$b"];
+}
+
+/** a ZIP archive of stored entries with any names (unsafe ones too), written here so the blog's reader is tested against another writer */
+function zip_stored(array $files): string
+{
+    $out = $central = '';
+    foreach ($files as $name => $data) {
+        $head = pack('vvvvvVVVvv', 20, 0, 0, 0, 0x21, crc32($data), strlen($data), strlen($data), strlen((string)$name), 0);
+        $central .= "PK\x01\x02" . pack('v', 20) . $head . pack('vvvVV', 0, 0, 0, 0, strlen($out)) . $name;
+        $out .= "PK\x03\x04" . $head . $name . $data;
+    }
+    return $out . $central . "PK\x05\x06" . pack('vvvvVVv', 0, 0, count($files), count($files), strlen($central), strlen($out), 0);
+}
+
+/** a ZIP archive written by libzip (ext/zip), entries deflated: name => bytes */
+function zip_deflated(array $files): string
+{
+    $f = tempnam($GLOBALS['tmp'], 'zip');
+    @unlink($f);
+    $z = new ZipArchive();
+    $z->open($f, ZipArchive::CREATE);
+    foreach ($files as $name => $data) {
+        $z->addFromString((string)$name, $data);
+        $z->setCompressionName((string)$name, ZipArchive::CM_DEFLATE);
+    }
+    $z->close();
+    $data = (string)file_get_contents($f);
+    unlink($f);
+    return $data;
+}
+
+/** the entries of a ZIP archive read by ext/zip: name => bytes (null: not a ZIP archive) */
+function unzip(string $zip): ?array
+{
+    $f = tempnam($GLOBALS['tmp'], 'zip');
+    file_put_contents($f, $zip);
+    $z = new ZipArchive();
+    if ($z->open($f) !== true) {
+        unlink($f);
+        return null;
+    }
+    $out = [];
+    for ($i = 0; $i < $z->numFiles; $i++) {
+        $out[(string)$z->getNameIndex($i)] = (string)$z->getFromIndex($i);
+    }
+    $z->close();
+    unlink($f);
+    return $out;
+}
+
+$login();
+$token = csrf(http('GET', '/admin')['body']);
+$newPost = static function (string $title, string $tags, string $status, string $body = 'Text.', string $publishAt = '') use (&$token, $postId): int {
+    return $postId(http('POST', '/admin/posts', ['_token' => $token, 'title' => $title, 'slug' => '', 'tags' => $tags, 'body' => $body,
+        'status' => $status, 'publish_at' => $publishAt]));
+};
+$postsBefore = (int)$pdoT->query('SELECT COUNT(*) FROM posts')->fetchColumn();
+$pubId = $newPost('Feed public post', 'feedtagxyz', 'published', 'Visible to all.');
+$draftF = $newPost('Feed hidden draft', 'feedtagxyz', 'draft', 'Not yet.');
+$schedF = $newPost('Feed later post', 'feedtagxyz', 'scheduled', 'Later.', '2031-06-01T09:00');
+$onlyDraft = $newPost('Only a draft', 'onlydraftxyz', 'draft');
+$feedIds = [$pubId, $draftF, $schedF, $onlyDraft];
+check('feeds: four test posts (published, draft, scheduled, draft)', !in_array(0, $feedIds, true), json_encode($feedIds));
+
+$r = http('GET', '/tag/feedtagxyz/feed.xml', null, [], false);
+$d = xml_doc($r['body']);
+$fx = @simplexml_load_string($r['body']);
+check('tag feed /tag/{slug}/feed.xml: well-formed RSS 2.0 with the published post only (no draft, no scheduled post)', $r['status'] === 200
+    && str_starts_with(header_of($r, 'content-type'), 'application/rss+xml') && $d instanceof DOMDocument && $fx !== false && count($fx->channel->item) === 1
+    && (string)$fx->channel->item[0]->link === "$base/posts/feed-public-post" && !str_contains($r['body'], 'Feed hidden draft')
+    && !str_contains($r['body'], 'feed-later-post') && (string)$fx->channel->title === 'Test blog · #feedtagxyz', is_string($d) ? $d : $r['body']);
+check('tag feed: Last-Modified, If-Modified-Since -> 304', http('GET', '/tag/feedtagxyz/feed.xml', null, ['If-Modified-Since' => header_of($r, 'last-modified')], false)['status'] === 304);
+$h = head_of(http('GET', '/tags/feedtagxyz', null, [], false)['body']);
+check('tag page: the tag feed in the head (link rel=alternate)', in_array("$base/tag/feedtagxyz/feed.xml", $h['links']['alternate'] ?? [], true), json_encode($h['links']['alternate'] ?? []));
+check('tag feed of a tag with drafts only, or of no tag: 404', http('GET', '/tag/onlydraftxyz/feed.xml', null, [], false)['status'] === 404
+    && http('GET', '/tags/onlydraftxyz/feed.xml', null, [], false)['status'] === 404 && http('GET', '/tag/no-such-tag/feed.xml', null, [], false)['status'] === 404);
+$r = http('GET', '/authors/admin/feed.xml', null, [], false);
+$d = xml_doc($r['body']);
+$fx = @simplexml_load_string($r['body']);
+$fx?->registerXPathNamespace('atom', 'http://www.w3.org/2005/Atom');
+$authorPosts = (int)$pdoT->query("SELECT COUNT(*) FROM posts p JOIN users u ON u.id = p.user_id WHERE u.slug = 'admin' AND p.published = 1")->fetchColumn();
+check('author feed /authors/{slug}/feed.xml: the author\'s published posts only, self link, the author in the title', $r['status'] === 200 && $d instanceof DOMDocument
+    && $fx !== false && count($fx->channel->item) === min(20, $authorPosts) && str_contains($r['body'], "$base/posts/feed-public-post<")
+    && !str_contains($r['body'], 'Feed hidden draft') && !str_contains($r['body'], 'feed-later-post')
+    && (string)($fx->xpath('//atom:link[@rel="self"]/@href')[0] ?? '') === "$base/authors/admin/feed.xml" && (string)$fx->channel->link === "$base/authors/admin",
+    is_string($d) ? $d : substr($r['body'], 0, 400));
+$ar = http('GET', '/authors/admin', null, [], false);
+check('author page: its feed in the head and as a link', in_array("$base/authors/admin/feed.xml", head_of($ar['body'])['links']['alternate'] ?? [], true)
+    && str_contains($ar['body'], 'href="/authors/admin/feed.xml">RSS feed of this author</a>'));
+check('author feed of an unknown author: 404', http('GET', '/authors/nobody-here/feed.xml', null, [], false)['status'] === 404);
+
+// ---- gallery
+$r = http('GET', '/admin/posts/new');
+check('editor of a new post: the gallery asks to save first', has($r['body'], 'id="gallery"', 'Save the post first') && !str_contains($r['body'], 'name="images[]"'));
+$r = http('GET', "/admin/posts/$pubId/edit");
+check('editor: gallery upload form (several files, multipart)', has($r['body'], "action=\"/admin/posts/$pubId/gallery\"", 'enctype="multipart/form-data"',
+    'name="images[]" multiple accept="image/jpeg,image/png,image/webp,image/gif"', 'No pictures in the gallery yet.'));
+$g1 = png(1600, 900);
+$g2 = png(640, 480);
+$g3 = png(300, 200);
+[$b, $ct] = multipart_list(['_token' => $token], [['images[]', 'Sunset beach.png', 'image/png', $g1], ['images[]', 'Harbour.png', 'image/png', $g2],
+    ['images[]', 'evil.svg', 'image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'],
+    ['images[]', 'huge.png', 'image/png', "\x89PNG\r\n\x1a\n" . random_bytes(1100000)], ['images[]', 'Old town.png', 'image/png', $g3]]);
+$r = http('POST', "/admin/posts/$pubId/gallery", $b, ['Content-Type' => $ct]);
+$rows = $pdoT->query("SELECT id, name, alt, gallery_position, variants FROM uploads WHERE post_id = $pubId AND gallery_position IS NOT NULL ORDER BY gallery_position")->fetchAll(PDO::FETCH_ASSOC);
+$flash = http('GET', "/admin/posts/$pubId/edit")['body'];
+check('gallery upload: several images at once -> 303; the SVG and the oversized file refused, the others stored in order with their names as alt text',
+    $r['status'] === 303 && header_of($r, 'location') === "/admin/posts/$pubId/edit#gallery" && count($rows) === 3
+    && array_column($rows, 'alt') === ['Sunset beach', 'Harbour', 'Old town'] && array_map('intval', array_column($rows, 'gallery_position')) === [1, 2, 3]
+    && has($flash, '3 pictures added to the gallery.', 'evil.svg: Only JPEG, PNG, WebP and GIF', 'huge.png: The image is larger than 1 MB'), json_encode([$r['status'], $rows]) . $flash);
+$gb = array_map(static fn (array $row): string => substr($row['name'], 0, 32), $rows);
+clearstatcache();
+check('gallery images: random names, resized copies (400 and 1200 wide for the 1600 px image), no copy wider than the image',
+    is_file("$uploads/{$rows[0]['name']}") && is_file("$uploads/{$gb[0]}-400.png") && is_file("$uploads/{$gb[0]}-1200.png") && $rows[0]['variants'] === '400,1200'
+    && $rows[1]['variants'] === '400' && $rows[2]['variants'] === '' && file_get_contents("$uploads/{$rows[2]['name']}") === $g3);
+check('gallery images are not listed with the images of the text', !str_contains(substr($flash, (int)strpos($flash, 'id="image-list"'), (int)strpos($flash, 'id="gallery"') - (int)strpos($flash, 'id="image-list"')), $gb[0])
+    && has($flash, 'id="gallery-list"', "name=\"alt[{$rows[0]['id']}]\" value=\"Sunset beach\"", "name=\"position[{$rows[2]['id']}]\" value=\"3\"", "name=\"remove[]\" value=\"{$rows[1]['id']}\""));
+$r = http('GET', '/posts/feed-public-post', null, [], false);
+preg_match_all('~<a href="(/uploads/[^"]+)" data-lightbox data-index="(\d)"~', $r['body'], $lm);
+check('post page: the gallery in order, the large copy linked for the lightbox, srcset and sizes on the thumbnails, alt texts', $r['status'] === 200
+    && has($r['body'], '<section class="gallery" id="gallery"', 'Gallery <small>3</small>', "src=\"/uploads/{$gb[0]}-400.png\" srcset=\"/uploads/{$gb[0]}-400.png 400w, /uploads/{$gb[0]}-1200.png 1200w\"",
+        'sizes="(max-width: 560px) 50vw, 240px"', 'width="1600" height="900" alt="Sunset beach" loading="lazy"', 'alt="Old town"', 'aria-label="Open picture 1 of 3"')
+    && $lm[1] === ["/uploads/{$gb[0]}-1200.png", "/uploads/{$rows[1]['name']}", "/uploads/{$rows[2]['name']}"] && $lm[2] === ['0', '1', '2'], $r['body']);
+check('post page: the lightbox script (no library), only where there is a gallery', preg_match('~<script src="/assets/gallery\.js\?v=[0-9a-f]{10}" defer></script>~', $r['body']) === 1
+    && substr_count($r['body'], '<script src=') === 1 && !str_contains(http('GET', '/posts/hello-world', null, [], false)['body'], 'gallery.js'));
+$js = http('GET', '/assets/gallery.js', null, [], false);
+check('gallery.js: served from the binary; a <dialog> with previous / next / close and the arrow keys', $js['status'] === 200 && str_starts_with(header_of($js, 'content-type'), 'text/javascript')
+    && has($js['body'], "createElement('dialog')", 'showModal()', 'ArrowLeft', 'ArrowRight') && !str_contains($js['body'], 'import '));
+// reorder (the old third first), alt texts (one hostile), remove the second
+$r = http('POST', "/admin/posts/$pubId/gallery/save", ['_token' => $token, 'alt' => [$rows[0]['id'] => 'Sun <script>alert(1)</script> "&" sea', $rows[2]['id'] => "Old\ntown\x01 square"],
+    'position' => [$rows[0]['id'] => '2', $rows[1]['id'] => '3', $rows[2]['id'] => '1'], 'remove' => [(string)$rows[1]['id']]]);
+$after = $pdoT->query("SELECT name, alt FROM uploads WHERE post_id = $pubId AND gallery_position IS NOT NULL ORDER BY gallery_position")->fetchAll(PDO::FETCH_KEY_PAIR);
+clearstatcache();
+check('gallery save: new order, alt texts (one line, no control characters), the removed image deleted (row, file, copy)', $r['status'] === 303
+    && $after === [$rows[2]['name'] => 'Old town square', $rows[0]['name'] => 'Sun <script>alert(1)</script> "&" sea']
+    && glob("$uploads/{$gb[1]}*") === [] && (int)$pdoT->query("SELECT COUNT(*) FROM uploads WHERE name = '{$rows[1]['name']}'")->fetchColumn() === 0
+    && has(http('GET', "/admin/posts/$pubId/edit")['body'], 'Gallery saved. 1 picture removed.'), json_encode($after));
+$r = http('GET', '/posts/feed-public-post', null, [], false);
+check('post page after saving: the new order, the hostile alt text escaped', strpos($r['body'], "/uploads/{$rows[2]['name']}") < strpos($r['body'], "/uploads/{$gb[0]}-1200.png")
+    && has($r['body'], 'alt="Sun &lt;script&gt;alert(1)&lt;/script&gt; &quot;&amp;&quot; sea"', 'Gallery <small>2</small>') && !str_contains($r['body'], '<script>alert(1)'));
+check('gallery save of another post\'s image ids: ignored', http('POST', "/admin/posts/$draftF/gallery/save", ['_token' => $token, 'remove' => [(string)$rows[0]['id']]])['status'] === 303
+    && (int)$pdoT->query("SELECT COUNT(*) FROM uploads WHERE id = {$rows[0]['id']}")->fetchColumn() === 1);
+[$b, $ct] = multipart_list(['_token' => $token], array_fill(0, 11, ['images[]', 'x.png', 'image/png', png(8, 8)]));
+$r = http('POST', "/admin/posts/$pubId/gallery", $b, ['Content-Type' => $ct]);
+check('gallery upload: more than 10 files at once -> 422, nothing stored', $r['status'] === 422 && has($r['body'], 'At most 10 more pictures')
+    && (int)$pdoT->query("SELECT COUNT(*) FROM uploads WHERE post_id = $pubId")->fetchColumn() === 2);
+[$b, $ct] = multipart_list([], [['images[]', 'x.png', 'image/png', png(8, 8)]]);
+check('gallery upload without the CSRF token -> 419; signed out -> 401', http('POST', "/admin/posts/$pubId/gallery", $b, ['Content-Type' => $ct])['status'] === 419
+    && http('POST', "/admin/posts/$pubId/gallery", $b, ['Content-Type' => $ct], false)['status'] === 401
+    && http('POST', "/admin/posts/$pubId/gallery/save", ['remove' => [(string)$rows[0]['id']]])['status'] === 419);
+check('gallery of an unknown post -> 404', http('POST', '/admin/posts/999999/gallery', $b, ['Content-Type' => $ct, 'X-CSRF-Token' => $token])['status'] === 404);
+check('gallery in Uzbek', has(http('GET', '/posts/feed-public-post?lang=uz', null, [], false)['body'], 'Galereya', 'ta rasmdan 1-sini ochish') && http('GET', '/?lang=en', null, [], false)['status'] === 200);
+
+// ---- export
+check('export / import page', has(http('GET', '/admin/transfer')['body'], 'action="/admin/export"', 'action="/admin/import"', 'name="archive"', 'At most 2 MB, images at most 1 MB each')
+    && str_contains(http('GET', '/admin')['body'], 'href="/admin/transfer"'));
+check('export without the CSRF token -> 419; signed out -> 401', http('POST', '/admin/export', [])['status'] === 419 && http('POST', '/admin/export', ['_token' => $token], [], false)['status'] === 401);
+$r = http('POST', '/admin/export', ['_token' => $token]);
+$zip = unzip($r['body']) ?? [];
+$manifest = json_decode($zip['manifest.json'] ?? '', true) ?? [];
+$total = (int)$pdoT->query('SELECT COUNT(*) FROM posts')->fetchColumn();
+check('export: a ZIP download (stored entries ext/zip reads) with manifest.json, a Markdown file per post and the images', $r['status'] === 200
+    && header_of($r, 'content-type') === 'application/zip' && preg_match('~^attachment; filename="blog-export-\d{8}-\d{6}\.zip"$~', header_of($r, 'content-disposition')) === 1
+    && header_of($r, 'cache-control') === 'private, no-store' && ($manifest['format'] ?? '') === 'phpn-blog' && ($manifest['version'] ?? 0) === 1
+    && count($manifest['posts'] ?? []) === $total && count(array_filter(array_keys($zip), static fn ($n) => str_starts_with($n, 'posts/'))) === $total
+    && isset($zip['posts/feed-public-post.md'], $zip['posts/feed-hidden-draft.md'], $zip['posts/feed-later-post.md'], $zip['posts/hello-world.md']), json_encode(array_keys($zip)));
+$md = $zip['posts/feed-public-post.md'] ?? '';
+check('export: front matter (JSON values: title, status, dates, tags, the gallery with alt texts) and the text', str_starts_with($md, "---\ntitle: \"Feed public post\"\nslug: \"feed-public-post\"\nstatus: \"published\"\n")
+    && has($md, 'tags: ["feedtagxyz"]', "gallery: [{\"file\":\"images/{$rows[2]['name']}\",\"alt\":\"Old town square\"},{\"file\":\"images/{$rows[0]['name']}\",\"alt\":\"Sun <script>alert(1)</script> \\\"&\\\" sea\"}]", "---\n\nVisible to all.\n")
+    && ($zip["images/{$rows[0]['name']}"] ?? '') === $g1 && ($zip["images/{$rows[2]['name']}"] ?? '') === $g3
+    && str_contains($zip['posts/feed-later-post.md'] ?? '', "status: \"scheduled\"\npublished_at: null\npublish_at: \"2031-06-01 09:00:00\""), $md);
+$sha = array_column($manifest['images'] ?? [], 'sha256', 'file');
+check('export: the manifest lists every image with its SHA-256', count($sha) === count(array_filter(array_keys($zip), static fn ($n) => str_starts_with($n, 'images/')))
+    && ($sha["images/{$rows[0]['name']}"] ?? '') === hash('sha256', $g1));
+
+// ---- import
+$state = static fn (): string => md5(json_encode([$pdoT->query('SELECT id, slug, title, body, status, published, published_at, publish_at, updated_at, cover FROM posts ORDER BY id')->fetchAll(PDO::FETCH_ASSOC),
+    $pdoT->query('SELECT name, post_id, gallery_position, alt FROM uploads ORDER BY name')->fetchAll(PDO::FETCH_ASSOC),
+    $pdoT->query('SELECT post_id, tag_id FROM post_tag ORDER BY post_id, tag_id')->fetchAll(PDO::FETCH_ASSOC)]));
+$import = static function (string $zip, bool $withToken = true, string $name = 'export.zip') use (&$token): array {
+    [$b, $ct] = multipart($withToken ? ['_token' => $token] : [], ['archive' => [$name, 'application/zip', $zip]]);
+    return http('POST', '/admin/import', $b, ['Content-Type' => $ct]);
+};
+$before = $state();
+$files = count(glob("$uploads/*"));
+$r = $import($r['body']);
+clearstatcache();
+check('import of the export: idempotent (every post "updated", no image stored again, the database and the files unchanged)', $r['status'] === 200
+    && has($r['body'], "Imported: 0 new, $total updated, 0 images stored.") && $state() === $before && count(glob("$uploads/*")) === $files, strip_tags($r['body']));
+// another blog's archive (deflated by libzip): a new post whose image name is taken here, a cover, a gallery, tags
+$taken = $rows[0]['name'];
+$newImg = png(900, 600);
+$mdNew = "---\ntitle: \"Imported «post»\"\nslug: imported-post\nstatus: published\npublished_at: \"2025-03-04 05:06:07\"\ntags: [\"Imported\", \"feedtagxyz\"]\ncover: \"images/$taken\"\ngallery: [{\"file\": \"images/$taken\", \"alt\": \"Their sunset\"}]\n---\n\nHello from elsewhere ![x](/uploads/$taken).\n";
+$archive = zip_deflated(['manifest.json' => json_encode(['format' => 'phpn-blog', 'version' => 1, 'posts' => [['file' => 'posts/imported-post.md']]]),
+    'posts/imported-post.md' => $mdNew, "images/$taken" => $newImg, 'posts/' => '']);
+$r = $import($archive);
+$imp = $pdoT->query("SELECT * FROM posts WHERE slug = 'imported-post'")->fetch(PDO::FETCH_ASSOC) ?: [];
+$impUploads = $pdoT->query('SELECT name, gallery_position, alt FROM uploads WHERE post_id = ' . (int)($imp['id'] ?? 0))->fetchAll(PDO::FETCH_ASSOC);
+$renamed = $impUploads[0]['name'] ?? '';
+clearstatcache();
+check('import (deflated entries): a new post; the taken image name gets a new one and the text, cover and gallery follow', $r['status'] === 200
+    && has($r['body'], 'Imported: 1 new, 0 updated, 1 images stored.', 'href="/posts/imported-post"') && ($imp['title'] ?? '') === 'Imported «post»'
+    && ($imp['published_at'] ?? '') === '2025-03-04 05:06:07' && (int)($imp['published'] ?? 0) === 1 && count($impUploads) === 1 && $renamed !== $taken
+    && preg_match('/^[a-f0-9]{32}\.png$/', $renamed) === 1 && ($imp['cover'] ?? '') === $renamed && str_contains($imp['body'] ?? '', "/uploads/$renamed)")
+    && ($impUploads[0]['alt'] ?? '') === 'Their sunset' && file_get_contents("$uploads/$renamed") === $newImg && file_get_contents("$uploads/$taken") === $g1
+    && is_file("$uploads/" . substr($renamed, 0, 32) . '-400.png'), strip_tags($r['body']) . json_encode([$imp, $impUploads]));
+check('imported post: public, in the tag feed, with its gallery', http('GET', '/posts/imported-post', null, [], false)['status'] === 200
+    && str_contains(http('GET', '/tag/feedtagxyz/feed.xml', null, [], false)['body'], '/posts/imported-post<')
+    && str_contains(http('GET', '/posts/imported-post', null, [], false)['body'], 'alt="Their sunset"'));
+$before = $state();
+$r = $import($archive);
+check('the same archive again: "updated", nothing changed, no image stored again', has($r['body'], 'Imported: 0 new, 1 updated, 0 images stored.') && $state() === $before);
+$impId = (int)($imp['id'] ?? 0);
+
+// refused archives: nothing is imported
+$good = "---\ntitle: \"Fine\"\nstatus: \"draft\"\n---\nok\n";
+$man = static fn (string ...$files): string => json_encode(['format' => 'phpn-blog', 'version' => 1, 'posts' => array_map(static fn ($f) => ['file' => $f], $files)]);
+$bad = static function (string $zip, string $message, int $status = 422, string $name = 'export.zip') use ($import, $state, $tmp): bool {
+    $before = $state();
+    $r = $import($zip, true, $name);
+    clearstatcache();
+    $ok = $r['status'] === $status && str_contains(html_entity_decode($r['body'], ENT_QUOTES | ENT_HTML5), $message) && $state() === $before && !is_file("$tmp/evil.md") && !is_file('/tmp/evil.md');
+    if (!$ok) {
+        echo '     got ' . $r['status'] . ': ' . substr(preg_replace('/\s+/', ' ', strip_tags($r['body'])), 0, 400) . "\n";
+    }
+    return $ok;
+};
+$evilNames = ['../../evil.md', '/tmp/evil.md', 'posts/../../evil.md', 'images\\..\\evil.md', 'C:/evil.md', "posts/ev\x00il.md", './posts/x.md'];
+$slip = true;
+foreach ($evilNames as $evil) {
+    $slip = $bad(zip_stored(['manifest.json' => $man('posts/fine.md'), 'posts/fine.md' => $good, $evil => 'pwned']), 'Unsafe file name in the archive') && $slip;
+}
+check('import: zip-slip names (../, absolute, backslashes, drive letters, NUL, ./) -> 422, nothing written anywhere', $slip);
+check('import: an unexpected file (evil.php, also a name with markup: shown escaped) -> 422', $bad(zip_stored(['manifest.json' => $man('posts/fine.md'), 'posts/fine.md' => $good, 'evil.php' => '<?php']), 'Unexpected file in the archive: evil.php')
+    && str_contains($import(zip_stored(['manifest.json' => $man(), 'posts/<b>x</b>.md' => $good]))['body'], 'Unexpected file in the archive: posts/&lt;b&gt;x&lt;/b&gt;.md'));
+check('import: not a ZIP archive -> 422', $bad('just some text, not a zip', 'not a ZIP archive or it is damaged'));
+check('import: a damaged entry (wrong CRC-32) -> 422', $bad(substr_replace($z = zip_stored(['manifest.json' => $man('posts/fine.md'), 'posts/fine.md' => $good]), 'X', strpos($z, 'title'), 1), 'wrong checksum'));
+check('import: an image larger than UPLOAD_MAX_MB -> 422', $bad(zip_stored(['manifest.json' => $man('posts/fine.md'), 'posts/fine.md' => $good, 'images/' . str_repeat('a', 32) . '.png' => str_repeat('x', 1100000)]), 'is larger than allowed'));
+$bomb = zip_deflated(['manifest.json' => $man('posts/fine.md'), 'posts/fine.md' => $good . str_repeat("\n", 1500000)]);
+check('import: a deflated post file over its limit -> 422 (not inflated)', $bad($bomb, 'posts/fine.md is larger than allowed'));
+// a "zip bomb" that lies about its size: the central directory says 100 bytes
+$cd = strrpos($bomb, "PK\x01\x02");
+$lying = substr_replace($bomb, pack('V', 100), $cd + 24, 4);
+$lying = substr_replace($lying, pack('V', 100), strpos($lying, "PK\x03\x04", 4) + 22, 4);
+check('import: a zip bomb (deflates to more than it declares) -> 422, stopped at the declared size', $bad($lying, 'unpacks to more than it says'));
+check('import: an archive over IMPORT_MAX_MB -> 413', $bad(str_repeat('z', 2 * 1048576 + 1000), 'larger than 2 MB', 413) && $bad(str_repeat('z', 3 * 1048576), 'larger than 2 MB', 413));
+check('import: no manifest / another format -> 422', $bad(zip_stored(['posts/fine.md' => $good]), 'manifest.json is missing') && $bad(zip_stored(['manifest.json' => '{"format":"wordpress"}']), 'manifest.json is missing'));
+check('import: one bad post refuses the whole archive (the good one is not created either)', $bad(zip_stored(['manifest.json' => $man('posts/fine.md', 'posts/broken.md'), 'posts/fine.md' => $good,
+    'posts/broken.md' => "---\ntitle: \"\"\nstatus: \"live\"\npublish_at: \"yesterday\"\ntags: \"a\"\ncover: \"images/" . str_repeat('b', 32) . ".png\"\n---\n\n"]),
+    'posts/broken.md: the title is missing') && (int)$pdoT->query("SELECT COUNT(*) FROM posts WHERE slug = 'fine'")->fetchColumn() === 0);
+$r = $import(zip_stored(['manifest.json' => $man('posts/broken.md'), 'posts/broken.md' => "---\ntitle: \"\"\nstatus: \"live\"\npublish_at: \"yesterday\"\ncover: \"images/" . str_repeat('b', 32) . ".png\"\n---\n\n"]));
+check('import: every problem listed (title, status, time, text, image)', $r['status'] === 422 && has(html_entity_decode($r['body'], ENT_QUOTES | ENT_HTML5), 'the title is missing', 'unknown status “live”',
+    'publish_at is not a valid date and time', 'the text is empty', 'the image images/' . str_repeat('b', 32) . '.png is not in the archive'));
+check('import: an SVG named .png -> 422', $bad(zip_stored(['manifest.json' => $man('posts/fine.md'), 'posts/fine.md' => "---\ntitle: Fine\ncover: images/" . str_repeat('c', 32) . ".png\n---\nok",
+    'images/' . str_repeat('c', 32) . '.png' => '<svg xmlns="http://www.w3.org/2000/svg"/>']), 'is not a JPEG, PNG, WebP or GIF image'));
+check('import: a slug that does not match its file name -> 422', $bad(zip_stored(['manifest.json' => $man('posts/fine.md'), 'posts/fine.md' => "---\ntitle: Fine\nslug: other\n---\nok"]), 'does not match the file name'));
+check('import without a file -> 422; without the CSRF token -> 419; signed out -> 401', $import('', true, '')['status'] === 422
+    && $import(zip_stored(['manifest.json' => $man()]), false)['status'] === 419 && (static function () use ($man): int {
+        [$b, $ct] = multipart([], ['archive' => ['e.zip', 'application/zip', zip_stored(['manifest.json' => $man()])]]);
+        return http('POST', '/admin/import', $b, ['Content-Type' => $ct], false)['status'];
+    })() === 401);
+check('export / import in Uzbek', has(http('GET', '/admin/transfer?lang=uz')['body'], 'Eksport / import', 'ZIP arxivni yuklab olish') && http('GET', '/?lang=en')['status'] === 200);
+
+// ---- bulk actions
+$r = http('GET', '/admin');
+check('admin: the bulk-action bar (a form the row checkboxes belong to) with publish / unpublish / delete / add a tag', has($r['body'], '<form class="bulk-bar" id="bulk" method="post" action="/admin/posts/bulk"',
+    '<option value="publish">Publish</option>', '<option value="unpublish">', '<option value="delete">Delete</option>', '<option value="tag">Add a tag</option>', 'name="tag"',
+    "name=\"ids[]\" value=\"$draftF\" form=\"bulk\"", 'id="bulk-all"') && csrf(substr($r['body'], (int)strpos($r['body'], 'id="bulk"'))) === $token);
+$bulk = static fn (array $fields, bool $withToken = true): array => http('POST', '/admin/posts/bulk', ($withToken ? ['_token' => $token] : []) + $fields);
+$status = static fn (int $id): string => (string)$pdoT->query("SELECT status FROM posts WHERE id = $id")->fetchColumn();
+$r = $bulk(['action' => 'publish', 'ids' => [(string)$draftF, (string)$schedF]], false);
+check('bulk action without the CSRF token -> 419, nothing changed', $r['status'] === 419 && $status($draftF) === 'draft' && $status($schedF) === 'scheduled');
+check('bulk action signed out -> 401', http('POST', '/admin/posts/bulk', ['_token' => $token, 'action' => 'delete', 'ids' => [(string)$pubId]], [], false)['status'] === 401 && $status($pubId) === 'published');
+$r = $bulk(['action' => 'publish', 'ids' => [(string)$draftF, (string)$schedF, '999999', 'x']]);
+check('bulk publish, first step: a confirmation page listing the posts (with a CSRF token), nothing changed yet', $r['status'] === 200
+    && has($r['body'], 'Confirm the action', 'Publish 2 posts now?', 'Feed hidden draft', 'Feed later post', '<input type="hidden" name="confirm" value="1">',
+        "<input type=\"hidden\" name=\"ids[]\" value=\"$draftF\">", '>Publish 2 posts</button>') && csrf($r['body']) === $token && !str_contains($r['body'], '999999')
+    && $status($draftF) === 'draft' && $status($schedF) === 'scheduled');
+$r = $bulk(['action' => 'publish', 'confirm' => '1', 'ids' => [(string)$draftF, (string)$schedF]]);
+check('bulk publish, confirmed: both published now (the scheduled one too), the tag feed has them', $r['status'] === 303 && header_of($r, 'location') === '/admin'
+    && str_contains(http('GET', '/admin')['body'], '2 posts published.') && $status($draftF) === 'published' && $status($schedF) === 'published'
+    && $pdoT->query("SELECT publish_at FROM posts WHERE id = $schedF")->fetchColumn() === null
+    && has(http('GET', '/tag/feedtagxyz/feed.xml', null, [], false)['body'], '/posts/feed-hidden-draft<', '/posts/feed-later-post<'));
+$r = $bulk(['action' => 'unpublish', 'ids' => [(string)$pubId, (string)$draftF]]);
+$r = $bulk(['action' => 'unpublish', 'confirm' => '1', 'ids' => [(string)$pubId, (string)$draftF]]);
+$tf = http('GET', '/tag/feedtagxyz/feed.xml', null, [], false)['body'];
+check('bulk unpublish: drafts again; an unpublished post is in no tag or author feed', $r['status'] === 303 && $status($pubId) === 'draft' && $status($draftF) === 'draft'
+    && !str_contains($tf, 'feed-public-post') && !str_contains($tf, 'feed-hidden-draft') && str_contains($tf, '/posts/feed-later-post<')
+    && !str_contains(http('GET', '/authors/admin/feed.xml', null, [], false)['body'], 'feed-public-post')
+    && http('GET', '/posts/feed-public-post', null, [], false)['status'] === 404 && $pdoT->query("SELECT published_at FROM posts WHERE id = $pubId")->fetchColumn() !== null);
+$r = $bulk(['action' => 'tag', 'tag' => 'Bulk <Tag>', 'ids' => [(string)$schedF, (string)$impId]]);
+check('bulk add a tag, first step: the tag in the question, escaped', $r['status'] === 200 && has($r['body'], 'Add the tag “Bulk &lt;Tag&gt;” to 2 posts?', 'name="tag" value="Bulk &lt;Tag&gt;"'));
+$r = $bulk(['action' => 'tag', 'tag' => 'Bulk <Tag>', 'confirm' => '1', 'ids' => [(string)$schedF, (string)$impId]]);
+$tagged = $pdoT->query("SELECT p.slug FROM post_tag pt JOIN tags t ON t.id = pt.tag_id JOIN posts p ON p.id = pt.post_id WHERE t.name = 'Bulk <Tag>' ORDER BY p.slug")->fetchAll(PDO::FETCH_COLUMN);
+check('bulk add a tag, confirmed: both posts have it, their other tags kept', $r['status'] === 303 && $tagged === ['feed-later-post', 'imported-post']
+    && str_contains(http('GET', '/admin')['body'], 'Tag “Bulk &lt;Tag&gt;” added to 2 posts.')
+    && (int)$pdoT->query("SELECT COUNT(*) FROM post_tag pt JOIN tags t ON t.id = pt.tag_id WHERE pt.post_id = $impId")->fetchColumn() === 3);
+$r = $bulk(['action' => 'tag', 'tag' => '  ', 'confirm' => '1', 'ids' => [(string)$schedF]]);
+check('bulk add a tag without a tag: refused with a message', $r['status'] === 303 && str_contains(http('GET', '/admin')['body'], 'Enter the tag to add'));
+check('bulk: an unknown action -> 422; no posts selected -> a message; more than 200 -> 422', $bulk(['action' => 'drop', 'ids' => [(string)$pubId]])['status'] === 422
+    && $bulk(['action' => 'delete', 'confirm' => '1'])['status'] === 303 && str_contains(http('GET', '/admin')['body'], 'Select one or more posts first.')
+    && $bulk(['action' => 'delete', 'ids' => array_map('strval', range(1, 201))])['status'] === 422 && $status($pubId) === 'draft');
+$galleryFiles = array_merge(glob("$uploads/{$gb[0]}*"), glob("$uploads/{$gb[2]}*"), glob("$uploads/" . substr($renamed, 0, 32) . '*'));
+$r = $bulk(['action' => 'delete', 'ids' => array_map('strval', [...$feedIds, $impId])]);
+check('bulk delete, first step: a warning', $r['status'] === 200 && has($r['body'], 'Delete 5 posts with their comments and images?', 'This cannot be undone.', 'class="primary danger"'));
+$r = $bulk(['action' => 'delete', 'confirm' => '1', 'ids' => array_map('strval', [...$feedIds, $impId])]);
+clearstatcache();
+check('bulk delete, confirmed: the posts, their gallery images (rows, files, copies) and tags are gone', $r['status'] === 303 && str_contains(http('GET', '/admin')['body'], '5 posts deleted.')
+    && (int)$pdoT->query('SELECT COUNT(*) FROM posts')->fetchColumn() === $postsBefore && count($galleryFiles) >= 5
+    && array_filter($galleryFiles, 'is_file') === [] && (int)$pdoT->query("SELECT COUNT(*) FROM uploads WHERE post_id IN ($pubId, $impId)")->fetchColumn() === 0
+    && (int)$pdoT->query("SELECT COUNT(*) FROM tags WHERE name IN ('feedtagxyz', 'onlydraftxyz', 'Bulk <Tag>', 'Imported')")->fetchColumn() === 0
+    && http('GET', '/tag/feedtagxyz/feed.xml', null, [], false)['status'] === 404);
+check('bulk actions in Uzbek', has(http('GET', '/admin?lang=uz')['body'], 'Tanlangan maqolalar bilan', 'Teg qo‘shish') && http('GET', '/?lang=en')['status'] === 200);
+$logout();
+$jar = [];
+
 // ---- health, assets
 $r = http('GET', '/api/health');
 $j = json_decode($r['body'], true);
@@ -1767,6 +2101,49 @@ if (($pg = $opt('pgsql')) !== null) {
     $r = http('GET', '/admin/stats');
     check('PostgreSQL: statistics (status counts, views, comments a day)', $r['status'] === 200 && substr_count($r['body'], '<rect class="bar') === 30
         && has($r['body'], '<span class="tile-value">' . (int)$pdo->query("SELECT COUNT(*) FROM comments WHERE status = 'approved'")->fetchColumn() . '</span><span class="tile-label">Comments approved</span>', 'href="/posts/pg-cover">PG cover</a>', '1 view</span>'), $r['body']);
+    // feeds, gallery, export / import and bulk actions on PostgreSQL
+    $r = http('POST', '/admin/posts', ['_token' => $token, 'title' => 'PG hidden', 'body' => 'Draft.', 'tags' => 'pg', 'status' => 'draft']);
+    $pgDraft = (int)(preg_match('~/admin/posts/(\d+)/edit~', header_of($r, 'location'), $m) ? $m[1] : 0);
+    $tf = http('GET', '/tag/pg/feed.xml', null, [], false)['body'];
+    check('PostgreSQL: tag feed and author feed without the draft', str_contains($tf, '/posts/pg-post<') && !str_contains($tf, 'pg-hidden')
+        && str_contains(http('GET', '/authors/pat/feed.xml', null, [], false)['body'], '/posts/pg-post<') && !str_contains(http('GET', '/authors/pat/feed.xml', null, [], false)['body'], 'pg-hidden'));
+    [$b, $ct] = multipart_list(['_token' => $token], [['images[]', 'First.png', 'image/png', png(1300, 700)], ['images[]', 'Second.png', 'image/png', png(200, 100)]]);
+    $r = http('POST', "/admin/posts/$pgId/gallery", $b, ['Content-Type' => $ct]);
+    $pgGallery = $pdo->query("SELECT id, name, alt FROM uploads WHERE post_id = $pgId AND gallery_position IS NOT NULL ORDER BY gallery_position")->fetchAll(PDO::FETCH_ASSOC);
+    http('POST', "/admin/posts/$pgId/gallery/save", ['_token' => $token, 'position' => [$pgGallery[0]['id'] => '2', $pgGallery[1]['id'] => '1'], 'alt' => [$pgGallery[1]['id'] => 'Zweite']]);
+    $page = http('GET', '/posts/pg-post', null, [], false)['body'];
+    check('PostgreSQL: gallery upload, order and alt text, the lightbox on the post page', $r['status'] === 303 && count($pgGallery) === 2
+        && strpos($page, "/uploads/{$pgGallery[1]['name']}") < strpos($page, '/uploads/' . substr($pgGallery[0]['name'], 0, 32) . '-1200.png')
+        && has($page, 'alt="Zweite"', 'alt="First"', '/assets/gallery.js?v='), json_encode($pgGallery));
+    $pgState = static fn (): string => md5(json_encode([$pdo->query('SELECT id, slug, title, body, status, published_at, publish_at, updated_at, cover FROM posts ORDER BY id')->fetchAll(PDO::FETCH_ASSOC),
+        $pdo->query('SELECT name, post_id, gallery_position, alt FROM uploads ORDER BY name')->fetchAll(PDO::FETCH_ASSOC)]));
+    $export = http('POST', '/admin/export', ['_token' => $token]);
+    $before = $pgState();
+    [$b, $ct] = multipart(['_token' => $token], ['archive' => ['e.zip', 'application/zip', $export['body']]]);
+    $r = http('POST', '/admin/import', $b, ['Content-Type' => $ct]);
+    $n = (int)$pdo->query('SELECT COUNT(*) FROM posts')->fetchColumn();
+    check('PostgreSQL: export, then import of it changes nothing', $export['status'] === 200 && isset(unzip($export['body'])['posts/pg-post.md'])
+        && has($r['body'], "Imported: 0 new, $n updated, 0 images stored.") && $pgState() === $before, strip_tags($r['body']));
+    $zipNew = zip_deflated(['manifest.json' => json_encode(['format' => 'phpn-blog', 'version' => 1, 'posts' => [['file' => 'posts/pg-imported.md']]]),
+        'posts/pg-imported.md' => "---\ntitle: PG imported\nstatus: published\ntags: [\"pg\", \"imported\"]\ngallery: [\"images/" . str_repeat('d', 32) . ".png\"]\n---\nFrom a ZIP.",
+        'images/' . str_repeat('d', 32) . '.png' => png(500, 300)]);
+    [$b, $ct] = multipart(['_token' => $token], ['archive' => ['n.zip', 'application/zip', $zipNew]]);
+    $r = http('POST', '/admin/import', $b, ['Content-Type' => $ct]);
+    $pgImp = (int)$pdo->query("SELECT id FROM posts WHERE slug = 'pg-imported'")->fetchColumn();
+    check('PostgreSQL: import of a new post with a gallery image', has($r['body'], 'Imported: 1 new, 0 updated, 1 images stored.')
+        && str_contains(http('GET', '/posts/pg-imported', null, [], false)['body'], 'From a ZIP.') && (int)$pdo->query("SELECT gallery_position FROM uploads WHERE post_id = $pgImp")->fetchColumn() === 1);
+    $r = http('POST', '/admin/posts/bulk', ['_token' => $token, 'action' => 'publish', 'ids' => [(string)$pgDraft]]);
+    $r2 = http('POST', '/admin/posts/bulk', ['_token' => $token, 'action' => 'publish', 'confirm' => '1', 'ids' => [(string)$pgDraft]]);
+    $live = str_contains(http('GET', '/tag/pg/feed.xml', null, [], false)['body'], '/posts/pg-hidden<');
+    http('POST', '/admin/posts/bulk', ['_token' => $token, 'action' => 'unpublish', 'confirm' => '1', 'ids' => [(string)$pgDraft, (string)$pgImp]]);
+    $tf = http('GET', '/tag/pg/feed.xml', null, [], false)['body'];
+    http('POST', '/admin/posts/bulk', ['_token' => $token, 'action' => 'tag', 'tag' => 'bulk-pg', 'confirm' => '1', 'ids' => [(string)$pgId]]);
+    $tagged = has(http('GET', '/tags/bulk-pg', null, [], false)['body'], 'Postgres post');
+    http('POST', '/admin/posts/bulk', ['_token' => $token, 'action' => 'delete', 'confirm' => '1', 'ids' => [(string)$pgDraft, (string)$pgImp]]);
+    check('PostgreSQL: bulk publish (confirmation first), unpublish (out of the tag feed), add a tag, delete', $r['status'] === 200 && str_contains($r['body'], 'Publish 1 post now?')
+        && $r2['status'] === 303 && $live && !str_contains($tf, 'pg-hidden') && !str_contains($tf, 'pg-imported') && $tagged
+        && (int)$pdo->query("SELECT COUNT(*) FROM posts WHERE id IN ($pgDraft, $pgImp)")->fetchColumn() === 0
+        && (int)$pdo->query("SELECT COUNT(*) FROM uploads WHERE post_id = $pgImp")->fetchColumn() === 0);
     check('PostgreSQL: server log clean', !preg_match('/Warning|Fatal|Error:/', (string)file_get_contents("$tmp/pg.log")), (string)file_get_contents("$tmp/pg.log"));
     proc_terminate($server);
     proc_close($server);

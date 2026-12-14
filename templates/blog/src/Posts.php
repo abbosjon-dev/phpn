@@ -107,6 +107,40 @@ final class Posts
         return $this->find($post->id);
     }
 
+    /**
+     * @param list<int> $ids
+     * @return list<Post> the posts with these ids (unknown ones left out), newest first
+     */
+    public function findMany(array $ids): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+        $marks = implode(', ', array_fill(0, count($ids), '?'));
+        return array_map(Post::fromRow(...), $this->db->all("SELECT * FROM posts WHERE id IN ($marks) ORDER BY created_at DESC, id DESC", $ids));
+    }
+
+    /**
+     * A bulk action of the admin's post list on these posts: publish (now, scheduled ones too), unpublish (back to
+     * draft) or delete. Returns how many posts it changed.
+     * @param list<int> $ids
+     */
+    public function bulk(string $action, array $ids): int
+    {
+        if ($ids === []) {
+            return 0;
+        }
+        $marks = implode(', ', array_fill(0, count($ids), '?'));
+        return match ($action) {
+            'publish' => $this->db->run("UPDATE posts SET status = 'published', published = 1, publish_at = NULL, updated_at = ? WHERE status <> 'published' AND id IN ($marks)",
+                [Database::now(), ...$ids])->rowCount(),
+            'unpublish' => $this->db->run("UPDATE posts SET status = 'draft', published = 0, publish_at = NULL, updated_at = ? WHERE status <> 'draft' AND id IN ($marks)",
+                [Database::now(), ...$ids])->rowCount(),
+            'delete' => $this->db->run("DELETE FROM posts WHERE id IN ($marks)", $ids)->rowCount(),
+            default => throw new \InvalidArgumentException("unknown bulk action $action"),
+        };
+    }
+
     public function delete(Post $post): void
     {
         $this->db->run('DELETE FROM posts WHERE id = ?', [$post->id]);

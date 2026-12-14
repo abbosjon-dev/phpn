@@ -74,26 +74,48 @@ final class SiteController
             throw new HttpError(t('error.not_found'), 404); // a tag of drafts only
         }
         $path = '/tags/' . rawurlencode($slug);
+        $feed = self::tagFeedPath($slug);
         return $this->view->page($c, 'home', [
             'title' => t('tag.title', tag: $name),
             'description' => t('tag.description', tag: $name, n: $page->total, title: $c->config->title),
             'page' => $page,
             'tags' => $this->posts->tagCloud(),
             'heading' => t('tag.title', tag: $name),
-            'feed' => "$path/feed.xml",
+            'feed' => $feed,
             'seo' => ['canonical' => self::paged($path, $page->page),
-                'feeds' => [['title' => t('tag.feed_title', title: $c->config->title, tag: $name), 'href' => "$path/feed.xml"]]],
+                'feeds' => [['title' => t('tag.feed_title', title: $c->config->title, tag: $name), 'href' => $feed]]],
         ]);
     }
 
-    /** GET /tags/{tag}/feed.xml: RSS 2.0 of the newest posts with the tag */
+    /** a tag's feed address: /tag/{slug}/feed.xml (/tags/{slug}/feed.xml answers too) */
+    public static function tagFeedPath(string $slug): string
+    {
+        return '/tag/' . rawurlencode($slug) . '/feed.xml';
+    }
+
+    /**
+     * GET /tag/{tag}/feed.xml (and /tags/{tag}/feed.xml): RSS 2.0 of the newest published posts with the tag; 404 for
+     * an unknown tag or one of drafts and scheduled posts only, like the tag page.
+     */
     public function tagFeed(Context $c): Response
     {
         $slug = $c->param('tag');
         $name = $this->posts->tagName($slug) ?? throw new HttpError(t('error.not_found'), 404);
-        $path = '/tags/' . rawurlencode($slug);
-        return $this->feedResponse($c, 'rss', 'application/rss+xml', $this->posts->paginate(1, Feed::SIZE, $slug)->items,
-            t('tag.feed_title', title: $c->config->title, tag: $name), "$path/feed.xml", $path);
+        $posts = $this->posts->paginate(1, Feed::SIZE, $slug)->items;
+        if ($posts === []) {
+            throw new HttpError(t('error.not_found'), 404);
+        }
+        return $this->feedResponse($c, 'rss', 'application/rss+xml', $posts, t('tag.feed_title', title: $c->config->title, tag: $name),
+            self::tagFeedPath($slug), '/tags/' . rawurlencode($slug));
+    }
+
+    /** GET /authors/{slug}/feed.xml: RSS 2.0 of the author's newest published posts */
+    public function authorFeed(Context $c): Response
+    {
+        $author = $this->authors->findBySlug($c->param('slug')) ?? throw new HttpError(t('error.not_found'), 404);
+        $posts = $this->posts->paginate(1, Feed::SIZE, null, false, $author->id)->items;
+        return $this->feedResponse($c, 'rss', 'application/rss+xml', $posts, t('author.feed_title', title: $c->config->title, name: $author->name),
+            $author->url() . '/feed.xml', $author->url());
     }
 
     /** GET /authors/{slug}: the author's profile and published posts, paginated */
@@ -112,8 +134,10 @@ final class SiteController
         if ($author->links) {
             $person['sameAs'] = $author->links;
         }
+        $feed = $author->url() . '/feed.xml';
         return $this->view->page($c, 'author', [
             'title' => $author->name,
+            'feed' => $feed,
             'description' => $author->bio !== '' ? $author->summary(160) : t('author.description', name: $author->name, title: $c->config->title),
             'author' => $author,
             'page' => $page,
@@ -123,6 +147,7 @@ final class SiteController
                 'image' => $author->avatar !== null ? ['url' => $author->avatarUrl(256), 'width' => 256, 'height' => 256, 'alt' => $author->name] : null,
                 'card' => $author->avatar !== null ? 'summary' : null,
                 'jsonLd' => $person,
+                'feeds' => [['title' => t('author.feed_title', title: $c->config->title, name: $author->name), 'href' => $feed]],
             ],
         ]);
     }
@@ -333,8 +358,11 @@ final class SiteController
         if ($post->tags) {
             $ld['keywords'] = array_column($post->tags, 'name');
         }
+        $gallery = $this->uploads->gallery($post->id);
         return $this->view->page($c, 'post', [
             'title' => $post->title,
+            'gallery' => $gallery,
+            'scripts' => $gallery !== [] ? ['gallery.js'] : [], // the lightbox
             'description' => $description,
             'seo' => [
                 'canonical' => '/posts/' . rawurlencode($post->slug),

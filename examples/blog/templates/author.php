@@ -4,6 +4,7 @@
  * @var Blog\Http\Context $c
  * @var Blog\Author $author
  * @var Blog\Page $page the author's published posts
+ * @var string $feed the author's RSS feed
  */
 ?>
 <section class="author-profile">
@@ -26,6 +27,7 @@
         <?php endforeach ?>
       </ul>
     <?php endif ?>
+    <p class="meta feed-link"><a href="<?= $this->e($feed) ?>"><?= t('author.feed') ?></a></p>
     <?php if ($c->user() !== null && $c->user()['id'] === $author->id): ?>
       <p class="meta"><a href="/admin/profile"><?= t('profile.edit') ?></a></p>
     <?php endif ?>

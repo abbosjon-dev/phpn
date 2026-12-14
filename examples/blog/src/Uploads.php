@@ -50,12 +50,13 @@ final class Uploads
     }
 
     /**
-     * Validates and stores an uploaded file.
+     * Validates and stores an uploaded file. $preferredName (an import keeping the names its posts link to) is used
+     * when it is a stored-name pattern with the extension of the detected type and no upload has it yet.
      * @param array{name: string, type: string, data: string} $file
      * @return array{id: int, name: string, original: string, mime: string, size: int, width: int, height: int}
      * @throws HttpError 413 too large, 422 not an accepted image
      */
-    public function store(array $file, ?int $postId, ?int $userId): array
+    public function store(array $file, ?int $postId, ?int $userId, ?string $preferredName = null): array
     {
         $data = $file['data'];
         $size = strlen($data);
@@ -67,7 +68,9 @@ final class Uploads
         }
         $info = self::inspect($data) ?? throw new HttpError(t('upload.bad_type'), 422);
         [$mime, $ext] = self::TYPES[$info['type']];
-        $name = bin2hex(random_bytes(16)) . '.' . $ext;
+        $name = $preferredName !== null && preg_match(self::NAME_PATTERN, $preferredName) && str_ends_with($preferredName, ".$ext")
+            && $this->db->value('SELECT 1 FROM uploads WHERE name = ?', [$preferredName]) === null && !is_file($this->path($preferredName))
+            ? $preferredName : bin2hex(random_bytes(16)) . '.' . $ext;
         $this->ensureDir();
         // written under a temporary name, then renamed: a half-written file is never served
         $tmp = $this->dir . '/.' . $name . '.part';
@@ -310,14 +313,162 @@ final class Uploads
         return ['name' => $name, 'mime' => (string)$row['mime'], 'size' => (int)filesize($this->path($name)), 'path' => $this->path($name)];
     }
 
-    /** @return list<array{id: int, name: string, original: string, width: int, height: int, size: int, thumb: string}> a post's images, oldest first */
+    /**
+     * A post's images, oldest first; `gallery`: whether it is in the post's gallery.
+     * @return list<array{id: int, name: string, original: string, width: int, height: int, size: int, thumb: string, gallery: bool}>
+     */
     public function forPost(int $postId): array
     {
         return array_map(static fn (array $r): array => ['id' => (int)$r['id'], 'name' => (string)$r['name'], 'original' => (string)$r['original'],
             'width' => (int)$r['width'], 'height' => (int)$r['height'], 'size' => (int)$r['size'],
             // the smallest copy for the editor's list
-            'thumb' => (string)$r['variants'] !== '' ? self::variantName((string)$r['name'], (int)explode(',', (string)$r['variants'])[0]) : (string)$r['name']],
-            $this->db->all('SELECT id, name, original, width, height, size, variants FROM uploads WHERE post_id = ? ORDER BY id', [$postId]));
+            'thumb' => self::thumb((string)$r['name'], (string)$r['variants']), 'gallery' => $r['gallery_position'] !== null],
+            $this->db->all('SELECT id, name, original, width, height, size, variants, gallery_position FROM uploads WHERE post_id = ? ORDER BY id', [$postId]));
+    }
+
+    /** the smallest resized copy of an upload, or the file itself */
+    private static function thumb(string $name, string $variants): string
+    {
+        return $variants !== '' ? self::variantName($name, (int)explode(',', $variants)[0]) : $name;
+    }
+
+    // ---- the gallery: uploads of a post with a gallery_position (migration 017), shown under the post
+
+    /** the most images in a post's gallery */
+    public const GALLERY_MAX = 60;
+    /** the most images sent in one gallery upload */
+    public const GALLERY_BATCH = 10;
+    /** the longest alt text */
+    public const ALT_MAX = 300;
+
+    /**
+     * A post's gallery in its order.
+     * @return list<array{id: int, name: string, alt: string, width: int, height: int, size: int, thumb: string, src: string, srcset: string, full: string}>
+     *   src: the copy for the grid; full: the largest copy (or the file itself) for the lightbox
+     */
+    public function gallery(int $postId): array
+    {
+        $rows = $this->db->all('SELECT id, name, alt, width, height, size, variants FROM uploads WHERE post_id = ? AND gallery_position IS NOT NULL
+            ORDER BY gallery_position, id', [$postId]);
+        return array_map(static function (array $r): array {
+            $name = (string)$r['name'];
+            $w = (int)$r['width'];
+            $variants = array_map('intval', array_filter(explode(',', (string)$r['variants'])));
+            $set = array_map(static fn (int $vw): string => '/uploads/' . self::variantName($name, $vw) . " {$vw}w", $variants);
+            if ($variants === [] || max($variants) < 1200) {
+                $set[] = "/uploads/$name {$w}w"; // no large copy: the original is the sharpest
+            }
+            return ['id' => (int)$r['id'], 'name' => $name, 'alt' => (string)$r['alt'], 'width' => $w, 'height' => (int)$r['height'],
+                'size' => (int)$r['size'], 'thumb' => self::thumb($name, (string)$r['variants']),
+                'src' => '/uploads/' . ($variants !== [] ? self::variantName($name, min($variants)) : $name),
+                'srcset' => implode(', ', $set),
+                'full' => '/uploads/' . ($variants !== [] && max($variants) >= 1200 ? self::variantName($name, max($variants)) : $name)];
+        }, $rows);
+    }
+
+    /** puts a stored upload into a post's gallery, at the end */
+    public function addToGallery(int $postId, string $name, string $alt): void
+    {
+        $next = (int)$this->db->value('SELECT COALESCE(MAX(gallery_position), 0) FROM uploads WHERE post_id = ?', [$postId]) + 1;
+        $this->db->run('UPDATE uploads SET post_id = ?, gallery_position = ?, alt = ? WHERE name = ?', [$postId, $next, self::cleanAlt($alt), $name]);
+    }
+
+    public function galleryCount(int $postId): int
+    {
+        return (int)$this->db->value('SELECT COUNT(*) FROM uploads WHERE post_id = ? AND gallery_position IS NOT NULL', [$postId]);
+    }
+
+    /**
+     * Saves the gallery editor: alt texts (id => text), the order (id => position; ties keep the current order) and
+     * the images to remove (their files too). Ids of other posts' images are ignored.
+     * @param array<mixed> $alts
+     * @param array<mixed> $positions
+     * @param array<mixed> $remove
+     * @return int how many images were removed
+     */
+    public function saveGallery(int $postId, array $alts, array $positions, array $remove): int
+    {
+        $items = $this->db->all('SELECT id, name, gallery_position FROM uploads WHERE post_id = ? AND gallery_position IS NOT NULL ORDER BY gallery_position, id', [$postId]);
+        $removeIds = array_map('intval', array_filter(array_values($remove), static fn (mixed $v): bool => is_string($v) && ctype_digit($v)));
+        $removed = 0;
+        $keep = [];
+        foreach ($items as $i => $row) {
+            $id = (int)$row['id'];
+            if (in_array($id, $removeIds, true)) {
+                $this->delete((string)$row['name']);
+                $removed++;
+                continue;
+            }
+            $pos = $positions[$id] ?? $positions[(string)$id] ?? null;
+            $keep[] = ['id' => $id, 'order' => is_string($pos) && is_numeric($pos) ? (float)$pos : (float)($i + 1), 'i' => $i,
+                'alt' => is_string($alts[$id] ?? $alts[(string)$id] ?? null) ? self::cleanAlt((string)($alts[$id] ?? $alts[(string)$id])) : null];
+        }
+        usort($keep, static fn (array $a, array $b): int => [$a['order'], $a['i']] <=> [$b['order'], $b['i']]);
+        $this->db->transaction(function (Database $db) use ($keep): void {
+            foreach ($keep as $n => $item) {
+                if ($item['alt'] !== null) {
+                    $db->run('UPDATE uploads SET gallery_position = ?, alt = ? WHERE id = ?', [$n + 1, $item['alt'], $item['id']]);
+                } else {
+                    $db->run('UPDATE uploads SET gallery_position = ? WHERE id = ?', [$n + 1, $item['id']]);
+                }
+            }
+        });
+        return $removed;
+    }
+
+    /**
+     * Sets a post's gallery to these uploads in this order (an import): the others leave the gallery (they stay
+     * uploads of the post).
+     * @param list<array{name: string, alt: string}> $items
+     */
+    public function setGallery(int $postId, array $items): void
+    {
+        $this->db->transaction(function (Database $db) use ($postId, $items): void {
+            $db->run('UPDATE uploads SET gallery_position = NULL WHERE post_id = ?', [$postId]);
+            foreach ($items as $n => $item) {
+                $db->run('UPDATE uploads SET gallery_position = ?, alt = ? WHERE post_id = ? AND name = ?', [$n + 1, self::cleanAlt($item['alt']), $postId, $item['name']]);
+            }
+        });
+    }
+
+    /** an alt text: one line, no control characters, at most ALT_MAX characters */
+    public static function cleanAlt(string $alt): string
+    {
+        $alt = mb_check_encoding($alt, 'UTF-8') ? $alt : mb_convert_encoding($alt, 'UTF-8', 'UTF-8');
+        $alt = trim((string)preg_replace('/[\x00-\x1F\x7F\s]+/u', ' ', $alt));
+        return mb_substr($alt, 0, self::ALT_MAX);
+    }
+
+    /**
+     * Every upload of every post, for an export: the file's bytes are read by data().
+     * @return list<array{post_id: int, name: string, original: string, alt: string, gallery_position: ?int}>
+     */
+    public function allForPosts(): array
+    {
+        return array_map(static fn (array $r): array => ['post_id' => (int)$r['post_id'], 'name' => (string)$r['name'], 'original' => (string)$r['original'],
+            'alt' => (string)$r['alt'], 'gallery_position' => $r['gallery_position'] !== null ? (int)$r['gallery_position'] : null],
+            $this->db->all('SELECT post_id, name, original, alt, gallery_position FROM uploads WHERE post_id IS NOT NULL ORDER BY post_id, gallery_position, id'));
+    }
+
+    /** the bytes of a stored upload (the uploaded file, not a resized copy); null when the file is gone */
+    public function data(string $name): ?string
+    {
+        if (!preg_match(self::NAME_PATTERN, $name) || !is_file($this->path($name))) {
+            return null;
+        }
+        $data = file_get_contents($this->path($name));
+        return $data === false ? null : $data;
+    }
+
+    /** @return array{post_id: ?int, sha1: ?string}|null the post of a stored upload and its file's SHA-1, null: no such upload */
+    public function owner(string $name): ?array
+    {
+        $row = $this->db->one('SELECT post_id FROM uploads WHERE name = ?', [$name]);
+        if ($row === null) {
+            return null;
+        }
+        $data = $this->data($name);
+        return ['post_id' => $row['post_id'] !== null ? (int)$row['post_id'] : null, 'sha1' => $data !== null ? sha1($data) : null];
     }
 
     /** gives uploads not attached to a post yet, that $body links to, to the post (images uploaded for a new post) */

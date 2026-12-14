@@ -24,6 +24,7 @@ final class View
      * A full HTML page: templates/$template.php inside templates/layout.php. $data['seo'] describes the page for
      * search engines and link previews (see the layout): canonical (a path), type (website, article, profile), image
      * (url, width, height, alt), card, article (published, modified, author, tags), feeds, jsonLd, noindex.
+     * $data['scripts']: files of public/ the page loads (the admin always gets admin.js).
      */
     public function page(Context $c, string $template, array $data = [], int $status = 200): Response
     {
@@ -41,6 +42,7 @@ final class View
             'wide' => str_starts_with($template, 'admin/'),
             'flash' => $flash,
             'siteTitle' => $this->config->title,
+            'scripts' => array_values(array_filter((array)($data['scripts'] ?? []), static fn (mixed $s): bool => is_string($s) && isset(Assets::TYPES[$s]))),
         ]);
         return Response::html($html, $status);
     }

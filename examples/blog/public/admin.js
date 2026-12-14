@@ -1,4 +1,5 @@
-// Admin pages: confirm deletions, live Markdown preview, image uploads and autosave in the editor.
+// Admin pages: confirm deletions, live Markdown preview, image uploads and autosave in the editor, the gallery's
+// order, the bulk-action bar of the post list.
 'use strict';
 
 document.querySelectorAll('form[data-confirm]').forEach((form) => {
@@ -192,4 +193,91 @@ if (editor) {
   editor.addEventListener('focusout', save);
   document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && save());
   editor.addEventListener('submit', () => { stopped = true; });
+}
+
+// Bulk actions: the bar counts the ticked posts, "select all" ticks the page, the tag field shows for "Add a tag".
+// The server asks for confirmation on a page of its own, so all of this works without JavaScript too.
+const bulk = document.getElementById('bulk');
+if (bulk) {
+  const boxes = [...document.querySelectorAll('input[name="ids[]"][form=bulk]')];
+  const all = document.getElementById('bulk-all');
+  const count = document.getElementById('bulk-count');
+  const action = bulk.querySelector('select[name=action]');
+  const tag = bulk.querySelector('.bulk-tag');
+  const apply = bulk.querySelector('button');
+  const update = () => {
+    const n = boxes.filter((b) => b.checked).length;
+    count.textContent = bulk.dataset.count.replace('{n}', String(n));
+    bulk.classList.toggle('active', n > 0);
+    apply.disabled = n === 0;
+    all.checked = n > 0 && n === boxes.length;
+    all.indeterminate = n > 0 && n < boxes.length;
+    boxes.forEach((b) => b.closest('tr').classList.toggle('selected', b.checked));
+    tag.hidden = action.value !== 'tag';
+    tag.querySelector('input').required = action.value === 'tag';
+  };
+  all.hidden = boxes.length === 0;
+  all.addEventListener('change', () => { boxes.forEach((b) => { b.checked = all.checked; }); update(); });
+  boxes.forEach((b) => b.addEventListener('change', update));
+  action.addEventListener('change', update);
+  update();
+}
+
+// Gallery order: arrows and drag and drop move the rows; the position fields follow, so "Save the gallery" posts
+// the order (without JavaScript the numbers are typed instead).
+const galleryList = document.getElementById('gallery-list');
+if (galleryList) {
+  const form = document.getElementById('gallery-form');
+  const renumber = () => {
+    [...galleryList.children].forEach((li, i) => { li.querySelector('input[type=number]').value = String(i + 1); });
+    let note = form.querySelector('.moved');
+    if (!note) {
+      note = document.createElement('p');
+      note.className = 'moved hint';
+      note.setAttribute('role', 'status');
+      form.querySelector('.form-actions').before(note);
+    }
+    note.textContent = form.dataset.moved;
+  };
+  let dragged = null;
+  [...galleryList.children].forEach((li) => {
+    li.querySelector('.move').hidden = false;
+    li.querySelector('.position').classList.add('js-hidden');
+    li.draggable = true;
+    li.querySelector('.move-up').addEventListener('click', () => {
+      if (li.previousElementSibling) {
+        li.previousElementSibling.before(li);
+        renumber();
+        li.querySelector('.move-up').focus();
+      }
+    });
+    li.querySelector('.move-down').addEventListener('click', () => {
+      if (li.nextElementSibling) {
+        li.nextElementSibling.after(li);
+        renumber();
+        li.querySelector('.move-down').focus();
+      }
+    });
+    li.addEventListener('dragstart', (event) => {
+      dragged = li;
+      li.classList.add('dragging');
+      event.dataTransfer.effectAllowed = 'move';
+    });
+    li.addEventListener('dragend', () => {
+      li.classList.remove('dragging');
+      dragged = null;
+    });
+    li.addEventListener('dragover', (event) => {
+      if (!dragged || dragged === li) {
+        return;
+      }
+      event.preventDefault();
+      const box = li.getBoundingClientRect();
+      const after = event.clientY > box.top + box.height / 2;
+      if (after ? li.nextElementSibling !== dragged : li.previousElementSibling !== dragged) {
+        (after ? li.after(dragged) : li.before(dragged));
+        renumber();
+      }
+    });
+  });
 }

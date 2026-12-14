@@ -10,6 +10,7 @@
  * @var int $maxUpload
  * @var array{title: string, slug: string, tags: string, body: string, status: string, publish_at: string, saved_at: string}|null $draft
  * @var bool $restored
+ * @var list<array{id: int, name: string, alt: string, width: int, height: int, thumb: string}> $gallery
  */
 $error = function (string $field) use ($errors): string {
     return isset($errors[$field]) ? '<span class="error" id="err-' . $field . '">' . $this->e($errors[$field]) . '</span>' : '';
@@ -133,4 +134,46 @@ $cover = $post?->coverImage(400);
     <p class="hint"><?= $this->e(t('upload.hint', n: Blog\Uploads::megabytes($maxUpload))) ?></p>
     <p class="upload-status" id="upload-status" role="status" aria-live="polite"></p>
   </form>
+</section>
+
+<section class="panel gallery-editor" id="gallery">
+  <h2><?= t('gallery.heading') ?> <?php if ($gallery): ?><small><?= count($gallery) ?></small><?php endif ?></h2>
+  <?php if ($post === null): ?>
+    <p class="hint"><?= t('gallery.save_first') ?></p>
+  <?php else: ?>
+    <?php if ($gallery): ?>
+      <form method="post" action="/admin/posts/<?= $post->id ?>/gallery/save" id="gallery-form" data-moved="<?= $this->e(t('gallery.moved')) ?>">
+        <?= $this->csrfField($c) ?>
+        <ol class="gallery-list" id="gallery-list">
+          <?php foreach ($gallery as $i => $img): ?>
+            <li data-id="<?= $img['id'] ?>">
+              <img src="/uploads/<?= $this->e($img['thumb']) ?>" alt="" width="<?= $img['width'] ?>" height="<?= $img['height'] ?>" loading="lazy">
+              <label class="alt"><?= t('gallery.alt') ?>
+                <input name="alt[<?= $img['id'] ?>]" value="<?= $this->e($img['alt']) ?>" maxlength="<?= Blog\Uploads::ALT_MAX ?>" placeholder="<?= $this->e(t('gallery.alt_hint')) ?>">
+              </label>
+              <label class="position"><?= t('gallery.position') ?>
+                <input type="number" name="position[<?= $img['id'] ?>]" value="<?= $i + 1 ?>" min="1" max="<?= Blog\Uploads::GALLERY_MAX ?>">
+              </label>
+              <span class="move" hidden>
+                <button type="button" class="link move-up" aria-label="<?= $this->e(t('gallery.up')) ?>" title="<?= $this->e(t('gallery.up')) ?>">↑</button>
+                <button type="button" class="link move-down" aria-label="<?= $this->e(t('gallery.down')) ?>" title="<?= $this->e(t('gallery.down')) ?>">↓</button>
+              </span>
+              <label class="check remove"><input type="checkbox" name="remove[]" value="<?= $img['id'] ?>"> <?= t('gallery.remove') ?></label>
+            </li>
+          <?php endforeach ?>
+        </ol>
+        <p class="form-actions"><span class="hint"><?= t('gallery.order_hint') ?></span><button class="primary"><?= t('gallery.save') ?></button></p>
+      </form>
+    <?php else: ?>
+      <p class="empty"><?= t('gallery.empty') ?></p>
+    <?php endif ?>
+    <form method="post" action="/admin/posts/<?= $post->id ?>/gallery" enctype="multipart/form-data" class="upload-form" id="gallery-upload">
+      <?= $this->csrfField($c) ?>
+      <label><?= t('gallery.choose') ?>
+        <input type="file" name="images[]" multiple accept="image/jpeg,image/png,image/webp,image/gif" required>
+      </label>
+      <button><?= t('gallery.add') ?></button>
+      <p class="hint"><?= $this->e(t('gallery.hint', n: Blog\Uploads::megabytes($maxUpload), max: Blog\Uploads::GALLERY_BATCH)) ?></p>
+    </form>
+  <?php endif ?>
 </section>

@@ -69,4 +69,10 @@ final class Drafts
         }
         return $draft['status'] === Posts::SCHEDULED && Posts::time($draft['publish_at']) !== Posts::time($values['publish_at']);
     }
+
+    /** forgets every user's autosaved version of a post (the post was deleted) */
+    public function deleteForPost(int $postId): void
+    {
+        $this->db->run('DELETE FROM drafts WHERE post_key = ?', [self::key($postId)]);
+    }
 }

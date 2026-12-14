@@ -15,7 +15,9 @@
 # its type), a wider PNG getting a resized copy (phpn's image module, in the distroless image), an SVG being
 # refused, and the images surviving the restart and the new container. Drafts and scheduling: a post scheduled a few
 # seconds ahead with a cover image (multipart), hidden until then but shown in the admin preview, live by itself
-# afterwards with its cover; a reader's view counted on the statistics page with its SVG chart.
+# afterwards with its cover; a reader's view counted on the statistics page with its SVG chart. A gallery upload
+# (several files, the SVG refused) with the lightbox, the author's feed, an export imported back, and a bulk unpublish
+# with its confirmation step (419 without the CSRF token).
 #
 # Options: --build, --image NAME (default phpn-blog:test), --port N (default 18080; N+1 is used too), --keep
 # (leave the containers and volumes for inspection). BLOG_DOCKER_BUILD_ARGS adds `docker build` arguments, e.g.
@@ -267,6 +269,36 @@ expect 200 '<svg class="chart"' "GET /admin/stats: the statistics with the SVG c
 tr '\n' ' ' < "$tmp/body" | grep -q 'href="/posts/scheduled-in-a-container">Scheduled in a container</a> *<span class="views">1 view</span>' \
   || fail "statistics: the reader's view is not counted"
 ok "statistics: 30 days of comments, the reader's view counted"
+
+# ---- the gallery and its lightbox, the author's feed, export / import, bulk actions
+http "$base/admin/posts/$post_id/gallery" -b "$jar" -F "_token=$csrf" -F "images[]=@$tmp/wide.png;type=image/png;filename=Wide one.png" \
+  -F "images[]=@$tmp/pixel.png;type=image/png;filename=Pixel.png" -F "images[]=@$tmp/evil.svg;type=image/svg+xml"
+[ "$code" = 303 ] || fail "gallery upload: HTTP $code"
+http "$base/posts/scheduled-in-a-container"
+expect 200 '<section class="gallery"' "gallery: two pictures uploaded at once (the SVG refused), shown under the post"
+grep -qF 'alt="Wide one"' "$tmp/body" && grep -qF 'alt="Pixel"' "$tmp/body" && grep -qF '/assets/gallery.js?v=' "$tmp/body" \
+  || fail "gallery: alt texts or the lightbox script missing"
+ok "gallery: alt texts and the lightbox script"
+http "$base/authors/admin/feed.xml"
+expect 200 '/posts/scheduled-in-a-container<' "the author's feed"
+curl -sS -b "$jar" -o "$tmp/export.zip" -w '%{http_code} %{content_type}' --data-urlencode "_token=$csrf" "$base/admin/export" > "$tmp/status"
+[ "$(cat "$tmp/status")" = '200 application/zip' ] && [ "$(head -c 4 "$tmp/export.zip" | od -An -tx1 | tr -d ' ')" = 504b0304 ] \
+  && grep -qa 'posts/scheduled-in-a-container.md' "$tmp/export.zip" || fail "export: $(cat "$tmp/status")"
+ok "export: a ZIP archive with the posts"
+http "$base/admin/import" -b "$jar" -F "_token=$csrf" -F "archive=@$tmp/export.zip;type=application/zip"
+expect 200 'Imported: 0 new,' "import of the export: every post updated, nothing new"
+printf 'not a zip' > "$tmp/bad.zip"
+http "$base/admin/import" -b "$jar" -F "_token=$csrf" -F "archive=@$tmp/bad.zip;type=application/zip"
+expect 422 'not a ZIP archive' "import of a file that is not a ZIP archive: 422"
+http "$base/admin/posts/bulk" -b "$jar" --data-urlencode "_token=$csrf" -d action=unpublish -d "ids[]=$post_id"
+expect 200 'Take 1 post offline?' "bulk unpublish: the confirmation page"
+http "$base/admin/posts/bulk" -b "$jar" --data-urlencode "_token=$csrf" -d action=unpublish -d confirm=1 -d "ids[]=$post_id"
+[ "$code" = 303 ] || fail "bulk unpublish: HTTP $code"
+http "$base/posts/scheduled-in-a-container"
+[ "$code" = 404 ] || fail "bulk unpublish: the post is still public (HTTP $code)"
+ok "bulk unpublish: the post is a draft again"
+http "$base/admin/posts/bulk" -b "$jar" -d action=publish -d confirm=1 -d "ids[]=$post_id"
+expect 419 '' "bulk action without the CSRF token: 419"
 
 # the image's HEALTHCHECK (blog health)
 for _ in $(seq 1 90); do

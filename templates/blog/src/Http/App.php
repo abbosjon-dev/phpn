@@ -55,6 +55,7 @@ final class App
         $r->get('/admin', $admin->index(...));
         $r->get('/admin/posts/new', $admin->create(...));
         $r->post('/admin/posts', $admin->store(...));
+        $r->post('/admin/posts/bulk', $admin->bulk(...)); // before /admin/posts/{id}
         $r->get('/admin/posts/{id}/edit', $admin->edit(...));
         $r->post('/admin/posts/{id}', $admin->update(...));
         $r->post('/admin/posts/{id}/delete', $admin->destroy(...));

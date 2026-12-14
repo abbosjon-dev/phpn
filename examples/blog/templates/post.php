@@ -9,6 +9,7 @@
  * @var array<string, string> $errors
  * @var bool $held a comment was just sent and waits for moderation
  * @var bool $preview shown at /admin/posts/{id}/preview
+ * @var list<array{id: int, name: string, alt: string, width: int, height: int, src: string, srcset: string, full: string}> $gallery
  */
 $cover = $post->coverImage(1200);
 $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid="true" aria-describedby="err-' . $field . '"' : '';
@@ -41,6 +42,22 @@ $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid
   <div class="prose">
     <?= $body /* Markdown output is escaped by the renderer */ ?>
   </div>
+  <?php if ($gallery): ?>
+    <section class="gallery" id="gallery" aria-labelledby="gallery-heading" data-close="<?= $this->e(t('gallery.close')) ?>"
+      data-prev="<?= $this->e(t('gallery.previous')) ?>" data-next="<?= $this->e(t('gallery.next')) ?>" data-counter="<?= $this->e(t('gallery.counter')) ?>">
+      <h2 id="gallery-heading"><?= t('gallery.heading') ?> <small><?= count($gallery) ?></small></h2>
+      <ul class="gallery-grid">
+        <?php foreach ($gallery as $i => $img): ?>
+          <li>
+            <a href="<?= $this->e($img['full']) ?>" data-lightbox data-index="<?= $i ?>" aria-label="<?= $this->e(t('gallery.open', n: $i + 1, total: count($gallery))) ?>">
+              <img src="<?= $this->e($img['src']) ?>" srcset="<?= $this->e($img['srcset']) ?>" sizes="(max-width: 560px) 50vw, 240px"
+                width="<?= $img['width'] ?>" height="<?= $img['height'] ?>" alt="<?= $this->e($img['alt']) ?>" loading="lazy" decoding="async">
+            </a>
+          </li>
+        <?php endforeach ?>
+      </ul>
+    </section>
+  <?php endif ?>
   <p class="tags">
     <?php foreach ($post->tags as $tag): ?>
       <a class="tag" href="/tags/<?= $this->e($tag['slug']) ?>">#<?= $this->e($tag['name']) ?></a>

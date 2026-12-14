@@ -8,6 +8,17 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Added
 
+- Blog example: per-tag RSS feeds at `/tag/{slug}/feed.xml` (linked from the tag page's head; `/tags/{slug}/feed.xml`
+  still answers) and per-author feeds at `/authors/{slug}/feed.xml`, published posts only; a post gallery (several
+  images per upload through the cover-image code: byte checks, random names, resized copies with `srcset`, deleted
+  with the post; alt texts, reordering by drag and drop, arrows or numbers) shown with a small `<dialog>` lightbox
+  without libraries; export of every post as a ZIP of Markdown files with JSON front matter, a `manifest.json` and
+  the images, and an import of such archives (idempotent by slug, validated before anything is written, size limits
+  with `IMPORT_MAX_MB`, safe entry names only — no zip slip —, zip bombs stopped at the declared size; a ZIP reader
+  and writer in plain PHP, `src/Zip.php`, as the binary has no zlib); bulk actions in the admin's post list (publish,
+  unpublish, delete, add a tag) with a confirmation page and CSRF checks. Migration `017_post_gallery` for SQLite and
+  PostgreSQL; English and Uzbek texts.
+- `phpn new blog` starter: bulk publish / unpublish / delete in the admin's post list, with a confirmation step.
 - Blog example: cover images (multipart editor field, checked by their bytes, random names, resized copies with
   `srcset`, deleted with the post), post status draft / scheduled / published with `publish_at` (scheduled posts go
   live on the first request after their time, no cron job; unpublished posts stay out of every public page, feed,

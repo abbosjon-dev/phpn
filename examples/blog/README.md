@@ -4,6 +4,11 @@ A small but complete blog written in plain PHP 8.6 (no framework) and compiled b
 
 - posts in Markdown (rendered on the server, raw HTML escaped), slugs, tags, reading time, cover images; draft,
   scheduled (published on time without a cron job) and published, with a preview link for drafts
+- a gallery per post (several pictures at once, alt texts, reordered by drag and drop or arrows) shown as a grid with
+  a small lightbox (`<dialog>`, keyboard and swipes, no library)
+- bulk actions in the admin's post list: publish, unpublish, delete or tag several posts, after a confirmation page
+- export of every post as a ZIP of Markdown files with front matter, a JSON manifest and the images, and an import
+  of such archives (idempotent by slug, checked first: sizes, safe names, images by their bytes)
 - an admin statistics page: posts per status, comments waiting, the most-read posts (a view counter that skips bots
   and authors) and the comments of the last 30 days as a server-drawn SVG chart
 - comments in plain text (URLs linked, everything escaped) with validation, a CSRF token, a honeypot field,
@@ -14,7 +19,7 @@ A small but complete blog written in plain PHP 8.6 (no framework) and compiled b
   type and a year of caching; resized, upright copies without metadata, served through `srcset`), autosaved drafts with a restore prompt, and two-factor authentication (TOTP with a
   QR code, recovery codes; the secrets encrypted with the application key)
 - pagination, full-text search with the words marked in escaped snippets (SQLite FTS5 when available, `LIKE` /
-  `ILIKE` otherwise), a tag index (`/tags`), tag pages with their own feed (`/tags/{slug}/feed.xml`), RSS 2.0
+  `ILIKE` otherwise), a tag index (`/tags`), tag pages with their own feed (`/tag/{slug}/feed.xml`), author feeds (`/authors/{slug}/feed.xml`), RSS 2.0
   (`/feed.xml`) and Atom (`/atom.xml`) feeds
 - author pages (`/authors/{slug}`: bio in Markdown, links, avatar in 64 and 256 px, the author's posts), edited at
   `/admin/profile`
@@ -34,11 +39,11 @@ blog/
 ├── blog.php            entry point: the command line (serve, migrate, seed, user:create, health)
 ├── phpn.json           name, PSR-4 autoload (Blog\ -> src/), templates compiled in
 ├── src/                Config, Database, Migrator, Seeder, Posts, Comments, CommentMail, Search, Users, Markdown, Feed, View,
-│                       Uploads, Multipart, Drafts, Totp, TwoFactor, QrCode, Authors, Sitemap, OgImage ...
+│                       Uploads, Multipart, Drafts, Totp, TwoFactor, QrCode, Authors, Sitemap, OgImage, Transfer, Zip ...
 │   └── Http/           App (routes, sessions, CSRF, errors), Router, Context, controllers
 ├── templates/          plain PHP templates (layout, home, post, tags, author, search, login, admin/: posts, form,
-│                       comments, security, profile)
-├── public/             style.css, admin.js, favicon.svg (embedded in the binary)
+│                       comments, security, profile, stats, bulk, transfer)
+├── public/             style.css, admin.js, gallery.js, favicon.svg (embedded in the binary)
 ├── lang/               en.json, uz.json (embedded in the binary)
 ├── Dockerfile          the container image (tests/blog-docker.sh checks it)
 ├── docker/entrypoint.c the image's `blog` command: drops root, then runs the binary
@@ -75,7 +80,7 @@ Settings come from the environment or a `.env` file in the working directory (se
 `DATABASE_URL`, `APP_URL`, `BLOG_TITLE`, `API_TOKEN`, `POSTS_PER_PAGE`, `COMMENT_LIMIT` (`3/60`: 3 comments per
 60 seconds), `COMMENT_MODERATION` (default `1`: new comments wait for approval; `0`: shown at once), `MAIL_DRIVER`
 (set: comment notifications by e-mail, see below), `TRUST_PROXY`, `SECURE_COOKIES`, `UPLOAD_DIR` (default `uploads` in the working directory),
-`UPLOAD_MAX_MB` (default 5), `VIEW_FLUSH_SECONDS` (default 10: post views are written every 10 seconds), `APP_KEY`, `APP_PREVIOUS_KEYS`, `APP_ENV` (see below).
+`UPLOAD_MAX_MB` (default 5), `IMPORT_MAX_MB` (default 50: the largest archive `/admin/import` takes), `VIEW_FLUSH_SECONDS` (default 10: post views are written every 10 seconds), `APP_KEY`, `APP_PREVIOUS_KEYS`, `APP_ENV` (see below).
 
 ## Application key
 
@@ -198,6 +203,45 @@ posts with their times. The chart is an SVG drawn on the server by `src/Stats.ph
 `<title>` tooltip, styled from `style.css` because the CSP allows no inline styles) with a table of the same
 numbers under it; the page has no chart script.
 
+## Admin: gallery, bulk actions, export and import
+
+**Gallery.** A saved post's editor has a *Gallery* panel: choose several pictures at once (`images[]`, at most 10 a
+request, 60 a post; `POST /admin/posts/{id}/gallery`). Every file goes through the same checks, names and resized
+copies as other images; a refused file (wrong type, too large) is named in the message and the others are kept.
+Migration `017_post_gallery` adds `uploads.gallery_position` and `uploads.alt`. Each picture has an alt text (its
+file name to start with; one line, at most 300 characters, escaped on the page), a position (arrows and drag and
+drop with JavaScript, numbers without) and *Remove* (the file and its copies are deleted); *Save the gallery* posts
+them (`/admin/posts/{id}/gallery/save`). Deleting the post deletes its gallery. The post page shows the 400-pixel
+copies in a grid (`srcset`, sizes, lazy loading); `gallery.js`, loaded only where there is a gallery, opens the
+large copy in a `<dialog>` lightbox: alt text and position, previous / next, arrow keys, swipes, Escape or a click
+beside the picture to close. Without JavaScript the thumbnails link to the large picture.
+
+**Bulk actions.** The post table at `/admin` has a checkbox per post (and one for the page) belonging to the bar
+above it: *Publish* (now; scheduled posts too), *Unpublish* (back to draft; the first publication date is kept),
+*Delete* (with comments, images and gallery) or *Add a tag*. *Apply* posts `ids[]` to `/admin/posts/bulk`, which
+answers with a page listing the posts and asking again; its button posts the same fields with `confirm=1`. Both
+steps carry the session's CSRF token (419 without it). At most 200 posts at once.
+
+**Export / import** (`/admin/transfer`). *Download the ZIP archive* (a CSRF-protected `POST /admin/export`) gives
+`manifest.json` (format, version, the posts and the images with their SHA-256), `posts/<slug>.md` per post (front
+matter — `title`, `slug`, `status`, `published_at`, `publish_at`, `created_at`, `updated_at`, `author`, `tags`,
+`cover`, `gallery` with alt texts; each value JSON, which is YAML too — then the Markdown) and `images/<name>` (every
+upload of every post). *Import* takes such an archive back:
+
+- idempotent by slug: an existing post is updated, others created; an image the post already has (same name or same
+  bytes) is not stored again; an image whose name is taken by another post is stored under a new name and the text,
+  cover and gallery follow it. Importing the same archive again changes nothing;
+- checked before anything is written; any problem refuses the whole archive with a list of messages (422):
+  `IMPORT_MAX_MB` (413), names that are not plain relative paths (`../`, `/`, `\`, `C:`, control characters: no zip
+  slip, and archive names are never used as file paths), files other than `manifest.json`, `posts/<slug>.md` and
+  `images/<32 hex>.<ext>`, duplicates, encrypted or ZIP64 archives, more than 10000 entries, an entry over its limit
+  (manifest 4 MB, post 1 MB, image `UPLOAD_MAX_MB`; checked before it is read, and a deflated entry is never
+  inflated past its declared size, so zip bombs stop early), a wrong CRC-32, the manifest's format and version, and
+  per post the title, the slug (it must match the file name), status, times, tags, text and images (in the archive,
+  and a real image of their extension);
+- the blog has no zlib: `src/Zip.php` writes stored entries and reads stored and deflated ones (archives made by
+  `zip`, Finder, Explorer) with a small inflater in plain PHP.
+
 ## Comments, feeds and search
 
 **Comments** are plain text: everything is escaped, blank lines make paragraphs and `http(s)://` addresses become
@@ -250,7 +294,9 @@ avatar can be JPEG, PNG, WebP or GIF; the blog keeps only two square copies cut 
 upright, without metadata). Migration `012_author_profiles` gives existing users a unique slug from their name.
 
 **Tags** are edited in the post editor (comma-separated). `/tags` lists them with their number of posts,
-`/tags/{slug}` is paginated and has an RSS feed, `/tags/{slug}/feed.xml`. A tag's slug is made once and stays; names
+`/tags/{slug}` is paginated and has an RSS feed, `/tag/{slug}/feed.xml` (also at `/tags/{slug}/feed.xml`), linked in
+the page's head; it lists published posts only (a tag with drafts only has no feed: 404). Every author page has
+one too, `/authors/{slug}/feed.xml`. A tag's slug is made once and stays; names
 that make the same slug get `-2`, `-3`... (`C` and `C++`); `PHP` and `php` are the same tag.
 
 **SEO**: `/sitemap.xml` lists the home page, the tags, the authors and the published posts with `<lastmod>`; above
@@ -271,7 +317,10 @@ dates, `304`), search (marks, snippets, pagination, the index following creates,
 fallback), uploads (every accepted type, malicious files such as SVG, HTML, polyglots
 and oversized or traversal-named files being refused, caching headers, deletion with the post, the resized copies:
 EXIF orientation applied, metadata stripped, PNG transparency kept, `srcset` on the post page), autosave and its
-restore prompt, the SEO features (the sitemap validated against the sitemaps.org schema with DOMDocument, the
+restore prompt, the tag and author feeds (no drafts, scheduled or unpublished posts), the gallery (several files at
+once, refused files, order, escaped alt texts, the lightbox script, deletion with the post), export and import
+(round trip, idempotence, taken image names, deflated archives, zip-slip names, oversized archives and entries, zip
+bombs, damaged entries, invalid front matter, CSRF), bulk actions (confirmation step, CSRF, every action), the SEO features (the sitemap validated against the sitemaps.org schema with DOMDocument, the
 sitemap index above 5000 addresses, meta tags and JSON-LD of a hostile title parsed back and checked, `noindex`,
 301 redirects after slug changes), tags (index, pagination, per-tag feed, unique and stable slugs), author pages and
 profile editing (escaped Markdown bio, link validation, square avatar copies), and two-factor authentication: the RFC 6238 test vectors, enrolment, login with a code and with

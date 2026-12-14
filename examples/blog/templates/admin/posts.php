@@ -12,20 +12,38 @@
   <span class="head-actions">
     <a class="button" href="/admin/comments"><?= t('moderation.title') ?><?php if ($pending > 0): ?> <span class="badge pending"><?= $pending ?></span><?php endif ?></a>
     <a class="button" href="/admin/stats"><?= t('stats.title') ?></a>
+    <a class="button" href="/admin/transfer"><?= t('transfer.title') ?></a>
     <a class="button" href="/admin/profile"><?= t('profile.title') ?></a>
     <a class="button" href="/admin/security"><?= t('security.title') ?></a>
     <a class="button primary" href="/admin/posts/new">+ <?= t('admin.new_post') ?></a>
   </span>
 </div>
 
+<form class="bulk-bar" id="bulk" method="post" action="/admin/posts/bulk" data-count="<?= $this->e(t('bulk.selected')) ?>">
+  <?= $this->csrfField($c) ?>
+  <span class="bulk-count" id="bulk-count" role="status" aria-live="polite"></span>
+  <label><?= t('bulk.action') ?>
+    <select name="action">
+      <?php foreach (Blog\Http\AdminController::BULK_ACTIONS as $a): ?>
+        <option value="<?= $a ?>"><?= t("bulk.$a") ?></option>
+      <?php endforeach ?>
+    </select>
+  </label>
+  <label class="bulk-tag"><?= t('bulk.tag_field') ?>
+    <input name="tag" maxlength="50" placeholder="<?= $this->e(t('bulk.tag_hint')) ?>">
+  </label>
+  <button class="primary"><?= t('bulk.apply') ?></button>
+</form>
+
 <div class="admin-grid">
   <table class="posts-table">
     <thead>
-      <tr><th><?= t('admin.col_title') ?></th><th><?= t('admin.col_status') ?></th><th><?= t('admin.col_date') ?></th><th class="num"><?= t('admin.col_comments') ?></th><th class="num"><?= t('admin.col_views') ?></th><th></th></tr>
+      <tr><th class="select"><input type="checkbox" id="bulk-all" aria-label="<?= $this->e(t('bulk.select_all')) ?>" hidden></th><th><?= t('admin.col_title') ?></th><th><?= t('admin.col_status') ?></th><th><?= t('admin.col_date') ?></th><th class="num"><?= t('admin.col_comments') ?></th><th class="num"><?= t('admin.col_views') ?></th><th></th></tr>
     </thead>
     <tbody>
     <?php foreach ($page->items as $post): ?>
       <tr>
+        <td class="select"><input type="checkbox" name="ids[]" value="<?= $post->id ?>" form="bulk" aria-label="<?= $this->e(t('bulk.select', title: $post->title)) ?>"></td>
         <td><a href="/admin/posts/<?= $post->id ?>/edit"><?= $this->e($post->title) ?></a><br><small class="muted">/posts/<?= $this->e($post->slug) ?></small></td>
         <td><?= $this->partial('admin/status', ['post' => $post]) ?></td>
         <td><?= $this->date($post->date()) ?><?php if ($post->scheduled()): ?><br><small class="muted"><?= $this->e(substr((string)$post->publishAt, 11, 5)) ?> UTC</small><?php endif ?></td>

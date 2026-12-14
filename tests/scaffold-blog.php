@@ -406,6 +406,40 @@ check('/admin/stats: posts per status, the most read posts (one reader; not the 
     && has($r['body'], '<a href="/posts/second-post">Second post, edited</a></td><td class="num">1</td>', '<strong>0</strong> <span class="muted">Scheduled</span>'), $r['body']);
 $r = http('POST', "/admin/posts/$id/delete", ['_token' => $token]);
 check('delete', $r['status'] === 303 && has(http('GET', '/admin')['body'], '“Second post, edited” deleted.'));
+// bulk actions: select posts in the list, confirm on a second page, then publish / unpublish / delete
+// a reader's request: without the session cookie (a signed-in admin also sees drafts)
+$anon = function (string $path): array {
+    global $jar;
+    $saved = $jar;
+    $jar = [];
+    try {
+        return http('GET', $path);
+    } finally {
+        $jar = $saved;
+    }
+};
+$ids = [];
+foreach (['Bulk one', 'Bulk two'] as $title) {
+    $r = http('POST', '/admin/posts', ['_token' => $token, 'title' => $title, 'body' => 'Bulk.', 'status' => 'draft']);
+    preg_match('#/admin/posts/(\d+)/edit">' . $title . '<#', http('GET', '/admin')['body'], $m);
+    $ids[] = $m[1] ?? '0';
+}
+$r = http('GET', '/admin');
+check('admin: the bulk-action form, a checkbox per post', has($r['body'], 'action="/admin/posts/bulk"', '<option value="publish">Publish</option>', '<option value="delete">Delete</option>',
+    "name=\"ids[]\" value=\"{$ids[0]}\" form=\"bulk\""));
+check('bulk action without the CSRF token: 419', http('POST', '/admin/posts/bulk', ['action' => 'publish', 'ids' => $ids])['status'] === 419);
+$r = http('POST', '/admin/posts/bulk', ['_token' => $token, 'action' => 'publish', 'ids' => $ids]);
+check('bulk publish: a confirmation page first, nothing published yet', $r['status'] === 200 && has($r['body'], 'Publish 2 posts now?', 'Bulk one', 'Bulk two', 'name="confirm" value="1"')
+    && $anon('/posts/bulk-one')['status'] === 404);
+$r = http('POST', '/admin/posts/bulk', ['_token' => $token, 'action' => 'publish', 'confirm' => '1', 'ids' => $ids]);
+check('bulk publish confirmed: both public', $r['status'] === 303 && has(http('GET', '/admin')['body'], '2 posts published.')
+    && $anon('/posts/bulk-one')['status'] === 200 && $anon('/posts/bulk-two')['status'] === 200);
+http('POST', '/admin/posts/bulk', ['_token' => $token, 'action' => 'unpublish', 'confirm' => '1', 'ids' => [$ids[0]]]);
+check('bulk unpublish: a draft again, not in the feed', $anon('/posts/bulk-one')['status'] === 404 && !str_contains($anon('/feed.xml')['body'], 'bulk-one'));
+check('bulk: unknown action 422, nothing selected a message', http('POST', '/admin/posts/bulk', ['_token' => $token, 'action' => 'drop', 'ids' => $ids])['status'] === 422
+    && http('POST', '/admin/posts/bulk', ['_token' => $token, 'action' => 'delete', 'confirm' => '1'])['status'] === 303 && has(http('GET', '/admin')['body'], 'Select one or more posts first.'));
+$r = http('POST', '/admin/posts/bulk', ['_token' => $token, 'action' => 'delete', 'confirm' => '1', 'ids' => $ids]);
+check('bulk delete confirmed', $r['status'] === 303 && has(http('GET', '/admin')['body'], '2 posts deleted.') && !str_contains(http('GET', '/admin')['body'], 'Bulk two'));
 $r = http('GET', '/admin/posts/999/edit');
 check('unknown post in the editor: 404', $r['status'] === 404);
 $r = http('POST', '/logout', ['_token' => $token]);
@@ -413,7 +447,7 @@ check('logout', $r['status'] === 303 && !isset($jar['session']) && http('GET', '
 stopServer();
 
 [$code, $out] = phpn($dir, 'test');
-check('phpn test (tests/BlogTest.php)', $code === 0 && has($out, '6 passed, 0 failed'), $out);
+check('phpn test (tests/BlogTest.php)', $code === 0 && has($out, '7 passed, 0 failed'), $out);
 
 // ---- the tutorial: add tags
 $problems = applyEdits($dir, TUTORIAL_TAGS, $doc);
@@ -451,7 +485,7 @@ $r = http('GET', '/about?lang=uz');
 check('/about?lang=uz', has($r['body'], '<h1>Blog haqida</h1>'));
 stopServer();
 [$code, $out] = phpn($dir, 'test');
-check('phpn test after the tutorial', $code === 0 && has($out, '6 passed'), $out);
+check('phpn test after the tutorial', $code === 0 && has($out, '7 passed'), $out);
 
 // ---- docker (optional)
 if (in_array('--docker', $args, true)) {

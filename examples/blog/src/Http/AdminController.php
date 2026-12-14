@@ -12,6 +12,7 @@ use Blog\Markdown;
 use Blog\Post;
 use Blog\Posts;
 use Blog\Stats;
+use Blog\Transfer;
 use Blog\Uploads;
 use Blog\View;
 use Blog\Views;
@@ -33,6 +34,8 @@ final class AdminController
         private Authors $authors,
         private Stats $stats,
         private Views $views,
+        private Transfer $transfer,
+        private string $siteTitle = '',
     ) {
     }
 
@@ -405,10 +408,175 @@ final class AdminController
             'values' => $values,
             'errors' => $errors,
             'preview' => Markdown::toHtml((string)$values['body']),
-            'images' => $post !== null ? array_values(array_filter($this->uploads->forPost($post->id), static fn (array $i): bool => $i['name'] !== $post->cover)) : [],
+            'images' => $post !== null ? array_values(array_filter($this->uploads->forPost($post->id), static fn (array $i): bool => $i['name'] !== $post->cover && !$i['gallery'])) : [],
+            'gallery' => $post !== null ? $this->uploads->gallery($post->id) : [],
             'maxUpload' => $this->uploads->maxBytes(),
             'draft' => $draft,
             'restored' => $restored,
         ], $status);
+    }
+
+    // ---- gallery
+
+    /**
+     * POST /admin/posts/{id}/gallery (multipart/form-data: images[], several files at once): each image is checked
+     * and stored like any upload (bytes, random names, resized copies) and added at the end of the gallery, its
+     * name as alt text. One bad file does not stop the others; the messages come back as a flash.
+     */
+    public function galleryUpload(Context $c): Response
+    {
+        $post = $this->post($c);
+        $files = $c->files('images');
+        $back = "/admin/posts/{$post->id}/edit#gallery";
+        if ($files === []) {
+            $c->session()?->flash(t('upload.missing'));
+            return Response::redirect($back, 303);
+        }
+        $room = Uploads::GALLERY_MAX - $this->uploads->galleryCount($post->id);
+        if (count($files) > Uploads::GALLERY_BATCH || count($files) > $room) {
+            throw new HttpError(t('gallery.too_many', n: min(Uploads::GALLERY_BATCH, max(0, $room))), 422);
+        }
+        $added = 0;
+        $errors = [];
+        foreach ($files as $file) {
+            try {
+                $u = $this->uploads->store($file, $post->id, $this->userId($c));
+            } catch (HttpError $e) {
+                $errors[] = Uploads::cleanAlt($file['name']) . ': ' . $e->getMessage();
+                continue;
+            }
+            $this->uploads->addToGallery($post->id, $u['name'], $u['original']);
+            $added++;
+        }
+        $message = t('gallery.added', n: $added) . ($errors ? ' ' . implode(' ', $errors) : '');
+        $c->session()?->flash($message);
+        return Response::redirect($back, 303);
+    }
+
+    /** POST /admin/posts/{id}/gallery/save: alt texts (alt[id]), the order (position[id]) and removals (remove[]) */
+    public function gallerySave(Context $c): Response
+    {
+        $post = $this->post($c);
+        $array = static fn (mixed $v): array => is_array($v) ? $v : [];
+        $removed = $this->uploads->saveGallery($post->id, $array($c->input('alt')), $array($c->input('position')), $array($c->input('remove')));
+        $c->session()?->flash(t('gallery.saved') . ($removed > 0 ? ' ' . t('gallery.removed', n: $removed) : ''));
+        return Response::redirect("/admin/posts/{$post->id}/edit#gallery", 303);
+    }
+
+    // ---- bulk actions
+
+    public const BULK_ACTIONS = ['publish', 'unpublish', 'delete', 'tag'];
+    /** the most posts one bulk action changes */
+    public const BULK_MAX = 200;
+
+    /**
+     * POST /admin/posts/bulk: ids[], action (publish, unpublish, delete, tag) and tag. Without `confirm` it answers
+     * with a page that lists the posts and asks again (a form with the same fields, confirm=1 and the CSRF token);
+     * with it the action is done. Both steps are POST forms with the session's CSRF token (App checks it).
+     */
+    public function bulk(Context $c): Response
+    {
+        $action = $c->input('action');
+        if (!is_string($action) || !in_array($action, self::BULK_ACTIONS, true)) {
+            throw new HttpError(t('bulk.bad_action'), 422);
+        }
+        $raw = $c->input('ids');
+        $ids = [];
+        foreach (is_array($raw) ? $raw : [] as $id) {
+            if (is_string($id) && ctype_digit($id) && strlen($id) < 19) {
+                $ids[(int)$id] = (int)$id;
+            }
+        }
+        if (count($ids) > self::BULK_MAX) {
+            throw new HttpError(t('bulk.too_many', n: self::BULK_MAX), 422);
+        }
+        $posts = $this->posts->findMany(array_values($ids));
+        if ($posts === []) {
+            $c->session()?->flash(t('bulk.none'));
+            return Response::redirect('/admin', 303);
+        }
+        $tag = trim((string)(is_string($c->input('tag')) ? $c->input('tag') : ''));
+        if ($action === 'tag' && !Posts::validTagName($tag)) {
+            $c->session()?->flash(t('bulk.bad_tag'));
+            return Response::redirect('/admin', 303);
+        }
+        if ($c->input('confirm') !== '1') {
+            return $this->view->page($c, 'admin/bulk', [
+                'title' => t('bulk.confirm_title'),
+                'action' => $action,
+                'posts' => $posts,
+                'tag' => $tag,
+            ]);
+        }
+        $ids = array_map(static fn (Post $p): int => $p->id, $posts);
+        $n = count($posts);
+        switch ($action) {
+            case 'publish':
+                $this->posts->publishMany($ids);
+                $message = t('bulk.done_publish', n: $n);
+                break;
+            case 'unpublish':
+                $this->posts->unpublishMany($ids);
+                $message = t('bulk.done_unpublish', n: $n);
+                break;
+            case 'delete':
+                foreach ($posts as $post) {
+                    $this->uploads->deleteForPost($post->id);
+                    $this->posts->delete($post);
+                    $this->drafts->deleteForPost($post->id);
+                }
+                $message = t('bulk.done_delete', n: $n);
+                break;
+            default:
+                [$name] = $this->posts->addTag($ids, $tag);
+                $message = t('bulk.done_tag', n: $n, tag: $name);
+        }
+        $c->session()?->flash($message);
+        return Response::redirect('/admin', 303);
+    }
+
+    // ---- export and import
+
+    /** GET /admin/transfer: the export button and the import form */
+    public function transfer(Context $c, array $errors = [], ?array $result = null, int $status = 200): Response
+    {
+        return $this->view->page($c, 'admin/transfer', [
+            'title' => t('transfer.title'),
+            'counts' => $this->posts->statusCounts(),
+            'maxImport' => $this->transfer->maxBytes(),
+            'maxUpload' => $this->uploads->maxBytes(),
+            'errors' => $errors,
+            'result' => $result,
+        ], $status);
+    }
+
+    /** POST /admin/export: every post as a ZIP download (Markdown with front matter, manifest.json, the images) */
+    public function export(Context $c): Response
+    {
+        $zip = $this->transfer->export($this->siteTitle);
+        $name = 'blog-export-' . gmdate('Ymd-His') . '.zip';
+        return new Response($zip, 200, ['Content-Type' => 'application/zip', 'Content-Disposition' => "attachment; filename=\"$name\"",
+            'Cache-Control' => 'private, no-store']);
+    }
+
+    /**
+     * POST /admin/import (multipart/form-data: archive): a ZIP of /admin/export. Errors show the page again with
+     * the list (422; 413 when it is too large); otherwise the page lists the created and updated posts.
+     */
+    public function import(Context $c): Response
+    {
+        $file = $c->file('archive');
+        if ($file === null || $file['data'] === '') {
+            return $this->transfer($c, [t('import.missing')], null, 422);
+        }
+        try {
+            $result = $this->transfer->import($file['data'], $this->userId($c));
+        } catch (HttpError $e) {
+            if ($e->getCode() === 413) {
+                throw $e;
+            }
+            return $this->transfer($c, $e->data['errors'] ?? [$e->getMessage()], null, $e->getCode() ?: 422);
+        }
+        return $this->transfer($c, [], $result);
     }
 }

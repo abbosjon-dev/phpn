@@ -81,5 +81,25 @@
   "welcome": {
     "title": "Hello, world",
     "body": "This is the first post of your new blog. Log in (the address and password were printed when the server started), open Admin and write the next one.\n\nEverything you see — the pages, the admin, the database code — is plain PHP in src/ and templates/, compiled into one native binary by phpn."
+  },
+  "bulk": {
+    "action": "With the selected posts",
+    "publish": "Publish",
+    "unpublish": "Unpublish (back to draft)",
+    "delete": "Delete",
+    "apply": "Apply…",
+    "select": "Select “{title}”",
+    "bad_action": "Unknown action.",
+    "none": "Select one or more posts first.",
+    "confirm_title": "Confirm the action",
+    "confirm_publish": "Publish {n} post now?|Publish {n} posts now?",
+    "confirm_unpublish": "Take {n} post offline?|Take {n} posts offline?",
+    "confirm_delete": "Delete {n} post? This cannot be undone.|Delete {n} posts? This cannot be undone.",
+    "do_publish": "Publish {n} post|Publish {n} posts",
+    "do_unpublish": "Unpublish {n} post|Unpublish {n} posts",
+    "do_delete": "Delete {n} post|Delete {n} posts",
+    "done_publish": "{n} post published.|{n} posts published.",
+    "done_unpublish": "{n} post is a draft again.|{n} posts are drafts again.",
+    "done_delete": "{n} post deleted.|{n} posts deleted."
   }
 }

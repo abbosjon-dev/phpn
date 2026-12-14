@@ -21,6 +21,7 @@ namespace Blog;
  *   UPLOAD_DIR       where uploaded images are stored (default: uploads, next to the working directory; /data/uploads
  *                    in the container image)
  *   UPLOAD_MAX_MB    the largest image accepted, in megabytes (default 5)
+ *   IMPORT_MAX_MB    the largest ZIP archive /admin/import accepts, in megabytes (default 50)
  *   VIEW_FLUSH_SECONDS  post views are counted in memory and written every N seconds (default 10; 0: at once)
  *   APP_KEY          the application key ("base64:" + 32 random bytes; `./blog key:generate`): encrypts the 2FA secrets
  *                    and signs the session cookie. Required with APP_ENV=production; in development one is generated
@@ -51,6 +52,7 @@ final class Config
         public readonly array $previousKeys = [],
         public readonly bool $production = false,
         public readonly int $viewFlushSeconds = 10,
+        public readonly int $importMaxBytes = 50 * 1048576,
     ) {
     }
 
@@ -78,6 +80,7 @@ final class Config
             previousKeys: array_values(array_filter(array_map('trim', explode(',', $env('APP_PREVIOUS_KEYS'))), fn (string $k) => $k !== '')),
             production: strtolower($env('APP_ENV')) === 'production',
             viewFlushSeconds: max(0, (int)$env('VIEW_FLUSH_SECONDS', '10')),
+            importMaxBytes: (int)round(max(0.01, min(1024.0, (float)$env('IMPORT_MAX_MB', '50'))) * 1048576),
         );
     }
 

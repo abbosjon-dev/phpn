@@ -25,6 +25,9 @@ the home page, its address, the feeds and the sitemap; the admin opens it with *
 (`/admin/posts/{id}/preview`). *Statistics* (`/admin/stats`) shows the posts per status and the most-read posts:
 a post page counts a view for visitors who are not signed in and are not bots.
 
+In the post list (`/admin`) tick several posts and choose *Publish*, *Unpublish* or *Delete*: the blog lists the
+posts and asks again before it does anything (both steps are forms with the CSRF token).
+
 For search engines the blog serves `/sitemap.xml` (the home page and every published post, with the date of its
 last change) and `/robots.txt` (which keeps crawlers out of `/admin`); every page has a description, a canonical
 link and Open Graph tags for link previews, and the admin, the login and drafts are marked `noindex`.
@@ -63,7 +66,7 @@ src/Http/*Controller.php  the pages: site (also /robots.txt), login, admin
 src/Http/Session.php      sessions in the database (the cookie signed with APP_KEY)
 src/Keys.php              the application key: required in production, generated in development
 templates/                layout.php, home.php, post.php, login.php, error.php, admin/posts.php, admin/form.php,
-                          admin/stats.php
+                          admin/stats.php, admin/bulk.php (the bulk actions' confirmation)
 public/                   style.css, favicon.svg
 lang/                     the texts: one JSON file per language (?lang=xx switches)
 tests/BlogTest.php        phpn test: pages, login and the editor, without a network

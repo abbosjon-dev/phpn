@@ -368,6 +368,136 @@ final class Posts
         return $this->hydrate($this->db->all(self::SELECT . ' WHERE p.status = ? ORDER BY p.publish_at, p.id LIMIT ?', [self::SCHEDULED, $limit]));
     }
 
+    /**
+     * The posts with these ids (unknown ids are left out), newest first.
+     * @param list<int> $ids
+     * @return list<Post>
+     */
+    public function findMany(array $ids): array
+    {
+        $ids = array_values(array_unique(array_filter($ids, static fn (int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return [];
+        }
+        return $this->hydrate($this->db->all(self::SELECT . ' WHERE p.id IN (' . implode(', ', array_fill(0, count($ids), '?')) . ')
+            ORDER BY COALESCE(p.published_at, p.created_at) DESC, p.id DESC', $ids));
+    }
+
+    public function idBySlug(string $slug): ?int
+    {
+        $id = $this->db->value('SELECT id FROM posts WHERE slug = ?', [$slug]);
+        return $id === null ? null : (int)$id;
+    }
+
+    /** @return list<Post> every post, drafts and scheduled ones too, oldest first (an export) */
+    public function everything(): array
+    {
+        return $this->hydrate($this->db->all(self::SELECT . ' ORDER BY p.created_at, p.id'));
+    }
+
+    /**
+     * Publishes posts now (bulk action): drafts and scheduled posts become published; a post published before keeps
+     * its first publication date. Returns how many changed.
+     * @param list<int> $ids
+     */
+    public function publishMany(array $ids): int
+    {
+        return $this->setStatusMany($ids, "status = 'published', published = 1, published_at = COALESCE(published_at, ?), publish_at = NULL, updated_at = ?",
+            [Database::now(), Database::now()], "status <> 'published'");
+    }
+
+    /** takes posts offline (bulk action): they become drafts; the publication date is kept for when they come back */
+    public function unpublishMany(array $ids): int
+    {
+        return $this->setStatusMany($ids, "status = 'draft', published = 0, publish_at = NULL, updated_at = ?", [Database::now()], "status <> 'draft'");
+    }
+
+    /** @param list<int> $ids */
+    private function setStatusMany(array $ids, string $set, array $params, string $unless): int
+    {
+        if ($ids === []) {
+            return 0;
+        }
+        return $this->db->run("UPDATE posts SET $set WHERE $unless AND id IN (" . implode(', ', array_fill(0, count($ids), '?')) . ')', [...$params, ...$ids])->rowCount();
+    }
+
+    /**
+     * Adds a tag to posts (bulk action); their other tags stay. Returns the tag's name as stored (an existing tag of
+     * another letter case keeps its own) and how many posts got it.
+     * @param list<int> $ids
+     * @return array{string, int}
+     */
+    public function addTag(array $ids, string $name): array
+    {
+        $name = mb_substr(trim((string)preg_replace('/\s+/', ' ', $name)), 0, 50);
+        return $this->db->transaction(function (Database $db) use ($ids, $name): array {
+            $tagId = $this->tagId($name);
+            $added = 0;
+            foreach ($ids as $id) {
+                $added += $db->run('INSERT INTO post_tag (post_id, tag_id) VALUES (?, ?) ON CONFLICT DO NOTHING', [$id, $tagId])->rowCount();
+                $db->run('UPDATE posts SET updated_at = ? WHERE id = ?', [Database::now(), $id]);
+            }
+            return [(string)$db->value('SELECT name FROM tags WHERE id = ?', [$tagId]), $added];
+        });
+    }
+
+    /** whether a bulk action's tag name can be a tag: a letter or digit in it, at most 50 characters */
+    public static function validTagName(string $name): bool
+    {
+        return preg_match('/[\p{L}\p{N}]/u', $name) === 1 && mb_strlen(trim($name)) <= 50 && !str_contains($name, ',');
+    }
+
+    /**
+     * Creates or updates (the same slug) a post from an import. $data was checked by Transfer: title, slug, body,
+     * tags (list), status, publish_at, published_at, created_at (null: now). A scheduled post whose time has passed
+     * is published by the next request (publishDue()). Returns the post and whether it is new.
+     * @return array{Post, bool}
+     */
+    public function import(array $data, ?int $userId): array
+    {
+        $old = $this->db->one('SELECT id, title, body, status, published_at, publish_at FROM posts WHERE slug = ?', [$data['slug']]);
+        $existing = $old['id'] ?? null;
+        $now = Database::now();
+        $published = $data['status'] === self::PUBLISHED;
+        // no date in the archive: an existing post keeps its own
+        $publishedAt = $data['published_at'] ?? ($old['published_at'] ?? null) ?? ($published ? $now : null);
+        $id = $this->db->transaction(function (Database $db) use ($data, $existing, $old, $userId, $now, $published, $publishedAt): int {
+            $row = ['title' => $data['title'], 'body' => $data['body'], 'status' => $data['status'], 'published' => $published ? 1 : 0,
+                'published_at' => $publishedAt, 'publish_at' => $data['status'] === self::SCHEDULED ? $data['publish_at'] : null];
+            if ($existing !== null) {
+                $same = $old !== null && (string)$old['title'] === $row['title'] && (string)$old['body'] === $row['body'] && (string)$old['status'] === $row['status']
+                    && $old['published_at'] === $row['published_at'] && $old['publish_at'] === $row['publish_at'];
+                $db->update('posts', (int)$existing, $row + ($same ? [] : ['updated_at' => $now]));
+                $id = (int)$existing;
+            } else {
+                $id = $db->insert('posts', $row + ['user_id' => $userId, 'slug' => $data['slug'], 'created_at' => $data['created_at'] ?? $now, 'updated_at' => $now]);
+                $db->run('DELETE FROM post_slugs WHERE slug = ?', [$data['slug']]);
+            }
+            $this->syncTags($id, $data['tags']);
+            return $id;
+        });
+        return [$this->find($id), $existing === null];
+    }
+
+    /**
+     * The tag names of a list or "a, b" text as a post keeps them: trimmed, at most 50 characters, with a letter or
+     * digit, "PHP" and "php" once.
+     * @param list<string>|string $tags
+     * @return list<string>
+     */
+    public static function tagList(array|string $tags): array
+    {
+        $names = [];
+        foreach (is_array($tags) ? $tags : explode(',', $tags) as $t) {
+            $t = trim(preg_replace('/\s+/', ' ', (string)$t) ?? '');
+            if (preg_match('/[\p{L}\p{N}]/u', $t)) {
+                $t = mb_substr($t, 0, 50);
+                $names[mb_strtolower($t)] ??= $t;
+            }
+        }
+        return array_values($names);
+    }
+
     /** sets or removes (null) a post's cover image; returns the cover it had */
     public function setCover(Post $post, ?string $name): ?string
     {

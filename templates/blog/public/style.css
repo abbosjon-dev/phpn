@@ -112,3 +112,9 @@ td a { color: var(--text); font-weight: 600; text-decoration: none; }
 .actions a { font-weight: 500; color: var(--muted); margin-right: 10px; }
 .form-actions { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
 .check { display: flex; gap: 8px; align-items: center; margin: 0; font-weight: 500; }
+.bulk-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 14px; margin: 0 0 14px; }
+.bulk-bar label { margin: 0; }
+.bulk-bar select { display: block; margin-top: 5px; padding: 8px 10px; font: 15px var(--sans); border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); }
+th.select, td.select { width: 34px; padding-right: 0; }
+td.select input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); }
+.bulk-posts { margin: 0 0 18px; padding-left: 20px; }

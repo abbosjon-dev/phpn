@@ -127,3 +127,24 @@ test('drafts and scheduled posts stay hidden until their time; views and statist
     $stats = $app->handle(new Request('GET', '/admin/stats', [], ['cookie' => $cookie]))->body;
     expect($stats)->toContain('<a href="/posts/next-week">Next week</a></td><td class="num">1</td>');
 });
+
+test('bulk actions: a confirmation step, then publish and delete', function () {
+    $app = blog();
+    [$cookie, $token] = login($app);
+    $headers = ['cookie' => $cookie, 'content-type' => 'application/x-www-form-urlencoded'];
+    foreach (['One', 'Two'] as $title) {
+        $app->handle(new Request('POST', '/admin/posts', [], $headers, http_build_query(['_token' => $token, 'title' => $title, 'body' => 'x', 'status' => 'draft'])));
+    }
+    $ids = array_map('strval', array_column($app->db->all('SELECT id FROM posts ORDER BY id'), 'id'));
+    $ask = $app->handle(new Request('POST', '/admin/posts/bulk', [], $headers, http_build_query(['_token' => $token, 'action' => 'publish', 'ids' => $ids])));
+    expect($ask->status)->toBe(200);
+    expect($ask->body)->toContain('Publish 2 posts now?');
+    expect($app->handle(new Request('GET', '/posts/one'))->status)->toBe(404);
+    $done = $app->handle(new Request('POST', '/admin/posts/bulk', [], $headers, http_build_query(['_token' => $token, 'action' => 'publish', 'confirm' => '1', 'ids' => $ids])));
+    expect($done->status)->toBe(303);
+    expect($app->handle(new Request('GET', '/posts/one'))->status)->toBe(200);
+    $noToken = $app->handle(new Request('POST', '/admin/posts/bulk', [], $headers, http_build_query(['action' => 'delete', 'confirm' => '1', 'ids' => $ids])));
+    expect($noToken->status)->toBe(419);
+    $app->handle(new Request('POST', '/admin/posts/bulk', [], $headers, http_build_query(['_token' => $token, 'action' => 'delete', 'confirm' => '1', 'ids' => $ids])));
+    expect((int)$app->db->value('SELECT COUNT(*) FROM posts'))->toBe(0);
+});

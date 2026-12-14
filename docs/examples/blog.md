@@ -127,6 +127,88 @@ file's contents, compiled into the binary.
 
 ![A draft opened through its preview link](../screenshots/blog-draft-preview.png)
 
+### Gallery
+
+![A post with its gallery](../screenshots/blog-gallery.png)
+
+Under the editor of a saved post, *Gallery* takes several pictures at once (`<input type="file" multiple
+name="images[]">`, at most 10 a request and 60 a post). Each goes through the same code as the cover image and the
+images of the text — `Uploads::store()`: the type from the bytes, 32 random hex digits as the name, 400 and 1200
+pixel copies made upright and without metadata — so one bad file (an SVG, one over `UPLOAD_MAX_MB`) is refused with
+its own message while the others are stored. Migration `017_post_gallery` adds `uploads.gallery_position` and
+`uploads.alt`: gallery pictures are uploads of the post with a position, so deleting the post deletes them with
+its other images. The editor lists them with an alt text field (the file name to start with), a position, arrows
+and drag and drop to reorder (`admin.js` renumbers the positions; without JavaScript the numbers are typed) and
+*Remove*; *Save the gallery* posts it all in one CSRF-protected form.
+
+The post page shows a grid of the 400-pixel copies (`srcset`, `sizes`, `width`, `height`, `loading="lazy"`) whose
+links point at the large copy, so without JavaScript a click opens the picture itself. `public/gallery.js` (about
+100 lines, no library; loaded only by posts that have a gallery, from `'self'` as the CSP wants) turns the links
+into a lightbox: a `<dialog>` opened with `showModal()` (focus stays inside, Escape closes it), the picture with its
+alt text and *2 / 5*, previous / next buttons, the arrow keys and swipes, a click beside the picture to close, the
+neighbours loaded ahead, and the focus back on the thumbnail when it closes.
+
+![The lightbox](../screenshots/blog-lightbox.png)
+
+### Bulk actions
+
+![Several posts selected in the admin](../screenshots/blog-bulk.png)
+
+Each row of the admin's post table has a checkbox that belongs to the bulk-action form above the table
+(`form="bulk"`, so the per-row delete forms stay where they are). The form posts `ids[]`, the action — *Publish*,
+*Unpublish* (back to draft, the first publication date kept), *Delete* (comments, images and gallery included) or
+*Add a tag* — and the tag, to `POST /admin/posts/bulk`. That answer is a confirmation page listing the selected posts
+with the same fields, `confirm=1` and the CSRF token; only the second post changes anything. Both steps are ordinary
+forms checked against the session's CSRF token, so the feature works without JavaScript; with it, the bar counts the
+selection, *select all* ticks the page and the tag field shows only for *Add a tag*. At most 200 posts at a time.
+
+### Export and import
+
+![The export / import page](../screenshots/blog-transfer.png)
+
+*Admin*, *Export / import* (`/admin/transfer`). *Export* (a CSRF-protected `POST /admin/export`) downloads every
+post as a ZIP archive:
+
+```
+manifest.json            {"format": "phpn-blog", "version": 1, "posts": [...], "images": [{"file", "bytes", "sha256"}]}
+posts/<slug>.md          front matter, then the Markdown
+images/<name>            the uploaded files (covers, gallery pictures, images of the text) under their stored names
+```
+
+```markdown
+---
+title: "Shipping a gallery"
+slug: "shipping-a-gallery"
+status: "scheduled"
+published_at: null
+publish_at: "2027-01-10 09:00:00"
+tags: ["release", "php"]
+cover: "images/3f0c….jpg"
+gallery: [{"file": "images/91aa….png", "alt": "The lightbox"}]
+---
+
+The text…
+```
+
+Every front matter value is JSON, which is also YAML, so other tools read it; a hand-written `title: Hello` works
+too. The blog's binary has no zlib, so `src/Zip.php` writes the archive with stored entries (images are compressed
+already) and reads stored and deflated ones with a small inflater in plain PHP (after zlib's `puff.c`).
+
+*Import* takes such an archive (`IMPORT_MAX_MB`, default 50) and is idempotent by slug: a post whose slug exists is
+updated, any other one created; an image already stored for that post with the same bytes is used again, and one
+whose name is taken by something else gets a new random name, with the text, the cover and the gallery following
+it. Importing the same archive twice changes nothing. Everything is checked before anything is written, and any
+problem refuses the whole archive with a list of messages:
+
+- the archive: its size (413 above the limit), entries read from the central directory, every name a plain relative
+  path — `../`, absolute paths, backslashes, drive letters, NUL and other control characters are refused (no zip
+  slip; and names are only ever compared with the expected `manifest.json`, `posts/<slug>.md` and
+  `images/<32 hex>.<ext>`, never used as paths), no other files, no duplicates, no encryption or ZIP64, at most
+  10000 entries, each entry within its limit (manifest 4 MB, a post 1 MB, an image `UPLOAD_MAX_MB`) before it is
+  read, a deflated entry never inflated past its declared size (a zip bomb stops there) and every CRC-32 checked;
+- the manifest's format and version, each post's title, slug (the file name), status, times, tags, text, and its
+  images: present in the archive and a real JPEG, PNG, WebP or GIF of their extension (`Uploads::inspect()`).
+
 ### Statistics
 
 `/admin/stats` shows posts per status, comments waiting for approval and approved, the comments of the last 30 days
@@ -168,6 +250,8 @@ second); a busy blog would move it to a [queue](../server/queue-jobs.md).
 
 ### Feeds
 
+![A tag's feed in the browser](../screenshots/blog-tag-feed.png)
+
 `/feed.xml` (RSS 2.0) and `/atom.xml` (Atom 1.0) carry the 20 newest published posts with their full HTML,
 excerpt (Atom `summary`), author, tags and dates, and the layout announces both with `<link rel="alternate">`.
 Links are absolute — `APP_URL`, otherwise the request's host — including the `/uploads/...` images and
@@ -192,7 +276,9 @@ avatar* deletes the old copies. Post pages and post cards link the author's name
 ![An author page](../screenshots/blog-author.png)
 
 `/tags` lists every tag that has published posts, by name, with the number of posts (the most used set larger);
-`/tags/{slug}` is paginated and has its own RSS feed, `/tags/{slug}/feed.xml`, announced in the page's head. Tags are
+`/tags/{slug}` is paginated and has its own RSS feed, `/tag/{slug}/feed.xml` (`/tags/{slug}/feed.xml` answers too),
+announced in the page's head; it has the tag's published posts only, and a tag of drafts has no feed (404). Each
+author has one as well, `/authors/{slug}/feed.xml`, announced on the author page. Tags are
 edited as a comma-separated list in the post editor. A tag is found by its name in any letter case (`PHP` and `php`
 are one tag) and gets its slug once, when it is created: names that make the same slug get `-2`, `-3`... (`C` is
 `/tags/c`, `C++` is `/tags/c-2`), and a slug never changes while the tag exists.
@@ -248,12 +334,16 @@ php tests/blog.php --pgsql postgres://phpn:phpn@127.0.0.1:5432/phpn_test
 ```
 
 The script builds the binary, migrates and seeds a temporary database, starts the server (two workers) on a free
-port and checks about 275 things over HTTP: pages, pagination, search (marked snippets, the index following every
+port and checks about 380 things over HTTP: pages, pagination, search (marked snippets, the index following every
 change, the `LIKE` fallback), comments (CSRF, validation, rate limits, moderation, the e-mail to the author), both
 feeds (well-formed XML checked with `DOMDocument`, escaping, the 20-post limit, updated dates), the sitemap
 (validated with `DOMDocument::schemaValidateSource()`, the index above 5000 addresses), meta tags and JSON-LD of
 hostile titles (parsed back with `DOMDocument` and `json_decode()`), slug redirects, tags, author pages, avatars,
 login and CSRF rejection, creating/editing/deleting posts, image uploads (malicious files included), autosave,
+the tag and author feeds (drafts, scheduled and unpublished posts left out), the gallery (several files, refused
+ones, order, alt texts escaped, deletion with the post, the lightbox script), export and import (round trip,
+idempotence, renamed images, deflated archives from libzip, zip-slip names, oversized archives and entries, zip
+bombs, damaged entries, bad front matter, CSRF), bulk actions (the confirmation step, CSRF, each action),
 two-factor authentication (RFC 6238 test vectors, recovery codes, replay, rate limits), the API with and without a
 token and the health check. CI runs it on every push.
 

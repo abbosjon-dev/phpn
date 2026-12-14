@@ -81,5 +81,25 @@
   "welcome": {
     "title": "Salom, dunyo",
     "body": "Bu yangi blogingizning birinchi maqolasi. Tizimga kiring (manzil va parol server ishga tushganda chiqarilgan), Boshqaruv bo‘limini oching va keyingisini yozing.\n\nSiz ko‘rib turgan hamma narsa — sahifalar, boshqaruv, ma’lumotlar bazasi kodi — src/ va templates/ ichidagi oddiy PHP bo‘lib, phpn tomonidan bitta native dasturga kompilyatsiya qilingan."
+  },
+  "bulk": {
+    "action": "Tanlangan maqolalar bilan",
+    "publish": "E’lon qilish",
+    "unpublish": "E’londan olish (qoralamaga)",
+    "delete": "O‘chirish",
+    "apply": "Bajarish…",
+    "select": "“{title}” ni tanlash",
+    "bad_action": "Noma’lum amal.",
+    "none": "Avval bitta yoki bir nechta maqolani tanlang.",
+    "confirm_title": "Amalni tasdiqlang",
+    "confirm_publish": "{n} ta maqola hozir e’lon qilinsinmi?",
+    "confirm_unpublish": "{n} ta maqola e’londan olinsinmi?",
+    "confirm_delete": "{n} ta maqola o‘chirilsinmi? Buni qaytarib bo‘lmaydi.",
+    "do_publish": "{n} ta maqolani e’lon qilish",
+    "do_unpublish": "{n} ta maqolani e’londan olish",
+    "do_delete": "{n} ta maqolani o‘chirish",
+    "done_publish": "{n} ta maqola e’lon qilindi.",
+    "done_unpublish": "{n} ta maqola yana qoralama.",
+    "done_delete": "{n} ta maqola o‘chirildi."
   }
 }

@@ -60,6 +60,18 @@ final class Context
         return $this->multipart()->files[$field] ?? null;
     }
 
+    /**
+     * Every file of a multipart/form-data field (<input type="file" multiple name="images[]">: "images" finds them),
+     * leaving out the empty part browsers send when no file was chosen.
+     * @return list<array{name: string, type: string, data: string}>
+     */
+    public function files(string $field): array
+    {
+        $lists = $this->multipart()->fileLists;
+        $all = [...($lists[$field] ?? []), ...($lists[$field . '[]'] ?? [])];
+        return array_values(array_filter($all, static fn (array $f): bool => $f['data'] !== '' || $f['name'] !== ''));
+    }
+
     private function multipart(): Multipart
     {
         return $this->multipart ??= Multipart::parse($this->request->body, (string)$this->request->header('content-type', ''));

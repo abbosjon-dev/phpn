@@ -66,6 +66,39 @@ final class AdminController
         return Response::redirect('/admin', 303);
     }
 
+    /** the bulk actions of the post list */
+    public const BULK_ACTIONS = ['publish', 'unpublish', 'delete'];
+
+    /**
+     * POST /admin/posts/bulk: ids[] and action. The first post shows the selected posts and asks again (a form with
+     * the same fields, confirm=1 and the CSRF token); with confirm=1 the action is done. App checks the CSRF token
+     * of both.
+     */
+    public function bulk(Context $c): Response
+    {
+        $action = $c->input('action');
+        if (!is_string($action) || !in_array($action, self::BULK_ACTIONS, true)) {
+            throw new HttpError(t('bulk.bad_action'), 422);
+        }
+        $ids = [];
+        foreach ((array)$c->input('ids', []) as $id) {
+            if (is_string($id) && ctype_digit($id) && strlen($id) < 19) {
+                $ids[(int)$id] = (int)$id;
+            }
+        }
+        $posts = $this->posts->findMany(array_slice(array_values($ids), 0, 500));
+        if ($posts === []) {
+            $c->session()?->flash(t('bulk.none'));
+            return Response::redirect('/admin', 303);
+        }
+        if ($c->input('confirm') !== '1') {
+            return $this->view->page($c, 'admin/bulk', ['title' => t('bulk.confirm_title'), 'action' => $action, 'posts' => $posts]);
+        }
+        $this->posts->bulk($action, array_map(static fn (Post $p): int => $p->id, $posts));
+        $c->session()?->flash(t("bulk.done_$action", n: count($posts)));
+        return Response::redirect('/admin', 303);
+    }
+
     /** /admin/stats: posts per status and the most read posts */
     public function stats(Context $c): Response
     {

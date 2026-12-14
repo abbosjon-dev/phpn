@@ -83,6 +83,7 @@ Blog created: myblog
   src/Posts.php
   src/Users.php
   src/View.php
+  templates/admin/bulk.php
   templates/admin/form.php
   templates/admin/posts.php
   templates/admin/stats.php
@@ -192,8 +193,10 @@ tests/BlogTest.php
   ✓ log in, write a post, see it on the home page
   ✓ slugs come from the title
   ✓ sitemap, robots.txt and the meta tags of a post
+  ✓ drafts and scheduled posts stay hidden until their time; views and statistics
+  ✓ bulk actions: a confirmation step, then publish and delete
 
-Tests: 6 passed, 0 failed (2.5s)
+Tests: 7 passed, 0 failed (2.5s)
 ```
 
 ## 4. Add a field: tags

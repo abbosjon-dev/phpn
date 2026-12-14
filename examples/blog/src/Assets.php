@@ -13,6 +13,7 @@ final class Assets
     public const TYPES = [
         'style.css' => 'text/css; charset=utf-8',
         'admin.js' => 'text/javascript; charset=utf-8',
+        'gallery.js' => 'text/javascript; charset=utf-8',
         'favicon.svg' => 'image/svg+xml',
     ];
 
@@ -32,6 +33,9 @@ final class Assets
                     break;
                 case 'admin.js':
                     include __DIR__ . '/../public/admin.js';
+                    break;
+                case 'gallery.js':
+                    include __DIR__ . '/../public/gallery.js';
                     break;
                 case 'favicon.svg':
                     include __DIR__ . '/../public/favicon.svg';

@@ -37,6 +37,7 @@ final class Migrator
             '014_post_status_and_schedule' => $this->addPostStatus(...),
             '015_post_cover_image' => $this->addPostCover(...),
             '016_post_views' => $this->addPostViews(...),
+            '017_post_gallery' => $this->addPostGallery(...),
         ];
     }
 
@@ -296,5 +297,16 @@ final class Migrator
     {
         $db->pdo->exec('ALTER TABLE posts ADD COLUMN views BIGINT NOT NULL DEFAULT 0');
         $db->pdo->exec('CREATE INDEX posts_views ON posts (views)');
+    }
+
+    /**
+     * A post's gallery: its uploads with a gallery_position (1, 2, ...; NULL: not in the gallery, e.g. an image of
+     * the text or the cover) and an alt text each.
+     */
+    private function addPostGallery(Database $db): void
+    {
+        $db->pdo->exec('ALTER TABLE uploads ADD COLUMN gallery_position INTEGER');
+        $db->pdo->exec("ALTER TABLE uploads ADD COLUMN alt VARCHAR(300) NOT NULL DEFAULT ''");
+        $db->pdo->exec('CREATE INDEX uploads_gallery ON uploads (post_id, gallery_position)');
     }
 }

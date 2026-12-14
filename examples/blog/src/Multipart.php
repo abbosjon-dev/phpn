@@ -12,9 +12,11 @@ final class Multipart
 {
     /**
      * @param array<string, string> $fields
-     * @param array<string, array{name: string, type: string, data: string}> $files
+     * @param array<string, array{name: string, type: string, data: string}> $files the first file of each field
+     * @param array<string, list<array{name: string, type: string, data: string}>> $fileLists every file of each field
+     *        (<input type="file" multiple name="images[]">)
      */
-    private function __construct(public readonly array $fields, public readonly array $files)
+    private function __construct(public readonly array $fields, public readonly array $files, public readonly array $fileLists = [])
     {
     }
 
@@ -33,6 +35,7 @@ final class Multipart
         $boundary = '--' . ($m[1] !== '' ? $m[1] : $m[2]);
         $fields = [];
         $files = [];
+        $lists = [];
         $parts = explode("\r\n" . $boundary, "\r\n" . $body);
         array_shift($parts); // preamble
         foreach ($parts as $part) {
@@ -55,11 +58,13 @@ final class Multipart
                 continue;
             }
             if (preg_match('/;\s*filename="([^"]*)"/i', $disposition, $f)) {
-                $files[$n[1]] ??= ['name' => $f[1], 'type' => $headers['content-type'] ?? 'application/octet-stream', 'data' => $data];
+                $file = ['name' => $f[1], 'type' => $headers['content-type'] ?? 'application/octet-stream', 'data' => $data];
+                $files[$n[1]] ??= $file;
+                $lists[$n[1]][] = $file;
             } else {
                 $fields[$n[1]] ??= $data;
             }
         }
-        return new self($fields, $files);
+        return new self($fields, $files, $lists);
     }
 }

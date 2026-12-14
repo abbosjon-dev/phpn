@@ -8,6 +8,7 @@
  * @var ?string $flash
  * @var bool $wide
  * @var string $siteTitle
+ * @var list<string> $scripts scripts of public/ this page needs (gallery.js: the lightbox)
  * @var array{canonical?: string, type?: string, image?: ?array{url: string, width: int, height: int, alt?: string}, card?: ?string,
  *   article?: array{published: string, modified: string, author: ?string, tags: list<string>}, feeds?: list<array{title: string, href: string}>,
  *   jsonLd?: ?array, noindex: bool} $seo
@@ -107,5 +108,6 @@ $card = ($seo['card'] ?? null) ?? 'summary_large_image';
   <p><?= $this->e($siteTitle) ?> · <?= t('footer.built') ?> · <a href="/api/posts">JSON API</a></p>
 </footer>
 <?php if ($wide): ?><script src="<?= $this->asset('admin.js') ?>" defer></script><?php endif ?>
+<?php foreach ($scripts as $script): ?><script src="<?= $this->asset($script) ?>" defer></script><?php endforeach ?>
 </body>
 </html>
