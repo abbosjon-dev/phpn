@@ -405,10 +405,12 @@ static Value dim_key(Value k) {
  *  - hash:   ordered hash table (open addressing), arbitrary keys
  * A packed array switches to hash mode on a string key, a "hole" or a deletion.
  */
+bool phpn_arr_no_small;
+
 PArr *phpn_arr_new(uint32_t cap) {
     if (cap < PHPN_ARR_SMALL) cap = PHPN_ARR_SMALL;
     PArr *a;
-    if (cap == PHPN_ARR_SMALL) { /* one block (zeroed): header, entries, index */
+    if (cap == PHPN_ARR_SMALL && !phpn_arr_no_small) { /* one block (zeroed): header, entries, index */
         a = phpn_alloc(sizeof(PArr) + PHPN_ARR_SMALL * sizeof(PEntry) + PHPN_ARR_SMALL_IDX * sizeof(uint32_t));
         a->small = true;
         a->e = phpn_arr_small_e(a);

@@ -83,6 +83,12 @@ struct PArr {
 #define PHPN_ARR_SMALL_IDX 8
 static inline PEntry *phpn_arr_small_e(PArr *a) { return (PEntry *)(a + 1); }
 static inline uint32_t *phpn_arr_small_idx(PArr *a) { return (uint32_t *)(phpn_arr_small_e(a) + PHPN_ARR_SMALL); }
+/* a program with __destruct makes no small arrays: the eager destructor checks tell a dropped array's entries apart
+ * from the array itself by block, which a one-block array defeats (an object it held would be destructed late) */
+extern bool phpn_arr_no_small;
+#ifdef PHPN_DTOR_PROGRAM
+__attribute__((constructor)) static void phpn_dtor_program_init(void) { phpn_arr_no_small = true; }
+#endif
 
 typedef Value (*PCallFn)(PClosure *self, int argc, Value *argv);
 struct PClosure {
