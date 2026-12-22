@@ -167,8 +167,10 @@ PHPN_BUILTIN(strpos) {
 
 PHPN_BUILTIN(stripos) {
     (void)self_;
+    int64_t off = HAS(2) ? phpn_to_int(ARG(2)) : 0, hl = (int64_t)S(ARG(0)).len;
+    if (off < -hl || off > hl) phpn_throwf(&cls_ValueError, "stripos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)");
     Value h = phpn_b_strtolower(NULL, 1, &ARG(0)), n = phpn_b_strtolower(NULL, 1, &ARG(1));
-    Value a[3] = {h, n, HAS(2) ? ARG(2) : phpn_int(0)};
+    Value a[3] = {h, n, phpn_int(off)};
     return phpn_b_strpos(NULL, 3, a);
 }
 

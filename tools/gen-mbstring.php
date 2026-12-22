@@ -1,9 +1,11 @@
 <?php
-// Generates runtime/mbdata.h and runtime/mbdata_ext.h: the mbstring encodings (names, MIME names, aliases, in mb_list_encodings() order) and
+// Generates runtime/mbdata.h, runtime/mbdata_ext.h and the CJK tables (runtime/mbdata_cns.h, mbdata_jis2004.h,
+// mbdata_gb18030.h): the mbstring encodings (names, MIME names, aliases, in mb_list_encodings() order) and
 // the conversion tables of the single-byte and double-byte encodings, taken from a reference PHP (8.6) with mbstring:
-//   /path/to/php -n tools/gen-mbstring.php
-// mbdata_ext.h holds the large tables of the rarer encodings (JIS X 0213, CNS 11643, GB18030's four-byte codes, the
-// mobile emoji): runtime/mod_mbext.c, linked only into programs that name one of them.
+//   /path/to/php -n tools/gen-mbstring.php --src /path/to/php-src [--cjk]
+// mbdata_ext.h (the mobile emoji) and the CJK tables (CNS 11643, JIS X 0213, GB18030: tools/gen-mbstring-cjk.php)
+// hold the large tables of the rarer encodings: runtime/mod_mbext.c, mod_mbcns.c, mod_mbjis2004.c and mod_mbgb18030.c,
+// each linked only into programs that name one of its encodings.
 // Decoding tables list every byte sequence the reference decodes to one code point; the encoder inverts them (lowest
 // code first) and an override list gives the code points the reference encodes differently (or not at all).
 if (!extension_loaded('mbstring')) {
@@ -12,6 +14,22 @@ if (!extension_loaded('mbstring')) {
 }
 error_reporting(E_ALL & ~E_DEPRECATED);
 mb_substitute_character('none');
+// --cjk: only runtime/mbdata_cns.h, mbdata_jis2004.h and mbdata_gb18030.h (the CNS 11643, JIS X 0213 and GB18030
+// tables, read from php-src's libmbfl: --src <php-src> or $PHPN_PHP_SRC)
+$onlyCjk = in_array('--cjk', $argv, true);
+$srcAt = array_search('--src', $argv, true);
+$phpSrc = $srcAt !== false ? $argv[$srcAt + 1] : (getenv('PHPN_PHP_SRC') ?: '');
+if (!is_dir("$phpSrc/ext/mbstring/libmbfl/filters")) {
+    fwrite(STDERR, "needs php-src: --src <dir> or PHPN_PHP_SRC\n");
+    exit(1);
+}
+require __DIR__ . '/gen-mbstring-cjk.php';
+foreach (genCjk("$phpSrc/ext/mbstring/libmbfl/filters") as $file => $contents) {
+    file_put_contents(__DIR__ . "/../runtime/$file", $contents);
+}
+if ($onlyCjk) {
+    exit(0);
+}
 
 const SB = ['Windows-1252', 'Windows-1254', 'ISO-8859-1', 'ISO-8859-2', 'ISO-8859-3', 'ISO-8859-4', 'ISO-8859-5', 'ISO-8859-6',
     'ISO-8859-7', 'ISO-8859-8', 'ISO-8859-9', 'ISO-8859-10', 'ISO-8859-13', 'ISO-8859-14', 'ISO-8859-15', 'ISO-8859-16',
@@ -20,7 +38,7 @@ const SB = ['Windows-1252', 'Windows-1254', 'ISO-8859-1', 'ISO-8859-2', 'ISO-885
 // (SJIS-win shares CP932's table; the SJIS-Mobile encodings use it too, without their emoji; GB18030 uses CP936's for
 // its one- and two-byte codes)
 const DB = ['EUC-JP' => 'euc3', 'SJIS' => '', 'eucJP-win' => 'euc3', 'CP932' => '', 'CP51932' => 'euc',
-    'SJIS-mac' => '', 'EUC-CN' => '', 'CP936' => '', 'BIG-5' => '', 'CP950' => '', 'EUC-KR' => '', 'UHC' => '', 'EUC-TW' => ''];
+    'SJIS-mac' => '', 'EUC-CN' => '', 'CP936' => '', 'BIG-5' => '', 'CP950' => '', 'EUC-KR' => '', 'UHC' => ''];
 
 function one(string $bytes, string $enc): ?int
 {
@@ -411,6 +429,21 @@ foreach ($ranges as $i => $r) {
     $o .= ($i % 6 === 0 ? "\n    " : ' ') . vsprintf('{0x%X,0x%X,%d},', $r);
 }
 $o .= "\n};\n#define MB_CASE_PROP_N " . count($ranges) . "\n";
+
+// mb_detect_encoding()'s rare code points (php-src's ext/mbstring/rare_cp_bitvec.h, one bit per BMP code point) in
+// blocks of 256 code points: the index of each block's bits in a list of the distinct blocks
+$rare = cArr("$phpSrc/ext/mbstring/rare_cp_bitvec.h", 'rare_codepoint_bitvec');
+$blocks = $bidx = [];
+foreach (array_chunk($rare, 8) as $blk) {
+    $key = implode(',', $blk);
+    $blocks[$key] ??= count($blocks);
+    $bidx[] = $blocks[$key];
+}
+$o .= "static const uint8_t mb_rare_idx[256] = {" . implode(',', $bidx) . "};\nstatic const uint32_t mb_rare_bits[][8] = {";
+foreach ($blocks as $key => $_) {
+    $o .= "\n    {" . implode(',', array_map(fn($v) => sprintf('0x%08X', $v), explode(',', $key))) . '},';
+}
+$o .= "\n};\n";
 
 // East Asian width: ranges of width 2
 $wr = [];

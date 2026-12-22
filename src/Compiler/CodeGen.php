@@ -2204,7 +2204,7 @@ final class CodeGen
      */
     private function isInternalFile(int $fileIdx): bool
     {
-        return $this->internalFiles[$fileIdx] ??= preg_match('#/lib/(fiber|sodium|openssl|spl)\.php$#', (string)($this->files[$fileIdx] ?? '')) === 1
+        return $this->internalFiles[$fileIdx] ??= preg_match('#/lib/(fiber|sodium|openssl|spl|mbstring)\.php$#', (string)($this->files[$fileIdx] ?? '')) === 1
             && str_starts_with((string)$this->files[$fileIdx], dirname(__DIR__, 2) . '/');
     }
 

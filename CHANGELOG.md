@@ -50,6 +50,20 @@ All notable changes to phpn are documented in this file. The format is based on
     lines as PHP does; the warnings of `mb_convert_encoding()` (objects) and `mb_convert_variables()` (other types,
     objects). The emoji tables are linked only into programs that name one of those encodings (module
     `mbstring_ext`).
+  - mbstring, the last encodings ([results](docs/language/conformance.md#fourth-round-processes-streams-mbstring-csv);
+    `ext/mbstring/tests` 77.6% to 88.8%): GB18030 with its four-byte codes and GB18030-2022, EUC-TW (CNS 11643 planes
+    1, 2 and 14) and the JIS X 0213 family (EUC-JP-2004, SJIS-2004, ISO-2022-JP-2004, combining pairs included)
+    decode, encode, check and cut as PHP does. Their tables come from php-src's libmbfl data
+    (`tools/gen-mbstring.php --cjk`) and are linked only into programs that name the encoding (modules
+    `mbstring_gb18030`, `mbstring_cns`, `mbstring_jis2004`); the encoders invert the decode tables at run time.
+    Also: `mb_detect_encoding()` scores candidates with PHP's exact table of rare code points; `mb_convert_kana()`
+    ports libmbfl's conversion; `mb_decode_mimeheader()` handles whitespace and broken encoded words as PHP does;
+    `mb_encode_numericentity()` / `mb_decode_numericentity()` use PHP's 32-bit map arithmetic and errors; UCS-4
+    passes any value and the UTF-16/32, UCS-2, UTF-7 and mobile UTF-8 encoders write surrogate code points as PHP
+    does; SJIS-win's YEN SIGN and OVERLINE; UUENCODE output without a trailer; Turkish case mapping; `mb_ereg*`
+    duplicate group names, POSIX basic syntax and PHP's regex cache rule (bug #72399); `mb_*` type errors and
+    warnings report the caller as for a built-in function. `preg_*` accepts the `J`, `S` and `X` modifiers;
+    `stripos()` names itself in its offset error.
   - CSV: `fgetcsv()` / `fputcsv()` / `str_getcsv()` port php_fgetcsv / php_fputcsv, with the PHP 8.6 deprecation
     when `$escape` is not given; `SplFileObject` / `SplTempFileObject` CSV methods match PHP.
   - `ArrayObject` / `ArrayIterator` over an object with private or protected properties see only what PHP sees.
