@@ -16,6 +16,12 @@ final class Fiber
         $this->h = __phpn_fiber(0, $this, $callback);
     }
 
+    /** var_dump() and print_r() show no properties, as for PHP's Fiber */
+    public function __debugInfo(): array
+    {
+        return [];
+    }
+
     public static function getCurrent(): ?Fiber
     {
         return __phpn_fiber(7);

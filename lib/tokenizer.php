@@ -513,3 +513,121 @@ function token_name(int $id): string
 {
     return __PhpnTokenizer::NAMES[$id] ?? 'UNKNOWN';
 }
+
+/** highlight_string(): the source as HTML, colored with the highlight.* ini settings (zend_highlight()) */
+function highlight_string(string $string, bool $return = false): string|true
+{
+    $color = static fn (string $k, string $d): string => (string)(ini_get("highlight.$k") ?: $d);
+    $html = $color('html', '#000000');
+    $comment = $color('comment', '#FF8000');
+    $default = $color('default', '#0000BB');
+    $str = $color('string', '#DD0000');
+    $keyword = $color('keyword', '#007700');
+    $esc = static fn (string $s): string => str_replace(['&', '<', '>', "\t"], ['&amp;', '&lt;', '&gt;', '    '], $s);
+    $out = "<pre><code style=\"color: $html\">";
+    $last = $html;
+    foreach ((new __PhpnTokenizer($string))->run() as $t) {
+        if (is_array($t)) {
+            [$id, $text] = $t;
+            if ($id === T_WHITESPACE) {
+                $out .= $esc($text);
+                continue;
+            }
+            $next = match (true) {
+                $id === T_INLINE_HTML => $html,
+                $id === T_COMMENT || $id === T_DOC_COMMENT => $comment,
+                in_array($id, [T_OPEN_TAG, T_OPEN_TAG_WITH_ECHO, T_CLOSE_TAG, T_LINE, T_FILE, T_DIR, T_TRAIT_C, T_METHOD_C,
+                    T_FUNC_C, T_PROPERTY_C, T_NS_C, T_CLASS_C], true) => $default,
+                $id === T_ENCAPSED_AND_WHITESPACE || $id === T_CONSTANT_ENCAPSED_STRING => $str,
+                $id >= T_LNUMBER && $id <= T_NUM_STRING => $default, // tokens that carry a value
+                default => $keyword,
+            };
+        } else {
+            $text = $t;
+            $next = $t === '"' ? $str : $keyword;
+        }
+        if ($next !== $last) {
+            if ($last !== $html) {
+                $out .= '</span>';
+            }
+            $last = $next;
+            if ($last !== $html) {
+                $out .= "<span style=\"color: $last\">";
+            }
+        }
+        $out .= $esc($text);
+    }
+    if ($last !== $html) {
+        $out .= '</span>';
+    }
+    $out .= '</code></pre>';
+    if ($return) {
+        return $out;
+    }
+    echo $out;
+    return true;
+}
+
+function highlight_file(string $filename, bool $return = false): string|bool
+{
+    $src = @file_get_contents($filename);
+    if ($src === false) {
+        __warn_caller('highlight_file(): ' . __phpn_open_reason());
+        __warn_caller("highlight_file(): Failed opening '$filename' for highlighting");
+        return false;
+    }
+    return highlight_string($src, $return);
+}
+
+/** why the @file_get_contents() before failed: "Failed to open stream: ..." */
+function __phpn_open_reason(): string
+{
+    $m = error_get_last()['message'] ?? '';
+    $p = strpos($m, 'Failed to open stream');
+    return $p === false ? 'Failed to open stream: No such file or directory' : substr($m, $p);
+}
+
+function show_source(string $filename, bool $return = false): string|bool
+{
+    return highlight_file($filename, $return);
+}
+
+/** php_strip_whitespace(): the source without comments, each run of whitespace as one space (zend_strip()) */
+function php_strip_whitespace(string $filename): string
+{
+    $src = @file_get_contents($filename);
+    if ($src === false) {
+        __warn_caller('php_strip_whitespace(): ' . __phpn_open_reason());
+        return '';
+    }
+    $out = '';
+    $space = false;
+    $toks = (new __PhpnTokenizer($src))->run();
+    for ($i = 0, $n = count($toks); $i < $n; $i++) {
+        $t = $toks[$i];
+        $id = is_array($t) ? $t[0] : 0;
+        if ($id === T_WHITESPACE) {
+            if (!$space) {
+                $out .= ' ';
+                $space = true;
+            }
+            continue;
+        }
+        if ($id === T_COMMENT || $id === T_DOC_COMMENT) {
+            continue;
+        }
+        if ($id === T_END_HEREDOC) {
+            $out .= $t[1];
+            $nx = $toks[++$i] ?? null;
+            if ($nx !== null && !(is_array($nx) && $nx[0] === T_WHITESPACE)) {
+                $out .= is_array($nx) ? $nx[1] : $nx;
+            }
+            $out .= "\n";
+            $space = true;
+            continue;
+        }
+        $out .= is_array($t) ? $t[1] : $t;
+        $space = false;
+    }
+    return $out;
+}

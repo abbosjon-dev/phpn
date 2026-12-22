@@ -6,6 +6,8 @@
 
 class ReflectionException extends Exception {}
 
+interface Reflector extends Stringable {}
+
 class ReflectionClass implements Stringable
 {
     public string $name;
@@ -151,10 +153,53 @@ class ReflectionClass implements Stringable
         return method_exists($this->name, '__construct') ? new ReflectionMethod($this->name, '__construct') : null;
     }
 
-    /** attributes are not kept in a phpn program: always an empty list */
     public function getAttributes(?string $name = null, int $flags = 0): array
     {
-        return [];
+        return ReflectionAttribute::__list('c:' . strtolower($this->name), Attribute::TARGET_CLASS, $name, $flags, 'ReflectionClass');
+    }
+
+    public function hasConstant(string $name): bool
+    {
+        foreach (__class_members($this->name)['consts'] ?? [] as [$n]) {
+            if ($n === $name) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public function getConstant(string $name): mixed
+    {
+        return $this->hasConstant($name) ? constant($this->name . '::' . $name) : false;
+    }
+
+    /** @return array<string, mixed> */
+    public function getConstants(?int $filter = null): array
+    {
+        $out = [];
+        foreach (__class_members($this->name)['consts'] ?? [] as [$n, $vis]) {
+            if ($filter === null || ($vis & $filter)) {
+                $out[$n] = constant($this->name . '::' . $n);
+            }
+        }
+        return $out;
+    }
+
+    public function getReflectionConstant(string $name): ReflectionClassConstant|false
+    {
+        return $this->hasConstant($name) ? new ReflectionClassConstant($this->name, $name) : false;
+    }
+
+    /** @return ReflectionClassConstant[] */
+    public function getReflectionConstants(?int $filter = null): array
+    {
+        $out = [];
+        foreach (__class_members($this->name)['consts'] ?? [] as [$n, $vis]) {
+            if ($filter === null || ($vis & $filter)) {
+                $out[] = new ReflectionClassConstant($this->name, $n);
+            }
+        }
+        return $out;
     }
 
     public function hasProperty(string $name): bool
@@ -389,6 +434,11 @@ class ReflectionProperty implements Stringable
     /** visibility and static, when known (ReflectionClass::getProperties()) */
     private ?int $vis = null;
     private bool $static = false;
+
+    public function getAttributes(?string $name = null, int $flags = 0): array
+    {
+        return ReflectionAttribute::__list('p:' . strtolower($this->class) . '::' . $this->name, Attribute::TARGET_PROPERTY, $name, $flags, 'ReflectionProperty');
+    }
 
     /** @internal */
     public static function __fromMember(string $class, string $name, int $vis, bool $static): self
@@ -661,12 +711,15 @@ final class ReflectionReference
 }
 
 /** the common parent of ReflectionFunction and ReflectionMethod (for type declarations; the methods are in each) */
-abstract class ReflectionFunctionAbstract implements Stringable
+abstract class ReflectionFunctionAbstract implements Reflector
 {
-    /** attributes are not kept in a phpn program: always an empty list */
+    /** the key of its attributes in __phpn_attr_table() (src/AttrLower.php) */
+    abstract protected function attrKey(): string;
+
     public function getAttributes(?string $name = null, int $flags = 0): array
     {
-        return [];
+        return ReflectionAttribute::__list($this->attrKey(), $this instanceof ReflectionMethod ? Attribute::TARGET_METHOD : Attribute::TARGET_FUNCTION,
+            $name, $flags, 'ReflectionFunctionAbstract');
     }
 }
 
@@ -697,6 +750,15 @@ class ReflectionFunction extends ReflectionFunctionAbstract
         $this->name = $info['name'];
         $this->params = $info['params'];
         $this->fn = $function;
+        $this->where = isset($info['file']) ? $info['file'] . ':' . $info['line'] : '';
+    }
+
+    /** a closure's file and line (when the program reflects attributes of closures) */
+    private string $where = '';
+
+    protected function attrKey(): string
+    {
+        return str_starts_with($this->name, '{closure') ? 'l:' . $this->where : 'f:' . strtolower($this->name);
     }
 
     public function getName(): string
@@ -777,7 +839,7 @@ class ReflectionFunction extends ReflectionFunctionAbstract
         foreach ($this->params as $i => $p) {
             [$type, $hasDefault, $default] = ReflectionMethod::typeAndDefault($p[4]);
             $out[] = new ReflectionParameter($p[0], $i, $i >= $required, $p[2], $p[3], $type, $default, $hasDefault,
-                null, $this->name);
+                null, $this->name, $this->attrKey());
         }
         return $out;
     }
@@ -807,7 +869,7 @@ class ReflectionParameter implements Stringable
 {
     public function __construct(public string $name, private int $position, private bool $optional,
         private bool $variadic, private bool $byRef, private ?string $type = null, private mixed $default = null,
-        private bool $hasDefault = false, private ?string $class = null, private string $function = '')
+        private bool $hasDefault = false, private ?string $class = null, private string $function = '', private string $attrKey = '')
     {
     }
 
@@ -836,10 +898,9 @@ class ReflectionParameter implements Stringable
         return false;
     }
 
-    /** attributes are not kept in a phpn program: always an empty list */
     public function getAttributes(?string $name = null, int $flags = 0): array
     {
-        return [];
+        return ReflectionAttribute::__list($this->attrKey . '#' . $this->position, Attribute::TARGET_PARAMETER, $name, $flags, 'ReflectionParameter');
     }
 
     public function isPromoted(): bool
@@ -906,6 +967,11 @@ class ReflectionParameter implements Stringable
 /** ReflectionMethod: name, modifiers, parameters (names and kinds) and the declared return type */
 class ReflectionMethod extends ReflectionFunctionAbstract
 {
+    protected function attrKey(): string
+    {
+        return 'm:' . strtolower($this->class) . '::' . strtolower($this->name);
+    }
+
     public const IS_STATIC = 16;
     public const IS_PUBLIC = 1;
     public const IS_PROTECTED = 2;
@@ -1038,7 +1104,7 @@ class ReflectionMethod extends ReflectionFunctionAbstract
         foreach ($this->info['params'] as $i => $p) {
             [$type, $hasDefault, $default] = self::typeAndDefault($p[4]);
             $out[] = new ReflectionParameter($p[0], $i, $i >= $required, $p[2], $p[3], $type, $default, $hasDefault,
-                $this->class, $this->name);
+                $this->class, $this->name, $this->attrKey());
         }
         return $out;
     }
@@ -1137,15 +1203,64 @@ class ReflectionMethod extends ReflectionFunctionAbstract
 }
 
 /**
- * Attributes are not kept in a phpn program, so getAttributes() always returns an empty list; the class exists for
- * code that names it (getAttributes(X::class, ReflectionAttribute::IS_INSTANCEOF)).
+ * An attribute of a declaration. The compiler keeps the attributes of a program that uses Reflection
+ * (src/AttrLower.php): __phpn_attr_table() lists them per declaration, and their arguments are evaluated when they are
+ * asked for, as in PHP.
  */
-final class ReflectionAttribute
+final class ReflectionAttribute implements Reflector
 {
     public const IS_INSTANCEOF = 2;
 
-    private function __construct(private string $name, private array $arguments)
+    /** the built-in attribute classes: lowercase name => Attribute flags */
+    private const INTERNAL = ['attribute' => 1, 'returntypewillchange' => 4, 'allowdynamicproperties' => 1,
+        'sensitiveparameter' => 32, 'deprecated' => 87, 'override' => 28, 'nodiscard' => 6, 'delayedtargetvalidation' => 127];
+    private const TARGETS = [1 => 'class', 2 => 'function', 4 => 'method', 8 => 'property', 16 => 'class constant',
+        32 => 'parameter', 64 => 'constant'];
+
+    public string $name;
+
+    /** what var_dump() does not show: object => [arguments callable, target, repeated] */
+    private static ?WeakMap $info = null;
+
+    private function __construct(string $name, mixed $thunk, int $target, bool $repeated)
     {
+        $this->name = $name;
+        self::$info ??= new WeakMap();
+        self::$info[$this] = [$thunk, $target, $repeated];
+    }
+
+    /** @internal getAttributes() of a declaration ($key: see src/AttrLower.php) */
+    public static function __list(string $key, int $target, ?string $name, int $flags, string $fn): array
+    {
+        if ($flags & ~self::IS_INSTANCEOF) {
+            throw new ValueError("$fn::getAttributes(): Argument #2 (\$flags) must be a valid attribute filter flag");
+        }
+        if ($name !== null) {
+            $name = ltrim($name, '\\');
+            if (($flags & self::IS_INSTANCEOF) && !class_exists($name) && !interface_exists($name)) {
+                throw new Error("Class \"$name\" not found");
+            }
+        }
+        $rows = __phpn_attr_table()[$key] ?? [];
+        $count = [];
+        foreach ($rows as $r) {
+            $lc = strtolower($r[0]);
+            $count[$lc] = ($count[$lc] ?? 0) + 1;
+        }
+        $out = [];
+        foreach ($rows as $r) {
+            if ($name !== null) {
+                if ($flags & self::IS_INSTANCEOF) {
+                    if (!(class_exists($r[0]) || interface_exists($r[0])) || !is_a($r[0], $name, true)) {
+                        continue;
+                    }
+                } elseif (strcasecmp($r[0], $name) !== 0) {
+                    continue;
+                }
+            }
+            $out[] = new ReflectionAttribute($r[0], $r[1], $target, $count[strtolower($r[0])] > 1);
+        }
+        return $out;
     }
 
     public function getName(): string
@@ -1153,15 +1268,229 @@ final class ReflectionAttribute
         return $this->name;
     }
 
+    public function getTarget(): int
+    {
+        return self::$info[$this][1];
+    }
+
+    public function isRepeated(): bool
+    {
+        return self::$info[$this][2];
+    }
+
     public function getArguments(): array
     {
-        return $this->arguments;
+        $thunk = self::$info[$this][0];
+        return $thunk === null ? [] : call_user_func($thunk);
     }
 
     public function newInstance(): object
     {
         $n = $this->name;
-        return new $n(...$this->arguments);
+        if (!class_exists($n)) {
+            throw new Error("Attribute class \"$n\" not found");
+        }
+        $lc = strtolower(ltrim($n, '\\'));
+        $flags = self::INTERNAL[$lc] ?? null;
+        if ($flags === null) {
+            foreach (__phpn_attr_table()['c:' . strtolower(__class_name($n) ?? $n)] ?? [] as $r) {
+                if (strcasecmp($r[0], 'Attribute') === 0) {
+                    $a = $r[1] === null ? [] : call_user_func($r[1]);
+                    $flags = $a[0] ?? $a['flags'] ?? Attribute::TARGET_ALL;
+                    if (!is_int($flags)) {
+                        throw new Error('Attribute::__construct(): Argument #1 ($flags) must be of type int, ' . get_debug_type($flags) . ' given');
+                    }
+                    if ($flags & ~(Attribute::TARGET_ALL | Attribute::IS_REPEATABLE)) {
+                        throw new Error('Invalid attribute flags specified');
+                    }
+                    break;
+                }
+            }
+            if ($flags === null) {
+                throw new Error("Attempting to use non-attribute class \"$n\" as attribute");
+            }
+        }
+        [$thunk, $target, $repeated] = self::$info[$this];
+        if (!($flags & $target)) {
+            $allowed = [];
+            foreach (self::TARGETS as $bit => $t) {
+                if ($flags & $bit) {
+                    $allowed[] = $t;
+                }
+            }
+            throw new Error("Attribute \"$n\" cannot target " . self::TARGETS[$target] . ' (allowed targets: ' . implode(', ', $allowed) . ')');
+        }
+        if ($repeated && !($flags & Attribute::IS_REPEATABLE)) {
+            throw new Error("Attribute \"$n\" must not be repeated");
+        }
+        return $thunk === null ? new $n() : call_user_func($thunk, $n);
+    }
+
+    public function __toString(): string
+    {
+        $args = $this->getArguments();
+        $s = "Attribute [ {$this->name} ]";
+        if ($args) {
+            $s .= " {\n  - Arguments [" . count($args) . "] {\n";
+            $i = 0;
+            foreach ($args as $k => $v) {
+                $s .= "    Argument #$i [ " . (is_string($k) ? "$k = " : '') . var_export($v, true) . " ]\n";
+                $i++;
+            }
+            $s .= "  }\n}";
+        }
+        return $s . "\n";
+    }
+}
+
+/** a class constant or an enum case */
+class ReflectionClassConstant implements Reflector
+{
+    public const IS_PUBLIC = 1;
+    public const IS_PROTECTED = 2;
+    public const IS_PRIVATE = 4;
+    public const IS_FINAL = 32;
+
+    public string $name;
+    public string $class;
+    private int $vis = 1;
+
+    public function __construct(object|string $class, string $constant)
+    {
+        $cls = is_object($class) ? get_class($class) : ltrim($class, '\\');
+        if (!class_exists($cls) && !interface_exists($cls) && !trait_exists($cls) && !enum_exists($cls)) {
+            throw new ReflectionException("Class \"$cls\" does not exist", -1);
+        }
+        foreach (__class_members($cls)['consts'] ?? [] as [$n, $vis, $decl]) {
+            if ($n === $constant) {
+                $this->name = $n;
+                $this->vis = $vis;
+                $this->class = $decl;
+                return;
+            }
+        }
+        throw new ReflectionException("Constant $cls::$constant does not exist");
+    }
+
+    public function getName(): string
+    {
+        return $this->name;
+    }
+
+    public function getValue(): mixed
+    {
+        return constant($this->class . '::' . $this->name);
+    }
+
+    public function getDeclaringClass(): ReflectionClass
+    {
+        return new ReflectionClass($this->class);
+    }
+
+    public function getModifiers(): int
+    {
+        return $this->vis;
+    }
+
+    public function isPublic(): bool
+    {
+        return $this->vis === self::IS_PUBLIC;
+    }
+
+    public function isProtected(): bool
+    {
+        return $this->vis === self::IS_PROTECTED;
+    }
+
+    public function isPrivate(): bool
+    {
+        return $this->vis === self::IS_PRIVATE;
+    }
+
+    public function isFinal(): bool
+    {
+        return false;
+    }
+
+    public function isEnumCase(): bool
+    {
+        $v = $this->getValue();
+        return $v instanceof UnitEnum && get_class($v) === $this->class && $v->name === $this->name;
+    }
+
+    public function isDeprecated(): bool
+    {
+        return false;
+    }
+
+    public function getDocComment(): string|false
+    {
+        return false;
+    }
+
+    public function getAttributes(?string $name = null, int $flags = 0): array
+    {
+        return ReflectionAttribute::__list('k:' . strtolower($this->class) . '::' . $this->name, Attribute::TARGET_CLASS_CONSTANT, $name, $flags, 'ReflectionClassConstant');
+    }
+
+    public function __toString(): string
+    {
+        $v = $this->getValue();
+        return 'Constant [ ' . ['', 'public', 'protected', '', 'private'][$this->vis] . ' ' . get_debug_type($v) . ' ' . $this->name
+            . ' ] { ' . (is_scalar($v) ? (is_bool($v) ? ($v ? 'true' : 'false') : $v) : (is_array($v) ? 'Array' : 'Object')) . " }\n";
+    }
+}
+
+/** a global constant (const X = ... / define()) */
+final class ReflectionConstant implements Reflector
+{
+    public string $name;
+
+    public function __construct(string $name)
+    {
+        $n = ltrim($name, '\\');
+        if (!defined($n)) {
+            throw new ReflectionException("Constant \"$n\" does not exist");
+        }
+        $this->name = $n;
+    }
+
+    public function getName(): string
+    {
+        return $this->name;
+    }
+
+    public function getNamespaceName(): string
+    {
+        $p = strrpos($this->name, '\\');
+        return $p === false ? '' : substr($this->name, 0, $p);
+    }
+
+    public function getShortName(): string
+    {
+        $p = strrpos($this->name, '\\');
+        return $p === false ? $this->name : substr($this->name, $p + 1);
+    }
+
+    public function getValue(): mixed
+    {
+        return constant($this->name);
+    }
+
+    public function isDeprecated(): bool
+    {
+        return false;
+    }
+
+    public function getAttributes(?string $name = null, int $flags = 0): array
+    {
+        return ReflectionAttribute::__list('g:' . $this->name, Attribute::TARGET_CONSTANT, $name, $flags, 'ReflectionConstant');
+    }
+
+    public function __toString(): string
+    {
+        $v = $this->getValue();
+        return 'Constant [ ' . get_debug_type($v) . ' ' . $this->name . ' ] { ' . (is_scalar($v) ? $v : '') . " }\n";
     }
 }
 

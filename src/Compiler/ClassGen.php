@@ -37,9 +37,20 @@ trait ClassGen
     private function registerClass(A\ClassDecl $d): void
     {
         $lc = strtolower($d->name);
-        if (in_array($lc, ['self', 'static', 'parent', 'closure'], true)) {
-            $kind = ($d->flags & A\ClassDecl::INTERFACE) ? 'an interface' : (($d->flags & A\ClassDecl::TRAIT) ? 'a trait' : 'a class');
-            $this->error("Cannot use \"{$d->name}\" as $kind name as it is reserved", $d);
+        $short = strtolower(substr(strrchr('\\' . $d->name, '\\'), 1));
+        if (!str_contains($d->name, '@') && in_array($short, ['self', 'static', 'parent', 'bool', 'false', 'float', 'int', 'null', 'string', 'true',
+            'void', 'never', 'iterable', 'object', 'mixed'], true)) {
+            $kind = ($d->flags & A\ClassDecl::INTERFACE) ? 'an interface' : (($d->flags & A\ClassDecl::TRAIT) ? 'a trait'
+                : (($d->flags & A\ClassDecl::ENUM) ? 'an enum' : 'a class'));
+            $this->error("Cannot use \"" . substr(strrchr('\\' . $d->name, '\\'), 1) . "\" as $kind name as it is reserved", $d);
+        }
+        foreach (array_merge($d->parent !== null ? [[$d->parent, 'class']] : [], array_map(fn ($i) => [$i, 'interface'], $d->interfaces)) as [$ref, $what]) {
+            if (in_array(strtolower(ltrim($ref, '\\')), ['self', 'static', 'parent'], true)) {
+                $this->error("Cannot use \"" . ltrim($ref, '\\') . "\" as $what name, as it is reserved", $d);
+            }
+        }
+        if (in_array($lc, ['closure'], true)) {
+            $this->error("Cannot use \"{$d->name}\" as a class name as it is reserved", $d);
         }
         if (isset($this->classes[$lc])) {
             $prev = $this->classes[$lc]->decl;
@@ -382,6 +393,9 @@ trait ClassGen
     {
         $lc = strtolower(ltrim($name, '\\'));
         $cls = $this->scope->cls;
+        if ($cls === null && $this->scope->dynScope && ($lc === 'self' || ($lc === 'static' && $allowStatic))) {
+            return null; // a closure created outside a class: the class it is bound to (calledC())
+        }
         if ($lc === 'self') {
             return $cls ?? $this->error('Cannot use "self" when no class scope is active', $node);
         }
@@ -414,6 +428,14 @@ trait ClassGen
 
     private function calledC(A\Node $node): string
     {
+        if ($this->scope->calledC === null && $this->scope->dynScope) {
+            return 'phpn_closure_called(self_)';
+        }
+        if ($this->scope->calledC === null && $this->scope->kind === 'classinit') {
+            $this->error($node instanceof A\ClassConstFetch && strtolower($node->name) === 'class'
+                ? 'static::class cannot be used for compile-time class name resolution'
+                : ($node instanceof A\StaticCall ? '"static" is not allowed in compile-time constants' : '"static::" is not allowed in compile-time constants'), $node);
+        }
         return $this->scope->calledC ?? $this->error('Cannot use "static" when no class scope is active', $node);
     }
 
@@ -500,7 +522,7 @@ trait ClassGen
                 $this->genEnumCaseGetter($c, $g, $k['case']);
                 continue;
             }
-            $val = $this->withClassScope($c, fn () => $this->constExpr($k['node']->value));
+            $val = $this->withClassScope($c, fn () => $this->constExpr($k['node']->value, false));
             $this->protos[] = "static Value $g(void);";
             $this->staticDecls["{$g}_v"] = "static Value {$g}_v;\nstatic bool {$g}_i;";
             $this->gcRoots[] = "{$g}_v";
@@ -518,7 +540,7 @@ trait ClassGen
             $this->gcRoots[] = $s['cvar'];
             $this->gcRoots[] = $s['cvar'] . '_d';
             // a typed static property without a default value starts uninitialized (phpn_static_init_chk)
-            $val = $s['default'] ? self::floatDefault($s['type'] ?? null, $this->withClassScope($c, fn () => $this->constExpr($s['default'])))
+            $val = $s['default'] ? self::floatDefault($s['type'] ?? null, $this->withClassScope($c, fn () => $this->constExpr($s['default'], false)))
                 : (($s['type'] ?? null) !== null ? '(Value){.t = T_UNDEF}' : 'PHPN_NULL');
             $this->classInit[] = "    {$s['cvar']} = phpn_copy({$s['cvar']}_d = $val);";
         }
@@ -556,7 +578,7 @@ trait ClassGen
                 $val = '(Value){.t = T_UNDEF}';
             } elseif ($p['default'] !== null) {
                 $decl = $p['decl'];
-                $val = self::floatDefault($p['type'], $this->withClassScope($decl, fn () => $this->constExpr($p['default'])));
+                $val = self::floatDefault($p['type'], $this->withClassScope($decl, fn () => $this->constExpr($p['default'], false)));
             } else {
                 $val = $p['type'] !== null ? '(Value){.t = T_UNDEF}' : 'PHPN_NULL';
             }
@@ -734,7 +756,7 @@ trait ClassGen
         $this->out = [];
         $this->indent = 1;
         $this->emit('(void)this_; (void)called_;');
-        $this->emitFrame($m->name, $c->name(), $m->static ? '::' : '->', $m->static ? null : '(this_.t == T_OBJECT ? this_.o : NULL)', true, $m->params, $c->name() === 'Generator');
+        $this->emitFrame($m->name, $c->name(), $m->static ? '::' : '->', $m->static ? null : '(this_.t == T_OBJECT ? this_.o : NULL)', true, $m->params, in_array($c->name(), ['Generator', 'Fiber'], true));
         $this->emitDeprecated($m->attrs, 'Method ' . $c->name() . '::' . $m->name . '()');
         [$checks, $args] = $this->dynamicParams($c->name() . '::' . $m->name, $m->params, false);
         foreach (explode("\n", rtrim($checks)) as $line) {
@@ -869,7 +891,7 @@ trait ClassGen
                     || ($refPos[$i] ?? null) === 'g' && $x instanceof A\Index) {
                     return 'phpn_mkref(' . $this->refSourcePtr($x, $x) . ')';
                 }
-                return 'phpn_mkref(' . $this->lvalPtr($x) . ')';
+                return 'phpn_mkref(' . $this->lvalPtr($x, false, 3) . ')';
             }
             return $this->expr($x);
         };
@@ -1072,6 +1094,15 @@ trait ClassGen
         // in the library files that stand in for PHP's C functions the object (an exception) gets the caller's line
         $line = $this->isInternalFile($e->fileIdx) ? '' : 'phpn_line = ' . CodeGen::loc($e->fileIdx, $e->line) . ';';
         if (is_string($e->class)) {
+            $lcNew = strtolower(ltrim($e->class, '\\'));
+            if ($lcNew === 'closure' && !isset($this->classes['closure'])) {
+                return "({ $line phpn_throwf(&cls_Error, \"Instantiation of class Closure is not allowed\"); PHPN_NULL; })";
+            }
+            if (in_array($lcNew, ['generator', 'fibererror'], true) && isset($this->classes[$lcNew])
+                && $this->isLibFile($this->classes[$lcNew]->decl->fileIdx) && !$this->isInternalFile($e->fileIdx)) {
+                $n = $this->classes[$lcNew]->name();
+                return "({ $line phpn_throwf(&cls_Error, \"The \\\"$n\\\" class is reserved for internal use and cannot be manually instantiated\"); PHPN_NULL; })";
+            }
             $info = $this->resolveClassName($e->class, $e);
             if ($info !== null) {
                 if ($info->isInterface()) {
@@ -1128,10 +1159,11 @@ trait ClassGen
             }
         }
         $a = $this->callArgs($args, [], $this->methodRefPos('__construct'), true);
+        $acc = "if ({$k}->ctor) phpn_ctor_access($k, " . $this->scopeC() . '); ';
         if ($a['n'] === null) {
-            return "({ $line PClass *$k = $clsExpr; Value $o = phpn_new($k); {$a['pre']}phpn_ctor_spread($o, $k, {$a['argc']}, {$a['argv']}); phpn_tmp_take(&$o); })";
+            return "({ $line PClass *$k = $clsExpr; {$acc}Value $o = phpn_new($k); {$a['pre']}phpn_ctor_spread($o, $k, {$a['argc']}, {$a['argv']}); phpn_tmp_take(&$o); })";
         }
-        return "({ $line PClass *$k = $clsExpr; Value $o = phpn_new($k); {$a['pre']}"
+        return "({ $line PClass *$k = $clsExpr; {$acc}Value $o = phpn_new($k); {$a['pre']}"
             . "if ({$k}->ctor) {$k}->ctor($o, $k, {$a['argc']}, {$a['argv']}); phpn_tmp_take(&$o); })";
     }
 
@@ -1289,7 +1321,12 @@ trait ClassGen
         // the top level of a program with destructors: the out-of-line write, so the inlined fast path leaves no
         // object pointers in phpn_main's frame for a __destruct check to find
         $fn = $this->scope->kind === 'main' && $this->programHasDestructor() ? 'phpn_prop_assign_slow' : 'phpn_prop_assign';
-        return "({ Value $v = $cval; Value $o = " . $this->expr($e->obj) . "; {$pre}$fn($o, $n, $len, $cache, "
+        $obj = $this->expr($e->obj);
+        if ($e->obj instanceof A\Index && $e->obj->key !== null && $e->obj->base instanceof A\Variable && $e->obj->base->name !== 'this') {
+            // $str[0]->p = v: an Error before the offset is read
+            $obj = '({ if (phpn_deref(' . $this->expr($e->obj->base) . ").t == T_STRING) phpn_stroff_error(0); $obj; })";
+        }
+        return "({ Value $v = $cval; Value $o = $obj; {$pre}$fn($o, $n, $len, $cache, "
             . $this->scopeC() . ", $v); })";
     }
 
@@ -1566,10 +1603,20 @@ trait ClassGen
                 return "({ {$r['pre']}Value $o = {$r['lead'][0]}; $call; })";
             }
         }
+        if ($e->name instanceof A\IntLit || $e->name instanceof A\FloatLit || $e->name instanceof A\BoolLit || $e->name instanceof A\NullLit
+            || ($e->name instanceof A\ConstFetch && in_array(strtolower(ltrim($e->name->name, '\\')), ['true', 'false', 'null'], true))) {
+            $this->error('Method name must be a string', $e);
+        }
         $a = $this->callArgs($args, [$e->obj], is_string($e->name) ? $this->methodRefPos(strtolower($e->name)) : [], true);
         $obj = $a['lead'][0];
         $o = $this->tmp();
-        [$npre, $n, $len] = $this->propName($e->name);
+        if (is_string($e->name)) {
+            [$npre, $n, $len] = $this->propName($e->name);
+        } else {
+            // $obj->$name(): the name must be a string (a closure or callable array is not called this way)
+            $nt = $this->tmp();
+            [$npre, $n, $len] = ["Value $nt = phpn_method_name(" . $this->expr($e->name) . '); ', "$nt.s->data", "$nt.len"];
+        }
         $cache = is_string($e->name) ? $this->newCache('PMethodCache') : 'NULL';
         $call = ($a['n'] === null ? 'phpn_method_call_spread(' : 'phpn_method_call(') . "$o, $n, $len, $cache, " . $this->scopeC() . ", {$a['argc']}, {$a['argv']})";
         $dv = is_string($e->name) && $a['n'] !== null && !$e->nullsafe ? $this->devirtualize($e->obj, strtolower($e->name)) : null;
@@ -1902,9 +1949,34 @@ trait ClassGen
         }
         $v = $this->expr($e->class);
         if ($isClass) {
-            return "phpn_class_name(phpn_class_of_value($v))";
+            return "phpn_class_name(phpn_class_of_object($v))"; // $obj::class
         }
         return "phpn_class_const(phpn_class_of_value($v), " . $this->cStr($e->name) . ')';
+    }
+
+    /** Foo::{$name} and $obj::{$name} */
+    private function dynClassConstFetch(A\DynClassConstFetch $e): string
+    {
+        if (is_string($e->class)) {
+            $lc = strtolower(ltrim($e->class, '\\'));
+            if (in_array($lc, ['self', 'parent', 'static'], true) && $this->scope->cls === null && $this->scope->dynScope) {
+                // a closure created outside a class: the class it is bound to
+                $cls = match ($lc) {
+                    'self' => 'phpn_dyn_scope_class(self_->scope, 0)',
+                    'parent' => 'phpn_dyn_scope_class(self_->scope, 1)',
+                    default => 'phpn_closure_called(self_)',
+                };
+            } elseif (in_array($lc, ['self', 'parent', 'static'], true)) {
+                $info = $this->resolveClassName($e->class, $e);
+                $cls = $info !== null ? '&' . $info->cname : $this->calledC($e);
+            } else {
+                $cls = 'phpn_class_of_value(' . $this->strConst(ltrim($e->class, '\\')) . ')';
+            }
+        } else {
+            $cls = 'phpn_class_of_value(' . $this->expr($e->class) . ')';
+        }
+        $c = $this->tmp();
+        return "({ PClass *$c = $cls; phpn_class_const_dyn($c, " . $this->expr($e->name) . '); })';
     }
 
     /** C boolean expression for instanceof */
@@ -2261,6 +2333,15 @@ trait ClassGen
             if (!in_array($root->lc(), ['exception', 'error'], true)) {
                 $this->error(($enum ? "Enum {$d->name} cannot implement interface Throwable"
                     : (($d->flags & A\ClassDecl::TRAIT) ? 'Trait' : 'Class') . " {$d->name} cannot implement interface Throwable, extend Exception or Error instead"), $d);
+            }
+        }
+        if (!($d->flags & (A\ClassDecl::INTERFACE | A\ClassDecl::TRAIT))) {
+            if (isset($c->allIfaces['iterator'], $c->allIfaces['iteratoraggregate'])) {
+                $this->error("Class {$d->name} cannot implement both Iterator and IteratorAggregate at the same time", $d);
+            }
+            if (isset($c->allIfaces['traversable']) && !isset($c->allIfaces['iterator']) && !isset($c->allIfaces['iteratoraggregate'])
+                && !($d->flags & A\ClassDecl::ABSTRACT)) { // an abstract class may leave the choice to its subclasses
+                $this->error(($enum ? 'Enum' : 'Class') . " {$d->name} must implement interface Traversable as part of either Iterator or IteratorAggregate", $d);
             }
         }
         if (!$enum && isset($c->allIfaces['unitenum'])) {

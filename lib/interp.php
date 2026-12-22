@@ -28,7 +28,13 @@ function __phpn_interp_parse(string $code): array
         $stmts = (new \Phpn\Parser($tokens, "eval()'d code"))->parseProgram();
         return (new \Phpn\NameResolver("eval()'d code"))->resolve($stmts);
     } catch (\Phpn\CompileError $e) {
+        // the modifier checks of PHP's parser throw a CompileError, the other errors a ParseError
+        $msg = $e->getMessage();
+        $err = str_contains($msg, 'modifier') && !str_starts_with($msg, 'syntax error') ? new \CompileError($msg) : new \ParseError($msg);
         $line = $e->srcLine;
-        throw new \ParseError($e->getMessage() . ($line > 0 ? " (eval()'d code, line $line)" : ''));
+        if ($line > 0) {
+            (function () use ($line) { $this->line = $line; })->call($err);
+        }
+        throw $err;
     }
 }

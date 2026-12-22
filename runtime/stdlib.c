@@ -66,6 +66,7 @@ Value phpn_res_new(FILE *fp, bool is_std) {
     r->fp = fp;
     r->closed = false;
     r->is_std = is_std;
+    r->seek_pos = 1; /* feof() is false until the first read (see feof()) */
     Value v;
     v.t = T_RESOURCE;
     v.len = 0;
@@ -487,6 +488,11 @@ PHPN_BUILTIN(feof) { USTREAM("feof");
        as soon as everything was read */
     Value uri = ARG(0).r->uri;
     if (uri.t == T_STRING && uri.len == 12 && memcmp(uri.s->data, "php://memory", 12) == 0) return phpn_bool(feof(fp));
+    PRes *r = ARG(0).r;
+    if (r->seek_pos > 0) {
+        if (!feof(fp) && ftell(fp) == r->seek_pos - 1) return phpn_bool(false); /* nothing read since the seek */
+        r->seek_pos = 0;
+    }
     int c = fgetc(fp);
     if (c == EOF) return phpn_bool(true);
     ungetc(c, fp);
@@ -494,12 +500,15 @@ PHPN_BUILTIN(feof) { USTREAM("feof");
 }
 
 PHPN_BUILTIN(fflush) { USTREAM("fflush"); (void)self_; (void)argc; return phpn_bool(fflush(stream_warg(ARG(0), "fflush")) == 0); }
-PHPN_BUILTIN(rewind) { USTREAM("rewind"); (void)self_; (void)argc; rewind(stream_arg(ARG(0), "rewind")); return phpn_bool(true); }
+PHPN_BUILTIN(rewind) { USTREAM("rewind"); (void)self_; (void)argc; rewind(stream_arg(ARG(0), "rewind")); ARG(0).r->seek_pos = 1; return phpn_bool(true); }
 PHPN_BUILTIN(ftell) { USTREAM("ftell"); (void)self_; (void)argc; return phpn_int(ftell(stream_arg(ARG(0), "ftell"))); }
 PHPN_BUILTIN(fseek) { USTREAM("fseek");
     (void)self_;
     int whence = HAS(2) ? (int)phpn_to_int(ARG(2)) : SEEK_SET;
-    return phpn_int(fseek(stream_arg(ARG(0), "fseek"), (long)phpn_to_int(ARG(1)), whence) == 0 ? 0 : -1);
+    FILE *fp = stream_arg(ARG(0), "fseek");
+    if (fseek(fp, (long)phpn_to_int(ARG(1)), whence) != 0) return phpn_int(-1);
+    ARG(0).r->seek_pos = ftell(fp) + 1; /* feof() stays false until the next read */
+    return phpn_int(0);
 }
 
 PHPN_BUILTIN(stream_get_contents) { USTREAM("stream_get_contents");
@@ -561,15 +570,27 @@ PHPN_BUILTIN(file_get_contents) { UPATH("file_get_contents");
     phpn_default_ctx();
     (void)self_; (void)argc;
     char *path = cstr(ARG(0));
+    int64_t off = HAS(3) ? phpn_to_int(ARG(3)) : 0;
+    bool limited = HAS(4) && ARG(4).t != T_NULL;
+    int64_t want = limited ? phpn_to_int(ARG(4)) : 0;
+    if (limited && want < 0) phpn_throwf(&cls_ValueError, "file_get_contents(): Argument #5 ($length) must be greater than or equal to 0");
     FILE *fp = strcmp(path, "php://stdin") == 0 ? stdin : fopen(path, "rb");
     if (!fp) {
         phpn_warn("file_get_contents(): Failed to open stream: %s", strerror(errno));
         return FALSE_V;
     }
+    if (off != 0 && (fp == stdin || fseek(fp, (long)off, off < 0 ? SEEK_END : SEEK_SET) != 0)) {
+        phpn_warn("file_get_contents(): Failed to seek to position %lld in the stream", (long long)off);
+        if (fp != stdin) fclose(fp);
+        return FALSE_V;
+    }
     Value out = phpn_str("", 0);
     char buf[65536];
     size_t n;
-    while ((n = fread(buf, 1, sizeof buf, fp)) > 0) phpn_concat_assign(&out, phpn_str(buf, n));
+    while ((!limited || want > 0) && (n = fread(buf, 1, limited && (uint64_t)want < sizeof buf ? (size_t)want : sizeof buf, fp)) > 0) {
+        phpn_concat_assign(&out, phpn_str(buf, n));
+        if (limited) want -= (int64_t)n;
+    }
     if (fp != stdin) fclose(fp);
     return out;
 }
@@ -706,6 +727,18 @@ PHPN_BUILTIN(copy) {
         char *dst = cstr(ARG(1));
         struct stat dt;
         if (stat(dst, &dt) == 0 && S_ISDIR(dt.st_mode)) { fclose(in); phpn_warn("copy(): The second argument to copy() function cannot be a directory"); return FALSE_V; }
+        /* a file copied onto itself: false, as in PHP (opening it for writing would empty it) */
+#ifdef _WIN32
+        {   /* no inode numbers: the full paths, compared without case */
+            char fs[4096], fd[4096];
+            if (stat(dst, &dt) == 0 && _fullpath(fs, src, sizeof fs) && _fullpath(fd, dst, sizeof fd) && _stricmp(fs, fd) == 0) {
+                fclose(in);
+                return FALSE_V;
+            }
+        }
+#else
+        if (stat(dst, &dt) == 0 && dt.st_dev == st.st_dev && dt.st_ino == st.st_ino) { fclose(in); return FALSE_V; }
+#endif
         FILE *out = fopen(dst, "wb");
         if (!out) { int en = errno; fclose(in); phpn_warn("copy(): Failed to open stream: %s", strerror(en)); return FALSE_V; }
         char buf[65536];
@@ -4552,3 +4585,20 @@ Value phpn_extract(Value arr, Value flagsV, Value prefix, PhpnScope *sc) {
     }
     return phpn_int(count);
 }
+
+/* get_declared_classes(), get_declared_interfaces(), get_declared_traits(): the classes declared so far (a class of
+   an included or autoloaded file once that ran), without phpn's own helper classes */
+static Value declared_list(int want) {
+    Value r = phpn_arr(16);
+    for (int i = 0; i < phpn_class_table_len; i++) {
+        PClass *c = phpn_class_table[i].cls;
+        const char *n = phpn_class_table[i].name;
+        if (!c || strcmp(c->name, n) != 0 || strncasecmp(n, "__phpn", 6) == 0 || strncmp(n, "Phpn\\", 5) == 0) continue;
+        int kind = c->flags & CLS_INTERFACE ? 1 : c->flags & CLS_TRAIT ? 2 : 0;
+        if (kind == want) phpn_arr_push(r.a, phpn_str(n, phpn_cname_len(n)));
+    }
+    return r;
+}
+PHPN_BUILTIN(get_declared_classes) { (void)self_; (void)argc; (void)argv; return declared_list(0); }
+PHPN_BUILTIN(get_declared_interfaces) { (void)self_; (void)argc; (void)argv; return declared_list(1); }
+PHPN_BUILTIN(get_declared_traits) { (void)self_; (void)argc; (void)argv; return declared_list(2); }

@@ -51,8 +51,55 @@ final class IncludeExpander
         $stmts = (new NameResolver($path))->resolve($stmts);
         self::setFileIdx($stmts, $idx);
         $stack[] = $real;
-        $stmts = $this->expand($stmts, dirname($real), $path, $stack);
+        $saved = $this->knownVars;
+        $this->knownVars = self::knownVars($stmts);
+        try {
+            $stmts = $this->expand($stmts, dirname($real), $path, $stack);
+        } finally {
+            $this->knownVars = $saved;
+        }
         return $this->cache[$real] = $stmts;
+    }
+
+    /** @var array<string, A\Expr> variables of the file's top-level code assigned once (see knownVars()) */
+    private array $knownVars = [];
+
+    /**
+     * The variables the top-level code of a file assigns exactly once, with a plain `=`, to an expression evalPath()
+     * can compute (`$dir = __DIR__;`). A dynamic include whose path uses one (`require $dir . '/lib.inc'`) compiles
+     * in the files of that directory: the value only guides which files are built in, the include still uses the value
+     * the variable has at run time.
+     * @return array<string, A\Expr>
+     */
+    private static function knownVars(array $stmts): array
+    {
+        $assigns = [];
+        $walk = function (mixed $n) use (&$walk, &$assigns): void {
+            if (is_array($n)) {
+                array_map($walk, $n);
+                return;
+            }
+            if (!$n instanceof A\Node || $n instanceof A\FunctionDecl || $n instanceof A\ClassDecl
+                || $n instanceof A\Closure) {
+                return;
+            }
+            if (($n instanceof A\Assign || $n instanceof A\AssignRef) && $n->target instanceof A\Variable) {
+                $assigns[$n->target->name][] = $n instanceof A\Assign && $n->op === null ? $n->value : null;
+            }
+            foreach (get_object_vars($n) as $v) {
+                if (is_array($v) || $v instanceof A\Node) {
+                    $walk($v);
+                }
+            }
+        };
+        $walk($stmts);
+        $out = [];
+        foreach ($assigns as $name => $values) {
+            if (count($values) === 1 && $values[0] !== null) {
+                $out[$name] = $values[0];
+            }
+        }
+        return $out;
     }
 
     public static function setFileIdx(mixed $node, int $idx): void
@@ -65,6 +112,9 @@ final class IncludeExpander
         }
         if ($node instanceof A\Node) {
             $node->fileIdx = $idx;
+            if ($node->attrList !== null) {
+                self::setFileIdx($node->attrList->groups, $idx);
+            }
             foreach (get_object_vars($node) as $k => $v) {
                 if (is_array($v) || $v instanceof A\Node) {
                     self::setFileIdx($v, $idx);
@@ -220,7 +270,10 @@ final class IncludeExpander
             $b->evalArg = $node->args[0]->value;
         } catch (CompileError $e) {
             // PHP throws ParseError when the eval runs
-            $b = new A\Throw_(new A\New_('ParseError', [new A\Arg(new A\StrLit($e->getMessage()))]));
+            // (a CompileError for the modifier checks of PHP's parser)
+            $msg = $e->getMessage();
+            $cls = str_contains($msg, 'modifier') && !str_starts_with($msg, 'syntax error') ? 'CompileError' : 'ParseError';
+            $b = new A\Throw_(new A\New_($cls, [new A\Arg(new A\StrLit($msg))]));
             self::setFileIdx($b, $node->fileIdx);
         }
         $b->line = $node->line;
@@ -264,6 +317,13 @@ final class IncludeExpander
     {
         if ($e instanceof A\StrLit) {
             return [$e->value];
+        }
+        if ($e instanceof A\Variable && isset($this->knownVars[$e->name])) {
+            try {
+                return [$this->evalPath($this->knownVars[$e->name], '')];
+            } catch (CompileError) {
+                return null;
+            }
         }
         if ($e instanceof A\Binary && $e->op === '.') {
             return array_merge($this->pathPattern($e->left) ?? [null], $this->pathPattern($e->right) ?? [null]);
@@ -310,7 +370,12 @@ final class IncludeExpander
             }
             $prefix .= $p;
         }
-        if (!in_array(null, $parts, true) || !str_contains($prefix, '/')) {
+        if (!in_array(null, $parts, true)) {
+            // the whole path is known (a variable assigned once, see knownVars())
+            $path = $prefix !== '' && ($prefix[0] === '/' || preg_match('#^[A-Za-z]:[\\\\/]#', $prefix)) ? $prefix : $dir . '/' . $prefix;
+            return is_file($path) ? [realpath($path)] : [];
+        }
+        if (!str_contains($prefix, '/')) {
             return []; // nothing known about the directory
         }
         if ($prefix[0] !== '/' && !preg_match('#^[A-Za-z]:[\\\\/]#', $prefix)) {

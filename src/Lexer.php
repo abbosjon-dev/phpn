@@ -16,6 +16,8 @@ final class Token
 
     /** source text of the attribute groups (#[...]) right before this token, without the #[ ] (PHP 8.4+ uses some) */
     public array $attrs = [];
+    /** the line each of $attrs starts on */
+    public array $attrLines = [];
 
     /** keywords PHP's parser names as `token "..."` in syntax errors */
     private const KEYWORDS = [
@@ -160,6 +162,8 @@ final class Lexer
     public static array $deprecations = [];
 
     private int $pos = 0;
+    /** __halt_compiler(): the byte offset of the data after it */
+    private ?int $haltOffset = null;
     private int $line;
     private int $len;
     /** @var Token[] */
@@ -179,12 +183,25 @@ final class Lexer
     public function tokenize(): array
     {
         if (!$this->startInCode) {
+            if (str_starts_with($this->src, '#!')) {
+                // a shebang line (#!/usr/bin/env php) is not output
+                $nl = strpos($this->src, "\n");
+                $this->pos = $nl === false ? $this->len : $nl + 1;
+                $this->line++;
+            }
             $this->lexHtml();
         }
         while ($this->pos < $this->len) {
             $this->lexCode();
         }
         $this->tokens[] = new Token('eof', null, $this->line);
+        if ($this->haltOffset !== null) {
+            foreach ($this->tokens as $i => $t) {
+                if ($t->type === 'ident' && ($t->value === '__COMPILER_HALT_OFFSET__' || $t->value === '\\__COMPILER_HALT_OFFSET__')) {
+                    $this->tokens[$i] = new Token('int', $this->haltOffset, $t->line, $t->col);
+                }
+            }
+        }
         return $this->tokens;
     }
 
@@ -203,13 +220,15 @@ final class Lexer
 
     /** @var string[] attribute groups waiting for the next token */
     private array $pendingAttrs = [];
+    private array $pendingAttrLines = [];
 
     private function push(string $type, mixed $value, ?int $line = null): void
     {
         $tok = new Token($type, $value, $line ?? $this->line, $line === null || $line === $this->line ? $this->colOf($this->tokStart) : 0);
         if ($this->pendingAttrs) {
             $tok->attrs = $this->pendingAttrs;
-            $this->pendingAttrs = [];
+            $tok->attrLines = $this->pendingAttrLines;
+            $this->pendingAttrs = $this->pendingAttrLines = [];
         }
         $this->tokens[] = $tok;
     }
@@ -323,6 +342,14 @@ final class Lexer
                 $name .= '\\' . $this->readIdent();
             }
             $this->push('ident', $name);
+            if (strcasecmp($name, '__halt_compiler') === 0 && preg_match('/\G\s*\(\s*\)\s*(;|\?>\r?\n?)/', $s, $m, 0, $this->pos)) {
+                // __halt_compiler(); the rest of the file is data: __COMPILER_HALT_OFFSET__ is where it starts
+                $this->push('op', '(');
+                $this->push('op', ')');
+                $this->push('op', ';');
+                $this->haltOffset = $this->pos + strlen($m[0]);
+                $this->pos = $this->len;
+            }
             return;
         }
 
@@ -381,6 +408,7 @@ final class Lexer
     {
         $depth = 0;
         $start = $this->pos + 2;
+        $startLine = $this->line;
         while ($this->pos < $this->len) {
             $ch = $this->src[$this->pos++];
             if ($ch === '[') {
@@ -388,6 +416,7 @@ final class Lexer
             } elseif ($ch === ']') {
                 if (--$depth === 0) {
                     $this->pendingAttrs[] = substr($this->src, $start, $this->pos - 1 - $start);
+                    $this->pendingAttrLines[] = $startLine;
                     return;
                 }
             } elseif ($ch === "\n") {
@@ -551,37 +580,49 @@ final class Lexer
     private function lexHeredoc(): void
     {
         $line = $this->line;
-        if (!preg_match('/\G<<<[ \t]*(["\']?)([A-Za-z_][A-Za-z0-9_]*)\1\r?\n/', $this->src, $m, 0, $this->pos)) {
+        if (!preg_match('/\G<<<[ \t]*(["\']?)([A-Za-z_][A-Za-z0-9_]*)\1(\r\n|\n|\r)/', $this->src, $m, 0, $this->pos)) {
             $this->error('Invalid heredoc start');
         }
         $nowdoc = $m[1] === "'";
         $label = $m[2];
         $bodyStart = $this->pos + strlen($m[0]);
-        if (!preg_match('/^([ \t]*)' . $label . '\b/m', $this->src, $em, PREG_OFFSET_CAPTURE, $bodyStart)) {
-            $this->error("Missing heredoc terminator \"$label\"");
+        if (!preg_match('/(?<=[\r\n])([ \t]*)' . $label . '\b/', $this->src, $em, PREG_OFFSET_CAPTURE, $bodyStart)) {
+            $this->line += substr_count($this->src, "\n", $this->pos, $this->len - $this->pos);
+            $this->pos = $this->len;
+            $this->error(trim(substr($this->src, $bodyStart)) === '' && !str_contains(substr($this->src, $bodyStart), "\n")
+                ? 'syntax error, unexpected end of file'
+                : 'syntax error, unexpected end of file, expecting variable or heredoc end or "${" or "{$"');
         }
         $closeLineStart = $em[0][1];
         $indent = $em[1][0];
         $body = substr($this->src, $bodyStart, max(0, $closeLineStart - $bodyStart));
-        $body = preg_replace('/\r?\n\z/', '', $body);
+        $body = preg_replace('/(\r\n|\n|\r)\z/', '', $body);
         if ($indent !== '') {
+            $this->line++;
             if (str_contains($indent, ' ') && str_contains($indent, "\t")) {
+                $this->line += substr_count($body, "\n");
                 $this->error('Invalid indentation - tabs and spaces cannot be mixed');
             }
-            $lines = explode("\n", $body);
-            foreach ($lines as &$l) {
-                if (str_starts_with($l, $indent)) {
-                    $l = substr($l, strlen($indent));
-                } elseif (trim($l) !== '') {
-                    $ws = strspn($l, " \t");
-                    if ($ws > 0 && str_contains(substr($l, 0, $ws), ' ') !== str_contains($indent, ' ')) {
+            $want = strlen($indent);
+            $bad = $indent[0] === ' ' ? "\t" : ' ';
+            $lines = preg_split('/(\r\n|\n|\r)/', $body, -1, PREG_SPLIT_DELIM_CAPTURE);
+            for ($i = 0; $i < count($lines); $i += 2) {
+                $l = $lines[$i];
+                $n = 0;
+                while ($n < $want && $n < strlen($l) && ($l[$n] === ' ' || $l[$n] === "\t")) {
+                    if ($l[$n] === $bad) {
                         $this->error('Invalid indentation - tabs and spaces cannot be mixed');
                     }
-                    $this->error('Invalid body indentation level (expecting an indentation level of at least ' . strlen($indent) . ')');
+                    $n++;
                 }
+                if ($n < $want && $n < strlen($l)) {
+                    $this->error('Invalid body indentation level (expecting an indentation level of at least ' . $want . ')');
+                }
+                $lines[$i] = substr($l, $n);
+                $this->line++;
             }
-            unset($l);
-            $body = implode("\n", $lines);
+            $this->line = $line;
+            $body = implode('', $lines);
         }
         $this->line += substr_count($this->src, "\n", $this->pos, $closeLineStart - $this->pos);
         $this->pos = $closeLineStart + strlen($em[0][0]);
@@ -676,6 +717,9 @@ final class Lexer
                     }
                     $code .= '[' . $k . ']';
                     $j += strlen($m[0]);
+                } elseif ($j < $n && $raw[$j] === '[' && preg_match('/\G\[(?:[\'" \t\r\n]|$)/', $raw, $m, 0, $j)) {
+                    $this->line = $curLine;
+                    $this->error('syntax error, unexpected string content "", expecting "-" or identifier or variable or number');
                 }
                 // "$obj->prop" and "$obj?->prop" forms (one level)
                 elseif ($j < $n && preg_match('/\G(\??->)([A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*)/', $raw, $m, 0, $j)) {

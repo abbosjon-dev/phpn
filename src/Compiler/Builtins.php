@@ -120,7 +120,7 @@ final class Builtins
         'mb_chr' => [1, 2], 'mb_strwidth' => [1, 2], 'mb_strimwidth' => [3, 5], 'mb_ucfirst' => [1, 2], 'mb_lcfirst' => [1, 2],
         'mb_trim' => [1, 3], 'mb_ltrim' => [1, 3], 'mb_rtrim' => [1, 3], 'mb_check_encoding' => [0, 2],
         'mb_detect_encoding' => [1, 3], 'mb_convert_encoding' => [2, 3],
-        'get_class_methods' => [1, 1], 'class_implements' => [1, 2], 'class_parents' => [1, 2], 'class_uses' => [1, 2], 'enum_exists' => [1, 2],
+        'get_class_methods' => [1, 1], 'class_implements' => [1, 2], 'class_parents' => [1, 2], 'class_uses' => [1, 2], 'enum_exists' => [1, 2], 'get_declared_classes' => [0, 0], 'get_declared_interfaces' => [0, 0], 'get_declared_traits' => [0, 0],
         'trait_exists' => [1, 2], 'spl_object_hash' => [1, 1],
         'cal_days_in_month' => [3, 3], 'gmmktime' => [0, 6], 'getdate' => [0, 1], 'localtime' => [0, 2], 'idate' => [1, 2],
         'md5_file' => [1, 2], 'sha1_file' => [1, 2], 'hash_file' => [2, 4], 'hash_algos' => [0, 0], 'readfile' => [1, 3],

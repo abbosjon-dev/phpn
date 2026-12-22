@@ -166,10 +166,10 @@ final class Driver
         'std_extra' => ['title' => 'standard functions written in PHP', 'detect' => '/(?<![\\w$>:\\\\])(?<!function )(count_chars|str_shuffle|convert_uu(en|de)code|preg_filter|dir|assert_options)\\s*\\(|\\bDirectory\\b/',
             'lib' => ['lib/std_extra.php']],
         'ini' => ['title' => 'parse_ini_string() / parse_ini_file()', 'detect' => '/\\bparse_ini_(string|file)\\b/', 'lib' => ['lib/ini.php']],
-        'attributes' => ['title' => 'attribute classes', 'detect' => '/\\bSensitiveParameter\\b|\\bnew\\s+\\\\?(Attribute|ReturnTypeWillChange|AllowDynamicProperties|SensitiveParameter(?:Value)?|Override|Deprecated|NoDiscard|DelayedTargetValidation)\\b|\\b(Attribute|ReturnTypeWillChange|AllowDynamicProperties|SensitiveParameter(?:Value)?|Override|Deprecated|NoDiscard|DelayedTargetValidation)::|[\'"]\\\\?(Attribute|ReturnTypeWillChange|AllowDynamicProperties|SensitiveParameter(?:Value)?|Override|Deprecated|NoDiscard|DelayedTargetValidation)[\'"]|\\bReflection(Class|Object|Function|Method|Property|Parameter|ClassConstant|Attribute)\\b/',
+        'attributes' => ['title' => 'attribute classes', 'detect' => '/\\bSensitiveParameter\\b|\\bnew\\s+\\\\?(Attribute|ReturnTypeWillChange|AllowDynamicProperties|SensitiveParameter(?:Value)?|Override|Deprecated|NoDiscard|DelayedTargetValidation)\\b|\\b(Attribute|ReturnTypeWillChange|AllowDynamicProperties|SensitiveParameter(?:Value)?|Override|Deprecated|NoDiscard|DelayedTargetValidation)::|[\'"]\\\\?(Attribute|ReturnTypeWillChange|AllowDynamicProperties|SensitiveParameter(?:Value)?|Override|Deprecated|NoDiscard|DelayedTargetValidation)[\'"]|\\bReflection(Class|Object|Function|Method|Property|Parameter|ClassConstant|Constant|Enum|Attribute)\\b/',
             'lib' => ['lib/attributes.php']],
         'compact' => ['title' => 'compact()', 'detect' => '/\\b(?:compact|get_defined_vars)\\s*\\(/', 'c' => ['mod_compact.c']],
-        'tokenizer' => ['title' => 'token_get_all()', 'detect' => '/\\b(token_get_all|token_name)\\s*\\(/', 'lib' => ['lib/tokenizer.php']],
+        'tokenizer' => ['title' => 'token_get_all()', 'detect' => '/\\b(token_get_all|token_name|highlight_string|highlight_file|show_source|php_strip_whitespace)\\s*\\(/', 'lib' => ['lib/tokenizer.php']],
         'interp' => ['title' => 'eval() interpreter', 'detect' => '/(?!)/', 'lib' => ['lib/interp.php'], 'c' => ['mod_interp.c']],
         // DateTime, DateTimeImmutable, DateTimeZone, DateInterval, DatePeriod, date_create() ... (lib/DateTime.php; C part: runtime/datetime.c)
         'datetime' => ['title' => 'DateTime classes', 'detect' => '/\\b(DateTime(Immutable|Zone|Interface)?|DateInterval|DatePeriod|Date\\w*Exception|date_(create\\w*|diff|add|sub|format|modify|interval_\\w+|timestamp_\\w+|timezone_\\w+|offset_get|date_set|time_set|isodate_set|get_last_errors)|timezone_\\w+)\\b/', 'lib' => ['lib/DateTime.php']],
@@ -225,7 +225,7 @@ final class Driver
             'lib' => ['lib/stream_filter.php']],
         'weak' => ['title' => 'WeakMap / WeakReference', 'detect' => '/\\bWeak(Map|Reference)\\b/', 'lib' => ['lib/weak.php']],
         'fiber' => ['title' => 'Fiber', 'detect' => '/\\bFiber(Error)?\\b/', 'lib' => ['lib/fiber.php']],
-        'reflection' => ['title' => 'Reflection (subset)', 'detect' => '/\\bReflection(Class|Object|Property|Exception|Reference|Function|Parameter|Method|NamedType|UnionType|Type|Attribute)\\b/', 'lib' => ['lib/reflection.php']],
+        'reflection' => ['title' => 'Reflection (subset)', 'detect' => '/\\bReflection(Class|Object|Property|Exception|Reference|Function|Parameter|Method|NamedType|UnionType|Type|Attribute|ClassConstant|Constant)\\b|\\bReflector\\b/', 'lib' => ['lib/reflection.php'], 'requires' => ['weak']],
         'serialize' => ['title' => 'unserialize()', 'detect' => '/\\bunserialize\\s*\\(/', 'lib' => ['lib/serialize.php']],
         'tpl' => ['title' => 'template modifiers', 'detect' => '/\\b__tpl_(m_\\w+|e)\\s*\\(/', 'lib' => ['lib/tpl.php'], 'requires' => ['url']],
     ];
@@ -815,7 +815,11 @@ final class Driver
                 $prelude = array_merge($prelude, $exp->load($this->root . '/' . $lib));
             }
         }
+        // attributes: the compile-time checks of the built-in ones; kept for Reflection's getAttributes() (src/AttrLower.php)
+        $attrs = new AttrLower($exp->files, isset($this->modules['reflection']));
+        $ast = $attrs->run($ast);
         $gen = new CodeGen($file);
+        $gen->closureWhere = $attrs->closures;
         $gen->files = $exp->files;
         $gen->modules = array_keys($this->modules);
         $gen->lateNames = $this->lateNames;

@@ -385,7 +385,9 @@ final class CodeGen
                 $this->lateClasses = $this->lateClasses || $own($c);
                 continue;
             }
-            if (!isset($declared[strtolower($alias)])) {
+            $reserved = in_array(strtolower(substr(strrchr('\\' . $alias, '\\'), 1)), ['self', 'static', 'parent', 'bool', 'false', 'float', 'int',
+                'null', 'string', 'true', 'void', 'never', 'iterable', 'object', 'mixed', 'array', 'callable'], true);
+            if (!isset($declared[strtolower($alias)]) && !$reserved) { // a reserved name is an error when the call runs
                 $map[strtolower($alias)] = $orig;
             }
         }
@@ -603,6 +605,14 @@ final class CodeGen
                     $found[] = [$node->fileIdx, $node->line, 8192, $m];
                 }
                 $this->checkMagicMethods($node, $found);
+                if (!($node->flags & (A\ClassDecl::INTERFACE | A\ClassDecl::TRAIT)) && !str_contains($node->name, '@')
+                    && !$this->isInternalFile($node->fileIdx)
+                    && $this->declImplements($node, 'serializable')
+                    && (!$this->declHasMethod($node, '__serialize') || !$this->declHasMethod($node, '__unserialize'))) {
+                    $found[] = [$node->fileIdx, $node->line, 8192, ltrim($node->name, '\\') . ' implements the Serializable interface, which is'
+                        . ' deprecated. Implement __serialize() and __unserialize() instead (or in addition, if support for old PHP'
+                        . ' versions is necessary)'];
+                }
                 $cls[] = $node->name;
                 foreach (get_object_vars($node) as $k => $v) {
                     if ($k !== 'line' && (is_array($v) || $v instanceof A\Node)) {
@@ -682,6 +692,45 @@ final class CodeGen
         return array_map(fn ($d) => 'phpn_line = ' . self::loc($d[0], $d[1]) . "; phpn_error({$d[2]}, " . $this->cStr($d[3]) . ');', $found);
     }
 
+    /** whether a class declaration implements an interface (through its parents and interfaces), before classes are built */
+    private function declImplements(A\ClassDecl $d, string $iface, int $depth = 0): bool
+    {
+        if ($depth > 64) {
+            return false;
+        }
+        foreach (array_merge($d->interfaces, $d->parent !== null ? [$d->parent] : []) as $n) {
+            $lc = strtolower(ltrim($n, '\\'));
+            if ($lc === $iface) {
+                return true;
+            }
+            $ci = $this->classes[$lc] ?? null;
+            if ($ci !== null && $this->declImplements($ci->decl, $iface, $depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** whether a class declaration has a method (its own, its traits' or its parents'), before classes are built */
+    private function declHasMethod(A\ClassDecl $d, string $lc, int $depth = 0): bool
+    {
+        if ($depth > 64) {
+            return false;
+        }
+        foreach ($d->methods as $m) {
+            if (strtolower($m->name) === $lc) {
+                return true;
+            }
+        }
+        foreach (array_merge($d->traits, $d->parent !== null ? [$d->parent] : []) as $n) {
+            $ci = $this->classes[strtolower(ltrim($n, '\\'))] ?? null;
+            if ($ci !== null && $this->declHasMethod($ci->decl, $lc, $depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** zend_register_constant(): a constant named "_", "let" or "is" (also in a namespace) is deprecated (8.6) */
     public static function constNameDeprecation(string $name): ?string
     {
@@ -703,6 +752,9 @@ final class CodeGen
             default => null,
         };
     }
+
+    /** the functions' file and line are kept (ReflectionFunction finds the attributes of a closure by them) */
+    public bool $closureWhere = false;
 
     private function error(string $msg, ?A\Node $node = null, string $hint = ''): never
     {
@@ -969,6 +1021,11 @@ final class CodeGen
             return null;
         }
         $args = $attrs['deprecated'];
+        foreach ($args as $a) {
+            if (!$a->value instanceof A\StrLit && !$a->value instanceof A\NullLit) {
+                return null; // not a literal: built when it is raised (phpn_attr_message())
+            }
+        }
         $since = self::attrArg($args, 'since', 1);
         $msg = self::attrArg($args, 'message', 0);
         return "$what is deprecated" . ($since !== null && $since !== '' ? " since $since" : '')
@@ -990,7 +1047,7 @@ final class CodeGen
             $cls = null;
             if ($e instanceof A\MethodCall) {
                 $cls = $this->receiverClass($e->obj);
-            } elseif (is_string($e->class)) {
+            } elseif (is_string($e->class) && ($this->scope->cls !== null || !in_array(strtolower($e->class), ['self', 'parent', 'static'], true))) {
                 $cls = $this->resolveClassName($e->class, $e);
             }
             $mi = $cls?->methods[strtolower($e->name)] ?? null;
@@ -1007,13 +1064,18 @@ final class CodeGen
             . ($msg !== null && $msg !== '' ? ", $msg" : '');
     }
 
+    /** @var array<string, string> "<node id>:<name>" of a const statement that declares a constant again => user|builtin */
+    private array $dupConsts = [];
+
     private function declareConst(string $name, A\Node $node, bool $define = false): void
     {
         if ($define && (isset($this->userConsts[$name]) || isset(Builtins::CONSTANTS[$name]))) {
             return; // define() of a constant that exists: a warning at run time
         }
         if (isset($this->userConsts[$name]) || isset(Builtins::CONSTANTS[$name])) {
-            $this->error("Constant $name already defined", $node);
+            // const X = ...; again: a warning when it runs, the constant keeps its value (PHP 8.6)
+            $this->dupConsts[spl_object_id($node) . ':' . $name] = isset($this->userConsts[$name]) ? 'user' : 'builtin';
+            return;
         }
         $this->userConsts[$name] = 'c_' . self::mangle($name);
     }
@@ -1780,7 +1842,7 @@ final class CodeGen
         $this->fnKeyOf[$w] = $lc;
         $wsig = "static Value $w(PClosure *self_, int argc, Value *argv)";
         $this->protos[] = "$wsig;";
-        [$checks, $args] = $this->dynamicParams($fn->name, $fn->params, true);
+        [$checks, $args] = $this->dynamicParams($fn->name, $fn->params, true, false);
         $this->defs[] = "$wsig {\n    (void)self_;\n$checks    return $cname(" . implode(', ', $args) . ");\n}\n";
     }
 
@@ -1823,7 +1885,7 @@ final class CodeGen
     /** parameter types whose values need no copy (phpn_copy() only counts array references) */
     private const PARAM_FAST_TAGS = ['int' => 'T_INT', 'float' => 'T_FLOAT', 'string' => 'T_STRING', 'bool' => 'T_BOOL'];
 
-    private function dynamicParams(string $displayName, array $params, bool $allowRef): array
+    private function dynamicParams(string $displayName, array $params, bool $allowRef, bool $framed = true): array
     {
         $required = 0;
         foreach ($params as $i => $p) {
@@ -1844,7 +1906,7 @@ final class CodeGen
             }
             if ($p->byRef) {
                 if ($p->default === null || $p->default instanceof A\NullLit) {
-                    $args[] = "phpn_ref_arg(argc, argv, $i)";
+                    $args[] = "phpn_ref_arg_w(argc, argv, $i, " . $this->cStr($displayName) . ', ' . $this->cStr($p->name) . ', ' . ($framed ? 1 : 0) . ')';
                 } else {
                     // an omitted (or skipped by name) by-reference parameter starts as its default value
                     $r = $this->tmp();
@@ -1868,13 +1930,36 @@ final class CodeGen
     }
 
     /** Default values must be constant expressions */
-    private function constExpr(A\Expr $e): string
+    private function constExpr(A\Expr $e, bool $allowNew = true): string
     {
         $bad = null;
-        $walk = function (mixed $n) use (&$walk, &$bad): void {
+        $walk = function (mixed $n) use (&$walk, &$bad, $allowNew): void {
             if (is_array($n)) {
                 array_walk($n, $walk);
                 return;
+            }
+            if ($n instanceof A\New_ && !$allowNew && $bad === null) {
+                $this->error('New expressions are not supported in this context', $n);
+            }
+            if ($n instanceof A\FirstClassCallable && $n->call instanceof A\CallValue && $n->call->pfa === null) {
+                $c = $n->call->callee;
+                $this->error($c instanceof A\IntLit || $c instanceof A\FloatLit || $c instanceof A\BoolLit || $c instanceof A\NullLit
+                    ? 'Illegal function name' : 'Cannot use dynamic function name in constant expression', $n);
+            }
+            if ($n instanceof A\ClassConstFetch && !is_string($n->class)) {
+                $this->error(strtolower($n->name) === 'class' ? '(expression)::class cannot be used in constant expressions'
+                    : 'Dynamic class names are not allowed in compile-time class constant references', $n);
+            }
+            if (($n instanceof A\ClassConstFetch || $n instanceof A\StaticCall) && is_string($n->class) && strtolower(ltrim($n->class, '\\')) === 'static') {
+                $this->error($n instanceof A\StaticCall ? '"static" is not allowed in compile-time constants'
+                    : (strtolower($n->name) === 'class' ? 'static::class cannot be used for compile-time class name resolution'
+                    : '"static::" is not allowed in compile-time constants'), $n);
+            }
+            if (!$allowNew && $n instanceof A\Cast && $n->type === 'object') { // a global constant may hold an object
+                $this->error('Object casts are not supported in this context', $n);
+            }
+            if ($n instanceof A\ArrayLit && in_array(null, $n->items, true)) {
+                $this->error('Cannot use empty array elements in arrays', $n);
             }
             // PHP 8.5: static closures and first-class callables of named functions/methods
             if ($n instanceof A\Closure && !$n->isArrow && $n->pfa === null) {
@@ -1973,11 +2058,11 @@ final class CodeGen
     private function var(string $name, string $form = 'lv'): string
     {
         if ($name === 'this') {
-            if ($this->scope->thisC === null) {
-                $this->error('Using $this when not in object context');
-            }
             if ($form !== 'lv') {
                 $this->error('Cannot re-assign $this');
+            }
+            if ($this->scope->thisC === null) {
+                return '(*phpn_no_this())'; // an Error when it runs, as in PHP
             }
             return $this->scope->thisC;
         }
@@ -2204,7 +2289,7 @@ final class CodeGen
      */
     private function isInternalFile(int $fileIdx): bool
     {
-        return $this->internalFiles[$fileIdx] ??= preg_match('#/lib/(fiber|sodium|openssl|spl)\.php$#', (string)($this->files[$fileIdx] ?? '')) === 1
+        return $this->internalFiles[$fileIdx] ??= preg_match('#/(lib/(fiber|sodium|openssl|spl|reflection)|src/prelude)\.php$#', (string)($this->files[$fileIdx] ?? '')) === 1
             && str_starts_with((string)$this->files[$fileIdx], dirname(__DIR__, 2) . '/');
     }
 
@@ -2337,6 +2422,15 @@ final class CodeGen
                     } elseif ($t instanceof A\PropFetch && !$t->nullsafe) {
                         [$pre, $n, $len] = $this->propName($t->name);
                         $this->emit("{ {$pre}phpn_prop_unset(" . $this->expr($t->obj) . ", $n, $len, " . $this->scopeC() . '); }');
+                    } elseif ($t instanceof A\StaticPropFetch && is_string($t->class) && is_string($t->name)) {
+                        // an Error once the class is found (autoloaded)
+                        $lc = strtolower(ltrim($t->class, '\\'));
+                        $cls = in_array($lc, ['self', 'parent', 'static'], true) ? ($lc === 'static' ? $this->calledC($t) : '&' . $this->resolveClassName($t->class, $t)->cname)
+                            : 'phpn_class_lookup(' . $this->cStr(ltrim($t->class, '\\')) . ', ' . strlen(ltrim($t->class, '\\')) . ', true)';
+                        $this->emit('phpn_line = ' . self::loc($t->fileIdx, $t->line) . '; phpn_throwf(&cls_Error, "Attempt to unset static property %s::$%s", '
+                            . "($cls)->name, " . $this->cStr($t->name) . ');');
+                    } elseif ($t instanceof A\VarVar) {
+                        $this->emit('phpn_assign(' . $this->varVarPtr($t, true) . ', PHPN_NULL);');
                     } else {
                         $this->error('Cannot unset this expression', $t);
                     }
@@ -2358,8 +2452,19 @@ final class CodeGen
                 return;
             case $s instanceof A\ConstDecl:
                 foreach ($s->consts as [$name, $e]) {
+                    if (!$this->isLibFile($s->fileIdx)) {
+                        $this->constExpr($e); // only the checks: a constant expression
+                    }
                     if (($dep = self::constNameDeprecation($name)) !== null && !$this->isLibFile($s->fileIdx)) {
                         $this->emit('phpn_error(8192, ' . $this->cStr($dep) . ');');
+                    }
+                    $dup = $this->dupConsts[spl_object_id($s) . ':' . $name] ?? null;
+                    if ($dup !== null) {
+                        $warn = 'phpn_line = ' . self::loc($s->fileIdx, $s->line) . '; phpn_warn("Constant %s already defined, this will be an error in PHP 9", '
+                            . $this->cStr($name) . ');';
+                        $this->emit($dup === 'builtin' ? '(void)(' . $this->expr($e) . "); $warn"
+                            : "{ Value cv = " . $this->copyExpr($e) . "; if ({$this->userConsts[$name]}.t != T_UNDEF) { $warn } else {$this->userConsts[$name]} = cv; }");
+                        continue;
                     }
                     $this->emit($this->userConsts[$name] . ' = ' . $this->copyExpr($e) . ';');
                 }
@@ -2710,6 +2815,9 @@ final class CodeGen
         if ($src instanceof A\Variable && $src->name !== 'this') {
             return $this->var($src->name, 'ptr');
         }
+        if ($src instanceof A\Variable) {
+            return 'phpn_retref_box(' . $this->var('this') . ')'; // &$this: a reference to a copy of the handle
+        }
         if ($src instanceof A\PropFetch) {
             // the property becomes a reference (a box the object and the variable share)
             if ($src->nullsafe) {
@@ -2760,10 +2868,15 @@ final class CodeGen
             }
             if (!isset($this->functions[$lc]) || !$this->functions[$lc]->byRefReturn) {
                 $t = $this->tmp();
-                return "({ Value $t = " . $this->expr($call) . '; ' . ($notice === 1 ? 'phpn_error(8, "Only variables should be assigned by reference"); '
+                $ln = $notice !== 0 && $call->line && !$this->isInternalFile($call->fileIdx) ? 'phpn_line = ' . self::loc($call->fileIdx, $call->line) . '; ' : '';
+                return "({ Value $t = " . $this->expr($call) . '; ' . $ln . ($notice === 1 ? 'phpn_error(8, "Only variables should be assigned by reference"); '
                     : ($notice === 2 ? 'phpn_error(8, "Only variable references should be returned by reference"); '
                     : ($notice === 3 ? 'phpn_error(8, "Attempting to set reference to non referenceable value"); ' : ''))) . "phpn_retref_box($t); })";
             }
+        }
+        if ($notice !== 0 && $call->line && !$this->isInternalFile($call->fileIdx)) {
+            $t = $this->tmp();
+            return "({ Value $t = " . $this->expr($call) . '; phpn_line = ' . self::loc($call->fileIdx, $call->line) . "; phpn_retref_take($t, $notice); })";
         }
         return 'phpn_retref_take(' . $this->expr($call) . ", $notice)";
     }
@@ -3043,6 +3156,7 @@ final class CodeGen
         '/^Access to undeclared static property /' => 'Error',
         '/^Cannot access (private|protected) /' => 'Error',
         '/^Call to (private|protected) method /' => 'Error',
+        '/^Cannot call abstract method /' => 'Error',
     ];
 
     private function expr(A\Expr $e): string
@@ -3076,6 +3190,16 @@ final class CodeGen
         if (($e instanceof A\New_ || $e instanceof A\StaticCall || $e instanceof A\ClassConstFetch || $e instanceof A\StaticPropFetch
                 || $e instanceof A\Instanceof_) && is_string($e->class) && ($this->lateNames || $this->lateClasses)) {
             $e = $this->interpClassRef($e);
+        }
+        if (($e instanceof A\New_ || $e instanceof A\StaticCall || $e instanceof A\ClassConstFetch || $e instanceof A\StaticPropFetch)
+            && is_string($e->class) && $this->scope->cls === null && !$this->scope->dynScope && $this->scope->scopeExprC === null
+            && in_array($kw = strtolower($e->class), ['self', 'parent', 'static'], true)
+            && ($this->scope->kind === 'main' || ($this->scope->kind === 'func' && in_array($this->scope->fnName, ['include', 'eval'], true)))) {
+            // top-level code runs in the scope of whoever includes it: an Error when it runs without a class scope
+            $msg = $e instanceof A\ClassConstFetch && strtolower($e->name) === 'class' ? "Cannot use \"$kw\" in the global scope"
+                : "Cannot access \"$kw\" when no class scope is active";
+            $line = $e->line ? 'phpn_line = ' . self::loc($e->fileIdx, $e->line) . ', ' : '';
+            return "($line phpn_throwf(&cls_Error, \"%s\", " . $this->cStr($msg) . '), phpn_null())';
         }
         switch (true) {
             case $e instanceof A\IntLit:
@@ -3113,6 +3237,11 @@ final class CodeGen
                 [$pre, $c] = $this->ordered([$e->base, $e->key], [$this->expr($e->base), $this->expr($e->key)]);
                 return self::wrap($pre, "phpn_dim_get({$c[0]}, {$c[1]})");
             case $e instanceof A\ArrayLit:
+                if ($e->methodName) {
+                    $t = $this->tmp();
+                    return "({ Value $t = phpn_arr(2); phpn_arr_push($t.a, " . $this->copyExpr($e->items[0]->value) . "); phpn_arr_push($t.a, phpn_method_name("
+                        . $this->copyExpr($e->items[1]->value) . ")); $t; })";
+                }
                 return $this->arrayLit($e);
             case $e instanceof A\Assign:
                 return $this->assign($e);
@@ -3171,6 +3300,8 @@ final class CodeGen
                 return $this->unknownClassLenient($e, fn () => '(*' . $this->staticPropPtr($e) . ')');
             case $e instanceof A\ClassConstFetch:
                 return $this->unknownClassLenient($e, fn () => $this->classConstFetch($e));
+            case $e instanceof A\DynClassConstFetch:
+                return $this->dynClassConstFetch($e);
             case $e instanceof A\Instanceof_:
                 return $this->unknownClassLenient($e, fn () => 'phpn_bool(' . $this->instanceofCond($e) . ')', 'phpn_bool(false)');
             case $e instanceof A\Clone_:
@@ -3650,7 +3781,8 @@ final class CodeGen
 
     /** Pointer to a writable location (Value*) */
     /** $rw: the location is read too ($a[k] += v, $a[k]++): a missing key warns */
-    private function lvalPtr(A\Expr $e, bool $rw = false): string
+    /** @param int $strOp for the outermost element: the operation that is an Error on a string offset (phpn_stroff_chk()) */
+    private function lvalPtr(A\Expr $e, bool $rw = false, int $strOp = 0): string
     {
         if ($e instanceof A\Variable) {
             if ($e->name === 'this') {
@@ -3661,6 +3793,9 @@ final class CodeGen
         }
         if ($e instanceof A\Index) {
             $base = $this->lvalPtr($e->base, $rw && $e->key !== null);
+            if ($strOp !== 0 && $e->key !== null) {
+                $base = "phpn_stroff_chk($base, $strOp)";
+            }
             if ($e->key === null) {
                 return "phpn_dim_append_w($base)";
             }
@@ -3680,6 +3815,13 @@ final class CodeGen
         }
         if ($e instanceof A\VarVar) {
             return $this->varVarPtr($e, true);
+        }
+        if (self::isCallExpr($e)) {
+            // f()[$k] = $v: writes go to the storage f() returned by reference, or to a temporary copy of its value
+            if ($e instanceof A\Call && $e->fallback === null && strtolower(ltrim($e->name, '\\')) === 'strlen') {
+                $this->error('Cannot use result of built-in function in write context', $e);
+            }
+            return $this->callRefPtr($e, 0);
         }
         $this->error('Cannot use temporary expression in write context', $e);
     }
@@ -3960,12 +4102,19 @@ final class CodeGen
         if ($this->isHookedFetch($a->target)) {
             return "({ Value $r = $rhs; " . $this->hookedRmw($a->target, fn ($cur) => "$fn($cur, $r)") . '; })';
         }
-        $ptr = fn () => $a->target instanceof A\PropFetch ? $this->propPtr($a->target, true) : $this->lvalPtr($a->target, true);
+        // $obj[k] op= v: offsetGet(k), then offsetSet(k, result) (phpn_dim_rwop() and phpn_rw_end())
+        $dimOp = $a->target instanceof A\Index;
+        $ptr = fn () => $a->target instanceof A\PropFetch ? $this->propPtr($a->target, true)
+            : ($dimOp ? ($a->target->key === null ? 'phpn_dim_rwop_append(' . $this->lvalPtr($a->target->base, true) . ')'
+                : (($kc = $this->keyConst($a->target->key)) !== null
+                    ? 'phpn_dim_rwop_k(' . $this->lvalPtr($a->target->base, true) . ", $kc)"
+                    : 'phpn_dim_rwop(' . $this->lvalPtr($a->target->base, true) . ', ' . $this->expr($a->target->key) . ')'))
+                : $this->lvalPtr($a->target, true));
         // the storage may be a reference bound to a typed property (a boxed variable, a property, an element)
         $checked = !($a->target instanceof A\Variable) || ($this->scope->vars[$a->target->name]['boxed'] ?? false);
         $strict = $this->isStrict($a) ? 'true' : 'false';
         // a property __get gives: the new value goes to __set (phpn_rw_end())
-        $end = fn (string $res) => $a->target instanceof A\PropFetch && $this->thisSlot($a->target, true) === null
+        $end = fn (string $res) => $dimOp || ($a->target instanceof A\PropFetch && $this->thisSlot($a->target, true) === null)
             ? "Value {$p}_r = $res; phpn_rw_end($p); {$p}_r;" : "$res;";
         if ($a->op === '.') {
             if ($checked) {
@@ -4016,7 +4165,7 @@ final class CodeGen
             return $this->hookedRmw($e->target, fn ($cur) => "$fn($cur)", !$e->prefix);
         }
         $p = $this->tmp();
-        $ptr = $e->target instanceof A\PropFetch ? $this->propPtr($e->target, true) : $this->lvalPtr($e->target, true);
+        $ptr = $e->target instanceof A\PropFetch ? $this->propPtr($e->target, true) : $this->lvalPtr($e->target, true, 1);
         // a reference bound to a typed property: an int that overflows is an error
         $op = $e->inc ? 1 : 2;
         $strict = $this->isStrict($e) ? 'true' : 'false';
@@ -4163,7 +4312,7 @@ final class CodeGen
                     $this->defs[] = "static const char *const {$u}[] = {" . implode(', ', array_map(fn ($n) => $this->cStr($n), $uses)) . '};';
                 }
                 $extra = '';
-                if ($this->dumpsClosures) {
+                if ($this->dumpsClosures || $this->closureWhere) {
                     [$file, $line] = $this->fnWhere[$cfn] ?? [null, 0];
                     $sv = $this->fnStatics[$this->fnKeyOf[$cfn] ?? ''] ?? [];
                     $sn = $ss = 'NULL';
@@ -4644,7 +4793,8 @@ final class CodeGen
                 // end(explode(...)): PHP only notices "Only variables should be passed by reference" — use a temporary
                 $val = $this->expr($refArg);
                 if (!isset($this->lenientFiles[$e->fileIdx])) {
-                    $val = "phpn_byref_notice($val)";
+                    $ln = $e->line && !$this->isInternalFile($e->fileIdx) ? 'phpn_line = ' . self::loc($e->fileIdx, $e->line) . ', ' : '';
+                    $val = "({ Value _bn = $val; {$ln}phpn_byref_notice(_bn); })";
                 }
                 $ptr = '(Value[]){' . $val . '}';
             } elseif (!self::isWritable($refArg)) {
@@ -4656,7 +4806,7 @@ final class CodeGen
                 $msg = "$name(): Argument #" . ($refPos + 1) . " (\$$pname) could not be passed by reference";
                 $ptr = '(phpn_throwf(&cls_Error, "%s", ' . $this->cStr($msg) . '), (Value[]){PHPN_NULL})';
             } else {
-                $ptr = $this->lvalPtr($refArg);
+                $ptr = $this->lvalPtr($refArg, false, 3);
             }
         }
         $rest = $e->args;
@@ -4752,7 +4902,7 @@ final class CodeGen
                 $r = $refs[$i];
                 // a property or a static property becomes a reference (a typed property keeps checking the writes)
                 $final[] = ($r instanceof A\PropFetch && !$r->nullsafe) || $r instanceof A\StaticPropFetch || ($gen && $r instanceof A\Index)
-                    ? $this->refSourcePtr($r, $r) : $this->lvalPtr($r);
+                    ? $this->refSourcePtr($r, $r) : $this->lvalPtr($r, false, 3);
             } elseif (isset($cvals[$i])) {
                 $final[] = $cvals[$i];
             } elseif ($p->byRef) {
@@ -4804,6 +4954,16 @@ final class CodeGen
         // capture values from the outer scope (as of closure creation)
         if (in_array('this', $captures, true)) {
             $this->error('Cannot use $this as lexical variable', $c);
+        }
+        $seenUses = [];
+        foreach ($c->uses as $u) {
+            if (in_array($u->name, ['GLOBALS', '_SERVER', '_GET', '_POST', '_COOKIE', '_FILES', '_ENV', '_REQUEST', '_SESSION'], true)) {
+                $this->error('Cannot use auto-global as lexical variable', $c);
+            }
+            if (isset($seenUses[$u->name])) {
+                $this->error("Cannot use variable \$$u->name twice", $c);
+            }
+            $seenUses[$u->name] = true;
         }
         $byRefUses = [];
         foreach ($c->uses as $u) {
@@ -4876,6 +5036,11 @@ final class CodeGen
         $this->emitParamChecks($c->params, $errName, $c);
         $this->setReturnType($c->returnType, $errName, $c);
         $closureBody = $c->isArrow ? [new A\Return_($c->arrowExpr)] : $c->body;
+        if ($c->isArrow && $c->byRefReturn) {
+            $closureBody[0]->byRef = true; // fn&($x) => $x
+            $closureBody[0]->line = $c->arrowExpr->line ?: $c->line;
+            $closureBody[0]->fileIdx = $c->arrowExpr->fileIdx;
+        }
         if (!$this->lazyObjects && !self::containsYield($closureBody)) {
             // class-typed parameters the body never rebinds: property slots and calls bound at compile time, as in
             // methods, while the closure keeps the class scope it was compiled in
@@ -4919,7 +5084,11 @@ final class CodeGen
                 $this->emitLineDirective($c->arrowExpr->line ? $c->arrowExpr : $c);
             }
             $this->emit($this->stmtMark(self::loc($c->arrowExpr->fileIdx, $c->arrowExpr->line ?: $c->line)));
-            $this->emit('return ' . $this->checkReturn($this->copyExpr($c->arrowExpr), $c->arrowExpr) . ';');
+            if ($c->byRefReturn) {
+                $this->genReturn($closureBody[0]); // fn&($x) => $x: the storage of $x
+            } else {
+                $this->emit('return ' . $this->checkReturn($this->copyExpr($c->arrowExpr), $c->arrowExpr) . ';');
+            }
         } else {
             $locals = $this->bindFunctionScope($c->body, "closure$id", array_merge($paramNames, $captures));
             $this->inferTypes($c->params, $c->body, "closure$id", $captures);

@@ -12,6 +12,7 @@ require_once __DIR__ . '/Ast.php';
 require_once __DIR__ . '/Parser.php';
 require_once __DIR__ . '/NameResolver.php';
 require_once __DIR__ . '/Resolver.php';
+require_once __DIR__ . '/AttrLower.php';
 require_once __DIR__ . '/Compiler/Builtins.php';
 require_once __DIR__ . '/Compiler/AstExport.php';
 require_once __DIR__ . '/Compiler/ClassInfo.php';

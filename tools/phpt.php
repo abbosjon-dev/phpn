@@ -561,7 +561,7 @@ function runOne(string $file, array $opt): array
         foreach ($set as $k => $v) {
             $pre .= 'ini_set(' . var_export($k, true) . ', ' . var_export($v, true) . '); ';
         }
-        $phpnSrc = preg_match('/^<\?php\s/', $phpnSrc) ? preg_replace('/^<\?php\s/', "<?php $pre", $phpnSrc, 1) : "<?php $pre?>" . $phpnSrc;
+        $phpnSrc = preg_match('/^<\?php\s/', $phpnSrc) ? preg_replace('/^<\?php(\s)/', "<?php $pre\$1", $phpnSrc, 1) : "<?php $pre?>" . $phpnSrc;
     }
     $env = getenv();
     // as run-tests.php: tests that start PHP themselves (proc_open, shell_exec) run the reference PHP
