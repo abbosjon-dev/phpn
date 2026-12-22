@@ -68,11 +68,21 @@ struct PArr {
     uint32_t mask;  /* idx table size - 1 */
     bool packed;    /* keys 0..used-1: no idx, e[k] directly */
     bool refs;      /* some element may be a reference (val.t == T_REF to a PBox; in padding: size unchanged) */
+    bool small;     /* the block has room after the header for PHPN_ARR_SMALL entries and an 8-slot index (in
+                     * padding: size unchanged); e and idx point there until the array outgrows them */
     uint32_t pos;   /* internal pointer for current()/next()/reset()/end(): slot in e[] (in padding: size unchanged) */
     uint32_t *idx;  /* 0 = empty, otherwise entry index + 1 */
     PEntry *e;
     int64_t next_index;
 };
+
+/* a small array (capacity PHPN_ARR_SMALL) is one block: the header, its entries and, in hash mode, its index. One
+ * allocation instead of three, and a read of a key touches one block instead of three (the catalog rows and
+ * records programs keep are mostly such arrays) */
+#define PHPN_ARR_SMALL 4
+#define PHPN_ARR_SMALL_IDX 8
+static inline PEntry *phpn_arr_small_e(PArr *a) { return (PEntry *)(a + 1); }
+static inline uint32_t *phpn_arr_small_idx(PArr *a) { return (uint32_t *)(phpn_arr_small_e(a) + PHPN_ARR_SMALL); }
 
 typedef Value (*PCallFn)(PClosure *self, int argc, Value *argv);
 struct PClosure {
