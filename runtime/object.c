@@ -380,6 +380,12 @@ PClass *phpn_class_of_object(Value v) {
     phpn_throwf(&cls_TypeError, "Cannot use \"::class\" on %s", phpn_type_name(v));
 }
 
+Value phpn_object_class_name(Value v) {
+    v = phpn_deref(v);
+    if (v.t == T_CLOSURE) return phpn_str("Closure", 7);
+    return phpn_class_name(phpn_class_of_object(v));
+}
+
 PClass *phpn_class_of_value(Value v) {
     if (v.t == T_OBJECT) return v.o->cls;
     if (v.t == T_STRING) return phpn_class_lookup(v.s->data, v.len, true);

@@ -1524,6 +1524,7 @@ static Value class_const_fetch(Frame *f, Value n) {
         }
         if (cref.t != T_STRING) {
             Value v = ev(f, cref);
+            if (v.t == T_CLOSURE) return phpn_str("Closure", 7);
             if (v.t != T_OBJECT) err(&cls_TypeError, "Cannot use \"::class\" on %s", phpn_value_name(v));
             return phpn_str_cstr(v.o->cls->name);
         }

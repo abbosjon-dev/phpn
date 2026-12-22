@@ -377,6 +377,7 @@ bool phpn_callable_special(Value v, bool warn, PClass **cls, Value *this_, const
 PClass *phpn_class_of_value(Value v);
 /* $v::class: the class of an object, TypeError otherwise */
 PClass *phpn_class_of_object(Value v);
+Value phpn_object_class_name(Value v);
 Value phpn_clone(Value v);
 /* clone($obj, ['prop' => $value]) (PHP 8.5): the properties are assigned in the caller's scope after __clone() */
 Value phpn_clone_with(Value v, Value with, PClass *scope);

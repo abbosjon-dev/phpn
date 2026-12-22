@@ -1949,7 +1949,7 @@ trait ClassGen
         }
         $v = $this->expr($e->class);
         if ($isClass) {
-            return "phpn_class_name(phpn_class_of_object($v))"; // $obj::class
+            return "phpn_object_class_name($v)"; // $obj::class (a Closure value too)
         }
         return "phpn_class_const(phpn_class_of_value($v), " . $this->cStr($e->name) . ')';
     }
