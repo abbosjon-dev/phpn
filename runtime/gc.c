@@ -1001,8 +1001,8 @@ static size_t n_done;
 static char *amb_lo, *amb_hi;
 static bool amb_exact; /* [amb_lo, amb_hi) is exactly the frame of the function (or of the main scope): only the
                         * live words count */
-/* Windows x64, System V x86-64 and AArch64: the words of [amb_lo, amb_hi) where the function saved its caller's
- * callee-saved registers (live for the caller, see frame_top_above()) */
+/* Windows x64, System V x86-64 and AArch64 (ELF and Mach-O): the words of [amb_lo, amb_hi) where the function saved
+ * its caller's callee-saved registers (live for the caller, see frame_top_above()) */
 #define MAX_KEEP 32
 static uintptr_t keep_a[MAX_KEEP], keep_new[MAX_KEEP]; /* keep_new: what frame_top_above() found */
 static int n_keep, n_keep_new;
@@ -3362,19 +3362,38 @@ char *phpn_main_sp;
 
 char *phpn_main_top;
 
-/* System V x86-64 and AArch64 ELF (Linux, Android): where the frame of a PHP function ends and where its prologue saved
- * its caller's callee-saved registers, from the DWARF call frame information (.eh_frame) of the instruction that
- * called the check, as Windows reads its unwind information. _Unwind_Find_FDE() (libgcc, LLVM libunwind) finds the
- * function's FDE; the CIE's and the FDE's instructions are run up to that instruction (a small interpreter of the
- * rules that compilers emit: a CFA of the stack or frame pointer plus an offset, registers saved at an offset of
- * it). Anything else (an expression, a register saved in another register, no FDE: code built without unwind
- * tables) gives up: the frame is then scanned as it is (conservative). The result depends only on the instruction,
- * so it is cached by its address. */
-#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__) && (defined(__x86_64__) || defined(__aarch64__)) \
+/* System V x86-64 and AArch64 (Linux, Android, macOS, iOS): where the frame of a PHP function ends and where its
+ * prologue saved its caller's callee-saved registers, from the unwind information of the instruction that called the
+ * check, as Windows reads its own.
+ * - ELF (Linux, Android): _Unwind_Find_FDE() (libgcc, LLVM libunwind) finds the function's FDE in .eh_frame.
+ * - Mach-O (macOS, iOS): _dyld_find_unwind_sections() gives the image's __TEXT,__unwind_info (compact unwind) and
+ *   __TEXT,__eh_frame. The function's compact encoding either describes a frame-pointer frame, decoded directly
+ *   (cfi_compact(): what clang emits for most functions, with no FDE at all), or gives the offset of its FDE in
+ *   __eh_frame (DWARF mode); a function that the compact table does not cover is searched for in __eh_frame.
+ * An FDE's CIE and its instructions are run up to that instruction (a small interpreter of the rules that compilers
+ * emit: a CFA of the stack or frame pointer plus an offset, registers saved at an offset of it). Anything else (an
+ * expression, a register saved in another register, a frameless compact encoding, no unwind information: code built
+ * without unwind tables) gives up: the frame is then scanned as it is (conservative). The result depends only on the
+ * instruction, so it is cached by its address. */
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__) && (defined(__x86_64__) || defined(__aarch64__)) \
     && !defined(PHPN_NO_CFI_FRAMES)
 #define PHPN_CFI_FRAMES 1
+#if defined(__APPLE__)
+/* _dyld_find_unwind_sections() of <mach-o/dyld.h> (libSystem, macOS 10.6, iOS 3), declared under another name so that
+ * no SDK header (nor a conflict with one) is involved */
+struct phpn_unwind_sections {
+    const void *mh; /* the image's mach_header: compact unwind function offsets are relative to it */
+    const void *dwarf_section;
+    uintptr_t dwarf_section_length;
+    const void *compact_unwind_section;
+    uintptr_t compact_unwind_section_length;
+};
+extern bool phpn_dyld_find_unwind_sections(void *addr, struct phpn_unwind_sections *info)
+    __asm__("__dyld_find_unwind_sections");
+#else
 struct dwarf_eh_bases { void *tbase, *dbase, *func; };
 extern const void *_Unwind_Find_FDE(const void *pc, struct dwarf_eh_bases *bases);
+#endif
 #if defined(__x86_64__)
 #define CFI_SP 7  /* DWARF register numbers: rsp, rbp */
 #define CFI_FP 6
@@ -3550,67 +3569,100 @@ static bool cfi_run(const uint8_t *p, const uint8_t *end, uintptr_t loc, uintptr
     return p <= end;
 }
 
-/* fill e for the call that returns to ip (the cached entry of ip) */
-static void cfi_lookup(CfiEntry *e, uintptr_t ip) {
-    e->ip = ip;
-    e->base = -1;
-    e->n = 0;
-    e->fp_slot = INT32_MIN;
-    struct dwarf_eh_bases bases;
-    uintptr_t pc = ip - 1; /* (in the call instruction: the return address may start another function's code) */
-    const uint8_t *fde = _Unwind_Find_FDE((const void *)pc, &bases);
-    if (!fde) return;
-    uint32_t len32;
-    memcpy(&len32, fde, 4);
-    if (len32 == 0 || len32 == 0xffffffffu) return; /* (64-bit DWARF: not emitted for .eh_frame) */
-    const uint8_t *fend = fde + 4 + len32, *p = fde + 4;
-    int32_t cie_off;
-    memcpy(&cie_off, p, 4);
-    const uint8_t *cie = p - cie_off;
-    p += 4;
+/* read a pointer of encoding enc (DW_EH_PE_*: absolute or relative to its own address); false: an encoding this
+ * does not know */
+static bool cfi_read_ptr(const uint8_t **p, const uint8_t *end, uint8_t enc, uintptr_t *v) {
+    const uint8_t *at = *p;
+    uint64_t u;
+    if (enc & 0x80) return false; /* (indirect, or omit) */
+    switch (enc & 0x0f) {
+    case 0x00: case 0x04: case 0x0c: if (end - at < 8) return false; memcpy(&u, at, 8); *p += 8; break;
+    case 0x03: { if (end - at < 4) return false; uint32_t x; memcpy(&x, at, 4); u = x; *p += 4; break; }
+    case 0x0b: { if (end - at < 4) return false; int32_t x; memcpy(&x, at, 4); u = (uint64_t)(int64_t)x; *p += 4; break; }
+    case 0x02: { if (end - at < 2) return false; uint16_t x; memcpy(&x, at, 2); u = x; *p += 2; break; }
+    case 0x0a: { if (end - at < 2) return false; int16_t x; memcpy(&x, at, 2); u = (uint64_t)(int64_t)x; *p += 2; break; }
+    case 0x01: u = cfi_uleb(p, end); break;
+    case 0x09: u = (uint64_t)cfi_sleb(p, end); break;
+    default: return false;
+    }
+    switch (enc & 0x70) {
+    case 0x00: break;
+    case 0x10: u += (uintptr_t)at; break; /* DW_EH_PE_pcrel */
+    default: return false;
+    }
+    *v = (uintptr_t)u;
+    return *p <= end;
+}
+
+/* a CIE: its alignment factors, the encoding of its FDEs' addresses and its initial instructions [ins, end) */
+typedef struct { const uint8_t *ins, *end; uint64_t code_al; int64_t data_al; uint8_t fde_enc; bool z; } CfiCie;
+static bool cfi_cie(const uint8_t *cie, CfiCie *ci) {
     uint32_t clen;
     memcpy(&clen, cie, 4);
-    if (clen == 0 || clen == 0xffffffffu) return;
+    if (clen == 0 || clen == 0xffffffffu) return false;
     const uint8_t *cend = cie + 4 + clen, *c = cie + 8;
     uint8_t ver = *c++;
-    if (ver != 1 && ver != 3 && ver != 4) return;
+    if (ver != 1 && ver != 3 && ver != 4) return false;
     const char *aug = (const char *)c;
     size_t alen = strnlen(aug, (size_t)(cend - c));
     c += alen + 1;
     if (ver == 4) c += 2; /* address size, segment selector size */
-    uint64_t code_al = cfi_uleb(&c, cend);
-    int64_t data_al = cfi_sleb(&c, cend);
+    ci->code_al = cfi_uleb(&c, cend);
+    ci->data_al = cfi_sleb(&c, cend);
     if (ver == 1) c++; else cfi_uleb(&c, cend); /* the return address register */
-    uint8_t fde_enc = 0; /* DW_EH_PE_absptr */
-    bool z = aug[0] == 'z';
-    if (z) {
+    ci->fde_enc = 0; /* DW_EH_PE_absptr */
+    ci->z = aug[0] == 'z';
+    if (ci->z) {
         uint64_t n = cfi_uleb(&c, cend);
         const uint8_t *a = c, *aend = c + n;
         for (size_t i = 1; i < alen && a < aend; i++) {
             switch (aug[i]) {
-            case 'R': fde_enc = *a++; break;
+            case 'R': ci->fde_enc = *a++; break;
             case 'L': a++; break;
-            case 'P': { uint8_t enc = *a++; if (!cfi_skip_ptr(&a, aend, enc & 0x7f)) return; break; }
+            case 'P': { uint8_t enc = *a++; if (!cfi_skip_ptr(&a, aend, enc & 0x7f)) return false; break; }
             case 'S': case 'B': case 'G': break;
             default: i = alen; break; /* (the length tells where the data ends) */
             }
         }
         c = aend;
     } else if (alen) {
-        return;
+        return false;
     }
-    if (c > cend) return;
-    /* the FDE: its start (bases.func), its length, the augmentation data, the instructions */
-    if (!cfi_skip_ptr(&p, fend, fde_enc) || !cfi_skip_ptr(&p, fend, fde_enc & 0x0f)) return;
-    if (z) { uint64_t n = cfi_uleb(&p, fend); p += n; }
+    ci->ins = c;
+    ci->end = cend;
+    return c <= cend;
+}
+
+/* fill e from the FDE at fde for the instruction pc; start: its function's first instruction (0: the FDE's own, which
+ * must cover pc) */
+static void cfi_fde(CfiEntry *e, const uint8_t *fde, uintptr_t start, uintptr_t pc) {
+    uint32_t len32;
+    memcpy(&len32, fde, 4);
+    if (len32 == 0 || len32 == 0xffffffffu) return; /* (64-bit DWARF: not emitted for .eh_frame) */
+    const uint8_t *fend = fde + 4 + len32, *p = fde + 4;
+    int32_t cie_off;
+    memcpy(&cie_off, p, 4);
+    if (cie_off == 0) return; /* (a CIE) */
+    const uint8_t *cie = p - cie_off;
+    p += 4;
+    CfiCie ci;
+    if (!cfi_cie(cie, &ci)) return;
+    /* the FDE: its start, its length, the augmentation data, the instructions */
+    if (start) {
+        if (!cfi_skip_ptr(&p, fend, ci.fde_enc) || !cfi_skip_ptr(&p, fend, ci.fde_enc & 0x0f)) return;
+    } else {
+        uintptr_t range;
+        if (!cfi_read_ptr(&p, fend, ci.fde_enc, &start) || !cfi_read_ptr(&p, fend, ci.fde_enc & 0x0f, &range)) return;
+        if (pc < start || pc - start >= range) return;
+    }
+    if (ci.z) { uint64_t n = cfi_uleb(&p, fend); p += n; }
     if (p > fend) return;
     static CfiRow init, row; /* (~1 KB on AArch64: not on the stack of the check) */
     memset(&init, 0, sizeof init);
     init.cfa_reg = -1;
-    uintptr_t start = (uintptr_t)bases.func;
-    if (!cfi_run(c, cend, start, (uintptr_t)-1, code_al, data_al, &init, NULL)) return;
+    if (!cfi_run(ci.ins, ci.end, start, (uintptr_t)-1, ci.code_al, ci.data_al, &init, NULL)) return;
     row = init;
-    if (!cfi_run(p, fend, start, pc, code_al, data_al, &row, &init)) return;
+    if (!cfi_run(p, fend, start, pc, ci.code_al, ci.data_al, &row, &init)) return;
     if (row.cfa_bad || (row.cfa_reg != CFI_SP && row.cfa_reg != CFI_FP) || row.cfa_off <= 0 || row.cfa_off > (1 << 30)) return;
     int n = 0;
     for (int r = 0; r < CFI_NREG; r++) {
@@ -3624,6 +3676,174 @@ static void cfi_lookup(CfiEntry *e, uintptr_t ip) {
     e->n = (uint8_t)n;
     e->off = (int32_t)row.cfa_off;
     e->base = row.cfa_reg == CFI_SP ? 0 : 1;
+}
+
+#if defined(__APPLE__)
+/* the FDE of the instruction pc in an __eh_frame section [s, s + n) (a linear search: its result is cached), NULL if
+ * none */
+static const uint8_t *cfi_scan(const uint8_t *s, size_t n, uintptr_t pc) {
+    const uint8_t *p = s, *end = s + n;
+    while (end - p >= 8) {
+        uint32_t len;
+        memcpy(&len, p, 4);
+        if (len == 0 || len == 0xffffffffu || (size_t)(end - p) - 4 < len) return NULL; /* (the end, 64-bit DWARF) */
+        const uint8_t *next = p + 4 + len;
+        int32_t id;
+        memcpy(&id, p + 4, 4);
+        if (id > 0 && id <= p + 4 - s) { /* an FDE (0: a CIE), whose CIE comes before it */
+            CfiCie ci;
+            const uint8_t *q = p + 8;
+            uintptr_t begin, range;
+            if (cfi_cie(p + 4 - id, &ci) && cfi_read_ptr(&q, next, ci.fde_enc, &begin)
+                && cfi_read_ptr(&q, next, ci.fde_enc & 0x0f, &range) && pc >= begin && pc - begin < range)
+                return p;
+        }
+        p = next;
+    }
+    return NULL;
+}
+
+static bool cu_u32(const uint8_t *s, size_t n, size_t at, uint32_t *v) {
+    if (at > n || n - at < 4) return false;
+    memcpy(v, s + at, 4);
+    return true;
+}
+static bool cu_u16(const uint8_t *s, size_t n, size_t at, uint16_t *v) {
+    if (at > n || n - at < 2) return false;
+    memcpy(v, s + at, 2);
+    return true;
+}
+
+/* the compact unwind encoding of the function that holds the image offset off, from an __unwind_info section [s,
+ * s + n) (<mach-o/compact_unwind_encoding.h>: a sorted first-level index of second-level pages, regular or
+ * compressed); 0: none */
+static uint32_t cu_find(const uint8_t *s, size_t n, uint32_t off) {
+    uint32_t ver, common_at, common_n, index_at, index_n, f;
+    if (!cu_u32(s, n, 0, &ver) || ver != 1 || !cu_u32(s, n, 4, &common_at) || !cu_u32(s, n, 8, &common_n)
+        || !cu_u32(s, n, 20, &index_at) || !cu_u32(s, n, 24, &index_n) || index_n < 2)
+        return 0;
+    /* the first level: the last entry at or before off (the last entry only marks where the code ends) */
+    size_t lo = 0, hi = index_n - 1;
+    if (!cu_u32(s, n, index_at, &f) || off < f) return 0;
+    if (!cu_u32(s, n, index_at + (size_t)hi * 12, &f) || off >= f) return 0;
+    while (hi - lo > 1) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (!cu_u32(s, n, index_at + mid * 12, &f)) return 0;
+        if (f <= off) lo = mid; else hi = mid;
+    }
+    uint32_t first, page, kind;
+    uint16_t ent_at, ent_n;
+    if (!cu_u32(s, n, index_at + lo * 12, &first) || !cu_u32(s, n, index_at + lo * 12 + 4, &page) || page == 0
+        || !cu_u32(s, n, page, &kind) || !cu_u16(s, n, (size_t)page + 4, &ent_at) || !cu_u16(s, n, (size_t)page + 6, &ent_n)
+        || ent_n == 0)
+        return 0;
+    size_t base = (size_t)page + ent_at;
+    if (kind == 2) { /* UNWIND_SECOND_LEVEL_REGULAR: {function offset, encoding} */
+        lo = 0, hi = ent_n;
+        while (hi - lo > 1) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (!cu_u32(s, n, base + mid * 8, &f)) return 0;
+            if (f <= off) lo = mid; else hi = mid;
+        }
+        uint32_t enc;
+        if (!cu_u32(s, n, base + lo * 8, &f) || f > off || !cu_u32(s, n, base + lo * 8 + 4, &enc)) return 0;
+        return enc;
+    }
+    if (kind == 3) { /* UNWIND_SECOND_LEVEL_COMPRESSED: an encoding index (8 bits) and a function offset (24 bits) */
+        uint16_t enc_at, enc_n;
+        if (!cu_u16(s, n, (size_t)page + 8, &enc_at) || !cu_u16(s, n, (size_t)page + 10, &enc_n)) return 0;
+        lo = 0, hi = ent_n;
+        while (hi - lo > 1) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (!cu_u32(s, n, base + mid * 4, &f)) return 0;
+            if (first + (f & 0xffffff) <= off) lo = mid; else hi = mid;
+        }
+        uint32_t enc;
+        if (!cu_u32(s, n, base + lo * 4, &f) || first + (f & 0xffffff) > off) return 0;
+        uint32_t idx = f >> 24;
+        if (idx < common_n) return cu_u32(s, n, common_at + (size_t)idx * 4, &enc) ? enc : 0;
+        idx -= common_n;
+        if (idx >= enc_n) return 0;
+        return cu_u32(s, n, (size_t)page + enc_at + (size_t)idx * 4, &enc) ? enc : 0;
+    }
+    return 0;
+}
+
+#if defined(__x86_64__)
+#define CU_MODE_DWARF 0x04000000u /* UNWIND_X86_64_MODE_DWARF */
+#else
+#define CU_MODE_DWARF 0x03000000u /* UNWIND_ARM64_MODE_DWARF */
+#endif
+/* fill e from a compact unwind encoding that describes a frame-pointer frame; false: another kind (frameless, DWARF,
+ * unknown bits: e is left as it was) */
+static bool cfi_compact(CfiEntry *e, uint32_t enc) {
+#if defined(__x86_64__)
+    /* UNWIND_X86_64_MODE_RBP_FRAME: push rbp; mov rbp, rsp; the CFA is rbp + 16. Up to five callee-saved registers
+     * (3 bits each, 0: none) are saved in consecutive slots from rbp - 8 * offset (UNWIND_X86_64_RBP_FRAME_OFFSET) */
+    if ((enc & 0x0f000000u) != 0x01000000u || (enc & 0x00008000u)) return false;
+    int n = 0;
+    e->saved[n++] = -8;  /* the return address */
+    e->saved[n++] = -16; /* the caller's rbp */
+    int off = (int)(enc >> 16 & 0xff);
+    uint32_t regs = enc & 0x7fff;
+    for (int i = 0; i < 5; i++, regs >>= 3)
+        if (regs & 7) e->saved[n++] = -16 - 8 * off + 8 * i;
+#else
+    /* UNWIND_ARM64_MODE_FRAME: x29 points to the frame record {x29, x30}; the CFA is x29 + 16. The register pairs
+     * that the bits name (x19/x20 ... x27/x28, then d8/d9 ... d14/d15, 8 bytes each) are saved right below it */
+    if ((enc & 0x0f000000u) != 0x04000000u || (enc & 0x00fff0e0u)) return false;
+    int n = 0, at = -16;
+    e->saved[n++] = -8;  /* x30 */
+    e->saved[n++] = -16; /* the caller's x29 */
+    for (int b = 0; b < 12; b++) {
+        if (!(enc & (1u << b))) continue;
+        e->saved[n++] = at -= 8;
+        e->saved[n++] = at -= 8;
+    }
+#endif
+    e->fp_slot = -16;
+    e->n = (uint8_t)n;
+    e->off = 16;
+    e->base = 1;
+    return true;
+}
+
+/* fill e for the instruction pc from the unwind sections of a Mach-O image (mh: its header) */
+static void cfi_macho(CfiEntry *e, uintptr_t pc, const void *mh, const uint8_t *eh, size_t eh_n, const uint8_t *cu,
+                      size_t cu_n) {
+    uint32_t enc = cu && pc >= (uintptr_t)mh && pc - (uintptr_t)mh < 0xffffffffu
+                       ? cu_find(cu, cu_n, (uint32_t)(pc - (uintptr_t)mh)) : 0;
+    if ((enc & 0x0f000000u) == CU_MODE_DWARF) {
+        uint32_t at = enc & 0xffffff;
+        if (eh && at < eh_n && eh_n - at >= 8) cfi_fde(e, eh + at, 0, pc);
+        return;
+    }
+    if (enc & 0x0f000000u) {
+        cfi_compact(e, enc);
+        return;
+    }
+    const uint8_t *fde = eh ? cfi_scan(eh, eh_n, pc) : NULL;
+    if (fde) cfi_fde(e, fde, 0, pc);
+}
+#endif
+
+/* fill e for the call that returns to ip (the cached entry of ip) */
+static void cfi_lookup(CfiEntry *e, uintptr_t ip) {
+    e->ip = ip;
+    e->base = -1;
+    e->n = 0;
+    e->fp_slot = INT32_MIN;
+    uintptr_t pc = ip - 1; /* (in the call instruction: the return address may start another function's code) */
+#if defined(__APPLE__)
+    struct phpn_unwind_sections us;
+    if (!phpn_dyld_find_unwind_sections((void *)pc, &us)) return;
+    cfi_macho(e, pc, us.mh, us.dwarf_section, us.dwarf_section_length, us.compact_unwind_section,
+              us.compact_unwind_section_length);
+#else
+    struct dwarf_eh_bases bases;
+    const uint8_t *fde = _Unwind_Find_FDE((const void *)pc, &bases);
+    if (fde) cfi_fde(e, fde, (uintptr_t)bases.func, pc);
+#endif
 }
 
 /* the PHP function that called the check: the return address into it, its stack pointer and its frame pointer at the
@@ -3675,10 +3895,12 @@ typedef struct { char dummy; } CallSite;
  *   the check makes it save all of them): keep_new.
  * - A function on WebAssembly: up to its caller's frame (when that is on the same stack, else the top of the
  *   stack), which may include the runtime's frames when the runtime called it: fuzzy.
- * - A function on System V x86-64 or AArch64 (Linux, Android): exactly its frame, found with the DWARF call frame
- *   information (cfi_frame()), except the words where its prologue saved the caller's callee-saved registers (all
- *   of them, as on Windows): keep_new. cs: where the check was called from.
- * - Other native code (macOS, 32-bit, code without unwind tables): none, the frame is scanned as it is. */
+ * - A function on System V x86-64 or AArch64 (Linux, Android, macOS, iOS): exactly its frame, found with the DWARF
+ *   call frame information or, on Mach-O, the compact unwind encoding (cfi_frame()), except the words where its
+ *   prologue saved the caller's callee-saved registers (all of them, as on Windows): keep_new. cs: where the check
+ *   was called from.
+ * - Other native code (32-bit, code without unwind tables, a frame cfi_frame() cannot place): none, the frame is
+ *   scanned as it is. */
 static char *frame_top_above(char *sp, bool *exact, const CallSite *cs) {
     (void)cs;
     n_keep_new = 0;
