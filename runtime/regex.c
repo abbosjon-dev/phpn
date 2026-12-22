@@ -350,6 +350,8 @@ static Regex *compile_(Value pat, const char *fn) {
         case 'D': opts |= PCRE2_DOLLAR_ENDONLY; break;
         case 'A': opts |= PCRE2_ANCHORED; break;
         case 'n': opts |= PCRE2_NO_AUTO_CAPTURE; break;
+        case 'J': opts |= PCRE2_DUPNAMES; break;
+        case 'S': case 'X': break; /* no effect with PCRE2, as in PHP */
         case '\n': case '\r': case ' ': break;
         default: phpn_warn("%s(): Unknown modifier '%c'", fn, p[k]); return NULL;
         }
@@ -481,7 +483,12 @@ static Value match_array(Regex *re, Value subj, Match *m, int64_t flags) {
     }
     for (uint32_t g = 0; g <= last; g++) {
         Value v = group_val(subj, m, g, flags);
-        if (re->names[g]) phpn_arr_set(arr.a, name_key(re, g), v);
+        /* as PHP: with duplicate names (J), an unmatched group does not replace the value of a matched one */
+        if (re->names[g]) {
+            bool unset = m->ov[2 * g] == PCRE2_UNSET || (int)g >= m->rc;
+            Value k = name_key(re, g);
+            if (!unset || !phpn_arr_lookup(arr.a, k)) phpn_arr_set(arr.a, k, v);
+        }
         if (arr.a->packed) phpn_arr_push(arr.a, phpn_copy(v)); /* no named groups so far: keys 0, 1, 2... */
         else phpn_arr_set(arr.a, phpn_int(g), phpn_copy(v));
     }

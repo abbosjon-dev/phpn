@@ -1,0 +1,149 @@
+GB18030: [9d68d7d62061626320d6d0cec420a2e3a3a082359037843182368135f437209534b0318139ef3120a4ab8139a7328139bd318139a73281308a338130bc368130ba338130b939208140815620a2e3]
+  back: 漢字 abc 中文 €龴︐ḿ 𠮟㐂 か゚ㇷ゚æ̀˩˥ 丂乂 € check: true len: 32
+  cut 0,9: [9d68d7d62061626320]
+  cut 1,12: [9d68d7d62061626320d6d0]
+  cut 4,20: [2061626320d6d0cec420a2e3a3a082359037]
+  cut 7,5: [6320d6d0]
+  split: 9d68d7d620 616263 20d6d0cec4 20a2e3a3a0 82359037843182368135f437 209534b0318139ef31
+  long: [619439fc3662e3329a3581308a33]
+  ord: 19970 chr: [8140]
+GB18030-2022: [9d68d7d62061626320d6d0cec420a2e3a3a0fe59a6d9a8bc209534b0318139ef3120a4ab8139a7328139bd318139a73281308a338130bc368130ba338130b939208140815620a2e3]
+  back: 漢字 abc 中文 €龴︐ḿ 𠮟㐂 か゚ㇷ゚æ̀˩˥ 丂乂 € check: true len: 32
+  cut 0,9: [9d68d7d62061626320]
+  cut 1,12: [9d68d7d62061626320d6d0]
+  cut 4,20: [2061626320d6d0cec420a2e3a3a0fe59a6d9a8bc]
+  cut 7,5: [6320d6d0]
+  split: 9d68d7d620 616263 20d6d0cec4 20a2e3a3a0 fe59a6d9a8bc 209534b0318139ef31
+  long: [619439fc3662e3329a3581308a33]
+  ord: 19970 chr: [8140]
+EUC-TW: [e9c7c7f32061626320c4e3c5c6203f3f3f3f3f203f3f203f3f3f3f3f3f3f3f203f8ea2a1a1203f]
+  back: 漢字 abc 中文 ????? ?? ???????? ?乂 ? check: true len: 32
+  cut 0,9: [e9c7c7f32061626320]
+  cut 1,12: [e9c7c7f32061626320c4e3]
+  cut 4,20: [2061626320c4e3c5c6203f3f3f3f3f203f3f203f]
+  cut 7,5: [6320c4e3]
+  split: e9c7c7f320 616263 20c4e3c5c6 203f3f 3f3f3f 203f3f
+  long: [61552b314636303062552b313046464646552b4536]
+  ord: 85 chr: []
+EUC-JP-2004: [b4c1bbfa2061626320c3e6cab820a9a13f3f3fa8f320cfd4aea320a4f7a6f8abc4abe5208fa1a2d0a920a9a1]
+  back: 漢字 abc 中文 €???ḿ 𠮟㐂 か゚ㇷ゚æ̀˩˥ 丂乂 € check: true len: 32
+  cut 0,9: [b4c1bbfa2061626320]
+  cut 1,12: [b4c1bbfa2061626320c3e6]
+  cut 4,20: [2061626320c3e6cab820a9a13f3f3fa8f320cfd4]
+  cut 7,5: [6320c3e6]
+  split: b4c1bbfa20 616263 20c3e6cab8 20a9a13f 3f3fa8f3 20cfd4aea3
+  long: [61552b314636303062552b313046464646a9dc]
+  ord: 19970 chr: [8fa1a2]
+SJIS-2004: [8abf8e9a2061626320928695b62085403f3f3f84f120987387a12082f583f68663868520f04198a7208540]
+  back: 漢字 abc 中文 €???ḿ 𠮟㐂 か゚ㇷ゚æ̀˩˥ 丂乂 € check: true len: 32
+  cut 0,9: [8abf8e9a2061626320]
+  cut 1,12: [8abf8e9a20616263209286]
+  cut 4,20: [2061626320928695b62085403f3f3f84f1209873]
+  cut 7,5: [63209286]
+  split: 8abf8e9a20 616263 20928695b6 2085403f 3f3f84f1 20987387a1
+  long: [61552b314636303062552b313046464646857b]
+  ord: 19970 chr: [f041]
+ISO-2022-JP-2004: [1b24285134413b7a1b284220616263201b24285143664a381b2842201b24285129211b28423f3f3f1b24285128731b2842201b2428514f542e231b2842201b242851247726782b442b651b2842201b24285021221b24285150291b2842201b24285129211b2842]
+  back: 漢字 abc 中文 €???ḿ 𠮟㐂 か゚ㇷ゚æ̀˩˥ 丂乂 € check: true len: 32
+  cut 0,9: [1b24285134411b2842]
+  cut 1,12: [1b24285134413b7a1b284220]
+  cut 4,20: [1b24285134413b7a1b28422061626320]
+  cut 7,5: []
+  split: 1b24285134413b7a1b284220 616263 201b24285143664a381b2842 201b24285129211b28423f 3f3f1b24285128731b2842 201b2428514f542e231b2842
+  long: [61552b314636303062552b3130464646461b242851295c1b2842]
+  ord:   mb_ord() does not support the "ISO-2022-JP-2004" encoding
+GB 81308130 => 00000080 / 00000080
+GB 8135f437 => 00001e3f / 0000e7c7
+GB 8431a439 => 0000ffff / 0000ffff
+GB 8431a530 => 0000003f / 0000003f
+GB 90308130 => 00010000 / 00010000
+GB e3329a35 => 0010ffff / 0010ffff
+GB e3329a36 => 0000003f / 0000003f
+GB 82358f33 => 00009fa6 / 00009fa6
+GB 84318236 => 0000fe10 / 0000e78d
+GB fe59 => 0000e81e / 00009fb4
+GB a6d9 => 0000e78d / 0000fe10
+GB a8bc => 0000e7c7 / 00001e3f
+GB18030 80 => 0025 errors 1 check false
+GB18030 ff => 0025 errors 1 check false
+GB18030 81 => 0025 errors 1 check false
+GB18030 8130 => 0025 errors 1 check false
+GB18030 813081 => 0025 errors 1 check false
+GB18030 8130ff30 => 00250030 errors 1 check false
+GB18030 8130812f => 0025 errors 1 check false
+GB18030 85308130 => 00250025 errors 2 check false
+GB18030 84328130 => 0025 errors 1 check false
+GB18030 e4308130 => 00250025 errors 2 check false
+GB18030 a17f => 0025 errors 1 check false
+GB18030 a120 => 0025 errors 1 check false
+EUC-TW 80 => 0025 errors 1 check false
+EUC-TW 8e20 => 0025 errors 1 check false
+EUC-TW 8ea120 => 0025 errors 1 check false
+EUC-TW 8ea1a120 => 0025 errors 1 check false
+EUC-TW 8ea2a320 => 0025 errors 1 check false
+EUC-TW 8f => 0025 errors 1 check false
+EUC-TW a150 => 0025 errors 1 check false
+EUC-TW fdcc => 0025 errors 1 check false
+EUC-TW 8ea3a1a1 => 00253000 errors 1 check false
+EUC-TW c3a1 => 00250025 errors 2 check false
+EUC-TW a1 => 0025 errors 1 check false
+EUC-JP-2004 8ee0 => 0025 errors 1 check false
+EUC-JP-2004 8fa2a1 => 00250025 errors 2 check false
+EUC-JP-2004 8fa1a1 => d840dc89 errors 0 check true
+EUC-JP-2004 8fa1 => 0025 errors 1 check false
+EUC-JP-2004 a1 => 0025 errors 1 check false
+EUC-JP-2004 a141 => 0025 errors 1 check false
+EUC-JP-2004 80 => 0025 errors 1 check false
+EUC-JP-2004 a4f7 => 304b309a errors 0 check true
+SJIS-2004 80 => 0025 errors 1 check false
+SJIS-2004 a040 => 00250040 errors 1 check false
+SJIS-2004 fd40 => 00250040 errors 1 check false
+SJIS-2004 8120 => 0025 errors 1 check false
+SJIS-2004 81 => 0025 errors 1 check false
+SJIS-2004 f040 => d840dc89 errors 0 check true
+SJIS-2004 82f5 => 304b309a errors 0 check true
+SJIS-2004 5c7e => 00a5203e errors 0 check true
+ISO-2022-JP-2004 1b2428512477 => 304b309a errors 0 check true
+ISO-2022-JP-2004 1b2428502121 => d840dc89 errors 0 check true
+ISO-2022-JP-2004 1b2428502221 => 0025 errors 1 check false
+ISO-2022-JP-2004 1b24285121 => 0025 errors 1 check false
+ISO-2022-JP-2004 1b28 => 0025 errors 1 check false
+ISO-2022-JP-2004 1b2428 => 0025 errors 1 check false
+ISO-2022-JP-2004 1b5a => 0025 errors 1 check false
+ISO-2022-JP-2004 1b244230211b2842 => 4e9c errors 0 check true
+ISO-2022-JP-2004 80 => 0025 errors 1 check false
+ISO-2022-JP-2004 1b242858 => 0025 errors 1 check false
+EUC-JP-2004 e3818be3829a => a4f7
+EUC-JP-2004 e3818b => a4ab
+EUC-JP-2004 e3818b41 => a4ab41
+EUC-JP-2004 c994cc81 => abc9
+EUC-JP-2004 c994cc80 => abc8
+EUC-JP-2004 cba9cba5 => abe5
+EUC-JP-2004 cba5cba9 => abe6
+EUC-JP-2004 e387b7e3829a78 => a6f878
+SJIS-2004 e3818be3829a => 82f5
+SJIS-2004 e3818b => 82a9
+SJIS-2004 e3818b41 => 82a941
+SJIS-2004 c994cc81 => 8668
+SJIS-2004 c994cc80 => 8667
+SJIS-2004 cba9cba5 => 8685
+SJIS-2004 cba5cba9 => 8686
+SJIS-2004 e387b7e3829a78 => 83f678
+ISO-2022-JP-2004 e3818be3829a => 1b24285124771b2842
+ISO-2022-JP-2004 e3818b => 1b242851242b1b2842
+ISO-2022-JP-2004 e3818b41 => 1b242851242b1b284241
+ISO-2022-JP-2004 c994cc81 => 1b2428512b491b2842
+ISO-2022-JP-2004 c994cc80 => 1b2428512b481b2842
+ISO-2022-JP-2004 cba9cba5 => 1b2428512b651b2842
+ISO-2022-JP-2004 cba5cba9 => 1b2428512b661b2842
+ISO-2022-JP-2004 e387b7e3829a78 => 1b24285126781b284278
+GB18030 SJIS-2004
+array(3) {
+  [0]=>
+  string(6) "EUC_TW"
+  [1]=>
+  string(5) "eucTW"
+  [2]=>
+  string(8) "x-euc-tw"
+}
+string(9) "Shift_JIS"

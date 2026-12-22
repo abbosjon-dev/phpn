@@ -100,10 +100,17 @@ final class Driver
         // proc_open(), proc_close(), proc_get_status(), proc_terminate(), proc_nice(): lib/proc.php over runtime/mod_proc.c
         'stream_wrapper' => ['title' => 'user stream wrappers', 'detect' => '/\\b(stream_wrapper_register|stream_register_wrapper|stream_wrapper_unregister|stream_wrapper_restore|stream_get_wrappers)\\b/', 'lib' => ['lib/stream_wrapper.php']],
         'mbstring' => ['title' => 'mbstring regex, MIME and kana functions', 'detect' => '/\\b(mb_(e?regi?(_replace(_callback)?)?|ereg_match|ereg_search\\w*|regex_encoding|regex_set_options|split|convert_variables|encode_mimeheader|decode_mimeheader|convert_kana|language|http_input|http_output|parse_str|get_info|send_mail|output_handler))\\b/', 'lib' => ['lib/mbstring.php'], 'requires' => ['url']],
-        // the large tables of the rarer mbstring encodings (runtime/mod_mbext.c: JIS X 0213, CNS 11643, GB18030's
-        // four-byte codes, mobile emoji), linked when the source names one of them (or lists the encodings)
-        'mbstring_ext' => ['title' => 'mbstring tables of the rarer encodings', 'detect' => '/\\bmb_list_encodings\\b|\\bmb_encoding_aliases\\b|(?<![\\w-])(EUC[-_]?JP[-_]2004|SJIS[-_]?2004|Shift_JIS-2004|ISO-2022-JP-2004|SJIS-mac|MacJapanese|x-Mac-Japanese|SJIS-Mobile|SJIS-DOCOMO|SJIS-KDDI|SJIS-SOFTBANK|shift_jis-(imode|kddi|softbank)|x-sjis-emoji|UTF-?8-Mobile|UTF-?8-(DOCOMO|KDDI|SOFTBANK)|ISO-2022-JP-(MOBILE#)?KDDI|EUC[-_]?TW|x-euc-tw|GB18030|gb-18030)/i',
+        // the large tables of the rarer mbstring encodings, each linked when the source names one of its encodings (or
+        // lists the encodings): the mobile emoji (runtime/mod_mbext.c), CNS 11643 (EUC-TW, runtime/mod_mbcns.c),
+        // JIS X 0213 (runtime/mod_mbjis2004.c) and GB18030 (runtime/mod_mbgb18030.c)
+        'mbstring_ext' => ['title' => 'mbstring tables of the mobile encodings', 'detect' => '/\\bmb_list_encodings\\b|\\bmb_encoding_aliases\\b|(?<![\\w-])(SJIS-mac|MacJapanese|x-Mac-Japanese|SJIS-Mobile|SJIS-DOCOMO|SJIS-KDDI|SJIS-SOFTBANK|shift_jis-(imode|kddi|softbank)|x-sjis-emoji|UTF-?8-Mobile|UTF-?8-(DOCOMO|KDDI|SOFTBANK)|ISO-2022-JP-(MOBILE#)?KDDI)/i',
             'c' => ['mod_mbext.c']],
+        'mbstring_cns' => ['title' => 'mbstring tables of EUC-TW', 'detect' => '/\\bmb_list_encodings\\b|\\bmb_encoding_aliases\\b|(?<![\\w-])(EUC[-_]?TW|x-euc-tw)/i',
+            'c' => ['mod_mbcns.c']],
+        'mbstring_jis2004' => ['title' => 'mbstring tables of JIS X 0213', 'detect' => '/\\bmb_list_encodings\\b|\\bmb_encoding_aliases\\b|(?<![\\w-])(EUC[-_]?JP[-_]2004|SJIS[-_]?2004|Shift_JIS-2004|ISO-2022-JP-2004)/i',
+            'c' => ['mod_mbjis2004.c']],
+        'mbstring_gb18030' => ['title' => 'mbstring tables of GB18030', 'detect' => '/\\bmb_list_encodings\\b|\\bmb_encoding_aliases\\b|(?<![\\w-])(GB18030|gb-18030)/i',
+            'c' => ['mod_mbgb18030.c']],
         'proc' => ['title' => 'processes (proc_open)', 'detect' => '/\\bproc_(open|close|get_status|terminate|nice)\\b/', 'lib' => ['lib/proc.php'], 'c' => ['mod_proc.c']],
         // password_hash() / password_verify() (bcrypt; crypt() and hash_equals() are in the runtime)
         'password' => ['title' => 'password hashing', 'detect' => '/\\bpassword_(hash|verify|needs_rehash|get_info|algos)\\s*\\(/', 'lib' => ['lib/password.php']],

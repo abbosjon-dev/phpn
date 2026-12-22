@@ -155,16 +155,35 @@ ISO-2022-KR, HZ, UTF-7, UTF7-IMAP), the mobile emoji encodings and SJIS-mac's mu
 encode and check as PHP does; `mb_strcut` on a stateful encoding re-encodes the cut as PHP does;
 `mb_encode_mimeheader` folds lines as PHP does; `mb_detect_encoding` weighs code points as PHP does (with an
 approximation of PHP's table of rare code points); and `mb_convert_encoding` / `mb_convert_variables` warn about
-objects and other types. The whole directory went from 69.6% (224 pass, 98 fail) to 77.6% (250 pass, 72 fail). The
-remaining mbstring failures are mostly:
+objects and other types. The whole directory went from 69.6% (224 pass, 98 fail) to 77.6% (250 pass, 72 fail).
 
-- JIS X 0213 (EUC-JP-2004, SJIS-2004, ISO-2022-JP-2004), EUC-TW, GB18030's four-byte codes and GB18030-2022;
-- detection that depends on PHP's exact table of rare code points (`gh10192_utf7`);
-- `mb_strcut` on invalid input in a stateful encoding where PHP keeps a stray escape or NUL (three lines of
-  `mb_strcut.phpt`, and ISO-2022-KR with an unmapped KS X 1001 code);
-- the recursion warnings for arrays that contain themselves by reference (phpn does not build such arrays the way
-  PHP does), the `oom_*` tests (phpn has no `memory_limit`), the Oniguruma stack and retry limits, duplicate group
-  names, and the `mbstring.internal_encoding` ini deprecation.
+A third mbstring round added the last encodings: GB18030 (four-byte codes, the 2022 mapping of GB18030-2022),
+EUC-TW (CNS 11643 planes 1, 2 and 14) and JIS X 0213 (EUC-JP-2004, SJIS-2004, ISO-2022-JP-2004, with the code
+points that combine into one character). Their tables are generated from php-src's libmbfl headers
+(`tools/gen-mbstring.php --cjk`) into `runtime/mbdata_gb18030.h`, `mbdata_cns.h` and `mbdata_jis2004.h`; each is a
+module of its own, linked only when the program names the encoding (or lists the encodings), and the encoders invert
+the decode tables at run time instead of storing a second table. An exhaustive comparison with PHP 8.6 (every code
+point up to U+2FFFF, every two-byte input, the four-byte GB18030 ranges and the ISO-2022-JP-2004 escapes) gives
+identical output. The same round ported `mb_convert_kana`, `mb_decode_mimeheader` and the numeric entity functions
+from PHP, used PHP's exact table of rare code points in `mb_detect_encoding`, let UCS-4 and UCS-2 pass any value as
+PHP does, and fixed SJIS-win, UUENCODE, Turkish case mapping, the ArmSCII-8 encoder, `mb_ereg` duplicate group names
+and POSIX basic syntax, and the messages of type errors in `mb_*` functions (now reported as from a built-in
+function). The whole directory went from 77.6% (250 pass, 72 fail) to 88.8% (286 pass, 36 fail).
+
+Program size: hello world is unchanged (350,344 bytes); a program that calls `mb_convert_encoding` shrank from
+1,071,272 to 1,058,984 bytes (EUC-TW's table left the core tables; the rare code point table, about 5 KB, joined
+them). Naming an encoding adds about 16 KB for GB18030, 49 KB for EUC-TW and 25 KB for the JIS X 0213 family.
+
+The remaining mbstring failures are mostly:
+
+- the `oom_*` tests (phpn has no `memory_limit`; 19 tests) and the Oniguruma stack and retry limits (3 tests);
+- references: `mb_convert_variables` / `mb_convert_encoding` on arrays that hold references or contain themselves
+  (`bug26639`, `bug81011`, `gh16261`, `mb_check_encoding_array`, `mb_convert_encoding_array2`, `gh20836`);
+- ini handling (`mbstring.internal_encoding` deprecation, invalid encodings in `ini_set`), named arguments to
+  `mb_trim`, Oniguruma error messages and patterns PCRE rejects (`bug72710`, `bug78559`);
+- `mb_strcut` on invalid input in a stateful encoding where PHP keeps a stray escape or NUL.
+
+`iso8859_encodings.phpt` ran past the 10 s timeout on the loaded machine of the full run; it passes when run alone.
 
 ### Fifth round: compile-time checks of the Zend engine
 

@@ -113,13 +113,30 @@ final class __PhpnMbRe
     }
 
     /** the PCRE regex for an Oniguruma pattern (already in UTF-8), or null after the compile warning */
+    /** @var array<string, string> the options each pattern was last compiled with */
+    private static array $cacheKeys = [];
+
     public static function compile(string $fn, string $pattern, string $opt, string $syn): ?string
     {
         if (!self::valid($pattern)) {
             __warn_caller($fn . '(): Pattern is not valid under ' . self::$enc . ' encoding');
             return null;
         }
+        // PHP caches one compiled regex per pattern string: compiling it again with other options replaces it,
+        // and if it was the mb_ereg_search_*() regex, that one is gone (bug #72399)
+        $key = $opt . '/' . $syn . '/' . self::$enc;
+        $old = self::$cacheKeys[$pattern] ?? null;
+        if ($old !== $key) {
+            if ($old !== null && self::$searchRe !== null && self::$searchRe[1] === $pattern) {
+                self::$searchRe = null;
+                self::$searchRegs = null;
+            }
+            self::$cacheKeys[$pattern] = $key;
+        }
         $p = self::in($pattern);
+        if ($syn === 'b') {
+            $p = self::fromBasic($p);
+        }
         $out = '';
         $n = strlen($p);
         $named = (bool)preg_match('/\(\?(<[A-Za-z_]|P<|\')/', $p);
@@ -166,7 +183,8 @@ final class __PhpnMbRe
             }
             $out .= $c;
         }
-        $f = 'u';
+        // Oniguruma allows a group name more than once
+        $f = $named ? 'uJ' : 'u';
         if (str_contains($opt, 'i')) {
             $f .= 'i';
         }
@@ -185,6 +203,44 @@ final class __PhpnMbRe
             return null;
         }
         return $re;
+    }
+
+    /** POSIX basic syntax ('b'): \\( \\) \\{ \\} are the operators, ( ) { } + ? | are plain characters */
+    private static function fromBasic(string $p): string
+    {
+        $out = '';
+        $n = strlen($p);
+        $class = false;
+        for ($i = 0; $i < $n; $i++) {
+            $c = $p[$i];
+            if ($class) {
+                $out .= $c;
+                if ($c === ']') {
+                    $class = false;
+                }
+            } elseif ($c === '\\' && $i + 1 < $n) {
+                $d = $p[++$i];
+                $out .= strpbrk($d, '(){}') !== false ? $d : '\\' . $d;
+            } elseif (strpbrk($c, '(){}+?|') !== false) {
+                $out .= '\\' . $c;
+            } else {
+                if ($c === '[') {
+                    $class = true;
+                    if (($p[$i + 1] ?? '') === '^') {
+                        $out .= '[^';
+                        $i++;
+                        $c = '';
+                    }
+                    if (($p[$i + 1] ?? '') === ']') {
+                        $out .= ($c === '' ? '' : '[') . ']';
+                        $i++;
+                        continue;
+                    }
+                }
+                $out .= $c;
+            }
+        }
+        return $out;
     }
 
     private static function compileError(string $p): string
@@ -1012,55 +1068,195 @@ function __phpn_mime_q(string $s): string
 
 function mb_decode_mimeheader(string $string): string
 {
-    $internal = mb_internal_encoding();
-    $s = preg_replace('/\r?\n[ \t]+/', ' ', $string);
-    $out = '';
-    $pos = 0;
-    $lastEncoded = false;
-    while (preg_match('/=\?([^?\s]+)\?([BbQq])\?([^?\s]*)\?=/', $s, $m, PREG_OFFSET_CAPTURE, $pos)) {
-        $between = substr($s, $pos, $m[0][1] - $pos);
-        if (!($lastEncoded && trim($between, " \t") === '')) {
-            $out .= mb_convert_encoding($between, $internal, 'ASCII');
+    // ported from PHP's mb_mime_header_decode: the code points are collected, then encoded once in the
+    // internal encoding with '?' for what it cannot hold
+    $p = 0;
+    $e = strlen($string);
+    $space = false;
+    $cps = [];
+    while ($p < $e) {
+        $c = $string[$p];
+        if ($c === '=' && ($string[$p + 1] ?? '') === '?' && $e - $p >= 6) {
+            $q = strpos($string, '?', $p + 2);
+            if ($q !== false && $e - $q >= 3) {
+                $t = __mb_mime_word($string, $p, $e, $cps);
+                if ($t !== null) {
+                    $p = $t;
+                    $space = false;
+                    while ($p < $e && strpbrk($string[$p], "\n\r\t ") !== false) {
+                        $p++;
+                        $space = true;
+                    }
+                    continue;
+                }
+            }
         }
-        $cs = $m[1][0];
-        if (($p = strpos($cs, '*')) !== false) {
-            $cs = substr($cs, 0, $p);
+        if ($space) {
+            $cps[] = 0x20;
+            $space = false;
         }
-        $data = $m[3][0];
-        if (strtoupper($m[2][0]) === 'B') {
-            $raw = base64_decode($data);
-        } else {
-            $raw = preg_replace_callback('/=([0-9A-Fa-f]{2})/', fn($x) => chr(hexdec($x[1])), str_replace('_', ' ', $data));
+        if ($c !== "\n" && $c !== "\r") {
+            $end = $p + 1;
+            while ($end < $e && strpbrk($string[$end], "=\n\r") === false) {
+                $end++;
+            }
+            array_push($cps, ...__mb_cps(substr($string, $p, $end - $p), 'ASCII'));
+            $p = $end;
         }
-        if (__mb_enc($cs) !== false) {
-            $out .= mb_convert_encoding((string)$raw, $internal, $cs);
-        } else {
-            $out .= $m[0][0];
+        if ($p < $e && ($string[$p] === "\n" || $string[$p] === "\r")) {
+            do {
+                $p++;
+            } while ($p < $e && strpbrk($string[$p], "\n\r\t ") !== false);
+            if ($p < $e) {
+                $cps[] = 0x20;
+            }
         }
-        $pos = $m[0][1] + strlen($m[0][0]);
-        $lastEncoded = true;
     }
-    return $out . substr($s, $pos);
+    if ($cps === [] && mb_internal_encoding() === 'UUENCODE') {
+        // PHP flushes its UUENCODE writer even for no input: the header and an empty line's length byte
+        return "begin 0644 filename\n ";
+    }
+    $sub = mb_substitute_character();
+    mb_substitute_character(0x3F);
+    try {
+        return __mb_from_cps($cps, mb_internal_encoding());
+    } finally {
+        mb_substitute_character($sub);
+    }
+}
+
+/** one RFC 2047 encoded word at $p: its code points are appended, the offset after it is returned */
+function __mb_mime_word(string $s, int $p, int $e, array &$cps): ?int
+{
+    $st = $p + 2;
+    $ce = strpos($s, '?', $st);
+    if ($ce === false || $ce >= $e) {
+        return null;
+    }
+    $enc = $s[$ce + 1] ?? '';
+    $p = $ce + 2;
+    if ($p >= $e || $s[$p++] !== '?') {
+        return null;
+    }
+    $cs = substr($s, $st, $ce - $st);
+    if (str_contains($cs, "\0") || __mb_enc($cs) === false) {
+        return null;
+    }
+    $em = strpos($s, '?=', $p);
+    if ($em !== false && $em < $e) {
+        $e = $em;
+    } elseif ($p < $e && $s[$e - 1] === '?') {
+        $e--;
+    }
+    $buf = '';
+    if ($enc === 'Q' || $enc === 'q') {
+        while ($p < $e) {
+            $c = $s[$p++];
+            if ($c === '_') {
+                $buf .= ' ';
+                continue;
+            }
+            if ($c === '=' && $e - $p >= 2) {
+                $c2 = $s[$p++];
+                $c3 = $s[$p++];
+                if (ctype_xdigit($c2) && ctype_xdigit($c3)) {
+                    $buf .= chr(hexdec($c2 . $c3));
+                    continue;
+                }
+                if ($c2 === "\r") {
+                    if ($c3 !== "\n") {
+                        $p--;
+                    }
+                    continue;
+                }
+                if ($c2 === "\n") {
+                    $p--;
+                    continue;
+                }
+            }
+            $buf .= $c;
+        }
+    } elseif ($enc === 'B' || $enc === 'b') {
+        $bits = 0;
+        $cache = 0;
+        while ($p < $e) {
+            $c = $s[$p++];
+            if (strpbrk($c, "\r\n \t=") !== false) {
+                continue;
+            }
+            $d = strpos('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/', $c);
+            if ($d === false) {
+                $buf .= '?';
+                continue;
+            }
+            $bits += 6;
+            $cache = ($cache << 6) | $d;
+            if ($bits === 24) {
+                $buf .= chr($cache >> 16) . chr(($cache >> 8) & 0xFF) . chr($cache & 0xFF);
+                $bits = $cache = 0;
+            }
+        }
+        if ($bits === 18) {
+            $buf .= chr(($cache >> 10) & 0xFF) . chr(($cache >> 2) & 0xFF);
+        } elseif ($bits === 12) {
+            $buf .= chr(($cache >> 4) & 0xFF);
+        }
+    } else {
+        return null;
+    }
+    array_push($cps, ...__mb_cps($buf, $cs));
+    return $e + 2;
 }
 
 function mb_convert_kana(string $string, string $mode = 'KV', ?string $encoding = null): string
 {
+    // ported from PHP's mb_convert_kana and libmbfl's mb_convert_kana_codepoint; the flag bits follow
+    // translit_kana_jisx0201_jisx0208.h (bit i is the i-th letter of FLAGS, 'V' is the glue bit)
+    $opt = 0;
+    for ($i = 0, $n = strlen($mode); $i < $n; $i++) {
+        $c = $mode[$i];
+        if ($c === 'A') {
+            $opt |= 0x7;
+        } elseif ($c === 'a') {
+            $opt |= 0x700;
+        } else {
+            $k = strpos(__PhpnKana::FLAGS, $c);
+            if ($k === false) {
+                throw new ValueError('mb_convert_kana(): Argument #2 ($mode) contains invalid flag: \'' . $c . '\'');
+            }
+            $opt |= 1 << $k;
+        }
+    }
+    $bad = (($opt & 0xFF00) >> 8) & $opt;
+    if ($bad) {
+        for ($i = 0; ($bad & 1) === 0; $bad >>= 1, $i++);
+        $f1 = __PhpnKana::FLAGS[$i];
+        $f2 = __PhpnKana::FLAGS[$i + 8];
+        if (($f1 === 'R' || $f1 === 'N') && ($opt & 0x1)) {
+            $f1 = 'A';
+        }
+        if (($f2 === 'r' || $f2 === 'n') && ($opt & 0x100)) {
+            $f2 = 'a';
+        }
+        throw new ValueError("mb_convert_kana(): Argument #2 (\$mode) must not combine '$f1' and '$f2' flags");
+    }
+    if (($opt & 0x20) && ($opt & 0x10)) {
+        throw new ValueError("mb_convert_kana(): Argument #2 (\$mode) must not combine 'H' and 'K' flags");
+    }
+    foreach ([[0x2000, 'h'], [0x1000, 'k']] as [$bit, $f]) {
+        if ($opt & $bit) {
+            if ($opt & 0x80) {
+                throw new ValueError("mb_convert_kana(): Argument #2 (\$mode) must not combine '$f' and 'C' flags");
+            }
+            if ($opt & 0x8000) {
+                throw new ValueError("mb_convert_kana(): Argument #2 (\$mode) must not combine '$f' and 'c' flags");
+            }
+            break;
+        }
+    }
     $enc = $encoding ?? mb_internal_encoding();
     if (__mb_enc($enc) === false) {
         throw new ValueError('mb_convert_kana(): Argument #3 ($encoding) must be a valid encoding, "' . $enc . '" given');
-    }
-    $flags = [];
-    foreach (str_split($mode) as $c) {
-        if (!str_contains('rRnNaAsSkKhHcCvVM', $c)) {
-            throw new ValueError('mb_convert_kana(): Argument #2 ($mode) contains invalid flag: \'' . $c . '\'');
-        }
-        $flags[$c] = true;
-    }
-    $pairs = [['r', 'R'], ['n', 'N'], ['a', 'A'], ['s', 'S'], ['k', 'K'], ['h', 'H'], ['c', 'C'], ['k', 'h'], ['K', 'H']];
-    foreach ($pairs as [$a, $b]) {
-        if (isset($flags[$a], $flags[$b]) && !($a === 'k' && $b === 'h') && !($a === 'K' && $b === 'H')) {
-            throw new ValueError('mb_convert_kana(): Argument #2 ($mode) must not combine \'' . $a . '\' and \'' . $b . '\' flags');
-        }
     }
     $cps = __mb_cps(mb_convert_encoding($string, 'UTF-8', $enc), 'UTF-8');
     $out = [];
@@ -1071,112 +1267,147 @@ function mb_convert_kana(string $string, string $mode = 'KV', ?string $encoding 
             $out[] = $c;
             continue;
         }
-        $a = isset($flags['a']) || isset($flags['A']);
-        if ((isset($flags['A']) && $c >= 0x21 && $c <= 0x7E && $c !== 0x22 && $c !== 0x27 && $c !== 0x5C && $c !== 0x7E)
-            || (!$a && isset($flags['R']) && (($c >= 0x41 && $c <= 0x5A) || ($c >= 0x61 && $c <= 0x7A)))
-            || (!$a && isset($flags['N']) && $c >= 0x30 && $c <= 0x39)) {
-            $out[] = $c + 0xFEE0;
-            continue;
+        $consumed = false;
+        $second = 0;
+        $out[] = __PhpnKana::convert($c, $cps[$i + 1] ?? 0, $consumed, $second, $opt);
+        if ($second) {
+            $out[] = $second;
         }
-        if ((isset($flags['a']) && $c >= 0xFF01 && $c <= 0xFF5E && !in_array($c, [0xFF02, 0xFF07, 0xFF3C, 0xFF5E], true))
-            || (!isset($flags['a']) && isset($flags['r']) && (($c >= 0xFF21 && $c <= 0xFF3A) || ($c >= 0xFF41 && $c <= 0xFF5A)))
-            || (!isset($flags['a']) && isset($flags['n']) && $c >= 0xFF10 && $c <= 0xFF19)) {
-            $out[] = $c - 0xFEE0;
-            continue;
+        if ($consumed) {
+            $i++;
         }
-        if (isset($flags['S']) && $c === 0x20) {
-            $out[] = 0x3000;
-            continue;
-        }
-        if (isset($flags['s']) && $c === 0x3000) {
-            $out[] = 0x20;
-            continue;
-        }
-        if (isset($flags['c']) && $c >= 0x30A1 && $c <= 0x30F3) {
-            $out[] = $c - 0x60;
-            continue;
-        }
-        if (isset($flags['C']) && $c >= 0x3041 && $c <= 0x3093) {
-            $out[] = $c + 0x60;
-            continue;
-        }
-        if ((isset($flags['K']) || isset($flags['H'])) && $c >= 0xFF61 && $c <= 0xFF9F) {
-            $next = $cps[$i + 1] ?? 0;
-            $w = __PhpnKana::toWide($c, isset($flags['V']) ? $next : 0, isset($flags['H']) && !isset($flags['K']));
-            if ($w !== null) {
-                $out[] = $w[0];
-                $i += $w[1];
-                continue;
-            }
-        }
-        if ((isset($flags['k']) && $c >= 0x30A1 && $c <= 0x30FC) || (isset($flags['h']) && $c >= 0x3041 && $c <= 0x309C)
-            || ((isset($flags['k']) || isset($flags['h'])) && in_array($c, [0x3001, 0x3002, 0x300C, 0x300D, 0x30FB, 0x309B, 0x309C, 0x30FC], true))) {
-            $h = __PhpnKana::toHalf($c);
-            if ($h !== null) {
-                array_push($out, ...$h);
-                continue;
-            }
-        }
-        $out[] = $c;
     }
     return mb_convert_encoding(__mb_from_cps($out, 'UTF-8'), $enc, 'UTF-8');
 }
 
 final class __PhpnKana
 {
-    /** half-width katakana U+FF61..U+FF9F as full-width katakana */
-    private const WIDE = [0x3002, 0x300C, 0x300D, 0x3001, 0x30FB, 0x30F2, 0x30A1, 0x30A3, 0x30A5, 0x30A7, 0x30A9, 0x30E3,
-        0x30E5, 0x30E7, 0x30C3, 0x30FC, 0x30A2, 0x30A4, 0x30A6, 0x30A8, 0x30AA, 0x30AB, 0x30AD, 0x30AF, 0x30B1, 0x30B3,
-        0x30B5, 0x30B7, 0x30B9, 0x30BB, 0x30BD, 0x30BF, 0x30C1, 0x30C4, 0x30C6, 0x30C8, 0x30CA, 0x30CB, 0x30CC, 0x30CD,
-        0x30CE, 0x30CF, 0x30D2, 0x30D5, 0x30D8, 0x30DB, 0x30DE, 0x30DF, 0x30E0, 0x30E1, 0x30E2, 0x30E4, 0x30E6, 0x30E8,
-        0x30E9, 0x30EA, 0x30EB, 0x30EC, 0x30ED, 0x30EF, 0x30F3, 0x309B, 0x309C];
+    public const FLAGS = 'ARNSKHMCarnskhmcV';
 
-    /** @return array{0: int, 1: int}|null [full-width code point, extra code points consumed] */
-    public static function toWide(int $c, int $next, bool $hira): ?array
-    {
-        $w = self::WIDE[$c - 0xFF61];
-        $used = 0;
-        if ($next === 0xFF9E && (($w >= 0x30AB && $w <= 0x30C8 && ($w % 2 === 1 || $w >= 0x30C4) ) || ($w >= 0x30CF && $w <= 0x30DB) || $w === 0x30A6)) {
-            if ($w === 0x30A6) {
-                $w = 0x30F4;
-            } elseif ($w >= 0x30CF && $w <= 0x30DB) {
-                $w += 1;
-            } else {
-                $w += 1;
-            }
-            $used = 1;
-        } elseif ($next === 0xFF9F && $w >= 0x30CF && $w <= 0x30DB) {
-            $w += 2;
-            $used = 1;
-        }
-        if ($hira && $w >= 0x30A1 && $w <= 0x30F3) {
-            $w -= 0x60;
-        }
-        return [$w, $used];
-    }
+    /** low bytes of the full-width katakana / hiragana for U+FF60..U+FF9F (libmbfl's tables) */
+    private const H2KATA = [0x00, 0x02, 0x0C, 0x0D, 0x01, 0xFB, 0xF2, 0xA1, 0xA3, 0xA5, 0xA7, 0xA9, 0xE3, 0xE5, 0xE7, 0xC3,
+        0xFC, 0xA2, 0xA4, 0xA6, 0xA8, 0xAA, 0xAB, 0xAD, 0xAF, 0xB1, 0xB3, 0xB5, 0xB7, 0xB9, 0xBB, 0xBD, 0xBF, 0xC1, 0xC4,
+        0xC6, 0xC8, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF, 0xD2, 0xD5, 0xD8, 0xDB, 0xDE, 0xDF, 0xE0, 0xE1, 0xE2, 0xE4, 0xE6,
+        0xE8, 0xE9, 0xEA, 0xEB, 0xEC, 0xED, 0xEF, 0xF3, 0x9B, 0x9C];
+    private const H2HIRA = [0x00, 0x02, 0x0C, 0x0D, 0x01, 0xFB, 0x92, 0x41, 0x43, 0x45, 0x47, 0x49, 0x83, 0x85, 0x87, 0x63,
+        0xFC, 0x42, 0x44, 0x46, 0x48, 0x4A, 0x4B, 0x4D, 0x4F, 0x51, 0x53, 0x55, 0x57, 0x59, 0x5B, 0x5D, 0x5F, 0x61, 0x64,
+        0x66, 0x68, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x6F, 0x72, 0x75, 0x78, 0x7B, 0x7E, 0x7F, 0x80, 0x81, 0x82, 0x84, 0x86,
+        0x88, 0x89, 0x8A, 0x8B, 0x8C, 0x8D, 0x8F, 0x93, 0x9B, 0x9C];
+    /** half-width forms of U+30A1..U+30F4: low byte of the kana, low byte of the sound mark or 0 */
+    private const Z2HAN = [0x67, 0, 0x71, 0, 0x68, 0, 0x72, 0, 0x69, 0, 0x73, 0, 0x6A, 0, 0x74, 0, 0x6B, 0, 0x75, 0,
+        0x76, 0, 0x76, 0x9E, 0x77, 0, 0x77, 0x9E, 0x78, 0, 0x78, 0x9E, 0x79, 0, 0x79, 0x9E, 0x7A, 0, 0x7A, 0x9E,
+        0x7B, 0, 0x7B, 0x9E, 0x7C, 0, 0x7C, 0x9E, 0x7D, 0, 0x7D, 0x9E, 0x7E, 0, 0x7E, 0x9E, 0x7F, 0, 0x7F, 0x9E,
+        0x80, 0, 0x80, 0x9E, 0x81, 0, 0x81, 0x9E, 0x6F, 0, 0x82, 0, 0x82, 0x9E, 0x83, 0, 0x83, 0x9E, 0x84, 0,
+        0x84, 0x9E, 0x85, 0, 0x86, 0, 0x87, 0, 0x88, 0, 0x89, 0, 0x8A, 0, 0x8A, 0x9E, 0x8A, 0x9F, 0x8B, 0,
+        0x8B, 0x9E, 0x8B, 0x9F, 0x8C, 0, 0x8C, 0x9E, 0x8C, 0x9F, 0x8D, 0, 0x8D, 0x9E, 0x8D, 0x9F, 0x8E, 0,
+        0x8E, 0x9E, 0x8E, 0x9F, 0x8F, 0, 0x90, 0, 0x91, 0, 0x92, 0, 0x93, 0, 0x6C, 0, 0x94, 0, 0x6D, 0,
+        0x95, 0, 0x6E, 0, 0x96, 0, 0x97, 0, 0x98, 0, 0x99, 0, 0x9A, 0, 0x9B, 0, 0x9C, 0, 0x9C, 0,
+        0x72, 0, 0x74, 0, 0x66, 0, 0x9D, 0, 0x73, 0x9E];
+    private const Z2HAN_MARKS = [0x3001 => 0xFF64, 0x3002 => 0xFF61, 0x300C => 0xFF62, 0x300D => 0xFF63, 0x309B => 0xFF9E,
+        0x309C => 0xFF9F, 0x30FC => 0xFF70, 0x30FB => 0xFF65];
 
-    /** @return list<int>|null */
-    public static function toHalf(int $c): ?array
+    public static function convert(int $c, int $next, bool &$consumed, int &$second, int $mode): int
     {
-        if ($c >= 0x3041 && $c <= 0x3093) {
-            $c += 0x60;
+        if (($mode & 0x1) && $c >= 0x21 && $c <= 0x7D && $c !== 0x22 && $c !== 0x27 && $c !== 0x5C) {
+            return $c + 0xFEE0;
         }
-        $i = array_search($c, self::WIDE, true);
-        if ($i !== false) {
-            return [0xFF61 + $i];
+        if (($mode & 0x2) && (($c >= 0x41 && $c <= 0x5A) || ($c >= 0x61 && $c <= 0x7A))) {
+            return $c + 0xFEE0;
         }
-        foreach (self::WIDE as $k => $w) {
-            if ($w + 1 === $c && $w >= 0x30AB && $w <= 0x30DB) {
-                return [0xFF61 + $k, 0xFF9E];
+        if (($mode & 0x4) && $c >= 0x30 && $c <= 0x39) {
+            return $c + 0xFEE0;
+        }
+        if (($mode & 0x8) && $c === 0x20) {
+            return 0x3000;
+        }
+        if (($mode & 0x30) && $c >= 0xFF61 && $c <= 0xFF9F) {
+            $t = ($mode & 0x10) ? self::H2KATA : self::H2HIRA;
+            $k = $c - 0xFF60;
+            if (($mode & 0x10000) && $next >= 0xFF61 && $next <= 0xFF9F) {
+                if ($next === 0xFF9E && (($k >= 22 && $k <= 36) || ($k >= 42 && $k <= 46))) {
+                    $consumed = true;
+                    return 0x3001 + $t[$k];
+                }
+                if (($mode & 0x10) && $next === 0xFF9E && $k === 19) {
+                    $consumed = true;
+                    return 0x30F4;
+                }
+                if ($next === 0xFF9F && $k >= 42 && $k <= 46) {
+                    $consumed = true;
+                    return 0x3002 + $t[$k];
+                }
             }
-            if ($w + 2 === $c && $w >= 0x30CF && $w <= 0x30DB) {
-                return [0xFF61 + $k, 0xFF9F];
+            return 0x3000 + $t[$k];
+        }
+        if ($mode & 0x40) {
+            if ($c === 0x5C || $c === 0xA5) {
+                return 0xFFE5;
+            }
+            if ($c === 0x7E || $c === 0x203E) {
+                return 0xFFE3;
+            }
+            if ($c === 0x27) {
+                return 0x2019;
+            }
+            if ($c === 0x22) {
+                return 0x201D;
             }
         }
-        if ($c === 0x30F4) {
-            return [0xFF73, 0xFF9E];
+        if ($mode & 0xF00) {
+            if (($mode & 0x100) && $c >= 0xFF01 && $c <= 0xFF5D && $c !== 0xFF02 && $c !== 0xFF07 && $c !== 0xFF3C) {
+                return $c - 0xFEE0;
+            }
+            if (($mode & 0x200) && (($c >= 0xFF21 && $c <= 0xFF3A) || ($c >= 0xFF41 && $c <= 0xFF5A))) {
+                return $c - 0xFEE0;
+            }
+            if (($mode & 0x400) && $c >= 0xFF10 && $c <= 0xFF19) {
+                return $c - 0xFEE0;
+            }
+            if (($mode & 0x800) && $c === 0x3000) {
+                return 0x20;
+            }
+            if (($mode & 0x100) && $c === 0x2212) {
+                return 0x2D;
+            }
         }
-        return null;
+        if ($mode & 0x3000) {
+            $k = -1;
+            if (($mode & 0x1000) && $c >= 0x30A1 && $c <= 0x30F4) {
+                $k = $c - 0x30A1;
+            } elseif (($mode & 0x2000) && $c >= 0x3041 && $c <= 0x3093) {
+                $k = $c - 0x3041;
+            }
+            if ($k >= 0) {
+                if (self::Z2HAN[2 * $k + 1]) {
+                    $second = 0xFF00 + self::Z2HAN[2 * $k + 1];
+                }
+                return 0xFF00 + self::Z2HAN[2 * $k];
+            }
+            if (isset(self::Z2HAN_MARKS[$c])) {
+                return self::Z2HAN_MARKS[$c];
+            }
+        }
+        if (($mode & 0x80) && (($c >= 0x3041 && $c <= 0x3093) || $c === 0x309D || $c === 0x309E)) {
+            return $c + 0x60;
+        }
+        if (($mode & 0x8000) && (($c >= 0x30A1 && $c <= 0x30F3) || $c === 0x30FD || $c === 0x30FE)) {
+            return $c - 0x60;
+        }
+        if ($mode & 0x4000) {
+            if ($c === 0xFFE5 || $c === 0xFF3C) {
+                return 0x5C;
+            }
+            if ($c === 0xFFE3 || $c === 0x203E) {
+                return 0x7E;
+            }
+            if ($c === 0x2018 || $c === 0x2019) {
+                return 0x27;
+            }
+            if ($c === 0x201C || $c === 0x201D) {
+                return 0x22;
+            }
+        }
+        return $c;
     }
 }
 

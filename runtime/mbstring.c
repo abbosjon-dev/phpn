@@ -38,19 +38,22 @@ typedef struct {
 #include "mbdata.h"
 #include "mbext.h"
 
-/* the default when runtime/mod_mbext.c is not linked */
+/* the defaults when runtime/mod_mbext.c, mod_mbcns.c, mod_mbjis2004.c or mod_mbgb18030.c is not linked */
 __attribute__((weak)) const MbExt *phpn_mb_ext(void) { return NULL; }
+__attribute__((weak)) const MbCns *phpn_mb_cns(void) { return NULL; }
+__attribute__((weak)) const MbJx *phpn_mb_jx(void) { return NULL; }
+__attribute__((weak)) const MbGb *phpn_mb_gb(void) { return NULL; }
 
 #define MB_BAD 0xFFFFFFFFu
 
 enum {
     K_UTF8, K_ASCII, K_7BIT, K_8BIT, K_UCS4, K_UCS4BE, K_UCS4LE, K_UCS2, K_UCS2BE, K_UCS2LE, K_UTF32, K_UTF32BE,
     K_UTF32LE, K_UTF16, K_UTF16BE, K_UTF16LE, K_UTF7, K_UTF7IMAP, K_BASE64, K_UUENCODE, K_HTML, K_QPRINT, K_SB, K_DB,
-    K_JIS, K_2022JP, K_2022KR, K_HZ, K_GB18030, K_JV
+    K_JIS, K_2022JP, K_2022KR, K_HZ, K_GB18030, K_JV, K_EUCTW, K_EUCJP2004, K_SJIS2004, K_2022JP2004
 };
 
 typedef struct { int kind; int tab; int flags; int mob; } MbKind;  /* mob: mobile emoji (mb_ext->mobile), -1 none */
-enum { F_EUC3 = 1, F_JIS_KANA = 2, F_JIS_0212 = 4, F_CP5022X = 8, F_DEPRECATED = 16, F_NOWCHAR = 32, F_MACJP = 64 };
+enum { F_EUC3 = 1, F_JIS_KANA = 2, F_JIS_0212 = 4, F_CP5022X = 8, F_DEPRECATED = 16, F_NOWCHAR = 32, F_MACJP = 64, F_SJISWIN = 128 };
 
 static MbKind mb_kinds[MB_N_NAMES];
 static bool mb_ready;
@@ -74,8 +77,9 @@ static void mb_init(void) {
             {"UCS-2", K_UCS2, 0}, {"UCS-2BE", K_UCS2BE, 0}, {"UCS-2LE", K_UCS2LE, 0}, {"UTF-32", K_UTF32, 0},
             {"UTF-32BE", K_UTF32BE, 0}, {"UTF-32LE", K_UTF32LE, 0}, {"UTF-16", K_UTF16, 0}, {"UTF-16BE", K_UTF16BE, 0},
             {"UTF-16LE", K_UTF16LE, 0}, {"UTF-8", K_UTF8, 0}, {"UTF-7", K_UTF7, 0}, {"UTF7-IMAP", K_UTF7IMAP, 0},
-            {"ASCII", K_ASCII, 0}, {"ISO-2022-JP-2004", K_2022JP, 0},
-            {"ISO-2022-KR", K_2022KR, 0}, {"HZ", K_HZ, 0}, {"GB18030", K_GB18030, 0}, {"GB18030-2022", K_GB18030, 0},
+            {"ASCII", K_ASCII, 0}, {"ISO-2022-JP-2004", K_2022JP2004, 0},
+            {"ISO-2022-KR", K_2022KR, 0}, {"HZ", K_HZ, 0}, {"GB18030", K_GB18030, 0}, {"GB18030-2022", K_GB18030, 1},
+            {"EUC-TW", K_EUCTW, 0}, {"EUC-JP-2004", K_EUCJP2004, 0}, {"SJIS-2004", K_SJIS2004, 0},
         };
         for (size_t j = 0; j < sizeof fixed / sizeof fixed[0]; j++)
             if (!strcmp(fixed[j].n, n)) { k.kind = fixed[j].kind; k.flags = fixed[j].flags; k.tab = -1; }
@@ -85,14 +89,14 @@ static void mb_init(void) {
                 k.kind = K_JV; k.flags = j; k.tab = table_index(mb_jv[j].base);
             }
         if (k.kind == K_SB && k.tab < 0) { /* table aliases */
-            const char *t = !strcmp(n, "SJIS-win") || !strncmp(n, "SJIS-Mobile", 11) ? "CP932"
-                : !strcmp(n, "EUC-JP-2004") ? "EUC-JP" : !strcmp(n, "SJIS-2004") ? "SJIS" : "ASCII";
+            const char *t = !strcmp(n, "SJIS-win") || !strncmp(n, "SJIS-Mobile", 11) ? "CP932" : "ASCII";
             k.tab = table_index(t);
             if (k.tab < 0) k.kind = K_ASCII;
         }
         if (k.kind == K_SB && k.tab >= 0 && !mb_tables[k.tab].sb) k.kind = K_DB;
         if (k.kind == K_DB && mb_tables[k.tab].ndb3) k.flags |= F_EUC3;
         if (!strcmp(n, "SJIS-mac")) k.flags |= F_MACJP;
+        if (!strcmp(n, "SJIS-win")) k.flags |= F_SJISWIN;
         if (k.kind == K_JIS || k.kind == K_2022JP) k.tab = table_index("eucJP-win");
         if (k.kind == K_2022JP) k.tab = table_index("EUC-JP");
         if (k.kind == K_2022KR) k.tab = table_index("EUC-KR");
@@ -214,8 +218,17 @@ static int rev_cmp(const void *a, const void *b) {
 static uint32_t enc_lookup(int ti, uint32_t cp) { /* the code, or MB_BAD */
     const MbTable *t = &mb_tables[ti];
     if (t->sb) {
+        /* as PHP, the highest byte of a code point two bytes decode to (ArmSCII-8's punctuation) */
+        static uint8_t hi[MB_N_TABLES][128];
+        static bool hi_ready[MB_N_TABLES];
+        if (cp == 0xFFFF) return MB_BAD; /* the marker of the bytes that are no character */
+        if (!hi_ready[ti]) {
+            for (int b = 0x80; b < 256; b++) if (t->sb[b] < 0x80) hi[ti][t->sb[b]] = (uint8_t)b;
+            hi_ready[ti] = true;
+        }
+        if (cp < 0x80 && hi[ti][cp]) return hi[ti][cp];
         if (cp < 0x80 && t->sb[cp] == cp) return cp;
-        for (int b = 0; b < 256; b++) if (t->sb[b] == cp) return (uint32_t)b;
+        for (int b = 255; b >= 0; b--) if (t->sb[b] == cp) return (uint32_t)b;
         return MB_BAD;
     }
     for (int i = 0; i < t->nover; i++) if (t->over[i][0] == cp) return t->over[i][1] == 0xFFFFFF ? MB_BAD : t->over[i][1];
@@ -256,11 +269,17 @@ static uint32_t pairs_find(const uint32_t (*t)[2], int n, uint32_t key, bool *fo
 
 /* ---------------------------------------------------------------- the tables in runtime/mod_mbext.c */
 
+static void mb_ext_missing(int e) {
+    phpn_throwf(&cls_Error, "The tables of encoding \"%s\" are not built into this program (phpn adds them when the source names the encoding)", mb_names[e].name);
+}
 static const MbExt *mb_ext_need(int e) {
     const MbExt *x = phpn_mb_ext();
-    if (!x) phpn_throwf(&cls_Error, "The tables of encoding \"%s\" are not built into this program (phpn adds them when the source names the encoding)", mb_names[e].name);
+    if (!x) mb_ext_missing(e);
     return x;
 }
+static const MbCns *cns_of(int e) { const MbCns *x = phpn_mb_cns(); if (!x) mb_ext_missing(e); return x; }
+static const MbJx *jx_of(int e) { const MbJx *x = phpn_mb_jx(); if (!x) mb_ext_missing(e); return x; }
+static const MbGb *gb_of(int e) { const MbGb *x = phpn_mb_gb(); if (!x) mb_ext_missing(e); return x; }
 
 static const MbMobile *mob_cache[MB_N_NAMES];
 static const MbMobile *mob_of(int e) {
@@ -364,7 +383,7 @@ static void dec_utf32(const unsigned char *s, size_t n, Cps *o, int endian, bool
         uint32_t w = endian ? (uint32_t)s[i] | (uint32_t)s[i + 1] << 8 | (uint32_t)s[i + 2] << 16 | (uint32_t)s[i + 3] << 24
                             : (uint32_t)s[i] << 24 | (uint32_t)s[i + 1] << 16 | (uint32_t)s[i + 2] << 8 | s[i + 3];
         i += 4;
-        if (ucs4) cps_push(o, w > 0x7FFFFFFF ? MB_BAD : w);
+        if (ucs4) cps_push(o, w); /* as PHP: any value; the encoders reject what is no code point */
         else cps_push(o, w > 0x10FFFF || (w >= 0xD800 && w <= 0xDFFF) ? MB_BAD : w);
     }
     if (i < n) cps_push(o, MB_BAD);
@@ -561,40 +580,6 @@ static void dec_db(int ti, int flags, const unsigned char *s, size_t n, Cps *o, 
     }
 }
 
-/* GB18030: one- and two-byte codes as CP936, four-byte codes by their linear offset (BMP ranges approximated by the
-   gaps of the two-byte table) */
-static void dec_gb18030(int ti, const unsigned char *s, size_t n, Cps *o) {
-    const MbTable *t = &mb_tables[ti];
-    size_t i = 0;
-    while (i < n) {
-        unsigned c = s[i];
-        if (c < 0x80) { cps_push(o, c); i++; continue; }
-        if (c >= 0x81 && c <= 0xFE && i + 3 < n && s[i + 1] >= 0x30 && s[i + 1] <= 0x39 && s[i + 2] >= 0x81 && s[i + 2] <= 0xFE && s[i + 3] >= 0x30 && s[i + 3] <= 0x39) {
-            uint32_t lin = (((c - 0x81) * 10 + (s[i + 1] - 0x30)) * 126 + (s[i + 2] - 0x81)) * 10 + (s[i + 3] - 0x30);
-            i += 4;
-            if (c >= 0x90) { uint32_t cp = lin - 189000 + 0x10000; cps_push(o, cp <= 0x10FFFF ? cp : MB_BAD); continue; }
-            /* BMP: count the code points the two-byte table lacks */
-            uint32_t k = 0;
-            for (uint32_t cp = 0x80; cp < 0x10000; cp++) {
-                if (cp >= 0xD800 && cp < 0xE000) continue;
-                if (enc_lookup(ti, cp) != MB_BAD) continue;
-                if (k == lin) { cps_push(o, cp); goto next; }
-                k++;
-            }
-            cps_push(o, MB_BAD);
-        next:
-            continue;
-        }
-        if (c == 0x80 || c == 0xFF) { cps_push(o, MB_BAD); i++; continue; }
-        if (i + 1 < n) {
-            uint32_t v = db_lookup(t, c << 8 | s[i + 1]);
-            if (v != MB_BAD) { cps_push(o, v); i += 2; continue; }
-        }
-        cps_push(o, MB_BAD);
-        i += i + 1 < n && s[i + 1] >= 0x40 ? 2 : 1;
-    }
-}
-
 /* HZ: ~{ and ~} switch GB 2312 on and off, ~~ is a tilde, ~ newline nothing; in GB 2312 a lead byte of a row that has
    characters takes the next byte with it, valid or not */
 static void dec_hz(int ti, const unsigned char *s, size_t n, Cps *o) {
@@ -655,6 +640,224 @@ static void dec_2022kr(int ti, const unsigned char *s, size_t n, Cps *o) {
     }
 }
 
+static int euc_jp_table(void);
+/* ---------------------------------------------------------------- EUC-TW, GB18030, JIS X 0213 (the tables of
+   runtime/mod_mbext.c; the control flow is libmbfl's, so that invalid input decodes to the same errors) */
+
+/* (key, value) pairs sorted by key: the value, or MB_BAD - 1 when the key is absent (0xFFFFFFFF values are MB_BAD) */
+#define CJK_NONE 0xFFFFFFFEu
+static uint32_t cjk_find(const uint32_t (*t)[2], int n, uint32_t key) {
+    bool f;
+    uint32_t v = pairs_find(t, n, key, &f);
+    return f ? v : CJK_NONE;
+}
+static int bisec16(uint32_t w, const uint16_t *t, int n) { /* a sorted list of single values: the index, or -1 */
+    int l = 0, r = n - 1;
+    while (l <= r) { int p = (l + r) >> 1; if (w < t[p]) r = p - 1; else if (w > t[p]) l = p + 1; else return p; }
+    return -1;
+}
+static int bisec_range(uint32_t w, const uint16_t *t, int n) { /* n ranges (low, high): the index, or -1 */
+    int l = 0, r = n - 1;
+    while (l <= r) { int p = (l + r) >> 1; if (w < t[2 * p]) r = p - 1; else if (w > t[2 * p + 1]) l = p + 1; else return p; }
+    return -1;
+}
+
+static void dec_euctw(int e, const unsigned char *s, size_t n, Cps *o) {
+    const MbCns *x = cns_of(e);
+    size_t i = 0;
+    while (i < n) {
+        unsigned c = s[i++];
+        if (c < 0x80) { cps_push(o, c); continue; }
+        if (((c >= 0xA1 && c <= 0xA6) || (c >= 0xC2 && c <= 0xFD)) && c != 0xC3 && i < n) {
+            unsigned c2 = s[i++];
+            uint32_t w = 0;
+            if (c2 >= 0xA1 && c2 <= 0xFE) {
+                unsigned k = (c - 0xA1) * 94 + (c2 - 0xA1);
+                if ((int)k < x->nplane[0]) w = x->plane[0][k];
+            }
+            cps_push(o, w ? w : MB_BAD);
+            continue;
+        }
+        if (c == 0x8E && i < n) {
+            unsigned c2 = s[i++];
+            if ((c2 == 0xA1 || c2 == 0xA2 || c2 == 0xAE) && i < n) {
+                unsigned plane = c2 - 0xA1, c3 = s[i++];
+                if (c3 >= 0xA1 && ((plane == 0 && ((c3 >= 0xA1 && c3 <= 0xA6) || (c3 >= 0xC2 && c3 <= 0xFD)) && c3 != 0xC3) || (plane == 1 && c3 <= 0xF2) || (plane == 13 && c3 <= 0xE7)) && i < n) {
+                    unsigned c4 = s[i++];
+                    if (c4 > 0xA0 && c4 < 0xFF) {
+                        unsigned k = (c3 - 0xA1) * 94 + c4 - 0xA1;
+                        int t = plane == 0 ? 0 : plane == 1 ? 1 : 2;
+                        uint32_t w = (int)k < x->nplane[t] ? x->plane[t][k] : 0;
+                        cps_push(o, w ? w : MB_BAD);
+                        continue;
+                    }
+                }
+            }
+        }
+        cps_push(o, MB_BAD);
+    }
+}
+
+/* GB18030 (v 0) and GB18030-2022 (v 1): one-, two- and four-byte codes; ti is CP936's table */
+static uint32_t gb_two(const MbGb *x, int v, int ti, unsigned code) {
+    uint32_t w = cjk_find(x->dec2[v], x->ndec2[v], code);
+    return w != CJK_NONE ? w : db_lookup(&mb_tables[ti], code);
+}
+static void dec_gb(int e, int v, int ti, const unsigned char *s, size_t n, Cps *o) {
+    const MbGb *x = gb_of(e);
+    size_t i = 0;
+    while (i < n) {
+        unsigned c = s[i++];
+        if (c < 0x80) { cps_push(o, c); continue; }
+        if (c == 0x80 || c == 0xFF) { cps_push(o, MB_BAD); continue; }
+        if (i == n) { cps_push(o, MB_BAD); break; }
+        unsigned c2 = s[i++];
+        if (((c >= 0x81 && c <= 0x84) || (c >= 0x90 && c <= 0xE3)) && c2 >= 0x30 && c2 <= 0x39) {
+            if (i >= n) { cps_push(o, MB_BAD); break; }
+            unsigned c3 = s[i++];
+            if (!(c3 >= 0x81 && c3 <= 0xFE && i < n)) { cps_push(o, MB_BAD); continue; }
+            unsigned c4 = s[i++];
+            if (!(c4 >= 0x30 && c4 <= 0x39)) { cps_push(o, MB_BAD); continue; }
+            if (c >= 0x90) {
+                uint32_t w = ((((c - 0x90) * 10 + (c2 - 0x30)) * 126 + (c3 - 0x81))) * 10 + (c4 - 0x30) + 0x10000;
+                cps_push(o, w > 0x10FFFF ? MB_BAD : w);
+                continue;
+            }
+            uint32_t lin = (((c - 0x81) * 10 + (c2 - 0x30)) * 126 + (c3 - 0x81)) * 10 + (c4 - 0x30);
+            if (lin > 39419) { cps_push(o, MB_BAD); continue; }
+            uint32_t w = cjk_find(x->dec4[v], x->ndec4[v], lin);
+            if (w == CJK_NONE) {
+                int r = bisec_range(lin, x->lin, x->nlin);
+                w = r < 0 ? MB_BAD : lin + x->ofs[r];
+            }
+            cps_push(o, w);
+            continue;
+        }
+        if (c2 >= 0x40 && c2 != 0x7F && c2 != 0xFF) cps_push(o, gb_two(x, v, ti, c << 8 | c2));
+        else cps_push(o, MB_BAD);
+    }
+}
+
+/* JIS X 0213: the code point at an index, or 0 */
+static uint32_t jx_at(const MbJx *x, unsigned idx) {
+    uint32_t w = (int)idx < x->nucs ? x->ucs[idx] : 0;
+    if (!w) { int k = bisec16(idx, x->u5_key, x->nu5); if (k >= 0) w = x->u5_cp[k] + 0x20000u; }
+    return w;
+}
+/* a combining pair (key: the plane 1 code, or the index with b): true and both code points pushed */
+static bool jx_pair(const MbJx *x, unsigned key, bool b, Cps *o) {
+    int k = bisec16(key, b ? x->u2_key_b : x->u2_key, x->nu2);
+    if (k < 0) return false;
+    cps_push(o, x->u2_tbl[2 * k]);
+    cps_push(o, x->u2_tbl[2 * k + 1]);
+    return true;
+}
+/* plane 1, row and column 0x21-0x7E */
+static void jx_plane1(const MbJx *x, unsigned c, unsigned c2, Cps *o) {
+    unsigned w1 = c << 8 | c2;
+    if (((w1 >= 0x2477 && w1 <= 0x247B) || (w1 >= 0x2577 && w1 <= 0x257E) || w1 == 0x2678 || w1 == 0x2B44 || (w1 >= 0x2B48 && w1 <= 0x2B4F) || (w1 >= 0x2B65 && w1 <= 0x2B66)) && jx_pair(x, w1, false, o)) return;
+    uint32_t w = jx_at(x, (c - 0x21) * 94 + c2 - 0x21);
+    cps_push(o, w ? w : MB_BAD);
+}
+/* plane 2, row and column 0-based */
+static void jx_plane2(const MbJx *x, unsigned s1, unsigned s2, Cps *o) {
+    if (((s1 <= 4 && s1 != 1) || s1 == 7 || (s1 >= 11 && s1 <= 14) || (s1 >= 77 && s1 < 94)) && s2 < 94) {
+        int k = 0;
+        while (k < x->np2 && x->p2row[k] != s1) k++;
+        uint32_t w = jx_at(x, (unsigned)(94 + k) * 94 + s2);
+        cps_push(o, w ? w : MB_BAD);
+    } else cps_push(o, MB_BAD);
+}
+
+static void dec_eucjp2004(int e, const unsigned char *s, size_t n, Cps *o) {
+    const MbJx *x = jx_of(e);
+    size_t i = 0;
+    while (i < n) {
+        unsigned c = s[i++];
+        if (c <= 0x7F) { cps_push(o, c); continue; }
+        if (c >= 0xA1 && c <= 0xFE) {
+            if (i == n) { cps_push(o, MB_BAD); break; }
+            unsigned c2 = s[i++];
+            if (c2 <= 0xA0 || c2 == 0xFF) { cps_push(o, MB_BAD); continue; }
+            jx_plane1(x, c - 0x80, c2 - 0x80, o);
+            continue;
+        }
+        if (c == 0x8E && i < n) {
+            unsigned c2 = s[i++];
+            cps_push(o, c2 >= 0xA1 && c2 <= 0xDF ? 0xFEC0 + c2 : MB_BAD);
+            continue;
+        }
+        if (c == 0x8F && i < n) {
+            unsigned c2 = s[i++];
+            if ((c2 == 0xA1 || (c2 >= 0xA3 && c2 <= 0xA5) || c2 == 0xA8 || (c2 >= 0xAC && c2 <= 0xAF) || (c2 >= 0xEE && c2 <= 0xFE)) && i < n) {
+                unsigned c3 = s[i++];
+                if (c3 < 0xA1 || c3 == 0xFF) { cps_push(o, MB_BAD); continue; }
+                jx_plane2(x, c2 - 0xA1, c3 - 0xA1, o);
+                continue;
+            }
+        }
+        cps_push(o, MB_BAD);
+    }
+}
+
+static void dec_sjis2004(int e, const unsigned char *s, size_t n, Cps *o) {
+    const MbJx *x = jx_of(e);
+    size_t i = 0;
+    while (i < n) {
+        unsigned c = s[i++];
+        if (c <= 0x7F) { cps_push(o, c == 0x5C ? 0xA5 : c == 0x7E ? 0x203E : c); continue; }
+        if (c >= 0xA1 && c <= 0xDF) { cps_push(o, 0xFEC0 + c); continue; }
+        if (i == n) { cps_push(o, MB_BAD); break; }
+        unsigned c2 = s[i++];
+        /* libmbfl's index: lead rows of 188, trail 0x40-0x7E and 0x80-0xFC */
+        uint32_t t1 = c >= 0x81 && c <= 0x9F ? (c - 0x81) * 188 : c >= 0xE0 && c <= 0xFC ? (c - 0xC1) * 188 : 0xFFFF;
+        uint32_t t2 = c2 >= 0x40 && c2 <= 0x7E ? c2 - 0x40 : c2 >= 0x80 && c2 <= 0xFC ? c2 - 0x41 : 0xFFFF;
+        uint32_t w1 = t1 + t2;
+        if (w1 >= 0x170 && w1 <= 0x3F1 && jx_pair(x, w1, true, o)) continue;
+        uint32_t w = w1 < 0xFFFF ? jx_at(x, w1) : 0;
+        if (w) { cps_push(o, w); continue; }
+        if (c == 0x80 || c == 0xA0 || c >= 0xFD) i--;
+        cps_push(o, MB_BAD);
+    }
+}
+
+/* ISO-2022-JP-2004: ESC ( B ASCII, ESC $ B JIS X 0208, ESC $ ( Q and ESC $ ( P the planes of JIS X 0213 */
+static void dec_2022jp2004(int e, const unsigned char *s, size_t n, Cps *o) {
+    const MbJx *x = jx_of(e);
+    int jt = euc_jp_table();
+    int state = 0; /* 0 ASCII, 1 JIS X 0208, 2 plane 1, 3 plane 2 */
+    size_t i = 0;
+    while (i < n) {
+        unsigned c = s[i++];
+        if (c > 0x7F) { cps_push(o, MB_BAD); continue; }
+        if (c == 0x1B) {
+            if (n - i < 2) { cps_push(o, MB_BAD); break; }
+            unsigned c2 = s[i++], c3 = s[i++];
+            if (c2 == '$') {
+                if (c3 == 'B') state = 1;
+                else if (c3 == '(') {
+                    if (i == n) { cps_push(o, MB_BAD); break; }
+                    unsigned c4 = s[i++];
+                    if (c4 == 'Q') state = 2; else if (c4 == 'P') state = 3; else cps_push(o, MB_BAD);
+                } else cps_push(o, MB_BAD);
+            } else if (c2 == '(') {
+                if (c3 == 'B') state = 0; else cps_push(o, MB_BAD);
+            } else { i--; cps_push(o, MB_BAD); }
+            continue;
+        }
+        if (state >= 1 && c > 0x20 && c < 0x7F) {
+            if (i == n) { cps_push(o, MB_BAD); break; }
+            unsigned c2 = s[i++];
+            if (c2 < 0x21 || c2 > 0x7E) { cps_push(o, MB_BAD); continue; }
+            if (state == 2) jx_plane1(x, c, c2, o);
+            else if (state == 3) jx_plane2(x, c - 0x21, c2 - 0x21, o);
+            else cps_push(o, db_lookup(&mb_tables[jt], (c | 0x80) << 8 | (c2 | 0x80)));
+            continue;
+        }
+        cps_push(o, c);
+    }
+}
+
 static void dec_jv(int v, int ti, const unsigned char *s, size_t n, Cps *o, bool *strict);
 static void mb_decode(int e, const unsigned char *s, size_t n, Cps *o) {
     MbKind k = mb_kinds[e];
@@ -683,7 +886,11 @@ static void mb_decode(int e, const unsigned char *s, size_t n, Cps *o) {
     case K_2022KR: dec_2022kr(k.tab, s, n, o); break;
     case K_JV: dec_jv(k.flags, k.tab, s, n, o, NULL); break;
     case K_HZ: dec_hz(k.tab, s, n, o); break;
-    case K_GB18030: dec_gb18030(k.tab, s, n, o); break;
+    case K_GB18030: dec_gb(e, k.flags, k.tab, s, n, o); break;
+    case K_EUCTW: dec_euctw(e, s, n, o); break;
+    case K_EUCJP2004: dec_eucjp2004(e, s, n, o); break;
+    case K_SJIS2004: dec_sjis2004(e, s, n, o); break;
+    case K_2022JP2004: dec_2022jp2004(e, s, n, o); break;
     }
 }
 
@@ -776,7 +983,7 @@ static void enc_utf7(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *em, b
     U7Enc st = {b, imap, false, 0, 0};
     for (size_t i = 0; i < n; i++) {
         uint32_t c = cp[i];
-        if (c == MB_BAD || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) {
+        if (c == MB_BAD || c > 0x10FFFF) { /* as PHP, a surrogate code point is written as it is */
             em->errors++;
             uint32_t marker[16];
             size_t m = enc_marker(c, em, marker);
@@ -1084,6 +1291,164 @@ static void kr_put(StEnc *st, uint32_t cp) {
     buf_c(st->b, (int)(k >> 8)); buf_c(st->b, (int)(k & 0xFF));
 }
 
+/* ---------------------------------------------------------------- EUC-TW, GB18030, JIS X 0213: encoding */
+
+/* the inverse of a decoding table, lowest code first: built on first use */
+typedef struct { RevE *r; int n; } CjkRev;
+static CjkRev cns_rev, jx_rev;
+static uint32_t rev_find(const CjkRev *v, uint32_t cp) {
+    int lo = 0, hi = v->n - 1;
+    while (lo <= hi) { int m = (lo + hi) / 2; if (v->r[m].cp < cp) lo = m + 1; else hi = m - 1; }
+    return lo < v->n && v->r[lo].cp == cp ? v->r[lo].code : MB_BAD;
+}
+static void rev_add(RevE **r, int *n, int *cap, uint32_t cp, uint32_t code) {
+    if (*n == *cap) { *cap = *cap ? *cap * 2 : 4096; *r = realloc(*r, sizeof(RevE) * (size_t)*cap); }
+    (*r)[*n].cp = cp; (*r)[(*n)++].code = code;
+}
+
+/* EUC-TW: plane << 16 | row << 8 | column, or a byte < 0x80; MB_BAD none */
+static uint32_t cns_code(const MbCns *x, uint32_t cp) {
+    uint32_t o = cjk_find(x->enc, x->nenc, cp);
+    if (o != CJK_NONE) return o;
+    if (cp < 0x80) return cp;
+    if (!cns_rev.r) {
+        static const int planes[3] = {1, 2, 14};
+        int n = 0, cap = 0;
+        RevE *r = NULL;
+        for (int t = 0; t < 3; t++)
+            for (int k = 0; k < x->nplane[t]; k++)
+                if (x->plane[t][k]) rev_add(&r, &n, &cap, x->plane[t][k], (uint32_t)planes[t] << 16 | (uint32_t)(k / 94 + 0x21) << 8 | (uint32_t)(k % 94 + 0x21));
+        qsort(r, (size_t)n, sizeof(RevE), rev_cmp);
+        cns_rev.n = n;
+        cns_rev.r = r;
+    }
+    return rev_find(&cns_rev, cp);
+}
+
+/* JIS X 0213: libmbfl's code of cp[*i] (a combining pair takes cp[*i + 1] too), MB_BAD none */
+static uint32_t jx_code(const MbJx *x, const uint32_t *cp, size_t n, size_t *i) {
+    uint32_t w = cp[*i];
+    if (w == MB_BAD) return MB_BAD;
+    if (w == 0xE6 || (w >= 0x254 && w <= 0x2E9) || (w >= 0x304B && w <= 0x3053) || (w >= 0x30AB && w <= 0x30C8) || w == 0x31F7) {
+        for (int k = 0; k < x->nu2; k++) {
+            if (w != x->u2_tbl[2 * k]) continue;
+            if (*i + 1 < n) {
+                uint32_t w2 = cp[*i + 1];
+                if ((w == 0x254 || w == 0x28C || w == 0x259 || w == 0x25A) && w2 == 0x301) k++;
+                if (w2 == x->u2_tbl[2 * k + 1]) { (*i)++; return x->u2_key[k]; }
+            }
+            return x->u2_fb[k];
+        }
+    }
+    uint32_t o = cjk_find(x->enc, x->nenc, w);
+    if (o != CJK_NONE) return o;
+    if (!jx_rev.r) {
+        int n2 = 0, cap = 0;
+        RevE *r = NULL;
+        for (uint32_t c = 0; c < 0x80; c++) rev_add(&r, &n2, &cap, c, c);
+        for (uint32_t c = 0xFF61; c <= 0xFF9F; c++) rev_add(&r, &n2, &cap, c, c - 0xFEC0);
+        for (int k = 0; k < x->nucs; k++) {
+            uint32_t c = jx_at(x, (unsigned)k);
+            if (!c) continue;
+            uint32_t s = k < 94 * 94 ? (uint32_t)(k / 94 + 0x21) << 8 | (uint32_t)(k % 94 + 0x21) : (uint32_t)(k / 94 - 94 + 0x7F) << 8 | (uint32_t)(k % 94 + 0x21);
+            rev_add(&r, &n2, &cap, c, s);
+        }
+        qsort(r, (size_t)n2, sizeof(RevE), rev_cmp);
+        jx_rev.n = n2;
+        jx_rev.r = r;
+    }
+    return rev_find(&jx_rev, w);
+}
+
+static void enc_euctw(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *em) {
+    const MbCns *x = cns_of(e);
+    for (size_t i = 0; i < n; i++) {
+        uint32_t s = cp[i] == MB_BAD ? MB_BAD : cns_code(x, cp[i]);
+        if (s == MB_BAD) { enc_error(e, cp[i], b, em); continue; }
+        unsigned plane = s >> 16;
+        if (s < 0x80) buf_c(b, (int)s);
+        else if (plane <= 1) { buf_c(b, (int)((s >> 8 & 0xFF) | 0x80)); buf_c(b, (int)((s & 0xFF) | 0x80)); }
+        else { unsigned char t[4] = {0x8E, (unsigned char)(0xA0 + plane), (unsigned char)((s >> 8 & 0xFF) | 0x80), (unsigned char)((s & 0xFF) | 0x80)}; buf_put(b, t, 4); }
+    }
+}
+
+static void put_gb4(Buf *b, uint32_t lin, unsigned lead) {
+    unsigned char t[4];
+    t[3] = (unsigned char)(0x30 + lin % 10); lin /= 10;
+    t[2] = (unsigned char)(0x81 + lin % 126); lin /= 126;
+    t[1] = (unsigned char)(0x30 + lin % 10); lin /= 10;
+    t[0] = (unsigned char)(lead + lin);
+    buf_put(b, t, 4);
+}
+static void enc_gb(int e, int v, int ti, const uint32_t *cp, size_t n, Buf *b, ErrMode *em) {
+    const MbGb *x = gb_of(e);
+    for (size_t i = 0; i < n; i++) {
+        uint32_t w = cp[i];
+        if (w < 0x80) { buf_c(b, (int)w); continue; }
+        if (w == MB_BAD) { enc_error(e, w, b, em); continue; }
+        uint32_t o = cjk_find(x->enc[v], x->nenc[v], w);
+        if (o == CJK_NONE && w >= 0x10000) {
+            if (w <= 0x10FFFF) { put_gb4(b, w - 0x10000, 0x90); continue; }
+            o = MB_BAD;
+        }
+        if (o == CJK_NONE) o = enc_lookup(ti, w);
+        if (o == MB_BAD && w <= 0xFFFF) {
+            int r = bisec_range(w, x->uni[v], x->nuni[v]);
+            if (r >= 0) { put_gb4(b, w - x->uofs[v][r], 0x81); continue; }
+        }
+        if (o == MB_BAD) enc_error(e, w, b, em);
+        else if (o > 0xFFFFFF) { buf_c(b, (int)(o >> 24)); put_code(b, o & 0xFFFFFF); }
+        else put_code(b, o);
+    }
+}
+
+static void enc_eucjp2004(int e, bool sjis, const uint32_t *cp, size_t n, Buf *b, ErrMode *em) {
+    const MbJx *x = jx_of(e);
+    for (size_t i = 0; i < n; i++) {
+        uint32_t c = cp[i], s = jx_code(x, cp, n, &i);
+        if (s == MB_BAD) { enc_error(e, c, b, em); continue; }
+        if (sjis) {
+            if (s <= 0xFF) { buf_c(b, (int)s); continue; }
+            unsigned c1 = s >> 8 & 0xFF, c2 = s & 0xFF;
+            unsigned s1 = ((c1 - 1) >> 1) + (c1 < 0x5F ? 0x71 : 0xB1), s2 = c2;
+            if (c1 & 1) { if (c2 < 0x60) s2--; s2 += 0x20; } else s2 += 0x7E;
+            buf_c(b, (int)s1); buf_c(b, (int)s2);
+        } else if (s <= 0x7F) buf_c(b, (int)s);
+        else if (s <= 0xFF) { buf_c(b, 0x8E); buf_c(b, (int)s); }
+        else if (s <= 0x7EFF) { buf_c(b, (int)((s >> 8) + 0x80)); buf_c(b, (int)((s & 0xFF) + 0x80)); }
+        else { buf_c(b, 0x8F); buf_c(b, (int)((x->p2row[(s >> 8) - 0x7F] + 0x21) | 0x80)); buf_c(b, (int)((s & 0xFF) | 0x80)); }
+    }
+}
+
+/* ISO-2022-JP-2004: mode 0 ASCII, 2 plane 1, 3 plane 2 */
+static void j4_out(StEnc *st, uint32_t cp, uint32_t s) {
+    const MbJx *x = jx_of(st->e);
+    if (s == MB_BAD || (s > 0x7F && s <= 0xFF)) { st_error(st, cp); return; }
+    if (s <= 0x7F) {
+        if (st->mode != 0) { buf_put(st->b, "\x1B(B", 3); st->mode = 0; }
+        buf_c(st->b, (int)s);
+    } else if (s <= 0x7EFF) {
+        if (st->mode != 2) { buf_put(st->b, "\x1B$(Q", 4); st->mode = 2; }
+        buf_c(st->b, (int)(s >> 8)); buf_c(st->b, (int)(s & 0xFF));
+    } else {
+        if (st->mode != 3) { buf_put(st->b, "\x1B$(P", 4); st->mode = 3; }
+        buf_c(st->b, x->p2row[(s >> 8) - 0x7F] + 0x21); buf_c(st->b, (int)(s & 0xFF));
+    }
+}
+static void j4_put(StEnc *st, uint32_t cp) {
+    size_t i = 0;
+    j4_out(st, cp, jx_code(jx_of(st->e), &cp, 1, &i));
+}
+static void enc_2022jp2004(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *em) {
+    const MbJx *x = jx_of(e);
+    StEnc st = {e, -1, 0, b, em, j4_put};
+    for (size_t i = 0; i < n; i++) {
+        uint32_t c = cp[i];
+        j4_out(&st, c, jx_code(x, cp, n, &i));
+    }
+    if (st.mode != 0) buf_put(b, "\x1B(B", 3);
+}
+
 static void mb_encode_cps(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *em) {
     MbKind k = mb_kinds[e];
     switch (k.kind) {
@@ -1095,7 +1460,8 @@ static void mb_encode_cps(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *
                 uint32_t r = mob_enc(mob, cp, n, &i, false);
                 if (r != MOB_NONE) { if (r == MB_BAD) enc_error(e, c, b, em); else put_utf8(b, r); continue; }
             }
-            if (c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) enc_error(e, c, b, em); else put_utf8(b, c);
+            /* the mobile UTF-8 variants write a surrogate code point as it is, as PHP */
+            if (c > 0x10FFFF || (!mob && c >= 0xD800 && c <= 0xDFFF)) enc_error(e, c, b, em); else put_utf8(b, c);
         }
         return;
     }
@@ -1109,7 +1475,8 @@ static void mb_encode_cps(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *
         for (size_t i = 0; i < n; i++) { if (cp[i] == MB_BAD) enc_error(e, cp[i], b, em); else put_u32(b, cp[i], k.kind == K_UCS4LE); }
         return;
     case K_UTF32: case K_UTF32BE: case K_UTF32LE:
-        for (size_t i = 0; i < n; i++) { uint32_t c = cp[i]; if (c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) enc_error(e, c, b, em); else put_u32(b, c, k.kind == K_UTF32LE); }
+        /* as PHP, a surrogate code point (from UCS-2 or UCS-4) is written as it is */
+        for (size_t i = 0; i < n; i++) { uint32_t c = cp[i]; if (c > 0x10FFFF) enc_error(e, c, b, em); else put_u32(b, c, k.kind == K_UTF32LE); }
         return;
     case K_UCS2: case K_UCS2BE: case K_UCS2LE:
         for (size_t i = 0; i < n; i++) { if (cp[i] > 0xFFFF) enc_error(e, cp[i], b, em); else put_u16(b, cp[i], k.kind == K_UCS2LE); }
@@ -1118,7 +1485,7 @@ static void mb_encode_cps(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *
         bool le = k.kind == K_UTF16LE;
         for (size_t i = 0; i < n; i++) {
             uint32_t c = cp[i];
-            if (c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) enc_error(e, c, b, em);
+            if (c > 0x10FFFF) enc_error(e, c, b, em); /* a surrogate code point is written as it is, as PHP */
             else if (c >= 0x10000) { put_u16(b, 0xD800 + ((c - 0x10000) >> 10), le); put_u16(b, 0xDC00 + ((c - 0x10000) & 0x3FF), le); }
             else put_u16(b, c, le);
         }
@@ -1145,7 +1512,12 @@ static void mb_encode_cps(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *
             if (code == MB_BAD) enc_error(e, cp[i], b, em); else buf_c(b, (int)code);
         }
         return;
-    case K_DB: case K_GB18030: {
+    case K_GB18030: enc_gb(e, k.flags, k.tab, cp, n, b, em); return;
+    case K_EUCTW: enc_euctw(e, cp, n, b, em); return;
+    case K_EUCJP2004: enc_eucjp2004(e, false, cp, n, b, em); return;
+    case K_SJIS2004: enc_eucjp2004(e, true, cp, n, b, em); return;
+    case K_2022JP2004: enc_2022jp2004(e, cp, n, b, em); return;
+    case K_DB: {
         const MbMobile *mob = mob_of(e);
         if (mob) { MobSt st = {e, k.tab, mob, b, 0}; mob_sjis_put(&st, cp, n, em, true); return; }
         for (size_t i = 0; i < n; i++) {
@@ -1154,6 +1526,8 @@ static void mb_encode_cps(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *
                 uint32_t r = mob_enc(mob, cp, n, &i, false);
                 if (r != MOB_NONE) { if (r == MB_BAD) enc_error(e, c, b, em); else put_code(b, r); continue; }
             }
+            /* SJIS-win is CP932 but for YEN SIGN and OVERLINE, which it encodes as their full-width forms */
+            if ((k.flags & F_SJISWIN) && (c == 0xA5 || c == 0x203E)) { put_code(b, c == 0xA5 ? 0x818F : 0x8150); continue; }
             if ((k.flags & F_MACJP) && c != MB_BAD) { /* the sequences one code stands for: the longest that matches */
                 int best = -1, blen = 0, pre = 0;
                 for (int q = 0; q < MB_MACJP_SEQ_N; q++) {
@@ -1175,18 +1549,6 @@ static void mb_encode_cps(int e, const uint32_t *cp, size_t n, Buf *b, ErrMode *
                 }
             }
             uint32_t code = c == MB_BAD ? MB_BAD : enc_lookup(k.tab, c);
-            if (code == MB_BAD && k.kind == K_GB18030 && c != MB_BAD && c >= 0x80 && c <= 0x10FFFF && !(c >= 0xD800 && c <= 0xDFFF)) {
-                uint32_t lin;
-                if (c >= 0x10000) lin = c - 0x10000 + 189000;
-                else { lin = 0; for (uint32_t x = 0x80; x < c; x++) if (!(x >= 0xD800 && x < 0xE000) && enc_lookup(k.tab, x) == MB_BAD) lin++; }
-                unsigned char t[4];
-                t[3] = (unsigned char)(0x30 + lin % 10); lin /= 10;
-                t[2] = (unsigned char)(0x81 + lin % 126); lin /= 126;
-                t[1] = (unsigned char)(0x30 + lin % 10); lin /= 10;
-                t[0] = (unsigned char)(0x81 + lin);
-                buf_put(b, t, 4);
-                continue;
-            }
             if (code == MB_BAD) enc_error(e, c, b, em); else put_code(b, code);
         }
         return;
@@ -1301,7 +1663,9 @@ static Value convert_str(Value s, int to, int from) {
     if (kt.flags & F_NOWCHAR) {
         Value bytes = s;
         if (kt.kind == K_UUENCODE) {
+            /* as PHP: nothing for an empty string, and no "`\nend\n" trailer */
             Buf b = {0};
+            if (bytes.len == 0) return phpn_str("", 0);
             buf_put(&b, "begin 0644 filename\n", 20);
             const unsigned char *p = (const unsigned char *)bytes.s->data;
             for (size_t i = 0; i < bytes.len; i += 45) {
@@ -1313,7 +1677,6 @@ static Value convert_str(Value s, int to, int from) {
                 }
                 buf_c(&b, '\n');
             }
-            buf_put(&b, "`\nend\n", 6);
             return buf_value(&b);
         }
         Buf b = {0};
@@ -1339,7 +1702,8 @@ static Cps str_cps(Value s, int e) { return decode_v(S(s), e); }
 static int parse_list(Value v, int *out, int max, const char *fn, int argn, const char *pname, bool allow_empty) {
     int n = 0;
     Value names = phpn_arr(4);
-    if (v.t == T_ARRAY) { FOREACH(v.a, e) phpn_arr_push(names.a, S(e->val)); }
+    /* array entries are converted to strings one at a time: PHP stops at the first invalid name */
+    if (v.t == T_ARRAY) { FOREACH(v.a, e) phpn_arr_push(names.a, e->val); }
     else {
         Value l = S(v);
         uint32_t st = 0;
@@ -1355,7 +1719,7 @@ static int parse_list(Value v, int *out, int max, const char *fn, int argn, cons
         if (l.len == 0) names = phpn_arr(0);
     }
     FOREACH(names.a, e) {
-        Value s = e->val;
+        Value s = S(e->val);
         if (s.len == 4 && !strncasecmp(s.s->data, "auto", 4)) {
             if (mb_detect_n < 0) { mb_detect_list[0] = ascii_index(); mb_detect_list[1] = utf8_index(); mb_detect_n = 2; }
             for (int k = 0; k < mb_detect_n && n < max; k++) out[n++] = mb_detect_list[k];
@@ -1385,32 +1749,50 @@ static bool utf7_direct_ok(Value s) {
     return true;
 }
 
-/* mb_detect_encoding()'s choice: the candidate with the fewest errors (strict: none), then the fewest unusual code
-   points, then the first */
-/* an approximation of PHP's table of rarely used code points (enclosed CJK and CJK extension A included) */
+/* mb_detect_encoding()'s choice, as PHP's mb_guess_encoding(): each candidate gets demerits (1000 for an invalid
+   sequence, 500 when the encoding's own check fails, 40 for a supplementary code point, 6 for ASCII punctuation, 30
+   for a rare code point, 1 otherwise), weighted by its place in the list when the order counts; the fewest win, the
+   first of equals. Strict: a candidate with an invalid sequence is out. -1: none. */
 static bool cp_rare(uint32_t c) {
-    return (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7F || (c >= 0x80 && c < 0xA0) || (c >= 0xE000 && c <= 0xF8FF) || (c >= 0x3200 && c <= 0x32FF) || (c >= 0x3400 && c <= 0x4DFF) || c == 0xFFFD || (c >= 0xFFF0 && c <= 0xFFFF);
+    return (mb_rare_bits[mb_rare_idx[c >> 8]][(c >> 5) & 7] >> (c & 31)) & 1;
 }
-static int detect(Value s, const int *list, int n, bool strict) {
+static bool check_str(Value s, int e);
+static int detect(Value s, const int *list0, int n0, bool strict, bool order) {
+    int list[MB_N_NAMES * 2], n = 0;
+    for (int i = 0; i < n0 && n < MB_N_NAMES * 2; i++) { /* byte encodings (BASE64, QPrint, 7bit, ...) are never detected */
+        int kd = mb_kinds[list0[i]].kind;
+        if (!(mb_kinds[list0[i]].flags & F_NOWCHAR) && kd != K_HTML && kd != K_7BIT && kd != K_8BIT) list[n++] = list0[i];
+    }
+    if (n == 0) return -1;
+    if (n == 1) return !strict || check_str(s, list[0]) ? list[0] : -1;
+    if (s.len == 0) return list[0];
     int best = -1;
-    size_t best_score = (size_t)-1;
+    uint64_t best_d = 0;
     for (int i = 0; i < n; i++) {
-        MbKind k = mb_kinds[list[i]];
-        if (k.flags & F_NOWCHAR) continue;
-        Cps c = decode_v(s, list[i]);
-        size_t bad = 0, rare = 0;
-        /* as PHP: 40 for a supplementary code point, 30 for a rare one, 6 for ASCII punctuation, 1 otherwise */
-        for (size_t j = 0; j < c.n; j++) {
-            uint32_t w = c.a[j];
-            if (w == MB_BAD) bad++;
-            else rare += w > 0xFFFF ? 40 : cp_rare(w) ? 30 : w >= 0x21 && w <= 0x2F ? 6 : 1;
+        int e = list[i];
+        MbKind k = mb_kinds[e];
+        uint64_t d = 0;
+        if (k.kind == K_UTF7 || k.kind == K_UTF7IMAP || (k.kind == K_JV && (k.flags == JV_2022JP || k.flags == JV_JIS))) {
+            if (!check_str(s, e)) { if (strict) continue; d += 500; }
         }
-        bool odd = (k.kind == K_UTF16 || k.kind == K_UTF16BE || k.kind == K_UTF16LE || k.kind == K_UCS2 || k.kind == K_UCS2BE || k.kind == K_UCS2LE) && (s.len & 1);
+        const unsigned char *p = (const unsigned char *)s.s->data;
+        size_t len = s.len;
+        if (k.kind == K_UTF8 && k.mob < 0 && len >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) { p += 3; len -= 3; }
+        else if (k.kind == K_UTF16BE && len >= 2 && p[0] == 0xFE && p[1] == 0xFF) { p += 2; len -= 2; }
+        else if (k.kind == K_UTF16LE && len >= 2 && p[0] == 0xFF && p[1] == 0xFE) { p += 2; len -= 2; }
+        Cps c = {0};
+        mb_decode(e, p, len, &c);
+        bool out = false;
+        for (size_t j = 0; j < c.n && !out; j++) {
+            uint32_t w = c.a[j];
+            if (w == MB_BAD) { if (strict) out = true; else d += 1000; }
+            else d += w > 0xFFFF ? 40 : w >= 0x21 && w <= 0x2F ? 6 : cp_rare(w) ? 30 : 1;
+        }
         free(c.a);
-        if (k.kind == K_UTF7 && !utf7_direct_ok(s)) bad++;
-        if (strict && (bad || odd)) continue;
-        size_t score = bad * 100000 + rare;
-        if (best < 0 || score < best_score) { best = list[i]; best_score = score; }
+        if (out) continue;
+        double mul = order ? 1.0 + ((0.3 * i) / n) : 1.0, dd = (double)d * mul;
+        d = dd < (double)UINT64_MAX ? (uint64_t)dd : UINT64_MAX;
+        if (best < 0 || d < best_d) { best = e; best_d = d; }
     }
     return best;
 }
@@ -1534,11 +1916,38 @@ PHPN_BUILTIN(mb_convert_encoding) {
     Value s = S(ARG(0));
     int f = from[0];
     if (nf > 1) {
-        f = detect(s, from, nf, true);
-        if (f < 0) f = detect(s, from, nf, false);
+        f = detect(s, from, nf, false, true);
         if (f < 0) { phpn_error(2, "mb_convert_encoding(): Unable to detect character encoding"); return FALSE_V; }
     }
     return convert_str(s, to, f);
+}
+
+/* mb_check_encoding() of one string */
+static bool check_str(Value s, int e) {
+    MbKind k = mb_kinds[e];
+    if (k.flags & F_NOWCHAR) return true;
+    if (k.kind == K_JV) {
+        Cps c = {0};
+        bool ok;
+        dec_jv(k.flags, k.tab, (const unsigned char *)s.s->data, s.len, &c, &ok);
+        if (k.flags != JV_2022JP && k.flags != JV_JIS) { ok = true; for (size_t i = 0; i < c.n; i++) if (c.a[i] == MB_BAD) { ok = false; break; } }
+        free(c.a);
+        return ok;
+    }
+    Cps c = decode_v(s, e);
+    bool ok = true;
+    for (size_t i = 0; i < c.n; i++) if (c.a[i] == MB_BAD) { ok = false; break; }
+    if (ok && k.kind == K_UTF7) ok = utf7_direct_ok(s);
+    if (ok && (k.kind == K_UTF7 || k.kind == K_UTF7IMAP || k.kind == K_HZ || k.kind == K_2022KR || k.kind == K_2022JP || k.kind == K_JIS || (k.kind == K_DB && k.mob < 0))) {
+        /* stateful and multi-byte encodings: what decodes must encode back to the same bytes */
+        ErrMode m = {0, 0, 0};
+        Buf b = {0};
+        mb_encode_cps(e, c.a, c.n, &b, &m);
+        if (m.errors) ok = false;
+        free(b.d);
+    }
+    free(c.a);
+    return ok;
 }
 
 PHPN_BUILTIN(mb_check_encoding) {
@@ -1554,31 +1963,7 @@ PHPN_BUILTIN(mb_check_encoding) {
         }
         return phpn_bool(true);
     }
-    Value s = S(ARG(0));
-    MbKind k = mb_kinds[e];
-    if (k.flags & F_NOWCHAR) return phpn_bool(true);
-    if (k.kind == K_JV) {
-        Cps c = {0};
-        bool ok;
-        dec_jv(k.flags, k.tab, (const unsigned char *)s.s->data, s.len, &c, &ok);
-        if (k.flags != JV_2022JP && k.flags != JV_JIS) { ok = true; for (size_t i = 0; i < c.n; i++) if (c.a[i] == MB_BAD) { ok = false; break; } }
-        free(c.a);
-        return phpn_bool(ok);
-    }
-    Cps c = decode_v(s, e);
-    bool ok = true;
-    for (size_t i = 0; i < c.n; i++) if (c.a[i] == MB_BAD) { ok = false; break; }
-    if (ok && k.kind == K_UTF7) ok = utf7_direct_ok(s);
-    if (ok && (k.kind == K_UTF7 || k.kind == K_UTF7IMAP || k.kind == K_HZ || k.kind == K_2022KR || k.kind == K_2022JP || k.kind == K_JIS || (k.kind == K_DB && k.mob < 0))) {
-        /* stateful and multi-byte encodings: what decodes must encode back to the same bytes */
-        ErrMode m = {0, 0, 0};
-        Buf b = {0};
-        mb_encode_cps(e, c.a, c.n, &b, &m);
-        if (m.errors) ok = false;
-        free(b.d);
-    }
-    free(c.a);
-    return phpn_bool(ok);
+    return phpn_bool(check_str(S(ARG(0)), e));
 }
 
 PHPN_BUILTIN(mb_scrub) {
@@ -1599,18 +1984,10 @@ PHPN_BUILTIN(mb_detect_encoding) {
         memcpy(l, mb_detect_list, sizeof(int) * (size_t)n);
     }
     if (n == 0) phpn_throwf(&cls_ValueError, "mb_detect_encoding(): Argument #2 ($encodings) must specify at least one encoding");
-    /* byte encodings (BASE64, QPrint, 7bit, ...) are never detected */
-    int m = 0;
-    for (int i = 0; i < n; i++) {
-        const char *nm = mb_names[l[i]].name;
-        if (!strcmp(nm, "BASE64") || !strcmp(nm, "UUENCODE") || !strcmp(nm, "HTML-ENTITIES") || !strcmp(nm, "Quoted-Printable")
-            || !strcmp(nm, "7bit") || !strcmp(nm, "8bit") || !strcmp(nm, "pass")) continue;
-        l[m++] = l[i];
-    }
-    n = m;
-    if (n == 0) return FALSE_V;
     bool strict = argc > 2 && phpn_truthy(ARG(2));
-    int r = detect(s, l, n, strict);
+    /* the order counts, unless the list is mb_list_encodings()'s */
+    bool order = !(HAS(1) && ARG(1).t == T_ARRAY && n == MB_N_NAMES);
+    int r = n == 1 && mb_kinds[l[0]].kind == K_UTF8 && l[0] == utf8_index() && check_str(s, l[0]) ? l[0] : detect(s, l, n, strict, order);
     if (r < 0) return FALSE_V;
     return phpn_str_cstr(mb_names[r].name);
 }
@@ -1670,6 +2047,7 @@ PHPN_BUILTIN(mb_str_split) {
     (void)self_;
     int64_t len = HAS(1) ? phpn_to_int(ARG(1)) : 1;
     if (len < 1) phpn_throwf(&cls_ValueError, "mb_str_split(): Argument #2 ($length) must be greater than 0");
+    if (len > 0xFFFFFFFFLL / 4) phpn_throwf(&cls_ValueError, "mb_str_split(): Argument #2 ($length) is too large");
     int e = enc_arg(argc > 2 ? ARG(2) : PHPN_NULL, "mb_str_split", 3, "encoding");
     Value s = S(ARG(0));
     Value r = phpn_arr(8);
@@ -1748,8 +2126,9 @@ static Cps convert_case(const uint32_t *in, size_t n, int mode, bool turkish) {
         if (w == MB_BAD) { cps_push(&o, w); continue; }
         if (turkish && (w == 'i' || w == 'I' || w == 0x130 || w == 0x131)) {
             if ((mode == 0 || mode == 4 || ((mode == 2 || mode == 6) && !title)) && w == 'i') { cps_push(&o, 0x130); goto prop; }
-            if ((mode == 3 || mode == 7) && w == 'I') { cps_push(&o, 0x131); goto prop; }
-            if ((mode == 3 || mode == 7) && w == 0x130) { cps_push(&o, 'i'); goto prop; }
+            bool low = mode == 3 || mode == 7 || mode == 1 || mode == 5 || ((mode == 2 || mode == 6) && title);
+            if (low && w == 'I') { cps_push(&o, 0x131); goto prop; }
+            if (low && w == 0x130) { cps_push(&o, 'i'); goto prop; }
         }
         switch (mode) {
         case 0: case 3: case_full(w, mode, &o); break;
@@ -2059,9 +2438,12 @@ PHPN_BUILTIN(mb_strrev) { /* phpn extension */
 
 /* ---- code points */
 
+/* the encodings mb_ord() and mb_chr() take: not BASE64, UUENCODE, HTML-ENTITIES, Quoted-Printable, UTF-7, UTF7-IMAP
+   or the ISO-2022-JP family (ISO-2022-KR and HZ are taken) */
 static bool unicode_kind(int e) {
     int k = mb_kinds[e].kind;
-    return !(mb_kinds[e].flags & F_NOWCHAR) && k != K_HTML && k != K_7BIT && k != K_8BIT;
+    return !(mb_kinds[e].flags & F_NOWCHAR) && k != K_HTML && k != K_UTF7 && k != K_UTF7IMAP && k != K_JV && k != K_JIS
+        && k != K_2022JP && k != K_2022JP2004;
 }
 
 PHPN_BUILTIN(mb_ord) {
@@ -2086,6 +2468,7 @@ PHPN_BUILTIN(mb_chr) {
         if (!(cp >= 0xD800 && cp <= 0xDFFF && (k == K_UCS2 || k == K_UCS2BE || k == K_UCS2LE || k == K_UCS4 || k == K_UCS4BE || k == K_UCS4LE))) return FALSE_V;
     }
     uint32_t c = (uint32_t)cp;
+    if (mb_kinds[e].kind == K_7BIT && c >= 0x80 && c <= 0xFF) return phpn_str("", 0); /* as PHP */
     Buf b = {0};
     ErrMode m = {0, 0, 0};
     mb_encode_cps(e, &c, 1, &b, &m);
@@ -2256,64 +2639,80 @@ static Value numeric_entity(int argc, Value *argv, bool encode) {
     Value map = ARG(1);
     uint32_t n = map.a->count;
     if (n % 4) phpn_throwf(&cls_ValueError, "%s(): Argument #2 ($map) must have a multiple of 4 elements", fn);
-    int64_t *m = malloc(sizeof(int64_t) * (n ? n : 1));
+    /* as PHP: the map entries are converted to integers and truncated to 32 bits */
+    uint32_t *m = malloc(sizeof(uint32_t) * (n ? n : 1));
     uint32_t k = 0;
     FOREACH(map.a, x) {
         Value v = phpn_deref(x->val);
-        if (v.t != T_INT) {
-            if (v.t == T_STRING || v.t == T_FLOAT || v.t == T_BOOL || v.t == T_NULL) v = phpn_int(phpn_to_int(v));
-            else { free(m); phpn_throwf(&cls_ValueError, "%s(): Argument #2 ($map) must only be composed of values of type int", fn); }
-        }
-        m[k++] = v.i;
+        int64_t iv = 0; double dv; bool tr;
+        if (v.t == T_STRING) {
+            int r = phpn_numeric(v.s->data, v.len, &iv, &dv, &tr);
+            if (!r) { free(m); phpn_throwf(&cls_ValueError, "%s(): Argument #2 ($map) must only be composed of values of type int", fn); }
+            iv = phpn_to_int(v);
+        } else if (v.t == T_INT || v.t == T_FLOAT || v.t == T_BOOL || v.t == T_NULL) iv = phpn_to_int(v);
+        else { free(m); phpn_throwf(&cls_ValueError, "%s(): Argument #2 ($map) must only be composed of values of type int", fn); }
+        m[k++] = (uint32_t)iv;
     }
     Cps c = decode_v(S(ARG(0)), e), o = {0};
     if (encode) {
         for (size_t i = 0; i < c.n; i++) {
             uint32_t w = c.a[i];
             bool done = false;
-            if (w != MB_BAD)
-                for (uint32_t j = 0; j + 3 < n; j += 4) {
-                    if ((int64_t)w >= m[j] && (int64_t)w <= m[j + 1]) {
-                        int64_t v = ((int64_t)w + m[j + 2]) & m[j + 3];
-                        char t[32];
-                        snprintf(t, sizeof t, hex ? "&#x%llX;" : "&#%lld;", (long long)v);
-                        for (char *q = t; *q; q++) cps_push(&o, (uint32_t)*q);
-                        done = true;
-                        break;
-                    }
+            /* as PHP, an invalid sequence (0xFFFFFFFF, like libmbfl's MBFL_BAD_INPUT) is matched too */
+            for (uint32_t j = 0; j + 3 < n; j += 4) {
+                if (w >= m[j] && w <= m[j + 1]) {
+                    uint32_t v = (w + m[j + 2]) & m[j + 3];
+                    char t[32];
+                    snprintf(t, sizeof t, hex ? "&#x%X;" : "&#%u;", (unsigned)v);
+                    for (char *q = t; *q; q++) cps_push(&o, (uint32_t)*q);
+                    done = true;
+                    break;
                 }
+            }
             if (!done) cps_push(&o, w);
         }
     } else {
-        for (size_t i = 0; i < c.n; i++) {
-            if (c.a[i] == '&' && i + 2 < c.n && c.a[i + 1] == '#') {
-                size_t j = i + 2;
-                bool hx = c.a[j] == 'x' || c.a[j] == 'X';
-                if (hx) j++;
-                size_t st = j;
-                uint64_t v = 0;
-                bool over = false;
-                while (j < c.n && c.a[j] < 0x80 && (hx ? isxdigit((int)c.a[j]) : isdigit((int)c.a[j]))) {
-                    v = v * (hx ? 16 : 10) + (uint64_t)(isdigit((int)c.a[j]) ? c.a[j] - '0' : tolower((int)c.a[j]) - 'a' + 10);
-                    if (v > 0xFFFFFFFFull) over = true;
-                    j++;
-                }
-                if (j > st && !over && (j - st) <= (hx ? 8u : 10u)) {
-                    bool semi = j < c.n && c.a[j] == ';';
-                    bool done = false;
-                    for (uint32_t q = 0; q + 3 < n; q += 4) {
-                        int64_t w = (int64_t)v - m[q + 2];
-                        if (w >= m[q] && w <= m[q + 1]) {
-                            cps_push(&o, (uint32_t)w);
-                            i = semi ? j : j - 1;
-                            done = true;
-                            break;
+        /* ported from PHP's html_numeric_entity_decode: "&#x" takes lowercase x only; at most 8 hex
+           or 10 decimal digits; decimal values that would overflow 32 bits are left alone */
+        size_t i = 0;
+        while (i < c.n) {
+            if (c.a[i] != '&') { cps_push(&o, c.a[i++]); continue; }
+            size_t p = i, p2 = i + 1;
+            if (p2 < c.n && c.a[p2] == '#') {
+                p2++;
+                bool hx = p2 < c.n && c.a[p2] == 'x';
+                if (hx) p2++;
+                size_t st = p2;
+                while (p2 < c.n && (hx ? (c.a[p2] < 0x80 && isxdigit((int)c.a[p2])) : (c.a[p2] >= '0' && c.a[p2] <= '9'))) p2++;
+                size_t len = p2 - p;
+                bool ok = hx ? len >= 4 && len <= 11 : len >= 3 && len <= 12;
+                uint32_t value = 0, w = 0;
+                bool hit = false;
+                if (ok) {
+                    for (size_t q = st; q < p2; q++) {
+                        uint32_t d = c.a[q];
+                        if (hx) value = value * 16 + (d <= '9' ? d - '0' : d >= 'a' ? 10 + d - 'a' : 10 + d - 'A');
+                        else {
+                            if (value > 0x19999999) { ok = false; break; }
+                            value = value * 10 + (d - '0');
                         }
                     }
-                    if (done) continue;
                 }
+                if (ok)
+                    for (uint32_t q = 0; q + 3 < n; q += 4) {
+                        w = value - m[q + 2];
+                        if (w >= m[q] && w <= m[q + 1]) { hit = true; break; }
+                    }
+                if (hit) {
+                    cps_push(&o, w);
+                    if (p2 < c.n && c.a[p2] == ';') p2++;
+                } else
+                    for (size_t q = p; q < p2; q++) cps_push(&o, c.a[q]);
+                i = p2;
+            } else {
+                cps_push(&o, '&');
+                i = p2;
             }
-            cps_push(&o, c.a[i]);
         }
     }
     free(m);
@@ -2375,8 +2774,8 @@ PHPN_BUILTIN(__mb_detect) {
     mb_init();
     int l[MB_N_NAMES * 2];
     int n = parse_list(ARG(1), l, MB_N_NAMES * 2, "mb_convert_variables", 2, "from_encoding", false);
-    int r = detect(S(ARG(0)), l, n, phpn_truthy(ARG(2)));
-    if (r < 0) r = detect(S(ARG(0)), l, n, false);
+    int r = detect(S(ARG(0)), l, n, phpn_truthy(ARG(2)), true);
+    if (r < 0) r = detect(S(ARG(0)), l, n, false, true);
     return r < 0 ? FALSE_V : phpn_str_cstr(mb_names[r].name);
 }
 /* __mb_illegal(): mb_get_info('illegal_chars') */
