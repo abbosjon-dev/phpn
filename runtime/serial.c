@@ -513,11 +513,17 @@ PHPN_BUILTIN(unserialize) {
     if (u.max_depth == 0) u.max_depth = 4096;
     if (s.len == 0) return FALSE_V;
     Value out;
-    if (!uns(&u, &out) || u.p != u.end) {
+    if (!uns(&u, &out)) {
         char msg[96];
         snprintf(msg, sizeof msg, "unserialize(): Error at offset %lld of %u bytes", (long long)(u.p - u.start), s.len);
-        phpn_error(8, msg);
+        phpn_error(2, msg); /* a Warning since PHP 8.3 */
         return FALSE_V;
+    }
+    if (u.p != u.end) {
+        /* PHP 8.3: the value is kept, the rest of the string reported */
+        char msg[96];
+        snprintf(msg, sizeof msg, "unserialize(): Extra data starting at offset %lld of %u bytes", (long long)(u.p - u.start), s.len);
+        phpn_error(2, msg);
     }
     for (size_t i = 0; i < u.nw; i++) {
         const PMethodInfo *m = phpn_find_method(u.wakeups[i].o->cls, "__wakeup", 8);

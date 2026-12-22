@@ -1043,9 +1043,20 @@ PHPN_BUILTIN(__class_members) {
     }
     free(seen_m);
     free(lrows);
-    Value r = phpn_arr(2);
+    /* class constants (and enum cases): [name, visibility, declaring class] */
+    Value consts = phpn_arr(c->n_consts);
+    for (int i = 0; i < c->n_consts; i++) {
+        const PConstInfo *k = &c->consts[i];
+        if (strncmp(k->name, "__phpn", 6) == 0 || (k->vis == VIS_PRIVATE && k->decl && k->decl != c)) continue;
+        Value row = phpn_arr(3);
+        phpn_arr_push(row.a, phpn_str_cstr(k->name)); phpn_arr_push(row.a, phpn_int(k->vis));
+        phpn_arr_push(row.a, phpn_str_cstr(k->decl ? k->decl->name : c->name));
+        phpn_arr_push(consts.a, row);
+    }
+    Value r = phpn_arr(3);
     phpn_arr_set(r.a, phpn_str_cstr("props"), props);
     phpn_arr_set(r.a, phpn_str_cstr("methods"), methods);
+    phpn_arr_set(r.a, phpn_str_cstr("consts"), consts);
     return r;
 }
 
@@ -1932,7 +1943,11 @@ PHPN_BUILTIN(call_user_func_array) {
         args[n++] = bag;
         return phpn_call_value_spread(ARG(0), n, args);
     }
-    return phpn_call_value(ARG(0), n, args);
+    int saved = phpn_cufa_depth;
+    phpn_cufa_depth = phpn_depth;
+    Value r = phpn_call_value(ARG(0), n, args);
+    phpn_cufa_depth = saved;
+    return r;
 }
 
 PHPN_BUILTIN(function_exists) {

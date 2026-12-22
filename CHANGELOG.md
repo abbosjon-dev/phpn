@@ -28,6 +28,38 @@ All notable changes to phpn are documented in this file. The format is based on
   server-drawn SVG chart). Migrations `014`–`016` for SQLite and PostgreSQL; English and Uzbek texts.
 - `phpn new blog` starter: draft / scheduled / published posts with a publish time checked on each request, a preview
   link, a view counter and `/admin/stats` (migrations `004_post_status_and_schedule`, `005_post_views`).
+- PHP conformance, sixth round ([results](docs/language/conformance.md#sixth-round-syntax-constant-expressions-and-runtime-errors);
+  `Zend/tests` 57.1% to 62.3%, `ext/standard/tests` 58.3% to 61.1%):
+  - Dynamic class constant fetch `Foo::{expr}` (PHP 8.3), with PHP's errors for non-string names and `self` /
+    `parent` outside a class.
+  - Heredoc and nowdoc: `\r` and `\r\n` line ends, PHP's errors for an unterminated heredoc, mixed tabs and spaces
+    and a body indented less than the closing marker.
+  - `declare(...) { }` and `declare(...): ... enddeclare;` blocks; `declare(ticks)` must be a literal.
+  - Constant expressions reject `new` in class constants and property defaults, dynamic class names, `static`,
+    `(object)` casts, empty array elements and dynamic first-class callables, with PHP's messages; closures reject an
+    auto-global or the same variable twice in `use`.
+  - PHP's compile errors for writing to a function or method return value, `case` outside an enum, enum backing
+    union types, modifiers on promoted parameters outside a constructor, `catch (static)`, reserved class names,
+    `final abstract` and classes implementing both `Iterator` and `IteratorAggregate`.
+  - String offsets: PHP's errors for reading or writing `$str[...]` as an array, object or reference.
+  - `__halt_compiler()` and `__COMPILER_HALT_OFFSET__`; `highlight_string()`, `highlight_file()`,
+    `php_strip_whitespace()`; `get_declared_classes()` / `get_declared_interfaces()` / `get_declared_traits()`.
+  - Attributes on all targets read by reflection (`getAttributes()` of functions, classes, methods, properties,
+    parameters, class constants, enum cases and global constants).
+  - Runtime errors: `new Closure`, `new Generator` and other internal-only classes, throwing a non-`Throwable`,
+    `Generator::getReturn()` before the generator ran, by-reference parameters given a value by
+    `call_user_func_array()` / `array_reduce()`, and TypeErrors of calls made by internal functions (no
+    "called in"); stack traces through fibers show `[internal function]` frames as PHP's do.
+  - `file_get_contents()` `$offset` and `$length`; `eval()` of a literal string with a syntax error throws `ParseError`
+    or `CompileError` as PHP does.
+  - `feof()` is false until a read, after opening a file and after `fseek()` / `rewind()`, as in PHP; `copy()` of a
+    file onto itself returns false (it emptied the file before); `unserialize()` reports bad data with a Warning and
+    keeps the value when extra data follows it (PHP 8.3); a class implementing `Serializable` without
+    `__serialize()` / `__unserialize()` gives PHP's deprecation.
+  - A dynamic include whose path uses a variable the file's top-level code assigns once (`$dir = __DIR__;
+    require $dir . '/lib.inc';`) compiles that file in.
+  - The phpt runner (`tools/phpt.php`) kept line numbers when it applied a test's INI settings (it shifted them by
+    one line before).
 - PHP conformance, fifth round ([results](docs/language/conformance.md#fifth-round-compile-time-checks-of-the-zend-engine);
   `Zend/tests` 53.6% to 57.1%):
   - PHP's compile-time checks of magic method signatures (argument counts and types, by-reference arguments,

@@ -9,6 +9,35 @@ abstract class Node
     public int $line = 0;
     /** which file it came from (index into Driver::$files) */
     public int $fileIdx = 0;
+    /** the attributes (#[...]) of a declaration, a closure or a parameter (kept for Reflection's getAttributes()) */
+    public ?AttrList $attrList = null;
+}
+
+/**
+ * The attribute groups of a declaration. Not a Node: passes that walk the AST do not see the arguments (they are
+ * compiled on their own when a program reads them through Reflection, src/AttrLower.php)
+ */
+final class AttrList
+{
+    /** @param Attribute[][] $groups */
+    public function __construct(public array $groups)
+    {
+    }
+
+    /** @return Attribute[] */
+    public function all(): array
+    {
+        return array_merge(...$this->groups);
+    }
+}
+
+/** one attribute: #[Name(args)] */
+final class Attribute extends Node
+{
+    /** @param Arg[] $args */
+    public function __construct(public string $name, public array $args)
+    {
+    }
 }
 
 abstract class Expr extends Node
@@ -43,7 +72,14 @@ final class ArrayItem extends Node
 }
 
 /** [..] or array(..); in destructuring, elements may be null */
-final class ArrayLit extends Expr { /** @param (ArrayItem|null)[] $items */ public function __construct(public array $items, public bool $isList = false) {} }
+final class ArrayLit extends Expr
+{
+    /** Foo::$name(): the callable [Foo::class, $name], whose name must be a string */
+    public bool $methodName = false;
+
+    /** @param (ArrayItem|null)[] $items */
+    public function __construct(public array $items, public bool $isList = false) {}
+}
 
 /** $x = v, $x += v ($op = '+'), ... */
 final class Assign extends Expr { public function __construct(public Expr $target, public Expr $value, public ?string $op = null) {} }
@@ -346,6 +382,8 @@ final class MethodCall extends Expr
 final class StaticCall extends Expr { /** @param Arg[] $args */ public function __construct(public string|Expr $class, public string $name, public array $args) {} }
 final class StaticPropFetch extends Expr { public function __construct(public string|Expr $class, public string $name) {} }
 final class ClassConstFetch extends Expr { public function __construct(public string|Expr $class, public string $name) {} }
+/** Foo::{$name}: a class constant whose name is computed at run time */
+final class DynClassConstFetch extends Expr { public function __construct(public string|Expr $class, public Expr $name) {} }
 final class Instanceof_ extends Expr { public function __construct(public Expr $expr, public string|Expr $class) {} }
 /** @expr — suppress warnings */
 final class Silence extends Expr { public function __construct(public Expr $expr) {} }

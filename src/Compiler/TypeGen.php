@@ -52,6 +52,18 @@ trait TypeGen
         $msg = $this->deprecatedMsg($attrs, $what);
         if ($msg !== null) {
             $this->emit('phpn_user_deprecated(' . $this->cStr($msg) . ');');
+        } elseif (isset($attrs['deprecated'])) {
+            // a message or version that is a constant expression: evaluated (and checked) on each call
+            $arg = function (string $name, int $pos) use ($attrs): string {
+                foreach ($attrs['deprecated'] as $i => $a) {
+                    if ($a->name === $name || ($a->name === null && $i === $pos)) {
+                        return $this->expr($a->value);
+                    }
+                }
+                return 'PHPN_NULL';
+            };
+            $this->emit('phpn_user_deprecated(phpn_attr_message(' . $this->cStr($what) . ', "Deprecated", ' . $arg('message', 0)
+                . ', ' . $arg('since', 1) . ', ' . ($attrs['deprecated'] && isset($this->strictFiles[$attrs['deprecated'][0]->fileIdx]) ? 'true' : 'false') . '));');
         }
     }
 

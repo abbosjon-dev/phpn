@@ -164,14 +164,27 @@ final class NameResolver
         if (!$node instanceof A\Node) {
             return;
         }
+        if ($node->attrList !== null) {
+            foreach ($node->attrList->all() as $at) {
+                $at->name = ltrim($this->resolveClass($at->name), '\\');
+                $this->visit($at->args);
+            }
+        }
         switch (true) {
             case $node instanceof A\ClassDecl:
-                $node->name = $this->prefix($node->name);
+                // an anonymous class is not in the namespace: "Parent@anonymous" names the resolved parent (as PHP)
+                $anon = strpos($node->name, "@anonymous\0");
+                if ($anon === false) {
+                    $node->name = $this->prefix($node->name);
+                }
                 if ($node->parent !== null) {
                     $node->parent = $this->resolveClass($node->parent);
                 }
                 $node->interfaces = array_map(fn ($i) => $this->resolveClass($i), $node->interfaces);
                 $node->traits = array_map(fn ($t) => $this->resolveClass($t), $node->traits);
+                if ($anon !== false) {
+                    $node->name = ltrim($node->parent ?? ($node->interfaces[0] ?? 'class'), '\\') . substr($node->name, $anon);
+                }
                 foreach ($node->traitRules as $i => $r) {
                     if ($r[1] !== null) {
                         $node->traitRules[$i][1] = $this->resolveClass($r[1]);
@@ -182,6 +195,9 @@ final class NameResolver
                 }
                 break;
             case $node instanceof A\FunctionDecl:
+                if ($this->ns !== '' && strtolower($node->name) === 'assert') {
+                    $this->error('Defining a custom assert() function is not allowed, as the function has special semantics', $node);
+                }
                 $node->name = $this->prefix($node->name);
                 $node->returnType = $this->resolveType($node->returnType);
                 break;
@@ -201,8 +217,11 @@ final class NameResolver
             case $node instanceof A\StaticCall:
             case $node instanceof A\StaticPropFetch:
             case $node instanceof A\ClassConstFetch:
+            case $node instanceof A\DynClassConstFetch:
             case $node instanceof A\Instanceof_:
-                if (is_string($node->class)) {
+                if ($node instanceof A\New_ && $node->anonClass !== null) {
+                    // named when its declaration is visited (below)
+                } elseif (is_string($node->class)) {
                     $node->class = $this->resolveClass($node->class);
                 }
                 break;
@@ -229,6 +248,9 @@ final class NameResolver
             if ($k !== 'line' && $k !== 'fileIdx' && (is_array($v) || $v instanceof A\Node)) {
                 $this->visit($v);
             }
+        }
+        if ($node instanceof A\New_ && $node->anonClass !== null) {
+            $node->class = $node->anonClass->name;
         }
     }
 }

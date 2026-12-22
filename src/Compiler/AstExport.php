@@ -110,6 +110,8 @@ final class AstExport
                 return self::cls($e->class) . '::$' . $e->name;
             case $e instanceof A\ClassConstFetch:
                 return self::cls($e->class) . '::' . $e->name;
+            case $e instanceof A\DynClassConstFetch:
+                return self::cls($e->class) . '::{' . self::expr($e->name) . '}';
             case $e instanceof A\Instanceof_:
                 return self::expr($e->expr) . ' instanceof ' . self::cls($e->class);
             case $e instanceof A\Silence:

@@ -763,12 +763,20 @@ Value phpn_arr_shape(PShape *sh, const Value *K, const uint64_t *KH, Value *vals
 
 /* [...$traversable] and f(...$traversable): the elements of an Iterator / IteratorAggregate */
 static void spread_traversable(Value *arr, Value src, bool args) {
+    PClass *tr = phpn_class_find("Traversable", 11);
+    if (src.t == T_OBJECT && tr && !phpn_instanceof_cls(src.o->cls, tr))
+        phpn_throwf(&cls_TypeError, "Only arrays and Traversables can be unpacked, %s given", src.o->cls->name);
     PIter pi;
     phpn_iter_begin(&pi, src, NULL);
     Value k, v;
+    bool named = false;
     while (phpn_iter_next(&pi, &k, &v)) {
+        if (args && k.t != T_INT && k.t != T_STRING)
+            phpn_throwf(&cls_Error, "Keys must be of type int|string during argument unpacking");
+        if (args && k.t == T_INT && named)
+            phpn_throwf(&cls_Error, "Cannot use positional argument after named argument during unpacking");
         if (k.t == T_STRING) {
-            if (args) phpn_throwf(&cls_Error, "Named arguments are not supported yet");
+            if (args) { named = true; continue; }
             phpn_arr_set(arr->a, k, phpn_copy(v));
         } else if (k.t == T_INT || args) {
             phpn_arr_push(arr->a, phpn_copy(v));
@@ -777,11 +785,12 @@ static void spread_traversable(Value *arr, Value src, bool args) {
         }
     }
     phpn_iter_end(&pi);
+    if (named) phpn_throwf(&cls_Error, "Named arguments are not supported yet");
 }
 
 void phpn_lit_spread(Value *arr, Value src) {
     if (src.t == T_OBJECT) { spread_traversable(arr, src, false); return; }
-    if (src.t != T_ARRAY) phpn_throwf(&cls_Error, "Only arrays and Traversables can be unpacked");
+    if (src.t != T_ARRAY) phpn_throwf(&cls_Error, "Only arrays and Traversables can be unpacked, %s given", phpn_value_name(src));
     PArr *s = src.a;
     for (uint32_t i = 0; i < s->used; i++) {
         PEntry *e = &s->e[i];
@@ -828,13 +837,15 @@ void phpn_arr_took_refs(PArr *r, PArr *from) {
 Value *phpn_arr_elem_box(PArr *a, Value key) { return elem_box(arr_slot_raw(a, phpn_key_norm(key)), a); }
 
 Value *phpn_dim_ref(Value *base, Value key) {
-    if (base->t == T_OBJECT || base->t == T_STRING) return phpn_dim_w(base, key); /* ArrayAccess: no reference */
+    if (base->t == T_STRING) phpn_throwf(&cls_Error, "Cannot create references to/from string offsets");
+    if (base->t == T_OBJECT) return phpn_dim_w(base, key); /* ArrayAccess: no reference */
     make_writable_array(base);
     return elem_box(arr_slot_raw(base->a, dim_key(key)), base->a);
 }
 
 Value *phpn_dim_append_ref(Value *base) {
-    if (base->t == T_OBJECT || base->t == T_STRING) return phpn_dim_append_w(base);
+    if (base->t == T_STRING) phpn_throwf(&cls_Error, "[] operator not supported for strings");
+    if (base->t == T_OBJECT) return phpn_dim_append_w(base);
     make_writable_array(base);
     phpn_arr_push(base->a, PHPN_NULL);
     return elem_box(&base->a->e[base->a->used - 1].val, base->a);
@@ -850,9 +861,10 @@ static Value *ref_target(Value *src) {
 }
 
 Value phpn_dim_bind(Value *base, Value key, bool has_key, Value *src) {
+    if (base->t == T_STRING) phpn_throwf(&cls_Error, "Cannot create references to/from string offsets");
     src = ref_target(src);
     phpn_ref_hold(src); /* the element */
-    if (base->t == T_OBJECT || base->t == T_STRING) {
+    if (base->t == T_OBJECT) {
         Value v = phpn_copy(*src);
         return has_key ? phpn_dim_assign(base, key, v) : phpn_dim_append_assign(base, v);
     }
@@ -978,6 +990,21 @@ void phpn_lit_ref(Value *arr, Value key, bool has_key, Value *src) {
     arr->a->refs = true;
 }
 
+/* a by-reference parameter of a function an internal function calls (array_reduce(), call_user_func_array()) with a
+   value: PHP warns and passes the value */
+int phpn_cufa_depth = -1;
+
+Value *phpn_ref_arg_w(int argc, Value *argv, int i, const char *fn, const char *pname, int framed) {
+    int d = phpn_depth - framed;
+    /* array_walk() / array_walk_recursive() pass the element by reference (phpn passes it as a value and writes it
+     * back); their $arg is a value, and warns */
+    if (i < argc && argv[i].t != T_REF && argv[i].t != T_UNDEF
+        && (phpn_cufa_depth == d || (d > 0 && phpn_frames[d - 1].fi->internal
+                                     && (i != 0 || strncmp(phpn_frames[d - 1].fi->fn, "array_walk", 10) != 0))))
+        phpn_warn("%s(): Argument #%d ($%s) must be passed by reference, value given", fn, i + 1, pname);
+    return phpn_ref_arg(argc, argv, i);
+}
+
 Value *phpn_ref_arg(int argc, Value *argv, int i) {
     if (i < argc) {
         if (argv[i].t == T_REF) return argv[i].p;
@@ -1024,6 +1051,10 @@ PHPN_BUILTIN(__fn_params) {
         Value r = phpn_arr(2);
         phpn_arr_set(r.a, phpn_str_cstr("name"), phpn_str_cstr(f->name));
         phpn_arr_set(r.a, phpn_str_cstr("params"), ps);
+        if (f->file) { /* (kept when the program dumps closures or reflects the attributes of one) */
+            phpn_arr_set(r.a, phpn_str_cstr("file"), phpn_str_cstr(f->file));
+            phpn_arr_set(r.a, phpn_str_cstr("line"), phpn_int(f->line));
+        }
         return r;
     }
     return PHPN_NULL;
@@ -1117,12 +1148,16 @@ Value phpn_closure_from_callable(Value callable) {
 /* ...$args: spread arguments from an array */
 void phpn_args_spread(Value *arr, Value src) {
     if (src.t == T_OBJECT) { spread_traversable(arr, src, true); return; }
-    if (src.t != T_ARRAY) phpn_throwf(&cls_TypeError, "Only arrays and Traversables can be unpacked");
+    if (src.t != T_ARRAY) phpn_throwf(&cls_TypeError, "Only arrays and Traversables can be unpacked, %s given", phpn_value_name(src));
     PArr *s = src.a;
     for (uint32_t i = 0; i < s->used; i++) {
         PEntry *e = &s->e[i];
         if ((e->key.t == T_UNDEF)) continue;
-        if (e->key.t == T_STRING) phpn_throwf(&cls_Error, "Named arguments are not supported yet");
+        if (e->key.t == T_STRING) {
+            for (uint32_t j = i + 1; j < s->used; j++)
+                if (s->e[j].key.t == T_INT) phpn_throwf(&cls_Error, "Cannot use positional argument after named argument during unpacking");
+            phpn_throwf(&cls_Error, "Named arguments are not supported yet");
+        }
         phpn_arr_push(arr->a, phpn_copy(phpn_deref(e->val)));
     }
 }
@@ -1167,6 +1202,14 @@ PHPN_BUILTIN(__named_bag) {
 }
 
 /* $$name: the variable of the scope with that name (the compiler passes them all) */
+Value phpn_method_name(Value v) {
+    v = phpn_deref(v);
+    if (v.t != T_STRING) phpn_throwf(&cls_Error, "Method name must be a string");
+    return v;
+}
+
+Value *phpn_no_this(void) { phpn_throwf(&cls_Error, "Using $this when not in object context"); }
+
 Value *phpn_varvar(Value name, int n, const char *const *names, Value **ptrs, bool write) {
     name = phpn_to_str(name);
     for (int i = 0; i < n; i++) {
@@ -1374,12 +1417,17 @@ static Value dim_get(Value base, Value key, bool quiet) {
 Value phpn_dim_get_slow(Value base, Value key) { return dim_get(base, key, false); }
 Value phpn_dim_get_quiet(Value base, Value key) { return dim_get(base, key, true); }
 
+void phpn_stroff_error(int op) {
+    phpn_throwf(&cls_Error, op == 1 ? "Cannot increment/decrement string offsets"
+        : op == 3 ? "Cannot create references to/from string offsets" : "Cannot use string offset as an object");
+}
+
 static void make_writable_array(Value *base) {
     if (base->t == T_OBJECT) /* $obj[k][j] = ... or $obj[k] += ...: the ArrayAccess result is temporary */
         phpn_throwf(&cls_Error, "Indirect modification of overloaded element of %s has no effect", base->o->cls->name);
     if (base->t == T_NULL) { *base = phpn_arr(8); return; }
     if (base->t == T_ARRAY) { phpn_sep(base); return; }
-    if (base->t == T_STRING) phpn_throwf(&cls_Error, "String offset write is not supported yet");
+    if (base->t == T_STRING) phpn_throwf(&cls_Error, "Cannot use string offset as an array"); /* $s[0][1] = v */
     if (base->t == T_BOOL && !base->i) { *base = phpn_arr(8); return; }
     phpn_throwf(&cls_Error, "Cannot use a scalar value as an array");
 }
@@ -1440,18 +1488,30 @@ static Value *weakmap_slot(Value *base, Value key) {
     return phpn_arr_slot(vals->a, phpn_int(key.o->id));
 }
 
+/* $obj[k][j] = v, $obj[] [j] = v, &$obj[k]: offsetGet(k) (null for []). An offsetGet() that returns by reference
+   gives the storage it returned; an object is written to as it is; any other value is a temporary, with PHP's notice */
+static Value *aa_get_w(Value *base, Value key) {
+    int d = phpn_depth;
+    Value inner = aa_call(*base, "offsetGet", 1, &key);
+    Value *p = phpn_retref_match(inner, d);
+    if (p) return p;
+    if (inner.t != T_OBJECT) {
+        char m[512];
+        snprintf(m, sizeof m, "Indirect modification of overloaded element of %s has no effect", base->o->cls->name);
+        phpn_error(8, m);
+    }
+    Value *box = phpn_box();
+    *box = inner;
+    return box;
+}
+
 Value *phpn_dim_w_slow(Value *base, Value key) {
     Value *wm = weakmap_slot(base, key);
     if (wm) return wm;
     if (base->t == T_OBJECT) {
         /* $obj[k][j] = v: offsetGet(k); when it returns an object, the write goes to that object
            ($container['config']['key'] = v with an ArrayAccess config) */
-        Value inner = aa_call(*base, "offsetGet", 1, &key);
-        if (inner.t == T_OBJECT) {
-            Value *box = phpn_box();
-            *box = inner;
-            return box;
-        }
+        return aa_get_w(base, key);
     }
     make_writable_array(base);
     return phpn_arr_slot(base->a, dim_key(key));
@@ -1466,6 +1526,8 @@ Value *phpn_dim_rw_slow(Value *base, Value key) {
 }
 
 Value *phpn_dim_append_w_slow(Value *base) {
+    if (base->t == T_OBJECT) return aa_get_w(base, PHPN_NULL);
+    if (base->t == T_STRING) phpn_throwf(&cls_Error, "[] operator not supported for strings");
     make_writable_array(base);
     phpn_arr_push(base->a, PHPN_NULL);
     return &base->a->e[base->a->used - 1].val;
@@ -1484,6 +1546,9 @@ bool phpn_isset_dim(Value base, Value key) {
 
 void phpn_unset_dim(Value *base, Value key) {
     if (base->t == T_OBJECT) { aa_call(*base, "offsetUnset", 1, &key); return; }
+    if (base->t == T_STRING) phpn_throwf(&cls_Error, "Cannot unset string offsets");
+    if (base->t == T_INT || base->t == T_FLOAT || (base->t == T_BOOL && base->i))
+        phpn_throwf(&cls_Error, "Cannot unset offset in a non-array variable");
     if (base->t != T_ARRAY) return;
     phpn_sep(base);
     key = phpn_key_norm(key);
@@ -2850,6 +2915,14 @@ bool phpn_callable_special(Value v, bool warn, PClass **cls, Value *this_, const
     return true;
 }
 
+/* the functions that work on the scope of their caller: PHP forbids calling them through a callable */
+bool phpn_no_dynamic_call(const char *s, size_t n) {
+    static const char *const names[] = {"extract", "compact", "get_defined_vars", "func_get_args", "func_get_arg", "func_num_args"};
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (strlen(names[i]) == n && strncasecmp(names[i], s, n) == 0) return true;
+    return false;
+}
+
 PCallable phpn_resolve_callable(Value v) {
     PCallable r = {0, 0, 0, PHPN_NULL, 0};
     if (v.t == T_CLOSURE) { r.fn = v.c->fn; r.self = v.c; return r; }
@@ -2867,9 +2940,18 @@ PCallable phpn_resolve_callable(Value v) {
     if (v.t == T_ARRAY && v.a->count == 2) {
         Value *a = phpn_arr_lookup(v.a, phpn_int(0)), *b = phpn_arr_lookup(v.a, phpn_int(1));
         if (a && b && b->t == T_STRING) {
+            if (a->t == T_CLOSURE && b->len == 8 && strncasecmp(b->s->data, "__invoke", 8) == 0) { r.fn = a->c->fn; r.self = a->c; return r; }
             if (a->t == T_OBJECT) return method_callable(a->o->cls, *a, b->s->data, b->len);
             if (a->t == T_STRING) return method_callable(phpn_class_lookup(a->s->data, a->len, true), PHPN_NULL, b->s->data, b->len);
         }
+    }
+    if (v.t == T_ARRAY) { /* zend_init_dynamic_call_array() */
+        if (v.a->count != 2) phpn_throwf(&cls_Error, "Array callback must have exactly two elements");
+        Value *a = phpn_arr_lookup(v.a, phpn_int(0)), *b = phpn_arr_lookup(v.a, phpn_int(1));
+        if (!a || !b) phpn_throwf(&cls_Error, "Array callback has to contain indices 0 and 1");
+        if (phpn_deref(*a).t != T_STRING && phpn_deref(*a).t != T_OBJECT && phpn_deref(*a).t != T_CLOSURE)
+            phpn_throwf(&cls_Error, "First array member is not a valid class name or object");
+        phpn_throwf(&cls_Error, "Second array member is not a valid method");
     }
     if (v.t == T_STRING) {
         const char *s = v.s->data;
@@ -2877,6 +2959,7 @@ PCallable phpn_resolve_callable(Value v) {
         if (n && s[0] == '\\') { s++; n--; }
         const char *dc = memmem(s, n, "::", 2);
         if (dc) return method_callable(phpn_class_lookup(s, (size_t)(dc - s), true), PHPN_NULL, dc + 2, n - (size_t)(dc - s) - 2);
+        if (phpn_no_dynamic_call(s, n)) phpn_throwf(&cls_Error, "Cannot call %.*s() dynamically", (int)n, s);
         for (int i = 0; i < phpn_func_table_len; i++) {
             const char *name = phpn_func_table[i].name;
             if (strlen(name) == n && strncasecmp(name, s, n) == 0) { r.fn = phpn_func_table[i].fn; r.refs = phpn_func_table[i].refs; return r; }

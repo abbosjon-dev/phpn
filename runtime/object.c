@@ -155,6 +155,16 @@ PHPN_BUILTIN(class_alias) {
     size_t alen = an.len;
     if (alen && *a == '\\') { a++; alen--; }
     phpn_reserved_name_deprecation(a, alen, "a class alias");
+    {
+        static const char *const reserved[] = {"self", "static", "parent", "bool", "false", "float", "int", "null", "string", "true",
+            "void", "never", "iterable", "object", "mixed", "array", "callable"};
+        const char *sh = a + alen;
+        while (sh > a && sh[-1] != '\\') sh--;
+        size_t shn = (size_t)(a + alen - sh);
+        for (size_t i = 0; i < sizeof reserved / sizeof *reserved; i++)
+            if (strlen(reserved[i]) == shn && strncasecmp(reserved[i], sh, shn) == 0)
+                phpn_fatal("Cannot use \"%.*s\" as a class alias as it is reserved", (int)alen, a);
+    }
     if (class_find(a, alen)) {
         phpn_warn("Cannot redeclare class %.*s", (int)alen, a);
         return phpn_bool(false);
@@ -364,10 +374,33 @@ bool phpn_instanceof_value(Value v, Value cls) {
     return c && phpn_instanceof_cls(v.o->cls, c);
 }
 
+PClass *phpn_class_of_object(Value v) {
+    v = phpn_deref(v);
+    if (v.t == T_OBJECT) return v.o->cls;
+    phpn_throwf(&cls_TypeError, "Cannot use \"::class\" on %s", phpn_type_name(v));
+}
+
 PClass *phpn_class_of_value(Value v) {
     if (v.t == T_OBJECT) return v.o->cls;
     if (v.t == T_STRING) return phpn_class_lookup(v.s->data, v.len, true);
     phpn_throwf(&cls_Error, "Cannot use value of type %s as class name", phpn_type_name(v));
+}
+
+/* self / parent in a closure created outside a class: from the class it is bound to */
+PClass *phpn_dyn_scope_class(PClass *scope, int parent) {
+    if (!scope) phpn_throwf(&cls_Error, "Cannot use \"%s\" when no class scope is active", parent ? "parent" : "self");
+    if (parent && !scope->parent) phpn_throwf(&cls_Error, "Cannot use \"parent\" when current class scope has no parent");
+    return parent ? scope->parent : scope;
+}
+
+/* Foo::{$name}: the name must be a string; "class" is the class name */
+Value phpn_class_const_dyn(PClass *cls, Value name) {
+    if (name.t != T_STRING) phpn_throwf(&cls_TypeError, "Cannot use value of type %s as class constant name", phpn_type_name(name));
+    if (name.len == 5 && strncasecmp(name.s->data, "class", 5) == 0) return phpn_class_name(cls);
+    char *n = phpn_alloc_atomic(name.len + 1);
+    memcpy(n, name.s->data, name.len);
+    n[name.len] = 0;
+    return phpn_class_const(cls, n);
 }
 
 Value phpn_class_name(PClass *c) { return phpn_str(c->name, phpn_cname_len(c->name)); }
@@ -434,6 +467,16 @@ Value phpn_new(PClass *c) {
 static PObj *reinit_obj; /* clone with / __clone(): readonly properties of this object may be set again */
 
 Value phpn_clone(Value v) {
+    if (v.t == T_CLOSURE) { /* a copy of the closure: same function, bindings and captured values */
+        PClosure *src = v.c;
+        PClosure *c = phpn_alloc(sizeof(PClosure) + sizeof(Value) * (size_t)src->n);
+        memcpy(c, src, sizeof(PClosure) + sizeof(Value) * (size_t)src->n);
+        for (int i = 0; i < src->n; i++) c->cap[i] = phpn_copy(src->cap[i]);
+        c->id = phpn_next_obj_id++;
+        Value r = v;
+        r.c = c;
+        return r;
+    }
     if (v.t != T_OBJECT)
         phpn_throwf(&cls_TypeError, "clone(): Argument #1 ($object) must be of type object, %s given", phpn_value_name(v));
     PObj *src = v.o;
@@ -877,14 +920,34 @@ Value *phpn_prop_w(Value obj, const char *name, uint32_t len, PPropCache *cache,
 const PPropInfo *phpn_rw_prop;
 
 Value *phpn_rw_magic_slot;
-static struct { Value obj; Value name; PClass *scope; Value v; } rw_magic; /* a GC root */
+static struct { Value obj; Value name; PClass *scope; Value v; bool dim; } rw_magic; /* a GC root */
 
 void phpn_prop_rw_flush(void) {
     Value obj = rw_magic.obj, name = rw_magic.name, v = *phpn_rw_magic_slot;
     PClass *scope = rw_magic.scope;
+    bool dim = rw_magic.dim;
     phpn_rw_magic_slot = NULL;
     rw_magic.obj = rw_magic.name = PHPN_NULL; /* v stays: the expression's result is read from it */
+    rw_magic.dim = false;
+    if (dim) { phpn_dim_assign_slow(&obj, name, v, false); return; }
     phpn_prop_assign_slow(obj, name.s->data, name.len, NULL, scope, v);
+}
+
+/* $obj[k] op= v on an ArrayAccess object: offsetGet(k), then offsetSet(k, result) in phpn_rw_end() */
+Value *phpn_dim_rwop_slow(Value *base, Value key) {
+    if (base->t == T_STRING) phpn_throwf(&cls_Error, "Cannot use assign-op operators with string offsets");
+    if (strcmp(base->o->cls->name, "WeakMap") == 0) return phpn_dim_rw(base, key);
+    static bool rooted;
+    if (!rooted) { phpn_gc_add_root(&rw_magic, sizeof rw_magic); rooted = true; }
+    Value obj = *base;
+    Value r = phpn_dim_get(obj, key);
+    rw_magic.obj = obj;
+    rw_magic.name = key;
+    rw_magic.scope = NULL;
+    rw_magic.dim = true;
+    rw_magic.v = phpn_copy(phpn_deref(r));
+    phpn_rw_magic_slot = &rw_magic.v;
+    return phpn_rw_magic_slot;
 }
 
 Value *phpn_prop_rw_slow(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope) {
@@ -903,6 +966,7 @@ Value *phpn_prop_rw_slow(Value obj, const char *name, uint32_t len, PPropCache *
             if (call_magic(obj.o, "__get", 0, name, len, 1, NULL, &r)) {
                 static bool rooted;
                 if (!rooted) { phpn_gc_add_root(&rw_magic, sizeof rw_magic); rooted = true; }
+                rw_magic.dim = false;
                 rw_magic.obj = obj;
                 rw_magic.name = phpn_str(name, len);
                 rw_magic.scope = scope;
@@ -1273,6 +1337,23 @@ static inline bool name_eq_ci(const char *m, const char *name, size_t len) {
     return m[len] == 0;
 }
 
+/* static:: / self:: in a closure created outside a class: the class it was bound to (Closure::bind(), call()) */
+PClass *phpn_closure_called(PClosure *c) {
+    PClass *k = c->called ? c->called : c->scope;
+    if (!k) phpn_throwf(&cls_Error, "Cannot use \"static\" when no class scope is active");
+    return k;
+}
+
+/* new $cls(...): the constructor must be accessible from the scope (a private or protected one) */
+void phpn_ctor_access(PClass *k, PClass *scope) {
+    const PMethodInfo *m = phpn_find_method(k, "__construct", 11);
+    if (!m || m->vis == VIS_PUBLIC) return;
+    PClass *d = m->decl ? m->decl : k;
+    bool ok = scope && (m->vis == VIS_PRIVATE ? scope == d : (phpn_instanceof_cls(scope, d) || phpn_instanceof_cls(d, scope)));
+    if (!ok) phpn_throwf(&cls_Error, "Call to %s %s::__construct() from %s%s", vis_name(m->vis), k->name,
+                         scope ? "scope " : "global scope", scope ? scope->name : "");
+}
+
 const PMethodInfo *phpn_find_method(PClass *c, const char *name, size_t len) {
     if (len == 0) return NULL;
     uint32_t slot = name_hash_ci(name, len, (uint32_t)((uintptr_t)c >> 4) * 2654435761u) & (LOOKUP_CACHE - 1);
@@ -1622,6 +1703,28 @@ Value *phpn_static_prop_w(PClass *cls, const char *name, PClass *scope, bool dir
 }
 
 void phpn_user_deprecated(const char *msg) { phpn_error(16384, msg); }
+
+/* the message of #[\Deprecated($message, $since)] whose arguments are not literal strings: "<what> is deprecated[ since
+   <since>][, <message>]"; the arguments are checked as the attribute's constructor checks them (?string) */
+static Value attr_str_arg(Value v, const char *attr, int n, const char *name, bool strict) {
+    v = phpn_deref(v);
+    if (v.t == T_NULL || v.t == T_STRING) return v;
+    if (!strict && (v.t == T_INT || v.t == T_FLOAT || v.t == T_BOOL)) return phpn_to_str(v);
+    phpn_throwf(&cls_TypeError, "%s::__construct(): Argument #%d ($%s) must be of type ?string, %s given", attr, n, name,
+                v.t == T_OBJECT ? v.o->cls->name : phpn_type_name(v));
+    return v;
+}
+const char *phpn_attr_message(const char *what, const char *attr, Value msg, Value since, bool strict) {
+    static char buf[2048];
+    msg = attr_str_arg(msg, attr, 1, "message", strict);
+    since = attr_str_arg(since, attr, 2, "since", strict);
+    int n = snprintf(buf, sizeof buf, "%s is deprecated", what);
+    if (since.t == T_STRING && since.len && n < (int)sizeof buf)
+        n += snprintf(buf + n, sizeof buf - (size_t)n, " since %.*s", (int)since.len, since.s->data);
+    if (msg.t == T_STRING && msg.len && n < (int)sizeof buf)
+        snprintf(buf + n, sizeof buf - (size_t)n, ", %.*s", (int)msg.len, msg.s->data);
+    return buf;
+}
 void phpn_user_nodiscard(const char *msg) { phpn_error(512, msg); }
 
 Value phpn_class_const(PClass *cls, const char *name) {
@@ -1757,7 +1860,8 @@ static void print_uncaught(Value ex) {
 }
 
 void phpn_throw(Value ex) {
-    if (!phpn_instanceof(ex, &cls_Throwable)) phpn_throwf(&cls_Error, "Can only throw objects");
+    if (!phpn_instanceof(ex, &cls_Throwable))
+        phpn_throwf(&cls_Error, ex.t == T_OBJECT ? "Cannot throw objects that do not implement Throwable" : "Can only throw objects");
     if (!phpn_try_top) {
         if (phpn_uncaught_handler(ex)) { phpn_run_shutdown(); phpn_gc_shutdown(); phpn_terminate(0); } /* set_exception_handler(): PHP exits with 0 after it */
         print_uncaught(ex);

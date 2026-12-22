@@ -910,7 +910,8 @@ PHPN_BUILTIN(__phpn_gen) {
         g->sent = arg;
         resume(g);
         return g->state == GEN_DONE ? PHPN_NULL : phpn_copy(phpn_deref(g->cur_val));
-    case 6: /* getReturn */
+    case 6: /* getReturn: an unstarted generator runs to its first yield first (it may return before) */
+        ensure_started(g);
         if (g->state != GEN_DONE || g->exception.t != T_NULL)
             phpn_throwf(&cls_Exception, "Cannot get return value of a generator that hasn't returned");
         return g->retval;

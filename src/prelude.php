@@ -28,6 +28,30 @@ class Exception implements Throwable
 
     public function __construct($message = '', $code = 0, $previous = null)
     {
+        // string $message, int $code, ?Throwable $previous: checked and converted as an internal function does
+        if (!is_string($message)) {
+            if ($message === null) {
+                trigger_error('Exception::__construct(): Passing null to parameter #1 ($message) of type string is deprecated', E_USER_DEPRECATED);
+                $message = '';
+            } elseif (is_scalar($message) || $message instanceof Stringable) {
+                $message = (string)$message;
+            } else {
+                throw new TypeError('Exception::__construct(): Argument #1 ($message) must be of type string, ' . get_debug_type($message) . ' given');
+            }
+        }
+        if (!is_int($code)) {
+            if ($code === null) {
+                trigger_error('Exception::__construct(): Passing null to parameter #2 ($code) of type int is deprecated', E_USER_DEPRECATED);
+                $code = 0;
+            } elseif (is_bool($code) || (is_float($code) && $code == (int)$code) || (is_string($code) && is_numeric($code) && (int)$code == $code)) {
+                $code = (int)$code;
+            } else {
+                throw new TypeError('Exception::__construct(): Argument #2 ($code) must be of type int, ' . get_debug_type($code) . ' given');
+            }
+        }
+        if ($previous !== null && !$previous instanceof Throwable) {
+            throw new TypeError('Exception::__construct(): Argument #3 ($previous) must be of type ?Throwable, ' . get_debug_type($previous) . ' given');
+        }
         $this->message = $message;
         $this->code = $code;
         $this->previous = $previous;
@@ -59,6 +83,30 @@ class Error implements Throwable
 
     public function __construct($message = '', $code = 0, $previous = null)
     {
+        // string $message, int $code, ?Throwable $previous: checked and converted as an internal function does
+        if (!is_string($message)) {
+            if ($message === null) {
+                trigger_error('Error::__construct(): Passing null to parameter #1 ($message) of type string is deprecated', E_USER_DEPRECATED);
+                $message = '';
+            } elseif (is_scalar($message) || $message instanceof Stringable) {
+                $message = (string)$message;
+            } else {
+                throw new TypeError('Error::__construct(): Argument #1 ($message) must be of type string, ' . get_debug_type($message) . ' given');
+            }
+        }
+        if (!is_int($code)) {
+            if ($code === null) {
+                trigger_error('Error::__construct(): Passing null to parameter #2 ($code) of type int is deprecated', E_USER_DEPRECATED);
+                $code = 0;
+            } elseif (is_bool($code) || (is_float($code) && $code == (int)$code) || (is_string($code) && is_numeric($code) && (int)$code == $code)) {
+                $code = (int)$code;
+            } else {
+                throw new TypeError('Error::__construct(): Argument #2 ($code) must be of type int, ' . get_debug_type($code) . ' given');
+            }
+        }
+        if ($previous !== null && !$previous instanceof Throwable) {
+            throw new TypeError('Error::__construct(): Argument #3 ($previous) must be of type ?Throwable, ' . get_debug_type($previous) . ' given');
+        }
         $this->message = $message;
         $this->code = $code;
         $this->previous = $previous;
@@ -84,6 +132,30 @@ class ErrorException extends Exception
 
     public function __construct($message = '', $code = 0, $severity = E_ERROR, $filename = null, $line = null, $previous = null)
     {
+        // string $message, int $code, ?Throwable $previous: checked and converted as an internal function does
+        if (!is_string($message)) {
+            if ($message === null) {
+                trigger_error('ErrorException::__construct(): Passing null to parameter #1 ($message) of type string is deprecated', E_USER_DEPRECATED);
+                $message = '';
+            } elseif (is_scalar($message) || $message instanceof Stringable) {
+                $message = (string)$message;
+            } else {
+                throw new TypeError('ErrorException::__construct(): Argument #1 ($message) must be of type string, ' . get_debug_type($message) . ' given');
+            }
+        }
+        if (!is_int($code)) {
+            if ($code === null) {
+                trigger_error('ErrorException::__construct(): Passing null to parameter #2 ($code) of type int is deprecated', E_USER_DEPRECATED);
+                $code = 0;
+            } elseif (is_bool($code) || (is_float($code) && $code == (int)$code) || (is_string($code) && is_numeric($code) && (int)$code == $code)) {
+                $code = (int)$code;
+            } else {
+                throw new TypeError('ErrorException::__construct(): Argument #2 ($code) must be of type int, ' . get_debug_type($code) . ' given');
+            }
+        }
+        if ($previous !== null && !$previous instanceof Throwable) {
+            throw new TypeError('ErrorException::__construct(): Argument #6 ($previous) must be of type ?Throwable, ' . get_debug_type($previous) . ' given');
+        }
         parent::__construct($message, $code, $previous);
         $this->severity = $severity;
         if ($filename !== null) {

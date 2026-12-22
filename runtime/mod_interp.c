@@ -42,7 +42,7 @@
     X(ClosureUse) X(Closure) X(MatchArm) X(Match_) X(Echo_) X(ExprStmt) X(InlineHtml) X(Block) X(Nop) X(If_) X(While_) \
     X(DoWhile) X(For_) X(Foreach_) X(SwitchCase) X(Switch_) X(Goto_) X(Label) X(Break_) X(Continue_) X(Return_)        \
     X(FunctionDecl) X(Unset_) X(Global_) X(StaticVar) X(ConstDecl) X(ClassConst) X(PropDecl) X(MethodDecl)             \
-    X(ClassDecl) X(New_) X(PropFetch) X(MethodCall) X(StaticCall) X(StaticPropFetch) X(ClassConstFetch) X(Instanceof_) \
+    X(ClassDecl) X(New_) X(PropFetch) X(MethodCall) X(StaticCall) X(StaticPropFetch) X(ClassConstFetch) X(DynClassConstFetch) X(Instanceof_) \
     X(Silence) X(Clone_) X(Throw_) X(MagicConst) X(CatchClause) X(Try_) X(Namespace_) X(Use_) X(Include_) X(Yield_)     \
     X(YieldFrom)
 
@@ -90,7 +90,7 @@ static const char *const kind_names[] = {
     X(New_, anonClass) X(New_, class) X(New_, args) X(PropFetch, obj) X(PropFetch, name) X(PropFetch, nullsafe)       \
     X(MethodCall, obj) X(MethodCall, name) X(MethodCall, args) X(MethodCall, nullsafe) X(StaticCall, class)           \
     X(StaticCall, name) X(StaticCall, args) X(StaticPropFetch, class) X(StaticPropFetch, name)                        \
-    X(ClassConstFetch, class) X(ClassConstFetch, name) X(Instanceof_, expr) X(Instanceof_, class) X(Silence, expr)     \
+    X(ClassConstFetch, class) X(ClassConstFetch, name) X(DynClassConstFetch, class) X(DynClassConstFetch, name) X(Instanceof_, expr) X(Instanceof_, class) X(Silence, expr)     \
     X(Clone_, expr) X(Clone_, with) X(Throw_, expr) X(MagicConst, name) X(MagicConst, resolved) X(CatchClause, types)                 \
     X(CatchClause, var) X(CatchClause, body) X(Try_, body) X(Try_, catches) X(Try_, finally) X(Include_, path)        \
     X(Include_, kind) X(Yield_, key) X(Yield_, value) X(YieldFrom, expr)
@@ -2152,6 +2152,10 @@ static Value ev(Frame *f, Value n) {
     case K_StaticCall: set_line(n); return ev_static_call(f, n);
     case K_StaticPropFetch: return *static_prop_ptr(f, n);
     case K_ClassConstFetch: return class_const_fetch(f, n);
+    case K_DynClassConstFetch: {
+        PClass *cls = class_ref(f, FLD(n, DynClassConstFetch, class));
+        return phpn_class_const_dyn(cls, ev(f, FLD(n, DynClassConstFetch, name)));
+    }
     case K_Instanceof_: return phpn_bool(instance_of(f, ev(f, FLD(n, Instanceof_, expr)), FLD(n, Instanceof_, class)));
     case K_Clone_: {
         Value obj = ev(f, FLD(n, Clone_, expr));

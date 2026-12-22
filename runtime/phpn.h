@@ -113,7 +113,9 @@ struct PRes { uint32_t id; int kind; FILE *fp; bool closed; bool is_std; FILE *w
               /* a pipe of proc_open() (reads return what is available); a process (RES_PROC, runtime/mod_proc.c): its
                  pid (Windows: process handle in h), wait status, flags; extra: the process's pipes, or the object behind
                  a user-space stream (stream_wrapper_register(), lib/stream_wrapper.php: every operation goes there) */
-              bool pipe; bool user; uint8_t pflags; int pstatus; int64_t pid; void *h; Value extra; };
+              bool pipe; bool user; uint8_t pflags; int pstatus; int64_t pid; void *h; Value extra;
+              /* 1 + the position fseek() / rewind() moved to (0: none since): feof() is false until a read, as in PHP */
+              long seek_pos; };
 enum { RES_STREAM = 1, RES_SOCKET, RES_SERVER, RES_FILTER, RES_CONTEXT, RES_PROC };
 /* a user-space stream or directory (PRes.user): the builtin's call goes to lib/stream_wrapper.php */
 Value phpn_ustream_call(const char *fn, int argc, Value *argv);
@@ -305,6 +307,8 @@ extern PClass cls_Throwable, cls_Exception, cls_Error, cls_TypeError, cls_ValueE
 
 static inline Value phpn_obj_value(PObj *o) { Value v; v.t = T_OBJECT; v.len = 0; v.o = o; return v; }
 Value phpn_new(PClass *c);
+void phpn_ctor_access(PClass *k, PClass *scope);
+PClass *phpn_closure_called(PClosure *c); /* new $cls(): a private / protected constructor */
 Value phpn_enum_case_new(PClass *c);
 Value phpn_enum_arg(Value v, bool int_backed, const char *fn);
 __attribute__((noreturn)) void phpn_enum_from_fail(Value v, const char *enum_name);
@@ -357,6 +361,8 @@ Value phpn_static_call_named(PClass *cls, const char *name, uint32_t len, PClass
                              int nn, const char *const *names, Value *nvals);
 Value *phpn_static_prop(PClass *cls, const char *name, PClass *scope);
 Value phpn_class_const(PClass *cls, const char *name);
+Value phpn_class_const_dyn(PClass *cls, Value name);
+PClass *phpn_dyn_scope_class(PClass *scope, int parent);
 bool phpn_instanceof_cls(PClass *c, PClass *target);
 static inline bool phpn_instanceof(Value v, PClass *target) {
     return v.t == T_OBJECT && (v.o->cls == target || phpn_instanceof_cls(v.o->cls, target));
@@ -369,6 +375,8 @@ PClass *phpn_class_find(const char *name, size_t len);
 bool phpn_instanceof_value(Value v, Value cls);
 bool phpn_callable_special(Value v, bool warn, PClass **cls, Value *this_, const char **m, size_t *mn);
 PClass *phpn_class_of_value(Value v);
+/* $v::class: the class of an object, TypeError otherwise */
+PClass *phpn_class_of_object(Value v);
 Value phpn_clone(Value v);
 /* clone($obj, ['prop' => $value]) (PHP 8.5): the properties are assigned in the caller's scope after __clone() */
 Value phpn_clone_with(Value v, Value with, PClass *scope);
@@ -380,6 +388,7 @@ extern const struct PPropInfo *phpn_rw_prop;
 Value *phpn_static_prop_w(PClass *cls, const char *name, PClass *scope, bool direct);
 /* #[\Deprecated] (E_USER_DEPRECATED) and #[\NoDiscard] (E_USER_WARNING) messages */
 void phpn_user_deprecated(const char *msg);
+const char *phpn_attr_message(const char *what, const char *attr, Value msg, Value since, bool strict);
 void phpn_user_nodiscard(const char *msg);
 Value phpn_obj_to_str(Value v);
 Value phpn_class_name(PClass *c);
@@ -974,10 +983,21 @@ Value *phpn_retref_match(Value v, int depth);
 Value *phpn_retref_take(Value v, int notice);
 /* reference parameter from argv[i]: the caller's storage if T_REF, otherwise argv itself */
 Value *phpn_ref_arg(int argc, Value *argv, int i);
+/* a by-reference parameter of a function called by an internal function (array_reduce(), call_user_func_array(), ...):
+ * a value instead of a reference warns as in PHP; framed: the callee has pushed its own frame already */
+Value *phpn_ref_arg_w(int argc, Value *argv, int i, const char *fn, const char *pname, int framed);
+/* phpn_depth when call_user_func_array() calls its callback (-1: none), see phpn_ref_arg_w() */
+extern int phpn_cufa_depth;
 Value phpn_closure_from_callable(Value callable);
 /* variadic by-reference parameter (&...$vars): written back to the caller's variables when the function returns */
 typedef struct { Value *arr; int argc; Value *argv; int from; } PhpnVarRefs;
 Value *phpn_varvar(Value name, int n, const char *const *names, Value **ptrs, bool write);
+/* extract(), compact(), func_get_args(), ...: functions that cannot be called through a callable */
+bool phpn_no_dynamic_call(const char *s, size_t n);
+/* $obj->$name(): $name itself (a string), or Error "Method name must be a string" */
+Value phpn_method_name(Value v);
+/* $this in code that has no object: Error "Using $this when not in object context" */
+__attribute__((noreturn)) Value *phpn_no_this(void);
 /* the variables of a scope, for code that runs in it: a file loaded by a dynamic include, eval() code */
 typedef struct PhpnScope { int n; const char *const *names; Value **ptrs; Value self; PClass *cls; } PhpnScope;
 /* the eval() interpreter (runtime/mod_interp.c, linked only into programs that use it): hooks the core calls when
@@ -1108,6 +1128,12 @@ Value *phpn_dim_w_slow(Value *base, Value key);
 Value phpn_dim_assign_slow(Value *base, Value key, Value v, bool append);
 Value *phpn_dim_append_w_slow(Value *base);
 Value *phpn_dim_rw_slow(Value *base, Value key);
+/* the base of $s[k]++ (op 1) or $s[k]->p = v (op 2): an Error when it is a string */
+_Noreturn void phpn_stroff_error(int op);
+static inline Value *phpn_stroff_chk(Value *base, int op) {
+    if (__builtin_expect(base->t == T_STRING, 0)) phpn_stroff_error(op);
+    return base;
+}
 /* $a[$i] = v: inline for a packed array that needs no copy */
 static inline Value *phpn_dim_w(Value *base, Value key) {
     if (base->t == T_ARRAY && key.t == T_INT) {
@@ -1217,8 +1243,20 @@ static inline Value *phpn_dim_rw_k(Value *base, Value key, uint64_t h) {
     }
     return phpn_dim_rw_slow(base, key);
 }
+/* $a[k] op= v (the outermost element of a compound assignment): as phpn_dim_rw(), but on an ArrayAccess object
+   offsetGet() gives the value in phpn_rw_magic_slot and phpn_rw_end() passes the result to offsetSet() (as PHP) */
+Value *phpn_dim_rwop_slow(Value *base, Value key);
+static inline Value *phpn_dim_rwop(Value *base, Value key) {
+    return __builtin_expect(base->t == T_OBJECT || base->t == T_STRING, 0) ? phpn_dim_rwop_slow(base, key) : phpn_dim_rw(base, key);
+}
+static inline Value *phpn_dim_rwop_append(Value *base) {
+    return __builtin_expect(base->t == T_OBJECT, 0) ? phpn_dim_rwop_slow(base, PHPN_NULL) : phpn_dim_append_w(base);
+}
+static inline Value *phpn_dim_rwop_k(Value *base, Value key, uint64_t h) {
+    return __builtin_expect(base->t == T_OBJECT || base->t == T_STRING, 0) ? phpn_dim_rwop_slow(base, key) : phpn_dim_rw_k(base, key, h);
+}
 static inline Value phpn_dim_assign_k(Value *base, Value key, uint64_t h, Value v) {
-    if (base->t != T_OBJECT) { Value *p = phpn_dim_w_k(base, key, h); return phpn_assign(p, phpn_rchk(p, v, PHPN_STRICT_CUR)); }
+    if (base->t != T_OBJECT && base->t != T_STRING) { Value *p = phpn_dim_w_k(base, key, h); return phpn_assign(p, phpn_rchk(p, v, PHPN_STRICT_CUR)); }
     return phpn_dim_assign_slow(base, key, v, false);
 }
 void phpn_unset_dim(Value *base, Value key);

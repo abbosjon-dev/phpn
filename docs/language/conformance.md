@@ -221,6 +221,48 @@ The `Zend/tests` part of the sample of the third round (the other directories we
 |---|---|---|---|---|
 | `Zend/tests` (1 in 5) | 1145 | 60 | 50.8% (551) | 54.4% (590) |
 
+### Sixth round: syntax, constant expressions and runtime errors
+
+The sixth round started from the fifth round's 57.1% of `Zend/tests` and grouped the remaining failures again. It
+worked on these groups:
+
+- **Syntax**: dynamic class constant fetch `Foo::{expr}`; heredoc and nowdoc with `\r` / `\r\n` line ends and PHP's
+  errors for an unterminated heredoc, mixed tabs and spaces and a body indented less than its closing marker;
+  `declare` blocks in both forms; `__halt_compiler()` with `__COMPILER_HALT_OFFSET__`; PHP's parse errors for
+  group `use` with a stray comma and for `"$a['x']"`.
+- **Compile-time checks**: constant expressions that may not hold `new` (class constants, property defaults), a
+  dynamic class name, `static`, an `(object)` cast, an empty array element or a dynamic first-class callable;
+  writing to a function or method return value; `case` outside an enum; enum backing union types; `catch (self)`;
+  reserved class names; `final abstract`; `Iterator` with `IteratorAggregate`; closures that `use` an auto-global or
+  one variable twice.
+- **Run-time errors**: string offsets used as arrays, objects or references; `new Closure`, `new Generator` and
+  other internal-only classes; throwing a non-`Throwable`; `Generator::getReturn()` before the generator ran; a
+  by-reference parameter given a value by `call_user_func_array()` or `array_reduce()`; TypeErrors of calls an
+  internal function makes (without "called in"); `[internal function]` frames of fibers in stack traces.
+- **Library**: `highlight_string()`, `highlight_file()`, `php_strip_whitespace()`, `get_declared_classes()` /
+  `_interfaces()` / `_traits()`, the `$offset` and `$length` of `file_get_contents()`, `getAttributes()` on every
+  reflection target, and the error classes of `eval()` of a literal string.
+- **ext/standard**: `feof()` before the first read and after a seek, `copy()` of a file onto itself, the PHP 8.3
+  warnings of `unserialize()` (bad data, extra data), the deprecation of `Serializable` without `__serialize()`, and
+  dynamic includes through a variable assigned once (`$file_path = __DIR__; require $file_path . "/file.inc";`, the
+  form most `ext/standard` tests use).
+
+The runner had a bug: when it applied a test's INI settings it put them on the first line of the test and removed
+the line break after `<?php`, which moved every later line up by one, so each diagnostic of such a test named the
+wrong line. It now keeps the line break; some of the round's gain comes from that fix.
+
+Whole `Zend/tests` (5723 tests, 244 skipped): 57.1% (3128 pass, 2351 fail) before, 62.3% (3413 pass, 2066 fail)
+after, 285 more passing tests; of the 2806 tests also run at the start of the round, none went from pass to fail.
+The machine was too loaded for one run of the whole directory, so it was run in parts: every test on the tree as it
+stood before the last `ext/standard` fixes, then again the 529 tests those fixes can touch (includes, streams,
+`unserialize()`, `Serializable`, `array_walk()`). By directory (the files directly in it), after the round:
+`heredoc_nowdoc` 55 of 61 (42 before), `constants` 51 of 67, `constexpr` 24 of 39, `fibers` 70 of 121,
+`generators` 123 of 166, `closures` 70 of 119, `attributes` 25 of 38.
+
+Whole `ext/standard/tests` (4055 tests, 678 skipped), measured the same way before and after the round: 58.3%
+(1969 pass, 1408 fail) before, 61.1% (2064 pass, 1313 fail) after. Most of the gain is in `file` (dynamic includes
+of `file.inc` through `$file_path`, `feof()`), `math` (`allowed_rounding_error.inc`), `serialize` and `strings`.
+
 ## What was fixed
 
 The most common causes of failure, fixed together with the runner (each has a differential test in
@@ -366,4 +408,6 @@ The largest groups of the remaining failures:
   defaults that only constants defined at run time give;
 - object ids that differ from PHP's numbering (PHP reuses the id of a freed object);
 - the stack frame of a builtin whose own argument check fails before it calls a callback;
-- tests that inspect the engine itself (opcache, GC counts, memory limits, stack limits).
+- tests that inspect the engine itself (opcache, GC counts, memory limits, stack limits);
+- the file name of code run by `eval()` (`file(N) : eval()'d code`), `global ${expr}`, `declare(ticks)` with
+  `register_tick_function()`, `ReflectionEnum`, and the checks of attribute arguments as constant expressions.

@@ -535,7 +535,7 @@ foreach ($files as $file) {
         // phpn's "error: msg" + "--> file:line", as PHP's display_errors shows a compile-time fatal error
         $actual = [];
         if ($buildCode !== 0 && preg_match('/^error: (.*)$/m', implode("\n", $buildOut), $em)
-            && preg_match('/^\s*--> (.*):(\d+)$/m', implode("\n", $buildOut), $lm)) {
+            && preg_match('/^\s*--> (.*?):(\d+)(?::\d+)?$/m', implode("\n", $buildOut), $lm)) {
             $actual = ['', "Fatal error: {$em[1]} in {$lm[1]} on line {$lm[2]}"];
         }
         $actCode = $buildCode !== 0 ? 255 : 0;

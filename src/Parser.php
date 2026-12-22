@@ -228,6 +228,42 @@ final class Parser
         return $out;
     }
 
+    /**
+     * All the attributes written before a declaration's first token, parsed (names are resolved later by the
+     * NameResolver), or null when there are none
+     */
+    private function attrList(Token $tok): ?A\AttrList
+    {
+        if (!$tok->attrs) {
+            return null;
+        }
+        $groups = [];
+        foreach ($tok->attrs as $i => $src) {
+            $line = $tok->attrLines[$i] ?? $tok->line;
+            try {
+                $e = (new Parser((new Lexer('<?php' . str_repeat("\n", max(0, $line - 1)) . ' [' . $src . '];', $this->file))->tokenize(), $this->file))->parseExpr();
+            } catch (CompileError) {
+                continue;
+            }
+            if (!$e instanceof A\ArrayLit) {
+                continue;
+            }
+            $group = [];
+            foreach ($e->items as $it) {
+                $v = $it?->value;
+                if ($v instanceof A\Call && is_string($v->name)) {
+                    $group[] = $this->at(new A\Attribute($v->name, $v->args), $v->line);
+                } elseif ($v instanceof A\ConstFetch) {
+                    $group[] = $this->at(new A\Attribute($v->name, []), $v->line);
+                }
+            }
+            if ($group) {
+                $groups[] = $group;
+            }
+        }
+        return $groups ? new A\AttrList($groups) : null;
+    }
+
     public function __construct(array $tokens, private readonly string $file)
     {
         $this->t = $tokens;
@@ -455,6 +491,7 @@ final class Parser
                     if ($this->peek(1)->type === 'ident' || ($this->isOp('&', 1) && $this->peek(2)->type === 'ident')) {
                         $fn = $this->parseFunctionDecl();
                         $fn->attrs = $this->attrsOf($tok);
+                        $fn->attrList = $this->attrList($tok);
                         return $fn;
                     }
                     break;
@@ -508,6 +545,7 @@ final class Parser
                     $this->endStatement();
                     $cd = $this->at(new A\ConstDecl($consts), $line);
                     $cd->attrs = $this->attrsOf($tok);
+                    $cd->attrList = $this->attrList($tok);
                     return $cd;
                 case 'abstract':
                 case 'final':
@@ -525,6 +563,16 @@ final class Parser
                         return $this->parseClass();
                     }
                     break;
+                case '__halt_compiler':
+                    if ($this->isOp('(', 1) && $this->isOp(')', 2)) {
+                        if ($this->nesting > 0) {
+                            $this->error('__HALT_COMPILER() can only be used from the outermost scope');
+                        }
+                        $this->p += 3;
+                        $this->endStatement();
+                        return $this->at(new A\Nop(), $line);
+                    }
+                    break;
                 case 'try':
                     return $this->parseTry();
                 case 'declare':
@@ -534,9 +582,21 @@ final class Parser
                         if ($this->isKw('strict_types') && $this->isOp('=', 1) && $this->peek(2)->type === 'int') {
                             $this->strictTypes = $this->peek(2)->value === 1;
                         }
+                        if ($this->isKw('ticks') && $this->isOp('=', 1) && !in_array($this->peek(2)->type, ['int', 'float', 'string'], true)) {
+                            $this->error('declare(ticks) value must be a literal');
+                        }
                         $this->p++;
                     }
                     $this->expectOp(')');
+                    if ($this->isOp('{')) {
+                        return $this->at(new A\Block($this->parseBlockOrStatement()), $line);
+                    }
+                    if ($this->acceptOp(':')) {
+                        $stmts = $this->parseStatementsUntil([], ['enddeclare']);
+                        $this->expectKw('enddeclare');
+                        $this->endStatement();
+                        return $this->at(new A\Block($stmts), $line);
+                    }
                     $this->endStatement();
                     return $this->at(new A\Nop(), $line);
                 case 'namespace':
@@ -558,8 +618,21 @@ final class Parser
         return $this->at(new A\ExprStmt($expr), $line);
     }
 
+    /** statement lists open around the current one (blocks, bodies): __halt_compiler() needs none */
+    private int $nesting = 0;
+
     /** @return A\Stmt[] */
     private function parseStatementsUntil(array $endOps, array $endKws = []): array
+    {
+        $this->nesting++;
+        try {
+            return $this->parseStatementList($endOps, $endKws);
+        } finally {
+            $this->nesting--;
+        }
+    }
+
+    private function parseStatementList(array $endOps, array $endKws): array
     {
         $stmts = [];
         while (true) {
@@ -758,6 +831,11 @@ final class Parser
         }
         $name = $this->expectIdent();
         $params = $this->parseParams();
+        foreach ($params as $p) {
+            if ($p->promote) {
+                $this->error('Cannot declare promoted property outside a constructor');
+            }
+        }
         $ret = $this->parseOptionalReturnType();
         $this->expectOp('{');
         $body = $this->parseStatementsUntil(['}']);
@@ -788,6 +866,8 @@ final class Parser
                 } elseif ($kw === 'public' || $kw === 'protected' || $kw === 'private') {
                     $this->p++;
                     $promote = ['public' => A\Vis::PUBLIC, 'protected' => A\Vis::PROTECTED, 'private' => A\Vis::PRIVATE][$kw];
+                } elseif (($kw === 'static' || $kw === 'abstract') && ($this->peek(1)->type === 'var' || $this->peek(1)->type === 'ident' || $this->isOp('?', 1))) {
+                    $this->error("Cannot use the $kw modifier on a parameter");
                 } elseif ($kw === 'readonly' || $kw === 'final') {
                     $this->p++;
                     if ($kw === 'readonly') {
@@ -804,11 +884,15 @@ final class Parser
             $byRef = $this->acceptOp('&');
             $variadic = $this->acceptOp('...');
             $name = $this->expectVar();
+            if ($promote && $variadic) {
+                $this->error('Cannot declare variadic promoted property');
+            }
             $default = $this->acceptOp('=') ? $this->parseExpr() : null;
             $param = $this->at(new A\Param($name, $default, $byRef, $variadic, $type, $promote, $promoteRo), $line);
             $param->promoteSetVis = $setVis;
             $param->promoteFinal = $promoteFinal;
             $param->sensitive = isset($this->attrsOf($firstTok)['sensitiveparameter']);
+            $param->attrList = $this->attrList($firstTok);
             if ($promote && $this->isOp('{')) {
                 // hooks on a promoted property (PHP 8.4): methods of the class, collected by parseClass()
                 $hooks = $this->parseHooks($this->curClass, $name, $type, $promote, false);
@@ -1101,7 +1185,7 @@ final class Parser
             if ($this->isOp('(') && ($e instanceof A\Variable || $e instanceof A\Index || $e instanceof A\Closure
                     || $e instanceof A\ArrayLit || $e instanceof A\StrLit
                     || $e instanceof A\Call || $e instanceof A\CallValue || $e instanceof A\PropFetch || $e instanceof A\StaticPropFetch
-                    || $e instanceof A\MethodCall || $e instanceof A\StaticCall)) {
+                    || $e instanceof A\MethodCall || $e instanceof A\StaticCall || $e instanceof A\VarVar)) {
                 $args = $this->parseArgs();
                 $e = $this->fcc($this->at(new A\CallValue($e, $args), $line));
                 continue;
@@ -1146,6 +1230,12 @@ final class Parser
                 }
                 $value = $this->parseExpr(self::ASSIGN_RHS_BP);
                 return $this->at(new A\Assign($e, $value, self::ASSIGN_OPS[$tok->value]), $tok->line);
+            }
+            if ($e instanceof A\Call || $e instanceof A\CallValue) {
+                $this->error("Can't use function return value in write context", $tok);
+            }
+            if (($e instanceof A\MethodCall && !$e->nullsafe) || $e instanceof A\StaticCall) {
+                $this->error("Can't use method return value in write context", $tok);
             }
         }
         return $e;
@@ -1326,7 +1416,9 @@ final class Parser
                 return $this->at(new A\Exit_($arg), $line);
             case 'function':
             case 'fn':
-                return $this->parseClosure($kw === 'fn', false, $line);
+                $c = $this->parseClosure($kw === 'fn', false, $line);
+                $c->attrList = $this->attrList($tok);
+                return $c;
             case '__line__':
                 return $this->at(new A\IntLit($line), $line);
             case '__file__':
@@ -1351,7 +1443,9 @@ final class Parser
                 }
                 if ($this->isKw('function') || $this->isKw('fn')) {
                     $isArrow = strtolower($this->next()->value) === 'fn';
-                    return $this->parseClosure($isArrow, true, $line);
+                    $c = $this->parseClosure($isArrow, true, $line);
+                    $c->attrList = $this->attrList($tok);
+                    return $c;
                 }
                 break;
             case 'match':
@@ -1490,7 +1584,29 @@ final class Parser
             $this->expectOp('}');
             return $e;
         }
+        if ($this->isOp('$')) {
+            return $this->parseVarVarName($tok->line); // $obj->$$name
+        }
         $this->error("syntax error, unexpected {$tok->describe()}, expecting identifier or variable");
+    }
+
+    /** $$name, ${expr}, $$$name as a member name: the variable variable whose value is the name */
+    private function parseVarVarName(int $line): A\Expr
+    {
+        $this->expectOp('$');
+        if ($this->acceptOp('{')) {
+            $name = $this->parseExpr();
+            $this->expectOp('}');
+        } elseif ($this->isOp('$')) {
+            $name = $this->parseVarVarName($line);
+        } else {
+            $tok = $this->next();
+            if ($tok->type !== 'var') {
+                $this->error("syntax error, unexpected {$tok->describe()}");
+            }
+            $name = $this->at(new A\Variable($tok->value), $line);
+        }
+        return $this->at(new A\VarVar($name), $line);
     }
 
     /** The part after `Class::` */
@@ -1514,6 +1630,17 @@ final class Parser
             }
             return $this->at(new A\StaticCall('parent', '$' . $tok->value . '::' . $kind, $args), $line);
         }
+        if ($this->isOp('$')) {
+            // Foo::$$name(...): the method whose name is in the variable variable
+            $name = $this->parseVarVarName($line);
+            if (!$this->isOp('(')) {
+                $this->error('syntax error, unexpected token, expecting "("');
+            }
+            $cls = is_string($class) ? $this->at(new A\ClassConstFetch($class, 'class'), $line) : $class;
+            $callable = $this->at(new A\ArrayLit([new A\ArrayItem(null, $cls), new A\ArrayItem(null, $name)]), $line);
+            $callable->methodName = true;
+            return $this->fcc($this->at(new A\CallValue($callable, $this->parseArgs()), $line));
+        }
         if ($tok->type === 'var') {
             $this->p++;
             if ($this->isOp('(')) {
@@ -1521,6 +1648,7 @@ final class Parser
                 $cls = is_string($class) ? $this->at(new A\ClassConstFetch($class, 'class'), $line) : $class;
                 $name = $this->at(new A\Variable($tok->value), $line);
                 $callable = $this->at(new A\ArrayLit([new A\ArrayItem(null, $cls), new A\ArrayItem(null, $name)]), $line);
+                $callable->methodName = true;
                 return $this->fcc($this->at(new A\CallValue($callable, $this->parseArgs()), $line));
             }
             $e = $this->at(new A\StaticPropFetch($class, $tok->value), $line);
@@ -1540,10 +1668,15 @@ final class Parser
             $name = $this->parseExpr();
             $this->expectOp('}');
             if (!$this->isOp('(')) {
-                $this->error('syntax error, unexpected token, expecting "("');
+                return $this->at(new A\DynClassConstFetch($class, $name), $line);
+            }
+            if ($name instanceof A\IntLit || $name instanceof A\FloatLit || $name instanceof A\BoolLit || $name instanceof A\NullLit
+                || ($name instanceof A\ConstFetch && in_array(strtolower($name->name), ['true', 'false', 'null'], true))) {
+                $this->error('Method name must be a string');
             }
             $cls = is_string($class) ? $this->at(new A\ClassConstFetch($class, 'class'), $line) : $class;
             $callable = $this->at(new A\ArrayLit([new A\ArrayItem(null, $cls), new A\ArrayItem(null, $name)]), $line);
+            $callable->methodName = true;
             return $this->fcc($this->at(new A\CallValue($callable, $this->parseArgs()), $line));
         }
         $this->error("syntax error, unexpected {$tok->describe()} after \"::\"");
@@ -1594,13 +1727,16 @@ final class Parser
 
     private function parseNew(int $line): A\Expr
     {
+        $classTok = $this->peek();
         if ($this->acceptKw('class')) {
             // anonymous class: named "class@anonymous" (the part after NUL is only for internal disambiguation)
             $args = $this->isOp('(') ? $this->parseArgs() : [];
+            $anonAttrs = $this->attrList($classTok);
             $decl = $this->parseClass("class@anonymous\0" . $this->file . ':' . $line . '$' . dechex($this->file === "eval()'d code" ? self::$evalAnonCount++ : $this->anonCount++));
             // PHP: "ParentClass@anonymous" or "Interface@anonymous" or "class@anonymous"
             $base = $decl->parent ?? ($decl->interfaces[0] ?? 'class');
             $decl->name = ltrim($base, '\\') . '@anonymous' . substr($decl->name, strlen('class@anonymous'));
+            $decl->attrList = $anonAttrs;
             $n = $this->at(new A\New_($decl->name, $args), $line);
             $n->anonClass = $decl;
             return $n;
@@ -1628,8 +1764,20 @@ final class Parser
         }
         while (true) {
             if ($this->acceptKw('abstract')) {
+                if ($flags & A\ClassDecl::ABSTRACT) {
+                    $this->error('Multiple abstract modifiers are not allowed');
+                }
+                if ($flags & A\ClassDecl::FINAL) {
+                    $this->error('Cannot use the final modifier on an abstract class');
+                }
                 $flags |= A\ClassDecl::ABSTRACT;
             } elseif ($this->acceptKw('final')) {
+                if ($flags & A\ClassDecl::FINAL) {
+                    $this->error('Multiple final modifiers are not allowed');
+                }
+                if ($flags & A\ClassDecl::ABSTRACT) {
+                    $this->error('Cannot use the final modifier on an abstract class');
+                }
                 $flags |= A\ClassDecl::FINAL;
             } elseif ($this->acceptKw('readonly')) {
                 $flags |= A\ClassDecl::READONLY;
@@ -1658,6 +1806,17 @@ final class Parser
         $this->promotedHooks = [];
         if ($isEnum && $this->acceptOp(':')) {
             $enumType = strtolower($this->expectIdent());
+            if ($this->isOp('|')) {
+                $parts = [$enumType];
+                while ($this->acceptOp('|')) {
+                    $parts[] = strtolower($this->expectIdent());
+                }
+                // in the order PHP prints a union type
+                $order = ['object', 'array', 'string', 'int', 'float', 'iterable', 'bool', 'false', 'true', 'void', 'never', 'null'];
+                usort($parts, fn ($a, $b) => (array_search($a, $order, true) === false ? -1 : array_search($a, $order, true))
+                    <=> (array_search($b, $order, true) === false ? -1 : array_search($b, $order, true)));
+                $enumType = implode('|', $parts);
+            }
             if (!in_array($enumType, ['int', 'string'], true)) {
                 $this->error("Enum backing type must be int or string, $enumType given");
             }
@@ -1723,10 +1882,11 @@ final class Parser
                 }
                 continue;
             }
-            if ($isEnum && $this->acceptKw('case')) {
+            if ($isEnum && $this->isKw('case')) {
+                $caseTok = $this->next();
                 $cname = $this->expectIdent();
                 $cval = $this->acceptOp('=') ? $this->parseExpr() : null;
-                $cases[] = [$cname, $cval, $mline];
+                $cases[] = [$cname, $cval, $mline, $this->attrList($caseTok)];
                 $this->endStatement();
                 continue;
             }
@@ -1745,6 +1905,7 @@ final class Parser
                     $this->expectOp('=');
                     $cc = $this->at(new A\ClassConst($cname, $this->parseExpr(), $vis), $mline);
                     $cc->attrs = $cattrs;
+                    $cc->attrList = $this->attrList($memberTok);
                     $cc->final = in_array('final', $mods, true);
                     $consts[] = $cc;
                 } while ($this->acceptOp(','));
@@ -1759,6 +1920,9 @@ final class Parser
                 }
                 $params = $this->parseParams();
                 $retType = $this->parseOptionalReturnType();
+                if ($isInterface && (in_array('final', $mods, true) || in_array('abstract', $mods, true))) {
+                    $this->error("Interface method $name::{$tok->value}() must not be " . (in_array('final', $mods, true) ? 'final' : 'abstract'));
+                }
                 $abstract = in_array('abstract', $mods, true) || $isInterface;
                 $body = null;
                 if ($this->isOp('{')) {
@@ -1782,6 +1946,7 @@ final class Parser
                 $md->returnType = $retType;
                 $md->byRefReturn = $byRefReturn;
                 $md->attrs = $this->attrsOf($memberTok);
+                $md->attrList = $this->attrList($memberTok);
                 $methods[] = $md;
                 // hooks of promoted properties: methods of the class
                 foreach ($this->promotedHooks as $hm) {
@@ -1789,6 +1954,9 @@ final class Parser
                 }
                 $this->promotedHooks = [];
                 continue;
+            }
+            if ($this->isKw('case') && $mods === [] && $setVis === 0 && $this->peek(1)->type === 'ident') {
+                $this->error('Case can only be used in enums');
             }
             // property: [type] $name [= value], ...
             $type = null;
@@ -1816,6 +1984,7 @@ final class Parser
                 $pd = $this->at(new A\PropDecl($pname, $default, $vis, $isStatic, $readonly, $type), $pline);
                 $pd->setVis = $setVis;
                 $pd->attrs = $this->attrsOf($memberTok);
+                $pd->attrList = $this->attrList($memberTok);
                 $pd->final = in_array('final', $mods, true);
                 $pd->abstract = in_array('abstract', $mods, true) || $isInterface;
                 $props[] = $pd;
@@ -1847,6 +2016,7 @@ final class Parser
         [$this->curClass, $this->promotedHooks] = $savedClass;
         $cd = $this->at(new A\ClassDecl($name, $parent, $interfaces, $flags, $consts, $props, $methods), $line);
         $cd->attrs = $this->attrsOf($firstTok);
+        $cd->attrList ??= $this->attrList($firstTok);
         $cd->traits = $traits;
         $cd->traitRules = $traitRules;
         $cd->cases = $cases;
@@ -2052,7 +2222,9 @@ final class Parser
         }
         $this->inNamespace = true;
         if ($this->acceptOp('{')) {
+            $this->nesting--; // namespace X { ... } holds top-level statements
             $body = $this->parseStatementsUntil(['}']);
+            $this->nesting++;
             $this->expectOp('}');
             return $this->at(new A\Namespace_($name, $body), $line);
         }
@@ -2076,7 +2248,13 @@ final class Parser
             if ($this->acceptOp('\\')) {
                 // grouped: use A\{B, C as D, function f};
                 $this->expectOp('{');
+                $first = true;
                 while (!$this->isOp('}')) {
+                    if ($this->isOp(',')) {
+                        $this->error('syntax error, unexpected token ",", expecting '
+                            . (!$first ? '"}"' : 'identifier or namespaced name' . ($kind === 'class' ? ' or "function" or "const"' : '')));
+                    }
+                    $first = false;
                     $k = $kind;
                     if ($this->isKw('function') || $this->isKw('const')) {
                         $k = strtolower($this->next()->value);
@@ -2144,6 +2322,7 @@ final class Parser
         while ($this->isKw('catch')) {
             $cline = $this->next()->line;
             $this->expectOp('(');
+            $typeTok = $this->peek();
             $types = [$this->expectIdent()];
             while ($this->acceptOp('|')) {
                 $types[] = $this->expectIdent();
@@ -2153,6 +2332,11 @@ final class Parser
             $this->expectOp('{');
             $cbody = $this->parseStatementsUntil(['}']);
             $this->expectOp('}');
+            foreach ($types as $ct) {
+                if (in_array(strtolower($ct), ['self', 'parent', 'static'], true)) {
+                    $this->error('Bad class name in the catch statement', $typeTok);
+                }
+            }
             $catches[] = $this->at(new A\CatchClause($types, $var, $cbody), $cline);
         }
         if ($this->acceptKw('finally')) {

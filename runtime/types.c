@@ -9,19 +9,28 @@
 
 extern PClass cls_Traversable, cls_Stringable;
 
+/* a method that can be called: an abstract one cannot (is_callable(['AbstractClass', 'm']) is false); a missing one
+ * through __callStatic, or __call when there is an object (obj) */
+static bool callable_method(PClass *c, const char *m, size_t n, bool obj) {
+    const PMethodInfo *mi = c ? phpn_find_method(c, m, n) : NULL;
+    if (!mi) return c && ((obj && phpn_find_method(c, "__call", 6)) || phpn_find_method(c, "__callStatic", 12));
+    return !mi->is_abstract;
+}
+
 bool phpn_is_callable_value(Value v) {
     if (v.t == T_CLOSURE) return true;
     {
         PClass *sc; Value st; const char *sm; size_t smn;
-        if (v.t != T_OBJECT && phpn_callable_special(v, true, &sc, &st, &sm, &smn)) return sc && phpn_find_method(sc, sm, smn);
+        if (v.t != T_OBJECT && phpn_callable_special(v, true, &sc, &st, &sm, &smn)) return sc && callable_method(sc, sm, smn, st.t == T_OBJECT);
     }
     if (v.t == T_OBJECT) return phpn_find_method(v.o->cls, "__invoke", 8) != NULL;
     if (v.t == T_STRING) {
         const char *dc = memmem(v.s->data, v.len, "::", 2);
         if (dc) {
             PClass *c = phpn_class_lookup(v.s->data, (size_t)(dc - v.s->data), false);
-            return c && phpn_find_method(c, dc + 2, v.len - (size_t)(dc - v.s->data) - 2);
+            return callable_method(c, dc + 2, v.len - (size_t)(dc - v.s->data) - 2, false);
         }
+        if (phpn_no_dynamic_call(v.s->data, v.len)) return true; /* Error when called */
         for (int i = 0; i < phpn_func_table_len; i++)
             if (strlen(phpn_func_table[i].name) == v.len && strncasecmp(phpn_func_table[i].name, v.s->data, v.len) == 0) return true;
         return phpn_func_hook && phpn_func_hook(v.s->data, v.len);
@@ -29,8 +38,9 @@ bool phpn_is_callable_value(Value v) {
     if (v.t == T_ARRAY && v.a->count == 2) {
         Value *a = phpn_arr_lookup(v.a, phpn_int(0)), *b = phpn_arr_lookup(v.a, phpn_int(1));
         if (a && b && b->t == T_STRING) {
+            if (a->t == T_CLOSURE) return b->len == 8 && strncasecmp(b->s->data, "__invoke", 8) == 0;
             PClass *c = a->t == T_OBJECT ? a->o->cls : (a->t == T_STRING ? phpn_class_lookup(a->s->data, a->len, false) : NULL);
-            return c && phpn_find_method(c, b->s->data, b->len);
+            return callable_method(c, b->s->data, b->len, a->t == T_OBJECT);
         }
     }
     return false;
@@ -206,6 +216,12 @@ Value phpn_param_slow(Value v, const PType *t, bool strict, const char *fn, int 
     phpn_line = (int)loc;
     if (ok) return out;
     if (decl) phpn_line = decl; /* PHP: the error is raised in the function (its line), the message names the call */
+    if (phpn_depth >= 2 && phpn_frames[phpn_depth - 2].fi->internal) {
+        /* called by an internal function (array_map(), Fiber::start()): no call site in the message */
+        if (pname)
+            phpn_throwf(&cls_TypeError, "%s(): Argument #%d ($%s) must be of type %s, %s given", fn, argn, pname, t->name, phpn_value_name(v));
+        phpn_throwf(&cls_TypeError, "%s(): Argument #%d must be of type %s, %s given", fn, argn, t->name, phpn_value_name(v));
+    }
     if (pname)
         phpn_throwf(&cls_TypeError, "%s(): Argument #%d ($%s) must be of type %s, %s given, called in %s on line %u", fn, argn, pname,
                     t->name, phpn_value_name(v), phpn_files[PHPN_LOC_FILE(loc)], PHPN_LOC_LINE(loc));
