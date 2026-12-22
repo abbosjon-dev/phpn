@@ -279,6 +279,13 @@ All notable changes to phpn are documented in this file. The format is based on
   exception are destructed innermost frame first, as in PHP. On the web, `gc_collect_cycles()` in a function now
   collects a cycle that goes through an object without a destructor (a stale copy of that object kept it).
   Regression test `95_destruct_native_frames`.
+- `__destruct` inside functions on macOS (and iOS; x86-64 and arm64) gets the same exact frames: the check reads the
+  function's compact unwind encoding from `__TEXT,__unwind_info` (`_dyld_find_unwind_sections()`) and decodes the
+  frame-pointer frames that clang describes there without an FDE, and runs the DWARF interpreter on `__TEXT,__eh_frame`
+  for the functions whose encoding points to an FDE. A stale pointer copy that the C compiler left in a function's
+  frame no longer delays a destructor there; frames it cannot decode stay conservative. Checked off-target against
+  Mach-O builds linked with `ld64.lld`; the macOS CI job runs the destructor tests on hardware
+  ([details](docs/internals/runtime.md)).
 - `parse_str()` throws `ValueError` for a string containing a NUL byte, as PHP 8.6 does.
 - `array_pop()` copied the whole array on every call (O(n) per pop); it now removes the element in place.
 - A closure created in a method and rebound to another class (`Closure::bind($fn, $obj, Other::class)`) read

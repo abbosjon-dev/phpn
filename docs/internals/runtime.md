@@ -86,10 +86,23 @@ Custom allocator + conservative **mark & sweep GC**:
   are the caller's (kept). The result depends only on the return address and is cached by it (256 entries), so a check
   costs no more than before. The stack pointer is checked against the call's (x86-64: the entry point's CFA; AArch64:
   x29 must point where the frame saved its caller's x29); a CFA rule or a saved register it cannot place (an
-  expression, a register saved in another register, no unwind tables) leaves the frame conservative. In a function on
-  the web fuzzy up to the caller's frame (`PFrame.sp`, the wasm shadow stack pointer at the call). macOS and other
-  native code scan function frames conservatively (callee-saved registers of callers are saved inside them,
-  unlocated). Win64
+  expression, a register saved in another register, no unwind tables) leaves the frame conservative. On Mach-O
+  (macOS, iOS; x86-64 and arm64) `_dyld_find_unwind_sections()` gives the image's `__TEXT,__unwind_info` and
+  `__TEXT,__eh_frame`: the function's compact unwind encoding is looked up in `__unwind_info` (`cu_find()`: the
+  first-level index, then a regular or compressed second-level page). clang emits no FDE for most functions there,
+  only a compact encoding, so a frame-pointer encoding is decoded directly (`cfi_compact()`: x86-64
+  `UNWIND_X86_64_MODE_RBP_FRAME`, the CFA is rbp + 16 and up to five registers sit from rbp - 8 * offset; arm64
+  `UNWIND_ARM64_MODE_FRAME`, the CFA is x29 + 16 and the x19/x20 ... d14/d15 pairs the bits name sit right below the
+  frame record); a DWARF-mode encoding gives the FDE's offset in `__eh_frame`, run by the same interpreter as on ELF;
+  a function the compact table does not cover is searched for in `__eh_frame` (`cfi_scan()`); a frameless encoding
+  leaves the frame conservative (Darwin keeps frame pointers, so a PHP function that calls the check has one). No
+  compiler flag is needed (`-femit-dwarf-unwind=always` would add FDEs, but is not required). The decoder was checked
+  off-target against the prologues of generated code linked as Mach-O with `ld64.lld` (x86-64 and arm64, `-O0` to
+  `-O3`); the macOS CI job runs the destructor tests (`93_destruct_frames`, `95_destruct_native_frames`) on hardware.
+  `PHPN_NO_CFI_FRAMES` turns the exact frames off on ELF and Mach-O. In a function on
+  the web fuzzy up to the caller's frame (`PFrame.sp`, the wasm shadow stack pointer at the call). Other native code
+  (32-bit, no unwind information) scans function frames conservatively (callee-saved registers of callers are saved
+  inside them, unlocated). Win64
   passes a `Value` argument by reference to a caller copy and returns it through an sret slot, wasm32 does the same and
   keeps `-O0`-style allocas and ASYNCIFY spill slots: these were the stale copies that made destructors late there.
   A check scans the main stack only up to `phpn_main_top` (`main_stack_end`): main()'s and the startup frames hold
