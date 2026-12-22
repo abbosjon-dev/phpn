@@ -835,6 +835,57 @@ more than 64 keys, references, copies written to, lookups on packed arrays and r
 including `%00` and raw NUL, `number_format` and `%.Nf` rounding near ties, closures with class-typed parameters
 rebound to another class).
 
+### service memory: generational default and small arrays (December 2026)
+
+A round on `service`'s memory: phpn peaked at 310 MB against PHP's 159 MB, with a live heap of about 117 MB
+(PHP's is 134 MB). The difference was headroom: a stop-the-world collector lets the heap grow by the threshold
+(1–1.5× the surviving heap) between two collections. Time goals: `service` 1.5× PHP, `orm` at least 1.9×.
+
+**What changed:**
+
+- **Generational by default when it pays off** (`runtime/gc.c`, `PHPN_GC=auto`, the new default on Linux; see
+  [runtime](runtime.md#default-mode-generational-when-it-pays-off)). The collector starts stop-the-world and, after
+  a full collection that leaves at least 64 MB live, keeps that collection's marks as the old generation and
+  continues with minor collections every 4 MB. `service` then needs a single full collection: its heap stays at
+  what is live plus a nursery. A nursery that mostly survives (a program loading its data) makes the next 2, then
+  4 nurseries be promoted whole without marking, so building a big heap is not marked twice. A program that writes
+  all over its old heap (`orm`: the remembered set of its first minor collection is about 4 times the nursery)
+  goes back to stop-the-world after that one minor collection. The decision counts bytes, not time: an earlier
+  version that compared CPU times left the generational mode in about one `service` run out of three on this busy
+  machine (peak 184 or 305 MB instead of 137).
+- **Big blocks** (256 KB and more) are always mappings of their own, page-aligned, so they can be write-protected
+  when the mode changes, and they still grow with `mremap` (a protected one is unprotected first).
+- **Huge pages** stay on for the string chunks in the modes that protect memory (they are never protected).
+- **Small arrays in one block** (`runtime/phpn.c`): an array created with capacity 4 holds its header, 4 entries
+  and its 8-slot hash index in one 256-byte block instead of three, so building `['id' => $id, 'name' => $n]` is
+  one allocation and reading a key of a cold row one cache miss instead of three. About 10% less CPU time for both
+  programs before the collector change, and 10 MB less peak memory.
+
+**Results.** CPU time in ms, median of 9 interleaved runs (`orm`, `service`) or 7 (others), `-O2`, peak RSS in MB,
+on a shared VM with 4 CPUs at load 25–30 (wall times are about twice the CPU times, so CPU time is what to compare).
+"before" is the build of the previous round.
+
+| Program | PHP 8.6 | phpn before | phpn after | after vs PHP | RSS PHP / before / after |
+|---|---:|---:|---:|---:|---:|
+| orm | 1679 | 802 | **825** | 2.03× | 194 / 229 / 223 |
+| service | 1770 | 1286 | **1159** | 1.53× | 159 / 311 / **137** |
+| json | 383 | 205 | 252 | 1.52× | 146 / 178 / 172 |
+| arrays | 416 | 254 | 234 | 1.78× | 67 / 89 / 88 |
+| regex | 250 | 201 | 212 | 1.18× | 167 / 181 / 174 |
+| strings | 228 | 142 | 144 | 1.58× | 148 / 104 / 104 |
+| format | 250 | 148 | 144 | 1.74× | 70 / 80 / 79 |
+| binary_trees | 670 | 214 | 223 | 3.00× | 42 / 46 / 46 |
+| newobj | 436 | 249 | 237 | 1.84× | 31 / 38 / 38 |
+| sqlite | 283 | 266 | 267 | 1.06× | 34 / 49 / 45 |
+
+`service` now peaks below PHP and is 1.5× faster (wall time 1.65×); `orm` is at 2.0× (it was 1.9×, and 2.2× in a
+second set of runs; it tries one minor collection, about 50 ms, before it goes back to stop-the-world). The cost is
+`json`: its live heap passes 64 MB while it decodes, so it runs generational, and 23% more CPU time goes to page
+faults without huge pages, barrier traps and the minor collections that look whether the heap still grows.
+`PHPN_GC=stw` (or `"gc": "stw"` in phpn.json) gives the previous behaviour. Test: `96_small_arrays_gc_auto` (small
+arrays that grow, are copied, sorted, referenced, serialized, and nested, with the collector switching modes, bulk
+promotion and the way back, on a 1 MB threshold).
+
 ## Binary size
 
 A native hello world is **222 KB** on x86-64 Linux (it was 1,000 KB before the December 2026 size work). The

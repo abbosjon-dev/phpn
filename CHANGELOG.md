@@ -216,6 +216,15 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Changed
 
+- The default collector mode is now `auto` on Linux
+  ([details](docs/internals/performance.md#service-memory-generational-default-and-small-arrays-december-2026)): it
+  starts stop-the-world and becomes generational after a full collection that leaves at least 64 MB live
+  (`PHPN_GC_AUTO_MIN`), so a server-like program keeps its heap near what is live instead of growing it by the
+  threshold between collections. Nurseries that mostly survive are promoted whole without marking, and a program
+  whose minor collections would rescan more than twice the nursery of old heap goes back to stop-the-world.
+  `PHPN_GC=stw` keeps the previous behaviour. Arrays of up to 4 elements are one 256-byte block (header, entries and
+  hash index). `service` peak RSS 311 → 137 MB (PHP 159 MB) and 1.53× faster than PHP; `orm` 2.0×; `json` uses about
+  23% more CPU time than before (its decoded heap passes 64 MB and it runs generational).
 - Programs with a big live heap are faster ([details](docs/internals/performance.md#orm-and-service-collector-heap-policy-and-array-lookups-december-2026)):
   the collector lets the heap grow up to 1.5× between collections while collecting takes much of the time
   (`PHPN_GC_GROWTH=N` fixes it), and the stop-the-world heap uses transparent huge pages on Linux (`PHPN_GC_HUGE=0`

@@ -406,8 +406,16 @@ static Value dim_key(Value k) {
  * A packed array switches to hash mode on a string key, a "hole" or a deletion.
  */
 PArr *phpn_arr_new(uint32_t cap) {
-    if (cap < 4) cap = 4;
-    PArr *a = phpn_alloc(sizeof(PArr));
+    if (cap < PHPN_ARR_SMALL) cap = PHPN_ARR_SMALL;
+    PArr *a;
+    if (cap == PHPN_ARR_SMALL) { /* one block (zeroed): header, entries, index */
+        a = phpn_alloc(sizeof(PArr) + PHPN_ARR_SMALL * sizeof(PEntry) + PHPN_ARR_SMALL_IDX * sizeof(uint32_t));
+        a->small = true;
+        a->e = phpn_arr_small_e(a);
+    } else {
+        a = phpn_alloc(sizeof(PArr));
+        a->e = phpn_alloc_entries(sizeof(PEntry) * cap);
+    }
     a->rc = 1;
     a->used = 0;
     a->count = 0;
@@ -415,9 +423,21 @@ PArr *phpn_arr_new(uint32_t cap) {
     a->packed = true;
     a->idx = NULL;
     a->mask = 0;
-    a->e = phpn_alloc_entries(sizeof(PEntry) * cap);
     a->next_index = INT64_MIN;
     return a;
+}
+
+/* the entries leave the header's block: what stays there is cleared, so the collector, which scans the block as a
+ * whole, does not keep the old values alive through it */
+static void arr_small_drop_e(PArr *a) {
+    if (a->e == phpn_arr_small_e(a)) memset(a->e, 0, PHPN_ARR_SMALL * sizeof(PEntry));
+    else phpn_free(a->e);
+}
+
+/* an index table of isz slots (not cleared): the header's block when it has room */
+static uint32_t *arr_idx_alloc(PArr *a, uint32_t isz) {
+    if (a->small && isz == PHPN_ARR_SMALL_IDX) return phpn_arr_small_idx(a);
+    return phpn_alloc_atomic(isz * sizeof(uint32_t));
 }
 
 Value phpn_arr(uint32_t cap) { return phpn_arr_value(phpn_arr_new(cap)); }
@@ -447,8 +467,8 @@ PArr *phpn_arr_new_hash(uint32_t cap) {
 static void build_index(PArr *a, uint32_t cap) {
     uint32_t isz = 8;
     while (isz < cap * 2) isz <<= 1;
-    if (a->idx) phpn_free(a->idx);
-    a->idx = phpn_alloc_atomic(isz * sizeof(uint32_t));
+    if (a->idx && !(a->small && a->idx == phpn_arr_small_idx(a))) phpn_free(a->idx);
+    a->idx = arr_idx_alloc(a, isz);
     memset(a->idx, 0, isz * sizeof(uint32_t));
     a->mask = isz - 1;
     for (uint32_t i = 0; i < a->used; i++) {
@@ -468,7 +488,14 @@ static void unpack(PArr *a) {
 
 static void arr_grow(PArr *a, uint32_t newcap) {
     if (a->packed) {
-        a->e = phpn_realloc(a->e, sizeof(PEntry) * newcap);
+        if (a->e == phpn_arr_small_e(a)) {
+            PEntry *ne = phpn_alloc_entries(sizeof(PEntry) * newcap);
+            memcpy(ne, a->e, sizeof(PEntry) * a->used);
+            arr_small_drop_e(a);
+            a->e = ne;
+        } else {
+            a->e = phpn_realloc(a->e, sizeof(PEntry) * newcap);
+        }
         a->cap = newcap;
         return;
     }
@@ -479,7 +506,7 @@ static void arr_grow(PArr *a, uint32_t newcap) {
         if ((a->e[i].key.t != T_UNDEF)) ne[j++] = a->e[i];
     }
     a->pos = a->pos >= a->used ? j : pos;
-    phpn_free(a->e);
+    arr_small_drop_e(a);
     a->e = ne;
     a->used = j;
     a->cap = newcap;
@@ -509,7 +536,7 @@ PArr *phpn_arr_dup(PArr *a) {
         c->used = c->count = a->used;
         c->next_index = a->next_index;
         c->pos = a->pos;
-        c->idx = phpn_alloc_atomic(((size_t)a->mask + 1) * sizeof(uint32_t));
+        c->idx = arr_idx_alloc(c, a->mask + 1);
         memcpy(c->idx, a->idx, ((size_t)a->mask + 1) * sizeof(uint32_t));
         c->mask = a->mask;
         if (a->refs) dup_refs(c);
@@ -715,9 +742,9 @@ Value phpn_arr_shape(PShape *sh, const Value *K, const uint64_t *KH, Value *vals
         sh->isz = isz;
         sh->idx = t;
     }
-    uint32_t *idx = phpn_alloc_atomic(sh->isz * sizeof(uint32_t));
-    memcpy(idx, sh->idx, sh->isz * sizeof(uint32_t));
     PArr *a = phpn_arr_new(cap);
+    uint32_t *idx = arr_idx_alloc(a, sh->isz);
+    memcpy(idx, sh->idx, sh->isz * sizeof(uint32_t));
     PEntry *e = a->e;
     for (uint32_t i = 0; i < n; i++) {
         e[i].key = K[sh->k[i]];
