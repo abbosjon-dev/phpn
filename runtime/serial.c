@@ -101,6 +101,18 @@ static void ser_object(Ser *s, Value v) {
         ser_array_body(s, arr.a);
         return;
     }
+    static PClass *serializable;
+    if (!serializable) serializable = phpn_class_find("Serializable", 12);
+    if (serializable && phpn_instanceof_cls(c, serializable) && (m = phpn_find_method(c, "serialize", 9))) {
+        /* the Serializable interface: C:<len>:"<class>":<len>:{<data>} */
+        Value data = m->fn(v, c, 0, NULL);
+        if (data.t == T_NULL) { sputs(s, "N;"); return; }
+        if (data.t != T_STRING) phpn_throwf(&cls_Exception, "%s::serialize() must return a string or NULL", c->name);
+        sputf(s, "C:%zu:\"%s\":%u:{", cl, c->name, data.len);
+        sput(s, data.s->data, data.len);
+        sput(s, "}", 1);
+        return;
+    }
     m = phpn_find_method(c, "__sleep", 7);
     Value names = m ? m->fn(v, c, 0, NULL) : PHPN_NULL;
     if (o->lazy) { /* a lazy object is initialized, unless ReflectionClass::SKIP_INITIALIZATION_ON_SERIALIZE */

@@ -35,3 +35,19 @@ class AppendOnString implements Stringable {
 }
 $grown = [new AppendOnString, 2, 3, 4];
 echo 'implode: ', implode(',', $grown), ' count=', count($grown), "\n";
+
+// Serializable classes with __serialize(): __serialize() wins
+class LegacySer implements Serializable {
+    public $x = 1;
+    public function serialize() { return "abc"; }
+    public function unserialize($data) { $this->x = $data; }
+    public function __serialize(): array { return ['x' => $this->x]; }
+    public function __unserialize(array $d): void { $this->x = $d['x']; }
+}
+class LegacyNull implements Serializable {
+    public function serialize() { return null; }
+    public function unserialize($data) {}
+    public function __serialize(): array { return []; }
+    public function __unserialize(array $d): void {}
+}
+echo serialize([new LegacySer, new LegacyNull]), "\n";
