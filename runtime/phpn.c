@@ -2482,7 +2482,12 @@ Value phpn_concat_assign_n(Value *dst, int n, Value *parts) {
 }
 
 Value phpn_concat_assign(Value *dst, Value b) {
-    if (dst->t != T_STRING) *dst = phpn_to_str(*dst);
+    if (dst->t != T_STRING) {
+        /* the left side is converted first, but changed only once the right side converted too (__toString may throw) */
+        Value a = phpn_to_str(*dst);
+        if (b.t != T_STRING) b = phpn_to_str(b);
+        *dst = a;
+    }
     if (b.t != T_STRING) b = phpn_to_str(b);
     phpn_str_append(dst, b.s->data, b.len);
     return *dst;

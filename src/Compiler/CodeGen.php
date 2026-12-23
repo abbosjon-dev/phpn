@@ -3530,6 +3530,9 @@ final class CodeGen
         if ($e instanceof A\PropFetch) {
             return $this->propFetch($e, true);
         }
+        if ($e instanceof A\VarVar) { // (no warning for a variable that does not exist)
+            return 'phpn_deref(*' . $this->varVarPtr($e, true) . ')';
+        }
         if ($e instanceof A\StaticPropFetch) { // an uninitialized typed static property reads as null
             $sp = $this->tmp();
             $n = count($this->out);
@@ -3584,6 +3587,10 @@ final class CodeGen
                 $parts[] = "({ Value $o = " . $this->quiet($v->obj) . "; {$pre}phpn_prop_isset($o, $n, $len, NULL, " . $this->scopeC() . '); })';
             } elseif ($v instanceof A\StaticPropFetch) {
                 $parts[] = '(' . $this->quiet($v) . '.t != T_NULL)';
+            } elseif ($v instanceof A\VarVar) {
+                $parts[] = '(' . $this->quiet($v) . '.t != T_NULL)';
+            } elseif ($v instanceof A\Index) {
+                $this->error('Cannot use [] for reading', $v);
             } else {
                 $this->error('Cannot use isset() on the result of an expression (you can use "null !== expression" instead)', $v);
             }

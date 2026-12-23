@@ -100,3 +100,13 @@ $named3(...new ArrayIterator(['x', 'c' => 'Z']));
 function namedOne($a) { return $a; }
 $fnName = 'namedOne';
 try { $fnName(...new ArrayIterator(['nope' => 1])); } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+
+// isset() / ?? of a variable variable; .= keeps the left side when __toString() of the right side throws
+$vvName = 'vvTarget';
+var_dump(isset($$vvName), $$vvName ?? 'unset');
+$vvTarget = 7;
+var_dump(isset($$vvName), $$vvName ?? 'unset');
+class ThrowsOnString { public function __toString(): string { throw new Exception('no string'); } }
+$keepInt = 42;
+try { $keepInt .= new ThrowsOnString; } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+var_dump($keepInt);
