@@ -57,14 +57,32 @@ foreach ([0, 90, 180, 270, -90, 450, 360] as $a) {
     $r = imagerotate($im, $a, 0);
     echo "rotate $a ", imagesx($r), 'x', imagesy($r), ' ', pixels($r), "\n";
 }
-// other angles: the size of the result (GD's bounding box) and the middle pixel, roughly
+// other angles: the size of the result (GD's bounding box) and the middle pixel, roughly. PHP's bundled GD sizes
+// the box as ceil(max - floor(min)), a system libgd 2.3 as ceil(max - min): where the two differ (here -10 and
+// 123.5) only check that the size is one of them
+function rotated_sizes(int $w, int $h, float $a): array
+{
+    $c = cos($a * M_PI / 180);
+    $s = sin($a * M_PI / 180);
+    $xs = [0, $w * $c, $w * $c - $h * $s, -$h * $s];
+    $ys = [0, $w * $s, $w * $s + $h * $c, $h * $c];
+    return [
+        (int)ceil(max($xs) - floor(min($xs))) . 'x' . (int)ceil(max($ys) - floor(min($ys))),
+        (int)ceil(max($xs) - min($xs)) . 'x' . (int)ceil(max($ys) - min($ys)),
+    ];
+}
 $sq = imagecreatetruecolor(100, 50);
 imagefilledrectangle($sq, 0, 0, 99, 49, 0xff8000);
 foreach ([10, -10, 30, 45, 123.5, -200] as $a) {
     $r = imagerotate($sq, $a, 0x0000ff);
     $mid = imagecolorsforindex($r, imagecolorat($r, intdiv(imagesx($r), 2), intdiv(imagesy($r), 2)));
     $corner = imagecolorat($r, 0, 0);
-    echo "rotate $a ", imagesx($r), 'x', imagesy($r), ' middle ', $mid['red'] > 240 && abs($mid['green'] - 128) < 4 && $mid['blue'] < 8 ? 'orange' : 'other',
+    $size = imagesx($r) . 'x' . imagesy($r);
+    $sizes = rotated_sizes(100, 50, $a);
+    if ($sizes[0] !== $sizes[1]) {
+        $size = in_array($size, $sizes, true) ? 'a GD size' : "$size (not " . implode(' or ', $sizes) . ')';
+    }
+    echo "rotate $a $size middle ", $mid['red'] > 240 && abs($mid['green'] - 128) < 4 && $mid['blue'] < 8 ? 'orange' : 'other',
         ' corner ', $corner === 0x0000ff ? 'background' : 'other', "\n";
 }
 

@@ -47,8 +47,9 @@ and flip modes, warnings for data that is not an image ("Data is not in a recogn
   identical to PHP's GD, pixel for pixel, on every target (the tests compare MD5 sums of the pixels).
   `imagecopyresized()`, `imagecopy()`, `imagecrop()`, `imageflip()`, `imagerotate()` by multiples of 90 degrees,
   the four filters, alpha blending (`gdAlphaBlend`) and PNG round trips are also identical.
-- `imagerotate()` by other angles gives an image of the same size as GD (GD's bounding box) with the background
-  color outside. The pixels are sampled bilinearly, so they can differ slightly from GD's.
+- `imagerotate()` by other angles gives an image of the same size as PHP's bundled GD (its bounding box,
+  `ceil(max - floor(min))`) with the background color outside. A PHP linked against a system libgd 2.3 sizes the
+  box as `ceil(max - min)`, which can be one pixel smaller. The pixels are sampled bilinearly, so they can differ slightly from GD's.
 - `imagescale()` gives GD's sizes: a negative side keeps the aspect ratio, using integer division. Shrinking averages
   the covered pixels (as `imagecopyresampled()`), which is sharper and cleaner than GD's default bilinear filter.
   Enlarging is bilinear. `IMG_NEAREST_NEIGHBOUR` picks pixels and matches GD exactly. The other modes are treated

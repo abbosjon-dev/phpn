@@ -101,6 +101,13 @@ foreach ([
 var_dump(@imagecolorat($im, 20, 0), @imagecolorat($im, -1, 3));
 var_dump(@imagecreatefromstring('not an image'), @imagecreatefromstring(''));
 var_dump(@imagecrop($im, ['x' => 0, 'y' => 0, 'width' => 0, 'height' => 3]));
-var_dump(extension_loaded('gd'), function_exists('imagecreatefromjpeg'), function_exists('imagewebp'));
-var_dump(imagetypes() & (IMG_JPG | IMG_PNG | IMG_GIF), (bool)(imagetypes() & IMG_WEBP), gd_info()['JPEG Support'], gd_info()['WebP Support']);
+var_dump(extension_loaded('gd'), function_exists('imagecreatefromjpeg'));
+var_dump(imagetypes() & (IMG_JPG | IMG_PNG | IMG_GIF), gd_info()['JPEG Support']);
+// WebP and AVIF are optional in a GD build (phpn has neither, PHP linked against a system libgd usually has both),
+// so only check that the ways of asking agree
+foreach (['WebP' => IMG_WEBP, 'AVIF' => IMG_AVIF] as $name => $bit) {
+    $has = function_exists('image' . strtolower($name));
+    var_dump($has === (bool)(imagetypes() & $bit) && $has === gd_info()["$name Support"]
+        && $has === function_exists('imagecreatefrom' . strtolower($name)));
+}
 var_dump(imagedestroy($l));
