@@ -318,6 +318,34 @@ static FILE *phpn_tmpfp(void) {
     return fp;
 }
 
+/* fopen() of a file with PHP's modes: r w a x c, '+', 'b'/'t' (the C library knows neither "x" alone nor "c") */
+static FILE *php_mode_fopen(const char *path, const char *mode) {
+    bool plus = strchr(mode, '+') != NULL;
+    int fl;
+    switch (mode[0]) {
+    case 'r': fl = plus ? O_RDWR : O_RDONLY; break;
+    case 'w': fl = (plus ? O_RDWR : O_WRONLY) | O_CREAT | O_TRUNC; break;
+    case 'a': fl = (plus ? O_RDWR : O_WRONLY) | O_CREAT | O_APPEND; break;
+    case 'x': fl = (plus ? O_RDWR : O_WRONLY) | O_CREAT | O_EXCL; break;
+    case 'c': fl = (plus ? O_RDWR : O_WRONLY) | O_CREAT; break;
+    default: errno = EINVAL; return NULL;
+    }
+#ifdef _WIN32
+    if (!strchr(mode, 't')) fl |= O_BINARY;
+#endif
+    int fd = open(path, fl, 0666);
+    if (fd < 0) return NULL;
+    const char *fm = mode[0] == 'r' ? (plus ? "r+" : "r") : mode[0] == 'a' ? (plus ? "a+" : "a") : (plus ? "r+" : "w");
+#ifdef _WIN32
+    char wm[8];
+    snprintf(wm, sizeof wm, "%s%s", fm, strchr(mode, 't') ? "t" : "b");
+    fm = wm;
+#endif
+    FILE *fp = fdopen(fd, fm);
+    if (!fp) { int e = errno; close(fd); errno = e; }
+    return fp;
+}
+
 PHPN_BUILTIN(fopen) { UPATH("fopen");
     phpn_default_ctx();
     (void)self_; (void)argc;
@@ -326,17 +354,15 @@ PHPN_BUILTIN(fopen) { UPATH("fopen");
     if (strcmp(path, "php://stdin") == 0) return phpn_res_stdin();
     if (strcmp(path, "php://stdout") == 0 || strcmp(path, "php://output") == 0) return phpn_res_stdout();
     if (strcmp(path, "php://stderr") == 0) return phpn_res_stderr();
-    if (strcmp(path, "php://memory") == 0 || strcmp(path, "php://temp") == 0) fp = phpn_tmpfp();
+    if (strcmp(path, "php://memory") == 0 || strcmp(path, "php://temp") == 0
+        || strcmp(path, "php://input") == 0 /* (no request body on the command line) */) fp = phpn_tmpfp();
     else {
-#ifdef _WIN32
-        /* PHP opens files in binary mode unless 't' is given; the C runtime's default is text (\n -> \r\n) */
-        char wmode[16];
-        if (!strchr(mode, 'b') && !strchr(mode, 't') && strlen(mode) < sizeof wmode - 1) { snprintf(wmode, sizeof wmode, "%sb", mode); mode = wmode; }
-#endif
-        fp = fopen(path, mode);
+        /* (PHP opens files in binary mode unless 't' is given; on Windows the C runtime's default is text) */
+        fp = php_mode_fopen(path, mode);
     }
     if (!fp) {
-        phpn_warn("fopen(): Failed to open stream: %s", strerror(errno));
+        if (!strchr("rwaxc", mode[0]) || !mode[0]) phpn_warn("fopen(): Failed to open stream: `%s' is not a valid mode for fopen", mode);
+        else phpn_warn("fopen(): Failed to open stream: %s", strerror(errno));
         return FALSE_V;
     }
     Value r = phpn_res_new(fp, false);
@@ -474,6 +500,14 @@ PHPN_BUILTIN(fwrite) { USTREAM("fwrite");
         out = S(out);
         if (out.len) fwrite(out.s->data, 1, out.len, stream_warg(ARG(0), "fwrite"));
         return phpn_int((int64_t)n);
+    }
+    if (ARG(0).r->kind == RES_STREAM && !ARG(0).r->pipe && ARG(0).r->rw == 1 && n > 0
+        && !(ARG(0).r->uri.t == T_STRING && ARG(0).r->uri.len >= 6 && memcmp(ARG(0).r->uri.s->data, "php://", 6) == 0)) {
+        /* a stream opened for reading only: PHP's notice, with the errno numbers of Linux (EBADF is 9) */
+        char m[96];
+        snprintf(m, sizeof m, "fwrite(): Write of %zu bytes failed with errno=9 Bad file descriptor", n);
+        phpn_error(8, m);
+        return FALSE_V;
     }
     size_t w = fwrite(s.s->data, 1, n, fp);
     if (fp == stderr) fflush(stderr);
@@ -2875,17 +2909,26 @@ PHPN_BUILTIN(stripslashes) {
     return phpn_str_own_finish(out);
 }
 
-/* "a..z" ranges in a character list (addcslashes, trim) */
-static void charmask(Value m, bool set[256]) {
+/* "a..z" ranges in a character list (addcslashes, trim, ucwords ...): PHP's php_charmask(), with its warnings */
+void phpn_charmask(Value m, bool set[256], const char *fn) {
     memset(set, 0, 256);
-    const unsigned char *p = (const unsigned char *)m.s->data;
-    for (uint32_t i = 0; i < m.len; i++) {
-        if (i + 3 < m.len && p[i + 1] == '.' && p[i + 2] == '.' && p[i + 3] >= p[i]) {
-            for (unsigned c = p[i]; c <= p[i + 3]; c++) set[c] = true;
-            i += 3;
-        } else set[p[i]] = true;
+    const unsigned char *p = (const unsigned char *)m.s->data, *end = p + m.len;
+    for (const unsigned char *q = p; q < end; q++) {
+        unsigned char c = *q;
+        if (q + 3 < end && q[1] == '.' && q[2] == '.' && q[3] >= c) {
+            for (unsigned x = c; x <= q[3]; x++) set[x] = true;
+            q += 3;
+        } else if (q + 1 < end && q[0] == '.' && q[1] == '.') {
+            const char *why = q == p ? ", no character to the left of '..'"
+                            : q + 2 >= end ? ", no character to the right of '..'"
+                            : q[-1] > q[2] ? ", '..'-range needs to be incrementing" : "";
+            char msg[160];
+            snprintf(msg, sizeof msg, "%s(): Invalid '..'-range%s", fn, why);
+            phpn_error(2, msg);
+        } else set[c] = true;
     }
 }
+static void charmask(Value m, bool set[256]) { phpn_charmask(m, set, "addcslashes"); }
 
 PHPN_BUILTIN(addcslashes) {
     (void)self_; (void)argc;
@@ -3692,12 +3735,37 @@ PHPN_BUILTIN(lcg_value) { (void)self_; (void)argc; (void)argv; uint64_t r; phpn_
 
 /* ===================== classes ===================== */
 
+/* the methods of c in PHP's order: its own (declared or overridden there) first, then those of its parent in their
+ * order; names already in r are skipped */
+static void class_methods_ordered(PClass *c, PClass *scope, Value r, Value seen) {
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 1) {
+            if (c->parent) class_methods_ordered(c->parent, scope, r, seen);
+            return;
+        }
+        for (int i = 0; i < c->n_methods; i++) {
+            const PMethodInfo *m = &c->methods[i];
+            if (m->decl != c || strncmp(m->name, "__phpn", 6) == 0 || m->name[0] == '$') continue;
+            Value lc = phpn_str_cstr(m->name);
+            for (uint32_t k = 0; k < lc.len; k++) ((char *)lc.s->data)[k] = (char)tolower((unsigned char)lc.s->data[k]);
+            if (phpn_arr_lookup(seen.a, lc)) continue;
+            phpn_arr_set(seen.a, lc, phpn_bool(true));
+            const PMethodInfo *cur = phpn_find_method(c, m->name, strlen(m->name)); /* (as the class sees it) */
+            bool ok = cur->vis == VIS_PUBLIC
+                      || (scope && (cur->vis == VIS_PRIVATE ? scope == cur->decl
+                                                            : phpn_instanceof_cls(scope, cur->decl) || phpn_instanceof_cls(cur->decl, scope)));
+            if (ok) phpn_arr_push(r.a, phpn_str_cstr(m->name));
+        }
+    }
+}
+
 PHPN_BUILTIN(get_class_methods) {
     (void)self_; (void)argc;
     PClass *c = ARG(0).t == T_OBJECT ? ARG(0).o->cls : phpn_class_lookup(S(ARG(0)).s->data, S(ARG(0)).len, true);
+    const PFrame *f = phpn_depth > 0 ? &phpn_frames[phpn_depth - 1] : NULL;
+    PClass *scope = f && f->fi && f->fi->cls ? phpn_class_find(f->fi->cls, strlen(f->fi->cls)) : NULL;
     Value r = phpn_arr((uint32_t)c->n_methods);
-    for (int i = 0; i < c->n_methods; i++)
-        if (c->methods[i].vis == VIS_PUBLIC && strncmp(c->methods[i].name, "__phpn", 6) != 0 && c->methods[i].name[0] != '$') phpn_arr_push(r.a, phpn_str_cstr(c->methods[i].name));
+    class_methods_ordered(c, scope, r, phpn_arr(8));
     return r;
 }
 

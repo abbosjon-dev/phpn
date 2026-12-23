@@ -2810,12 +2810,58 @@ Value phpn_closure_new(PCallFn fn, const char *name, int n, Value *caps) {
     return v;
 }
 
+/* a callable that names a method the class does not have (or the caller may not call): __call / __callStatic with
+ * the name and the arguments (cap: the object or null, the name; called: the class) */
+static Value magic_trampoline(PClosure *self, int argc, Value *argv) {
+    Value obj = self->cap[0];
+    const PMethodInfo *magic = obj.t == T_OBJECT ? phpn_find_method(self->called, "__call", 6) : NULL;
+    if (!magic) magic = phpn_find_method(self->called, "__callStatic", 12);
+    Value args = phpn_arr((uint32_t)(argc > 0 ? argc : 1));
+    for (int i = 0; i < argc; i++) phpn_arr_push(args.a, phpn_copy(phpn_deref(argv[i])));
+    Value margs[2] = {self->cap[1], args};
+    return magic->fn(magic->is_static ? PHPN_NULL : obj, self->called, 2, margs);
+}
+
+static PClass *caller_class(PObj **obj);
+
 static PCallable method_callable(PClass *cls, Value this_, const char *name, size_t len) {
     PCallable r = {0, 0, 0, PHPN_NULL, 0};
     const PMethodInfo *m = phpn_find_method(cls, name, len);
+    bool denied = false;
+    if (m && m->vis != VIS_PUBLIC) {
+        PObj *co;
+        PClass *scope = caller_class(&co);
+        denied = !scope || (m->vis == VIS_PRIVATE ? scope != m->decl
+                                                  : !phpn_instanceof_cls(scope, m->decl) && !phpn_instanceof_cls(m->decl, scope));
+    }
+    if (!m || denied) {
+        if (this_.t != T_OBJECT) { /* Foo::m from a method of a Foo object: __call on that object, as in PHP */
+            PObj *co;
+            caller_class(&co);
+            if (co && phpn_instanceof_cls(co->cls, cls) && phpn_find_method(cls, "__call", 6)) this_ = phpn_obj_value(co);
+        }
+        bool obj = this_.t == T_OBJECT;
+        if ((obj && phpn_find_method(cls, "__call", 6)) || phpn_find_method(cls, "__callStatic", 12)) {
+            char *n = phpn_alloc(len + 1);
+            memcpy(n, name, len);
+            n[len] = 0;
+            Value caps[2] = {obj ? this_ : PHPN_NULL, phpn_str(name, len)};
+            Value c = phpn_closure_new(magic_trampoline, n, 2, caps);
+            c.c->called = cls;
+            c.c->scope = cls;
+            r.fn = c.c->fn;
+            r.self = c.c;
+            return r;
+        }
+    }
     if (!m) phpn_throwf(&cls_Error, "Call to undefined method %s::%.*s()", cls->name, (int)len, name);
-    if (!m->is_static && this_.t != T_OBJECT)
-        phpn_throwf(&cls_Error, "Non-static method %s::%s() cannot be called statically", m->decl->name, m->name);
+    if (!m->is_static && this_.t != T_OBJECT) {
+        /* ["Foo", "m"] from a method of a Foo object: called on that object, as in PHP */
+        PObj *co;
+        caller_class(&co);
+        if (co && phpn_instanceof_cls(co->cls, cls)) this_ = phpn_obj_value(co);
+        else phpn_throwf(&cls_Error, "Non-static method %s::%s() cannot be called statically", m->decl->name, m->name);
+    }
     r.m = m;
     r.this_ = m->is_static ? PHPN_NULL : this_;
     r.called = cls;
@@ -2840,6 +2886,13 @@ static PClass *caller_class(PObj **obj) {
     const PFrame *f = phpn_depth > 0 ? &phpn_frames[phpn_depth - 1] : NULL;
     *obj = f ? f->obj : NULL;
     return f && f->fi && f->fi->cls ? phpn_class_find(f->fi->cls, strlen(f->fi->cls)) : NULL;
+}
+/* whether the running code may call method m (its visibility): is_callable() */
+bool phpn_method_visible(const PMethodInfo *m) {
+    if (m->vis == VIS_PUBLIC) return true;
+    PObj *co;
+    PClass *scope = caller_class(&co);
+    return scope && (m->vis == VIS_PRIVATE ? scope == m->decl : phpn_instanceof_cls(scope, m->decl) || phpn_instanceof_cls(m->decl, scope));
 }
 
 /*
@@ -3007,6 +3060,18 @@ void phpn_argc_fail(const char *fname, int argc, int min, int max) {
     if (max >= 0 && argc > max)
         phpn_throwf(&cls_ArgumentCountError, "%s() expects %s %d argument%s, %d given", fname,
                    min == max ? "exactly" : "at most", max, max == 1 ? "" : "s", argc);
+}
+
+void phpn_argc_fail_at(const PFnInfo *fi, const char *fname, int argc, int min, int max, int loc) {
+    if (argc >= min) phpn_argc_fail(fname, argc, min, max);
+    const char *how = min == max || max == -2 ? "exactly" : "at least";
+    bool internal = phpn_icall_depth >= 0 && (phpn_icall_depth == phpn_depth || phpn_icall_depth == phpn_depth - 1);
+    char site[4200] = "";
+    if (!internal)
+        snprintf(site, sizeof site, " in %s on line %d", phpn_files[PHPN_LOC_FILE(phpn_line)], PHPN_LOC_LINE(phpn_line));
+    if (fi) phpn_frame_push(fi, phpn_line);
+    if (loc) phpn_line = loc;
+    phpn_throwf(&cls_ArgumentCountError, "Too few arguments to function %s(), %d passed%s and %s %d expected", fname, argc, site, how, min);
 }
 
 /* a builtin function: "strlen() expects exactly 1 argument, 0 given" */
@@ -3354,3 +3419,22 @@ void phpn_err_mod_zero(void) { phpn_throwf(&cls_DivisionByZeroError, "Modulo by 
 void phpn_err_div_zero(void) { phpn_throwf(&cls_DivisionByZeroError, "Division by zero"); __builtin_unreachable(); }
 void phpn_err_shift_neg(void) { phpn_throwf(&cls_ArithmeticError, "Bit shift by negative number"); __builtin_unreachable(); }
 void phpn_err_intdiv_min(void) { phpn_throwf(&cls_ArithmeticError, "Division of PHP_INT_MIN by -1 is not an integer"); __builtin_unreachable(); }
+
+/* get_included_files() */
+static Value incl_files; /* (array of paths, or T_NULL before the first include) */
+void phpn_note_include(const char *path) {
+    if (incl_files.t != T_ARRAY) {
+        incl_files = phpn_arr(4);
+        phpn_gc_add_root(&incl_files, sizeof incl_files);
+    }
+    Value p = phpn_str_cstr(path);
+    phpn_arr_set(incl_files.a, p, p);
+}
+Value phpn_included_files(const char *main_file) {
+    Value out = phpn_arr(4), m = phpn_str_cstr(main_file);
+    phpn_arr_push(out.a, m);
+    if (incl_files.t == T_ARRAY) FOREACH_RAW(incl_files.a, e) {
+        if (!(e->key.len == m.len && memcmp(e->key.s->data, m.s->data, m.len) == 0)) phpn_arr_push(out.a, e->key);
+    }
+    return out;
+}

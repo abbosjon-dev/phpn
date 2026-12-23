@@ -13,6 +13,7 @@ extern PClass cls_Traversable, cls_Stringable;
  * through __callStatic, or __call when there is an object (obj) */
 static bool callable_method(PClass *c, const char *m, size_t n, bool obj) {
     const PMethodInfo *mi = c ? phpn_find_method(c, m, n) : NULL;
+    if (mi && !phpn_method_visible(mi)) mi = NULL; /* (inaccessible: only __call / __callStatic can answer) */
     if (!mi) return c && ((obj && phpn_find_method(c, "__call", 6)) || phpn_find_method(c, "__callStatic", 12));
     return !mi->is_abstract;
 }

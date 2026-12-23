@@ -416,6 +416,8 @@ final class IncludeBlock extends Expr
 {
     /** eval(): the code argument as written (the message of a failed assert(eval(...))) */
     public ?Expr $evalArg = null;
+    /** a plain include/require: it sets the file's once flag (a later include_once skips the file) without checking it */
+    public bool $setsOnceOnly = false;
     /** @param Stmt[] $stmts @param ?int $onceId global flag number for _once */
     public function __construct(public array $stmts, public ?int $onceId, public string $path, public bool $guardOnly = false,
         public bool $isEval = false) {}

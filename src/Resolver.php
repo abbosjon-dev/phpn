@@ -190,10 +190,7 @@ final class IncludeExpander
             throw new CompileError("$fn(): Failed opening '$rel' for inclusion (file not found at compile time)", $file, $node->line);
         }
         $once = str_ends_with($node->kind, '_once');
-        $onceId = null;
-        if ($once) {
-            $onceId = $this->onceIds[$found] ??= count($this->onceIds) + 1;
-        }
+        $onceId = $this->onceIds[$found] ??= count($this->onceIds) + 1; // (a plain include sets the flag too)
         if (in_array($found, $stack, true)) {
             if (!$once) {
                 throw new CompileError("Recursive {$node->kind} of '$rel'", $file, $node->line);
@@ -201,6 +198,7 @@ final class IncludeExpander
             $b = new A\IncludeBlock([], $onceId, $found, true);
         } else {
             $b = new A\IncludeBlock($this->load($found, $stack), $onceId, $found);
+            $b->setsOnceOnly = !$once;
         }
         $b->line = $node->line;
         $b->fileIdx = $node->fileIdx;

@@ -656,8 +656,13 @@ trait ClassGen
             }
         }
         $df = (string)($this->files[$d->fileIdx] ?? '');
-        if (str_starts_with($df, dirname(__DIR__, 2) . '/lib/') || $df === dirname(__DIR__) . '/prelude.php') {
+        $internal = str_starts_with($df, dirname(__DIR__, 2) . '/lib/') || $df === dirname(__DIR__) . '/prelude.php';
+        if ($internal) {
             $flags[] = 'CLS_INTERNAL'; // a class of phpn's prelude or lib: an internal class of PHP
+        }
+        if (($d->flags & (A\ClassDecl::ENUM | A\ClassDecl::READONLY))
+            || ($internal && in_array(strtolower($d->name), ['generator', 'fiber', 'weakmap', 'weakreference', 'sensitiveparametervalue'], true))) {
+            $flags[] = 'CLS_NO_DYN';
         }
         $traits = $this->traitTable($d, $m);
         $dtor = $c->methods['__destruct'] ?? null;
@@ -758,7 +763,7 @@ trait ClassGen
         $this->emit('(void)this_; (void)called_;');
         $this->emitFrame($m->name, $c->name(), $m->static ? '::' : '->', $m->static ? null : '(this_.t == T_OBJECT ? this_.o : NULL)', true, $m->params, in_array($c->name(), ['Generator', 'Fiber'], true));
         $this->emitDeprecated($m->attrs, 'Method ' . $c->name() . '::' . $m->name . '()');
-        [$checks, $args] = $this->dynamicParams($c->name() . '::' . $m->name, $m->params, false);
+        [$checks, $args] = $this->dynamicParams($c->name() . '::' . $m->name, $m->params, false, decl: $m);
         foreach (explode("\n", rtrim($checks)) as $line) {
             $this->out[] = $line;
         }
@@ -1067,6 +1072,9 @@ trait ClassGen
 
     private function checkMethodArgs(array $mi, int $n, A\Node $node, string $display): void
     {
+        if ($this->lateErrors) {
+            return; // the method checks its arguments when it runs (in its own frame, as PHP does)
+        }
         $required = 0;
         foreach ($mi['node']->params as $i => $p) {
             if ($p->default === null && !$p->variadic) {
@@ -1080,9 +1088,24 @@ trait ClassGen
         }
     }
 
+    /** the class that first declared a method (PHP checks protected access against this root prototype class) */
+    private function rootDecl(array $mi): ClassInfo
+    {
+        $root = $mi['decl'];
+        for ($p = $root->parent; $p; $p = $root->parent) {
+            $pm = $p->methods[strtolower($mi['name'])] ?? null;
+            if ($pm === null || $pm['vis'] === A\Vis::PRIVATE) {
+                break;
+            }
+            $root = $pm['decl'];
+        }
+        return $root;
+    }
+
     private function checkMethodAccess(array $mi, ClassInfo $target, A\Node $node): void
     {
-        if (!ClassInfo::canAccess($mi['vis'], $mi['decl'], $this->scope->cls)) {
+        if (!ClassInfo::canAccess($mi['vis'], $mi['decl'], $this->scope->cls)
+            && ($mi['vis'] !== A\Vis::PROTECTED || !ClassInfo::canAccess($mi['vis'], $this->rootDecl($mi), $this->scope->cls))) {
             $where = $this->scope->cls ? 'scope ' . $this->scope->cls->name() : 'global scope';
             $this->error('Call to ' . A\Vis::name($mi['vis']) . " method {$target->name()}::{$mi['name']}() from $where", $node);
         }

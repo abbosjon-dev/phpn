@@ -264,44 +264,69 @@ static void push_val(Uns *u, Value v) {
     u->vals[u->n++] = v;
 }
 
-static bool rd_int(Uns *u, int64_t *out, char term) {
-    const char *p = u->p;
+/* Token matching as PHP's re2c scanner does it (ext/standard/var_unserializer.re): a token either matches as a whole or
+ * not at all, and on a failure the parser is left where PHP reports the error ("Error at offset N"). */
+static const char *m_uiv(const char *q, const char *end) {
+    const char *b = q;
+    while (q < end && isdigit((unsigned char)*q)) q++;
+    return q > b ? q : NULL;
+}
+static const char *m_iv(const char *q, const char *end) {
+    if (q < end && (*q == '+' || *q == '-')) q++;
+    return m_uiv(q, end);
+}
+static const char *m_nv(const char *q, const char *end) { /* [+-]? ([0-9]* "." [0-9]+ | [0-9]+ "." [0-9]*) */
+    if (q < end && (*q == '+' || *q == '-')) q++;
+    const char *d = q;
+    while (q < end && isdigit((unsigned char)*q)) q++;
+    bool lead = q > d;
+    if (q >= end || *q != '.') return NULL;
+    q++;
+    const char *f = q;
+    while (q < end && isdigit((unsigned char)*q)) q++;
+    return lead || q > f ? q : NULL;
+}
+static int64_t parse_iv_at(const char *q, const char *end) {
     bool neg = false;
-    if (p < u->end && (*p == '-' || *p == '+')) { neg = *p == '-'; p++; }
-    if (p >= u->end || !isdigit((unsigned char)*p)) return false;
+    if (q < end && (*q == '-' || *q == '+')) { neg = *q == '-'; q++; }
     uint64_t v = 0;
-    while (p < u->end && isdigit((unsigned char)*p)) v = v * 10 + (uint64_t)(*p++ - '0');
-    if (p >= u->end || *p != term) return false;
-    u->p = p + 1;
-    *out = neg ? -(int64_t)v : (int64_t)v;
-    return true;
+    while (q < end && isdigit((unsigned char)*q)) v = v * 10 + (uint64_t)(*q++ - '0');
+    return neg ? -(int64_t)v : (int64_t)v;
+}
+/* "X:" uiv <c1> [<c2>] at u->p: the end of the token or NULL */
+static const char *m_head(Uns *u, char c1, char c2) {
+    const char *q = m_uiv(u->p + 2, u->end);
+    if (!q || q >= u->end || *q != c1) return NULL;
+    q++;
+    if (c2) { if (q >= u->end || *q != c2) return NULL; q++; }
+    return q;
 }
 static bool expect(Uns *u, char c) {
     if (u->p < u->end && *u->p == c) { u->p++; return true; }
     return false;
 }
 
-static bool uns(Uns *u, Value *out);
+static bool uns(Uns *u, Value *out, bool key);
 
-/* string body: N:"...";  (after "s:") */
-static bool rd_str(Uns *u, Value *out) {
-    int64_t n;
-    if (!rd_int(u, &n, ':') || n < 0 || !expect(u, '"') || u->end - u->p < n + 2) return false;
-    *out = phpn_str(u->p, (size_t)n);
-    u->p += n;
-    return expect(u, '"');
+/* the body of s:N:"..."; after the head (cur): PHP's positions on a failure */
+static bool rd_str_body(Uns *u, const char *start, const char *cur, int64_t n, Value *out) {
+    if (u->end - cur < n) { u->p = start + 2; return false; }
+    const char *q = cur + n;
+    if (q >= u->end || *q != '"') { u->p = q; return false; }
+    if (q + 1 >= u->end || q[1] != ';') { u->p = q + 1; return false; }
+    *out = phpn_str(cur, (size_t)n);
+    u->p = q + 2;
+    return true;
 }
 
 static bool uns_array_into(Uns *u, int64_t n, Value *arr, Value obj, PClass *cls) {
-    if (!expect(u, '{')) return false;
     for (int64_t i = 0; i < n; i++) {
         Value k, v;
-        if (u->p >= u->end) return false;
-        if (*u->p == 'i' && u->p[1] == ':') { u->p += 2; int64_t ki; if (!rd_int(u, &ki, ';')) return false; k = phpn_int(ki); }
-        else if (*u->p == 's' && u->p[1] == ':') { u->p += 2; if (!rd_str(u, &k) || !expect(u, ';')) return false; }
-        else return false;
+        if (!uns(u, &k, true)) return false;
+        if (k.t != T_INT && k.t != T_STRING) return false;
         size_t id = u->n;
-        if (!uns(u, &v)) return false;
+        if (!uns(u, &v, false)) return false;
+        if (i + 1 < n && u->p[-1] != ';' && u->p[-1] != '}') { u->p--; return false; }
         bool fresh = u->n > id; /* a new value (not R:): it is stored here */
         if (fresh && u->boxes[id]) { /* R: made it a reference while it was being read (a recursive array) */
             *u->boxes[id] = v;
@@ -353,62 +378,134 @@ static bool uns_array_into(Uns *u, int64_t n, Value *arr, Value obj, PClass *cls
         }
         phpn_silence--;
     }
-    return expect(u, '}');
+    return true;
 }
 
 static PClass *incomplete_class(void) { return phpn_class_find("__PHP_Incomplete_Class", 22); }
 
-static bool uns(Uns *u, Value *out) {
-    if (u->p + 1 >= u->end) return false;
-    char t = *u->p;
-    if (t == 'N') { if (u->p[1] != ';') return false; u->p += 2; *out = PHPN_NULL; push_val(u, *out); return true; }
-    if (u->p[1] != ':') return false;
-    u->p += 2;
-    switch (t) {
-    case 'b': { int64_t b; if (!rd_int(u, &b, ';') || (b != 0 && b != 1)) return false; *out = phpn_bool(b); push_val(u, *out); return true; }
-    case 'i': { int64_t i; if (!rd_int(u, &i, ';')) return false; *out = phpn_int(i); push_val(u, *out); return true; }
-    case 'd': {
-        const char *e = memchr(u->p, ';', (size_t)(u->end - u->p));
-        if (!e) return false;
-        char b[64];
-        size_t n = (size_t)(e - u->p);
-        if (n == 0 || n >= sizeof b) return false;
-        memcpy(b, u->p, n);
-        b[n] = 0;
-        double d;
-        if (strcmp(b, "INF") == 0) d = INFINITY;
-        else if (strcmp(b, "-INF") == 0) d = -INFINITY;
-        else if (strcmp(b, "NAN") == 0) d = NAN;
-        else { char *q; d = strtod(b, &q); if (*q) return false; }
-        u->p = e + 1;
-        *out = phpn_float(d);
-        push_val(u, *out);
+/* one value at u->p; key: an array key or property name (only i: and s: are accepted, as PHP does without var_hash) */
+static bool uns(Uns *u, Value *out, bool key) {
+    const char *st = u->p, *end = u->end, *q;
+    if (st >= end) return false;
+    char t = *st;
+    if (t == '}') { warnf("unserialize(): Unexpected end of serialized data"); return false; }
+    if (st + 1 >= end) return false;
+    if (t == 'N') {
+        if (st[1] != ';') return false;
+        u->p = st + 2;
+        *out = PHPN_NULL;
+        if (!key) push_val(u, *out);
         return true;
     }
-    case 's': if (!rd_str(u, out) || !expect(u, ';')) return false; push_val(u, *out); return true;
-    case 'S': return false;
-    case 'a': {
-        int64_t n;
-        if (!rd_int(u, &n, ':') || n < 0) return false;
-        if (u->max_depth > 0 && u->depth >= u->max_depth) {
-            warnf("unserialize(): Maximum depth of %d exceeded. The depth limit can be changed using the max_depth unserialize() option or the unserialize_max_depth ini setting", u->max_depth);
-            return false;
+    if (st[1] != ':') return false;
+    switch (t) {
+    case 'b':
+        if (end - st < 4 || (st[2] != '0' && st[2] != '1') || st[3] != ';') return false;
+        u->p = st + 4;
+        *out = phpn_bool(st[2] == '1');
+        if (!key) push_val(u, *out);
+        return true;
+    case 'i':
+        q = m_iv(st + 2, end);
+        if (!q || q >= end || *q != ';') return false;
+        u->p = q + 1;
+        *out = phpn_int(parse_iv_at(st + 2, end));
+        if (!key) push_val(u, *out);
+        return true;
+    case 'd': {
+        const char *b = st + 2;
+        double d;
+        if (end - b >= 4 && memcmp(b, "NAN;", 4) == 0) { d = NAN; q = b + 3; }
+        else if (end - b >= 4 && memcmp(b, "INF;", 4) == 0) { d = INFINITY; q = b + 3; }
+        else if (end - b >= 5 && memcmp(b, "-INF;", 5) == 0) { d = -INFINITY; q = b + 4; }
+        else {
+            const char *a = m_iv(b, end), *n = m_nv(b, end);
+            q = n && (!a || n > a) ? n : a; /* the longest match */
+            if (q && q < end && (*q == 'e' || *q == 'E')) { const char *x = m_iv(q + 1, end); if (x) q = x; }
+            if (!q || q >= end || *q != ';') return false;
+            char buf[128];
+            size_t len = (size_t)(q - b);
+            if (len >= sizeof buf) len = sizeof buf - 1;
+            memcpy(buf, b, len);
+            buf[len] = 0;
+            d = strtod(buf, NULL);
         }
+        if (q >= end || *q != ';') return false;
+        u->p = q + 1;
+        *out = phpn_float(d);
+        if (!key) push_val(u, *out);
+        return true;
+    }
+    case 's': case 'S': {
+        if (!(q = m_head(u, ':', '"'))) return false;
+        int64_t n = parse_iv_at(st + 2, end);
+        if (t == 's') {
+            if (!rd_str_body(u, st, q, n, out)) return false;
+        } else {
+            /* the old 'S' format: \hh escapes */
+            if (end - q < n) { u->p = st + 2; return false; }
+            char *buf = phpn_alloc_atomic((size_t)n + 1);
+            const char *c = q;
+            for (int64_t i = 0; i < n; i++) {
+                if (c >= end) { u->p = c; return false; }
+                if (*c == '\\') {
+                    if (end - c < 3 || !isxdigit((unsigned char)c[1]) || !isxdigit((unsigned char)c[2])) { u->p = c; return false; }
+                    char hx[3] = {c[1], c[2], 0};
+                    buf[i] = (char)strtol(hx, NULL, 16);
+                    c += 3;
+                } else buf[i] = *c++;
+            }
+            if (c >= end || *c != '"') { u->p = c; return false; }
+            if (c + 1 >= end || c[1] != ';') { u->p = c + 1; return false; }
+            u->p = c + 2;
+            *out = phpn_str(buf, (size_t)n);
+            phpn_error(8192, "unserialize(): Unserializing the 'S' format is deprecated");
+        }
+        if (!key) push_val(u, *out);
+        return true;
+    }
+    }
+    if (key) {
+        /* (PHP matches the token first and leaves the position after it) */
+        if ((t == 'r' || t == 'R') && (q = m_uiv(st + 2, end)) && q < end && *q == ';') u->p = q + 1;
+        else if (t == 'a' && (q = m_head(u, ':', '{'))) u->p = q;
+        return false;
+    }
+    switch (t) {
+    case 'a': {
+        if (!(q = m_head(u, ':', '{'))) return false;
+        u->p = q;
+        int64_t n = parse_iv_at(st + 2, end);
+        if (n < 0 || n > (end - q) / 2) return false;
         Value arr = phpn_arr((uint32_t)(n < 1024 ? n : 1024));
         size_t idx = u->n;
         push_val(u, arr);
-        u->depth++;
-        bool ok = uns_array_into(u, n, &arr, PHPN_NULL, NULL);
-        u->depth--;
+        bool ok = true;
+        if (n > 0) {
+            if (u->max_depth > 0 && u->depth >= u->max_depth) {
+                warnf("unserialize(): Maximum depth of %d exceeded. The depth limit can be changed using the max_depth unserialize() option or the unserialize_max_depth ini setting", u->max_depth);
+                return false;
+            }
+            u->depth++;
+            ok = uns_array_into(u, n, &arr, PHPN_NULL, NULL);
+            u->depth--;
+        }
+        ok = ok && expect(u, '}');
         u->vals[idx] = arr;
         *out = arr;
         return ok;
     }
     case 'r': case 'R': {
-        int64_t i;
-        if (!rd_int(u, &i, ';') || i < 1 || (size_t)i > u->n) return false;
+        if (!(q = m_uiv(st + 2, end)) || q >= end || *q != ';') return false;
+        u->p = q + 1;
+        int64_t i = parse_iv_at(st + 2, end);
+        if (i < 1 || (size_t)i > u->n) return false;
         *out = u->vals[i - 1];
-        if (t == 'r') { push_val(u, *out); return true; }
+        if (t == 'r') {
+            if (out->t != T_OBJECT) return false;
+            push_val(u, *out);
+            return true;
+        }
         /* R:n: a reference to value n — the slot that holds it becomes a reference, shared with this one */
         size_t j = (size_t)(i - 1);
         if (!u->boxes[j]) {
@@ -425,36 +522,53 @@ static bool uns(Uns *u, Value *out) {
         return true;
     }
     case 'E': {
-        Value s;
-        if (!rd_str(u, &s) || !expect(u, ';')) return false;
-        const char *c = memchr(s.s->data, ':', s.len);
-        if (!c) return false;
-        PClass *cls = phpn_class_lookup(s.s->data, (size_t)(c - s.s->data), false);
-        if (!cls || !(cls->flags & CLS_ENUM)) {
-            warnf("unserialize(): Class '%.*s' not found", (int)(c - s.s->data), s.s->data);
-            return false;
-        }
+        if (!(q = m_head(u, ':', '"'))) return false;
+        int64_t n = parse_iv_at(st + 2, end);
+        if (end - q < n || n == 0) { u->p = st + 2; return false; }
+        const char *z = q + n;
+        if (z >= end || *z != '"') { u->p = z; return false; }
+        if (z + 1 >= end || z[1] != ';') { u->p = z + 1; return false; }
+        const char *c = memchr(q, ':', (size_t)n);
+        if (!c) { warnf("unserialize(): Invalid enum name '%.*s' (missing colon)", (int)n, q); return false; }
+        PClass *cls = phpn_class_lookup(q, (size_t)(c - q), false);
+        if (!cls) { warnf("unserialize(): Class '%.*s' not found", (int)(c - q), q); return false; }
+        if (!(cls->flags & CLS_ENUM)) { warnf("unserialize(): Class '%.*s' is not an enum", (int)(c - q), q); return false; }
+        u->p = z + 2;
         char name[256];
-        snprintf(name, sizeof name, "%.*s", (int)(s.len - (size_t)(c + 1 - s.s->data)), c + 1);
+        snprintf(name, sizeof name, "%.*s", (int)(z - c - 1), c + 1);
         *out = phpn_class_const(cls, name);
         push_val(u, *out);
         return true;
     }
     case 'O': case 'C': {
-        Value name;
-        if (!rd_str(u, &name) || !expect(u, ':')) return false;
-        int64_t n;
-        if (!rd_int(u, &n, ':') || n < 0) return false;
+        if (!(q = m_head(u, ':', '"'))) return false;
+        int64_t len = parse_iv_at(st + 2, end);
+        if (end - q < len || len == 0) { u->p = st + 2; return false; }
+        const char *z = q + len;
+        if (z >= end || *z != '"') { u->p = z; return false; }
+        if (z + 1 >= end || z[1] != ':') { u->p = z + 1; return false; }
+        if (q[0] == 0 || q[0] == '\\') return false;
+        Value name = phpn_str(q, (size_t)len);
+        u->p = z;
         PClass *cls = class_allowed(u, name.s->data, name.len) ? phpn_class_lookup(name.s->data, name.len, false) : NULL;
         bool incomplete = cls == NULL || (cls->flags & (CLS_ABSTRACT | CLS_INTERFACE | CLS_ENUM | CLS_TRAIT));
         if (incomplete) cls = incomplete_class();
         if (!cls) cls = &cls_stdClass;
+        /* elements (or the data length of C:) after `":` */
+        const char *d = z + 2, *de = m_iv(d, end);
+        int64_t n = de ? parse_iv_at(d, end) : 0;
+        u->p = de ? de : d;
         if (t == 'C') {
-            /* Serializable: C:len:"Class":len:{data} */
-            if (!expect(u, '{') || u->end - u->p < n + 1) return false;
+            if (end - u->p < 2 || u->p[0] != ':') return false;
+            if (u->p[1] != '{') { u->p++; return false; }
+            u->p += 2;
+            if (n < 0 || end - u->p <= n) {
+                warnf("Insufficient data for unserializing - %lld required, %lld present", (long long)n, (long long)(end - u->p));
+                return false;
+            }
+            if (u->p[n] != '}') { u->p += n; return false; }
             Value data = phpn_str(u->p, (size_t)n);
-            u->p += n;
-            if (!expect(u, '}')) return false;
+            u->p += n + 1;
             Value obj = phpn_new(cls);
             push_val(u, obj);
             const PMethodInfo *m = incomplete ? NULL : phpn_find_method(cls, "unserialize", 11);
@@ -462,6 +576,11 @@ static bool uns(Uns *u, Value *out) {
             *out = obj;
             return true;
         }
+        if (z >= end - 2) { warnf("Bad unserialize data"); return false; }
+        if (n < 0 || n > (end - z) / 2) return false;
+        if (u->p >= end || *u->p != ':') return false;
+        if (u->p + 1 >= end || u->p[1] != '{') { u->p++; return false; }
+        u->p += 2;
         Value obj = phpn_new(cls);
         size_t idx = u->n;
         push_val(u, obj);
@@ -475,10 +594,10 @@ static bool uns(Uns *u, Value *out) {
         bool ok;
         if (um) {
             Value arr = phpn_arr((uint32_t)(n < 64 ? n : 64));
-            ok = uns_array_into(u, n, &arr, PHPN_NULL, NULL);
+            ok = uns_array_into(u, n, &arr, PHPN_NULL, NULL) && expect(u, '}');
             if (ok) um->fn(obj, cls, 1, &arr);
         } else {
-            ok = uns_array_into(u, n, NULL, obj, cls);
+            ok = uns_array_into(u, n, NULL, obj, cls) && expect(u, '}');
             if (ok && !incomplete && phpn_find_method(cls, "__wakeup", 8)) {
                 if (u->nw == u->capw) {
                     u->capw = u->capw ? u->capw * 2 : 8;
@@ -513,7 +632,7 @@ PHPN_BUILTIN(unserialize) {
     if (u.max_depth == 0) u.max_depth = 4096;
     if (s.len == 0) return FALSE_V;
     Value out;
-    if (!uns(&u, &out)) {
+    if (!uns(&u, &out, false)) {
         char msg[96];
         snprintf(msg, sizeof msg, "unserialize(): Error at offset %lld of %u bytes", (long long)(u.p - u.start), s.len);
         phpn_error(2, msg); /* a Warning since PHP 8.3 */
@@ -536,7 +655,7 @@ PHPN_BUILTIN(unserialize) {
 Value phpn_const_blob(const char *p, size_t n) {
     Uns u = {p, p, p + n, NULL, 0, 0, NULL, NULL, phpn_bool(false), 0, 4096, NULL, 0, 0};
     Value out;
-    if (!uns(&u, &out) || u.p != u.end) phpn_throwf(&cls_Error, "phpn: invalid constant array");
+    if (!uns(&u, &out, false) || u.p != u.end) phpn_throwf(&cls_Error, "phpn: invalid constant array");
     return out;
 }
 

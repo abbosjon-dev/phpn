@@ -10,6 +10,12 @@ interface Reflector extends Stringable {}
 
 class ReflectionClass implements Stringable
 {
+    /** doc comments are not kept in the compiled program */
+    public function getDocComment(): string|false
+    {
+        return false;
+    }
+
     public string $name;
 
     public function __construct(object|string $objectOrClass)
@@ -422,6 +428,12 @@ class ReflectionObject extends ReflectionClass
 
 class ReflectionProperty implements Stringable
 {
+    /** doc comments are not kept in the compiled program */
+    public function getDocComment(): string|false
+    {
+        return false;
+    }
+
     public const IS_STATIC = 16;
     public const IS_READONLY = 128;
     public const IS_PUBLIC = 1;
@@ -715,6 +727,12 @@ abstract class ReflectionFunctionAbstract implements Reflector
 {
     /** the key of its attributes in __phpn_attr_table() (src/AttrLower.php) */
     abstract protected function attrKey(): string;
+
+    /** doc comments are not kept in the compiled program */
+    public function getDocComment(): string|false
+    {
+        return false;
+    }
 
     public function getAttributes(?string $name = null, int $flags = 0): array
     {
