@@ -273,6 +273,17 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Changed
 
+- `json` gets most of its speed from before the `auto` collector mode back
+  ([details](docs/internals/performance.md#json-and-the-default-collector-december-2026)), and `service` and `orm`
+  keep their gains: the default mode goes back to stop-the-world at a major collection that frees more than half of
+  what the minor collections promoted since the previous one (data that outlives a nursery but not the program,
+  such as the trees of `json_decode()` in a loop), and tries again only after 4, 16, then 64 full collections; the
+  generational modes keep transparent huge pages for the heap chunks (one page fault per 2 MB instead of 512); and
+  the one-block small arrays have a block kind of their own, so the marking reads only the pointer payloads of
+  their entries and skips their index.
+  `json` 395 → 326 ms CPU time (1.73× PHP), `service` and `orm` unchanged (1.5× and 1.9× PHP, `service` peak RSS
+  139 MB against PHP's 160 MB). Fixed: under `PHPN_GC_STRESS` the default mode could turn generational without the
+  write-barrier fault handler (a crash).
 - The default collector mode is now `auto` on Linux
   ([details](docs/internals/performance.md#service-memory-generational-default-and-small-arrays-december-2026)): it
   starts stop-the-world and becomes generational after a full collection that leaves at least 64 MB live

@@ -1,4 +1,6 @@
 <?php
+// phpn-test: skip-mode PHPN_GC_STRESS (the phases build megabytes of arrays: a full collection every few allocations
+// takes minutes; the test drives the mode switches with a 1 MB threshold and a 256 KB nursery instead)
 // Small arrays (up to 4 elements) keep their entries and hash index in the array's own block, and the default
 // collector mode switches between stop-the-world and generational collection by itself. Here: small arrays that
 // grow out of their block (packed and hashed), lose elements, are copied, sorted, referenced and iterated; then a
@@ -118,3 +120,20 @@ $stream(3000);
 $n = 0;
 foreach ($items as $it) $n += $it->id + strlen($it->name) + count($it->attrs['tags']) + count($it->log);
 echo "stream 3: $sum $n\n";
+// data that outlives a nursery but not the next round (json_decode() of a big document in a loop, with nurseries of
+// 2 MB): the major collections free most of what the minor ones promoted, and the mode goes back to stop-the-world
+$items = $nest = null;
+putenv('PHPN_GC_NURSERY=2097152');
+$doc = [];
+for ($i = 0; $i < 6000; $i++) {
+    $doc[] = ['id' => $i, 'name' => "r$i", 'tags' => ['a' . ($i % 3), 'b'], 'meta' => ['n' => $i * 2, 'x' => null]];
+}
+$text = json_encode($doc);
+$t = 0;
+for ($round = 0; $round < 16; $round++) {
+    $back = json_decode($text, true);
+    foreach ($back as $r) $t += $r['id'] + count($r['tags']) + $r['meta']['n'];
+    $back[$round]['tags'][] = 'c';
+    $t += count($back[$round]['tags']) + strlen($back[$round * 7]['name']);
+}
+echo "rounds: $t ", count($back), "\n";

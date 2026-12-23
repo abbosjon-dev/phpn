@@ -24,13 +24,17 @@ Custom allocator + conservative **mark & sweep GC**:
   chunks and found through a two-level radix map; larger blocks are allocated separately.
 - Allocation hands out runs of free blocks taken from one bitmap word (a pointer bump in the common
   case). Blocks have a kind: *scanned* (zeroed, traced conservatively), *atomic* (string data: never
-  traced, not zeroed) and *entries* (array hash tables: traced precisely, only the key string and the
-  value pointer of each entry).
+  traced, not zeroed), *entries* (array hash tables: traced precisely, only the key string and the
+  value pointer of each entry) and *small array* (below: the header traced conservatively, the entries
+  precisely, the index not at all).
 - Arrays of up to 4 elements (`PHPN_ARR_SMALL`, the capacity of a new array) are one block: the header, the 4
   entries and the 8-slot hash index follow each other (256 bytes), instead of three blocks (header, entries,
   index). Building a row such as `['id' => $id, 'label' => $l]` is one allocation, and reading a key of a cold
   array is one cache miss instead of three. An array that outgrows the block moves its entries (and index) to
   blocks of their own, and the slots left behind are cleared so the collector does not keep their old values.
+  These blocks have a kind of their own, so the marking reads only the pointer payloads of the entries, as for
+  an entries block, and skips the index: traced word by word, the integers, hashes and type words of the
+  entries cost a lookup each.
 - Roots: global variables, the C stack and registers, generator stacks.
 - Marking is parallel on native targets: when the heap is 8 MB or more, the collecting thread shares the
   transitive marking with helper threads (one per idle CPU, keeping one CPU spare, at most 7 helpers). On Linux
@@ -53,9 +57,10 @@ Custom allocator + conservative **mark & sweep GC**:
   of the surviving heap (100: the default doubling).
 - On Linux the 2 MB chunks are aligned to 2 MB and marked `MADV_HUGEPAGE`, so where transparent huge pages are
   enabled (`madvise` or `always`) the heap uses fewer TLB entries (marking and the program's random accesses to a
-  big heap miss the TLB less). `PHPN_GC_HUGE=0` turns this off. While the heap is write-protected in 16 KB grains
-  (incremental and generational collection) only the chunks of string data, which are never protected, are huge
-  pages. Blocks of 256 KB and more are mappings of their own, page-aligned, so a scanned one can be protected grain
+  big heap miss the TLB less). `PHPN_GC_HUGE=0` turns this off. In incremental collection, which write-protects
+  the heap in 16 KB grains, only the chunks of string data, which are never protected, are huge pages. In
+  generational collection every chunk is: the protection splits a huge page into small ones, but the first touch
+  of each chunk is still one page fault instead of 512. Blocks of 256 KB and more are mappings of their own, page-aligned, so a scanned one can be protected grain
   by grain and still grows with `mremap` (its protection is lifted first).
 - `PHPN_GC_STRESS=N` — GC on every Nth allocation; `PHPN_GC_DEBUG=1` / `PHPN_GC_STATS=1` — statistics
   at exit (collections, total time, pause max/average/p50/p99, marking time, live and peak heap; in
@@ -158,11 +163,18 @@ The default mode (`PHPN_GC` unset, `PHPN_GC=auto` or phpn.json `"gc": "auto"`) s
   full collection where the next major one would have been. It is tried again only after a full collection that
   finds that more than half of what was allocated since the previous one died. The decision counts bytes, not
   time, so it is the same on a busy machine.
-- **Cost.** Write protection splits transparent huge pages, so in generational mode only the string chunks stay
-  huge, and a program that keeps building a big heap pays for page faults, barrier traps and the minor
-  collections that check whether it still does. A program whose live heap passes 64 MB while it builds it
-  (`bench/programs/json.php`) is slower than in the pure stop-the-world mode (see
-  [performance](performance.md#service-memory-generational-default-and-small-arrays-december-2026)).
+- **Data that outlives a nursery but not the program.** `json_decode()` of a big document in a loop
+  (`bench/programs/json.php`): each decoded tree survives the minor collections (it is still being built), so it
+  is promoted, and it dies at the next round, so only a major collection frees it. Such a program gains nothing
+  from the generations and pays for the write protection. At a major collection that frees more than half of what
+  the old generation grew by since the previous major one, the mode goes back to stop-the-world, and it is tried
+  again only after 4, then 16, then 64 full collections.
+- **Cost.** The heap chunks are transparent huge pages in this mode too: write protection splits them into small
+  pages (the kernel keeps them mapped), but each 2 MB is first touched with one page fault instead of 512. What a
+  program that builds a big heap still pays is the barrier traps and the minor collections that check whether it
+  still does: `json.php`, whose live heap passes 64 MB while it decodes, runs generational until its first major
+  collection, and is about 6% slower than in the pure stop-the-world mode (see
+  [performance](performance.md#json-and-the-default-collector-december-2026)).
 - `PHPN_GC=stw` keeps the pure stop-the-world collector. `PHPN_GC_STATS=1` prints how often the mode switched
   (`[gc] auto: ...`). `PHPN_GC_STRESS=N` switches at every other full collection and back after every fifth minor
   one, so the test suite runs both ways and the switches.

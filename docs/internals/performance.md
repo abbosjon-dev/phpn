@@ -886,6 +886,70 @@ faults without huge pages, barrier traps and the minor collections that look whe
 arrays that grow, are copied, sorted, referenced, serialized, and nested, with the collector switching modes, bulk
 promotion and the way back, on a 1 MB threshold).
 
+## json and the default collector (December 2026)
+
+The `auto` collector mode of the previous round cost `json` about 23% more CPU time (`PHPN_GC=stw` gave the old
+speed back). Goal: `json` at least as fast as before, without losing what `service` and `orm` gained. Outcome: most of it,
+about 6% from the old speed in the default mode (the old speed with `PHPN_GC=stw`).
+
+**Where the time went.** `perf` (user and system time separately, many interleaved runs on a busy 4-CPU VM): the
+user time of `json` was the same in both modes, the difference was system time, page faults (16000 against 3200),
+and the marking of the minor collections. `json`'s live heap passes 64 MB while it decodes, so the mode turns
+generational; every decoded tree survives the minor collections (it is still being built) and is promoted, and it
+dies at the next round, so the major collection frees half the heap. After it, the whole heap was write-protected
+again, and the next round wrote all over it (4700 barrier traps instead of 270). Without huge pages for the scanned
+chunks in generational mode, the first touch of every 4 KB was a page fault of its own.
+
+**What changed** (`runtime/gc.c`, `runtime/phpn.c`):
+
+- **Back to stop-the-world when the old generation is promoted garbage.** At a major collection of the default
+  mode that frees more than half of what the old generation grew by since the previous major one, the minor
+  collections are not paying off (the data lives longer than a nursery, but not for good): the heap is unprotected
+  and the mode goes back to stop-the-world, to be tried again only after 4, 16, then 64 full collections.
+  `service` never gets there (its major collections free little), `orm` leaves the generational mode earlier, after
+  its first minor collection, as before. `PHPN_GC_STATS=1` counts these switches.
+- **Huge pages in the generational modes.** The scanned heap chunks are transparent huge pages there too. Write
+  protection splits a huge page into small ones (the kernel keeps them mapped), but the first touch of each 2 MB
+  chunk is one page fault instead of 512: `json` 3700 page faults instead of 11000, `service` 5000 instead of 8800,
+  for about 2 MB more peak memory.
+- **A block kind for small arrays.** The one-block arrays of the previous round (header, 4 entries, 8-slot index)
+  were scanned word by word: every type word, hash and integer of their entries in the heap's address range cost a
+  lookup (`large_find()`, 3% of `json`). They now have a kind of their own: the header is scanned word by word, the
+  entries as entries (only typed pointer payloads), the index not at all. Elsewhere (the cycle counting of
+  `gc_collect_cycles()`, the destructor searches) such a block is still scanned word by word, which is merely
+  conservative.
+- The default mode entered the generational mode under `PHPN_GC_STRESS` without installing the write-barrier fault
+  handler (`96_small_arrays_gc_auto` crashed under `PHPN_GC_STRESS=100`); it installs it first now.
+
+**Results.** CPU time in ms (wall time in parentheses), median of 5 interleaved runs, `-O2`, peak RSS in MB, on a
+shared VM with 4 CPUs at load 20–25 (wall times are about twice the CPU times; differences under 10% are within
+the noise here). "before" is the build of the previous round.
+
+| Program | PHP 8.6 | phpn before | phpn after | after vs PHP | RSS PHP / before / after |
+|---|---:|---:|---:|---:|---:|
+| json | 563 (1262) | 395 (871) | **326** (738) | 1.73× | 146 / 173 / 176 |
+| service | 1913 (3863) | 1162 (2439) | 1258 (2607) | 1.52× | 160 / 138 / 139 |
+| orm | 1582 (3544) | 813 (1743) | 816 (1691) | 1.94× | 194 / 227 / 226 |
+| arrays | 413 (900) | 253 (567) | 253 (564) | 1.63× | 67 / 89 / 89 |
+| binary_trees | 818 (1826) | 312 (647) | 269 (554) | 3.04× | 42 / 46 / 46 |
+| calls | 772 (1619) | 245 (486) | 241 (479) | 3.20× | 30 / 7 / 7 |
+| dynamic | 642 (1336) | 292 (672) | 340 (747) | 1.89× | 30 / 11 / 11 |
+| fib | 543 (1112) | 137 (288) | 138 (275) | 3.93× | 30 / 7 / 7 |
+| format | 275 (587) | 169 (347) | 156 (374) | 1.76× | 70 / 81 / 81 |
+| mandelbrot | 410 (771) | 113 (247) | 84 (235) | 4.88× | 30 / 7 / 7 |
+| newobj | 767 (1590) | 427 (863) | 461 (917) | 1.66× | 30 / 38 / 38 |
+| oop | 618 (1249) | 256 (535) | 252 (523) | 2.45× | 30 / 7 / 7 |
+| props | 383 (783) | 219 (425) | 134 (338) | 2.86× | 30 / 7 / 7 |
+| regex | 229 (478) | 213 (419) | 216 (435) | 1.06× | 166 / 198 / 197 |
+| sqlite | 328 (746) | 303 (611) | 311 (631) | 1.05× | 34 / 45 / 44 |
+| strings | 184 (366) | 149 (290) | 151 (285) | 1.22× | 147 / 106 / 106 |
+
+More runs where it matters (median CPU time of 25 interleaved runs for `json`, 11 for `service`): `json` 272 ms
+before the `auto` mode, 347 ms with it, **289 ms** now (272 ms with `PHPN_GC=stw`); `service` 1357 ms before and
+1356 ms now. `dynamic`, `newobj` and the small programs do not collect enough to change mode; 15 more runs of
+`dynamic` and `newobj` gave equal medians before and after. Test: `96_small_arrays_gc_auto` has a phase that
+decodes a document in a loop with 2 MB nurseries, so the switch back at a major collection runs too.
+
 ## Binary size
 
 A native hello world is **222 KB** on x86-64 Linux (it was 1,000 KB before the December 2026 size work). The

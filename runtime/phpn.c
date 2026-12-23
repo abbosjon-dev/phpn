@@ -411,7 +411,7 @@ PArr *phpn_arr_new(uint32_t cap) {
     if (cap < PHPN_ARR_SMALL) cap = PHPN_ARR_SMALL;
     PArr *a;
     if (cap == PHPN_ARR_SMALL && !phpn_arr_no_small) { /* one block (zeroed): header, entries, index */
-        a = phpn_alloc(sizeof(PArr) + PHPN_ARR_SMALL * sizeof(PEntry) + PHPN_ARR_SMALL_IDX * sizeof(uint32_t));
+        a = phpn_alloc_small_arr(sizeof(PArr) + PHPN_ARR_SMALL * sizeof(PEntry) + PHPN_ARR_SMALL_IDX * sizeof(uint32_t));
         a->small = true;
         a->e = phpn_arr_small_e(a);
     } else {

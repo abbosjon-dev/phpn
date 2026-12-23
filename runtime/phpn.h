@@ -712,6 +712,7 @@ static inline Value phpn_float(double f) { Value v; v.t = T_FLOAT; v.len = 0; v.
 void *phpn_alloc(size_t n);          /* scanned, zeroed block */
 void *phpn_alloc_atomic(size_t n);   /* contains no pointers (strings etc.) */
 void *phpn_alloc_entries(size_t n);  /* PEntry[] (zeroed): only typed key/value payloads are scanned */
+void *phpn_alloc_small_arr(size_t n); /* a one-block small array (zeroed): see phpn_arr_new() */
 void *phpn_alloc_string(size_t n);   /* string buffer (PBuf): atomic; its last byte (NUL) keeps end pointers inside */
 void *phpn_realloc(void *p, size_t n);
 void phpn_free(void *p);
