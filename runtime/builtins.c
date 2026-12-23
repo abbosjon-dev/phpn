@@ -353,12 +353,15 @@ PHPN_BUILTIN(implode) {
     }
     Value out = phpn_str("", 0);
     bool first = true;
+    /* __toString() may change the array (a global, a reference): it separates, implode() reads the elements it was given */
+    arr.a->rc++;
     FOREACH(arr.a, e) {
         if (!first) phpn_str_append_own(&out, glue.s->data, glue.len);
         Value v = e->val.t == T_STRING ? e->val : phpn_to_str(e->val);
         phpn_str_append_own(&out, v.s->data, v.len);
         first = false;
     }
+    arr.a->rc--;
     return phpn_str_own_finish(out);
 }
 

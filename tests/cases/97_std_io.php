@@ -24,3 +24,14 @@ include __DIR__ . '/inc/97_once.php';
 include_once __DIR__ . '/inc/97_once.php';
 include __DIR__ . '/inc/97_once.php';
 echo implode(',', array_map('basename', get_included_files())), "\n";
+
+// implode() reads the elements it was given when __toString() appends to the array
+class AppendOnString implements Stringable {
+    public function __toString(): string {
+        global $grown;
+        $grown[] = str_repeat('y', 32);
+        return 'X';
+    }
+}
+$grown = [new AppendOnString, 2, 3, 4];
+echo 'implode: ', implode(',', $grown), ' count=', count($grown), "\n";
