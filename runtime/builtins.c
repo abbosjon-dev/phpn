@@ -90,22 +90,11 @@ PHPN_BUILTIN(ucwords) {
     return r;
 }
 
-static void trim_mask(Value chars, bool mask[256]) {
-    memset(mask, 0, 256);
-    const unsigned char *c = (const unsigned char *)chars.s->data;
-    uint32_t n = chars.len;
-    for (uint32_t i = 0; i < n; i++) {
-        if (i + 3 < n && c[i + 1] == '.' && c[i + 2] == '.') {
-            for (int x = c[i]; x <= c[i + 3]; x++) mask[x] = true;
-            i += 3;
-        } else mask[c[i]] = true;
-    }
-}
-
 static Value do_trim(int argc, Value *argv, int mode) {
     Value s = S(ARG(0));
     bool mask[256];
-    trim_mask(HAS(1) ? S(ARG(1)) : phpn_str(" \n\r\t\v\f\0", 7) /* PHP 8.6: \f too */, mask);
+    phpn_charmask(HAS(1) ? S(ARG(1)) : phpn_str(" \n\r\t\v\f\0", 7) /* PHP 8.6: \f too */, mask,
+                  mode == 3 ? "trim" : mode == 1 ? "ltrim" : "rtrim");
     uint32_t a = 0, b = s.len;
     const unsigned char *d = (const unsigned char *)s.s->data;
     if (mode & 1) while (a < b && mask[d[a]]) a++;
@@ -364,12 +353,15 @@ PHPN_BUILTIN(implode) {
     }
     Value out = phpn_str("", 0);
     bool first = true;
+    /* __toString() may change the array (a global, a reference): it separates, implode() reads the elements it was given */
+    arr.a->rc++;
     FOREACH(arr.a, e) {
         if (!first) phpn_str_append_own(&out, glue.s->data, glue.len);
         Value v = e->val.t == T_STRING ? e->val : phpn_to_str(e->val);
         phpn_str_append_own(&out, v.s->data, v.len);
         first = false;
     }
+    arr.a->rc--;
     return phpn_str_own_finish(out);
 }
 
@@ -436,6 +428,24 @@ static size_t fix_exp(char *buf, size_t n) {
     return strlen(buf);
 }
 
+/* the highest argument number a format uses (PHP reports it when arguments are missing) */
+static int sprintf_max_arg(const char *f, uint32_t n) {
+    int argi = 1, mx = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        if (f[i] != '%') continue;
+        if (++i >= n) break;
+        if (f[i] == '%') continue;
+        uint32_t j = i; int v = 0;
+        while (j < n && isdigit((unsigned char)f[j])) { v = v * 10 + (f[j] - '0'); j++; }
+        int a;
+        if (j < n && j > i && f[j] == '$') { a = v; i = j + 1; } else a = argi++;
+        while (i < n && strchr("-+0 '", f[i])) { if (f[i] == '\'') i++; i++; }
+        while (i < n && (isdigit((unsigned char)f[i]) || f[i] == '.')) i++;
+        if (a > mx) mx = a;
+    }
+    return mx;
+}
+
 Value phpn_sprintf(int argc, Value *argv) {
     Value fmt = S(ARG(0));
     Value out = phpn_str("", 0);
@@ -478,7 +488,10 @@ Value phpn_sprintf(int argc, Value *argv) {
         if (i >= n) phpn_throwf(&cls_ValueError, "Missing format specifier at end of string");
         char spec = f[i++];
         int ai = argnum > 0 ? argnum : argi++;
-        if (ai >= argc) phpn_throwf(&cls_ArgumentCountError, "%d arguments are required, %d given", ai + 1, argc);
+        if (ai >= argc) {
+            int mx = sprintf_max_arg(f, n);
+            phpn_throwf(&cls_ArgumentCountError, "%d arguments are required, %d given", (mx > ai ? mx : ai) + 1, argc);
+        }
         Value a = ARG(ai);
         char buf[512];
         size_t bl = 0;
@@ -868,10 +881,35 @@ PHPN_BUILTIN(is_string) { (void)self_; (void)argc; return phpn_bool(ARG(0).t == 
 PHPN_BUILTIN(is_bool) { (void)self_; (void)argc; return phpn_bool(ARG(0).t == T_BOOL); }
 PHPN_BUILTIN(is_array) { (void)self_; (void)argc; return phpn_bool(ARG(0).t == T_ARRAY); }
 PHPN_BUILTIN(is_null) { (void)self_; (void)argc; return phpn_bool(ARG(0).t == T_NULL); }
-PHPN_BUILTIN(is_callable) {
-    (void)self_; (void)argc;
-    /* $syntax_only and $callable_name (by reference, not filled) are accepted; the check is the full one */
-    return phpn_bool(phpn_is_callable_value(ARG(0)));
+/* is_callable($value, $syntax_only = false, &$callable_name = null): the name as PHP's zend_get_callable_name() */
+PHPN_BUILTIN_REF(is_callable) {
+    Value v = ARG(0);
+    bool syntax = argc > 1 && phpn_truthy(argv[1]);
+    if (ref) {
+        Value name;
+        if (v.t == T_STRING) name = v;
+        else if (v.t == T_CLOSURE) name = phpn_str_cstr(v.c->name && v.c->name[0] == '{' ? v.c->name : "Closure::__invoke");
+        else if (v.t == T_OBJECT) name = phpn_concat(phpn_str_cstr(v.o->cls->name), phpn_str_cstr("::__invoke"));
+        else if (v.t == T_ARRAY && v.a->count == 2) {
+            Value *a = phpn_arr_lookup(v.a, phpn_int(0)), *b = phpn_arr_lookup(v.a, phpn_int(1));
+            if (a && b && (a->t == T_STRING || a->t == T_OBJECT || a->t == T_CLOSURE) && b->t == T_STRING) {
+                Value cn = a->t == T_STRING ? *a : phpn_str_cstr(a->t == T_CLOSURE ? "Closure" : a->o->cls->name);
+                name = phpn_concat(phpn_concat(cn, phpn_str_cstr("::")), *b);
+            } else name = phpn_str_cstr("Array");
+        } else if (v.t == T_ARRAY) name = phpn_str_cstr("Array");
+        else name = phpn_to_str(v);
+        phpn_assign(ref, name);
+    }
+    if (syntax) {
+        if (v.t == T_STRING || v.t == T_CLOSURE) return phpn_bool(true);
+        if (v.t == T_OBJECT) return phpn_bool(phpn_find_method(v.o->cls, "__invoke", 8) != NULL);
+        if (v.t == T_ARRAY && v.a->count == 2) {
+            Value *a = phpn_arr_lookup(v.a, phpn_int(0)), *b = phpn_arr_lookup(v.a, phpn_int(1));
+            return phpn_bool(a && b && (a->t == T_STRING || a->t == T_OBJECT || a->t == T_CLOSURE) && b->t == T_STRING);
+        }
+        return phpn_bool(false);
+    }
+    return phpn_bool(phpn_is_callable_value(v));
 }
 
 /* ===================== object functions ===================== */
@@ -1920,22 +1958,35 @@ PHPN_BUILTIN_REF(array_unshift) {
 
 /* ===================== functions ===================== */
 
-PHPN_BUILTIN(call_user_func) { (void)self_; return phpn_call_value(ARG(0), argc - 1, argv + 1); }
+PHPN_BUILTIN(call_user_func) {
+    (void)self_;
+    /* the arguments are values: a by-reference parameter warns (phpn_ref_arg_w()) and gets a copy, as in PHP */
+    Value *args = phpn_alloc(sizeof(Value) * (argc > 1 ? argc - 1 : 1));
+    for (int i = 1; i < argc; i++) args[i - 1] = argv[i].t == T_REF ? phpn_copy(phpn_deref(argv[i])) : argv[i];
+    int saved = phpn_cufa_depth;
+    phpn_cufa_depth = phpn_depth;
+    Value r = phpn_call_value(ARG(0), argc - 1, args);
+    phpn_cufa_depth = saved;
+    return r;
+}
 
 PHPN_BUILTIN(call_user_func_array) {
     (void)self_; (void)argc;
-    PArr *a = ARR(1, "call_user_func_array");
+    PArr *a = require_array(argv[1], "call_user_func_array", 2).a; /* (its references stay references) */
     Value *args = phpn_alloc(sizeof(Value) * (a->count + 1));
     int n = 0;
     Value bag = PHPN_NULL;
-    FOREACH(a, e) {
+    /* (not FOREACH: the elements that are references stay references) */
+    for (PEntry *e = a->e, *end = a->e + a->used; e < end; e++) {
+        if (e->key.t == T_UNDEF) continue;
         if (e->key.t == T_STRING) {
             /* string keys are named arguments */
             if (bag.t == T_NULL) bag = phpn_arr(4);
             phpn_arr_set(bag.a, e->key, phpn_copy(phpn_deref(e->val)));
         } else {
             if (bag.t != T_NULL) phpn_throwf(&cls_Error, "Cannot use positional argument after named argument during unpacking");
-            args[n++] = phpn_copy(phpn_deref(e->val));
+            /* an element that is a reference reaches a by-reference parameter as that reference */
+            args[n++] = e->val.t == T_REF ? e->val : phpn_copy(e->val);
         }
     }
     if (bag.t != T_NULL) {

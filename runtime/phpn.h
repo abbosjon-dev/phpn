@@ -144,7 +144,9 @@ enum { CLS_ABSTRACT = 1, CLS_INTERFACE = 2, CLS_FINAL = 4, CLS_ENUM = 8, CLS_TRA
        CLS_ALLOW_DYN = 1 << 15, CLS_INTERNAL = 1 << 16,
        /* a class declared at run time by eval()'d code (runtime/mod_interp.c): the compiler's whole-program view of the
         * class hierarchy does not cover it, so calls bound at compile time check for it */
-       CLS_INTERP = 1 << 13 };
+       CLS_INTERP = 1 << 13,
+       /* an enum, a readonly class or an internal class PHP declares without dynamic properties: creating one is an Error */
+       CLS_NO_DYN = 1 << 17 };
 
 typedef Value (*PMethodFn)(Value self, PClass *called, int argc, Value *argv);
 /* type descriptor (runtime/types.c) */
@@ -391,6 +393,7 @@ Value *phpn_static_prop_w(PClass *cls, const char *name, PClass *scope, bool dir
 void phpn_user_deprecated(const char *msg);
 const char *phpn_attr_message(const char *what, const char *attr, Value msg, Value since, bool strict);
 void phpn_user_nodiscard(const char *msg);
+void phpn_user_nodiscard_v(const char *base, Value msg, bool strict);
 Value phpn_obj_to_str(Value v);
 Value phpn_class_name(PClass *c);
 
@@ -560,6 +563,8 @@ PHPN_INLINE Value phpn_prop_check(Value v, const PType *t, bool strict, const ch
 #include <setjmp.h>
 extern int phpn_line;
 extern int phpn_silence; /* @ operator: warnings are suppressed when > 0 */
+/* error_reporting(level) called while silenced: PHP's error_reporting is then not restored when the @ ends */
+extern int phpn_silence_epoch;
 /* setjmp/longjmp: on Windows (mingw) a variant without SEH unwind — for jumping between generator stacks */
 #ifdef _WIN32
 #define PHPN_SETJMP(b) _setjmp((b), NULL)
@@ -718,6 +723,11 @@ void *phpn_realloc(void *p, size_t n);
 void phpn_free(void *p);
 void phpn_gc_init(void);
 void phpn_gc_add_root(void *p, size_t n);
+/* get_included_files(): the main script, then each file an include ran, in order (runtime/phpn.c) */
+void phpn_note_include(const char *path);
+void phpn_charmask(Value chars, bool set[256], const char *fn); /* "a..z" character lists (runtime/stdlib.c) */
+bool phpn_method_visible(const PMethodInfo *m); /* the running code may call it (runtime/phpn.c) */
+Value phpn_included_files(const char *main_file);
 void phpn_gc_add_const_root(void *p, size_t n); /* literal constants (never hold an object) */
 void phpn_gc_add_global(Value *slot);           /* a global variable of the program (in symbol table order) */
 size_t phpn_gc_collect_cycles(void);            /* gc_collect_cycles(): the objects and arrays of the garbage cycles */
@@ -1497,6 +1507,12 @@ static inline void phpn_bargc_check(const char *fname, int argc, int min, int ma
 }
 PHPN_INLINE void phpn_argc_check(const char *fname, int argc, int min, int max) {
     if (__builtin_expect(argc < min || (max >= 0 && argc > max), 0)) phpn_argc_fail(fname, argc, min, max);
+}
+/* as phpn_argc_check(), and "Too few arguments" is thrown at loc (the function's declaration, as in PHP); fi: the frame
+ * of the function, pushed first when the caller has not pushed it yet */
+void phpn_argc_fail_at(const PFnInfo *fi, const char *fname, int argc, int min, int max, int loc);
+PHPN_INLINE void phpn_argc_check_at(const PFnInfo *fi, const char *fname, int argc, int min, int max, int loc) {
+    if (__builtin_expect(argc < min || (max >= 0 && argc > max), 0)) phpn_argc_fail_at(fi, fname, argc, min, max, loc);
 }
 
 /* ---------- I/O and errors ---------- */

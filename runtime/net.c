@@ -339,6 +339,127 @@ PHPN_BUILTIN(__sock_poll) {
     return out;
 }
 
+/* ===================== Io\Poll (PHP 8.6, lib/io_poll.php) =====================
+ * Event bits as lib/io_poll.php uses them (1 << the Io\Poll\Event case's position): Read 1, Write 2, Error 4,
+ * HangUp 8, ReadHangUp 16, OneShot 32, EdgeTriggered 64. A failure is the negated
+ * Io\Poll\FailedPollOperationException::ERROR_* code.
+ *   __io_fd(stream)                     -> the descriptor of an open stream, -1 otherwise
+ *   __io_buffered(stream)               -> whether the stream's read buffer holds data the descriptor no longer shows
+ *   __io_epoll(op, epfd, fd, events)    -> op 0: a new epoll descriptor; 1 add, 2 modify, 3 remove: 0; 4: close
+ *   __io_epoll_wait(epfd, max, ms)      -> [[fd, events], ...]
+ *   __io_poll([fd => events], ms)       -> [[fd, events], ...] (poll(2): level-triggered only) */
+static int io_err(int e, bool add) {
+    switch (e) {
+    case ENOMEM: return 2;
+    case EINVAL: case EBADF: return 3;
+    case EEXIST: return 4;
+    case ENOENT: return 5;
+    case ETIMEDOUT: return 6;
+    case EINTR: return 7;
+    case EACCES: return 8;
+    case EPERM: return add ? 11 : 8; /* epoll_ctl(ADD): the file does not support polling (a regular file) */
+    case EMFILE: case ENFILE: return 9;
+    case EAGAIN: return 10;
+    case ENOSYS: case EOPNOTSUPP: return 11;
+    default: return 1;
+    }
+}
+static int io_res_fd(Value v) {
+    v = phpn_deref(v);
+    if (v.t != T_RESOURCE || v.r->closed) return -1;
+    if (v.r->kind == RES_STREAM) return v.r->fp ? fileno(v.r->fp) : -1;
+    return v.r->fd;
+}
+PHPN_BUILTIN(__io_fd) { (void)self_; (void)argc; return phpn_int(io_res_fd(ARG(0))); }
+PHPN_BUILTIN(__io_buffered) {
+    (void)self_; (void)argc;
+    Value v = phpn_deref(ARG(0));
+    if (v.t != T_RESOURCE || v.r->closed || !v.r->fp) return phpn_bool(false);
+#ifdef __GLIBC__
+    return phpn_bool(v.r->fp->_IO_read_ptr < v.r->fp->_IO_read_end);
+#else
+    return phpn_bool(false);
+#endif
+}
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+#include <sys/epoll.h>
+static uint32_t io_to_epoll(int64_t ev) {
+    return (ev & 1 ? EPOLLIN : 0) | (ev & 2 ? EPOLLOUT : 0) | (ev & 4 ? EPOLLERR : 0) | (ev & 8 ? EPOLLHUP : 0)
+           | (ev & 16 ? EPOLLRDHUP : 0) | (ev & 32 ? EPOLLONESHOT : 0) | (ev & 64 ? EPOLLET : 0);
+}
+PHPN_BUILTIN(__io_epoll) {
+    (void)self_; (void)argc;
+    int op = (int)phpn_to_int(ARG(0)), epfd = (int)phpn_to_int(ARG(1)), fd = (int)phpn_to_int(ARG(2));
+    if (op == 0) { int r = epoll_create1(EPOLL_CLOEXEC); return phpn_int(r < 0 ? -1 : r); }
+    if (op == 4) { close(epfd); return phpn_int(0); }
+    struct epoll_event e = {0};
+    e.events = io_to_epoll(phpn_to_int(ARG(3)));
+    e.data.fd = fd;
+    if (epoll_ctl(epfd, op == 1 ? EPOLL_CTL_ADD : op == 2 ? EPOLL_CTL_MOD : EPOLL_CTL_DEL, fd, &e) < 0)
+        return phpn_int(-io_err(errno, op == 1));
+    return phpn_int(0);
+}
+PHPN_BUILTIN(__io_epoll_wait) {
+    (void)self_; (void)argc;
+    int epfd = (int)phpn_to_int(ARG(0)), max = (int)phpn_to_int(ARG(1)), ms = (int)phpn_to_int(ARG(2));
+    if (max < 1) max = 1;
+    struct epoll_event *evs = calloc((size_t)max, sizeof *evs);
+    int n = epoll_wait(epfd, evs, max, ms);
+    if (n < 0) { int e = errno; free(evs); return phpn_int(-io_err(e, false)); }
+    Value out = phpn_arr((uint32_t)n);
+    for (int i = 0; i < n; i++) {
+        uint32_t x = evs[i].events;
+        Value pair = phpn_arr(2);
+        phpn_arr_push(pair.a, phpn_int(evs[i].data.fd));
+        phpn_arr_push(pair.a, phpn_int((x & EPOLLIN ? 1 : 0) | (x & EPOLLOUT ? 2 : 0) | (x & EPOLLERR ? 4 : 0)
+                                       | (x & EPOLLHUP ? 8 : 0) | (x & EPOLLRDHUP ? 16 : 0)));
+        phpn_arr_push(out.a, pair);
+    }
+    free(evs);
+    return out;
+}
+#else
+PHPN_BUILTIN(__io_epoll) { (void)self_; (void)argc; (void)argv; return phpn_int(-11); }
+PHPN_BUILTIN(__io_epoll_wait) { (void)self_; (void)argc; (void)argv; return phpn_int(-11); }
+#endif
+PHPN_BUILTIN(__io_poll) {
+    (void)self_; (void)argc;
+#ifdef __EMSCRIPTEN__
+    (void)argv;
+    return phpn_int(-11);
+#else
+    PArr *a = ARG(0).t == T_ARRAY ? ARG(0).a : NULL;
+    size_t n = a ? a->count : 0, k = 0;
+    struct pollfd *p = calloc(n ? n : 1, sizeof *p);
+    if (a) FOREACH_RAW(a, e) {
+        int64_t ev = phpn_to_int(phpn_deref(e->val));
+        p[k].fd = (int)phpn_to_int(e->key);
+        p[k].events = (short)((ev & 1 ? POLLIN : 0) | (ev & 2 ? POLLOUT : 0));
+#ifdef POLLRDHUP
+        if (ev & 16) p[k].events |= POLLRDHUP;
+#endif
+        k++;
+    }
+    int rc = poll(p, (nfds_t)k, (int)phpn_to_int(ARG(1)));
+    if (rc < 0) { int e = SOCKERR(); free(p); return phpn_int(-io_err(e, false)); }
+    Value out = phpn_arr(4);
+    for (size_t i = 0; i < k; i++) {
+        short x = p[i].revents;
+        if (!x || (x & POLLNVAL)) continue;
+        int64_t r = (x & POLLIN ? 1 : 0) | (x & POLLOUT ? 2 : 0) | (x & POLLERR ? 4 : 0) | (x & POLLHUP ? 8 : 0);
+#ifdef POLLRDHUP
+        if (x & POLLRDHUP) r |= 16;
+#endif
+        Value pair = phpn_arr(2);
+        phpn_arr_push(pair.a, phpn_int(p[i].fd));
+        phpn_arr_push(pair.a, phpn_int(r));
+        phpn_arr_push(out.a, pair);
+    }
+    free(p);
+    return out;
+#endif
+}
+
 /* ===================== unix datagram sockets =====================
  * The broadcast hub of a multi-process server (lib/Broadcast.php): every worker binds a datagram socket in a shared
  * directory; a message for all workers is one sendto() per socket file — no central process, no connection state.

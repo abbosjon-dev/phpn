@@ -382,9 +382,12 @@ void phpn_run_shutdown(void) {
 PHPN_BUILTIN(error_reporting) {
     (void)self_;
     int64_t old = phpn_error_level;
-    if (argc > 0 && ARG(0).t != T_NULL) phpn_error_level = phpn_to_int(ARG(0));
     /* inside a handler for an @-silenced error PHP reports only the fatal levels */
-    if (phpn_silence && argc == 0) return phpn_int(old & 4437);
+    if (phpn_silence) old &= 4437;
+    if (argc > 0 && ARG(0).t != T_NULL) {
+        phpn_error_level = phpn_to_int(ARG(0));
+        if (phpn_silence) { phpn_silence = 0; phpn_silence_epoch++; }
+    }
     return phpn_int(old);
 }
 

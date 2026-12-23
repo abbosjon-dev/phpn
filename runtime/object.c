@@ -13,6 +13,7 @@ PFrame phpn_frames[PHPN_MAX_DEPTH];
 int phpn_depth = 0;
 int phpn_icall_depth = -1;
 int phpn_silence = 0;
+int phpn_silence_epoch = 0;
 /* ini settings (runtime/ob.c): as in the production php.ini; zend.assertions is set by the generated code when the
  * program is compiled with assertions */
 bool phpn_exception_ignore_args = true;
@@ -738,6 +739,17 @@ static bool magic_get(PObj *o, const char *name, uint32_t len, bool quiet, Value
     return call_magic(o, "__get", 0, name, len, 1, NULL, r);
 }
 
+/* $obj->name where the class declares a static property of that name: PHP's notice, then it is a dynamic property */
+static void static_as_instance(PClass *c, const char *name, uint32_t len) {
+    for (int i = 0; i < c->n_statics; i++)
+        if (strlen(c->statics[i].name) == len && memcmp(c->statics[i].name, name, len) == 0) {
+            char m[512];
+            snprintf(m, sizeof m, "Accessing static property %s::$%.*s as non static", c->name, (int)len, name);
+            phpn_error(8, m);
+            return;
+        }
+}
+
 static Value prop_get(Value obj, const char *name, uint32_t len, PPropCache *cache, PClass *scope, bool quiet) {
     if (obj.t != T_OBJECT) return non_object_read(obj, name, len, quiet);
     LAZY_FIX(obj, name, len, scope, quiet ? 4 : 0);
@@ -774,6 +786,7 @@ static Value prop_get(Value obj, const char *name, uint32_t len, PPropCache *cac
         }
         return phpn_pval(v);
     }
+    if (!quiet && o->cls->n_statics && !phpn_find_method(o->cls, "__get", 5)) static_as_instance(o->cls, name, len); /* (silent with __get, as in PHP) */
     if (o->dyn) {
         Value *v = phpn_arr_lookup_cstr(o->dyn, name, len);
         if (v) return *v;
@@ -850,6 +863,7 @@ static Value *prop_w(Value obj, const char *name, uint32_t len, PPropCache *cach
     }
     Value key = phpn_key_norm(phpn_str(name, len));
     if (o->cls != &cls_stdClass && !(o->cls->flags & CLS_ALLOW_DYN) && (!o->dyn || !phpn_arr_lookup(o->dyn, key))) {
+        if (o->cls->flags & CLS_NO_DYN) phpn_throwf(&cls_Error, "Cannot create dynamic property %s::$%.*s", o->cls->name, (int)len, name);
         char m[512];
         snprintf(m, sizeof m, "Creation of dynamic property %s::$%.*s is deprecated", o->cls->name, (int)len, name);
         phpn_error(8192, m);
@@ -1020,6 +1034,7 @@ Value phpn_prop_assign_slow(Value obj, const char *name, uint32_t len, PPropCach
         } else if (!cached) {
             /* not declared (or not accessible): __set, unless it is a dynamic property that exists */
             PObj *o = obj.o;
+            if (o->cls->n_statics && !phpn_find_method(o->cls, "__set", 5)) static_as_instance(o->cls, name, len);
             bool dyn_exists = slot == -1 && o->dyn && phpn_arr_lookup_cstr(o->dyn, name, len);
             if (!dyn_exists && call_magic(o, "__set", 1, name, len, 2, &v, NULL)) return v;
         }
@@ -1076,6 +1091,7 @@ Value *phpn_prop_ref(Value obj, const char *name, uint32_t len, PPropCache *cach
     }
     Value key = phpn_key_norm(phpn_str(name, len));
     if (o->cls != &cls_stdClass && (!o->dyn || !phpn_arr_lookup(o->dyn, key))) {
+        if (o->cls->flags & CLS_NO_DYN) phpn_throwf(&cls_Error, "Cannot create dynamic property %s::$%.*s", o->cls->name, (int)len, name);
         char m[512];
         snprintf(m, sizeof m, "Creation of dynamic property %s::$%.*s is deprecated", o->cls->name, (int)len, name);
         phpn_error(8192, m);
@@ -1160,6 +1176,7 @@ Value phpn_prop_bind(Value obj, const char *name, uint32_t len, PClass *scope, V
         return *phpn_pslot(&o->props[slot]);
     }
     if (o->cls != &cls_stdClass && (!o->dyn || !phpn_arr_lookup(o->dyn, key))) {
+        if (o->cls->flags & CLS_NO_DYN) phpn_throwf(&cls_Error, "Cannot create dynamic property %s::$%.*s", o->cls->name, (int)len, name);
         char m[512];
         snprintf(m, sizeof m, "Creation of dynamic property %s::$%.*s is deprecated", o->cls->name, (int)len, name);
         phpn_error(8192, m);
@@ -1386,7 +1403,18 @@ static const PMethodInfo *resolve_method(PClass *c, const char *name, size_t len
         if (pm && pm->vis == VIS_PRIVATE && pm->decl == scope) return pm;
     }
     const PMethodInfo *m = phpn_find_method(c, name, len);
-    if (m && !can_access(m->vis, m->decl, scope)) *denied = true;
+    if (m && !can_access(m->vis, m->decl, scope)) {
+        /* a protected method is checked against the class that declared it first (PHP's root prototype class) */
+        PClass *root = m->decl;
+        if (m->vis == VIS_PROTECTED)
+            for (PClass *p = root->parent; p; p = p->parent) {
+                const PMethodInfo *pm = phpn_find_method(p, name, len);
+                if (!pm || pm->vis == VIS_PRIVATE) break;
+                root = pm->decl;
+                p = root;
+            }
+        if (root == m->decl || !can_access(m->vis, root, scope)) *denied = true;
+    }
     return m;
 }
 
@@ -1436,7 +1464,15 @@ Value phpn_static_call(PClass *cls, const char *name, uint32_t len, PClass *scop
     bool denied;
     const PMethodInfo *m = resolve_method(cls, name, len, scope, &denied);
     if (!m) {
-        const PMethodInfo *magic = phpn_find_method(cls, "__callStatic", 12);
+        /* Foo::m() from a method of a Foo object: __call (as in PHP), else __callStatic */
+        const PMethodInfo *magic = this_.t == T_OBJECT && phpn_instanceof_cls(this_.o->cls, cls) ? phpn_find_method(cls, "__call", 6) : NULL;
+        if (magic) {
+            Value args = phpn_arr((uint32_t)argc);
+            for (int i = 0; i < argc; i++) phpn_arr_push(args.a, phpn_copy(argv[i]));
+            Value margs[2] = {phpn_str(name, len), args};
+            return magic->fn(this_, this_.o->cls, 2, margs);
+        }
+        magic = phpn_find_method(cls, "__callStatic", 12);
         if (magic) {
             Value args = phpn_arr((uint32_t)argc);
             for (int i = 0; i < argc; i++) phpn_arr_push(args.a, phpn_copy(argv[i]));
@@ -1732,6 +1768,14 @@ const char *phpn_attr_message(const char *what, const char *attr, Value msg, Val
     return buf;
 }
 void phpn_user_nodiscard(const char *msg) { phpn_error(512, msg); }
+/* the #[\NoDiscard($message)] warning when $message is not a literal string: checked as the constructor checks it */
+void phpn_user_nodiscard_v(const char *base, Value msg, bool strict) {
+    static char buf[2048];
+    msg = attr_str_arg(msg, "NoDiscard", 1, "message", strict);
+    if (msg.t == T_STRING && msg.len) snprintf(buf, sizeof buf, "%s, %.*s", base, (int)msg.len, msg.s->data);
+    else snprintf(buf, sizeof buf, "%s", base);
+    phpn_error(512, buf);
+}
 
 Value phpn_class_const(PClass *cls, const char *name) {
     for (int i = 0; i < cls->n_consts; i++)
@@ -1842,6 +1886,17 @@ static void print_uncaught(Value ex) {
     phpn_try_top = NULL;
     Value file = phpn_to_str(phpn_prop_get_quiet(ex, "file", 4, NULL, base));
     long long line = (long long)phpn_to_int(phpn_prop_get_quiet(ex, "line", 4, NULL, base));
+    if (strcmp(c->name, "ParseError") == 0 || strcmp(c->name, "CompileError") == 0) {
+        /* as PHP: an uncaught ParseError / CompileError is reported as the parse or compile error itself */
+        Value msg = phpn_to_str(phpn_prop_get_quiet(ex, "message", 7, NULL, base));
+        char *fname = malloc(file.len + 1);
+        if (!fname) return;
+        memcpy(fname, file.s->data, file.len);
+        fname[file.len] = 0;
+        phpn_print_error(c->name[0] == 'P' ? "Parse error" : "Fatal error", msg.s->data, msg.len, fname, (long)line);
+        free(fname);
+        return;
+    }
     /* like PHP: "Uncaught " + (string)$ex — __toString (with the previous chain) */
     Value s = PHPN_NULL;
     PTry tr;

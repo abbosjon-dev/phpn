@@ -28,7 +28,7 @@ final class Builtins
         // types
         'intval' => [1, 2], 'floatval' => [1, 1], 'strval' => [1, 1], 'boolval' => [1, 1], 'is_int' => [1, 1],
         'is_float' => [1, 1], 'is_string' => [1, 1], 'is_bool' => [1, 1], 'is_array' => [1, 1], 'is_null' => [1, 1],
-        'is_callable' => [1, 3], 'is_numeric' => [1, 1], 'gettype' => [1, 1], 'get_debug_type' => [1, 1],
+        'is_numeric' => [1, 1], 'gettype' => [1, 1], 'get_debug_type' => [1, 1],
         'var_dump' => [1, -1], 'print_r' => [1, 2], 'var_export' => [1, 2],
         // arrays
         'count' => [1, 2], 'array_keys' => [1, 3], 'array_values' => [1, 1], 'in_array' => [2, 3],
@@ -61,7 +61,7 @@ final class Builtins
         'pcntl_wifsignaled' => [1, 1], 'pcntl_wtermsig' => [1, 1], 'posix_kill' => [2, 2], 'posix_getpid' => [0, 0],
         'posix_getppid' => [0, 0], '__prefork' => [1, 2], '__ws_unmask' => [2, 2], '__named_bag' => [1, 1],
         '__sock_server' => [2, 3], '__sock_accept' => [2, 2], '__sock_client' => [2, 2], '__sock_error' => [0, 0],
-        '__sock_poll' => [3, 3], '__udg_bind' => [1, 1], '__udg_recv' => [1, 1], '__udg_send' => [2, 2], 'stream_socket_get_name' => [2, 2], 'stream_set_timeout' => [2, 3],
+        '__sock_poll' => [3, 3], '__io_fd' => [1, 1], '__io_buffered' => [1, 1], '__io_epoll' => [4, 4], '__io_epoll_wait' => [3, 3], '__io_poll' => [2, 2], '__udg_bind' => [1, 1], '__udg_recv' => [1, 1], '__udg_send' => [2, 2], 'stream_socket_get_name' => [2, 2], 'stream_set_timeout' => [2, 3],
         'stream_set_blocking' => [2, 2], 'stream_socket_shutdown' => [2, 2], 'readline' => [0, 1], 'file_get_contents' => [1, 5], 'file_put_contents' => [2, 4],
         'file' => [1, 3], 'file_exists' => [1, 1], 'is_file' => [1, 1], 'is_dir' => [1, 1], 'is_readable' => [1, 1],
         'is_writable' => [1, 1], 'filesize' => [1, 1], 'filemtime' => [1, 1], 'mkdir' => [1, 4], 'rmdir' => [1, 2],
@@ -217,7 +217,7 @@ final class Builtins
         'array_splice' => [2, 4], 'array_walk' => [2, 3], 'array_walk_recursive' => [2, 3], 'natsort' => [1, 1], 'natcasesort' => [1, 1],
         'next' => [1, 1], 'prev' => [1, 1], 'reset' => [1, 1], 'end' => [1, 1], 'settype' => [2, 2],
         // [min, max, position of the by-reference argument]
-        'preg_match' => [2, 5, 2], 'similar_text' => [2, 3, 2], 'preg_match_all' => [2, 5, 2],
+        'preg_match' => [2, 5, 2], 'similar_text' => [2, 3, 2], 'is_callable' => [1, 3, 2], 'preg_match_all' => [2, 5, 2],
         // -1: prefer-ref, every writable argument is passed as T_REF in argv (ref is NULL)
         'sscanf' => [2, -1, -1], 'fscanf' => [2, -1, -1], 'array_multisort' => [1, -1, -1],
     ];
