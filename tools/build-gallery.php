@@ -64,6 +64,13 @@ foreach (EXAMPLES as $id => [$kind, $path]) {
     }
     $queue[$id] = [PHP_BINARY, "$root/bin/phpn", 'build', "$root/$path", '--target', 'web', '-o', $target];
 }
+// console and UI programs: one ASYNCIFY build (<id>.js + <id>.wasm), as the compile service makes, because
+// playground.js hands exactly that pair to phpn-run.js. By default a program that suspends (a generator, a UI)
+// would get a JSPI and an ASYNCIFY build with <id>.js as a loader and no <id>.wasm. Apps are complete pages and
+// keep both builds (the page picks one).
+$programEnv = getenv();
+$programEnv['PHPN_WEB_JSPI'] = '0';
+unset($programEnv['PHPN_WEB_ASYNC']);
 $results = [];
 $running = [];
 $t0 = microtime(true);
@@ -72,7 +79,8 @@ while ($queue || $running) {
         $id = array_key_first($queue);
         $cmd = array_shift($queue);
         $log = tempnam(sys_get_temp_dir(), 'phpn-gallery');
-        $p = proc_open($cmd, [0 => ['file', '/dev/null', 'r'], 1 => ['file', $log, 'w'], 2 => ['file', $log, 'a']], $pipes, $root);
+        $p = proc_open($cmd, [0 => ['file', '/dev/null', 'r'], 1 => ['file', $log, 'w'], 2 => ['file', $log, 'a']], $pipes, $root,
+            EXAMPLES[$id][0] === 'app' ? null : $programEnv);
         $running[$id] = [$p, $log, microtime(true)];
         fwrite(STDERR, "building {$id}…\n");
     }
@@ -110,6 +118,9 @@ foreach (EXAMPLES as $id => [$kind, $path, $title, $description]) {
         if (!$entry['built']) {
             $entry['error'] = 'build failed';
             $failed[] = $id;
+            if ($results[$id]['code'] === 0) {
+                fwrite(STDERR, "$id: the build did not write $wasm\n");
+            }
         }
     } else {
         $entry['built'] = (bool)($previous[$id]['built'] ?? false) && is_file($wasm);   // --only: keep the others
