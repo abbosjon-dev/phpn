@@ -189,6 +189,7 @@ final class Posts
             ]);
             $this->syncTags($id, $data['tags']);
             $db->run('DELETE FROM post_slugs WHERE slug = ?', [$data['slug']]); // a live post wins over an old address
+            Settings::touchContent($db);
             return $id;
         });
         return $this->find($id);
@@ -222,6 +223,7 @@ final class Posts
                 $db->run('DELETE FROM post_slugs WHERE slug IN (?, ?)', [$post->slug, $data['slug']]);
                 $db->run('INSERT INTO post_slugs (slug, post_id, created_at) VALUES (?, ?, ?)', [$post->slug, $post->id, Database::now()]);
             }
+            Settings::touchContent($db, $post->published && !$published);
         });
         return $this->find($post->id);
     }
@@ -235,6 +237,7 @@ final class Posts
             $db->run('DELETE FROM post_slugs WHERE post_id = ?', [$post->id]);
             $db->run('DELETE FROM posts WHERE id = ?', [$post->id]);
             $db->run('DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM post_tag)');
+            Settings::touchContent($db, $post->published);
         });
     }
 
@@ -342,8 +345,12 @@ final class Posts
         if ($next === null || (string)$next > $now) {
             return 0;
         }
-        return $this->db->run("UPDATE posts SET status = 'published', published = 1, published_at = publish_at, publish_at = NULL
+        $n = $this->db->run("UPDATE posts SET status = 'published', published = 1, published_at = publish_at, publish_at = NULL
             WHERE status = 'scheduled' AND publish_at <= ?", [$now])->rowCount();
+        if ($n > 0) {
+            Settings::touchContent($this->db);
+        }
+        return $n;
     }
 
     /** @return array{draft: int, scheduled: int, published: int} */
@@ -409,16 +416,20 @@ final class Posts
     /** takes posts offline (bulk action): they become drafts; the publication date is kept for when they come back */
     public function unpublishMany(array $ids): int
     {
-        return $this->setStatusMany($ids, "status = 'draft', published = 0, publish_at = NULL, updated_at = ?", [Database::now()], "status <> 'draft'");
+        return $this->setStatusMany($ids, "status = 'draft', published = 0, publish_at = NULL, updated_at = ?", [Database::now()], "status <> 'draft'", true);
     }
 
     /** @param list<int> $ids */
-    private function setStatusMany(array $ids, string $set, array $params, string $unless): int
+    private function setStatusMany(array $ids, string $set, array $params, string $unless, bool $removes = false): int
     {
         if ($ids === []) {
             return 0;
         }
-        return $this->db->run("UPDATE posts SET $set WHERE $unless AND id IN (" . implode(', ', array_fill(0, count($ids), '?')) . ')', [...$params, ...$ids])->rowCount();
+        $n = $this->db->run("UPDATE posts SET $set WHERE $unless AND id IN (" . implode(', ', array_fill(0, count($ids), '?')) . ')', [...$params, ...$ids])->rowCount();
+        if ($n > 0) {
+            Settings::touchContent($this->db, $removes);
+        }
+        return $n;
     }
 
     /**
@@ -437,6 +448,7 @@ final class Posts
                 $added += $db->run('INSERT INTO post_tag (post_id, tag_id) VALUES (?, ?) ON CONFLICT DO NOTHING', [$id, $tagId])->rowCount();
                 $db->run('UPDATE posts SET updated_at = ? WHERE id = ?', [Database::now(), $id]);
             }
+            Settings::touchContent($db);
             return [(string)$db->value('SELECT name FROM tags WHERE id = ?', [$tagId]), $added];
         });
     }
@@ -474,6 +486,7 @@ final class Posts
                 $db->run('DELETE FROM post_slugs WHERE slug = ?', [$data['slug']]);
             }
             $this->syncTags($id, $data['tags']);
+            Settings::touchContent($db, $old !== null && (string)$old['status'] === self::PUBLISHED && !$published);
             return $id;
         });
         return [$this->find($id), $existing === null];
@@ -502,6 +515,7 @@ final class Posts
     public function setCover(Post $post, ?string $name): ?string
     {
         $this->db->run('UPDATE posts SET cover = ?, updated_at = ? WHERE id = ?', [$name, Database::now(), $post->id]);
+        Settings::touchContent($this->db);
         return $post->cover;
     }
 

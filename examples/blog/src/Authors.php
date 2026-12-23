@@ -81,6 +81,7 @@ final class Authors
         }
         $this->db->update('users', $author->id, ['name' => $fields['name'], 'slug' => $fields['slug'], 'bio' => $fields['bio'],
             'links' => implode("\n", array_values(array_unique($links))), 'updated_at' => Database::now()]);
+        Settings::touchContent($this->db); // the name in feeds, the sitemap's author pages
         return $this->find($author->id);
     }
 
@@ -88,6 +89,7 @@ final class Authors
     public function setAvatar(Author $author, ?string $name): ?string
     {
         $this->db->update('users', $author->id, ['avatar' => $name, 'updated_at' => Database::now()]);
+        Settings::touchContent($this->db);
         return $author->avatar;
     }
 

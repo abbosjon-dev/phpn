@@ -8,6 +8,7 @@
  * @var ?string $flash
  * @var bool $wide
  * @var string $siteTitle
+ * @var int $pending comments waiting for moderation (signed in only; the badge next to "Comments")
  * @var list<string> $scripts scripts of public/ this page needs (gallery.js: the lightbox)
  * @var array{canonical?: string, type?: string, image?: ?array{url: string, width: int, height: int, alt?: string}, card?: ?string,
  *   article?: array{published: string, modified: string, author: ?string, tags: list<string>}, feeds?: list<array{title: string, href: string}>,
@@ -85,7 +86,8 @@ $card = ($seo['card'] ?? null) ?? 'summary_large_image';
       <a href="/tags"<?= str_starts_with($path, '/tags') ? ' aria-current="page"' : '' ?>><?= t('nav.tags') ?></a>
       <a href="/feed.xml"><?= t('nav.rss') ?></a>
       <?php if ($user !== null): ?>
-        <a href="/admin"<?= str_starts_with($path, '/admin') ? ' aria-current="page"' : '' ?>><?= t('nav.admin') ?></a>
+        <a href="/admin"<?= str_starts_with($path, '/admin') && !str_starts_with($path, '/admin/comments') ? ' aria-current="page"' : '' ?>><?= t('nav.admin') ?></a>
+        <a class="nav-comments" href="/admin/comments"<?= str_starts_with($path, '/admin/comments') ? ' aria-current="page"' : '' ?>><?= t('nav.comments') ?><?php if ($pending > 0): ?> <span class="badge pending" title="<?= $this->e(t('moderation.waiting', n: $pending)) ?>"><?= $pending ?></span><?php endif ?></a>
         <form action="/logout" method="post" class="inline"><?= $this->csrfField($c) ?><button class="link"><?= t('nav.logout') ?></button></form>
       <?php else: ?>
         <a href="/login"><?= t('nav.login') ?></a>

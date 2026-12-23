@@ -196,7 +196,7 @@ tests/BlogTest.php
   ✓ drafts and scheduled posts stay hidden until their time; views and statistics
   ✓ bulk actions: a confirmation step, then publish and delete
 
-Tests: 7 passed, 0 failed (2.5s)
+Tests: 8 passed, 0 failed (2.5s)
 ```
 
 ## 4. Add a field: tags

@@ -148,3 +148,24 @@ test('bulk actions: a confirmation step, then publish and delete', function () {
     $app->handle(new Request('POST', '/admin/posts/bulk', [], $headers, http_build_query(['_token' => $token, 'action' => 'delete', 'confirm' => '1', 'ids' => $ids])));
     expect((int)$app->db->value('SELECT COUNT(*) FROM posts'))->toBe(0);
 });
+
+test('feeds and the sitemap: ETag, Last-Modified, 304, a new ETag when a post changes', function () {
+    $app = blog();
+    [$cookie, $token] = login($app);
+    foreach (['/feed.xml', '/atom.xml', '/sitemap.xml'] as $url) {
+        $first = $app->handle(new Request('GET', $url));
+        $etag = $first->headers['ETag'] ?? '';
+        expect(strlen($etag))->toBe(34);
+        expect($first->headers['Last-Modified'] ?? '')->toContain(' GMT');
+        $again = $app->handle(new Request('GET', $url, [], ['if-none-match' => $etag]));
+        expect($again->status)->toBe(304);
+        expect($again->body)->toBe('');
+        expect($app->handle(new Request('GET', $url, [], ['if-modified-since' => $first->headers['Last-Modified']]))->status)->toBe(304);
+    }
+    $etag = $app->handle(new Request('GET', '/feed.xml'))->headers['ETag'];
+    $app->handle(new Request('POST', '/admin/posts', [], ['cookie' => $cookie, 'content-type' => 'application/x-www-form-urlencoded'],
+        http_build_query(['_token' => $token, 'title' => 'Fresh', 'body' => 'New.', 'published' => '1'])));
+    $changed = $app->handle(new Request('GET', '/feed.xml', [], ['if-none-match' => $etag]));
+    expect($changed->status)->toBe(200);
+    expect($changed->body)->toContain('/posts/fresh');
+});

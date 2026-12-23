@@ -38,6 +38,7 @@ final class Migrator
             '015_post_cover_image' => $this->addPostCover(...),
             '016_post_views' => $this->addPostViews(...),
             '017_post_gallery' => $this->addPostGallery(...),
+            '018_moderation_and_notifications' => $this->addModerationAndNotifications(...),
         ];
     }
 
@@ -308,5 +309,43 @@ final class Migrator
         $db->pdo->exec('ALTER TABLE uploads ADD COLUMN gallery_position INTEGER');
         $db->pdo->exec("ALTER TABLE uploads ADD COLUMN alt VARCHAR(300) NOT NULL DEFAULT ''");
         $db->pdo->exec('CREATE INDEX uploads_gallery ON uploads (post_id, gallery_position)');
+    }
+
+    /**
+     * settings: what the admin changes on the site (the moderation mode, the link limit, the word blocklist) and the
+     * content version of the feed and sitemap caches; per-user notification settings; per comment the reason it was
+     * held, whether its writer wants an e-mail once it is approved and the language it was written in; the addresses
+     * that unsubscribed from a kind of mail; and the mail queue (MAIL_QUEUE=database, delivered by `blog queue:work`).
+     */
+    private function addModerationAndNotifications(Database $db): void
+    {
+        $db->pdo->exec('CREATE TABLE settings (
+            name VARCHAR(64) PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at VARCHAR(19) NOT NULL
+        )');
+        $db->pdo->exec('ALTER TABLE users ADD COLUMN notify_comments INTEGER NOT NULL DEFAULT 1');
+        $db->pdo->exec('ALTER TABLE users ADD COLUMN notify_moderation INTEGER NOT NULL DEFAULT 1');
+        $db->pdo->exec('ALTER TABLE comments ADD COLUMN reason VARCHAR(20)');
+        $db->pdo->exec('ALTER TABLE comments ADD COLUMN notify INTEGER NOT NULL DEFAULT 0');
+        $db->pdo->exec('ALTER TABLE comments ADD COLUMN locale VARCHAR(5)');
+        $db->pdo->exec('CREATE INDEX comments_email ON comments (email, status)');
+        $db->pdo->exec('CREATE TABLE mail_unsubscribes (
+            email VARCHAR(190) NOT NULL,
+            kind VARCHAR(20) NOT NULL,
+            created_at VARCHAR(19) NOT NULL,
+            PRIMARY KEY (email, kind)
+        )');
+        // message: the JSON of the message (Mailer::encode()); available_at: Unix time of the next attempt
+        $db->pdo->exec("CREATE TABLE mail_queue (
+            id {$this->id()},
+            message TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            available_at BIGINT NOT NULL,
+            created_at VARCHAR(19) NOT NULL,
+            sent_at VARCHAR(19),
+            error TEXT
+        )");
+        $db->pdo->exec('CREATE INDEX mail_queue_due ON mail_queue (sent_at, available_at)');
     }
 }

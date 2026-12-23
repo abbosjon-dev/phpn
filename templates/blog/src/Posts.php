@@ -32,6 +32,30 @@ final class Posts
         return array_map(Post::fromRow(...), $rows);
     }
 
+    /**
+     * A part of the sitemap: published posts in a stable order (oldest first, so new posts only change the last part).
+     * @return list<Post>
+     */
+    public function publishedSlice(int $offset, int $limit): array
+    {
+        return array_map(Post::fromRow(...), $this->db->all('SELECT * FROM posts WHERE published = 1 ORDER BY id LIMIT ? OFFSET ?', [$limit, $offset]));
+    }
+
+    /** @return list<string> the newest change of each part of $size published posts (the sitemap index) */
+    public function sliceUpdates(int $size): array
+    {
+        $out = [];
+        for ($offset = 0, $n = $this->publishedCount(); $offset < $n; $offset += $size) {
+            $out[] = (string)$this->db->value('SELECT MAX(updated_at) FROM (SELECT updated_at FROM posts WHERE published = 1 ORDER BY id LIMIT ? OFFSET ?) part', [$size, $offset]);
+        }
+        return $out;
+    }
+
+    public function publishedCount(): int
+    {
+        return (int)$this->db->value('SELECT COUNT(*) FROM posts WHERE published = 1');
+    }
+
     public function find(int $id): ?Post
     {
         $row = $this->db->one('SELECT * FROM posts WHERE id = ?', [$id]);

@@ -195,13 +195,13 @@ if (editor) {
   editor.addEventListener('submit', () => { stopped = true; });
 }
 
-// Bulk actions: the bar counts the ticked posts, "select all" ticks the page, the tag field shows for "Add a tag".
-// The server asks for confirmation on a page of its own, so all of this works without JavaScript too.
-const bulk = document.getElementById('bulk');
-if (bulk) {
-  const boxes = [...document.querySelectorAll('input[name="ids[]"][form=bulk]')];
-  const all = document.getElementById('bulk-all');
-  const count = document.getElementById('bulk-count');
+// Bulk actions (the post list, the comment queue): the bar counts the ticked rows, "select all" ticks the page, the
+// tag field shows for "Add a tag". The server asks for confirmation on a page of its own, so all of this works
+// without JavaScript too.
+document.querySelectorAll('form.bulk-bar[id]').forEach((bulk) => {
+  const boxes = [...document.querySelectorAll(`input[name="ids[]"][form="${bulk.id}"]`)];
+  const all = document.getElementById('bulk-all') && bulk.id === 'bulk' ? document.getElementById('bulk-all') : bulk.querySelector('.bulk-all');
+  const count = bulk.querySelector('.bulk-count');
   const action = bulk.querySelector('select[name=action]');
   const tag = bulk.querySelector('.bulk-tag');
   const apply = bulk.querySelector('button');
@@ -210,18 +210,24 @@ if (bulk) {
     count.textContent = bulk.dataset.count.replace('{n}', String(n));
     bulk.classList.toggle('active', n > 0);
     apply.disabled = n === 0;
-    all.checked = n > 0 && n === boxes.length;
-    all.indeterminate = n > 0 && n < boxes.length;
-    boxes.forEach((b) => b.closest('tr').classList.toggle('selected', b.checked));
-    tag.hidden = action.value !== 'tag';
-    tag.querySelector('input').required = action.value === 'tag';
+    if (all) {
+      all.checked = n > 0 && n === boxes.length;
+      all.indeterminate = n > 0 && n < boxes.length;
+    }
+    boxes.forEach((b) => b.closest('tr, li').classList.toggle('selected', b.checked));
+    if (tag) {
+      tag.hidden = action.value !== 'tag';
+      tag.querySelector('input').required = action.value === 'tag';
+    }
   };
-  all.hidden = boxes.length === 0;
-  all.addEventListener('change', () => { boxes.forEach((b) => { b.checked = all.checked; }); update(); });
+  if (all) {
+    all.hidden = boxes.length === 0;
+    all.addEventListener('change', () => { boxes.forEach((b) => { b.checked = all.checked; }); update(); });
+  }
   boxes.forEach((b) => b.addEventListener('change', update));
   action.addEventListener('change', update);
   update();
-}
+});
 
 // Gallery order: arrows and drag and drop move the rows; the position fields follow, so "Save the gallery" posts
 // the order (without JavaScript the numbers are typed instead).

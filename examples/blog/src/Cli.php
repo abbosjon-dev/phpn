@@ -31,9 +31,14 @@ final class Cli
                                  replaces the key and keeps the old one in APP_PREVIOUS_KEYS
           secrets:reencrypt      encrypt the stored 2FA secrets with the current APP_KEY (after a key rotation)
           health [--port 8080]   exit 0 when the server on this machine answers /api/health (container checks)
+          queue:work [--once] [--sleep 2]
+                                 send the e-mails waiting in the mail queue (MAIL_QUEUE=database); --once: the
+                                 messages due now, then exit
+          mail:test <address>    send a test e-mail with MAIL_DRIVER (log: an .eml file in MAIL_DIR; smtp)
 
         Database: DATABASE_URL (default sqlite:blog.db), e.g. sqlite:/data/blog.db or postgres://user:pass@host/blog
         Key: APP_KEY (required with APP_ENV=production; generated into .env in development), APP_PREVIOUS_KEYS
+        Mail: MAIL_DRIVER (log, smtp), MAIL_DIR, MAIL_QUEUE=database, MAIL_HOST, MAIL_PORT, MAIL_ENCRYPTION, MAIL_FROM
 
         TXT;
 
@@ -54,6 +59,8 @@ final class Cli
                 'key:generate' => self::keyGenerate($args),
                 'secrets:reencrypt' => self::reencrypt(),
                 'health' => self::health($args),
+                'queue:work' => self::queueWork($args),
+                'mail:test' => self::mailTest($args),
                 'help', '--help', '-h' => self::help(0),
                 default => self::help(1, "Unknown command: $command\n\n"),
             };
@@ -211,6 +218,51 @@ final class Cli
         if ($config->previousKeys !== []) {
             echo "Once every server runs with the new key, APP_PREVIOUS_KEYS can be removed (old session cookies then stop working).\n";
         }
+        return 0;
+    }
+
+    /** delivers the mail queue: a loop (SIGTERM / Ctrl-C ends it), or once with --once */
+    private static function queueWork(array $args): int
+    {
+        $config = Config::fromEnv();
+        if ($config->mailDriver === '') {
+            fwrite(STDERR, "queue:work: MAIL_DRIVER is not set: nothing can be sent\n");
+            return 1;
+        }
+        $mailer = new Mailer(new Database($config->databaseUrl), $config);
+        $log = static function (string $line): void {
+            echo '[' . gmdate('Y-m-d H:i:s') . "] $line\n";
+        };
+        $sleep = max(1, (int)self::option($args, 'sleep', '2'));
+        $once = in_array('--once', $args, true);
+        do {
+            [$sent, $failed] = $mailer->work(50, $log);
+            if ($once) {
+                $c = $mailer->queueCounts();
+                echo "Sent $sent, failed $failed; waiting {$c['waiting']}, given up {$c['failed']}.\n";
+                return $failed > 0 ? 1 : 0;
+            }
+            if ($sent + $failed === 0) {
+                sleep($sleep);
+            }
+        } while (true);
+    }
+
+    private static function mailTest(array $args): int
+    {
+        $to = $args[0] ?? '';
+        if ($to === '' || str_starts_with($to, '-')) {
+            return self::help(1, "mail:test needs an e-mail address\n\n");
+        }
+        $config = Config::fromEnv();
+        if ($config->mailDriver === '') {
+            fwrite(STDERR, "mail:test: MAIL_DRIVER is not set (log or smtp)\n");
+            return 1;
+        }
+        $message = (new \Phpn\MailMessage())->to($to)->subject("Test e-mail from {$config->title}")
+            ->text("This is a test e-mail from {$config->title} (MAIL_DRIVER={$config->mailDriver}).\n");
+        $where = (new Mailer(null, $config))->deliver($message);
+        echo "Sent to $to: $where\n";
         return 0;
     }
 

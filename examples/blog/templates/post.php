@@ -8,6 +8,7 @@
  * @var array{author: string, email: string, body: string} $old
  * @var array<string, string> $errors
  * @var bool $held a comment was just sent and waits for moderation
+ * @var bool $mail e-mail is on (MAIL_DRIVER): commenters may ask to be told when their comment is approved
  * @var bool $preview shown at /admin/posts/{id}/preview
  * @var list<array{id: int, name: string, alt: string, width: int, height: int, src: string, srcset: string, full: string}> $gallery
  */
@@ -100,6 +101,9 @@ $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid
       <textarea name="body" rows="4" maxlength="2000"<?= $invalid('body') ?>><?= $this->e($old['body']) ?></textarea>
       <?php if (isset($errors['body'])): ?><span class="error" id="err-body"><?= $this->e($errors['body']) ?></span><?php endif ?>
     </label>
+    <?php if ($mail): ?>
+      <label class="check"><input type="checkbox" name="notify" value="1"<?= ($old['notify'] ?? '') === '1' ? ' checked' : '' ?>> <?= t('comment.notify') ?></label>
+    <?php endif ?>
     <input type="hidden" name="_token" value="<?= $this->e($c->formToken()) ?>">
     <label class="hp" aria-hidden="true">Website <input name="website" tabindex="-1" autocomplete="off"></label>
     <p class="hint"><?= $this->e(t('comment.hint')) ?></p>

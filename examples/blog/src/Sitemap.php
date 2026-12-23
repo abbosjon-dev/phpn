@@ -11,8 +11,8 @@ namespace Blog;
  */
 final class Sitemap
 {
-    /** addresses in one sitemap file (the protocol allows 50,000; smaller files are cheaper to rebuild) */
-    public const MAX_URLS = 5000;
+    /** addresses in one sitemap file: the protocol's limit (a file of 50,000 addresses stays far below its 50 MB) */
+    public const MAX_URLS = 50000;
     public const NS = 'http://www.sitemaps.org/schemas/sitemap/0.9';
 
     /**

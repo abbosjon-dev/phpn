@@ -5,13 +5,17 @@ declare(strict_types=1);
 namespace Blog\Http;
 
 use Blog\Authors;
-use Blog\CommentMail;
 use Blog\Comments;
 use Blog\Config;
 use Blog\Database;
 use Blog\Drafts;
+use Blog\HttpCache;
+use Blog\Mailer;
+use Blog\Moderation;
+use Blog\Notifier;
 use Blog\Posts;
 use Blog\RateLimiter;
+use Blog\Settings;
 use Blog\Stats;
 use Blog\Transfer;
 use Blog\TwoFactor;
@@ -38,6 +42,7 @@ final class App
     private Users $users;
     private Posts $posts;
     private View $view;
+    private Settings $settings;
 
     /** @param Encrypter $encrypter the application key (APP_KEY): 2FA secrets, the session cookie */
     public function __construct(public readonly Config $config, public readonly Database $db, private Encrypter $encrypter)
@@ -51,11 +56,18 @@ final class App
         $this->users = new Users($db);
         $this->view = new View($config);
         $authors = new Authors($db);
+        $settings = new Settings($db);
+        $this->settings = $settings;
+        $moderation = new Moderation($settings, $db, $config->commentModeration);
+        $mailer = new Mailer($db, $config);
+        $notifier = new Notifier($db, $mailer, $encrypter, $config->title);
+        // the admin's header shows how many comments wait
+        $this->view->pending = static fn (): int => $comments->counts()[Comments::PENDING];
 
-        $site = new SiteController($posts, $comments, $limiter, $uploads, $this->view, new CommentMail($db, $config), $authors, $views);
+        $site = new SiteController($posts, $comments, $limiter, $uploads, $this->view, $notifier, $authors, $views, $moderation, new HttpCache($db));
         $auth = new AuthController($this->users, $twoFactor, $limiter, $this->view);
         $admin = new AdminController($posts, $comments, $uploads, new Drafts($db), $this->view, $authors, new Stats($db), $views,
-            new Transfer($posts, $uploads, $config->importMaxBytes), $config->title);
+            new Transfer($posts, $uploads, $config->importMaxBytes), $moderation, $notifier, $mailer, $config->title);
         $security = new SecurityController($this->users, $twoFactor, $limiter, $this->view);
         $api = new ApiController($db, $posts, $comments, $uploads);
 
@@ -78,6 +90,8 @@ final class App
         $r->get('/sitemap-{n}.xml', $site->sitemapPart(...));
         $r->get('/og-image.png', $site->ogImage(...));
         $r->get('/uploads/{name}', $site->upload(...));
+        $r->get('/unsubscribe', $site->unsubscribeForm(...));
+        $r->post('/unsubscribe', $site->unsubscribe(...));
 
         $r->get('/login', $auth->form(...));
         $r->post('/login', $auth->login(...));
@@ -100,6 +114,12 @@ final class App
         $r->post('/admin/export', $admin->export(...));
         $r->post('/admin/import', $admin->import(...));
         $r->get('/admin/comments', $admin->comments(...));
+        $r->post('/admin/comments/bulk', $admin->bulkComments(...));
+        $r->get('/admin/comments/settings', $admin->moderationSettings(...));
+        $r->post('/admin/comments/settings', $admin->saveModerationSettings(...));
+        $r->post('/admin/comments/{id}/reject', $admin->deleteComment(...));
+        $r->get('/admin/notifications', $admin->notifications(...));
+        $r->post('/admin/notifications', $admin->saveNotifications(...));
         $r->post('/admin/comments/{id}/approve', $admin->approveComment(...));
         $r->post('/admin/comments/{id}/spam', $admin->spamComment(...));
         $r->post('/admin/comments/{id}/delete', $admin->deleteComment(...));
@@ -128,6 +148,7 @@ final class App
     public function handle(Request $request): Response
     {
         $c = new Context($request, $this->config, $this->db, $this->users, $this->encrypter);
+        $this->settings->refresh(); // another worker process may have changed them
         try {
             $response = $this->dispatch($c);
         } catch (HttpError $e) {
@@ -194,7 +215,9 @@ final class App
         // with a Bearer token instead of cookies
         $protected = !$c->isApi() && !in_array($req->method, ['GET', 'HEAD'], true);
         $commentForm = $req->method === 'POST' && preg_match('#^/posts/[^/]+/comments$#', $req->path) === 1;
-        if ($protected && !($commentForm ? $c->validFormToken() : $c->validCsrf())) {
+        // unsubscribing is authorized by the signed token in its link (mail programs post it without a form: RFC 8058)
+        $unsubscribe = $req->path === '/unsubscribe';
+        if ($protected && !$unsubscribe && !($commentForm ? $c->validFormToken() : $c->validCsrf())) {
             throw new HttpError(t('error.csrf'), 419);
         }
         return $handler($c);

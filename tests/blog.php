@@ -97,7 +97,8 @@ $env = [
     'UPLOAD_MAX_MB' => '1',
     'IMPORT_MAX_MB' => '2',
     'COMMENT_MODERATION' => '1',
-    'MAIL_DRIVER' => 'log', // comment notifications: storage/logs/mail.log in the working directory
+    'MAIL_DRIVER' => 'log', // notifications: .eml files in MAIL_DIR
+    'MAIL_DIR' => "$tmp/storage/mail",
     'MAIL_FROM' => 'Test blog <blog@example.com>',
     'VIEW_FLUSH_SECONDS' => '0', // views written at once (the default batches them for 10 seconds)
 ];
@@ -110,13 +111,13 @@ check('blog help', $code === 0 && has($out, 'serve', 'migrate', 'seed', 'user:cr
 check('unknown command: exit 1', $code === 1 && has($out, 'Unknown command'));
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate', $code === 0 && has($out, '001_create_users', '005_posts_full_text_search', '006_create_uploads', '007_create_drafts', '008_two_factor_auth',
-    '009_encrypt_totp_secrets', '010_upload_variants', '011_comment_moderation', '012_author_profiles', '013_post_slug_history', '014_post_status_and_schedule', '015_post_cover_image', '016_post_views', '017_post_gallery')
+    '009_encrypt_totp_secrets', '010_upload_variants', '011_comment_moderation', '012_author_profiles', '013_post_slug_history', '014_post_status_and_schedule', '015_post_cover_image', '016_post_views', '017_post_gallery', '018_moderation_and_notifications')
     && !str_contains($out, 'warning'), $out);
 $fts = str_contains($out, 'FTS5');
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate again: nothing to do', $code === 0 && has($out, 'Nothing to migrate'), $out);
 [$code, $out] = blog($bin, $env, 'migrate:status');
-check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 17, $out);
+check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 18, $out);
 [$code, $out] = blog($bin, $env, 'seed');
 check('seed', $code === 0 && has($out, 'Seeded 13 posts', $adminEmail) && !str_contains($out, $adminPassword), $out);
 [$code, $out] = blog($bin, $env, 'seed');
@@ -279,21 +280,38 @@ function png(int $w, int $h): string
 }
 
 /**
- * The messages of the mail log (MAIL_DRIVER=log): to, the decoded subject, the headers and the decoded text.
- * @return list<array{to: string, subject: string, headers: string, text: string}>
+ * The messages the log driver wrote (MAIL_DRIVER=log: one .eml file each in MAIL_DIR), oldest first: To, the decoded
+ * subject, the headers, the decoded text and HTML parts and the file.
+ * @return list<array{to: string, subject: string, headers: string, text: string, html: string, file: string}>
  */
-function mails(string $log): array
+function mails(string $dir): array
 {
-    $out = [];
-    foreach (preg_split('/^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] mail to /m', (string)@file_get_contents($log), -1, PREG_SPLIT_NO_EMPTY) as $entry) {
-        [$to, $mime] = explode("\n", $entry, 2) + [1 => ''];
-        [$headers, $body] = explode("\r\n\r\n", str_replace("\n", "\r\n", str_replace("\r\n", "\n", $mime)), 2) + [1 => ''];
-        $headers = str_replace("\r\n", "\n", $headers);
-        $subject = preg_match('/^Subject: (.*)$/m', $headers, $sm) ? iconv_mime_decode($sm[1], 0, 'UTF-8') : '';
-        $out[] = ['to' => $to, 'subject' => (string)$subject, 'headers' => $headers,
-            'text' => str_contains($headers, 'base64') ? (string)base64_decode(str_replace(["\r", "\n"], '', $body)) : $body];
+    $files = glob("$dir/*.eml") ?: [];
+    sort($files);
+    return array_map(static fn (string $f): array => parse_eml((string)file_get_contents($f)) + ['file' => $f], $files);
+}
+
+/** @return array{to: string, subject: string, headers: string, text: string, html: string} */
+function parse_eml(string $mime): array
+{
+    [$headers, $body] = explode("\r\n\r\n", str_replace("\n", "\r\n", str_replace("\r\n", "\n", $mime)), 2) + [1 => ''];
+    $headers = str_replace("\r\n", "\n", $headers);
+    $header = static fn (string $name): string => preg_match('/^' . $name . ': (.*)$/mi', $headers, $m) ? trim($m[1]) : '';
+    $decode = static fn (string $part): string => (string)base64_decode(str_replace(["\r", "\n"], '', $part));
+    $text = $html = '';
+    if (preg_match('/boundary="([^"]+)"/', $headers, $bm)) {
+        foreach (explode('--' . $bm[1], $body) as $part) {
+            [$ph, $pb] = explode("\r\n\r\n", $part, 2) + [1 => ''];
+            if (str_contains($ph, 'text/plain')) {
+                $text = $decode($pb);
+            } elseif (str_contains($ph, 'text/html')) {
+                $html = $decode($pb);
+            }
+        }
+    } else {
+        $text = str_contains($headers, 'base64') ? $decode($body) : $body;
     }
-    return $out;
+    return ['to' => $header('To'), 'subject' => (string)iconv_mime_decode($header('Subject'), 0, 'UTF-8'), 'headers' => $headers, 'text' => $text, 'html' => $html];
 }
 
 function base32_encode(string $bytes): string
@@ -420,7 +438,7 @@ check('comment: invalid -> 422 with messages, input kept', $r['status'] === 422 
 $r = $comment(['author' => 'Al', 'body' => 'x']);
 check('comment: too short -> 422', $r['status'] === 422 && has($r['body'], 'Comment needs at least 2 characters.'));
 check('comment: no session needed', !isset($jar['blog_session']));
-$mailLog = "$tmp/storage/logs/mail.log";
+$mailLog = "$tmp/storage/mail";
 $r = $comment(['author' => 'Mallory <script>', 'email' => 'mallory@example.com',
     'body' => "Hello <script>alert(1)</script> **there** [x](javascript:alert(1))\nsee https://example.com/a?b=1&c=<2>. and javascript:alert(2)\n\nhttp://"]);
 check('comment: held for moderation -> 303 to the form with a notice', $r['status'] === 303 && header_of($r, 'location') === "$post?comment=held#comment-form", json_encode($r));
@@ -486,7 +504,7 @@ check('admin: link to the moderation queue with the number waiting', has($r['bod
     '4 comments waiting for moderation', '<a class="badge pending" href="/admin/comments"'), substr($r['body'], 0, 3000));
 $r = http('GET', '/admin/comments');
 $commentId = static function (string $html, string $author): int {
-    return preg_match('~<li id="comment-(\d+)">\s*<p class="who">\s*<strong>' . preg_quote($author, '~') . '~', $html, $m) ? (int)$m[1] : 0;
+    return preg_match('~<li id="comment-(\d+)">\s*<input class="pick"[^>]*>\s*<p class="who">\s*<strong>' . preg_quote($author, '~') . '~', $html, $m) ? (int)$m[1] : 0;
 };
 $mallory = $commentId($r['body'], 'Mallory &lt;script&gt;');
 $second = $commentId($r['body'], 'Second');
@@ -532,6 +550,269 @@ $r = http('POST', "$post/comments", ['_token' => csrf($r['body']), 'author' => '
 check('a signed-in admin\'s comment: no moderation, no rate limit, no e-mail to oneself', $r['status'] === 303
     && preg_match('~#comment-\d+$~', header_of($r, 'location')) === 1 && str_contains(http('GET', $post)['body'], 'From the author, no waiting.')
     && count(mails($mailLog)) === $before, json_encode($r));
+
+// ---- moderation settings, the queue's bulk actions, the word blocklist, e-mail notifications, unsubscribing
+$pdoM = new PDO("sqlite:$tmp/blog.db");
+$resetLimits = static fn () => $pdoM->exec('DELETE FROM rate_limits'); // visitors may send 3 comments a minute
+$commentIdBy = static fn (string $body): int => (int)$pdoM->query('SELECT id FROM comments WHERE body = ' . $pdoM->quote($body))->fetchColumn();
+$statusOf = static fn (int $id): string => (string)$pdoM->query("SELECT status FROM comments WHERE id = $id")->fetchColumn();
+$lastMail = static fn (): array => array_slice(mails($mailLog), -1)[0] ?? ['to' => '', 'subject' => '', 'headers' => '', 'text' => '', 'html' => '', 'file' => ''];
+$pendingNow = (int)$pdoM->query("SELECT COUNT(*) FROM comments WHERE status = 'pending'")->fetchColumn();
+$r = http('GET', '/admin/stats');
+check('admin header: "Comments" with the number waiting as a badge, on every admin page', $pendingNow > 0
+    && preg_match('~<a class="nav-comments" href="/admin/comments">Comments <span class="badge pending" title="' . $pendingNow . ' comments? waiting for moderation">' . $pendingNow . '</span></a>~', $r['body']) === 1
+    && !str_contains(http('GET', '/', null, [], false)['body'], 'nav-comments'), (string)$pendingNow);
+$r = http('GET', '/admin/comments/settings');
+check('moderation settings: the four modes (COMMENT_MODERATION=1: "hold all"), the link limit, the blocklist, noindex', $r['status'] === 200
+    && has($r['body'], 'name="mode" value="all" checked', 'name="mode" value="first">', 'name="mode" value="links">', 'name="mode" value="off">',
+        'name="links" min="0" max="50" value="2"', 'name="blocklist"', 'Hold first-time commenters', '<meta name="robots" content="noindex, nofollow">'), substr($r['body'], 0, 3000));
+check('moderation settings without the CSRF token -> 419', http('POST', '/admin/comments/settings', ['mode' => 'off', 'links' => '2', 'blocklist' => ''])['status'] === 419);
+$r = http('POST', '/admin/comments/settings', ['_token' => $token, 'mode' => 'sometimes', 'links' => 'x', 'blocklist' => 'kept <input>']);
+check('moderation settings: invalid -> 422 with messages, input kept and escaped', $r['status'] === 422
+    && has($r['body'], 'Choose one of the options.', 'Enter a number from 0 to 50.', '>kept &lt;input&gt;</textarea>'));
+$r = http('POST', '/admin/comments/settings', ['_token' => $token, 'mode' => 'first', 'links' => '2', 'blocklist' => "casino\n  Cheap   pills \n\nCASINO\n<b>bad</b>"]);
+$r2 = http('GET', '/admin/comments/settings');
+check('moderation settings saved: blocklist trimmed, inner spaces folded, repeats (any case) dropped, escaped', $r['status'] === 303
+    && has($r2['body'], 'Moderation settings saved.', 'name="mode" value="first" checked', "casino\nCheap pills\n&lt;b&gt;bad&lt;/b&gt;</textarea>"));
+
+/** a visitor's comment (no session: the token of the visitor cookie), the rate limit reset first */
+$visitor = static function (array $fields, array $headers = [], string $slug = 'rss-still-matters') use ($resetLimits): array {
+    $resetLimits();
+    $page = http('GET', "/posts/$slug", null, $headers, false);
+    $cookie = '';
+    foreach ($page['headers']['set-cookie'] ?? [] as $c) {
+        if (str_starts_with($c, 'blog_visitor=')) {
+            $cookie = explode(';', $c)[0];
+        }
+    }
+    return http('POST', "/posts/$slug/comments", $fields + ['_token' => csrf($page['body'])], $headers + ['Cookie' => $cookie], false);
+};
+$shown = static fn (array $r): bool => $r['status'] === 303 && preg_match('~^/posts/rss-still-matters#comment-\d+$~', header_of($r, 'location')) === 1;
+$heldAnswer = static fn (array $r): bool => $r['status'] === 303 && header_of($r, 'location') === '/posts/rss-still-matters?comment=held#comment-form';
+check('comment form: "e-mail me when it is approved" (MAIL_DRIVER is set)', has(http('GET', '/posts/rss-still-matters', null, [], false)['body'],
+    '<input type="checkbox" name="notify" value="1">', 'E-mail me when my comment is approved'));
+
+$r = $visitor(['author' => 'Mallory again', 'email' => 'MALLORY@example.com', 'body' => 'Known address, shown at once.']);
+check('mode "first": an address with an approved comment (any letter case) is shown at once', $shown($r)
+    && str_contains(http('GET', '/posts/rss-still-matters', null, [], false)['body'], 'Known address, shown at once.'), json_encode($r));
+$mailsBefore = count(mails($mailLog));
+$r = $visitor(['author' => 'Newcomer', 'email' => 'new@example.com', 'body' => 'First time here.', 'notify' => '1']);
+$newcomer = $commentIdBy('First time here.');
+check('mode "first": a new address waits; the queue shows why; the author is told', $heldAnswer($r) && $statusOf($newcomer) === 'pending'
+    && has(http('GET', '/admin/comments')['body'], "id=\"comment-$newcomer\"", 'held: first comment from this address')
+    && count(mails($mailLog)) === $mailsBefore + 1 && str_contains($lastMail()['subject'], 'New comment to moderate'), json_encode($r));
+$visitor(['author' => 'Anonymous', 'body' => 'No address at all.']);
+$anonymous = $commentIdBy('No address at all.');
+check('mode "first": a comment without an address always waits', $statusOf($anonymous) === 'pending');
+
+http('POST', '/admin/comments/settings', ['_token' => $token, 'mode' => 'links', 'links' => '2', 'blocklist' => "casino\nCheap pills"]);
+$r = $visitor(['author' => 'Linker', 'body' => 'Two links: https://a.example and www.b.example are fine.']);
+$r2 = $visitor(['author' => 'Linker', 'body' => 'Three: https://a.example, http://b.example/x and www.c.example']);
+$threeLinks = $commentIdBy('Three: https://a.example, http://b.example/x and www.c.example');
+check('mode "links" (more than 2): two addresses are shown at once, three wait', $shown($r) && $heldAnswer($r2) && $statusOf($threeLinks) === 'pending'
+    && str_contains(http('GET', '/admin/comments')['body'], 'held: too many links'));
+
+$mailsBefore = count(mails($mailLog));
+$r = $visitor(['author' => 'Spammer', 'email' => 'spam@example.com', 'body' => 'Best CASINO bonus!']);
+$spammer = $commentIdBy('Best CASINO bonus!');
+$r2 = $visitor(['author' => 'Cheap pills inc', 'body' => 'Hello from a blocked name.']);
+$spamMails = count(mails($mailLog)) - $mailsBefore;
+$r3 = $visitor(['author' => 'Gambler', 'body' => 'I like casinos and cheap pillsbury dough.']);
+check('blocklist: a blocked word (any case; in the text or the name) -> spam, answered like a held comment, nobody e-mailed', $heldAnswer($r) && $heldAnswer($r2)
+    && $statusOf($spammer) === 'spam' && $statusOf($commentIdBy('Hello from a blocked name.')) === 'spam' && $spamMails === 0
+    && has(http('GET', '/admin/comments?status=spam')['body'], 'Best CASINO bonus!', 'spam: a blocked word'),
+    json_encode([$statusOf($spammer), $statusOf($commentIdBy('Hello from a blocked name.')), $spamMails]));
+check('blocklist: whole words only ("casinos", "pillsbury" pass)', $shown($r3), json_encode($r3));
+http('POST', '/admin/comments/settings', ['_token' => $token, 'mode' => 'off', 'links' => '2', 'blocklist' => "casino\nCheap pills"]);
+$r = $visitor(['author' => 'Free', 'body' => 'Moderation is off.']);
+$r2 = $visitor(['author' => 'Free', 'body' => 'Still no casino here.']);
+check('mode "off": shown at once; blocked words still go to spam', $shown($r) && $heldAnswer($r2) && $statusOf($commentIdBy('Still no casino here.')) === 'spam');
+http('POST', '/admin/comments/settings', ['_token' => $token, 'mode' => 'all', 'links' => '2', 'blocklist' => "casino\nCheap pills"]);
+
+// the queue: a checkbox per comment, the bulk bar, "Reject" for waiting comments; bulk approve / spam / reject with a confirmation step
+$r = http('GET', '/admin/comments');
+check('queue: a checkbox per comment, the bulk bar (approve, reject, spam), "Reject", the mode and its settings link', has($r['body'],
+    "name=\"ids[]\" value=\"$newcomer\" form=\"bulk-comments\"", '<form class="bulk-bar" id="bulk-comments" method="post" action="/admin/comments/bulk"',
+    '<option value="approve">Approve</option>', '<option value="reject">Reject (delete)</option>', '<option value="spam">Mark as spam</option>',
+    "action=\"/admin/comments/$newcomer/reject\"", 'Every new comment waits for approval.', 'href="/admin/comments/settings"'));
+check('bulk comments without the CSRF token -> 419; an unknown action -> 422', http('POST', '/admin/comments/bulk', ['action' => 'approve', 'ids' => [(string)$newcomer]])['status'] === 419
+    && http('POST', '/admin/comments/bulk', ['_token' => $token, 'action' => 'publish', 'ids' => [(string)$newcomer]])['status'] === 422);
+$mailsBefore = count(mails($mailLog));
+$fields = ['_token' => $token, 'action' => 'approve', 'ids' => [(string)$newcomer, (string)$anonymous, 'x', '99999999'], 'back' => 'pending'];
+$r = http('POST', '/admin/comments/bulk', $fields);
+check('bulk approve: a confirmation page first (the comments listed, escaped; nothing changed yet)', $r['status'] === 200
+    && has($r['body'], 'Approve 2 comments? They are shown under their posts.', '<strong>Newcomer</strong> First time here.', '<strong>Anonymous</strong>',
+        'name="confirm" value="1"', "name=\"ids[]\" value=\"$newcomer\"", "name=\"ids[]\" value=\"$anonymous\"", 'name="_token"', 'Approve 2 comments</button>')
+    && $statusOf($newcomer) === 'pending' && count(mails($mailLog)) === $mailsBefore, substr(strip_tags($r['body']), 0, 1500));
+$r = http('POST', '/admin/comments/bulk', $fields + ['confirm' => '1']);
+$m = $lastMail();
+check('bulk approve confirmed: both shown, back to the queue', $r['status'] === 303 && header_of($r, 'location') === '/admin/comments?status=pending'
+    && $statusOf($newcomer) === 'approved' && $statusOf($anonymous) === 'approved' && str_contains(http('GET', '/admin/comments')['body'], '2 comments approved.'));
+check('approved: the commenter who asked gets an e-mail (text + HTML, the link, List-Unsubscribe one-click); the one without an address none',
+    count(mails($mailLog)) === $mailsBefore + 1 && str_contains($m['to'], 'new@example.com')
+    && $m['subject'] === 'Your comment on “RSS still matters” is published (Test blog)'
+    && has($m['text'], 'Hello Newcomer, your comment on “RSS still matters” was approved:', '> First time here.',
+        "It is shown under the post: http://127.0.0.1:$port/posts/rss-still-matters#comment-$newcomer", "Unsubscribe: http://127.0.0.1:$port/unsubscribe?token=")
+    && has($m['headers'], "List-Unsubscribe: <http://127.0.0.1:$port/unsubscribe?token=", 'List-Unsubscribe-Post: List-Unsubscribe=One-Click', 'Auto-Submitted: auto-generated')
+    && has($m['html'], '<blockquote', 'First time here.', 'Read the comment', "href=\"http://127.0.0.1:$port/posts/rss-still-matters#comment-$newcomer\"")
+    && !str_contains($m['text'], 'Notification settings'), json_encode($m));
+$r = http('POST', '/admin/comments/bulk', ['_token' => $token, 'action' => 'spam', 'confirm' => '1', 'ids' => [(string)$threeLinks, (string)$newcomer], 'back' => 'pending']);
+$r2 = http('POST', "/admin/comments/$newcomer/approve", ['_token' => $token, 'back' => 'spam']);
+check('bulk spam; approving the same comment again sends no second e-mail', $r['status'] === 303 && $statusOf($threeLinks) === 'spam' && $r2['status'] === 303
+    && $statusOf($newcomer) === 'approved' && count(mails($mailLog)) === $mailsBefore + 1);
+$r = http('POST', '/admin/comments/bulk', ['_token' => $token, 'action' => 'reject', 'ids' => [(string)$spammer, (string)$threeLinks], 'back' => 'spam']);
+$confirmReject = $r['status'] === 200 && has($r['body'], 'Reject and delete 2 comments?', 'This cannot be undone.', 'class="primary danger"');
+$r = http('POST', '/admin/comments/bulk', ['_token' => $token, 'action' => 'reject', 'confirm' => '1', 'ids' => [(string)$spammer, (string)$threeLinks], 'back' => 'spam']);
+check('bulk reject: asks (cannot be undone), then deletes; back to the spam list', $confirmReject && $r['status'] === 303 && header_of($r, 'location') === '/admin/comments?status=spam'
+    && $statusOf($spammer) === '' && $statusOf($threeLinks) === '');
+$r = http('POST', '/admin/comments/bulk', ['_token' => $token, 'action' => 'approve', 'ids' => ['99999999']]);
+check('bulk with no existing comment: a message, nothing done', $r['status'] === 303 && str_contains(http('GET', header_of($r, 'location'))['body'], 'Select one or more comments first.'));
+$visitor(['author' => 'Rejected', 'body' => 'Reject me.']);
+$rejected = $commentIdBy('Reject me.');
+$r = http('POST', "/admin/comments/$rejected/reject", ['_token' => $token, 'back' => 'pending']);
+check('reject one comment -> deleted', $r['status'] === 303 && $statusOf($rejected) === '' && str_contains(http('GET', '/admin/comments')['body'], 'Comment rejected and deleted.'));
+
+// the commenter's e-mail in the language of the comment; unsubscribing with the signed link
+$visitor(['author' => 'Dilnoza', 'email' => 'dilnoza@example.com', 'body' => 'Zo‘r maqola!', 'notify' => '1'], ['Accept-Language' => 'uz']);
+$dilnoza = $commentIdBy('Zo‘r maqola!');
+http('POST', "/admin/comments/$dilnoza/approve", ['_token' => $token, 'back' => 'pending']);
+$m = $lastMail();
+check('approval e-mail in the language the comment was written in (uz)', str_contains($m['to'], 'dilnoza@example.com')
+    && $m['subject'] === '“RSS still matters” postidagi izohingiz e’lon qilindi (Test blog)' && has($m['text'], 'Salom, Dilnoza!', 'Obunani bekor qilish: '), json_encode($m));
+$unsub = preg_match('~/unsubscribe\?token=([^\s>"]+)~', $m['text'], $um) ? '/unsubscribe?token=' . $um[1] : '/unsubscribe';
+$r = http('GET', $unsub, null, [], false);
+check('unsubscribe link: asks first (a GET changes nothing), noindex', $r['status'] === 200
+    && has($r['body'], 'Stop e-mails about your approved comments to dilnoza@example.com?', '<button class="primary">Unsubscribe</button>', 'noindex')
+    && (int)$pdoM->query("SELECT COUNT(*) FROM mail_unsubscribes WHERE email = 'dilnoza@example.com'")->fetchColumn() === 0);
+$forged = substr($unsub, 0, -2) . (str_ends_with($unsub, 'AA') ? 'BB' : 'AA');
+$forgedKind = '/unsubscribe?token=' . rawurlencode('comments:dilnoza@example.com.' . substr((string)strrchr(urldecode($um[1] ?? 'x.y'), '.'), 1));
+check('unsubscribe: a wrong signature, or another kind with the same signature -> 400', http('GET', $forged, null, [], false)['status'] === 400
+    && http('POST', $forged, 'List-Unsubscribe=One-Click', ['Content-Type' => 'application/x-www-form-urlencoded'], false)['status'] === 400
+    && http('GET', $forgedKind, null, [], false)['status'] === 400);
+$r = http('POST', $unsub, 'List-Unsubscribe=One-Click', ['Content-Type' => 'application/x-www-form-urlencoded'], false);
+check('unsubscribe: one-click POST (RFC 8058, no CSRF token, no session)', $r['status'] === 200
+    && has($r['body'], 'Done: no more e-mails about your approved comments to dilnoza@example.com.')
+    && (int)$pdoM->query("SELECT COUNT(*) FROM mail_unsubscribes WHERE email = 'dilnoza@example.com' AND kind = 'approved'")->fetchColumn() === 1, $r['body']);
+$mailsBefore = count(mails($mailLog));
+$visitor(['author' => 'Dilnoza', 'email' => 'Dilnoza@example.com', 'body' => 'Yana bir izoh.', 'notify' => '1'], ['Accept-Language' => 'uz']);
+$mailsBefore = count(mails($mailLog));
+http('POST', '/admin/comments/' . $commentIdBy('Yana bir izoh.') . '/approve', ['_token' => $token, 'back' => 'pending']);
+check('unsubscribed: no approval e-mail any more', count(mails($mailLog)) === $mailsBefore);
+
+// per-user notification settings; admins are told about held comments
+$r = http('GET', '/admin/notifications');
+check('notification settings: both kinds on by default, where mail goes', $r['status'] === 200 && has($r['body'], 'name="comments" value="1" checked',
+    'name="moderation" value="1" checked', "E-mails go to $adminEmail (log).", 'href="/admin/comments/settings"'));
+check('notification settings without the CSRF token -> 419', http('POST', '/admin/notifications', ['comments' => '1'])['status'] === 419);
+[$code, $out] = blog($bin, $env + ['BLOG_PASSWORD' => 'moderator password'], 'user:create', 'mod@example.com', 'Moderator');
+$mailsBefore = count(mails($mailLog));
+$visitor(['author' => 'Held', 'email' => 'held@example.com', 'body' => 'Please moderate me.']);
+$new = array_slice(mails($mailLog), $mailsBefore);
+$toMod = array_values(array_filter($new, fn ($m) => str_contains($m['to'], 'mod@example.com')))[0] ?? ['subject' => '', 'text' => '', 'html' => '', 'headers' => ''];
+check('held comment: the post\'s author and every other admin get an e-mail (with the reason and their settings link)', $code === 0 && count($new) === 2
+    && count(array_filter($new, fn ($m) => str_contains($m['to'], $adminEmail))) === 1
+    && $toMod['subject'] === 'Comment waiting for moderation on “RSS still matters” (Test blog)'
+    && has($toMod['text'], 'Held <held@example.com> commented on “RSS still matters”. Every new comment waits for approval.', '> Please moderate me.',
+        "Approve or delete it: http://127.0.0.1:$port/admin/comments?status=pending", 'You get this e-mail because you moderate comments on Test blog.',
+        "Notification settings: http://127.0.0.1:$port/admin/notifications")
+    && has($toMod['headers'], 'Reply-To: "Held" <held@example.com>') && has($toMod['html'], 'Open the moderation queue', 'Notification settings'), json_encode($new));
+$r = http('POST', '/admin/notifications', ['_token' => $token]);
+$r2 = http('GET', '/admin/notifications');
+$mailsBefore = count(mails($mailLog));
+$visitor(['author' => 'Held', 'email' => 'held@example.com', 'body' => 'Moderate me too.']);
+$new = array_slice(mails($mailLog), $mailsBefore);
+check('both kinds turned off: saved, unticked; then only the other admin hears of a held comment', $r['status'] === 303 && has($r2['body'], 'Notification settings saved.',
+    'name="comments" value="1">', 'name="moderation" value="1">') && count($new) === 1 && str_contains($new[0]['to'] ?? '', 'mod@example.com'), json_encode(array_column($new, 'to')));
+$modUnsub = preg_match('~/unsubscribe\?token=([^\s>"]+)~', $new[0]['text'] ?? '', $um) ? '/unsubscribe?token=' . $um[1] : '/unsubscribe';
+$r = http('POST', $modUnsub, [], [], false);
+$mailsBefore = count(mails($mailLog));
+$visitor(['author' => 'Held', 'email' => 'held@example.com', 'body' => 'Nobody hears me.']);
+check('an admin\'s unsubscribe link turns their setting off: nobody is e-mailed now', $r['status'] === 200
+    && has($r['body'], 'Done: no more e-mails about comments waiting for moderation to mod@example.com.')
+    && (int)$pdoM->query("SELECT notify_moderation FROM users WHERE email = 'mod@example.com'")->fetchColumn() === 0 && count(mails($mailLog)) === $mailsBefore);
+$r = http('POST', '/admin/notifications', ['_token' => $token, 'comments' => '1', 'moderation' => '1']);
+check('turned on again (an earlier unsubscribe of the address is forgotten)', $r['status'] === 303 && has(http('GET', '/admin/notifications')['body'],
+    'name="comments" value="1" checked', 'name="moderation" value="1" checked')
+    && (int)$pdoM->query("SELECT COUNT(*) FROM mail_unsubscribes WHERE email = '$adminEmail'")->fetchColumn() === 0);
+
+// SMTP: a fake server of this test (tests/blog-fake-smtp.php, on 127.0.0.1; no real mail server, no real credentials)
+$smtpProcs = [];
+register_shutdown_function(static function () use (&$smtpProcs): void {
+    foreach ($smtpProcs as $p) {
+        proc_terminate($p);
+        proc_close($p);
+    }
+});
+$fakeSmtp = static function (string $name, array $flags) use ($tmp, $root, &$smtpProcs): int {
+    $dir = "$tmp/smtp-$name";
+    @mkdir($dir);
+    $smtpProcs[] = proc_open([PHP_BINARY, "$root/tests/blog-fake-smtp.php", $dir, ...$flags], [0 => ['file', '/dev/null', 'r'], 1 => ['file', "$dir/log", 'w'],
+        2 => ['file', "$dir/log", 'a']], $pipes);
+    for ($i = 0; $i < 100 && !is_file("$dir/port"); $i++) {
+        usleep(50000);
+    }
+    return (int)@file_get_contents("$dir/port");
+};
+exec('openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1 -keyout '
+    . escapeshellarg("$tmp/smtp-key.pem") . ' -out ' . escapeshellarg("$tmp/smtp-cert.pem") . ' 2>&1', $o, $sslCode);
+$plainPort = $fakeSmtp('plain', []);
+$tlsPort = $fakeSmtp('tls', ['--tls', "$tmp/smtp-cert.pem", "$tmp/smtp-key.pem", '--auth', 'test-user:test-pass']);
+$smtpEnv = static fn (int $p, string $enc, array $more = []): array => $more + ['MAIL_DRIVER' => 'smtp', 'MAIL_HOST' => '127.0.0.1', 'MAIL_PORT' => (string)$p,
+    'MAIL_ENCRYPTION' => $enc, 'MAIL_USERNAME' => '', 'MAIL_PASSWORD' => '', 'PHPN_CA_FILE' => "$tmp/smtp-cert.pem", 'PHPN_TLS_INSECURE' => ''] + $env;
+$session = static fn (string $name, int $n): array => json_decode((string)@file_get_contents("$tmp/smtp-$name/$n.json"), true) ?: [];
+[$code, $out] = blog($bin, $smtpEnv($plainPort, 'none'), 'mail:test', 'ann@example.com');
+$eml = parse_eml((string)@file_get_contents("$tmp/smtp-plain/1.eml"));
+check('mail:test over plain SMTP (MAIL_ENCRYPTION=none): delivered with the envelope and headers', $sslCode === 0 && $plainPort > 0 && $code === 0
+    && has($out, "Sent to ann@example.com: smtp://127.0.0.1:$plainPort") && ($session('plain', 1)['rcpt'] ?? []) === ['ann@example.com']
+    && ($session('plain', 1)['from'] ?? '') === 'blog@example.com' && $eml['subject'] === 'Test e-mail from Test blog' && str_contains($eml['text'], 'MAIL_DRIVER=smtp'), $out);
+$tlsEnv = $smtpEnv($tlsPort, 'tls', ['MAIL_USERNAME' => 'test-user', 'MAIL_PASSWORD' => 'test-pass']);
+[$code, $out] = blog($bin, $tlsEnv, 'mail:test', 'ann@example.com');
+$s = $session('tls', 1);
+check('SMTP with STARTTLS (the certificate verified against PHPN_CA_FILE) and AUTH: EHLO, STARTTLS, EHLO again, AUTH, then the message', $code === 0
+    && ($s['tls'] ?? false) === true && ($s['auth'] ?? '') === 'test-user' && array_slice($s['commands'] ?? [], 0, 5) === ['EHLO localhost', 'STARTTLS', 'EHLO localhost', 'AUTH PLAIN', 'MAIL FROM:<blog@example.com>']
+    && parse_eml((string)@file_get_contents("$tmp/smtp-tls/1.eml"))['subject'] === 'Test e-mail from Test blog', $out . json_encode($s) . @file_get_contents("$tmp/smtp-tls/log"));
+[$code, $out] = blog($bin, ['MAIL_PASSWORD' => 'wrong-pass'] + $tlsEnv, 'mail:test', 'ann@example.com');
+check('SMTP: wrong credentials -> error (535), exit 1', $code === 1 && str_contains($out, '535') && !is_file("$tmp/smtp-tls/2.eml"), $out);
+[$code, $out] = blog($bin, ['PHPN_CA_FILE' => "$tmp/smtp-plain/log"] + $tlsEnv, 'mail:test', 'ann@example.com');
+check('SMTP: a certificate that is not trusted -> refused before anything is sent', $code === 1 && !is_file("$tmp/smtp-tls/2.eml"), $out);
+[$code, $out] = blog($bin, $smtpEnv($tlsPort, 'none'), 'mail:test', 'ann@example.com');
+check('SMTP: a server that requires STARTTLS refuses plain text (530): the client does not fall back silently', $code === 1 && str_contains($out, '530') && !is_file("$tmp/smtp-tls/2.eml"), $out);
+
+// the mail queue (MAIL_QUEUE=database): a second server on the same database stores the mail; queue:work delivers it
+$port0 = $port;
+$probe = stream_socket_server('tcp://127.0.0.1:0');
+$port = (int)substr((string)stream_socket_get_name($probe, false), strrpos((string)stream_socket_get_name($probe, false), ':') + 1);
+fclose($probe);
+$queueEnv = ['MAIL_QUEUE' => 'database'] + $tlsEnv;
+$queueServer = proc_open([$bin, 'serve', '--port', (string)$port], [0 => ['file', '/dev/null', 'r'], 1 => ['file', "$tmp/queue.log", 'w'],
+    2 => ['file', "$tmp/queue.log", 'a']], $pipes, $tmp, $queueEnv + getenv());
+for ($i = 0; $i < 200 && !($c = @stream_socket_client("tcp://127.0.0.1:$port", $en, $es, 0.2)); $i++) {
+    usleep(50000);
+}
+$r = $visitor(['author' => 'Queued', 'email' => 'queued@example.com', 'body' => 'Through the queue.']);
+$queued = $pdoM->query('SELECT id, sent_at, attempts FROM mail_queue ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
+check('MAIL_QUEUE=database: the request only stores the message, nothing is sent yet', $heldAnswer($r) && count($queued) === 1
+    && $queued[0]['sent_at'] === null && !is_file("$tmp/smtp-tls/2.eml"), json_encode($queued));
+[$code, $out] = blog($bin, $queueEnv, 'queue:work', '--once');
+$s = $session('tls', 2);
+check('queue:work --once: delivers it over SMTP + STARTTLS and marks it sent', $code === 0 && has($out, 'Sent 1, failed 0; waiting 0', "mail #{$queued[0]['id']} to $adminEmail")
+    && parse_eml((string)@file_get_contents("$tmp/smtp-tls/2.eml"))['subject'] === 'New comment to moderate on “RSS still matters” (Test blog)' && ($s['tls'] ?? false) === true
+    && (int)$pdoM->query('SELECT COUNT(*) FROM mail_queue WHERE sent_at IS NULL')->fetchColumn() === 0, $out);
+$flakyPort = $fakeSmtp('flaky', ['--fail', '1']);
+$visitor(['author' => 'Queued', 'email' => 'queued@example.com', 'body' => 'Through the queue again.']);
+$flakyEnv = $smtpEnv($flakyPort, 'none', ['MAIL_QUEUE' => 'database']);
+[$code, $out] = blog($bin, $flakyEnv, 'queue:work', '--once');
+$row = $pdoM->query('SELECT attempts, error, available_at FROM mail_queue WHERE sent_at IS NULL ORDER BY id LIMIT 1')->fetch(PDO::FETCH_ASSOC) ?: [];
+[$code2, $out2] = blog($bin, $flakyEnv, 'queue:work', '--once');
+$pdoM->exec('UPDATE mail_queue SET available_at = 0 WHERE sent_at IS NULL');
+[$code3, $out3] = blog($bin, $flakyEnv, 'queue:work', '--once');
+check('queue: a temporary failure (451) is kept with its error and tried again later; then delivered', $code === 1 && str_contains($out, 'failed (attempt 1 of 5)')
+    && (int)($row['attempts'] ?? 0) === 1 && str_contains((string)($row['error'] ?? ''), '451') && (int)($row['available_at'] ?? 0) > time()
+    && $code2 === 0 && str_contains($out2, 'Sent 0, failed 0') && $code3 === 0 && str_contains($out3, 'Sent 1, failed 0') && is_file("$tmp/smtp-flaky/1.eml"), $out . $out2 . $out3);
+check('queue: the notification settings page shows it', str_contains(http('GET', '/admin/notifications')['body'], 'Queue: 0 waiting, 0 failed, 2 sent.'));
+proc_terminate($queueServer);
+proc_close($queueServer);
+$port = $port0;
 
 // ---- admin: create, edit, delete
 $r = http('GET', '/admin/posts/new');
@@ -1020,6 +1301,8 @@ check('feeds: the 20 newest of 22 published posts, newest first', $rss !== false
 $pdoT = new PDO("sqlite:$tmp/blog.db");
 $pdoT->exec("UPDATE posts SET updated_at = '2020-01-01 00:00:00', published_at = '2020-01-01 00:00:00', created_at = '2020-01-01 00:00:00'");
 $pdoT->exec("UPDATE posts SET published_at = '2020-01-02 00:00:00' WHERE slug = 'feed-filler-9'");
+// the time of the last deletion (a floor for Last-Modified, see the HTTP caching checks below) is not wanted here
+$pdoT->exec("DELETE FROM settings WHERE name = 'content_changed_at'");
 $r = http('GET', '/atom.xml');
 $lastModified = header_of($r, 'last-modified');
 check('feeds: Last-Modified is the newest change; If-Modified-Since -> 304', $lastModified === 'Thu, 02 Jan 2020 00:00:00 GMT'
@@ -1039,6 +1322,49 @@ check('feeds: an edited post: new <updated>, same <published>; the feed\'s <upda
 foreach ([...$extra, $evilSlug] as $slug) {
     http('DELETE', "/api/posts/$slug", null, ['Authorization' => "Bearer $apiToken"]);
 }
+
+// ---- HTTP caching of the feeds and the sitemap: ETag + Last-Modified, 304, made again when a post changes
+$r = http('POST', '/api/posts', json_encode(['title' => 'Cache test post', 'body' => 'Cached body.', 'tags' => ['cachetag'], 'published' => true]), $auth);
+$cacheDocs = ['/feed.xml', '/atom.xml', '/sitemap.xml', '/tag/cachetag/feed.xml', '/authors/admin/feed.xml'];
+$validators = $cacheOk = [];
+foreach ($cacheDocs as $doc) {
+    $r = http('GET', $doc, null, [], false);
+    $etag = header_of($r, 'etag');
+    $lm = header_of($r, 'last-modified');
+    $nm = http('GET', $doc, null, ['If-None-Match' => $etag], false);
+    $cacheOk[$doc] = $r['status'] === 200 && preg_match('~^"[0-9a-f]{32}"$~', $etag) === 1 && $lm !== '' && header_of($r, 'cache-control') === 'public, no-cache'
+        && $nm['status'] === 304 && $nm['body'] === '' && header_of($nm, 'etag') === $etag && header_of($nm, 'last-modified') === $lm
+        && http('GET', $doc, null, ['If-None-Match' => "\"0123\", W/$etag"], false)['status'] === 304
+        && http('GET', $doc, null, ['If-None-Match' => '*'], false)['status'] === 304
+        && http('GET', $doc, null, ['If-None-Match' => '"0123"', 'If-Modified-Since' => $lm], false)['status'] === 200
+        && http('GET', $doc, null, ['If-Modified-Since' => $lm], false)['status'] === 304
+        && http('GET', $doc, null, ['If-Modified-Since' => gmdate('D, d M Y H:i:s', strtotime($lm) - 1) . ' GMT'], false)['status'] === 200;
+    $validators[$doc] = [$etag, $lm];
+}
+check('feeds, tag and author feeds, sitemap: ETag + Last-Modified, Cache-Control: no-cache; If-None-Match (a list, weak, *) -> 304 without a body; it wins over If-Modified-Since',
+    !in_array(false, $cacheOk, true), json_encode($cacheOk));
+$uz = http('GET', '/feed.xml', null, ['Accept-Language' => 'uz'], false);
+check('feeds: another language is another document (its own ETag)', $uz['status'] === 200 && header_of($uz, 'etag') !== $validators['/feed.xml'][0]
+    && http('GET', '/feed.xml', null, ['Accept-Language' => 'uz', 'If-None-Match' => header_of($uz, 'etag')], false)['status'] === 304);
+sleep(1); // a new second, so the changed post's <lastmod> differs too
+$r = http('PATCH', '/api/posts/cache-test-post', json_encode(['title' => 'Cache test post, edited']), $auth);
+$changed = [];
+foreach (array_slice($cacheDocs, 0, 4) as $doc) {
+    $again = http('GET', $doc, null, ['If-None-Match' => $validators[$doc][0]], false);
+    $changed[$doc] = $again['status'] === 200 && header_of($again, 'etag') !== $validators[$doc][0] && strtotime(header_of($again, 'last-modified')) > strtotime($validators[$doc][1])
+        && ($doc === '/sitemap.xml' || str_contains($again['body'], 'Cache test post, edited'));
+}
+check('a post changes: the cached documents are made again (the old ETag gets 200, a new ETag, a newer Last-Modified)', $r['status'] === 200 && !in_array(false, $changed, true), json_encode($changed));
+$before = http('GET', '/feed.xml', null, [], false);
+sleep(1);
+http('DELETE', '/api/posts/cache-test-post', null, $auth);
+$after = http('GET', '/feed.xml', null, ['If-None-Match' => header_of($before, 'etag'), 'If-Modified-Since' => header_of($before, 'last-modified')], false);
+check('a post is deleted: a new ETag, and Last-Modified does not go back in time (If-Modified-Since alone gets the new feed too)', $after['status'] === 200
+    && !str_contains($after['body'], 'cache-test-post') && strtotime(header_of($after, 'last-modified')) > strtotime(header_of($before, 'last-modified'))
+    && http('GET', '/feed.xml', null, ['If-Modified-Since' => header_of($before, 'last-modified')], false)['status'] === 200
+    && http('GET', '/tag/cachetag/feed.xml', null, [], false)['status'] === 404, header_of($before, 'last-modified') . ' / ' . header_of($after, 'last-modified'));
+$r = http('GET', '/robots.txt', null, [], false);
+check('robots.txt names the sitemap', has($r['body'], "Sitemap: http://127.0.0.1:$port/sitemap.xml"));
 
 // ---- authors, tags and SEO: robots.txt, sitemap, canonical links, meta tags, Open Graph, JSON-LD, slug redirects
 /**
@@ -1367,10 +1693,10 @@ if ($avatarOk) {
 $r = $profile(['name' => 'Admin', 'slug' => '', 'bio' => '', 'links' => '']);
 check('profile: an empty URL name is made from the name again', $r['status'] === 303 && http('GET', '/authors/admin', null, [], false)['status'] === 200);
 
-// a large sitemap: more than 5000 addresses -> a sitemap index of parts of 5000
+// a large sitemap: more than 50,000 addresses -> a sitemap index of parts of 50,000 (the protocol's limit)
 $pdoT->beginTransaction();
 $ins = $pdoT->prepare("INSERT INTO posts (title, slug, body, published, published_at, created_at, updated_at) VALUES (?, ?, 'Bulk.', 1, ?, ?, ?)");
-for ($i = 1; $i <= 5100; $i++) {
+for ($i = 1; $i <= 50100; $i++) {
     $at = gmdate('Y-m-d H:i:s', 1700000000 + $i * 60);
     $ins->execute(["Bulk $i", "bulk-$i", $at, $at, $at]);
 }
@@ -1381,20 +1707,20 @@ $total = 0;
 $partsOk = [];
 foreach (array_keys($parts) as $n => $loc) {
     [$pd, $pl] = sitemap_doc(http('GET', str_replace($base, '', $loc), null, [], false)['body']);
-    $partsOk[] = $pd instanceof DOMDocument && $pd->documentElement->localName === 'urlset' && count($pl) === ($n === 0 ? 5000 : count($pl)) && max($pl) === $parts[$loc];
+    $partsOk[] = $pd instanceof DOMDocument && $pd->documentElement->localName === 'urlset' && count($pl) === ($n === 0 ? 50000 : count($pl)) && max($pl) === $parts[$loc];
     $total += count($pl);
 }
 $expected = 2 + (int)$pdoT->query('SELECT COUNT(DISTINCT pt.tag_id) FROM post_tag pt JOIN posts p ON p.id = pt.post_id AND p.published = 1')->fetchColumn()
     + (int)$pdoT->query('SELECT COUNT(DISTINCT user_id) FROM posts WHERE published = 1 AND user_id IS NOT NULL')->fetchColumn()
     + (int)$pdoT->query('SELECT COUNT(*) FROM posts WHERE published = 1')->fetchColumn();
-check('more than 5000 addresses: /sitemap.xml is a valid <sitemapindex> of /sitemap-1.xml and -2.xml (valid, 5000 + the rest, <lastmod> the newest of each)',
+check('more than 50,000 addresses: /sitemap.xml is a valid <sitemapindex> of /sitemap-1.xml and -2.xml (valid, 50,000 + the rest, <lastmod> the newest of each)',
     $r['status'] === 200 && $idx instanceof DOMDocument && $idx->documentElement->localName === 'sitemapindex' && array_keys($parts) === ["$base/sitemap-1.xml", "$base/sitemap-2.xml"]
-    && !in_array(false, $partsOk, true) && $total === $expected && $total > 5100, is_string($idx) ? $idx : json_encode([$parts, $partsOk, $total, $expected]));
+    && !in_array(false, $partsOk, true) && $total === $expected && $total > 50100, is_string($idx) ? $idx : json_encode([$parts, $partsOk, $total, $expected]));
 check('sitemap parts out of range -> 404', http('GET', '/sitemap-3.xml', null, [], false)['status'] === 404 && http('GET', '/sitemap-0.xml', null, [], false)['status'] === 404
     && http('GET', '/sitemap-01.xml', null, [], false)['status'] === 404 && http('GET', '/sitemap-x.xml', null, [], false)['status'] === 404);
 $pdoT->exec("DELETE FROM posts WHERE slug LIKE 'bulk-%'");
 [$sdoc] = sitemap_doc(http('GET', '/sitemap.xml', null, [], false)['body']);
-check('back under 5000: a <urlset> again', $sdoc instanceof DOMDocument && $sdoc->documentElement->localName === 'urlset' && http('GET', '/sitemap-1.xml', null, [], false)['status'] === 404);
+check('back under 50,000: a <urlset> again', $sdoc instanceof DOMDocument && $sdoc->documentElement->localName === 'urlset' && http('GET', '/sitemap-1.xml', null, [], false)['status'] === 404);
 
 foreach ($tagPosts as $slug) {
     http('DELETE', "/api/posts/$slug", null, $auth);
@@ -2041,7 +2367,7 @@ $server = null;
 if (($pg = $opt('pgsql')) !== null) {
     $u = parse_url($pg);
     $pdo = new PDO(sprintf('pgsql:host=%s;port=%d;dbname=%s', $u['host'], $u['port'] ?? 5432, ltrim($u['path'], '/')), $u['user'] ?? null, $u['pass'] ?? null);
-    $pdo->exec('DROP TABLE IF EXISTS post_slugs, uploads, drafts, recovery_codes, post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
+    $pdo->exec('DROP TABLE IF EXISTS mail_queue, mail_unsubscribes, settings, post_slugs, uploads, drafts, recovery_codes, post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
     $pgEnv = ['DATABASE_URL' => $pg, 'COMMENT_MODERATION' => '0'] + $env;
     [$code, $out] = blog($bin, $pgEnv, 'migrate');
     check('PostgreSQL: migrate', $code === 0 && has($out, '005_posts_full_text_search', 'LIKE'), $out);
@@ -2144,11 +2470,62 @@ if (($pg = $opt('pgsql')) !== null) {
         && $r2['status'] === 303 && $live && !str_contains($tf, 'pg-hidden') && !str_contains($tf, 'pg-imported') && $tagged
         && (int)$pdo->query("SELECT COUNT(*) FROM posts WHERE id IN ($pgDraft, $pgImp)")->fetchColumn() === 0
         && (int)$pdo->query("SELECT COUNT(*) FROM uploads WHERE post_id = $pgImp")->fetchColumn() === 0);
+    // moderation settings, the blocklist, bulk approval, notifications, unsubscribing, the mail queue and HTTP caching on PostgreSQL
+    $pgVisitor = static function (array $fields) use ($pdo): array {
+        $pdo->exec('DELETE FROM rate_limits');
+        $page = http('GET', '/posts/rss-still-matters', null, [], false);
+        $cookie = '';
+        foreach ($page['headers']['set-cookie'] ?? [] as $c) {
+            if (str_starts_with($c, 'blog_visitor=')) {
+                $cookie = explode(';', $c)[0];
+            }
+        }
+        return http('POST', '/posts/rss-still-matters/comments', $fields + ['_token' => csrf($page['body'])], ['Cookie' => $cookie], false);
+    };
+    $pgStatus = static fn (string $body): string => (string)$pdo->query('SELECT status FROM comments WHERE body = ' . $pdo->quote($body))->fetchColumn();
+    $r = http('POST', '/admin/comments/settings', ['_token' => $token, 'mode' => 'first', 'links' => '2', 'blocklist' => "casino\nCASINO"]);
+    $pgVisitor(['author' => 'Pg newcomer', 'email' => 'pgnew@example.com', 'body' => 'Waiting on PostgreSQL.', 'notify' => '1']);
+    $pgVisitor(['author' => 'Pg spam', 'body' => 'Casino on PostgreSQL.']);
+    $pgVisitor(['author' => 'Pg newcomer', 'email' => 'PGNEW@example.com', 'body' => 'Second try on PostgreSQL.']);
+    check('PostgreSQL: moderation settings ("first"), a new address waits, a blocked word is spam', $r['status'] === 303
+        && has(http('GET', '/admin/comments/settings')['body'], 'name="mode" value="first" checked', "casino</textarea>")
+        && $pgStatus('Waiting on PostgreSQL.') === 'pending' && $pgStatus('Casino on PostgreSQL.') === 'spam' && $pgStatus('Second try on PostgreSQL.') === 'pending'
+        && str_contains(http('GET', '/admin/comments')['body'], 'held: first comment from this address'));
+    $pgIds = array_map('strval', $pdo->query("SELECT id FROM comments WHERE status = 'pending' AND email ILIKE 'pgnew@example.com' ORDER BY id")->fetchAll(PDO::FETCH_COLUMN));
+    $pgMails = count(mails($mailLog));
+    $r = http('POST', '/admin/comments/bulk', ['_token' => $token, 'action' => 'approve', 'ids' => $pgIds]);
+    $r2 = http('POST', '/admin/comments/bulk', ['_token' => $token, 'action' => 'approve', 'ids' => $pgIds, 'confirm' => '1']);
+    $m = array_slice(mails($mailLog), -1)[0] ?? ['to' => '', 'subject' => '', 'text' => ''];
+    check('PostgreSQL: bulk approve (confirmation first); the commenter who asked is e-mailed once', $r['status'] === 200 && str_contains($r['body'], 'Approve 2 comments?')
+        && $r2['status'] === 303 && $pgStatus('Waiting on PostgreSQL.') === 'approved' && $pgStatus('Second try on PostgreSQL.') === 'approved'
+        && count(mails($mailLog)) === $pgMails + 1 && str_contains($m['to'], 'pgnew@example.com') && $m['subject'] === 'Your comment on “RSS still matters” is published (Test blog)', json_encode($m));
+    $pgUnsub = preg_match('~/unsubscribe\?token=([^\s>"]+)~', $m['text'], $um) ? '/unsubscribe?token=' . $um[1] : '/unsubscribe';
+    $r = http('POST', $pgUnsub, 'List-Unsubscribe=One-Click', ['Content-Type' => 'application/x-www-form-urlencoded'], false);
+    $r2 = http('POST', $pgUnsub, 'List-Unsubscribe=One-Click', ['Content-Type' => 'application/x-www-form-urlencoded'], false);
+    $r3 = http('POST', '/admin/notifications', ['_token' => $token, 'comments' => '1']);
+    check('PostgreSQL: unsubscribe (twice: no error), notification settings', $r['status'] === 200 && $r2['status'] === 200
+        && (int)$pdo->query("SELECT COUNT(*) FROM mail_unsubscribes WHERE email = 'pgnew@example.com' AND kind = 'approved'")->fetchColumn() === 1
+        && $r3['status'] === 303 && has(http('GET', '/admin/notifications')['body'], 'name="comments" value="1" checked', 'name="moderation" value="1">'));
+    $pdo->prepare('INSERT INTO mail_queue (message, attempts, available_at, created_at) VALUES (?, 0, 0, ?)')->execute([json_encode(['to' => [['queue@example.com', 'Queue']],
+        'cc' => [], 'bcc' => [], 'from' => null, 'reply_to' => null, 'subject' => 'Queued on PostgreSQL', 'text' => 'From the queue.', 'html' => null, 'headers' => []]), gmdate('Y-m-d H:i:s')]);
+    $pgMails = count(mails($mailLog));
+    [$code, $out] = blog($bin, $pgEnv + ['MAIL_QUEUE' => 'database'], 'queue:work', '--once');
+    check('PostgreSQL: queue:work delivers a queued message (log driver: an .eml file)', $code === 0 && str_contains($out, 'Sent 1, failed 0')
+        && count(mails($mailLog)) === $pgMails + 1 && (array_slice(mails($mailLog), -1)[0]['subject'] ?? '') === 'Queued on PostgreSQL'
+        && (int)$pdo->query('SELECT COUNT(*) FROM mail_queue WHERE sent_at IS NULL')->fetchColumn() === 0, $out);
+    $f = http('GET', '/feed.xml', null, [], false);
+    $f304 = http('GET', '/feed.xml', null, ['If-None-Match' => header_of($f, 'etag')], false)['status'];
+    sleep(1);
+    http('PATCH', '/api/posts/pg-post', json_encode(['title' => 'Postgres post, edited']), $auth);
+    $f2 = http('GET', '/feed.xml', null, ['If-None-Match' => header_of($f, 'etag')], false);
+    $sm = http('GET', '/sitemap.xml', null, [], false);
+    check('PostgreSQL: feed and sitemap ETags, 304, a new document after a post changes', $f['status'] === 200 && $f304 === 304 && $f2['status'] === 200
+        && str_contains($f2['body'], 'Postgres post, edited') && http('GET', '/sitemap.xml', null, ['If-None-Match' => header_of($sm, 'etag')], false)['status'] === 304);
     check('PostgreSQL: server log clean', !preg_match('/Warning|Fatal|Error:/', (string)file_get_contents("$tmp/pg.log")), (string)file_get_contents("$tmp/pg.log"));
     proc_terminate($server);
     proc_close($server);
     $server = null;
-    $pdo->exec('DROP TABLE IF EXISTS post_slugs, uploads, drafts, recovery_codes, post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
+    $pdo->exec('DROP TABLE IF EXISTS mail_queue, mail_unsubscribes, settings, post_slugs, uploads, drafts, recovery_codes, post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
 }
 
 echo "\n$pass passed, $fail failed\n";

@@ -13,6 +13,9 @@ use Phpn\Http\Response;
  */
 final class View
 {
+    /** @var ?\Closure(): int the number of comments waiting for moderation (the badge in the admin's header) */
+    public ?\Closure $pending = null;
+
     public function __construct(private Config $config)
     {
     }
@@ -41,6 +44,7 @@ final class View
             'description' => $data['description'] ?? null,
             'wide' => str_starts_with($template, 'admin/'),
             'flash' => $flash,
+            'pending' => $c->user() !== null && $this->pending !== null ? ($this->pending)() : 0,
             'siteTitle' => $this->config->title,
             'scripts' => array_values(array_filter((array)($data['scripts'] ?? []), static fn (mixed $s): bool => is_string($s) && isset(Assets::TYPES[$s]))),
         ]);

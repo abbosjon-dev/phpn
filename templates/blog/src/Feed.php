@@ -11,6 +11,9 @@ namespace App;
  */
 final class Feed
 {
+    /** addresses in one sitemap file (the sitemaps.org limit); with more posts /sitemap.xml is an index of parts */
+    public const SITEMAP_MAX = 50000;
+
     /** @param list<Post> $posts newest first */
     public static function rss(string $title, string $baseUrl, array $posts): string
     {
@@ -51,19 +54,34 @@ final class Feed
     }
 
     /**
-     * The sitemap (sitemaps.org 0.9): the home page and every published post, with the date of its last change.
+     * The sitemap (sitemaps.org 0.9): the home page (unless $home is false: the later parts of an index) and the
+     * published posts, with the date of their last change.
      * @param list<Post> $posts
      */
-    public static function sitemap(string $baseUrl, array $posts): string
+    public static function sitemap(string $baseUrl, array $posts, bool $home = true): string
     {
         $x = self::escape(...);
         $date = static fn (int $t): string => gmdate('Y-m-d\TH:i:s\Z', $t);
         $out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
-            . "  <url><loc>{$x($baseUrl)}/</loc><lastmod>{$date(self::updated($posts))}</lastmod></url>\n";
+            . ($home ? "  <url><loc>{$x($baseUrl)}/</loc><lastmod>{$date(self::updated($posts))}</lastmod></url>\n" : '');
         foreach ($posts as $post) {
             $out .= "  <url><loc>{$x("$baseUrl/posts/{$post->slug}")}</loc><lastmod>{$date(self::time($post->updatedAt))}</lastmod></url>\n";
         }
         return $out . "</urlset>\n";
+    }
+
+    /**
+     * The sitemap index of a blog with more than SITEMAP_MAX posts: /sitemap-1.xml, /sitemap-2.xml, ...
+     * @param list<string> $lastmods the newest change of each part, as stored
+     */
+    public static function sitemapIndex(string $baseUrl, array $lastmods): string
+    {
+        $x = self::escape(...);
+        $out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<sitemapindex xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n";
+        foreach ($lastmods as $i => $lastmod) {
+            $out .= "  <sitemap><loc>{$x("$baseUrl/sitemap-" . ($i + 1) . '.xml')}</loc><lastmod>" . gmdate('Y-m-d\TH:i:s\Z', self::time($lastmod)) . "</lastmod></sitemap>\n";
+        }
+        return $out . "</sitemapindex>\n";
     }
 
     /** the newest change of the posts (Unix time) */

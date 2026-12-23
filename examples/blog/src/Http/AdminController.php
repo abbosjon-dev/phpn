@@ -8,7 +8,10 @@ use Blog\Author;
 use Blog\Authors;
 use Blog\Comments;
 use Blog\Drafts;
+use Blog\Mailer;
 use Blog\Markdown;
+use Blog\Moderation;
+use Blog\Notifier;
 use Blog\Post;
 use Blog\Posts;
 use Blog\Stats;
@@ -35,6 +38,9 @@ final class AdminController
         private Stats $stats,
         private Views $views,
         private Transfer $transfer,
+        private Moderation $moderation,
+        private Notifier $notifier,
+        private Mailer $mailer,
         private string $siteTitle = '',
     ) {
     }
@@ -182,12 +188,15 @@ final class AdminController
             'status' => $status,
             'counts' => $this->comments->counts(),
             'page' => $this->comments->moderation($status, $c->page(), 20),
+            'mode' => $this->moderation->settings()['mode'],
         ]);
     }
 
     public function approveComment(Context $c): Response
     {
-        return $this->moderate($c, Comments::APPROVED, 'moderation.done_approved');
+        $response = $this->moderate($c, Comments::APPROVED, 'moderation.done_approved');
+        $this->notifier->commentApproved((int)$c->param('id'), $c->baseUrl()); // the writer, when they asked
+        return $response;
     }
 
     public function spamComment(Context $c): Response
@@ -200,8 +209,114 @@ final class AdminController
         if (!$this->comments->delete((int)$c->param('id'))) {
             throw new HttpError(t('error.not_found'), 404);
         }
-        $c->session()?->flash(t('admin.comment_deleted'));
+        $c->session()?->flash(t(str_ends_with($c->request->path, '/reject') ? 'moderation.done_rejected' : 'admin.comment_deleted'));
         return Response::redirect($this->back($c), 303);
+    }
+
+    public const COMMENT_BULK_ACTIONS = ['approve', 'reject', 'spam'];
+
+    /**
+     * POST /admin/comments/bulk: ids[] and action (approve, reject = delete, spam), with the same confirmation step
+     * as the posts' bulk actions (a page that lists the comments; its button posts confirm=1). CSRF-checked by App.
+     */
+    public function bulkComments(Context $c): Response
+    {
+        $action = $c->input('action');
+        if (!is_string($action) || !in_array($action, self::COMMENT_BULK_ACTIONS, true)) {
+            throw new HttpError(t('bulk.bad_action'), 422);
+        }
+        $ids = self::ids($c->input('ids'));
+        if (count($ids) > self::BULK_MAX) {
+            throw new HttpError(t('bulk.too_many_comments', n: self::BULK_MAX), 422);
+        }
+        $back = $this->back($c);
+        $comments = $this->comments->findMany($ids);
+        if ($comments === []) {
+            $c->session()?->flash(t('bulk.none_comments'));
+            return Response::redirect($back, 303);
+        }
+        $n = count($comments);
+        if ($c->input('confirm') !== '1') {
+            return $this->view->page($c, 'admin/bulk', [
+                'title' => t('bulk.confirm_title'),
+                'action' => $action,
+                'formAction' => '/admin/comments/bulk',
+                'cancel' => $back,
+                'question' => t("bulk.confirm_comments_$action", n: $n),
+                'button' => t("bulk.do_comments_$action", n: $n),
+                'danger' => $action === 'reject',
+                'items' => array_map(fn (array $cm): string => '<strong>' . $this->view->e($cm['author']) . '</strong> '
+                    . $this->view->e(mb_strimwidth($cm['body'], 0, 90, '…')) . ' <small class="muted">' . $this->view->e(t('admin.on_post', title: $cm['post_title'])) . '</small>', $comments),
+                'ids' => array_column($comments, 'id'),
+                'hidden' => ['back' => (string)$c->input('back', ''), 'page' => (string)$c->input('page', '1')],
+            ]);
+        }
+        foreach ($comments as $cm) {
+            if ($action === 'reject') {
+                $this->comments->delete($cm['id']);
+                continue;
+            }
+            $this->comments->setStatus($cm['id'], $action === 'approve' ? Comments::APPROVED : Comments::SPAM);
+            if ($action === 'approve' && $cm['status'] !== Comments::APPROVED) {
+                $this->notifier->commentApproved($cm['id'], $c->baseUrl());
+            }
+        }
+        $c->session()?->flash(t("bulk.done_comments_$action", n: $n));
+        return Response::redirect($back, 303);
+    }
+
+    /** GET /admin/comments/settings: which comments wait (all, first-time commenters, many links, none), the blocklist */
+    public function moderationSettings(Context $c, array $old = [], array $errors = [], int $status = 200): Response
+    {
+        $s = $this->moderation->settings();
+        return $this->view->page($c, 'admin/moderation', [
+            'title' => t('moderation_settings.title'),
+            'values' => $old + ['mode' => $s['mode'], 'links' => (string)$s['links'], 'blocklist' => implode("\n", $s['blocklist'])],
+            'errors' => $errors,
+            'counts' => $this->comments->counts(),
+        ], $status);
+    }
+
+    public function saveModerationSettings(Context $c): Response
+    {
+        $input = ['mode' => (string)$c->input('mode', ''), 'links' => (string)$c->input('links', ''), 'blocklist' => (string)$c->input('blocklist', '')];
+        $errors = $this->moderation->save($input);
+        if ($errors) {
+            return $this->moderationSettings($c, $input, $errors, 422);
+        }
+        $c->session()?->flash(t('moderation_settings.saved'));
+        return Response::redirect('/admin/comments/settings', 303);
+    }
+
+    /** GET /admin/notifications: which e-mails the signed-in user gets */
+    public function notifications(Context $c): Response
+    {
+        return $this->view->page($c, 'admin/notifications', [
+            'title' => t('notifications.title'),
+            'prefs' => $this->notifier->preferences((int)$this->userId($c)),
+            'mail' => $this->mailer->enabled() ? $c->config->mailDriver : null,
+            'queue' => $this->mailer->enabled() && $this->mailer->queued() ? $this->mailer->queueCounts() : null,
+            'email' => (string)($c->user()['email'] ?? ''),
+        ]);
+    }
+
+    public function saveNotifications(Context $c): Response
+    {
+        $this->notifier->savePreferences((int)$this->userId($c), $c->input('comments') === '1', $c->input('moderation') === '1');
+        $c->session()?->flash(t('notifications.saved'));
+        return Response::redirect('/admin/notifications', 303);
+    }
+
+    /** @return list<int> the ids[] of a bulk form: digits only, each once */
+    private static function ids(mixed $raw): array
+    {
+        $ids = [];
+        foreach (is_array($raw) ? $raw : [] as $id) {
+            if (is_string($id) && ctype_digit($id) && strlen($id) < 19) {
+                $ids[(int)$id] = (int)$id;
+            }
+        }
+        return array_values($ids);
     }
 
     private function moderate(Context $c, string $status, string $message): Response
@@ -480,17 +595,11 @@ final class AdminController
         if (!is_string($action) || !in_array($action, self::BULK_ACTIONS, true)) {
             throw new HttpError(t('bulk.bad_action'), 422);
         }
-        $raw = $c->input('ids');
-        $ids = [];
-        foreach (is_array($raw) ? $raw : [] as $id) {
-            if (is_string($id) && ctype_digit($id) && strlen($id) < 19) {
-                $ids[(int)$id] = (int)$id;
-            }
-        }
+        $ids = self::ids($c->input('ids'));
         if (count($ids) > self::BULK_MAX) {
             throw new HttpError(t('bulk.too_many', n: self::BULK_MAX), 422);
         }
-        $posts = $this->posts->findMany(array_values($ids));
+        $posts = $this->posts->findMany($ids);
         if ($posts === []) {
             $c->session()?->flash(t('bulk.none'));
             return Response::redirect('/admin', 303);
@@ -501,11 +610,19 @@ final class AdminController
             return Response::redirect('/admin', 303);
         }
         if ($c->input('confirm') !== '1') {
+            $n = count($posts);
             return $this->view->page($c, 'admin/bulk', [
                 'title' => t('bulk.confirm_title'),
                 'action' => $action,
-                'posts' => $posts,
-                'tag' => $tag,
+                'formAction' => '/admin/posts/bulk',
+                'cancel' => '/admin',
+                'question' => t("bulk.confirm_$action", n: $n, tag: $tag),
+                'button' => t("bulk.do_$action", n: $n),
+                'danger' => $action === 'delete',
+                'items' => array_map(fn (Post $p): string => $this->view->e($p->title) . ' ' . $this->view->partial('admin/status', ['post' => $p])
+                    . ' <small class="muted">/posts/' . $this->view->e($p->slug) . '</small>', $posts),
+                'ids' => array_map(static fn (Post $p): int => $p->id, $posts),
+                'hidden' => ['tag' => $tag],
             ]);
         }
         $ids = array_map(static fn (Post $p): int => $p->id, $posts);

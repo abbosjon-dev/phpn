@@ -8,10 +8,12 @@ use Blog\Assets;
 use Blog\Authors;
 use Blog\OgImage;
 use Blog\Sitemap;
-use Blog\CommentMail;
 use Blog\Comments;
 use Blog\Feed;
+use Blog\HttpCache;
 use Blog\Markdown;
+use Blog\Moderation;
+use Blog\Notifier;
 use Blog\Post;
 use Blog\Posts;
 use Blog\RateLimiter;
@@ -35,9 +37,11 @@ final class SiteController
         private RateLimiter $limiter,
         private Uploads $uploads,
         private View $view,
-        private CommentMail $mail,
+        private Notifier $notifier,
         private Authors $authors,
         private Views $views,
+        private Moderation $moderation,
+        private HttpCache $cache,
     ) {
     }
 
@@ -101,11 +105,11 @@ final class SiteController
     {
         $slug = $c->param('tag');
         $name = $this->posts->tagName($slug) ?? throw new HttpError(t('error.not_found'), 404);
-        $posts = $this->posts->paginate(1, Feed::SIZE, $slug)->items;
-        if ($posts === []) {
+        if ($this->posts->paginate(1, 1, $slug)->total === 0) {
             throw new HttpError(t('error.not_found'), 404);
         }
-        return $this->feedResponse($c, 'rss', 'application/rss+xml', $posts, t('tag.feed_title', title: $c->config->title, tag: $name),
+        return $this->feedResponse($c, 'rss', 'application/rss+xml', fn (): array => $this->posts->paginate(1, Feed::SIZE, $slug)->items,
+            t('tag.feed_title', title: $c->config->title, tag: $name),
             self::tagFeedPath($slug), '/tags/' . rawurlencode($slug));
     }
 
@@ -113,8 +117,7 @@ final class SiteController
     public function authorFeed(Context $c): Response
     {
         $author = $this->authors->findBySlug($c->param('slug')) ?? throw new HttpError(t('error.not_found'), 404);
-        $posts = $this->posts->paginate(1, Feed::SIZE, null, false, $author->id)->items;
-        return $this->feedResponse($c, 'rss', 'application/rss+xml', $posts, t('author.feed_title', title: $c->config->title, name: $author->name),
+        return $this->feedResponse($c, 'rss', 'application/rss+xml', fn (): array => $this->posts->paginate(1, Feed::SIZE, null, false, $author->id)->items, t('author.feed_title', title: $c->config->title, name: $author->name),
             $author->url() . '/feed.xml', $author->url());
     }
 
@@ -203,7 +206,8 @@ final class SiteController
     public function comment(Context $c): Response
     {
         $post = $this->posts->findBySlug($c->param('slug')) ?? throw new HttpError(t('error.not_found'), 404);
-        $input = ['author' => (string)$c->input('author', ''), 'email' => (string)$c->input('email', ''), 'body' => (string)$c->input('body', '')];
+        $input = ['author' => (string)$c->input('author', ''), 'email' => (string)$c->input('email', ''), 'body' => (string)$c->input('body', ''),
+            'notify' => $c->input('notify') === '1' ? '1' : ''];
         if ((string)$c->input('website', '') !== '') {
             return Response::redirect("/posts/{$post->slug}#comments", 303); // the hidden honeypot field: a bot
         }
@@ -219,10 +223,12 @@ final class SiteController
             $wait = max(1, $this->limiter->retryAfter($bucket));
             return $this->postPage($c, $post, $input, ['body' => t('comment.too_fast', n: $wait)], 429)->header('Retry-After', (string)$wait);
         }
-        $status = $c->config->commentModeration && $user === null ? Comments::PENDING : Comments::APPROVED;
-        $id = $this->comments->add($post, $data, $c->ip(), $status);
-        $this->mail->send($post, $id, $data, $status, $c->baseUrl(), $user['id'] ?? null);
-        if ($status === Comments::PENDING) {
+        // Admin, Comments, Settings: hold all, first-time commenters, many links, or none; blocklisted words: spam
+        [$status, $reason] = $this->moderation->decide($data, $user !== null);
+        $id = $this->comments->add($post, $data, $c->ip(), $status, $reason, $c->input('notify') === '1');
+        $this->notifier->commentPosted($post, $id, $data, $status, $reason, $c->baseUrl(), $user['id'] ?? null);
+        if ($status !== Comments::APPROVED) {
+            // spam gets the same answer as a held comment: nothing tells a spammer which word was caught
             return Response::redirect("/posts/{$post->slug}?comment=held#comment-form", 303);
         }
         return Response::redirect("/posts/{$post->slug}#comment-$id", 303);
@@ -231,25 +237,27 @@ final class SiteController
     /** GET /feed.xml: RSS 2.0 of the 20 newest posts */
     public function feed(Context $c): Response
     {
-        return $this->feedResponse($c, 'rss', 'application/rss+xml');
+        return $this->feedResponse($c, 'rss', 'application/rss+xml', fn (): array => $this->posts->latest(Feed::SIZE));
     }
 
     /** GET /atom.xml: the same posts as an Atom 1.0 feed */
     public function atom(Context $c): Response
     {
-        return $this->feedResponse($c, 'atom', 'application/atom+xml');
+        return $this->feedResponse($c, 'atom', 'application/atom+xml', fn (): array => $this->posts->latest(Feed::SIZE));
     }
 
     /**
-     * The feed, with Last-Modified (the newest change of a listed post): readers that send If-Modified-Since get 304.
-     * @param ?list<Post> $posts default: the newest posts
+     * A feed with ETag and Last-Modified (the newest change of a listed post), 304 for If-None-Match /
+     * If-Modified-Since; made again only after a post changed (HttpCache).
+     * @param \Closure(): list<Post> $posts
      */
-    private function feedResponse(Context $c, string $format, string $type, ?array $posts = null, ?string $title = null, string $self = '/feed.xml', string $home = '/'): Response
+    private function feedResponse(Context $c, string $format, string $type, \Closure $posts, ?string $title = null, string $self = '/feed.xml', string $home = '/'): Response
     {
-        $posts ??= $this->posts->latest(Feed::SIZE);
         $title ??= $c->config->title;
-        return $this->cached($c, Feed::updated($posts), "$type; charset=utf-8", static fn (): string => $format === 'atom'
-            ? Feed::atom($title, $c->baseUrl(), $posts) : Feed::rss($title, $c->baseUrl(), $posts, $self, $home));
+        return $this->cached($c, "$type; charset=utf-8", static function () use ($format, $posts, $title, $c, $self, $home): array {
+            $list = $posts();
+            return [$format === 'atom' ? Feed::atom($title, $c->baseUrl(), $list) : Feed::rss($title, $c->baseUrl(), $list, $self, $home), Feed::updated($list)];
+        });
     }
 
     /**
@@ -258,32 +266,61 @@ final class SiteController
      */
     public function sitemap(Context $c): Response
     {
-        $entries = Sitemap::entries($this->posts, $this->authors);
-        return $this->cached($c, Sitemap::updated($entries), 'application/xml; charset=utf-8', static fn (): string => count($entries) > Sitemap::MAX_URLS
-            ? Sitemap::index($c->baseUrl(), $entries) : Sitemap::urlset($c->baseUrl(), $entries));
+        return $this->cached($c, 'application/xml; charset=utf-8', function () use ($c): array {
+            $entries = Sitemap::entries($this->posts, $this->authors);
+            return [count($entries) > Sitemap::MAX_URLS ? Sitemap::index($c->baseUrl(), $entries) : Sitemap::urlset($c->baseUrl(), $entries), Sitemap::updated($entries)];
+        });
     }
 
     /** GET /sitemap-<n>.xml: the n-th part of a sitemap index */
     public function sitemapPart(Context $c): Response
     {
         $n = $c->param('n');
-        $entries = Sitemap::entries($this->posts, $this->authors);
-        $chunk = ctype_digit($n) && $n[0] !== '0' && count($entries) > Sitemap::MAX_URLS ? array_slice($entries, ((int)$n - 1) * Sitemap::MAX_URLS, Sitemap::MAX_URLS) : [];
-        if ($chunk === []) {
+        if (!ctype_digit($n) || $n[0] === '0' || strlen($n) > 6) {
             throw new HttpError(t('error.not_found'), 404);
         }
-        return $this->cached($c, Sitemap::updated($chunk), 'application/xml; charset=utf-8', static fn (): string => Sitemap::urlset($c->baseUrl(), $chunk));
+        return $this->cached($c, 'application/xml; charset=utf-8', function () use ($c, $n): array {
+            $entries = Sitemap::entries($this->posts, $this->authors);
+            $chunk = count($entries) > Sitemap::MAX_URLS ? array_slice($entries, ((int)$n - 1) * Sitemap::MAX_URLS, Sitemap::MAX_URLS) : [];
+            if ($chunk === []) {
+                throw new HttpError(t('error.not_found'), 404);
+            }
+            return [Sitemap::urlset($c->baseUrl(), $chunk), Sitemap::updated($chunk)];
+        });
     }
 
-    /** a generated document with Last-Modified; If-Modified-Since not older than $updated -> 304 */
-    private function cached(Context $c, int $updated, string $type, \Closure $body): Response
+    /**
+     * A generated document (feeds, sitemap) through HttpCache: ETag, Last-Modified, 304, kept until content changes.
+     * @param \Closure(): array{string, int} $make [body, newest change]
+     */
+    private function cached(Context $c, string $type, \Closure $make): Response
     {
-        $headers = ['Content-Type' => $type, 'Cache-Control' => 'public, max-age=300', 'Last-Modified' => gmdate('D, d M Y H:i:s', $updated) . ' GMT'];
-        $since = $c->request->header('if-modified-since');
-        if ($since !== null && ($t = strtotime($since)) !== false && $t >= $updated) {
-            return new Response('', 304, $headers);
-        }
-        return new Response($body(), 200, $headers);
+        return $this->cache->respond($c->request, locale() . '|' . $c->baseUrl() . '|' . $c->request->path, $type, $make);
+    }
+
+    /**
+     * GET /unsubscribe?token=...: the link at the bottom of every notification. It only asks (a link checker or a
+     * mail program's preview must not unsubscribe anybody); the button posts the token.
+     */
+    public function unsubscribeForm(Context $c): Response
+    {
+        $token = (string)$c->input('token', '');
+        $parsed = $this->notifier->parseToken($token);
+        return $this->view->page($c, 'unsubscribe', ['title' => t('unsubscribe.title'), 'token' => $token, 'kind' => $parsed[0] ?? null,
+            'email' => $parsed[1] ?? null, 'done' => false, 'seo' => ['noindex' => true]], $parsed === null ? 400 : 200);
+    }
+
+    /**
+     * POST /unsubscribe?token=... (the form above, or a mail program's one-click unsubscribe, RFC 8058: the body is
+     * List-Unsubscribe=One-Click): the signed token is the authorization, so there is no CSRF token.
+     */
+    public function unsubscribe(Context $c): Response
+    {
+        $token = (string)($c->request->query['token'] ?? $c->input('token', ''));
+        $parsed = $this->notifier->parseToken($token) ?? throw new HttpError(t('unsubscribe.invalid'), 400);
+        $this->notifier->unsubscribe($parsed[0], $parsed[1]);
+        return $this->view->page($c, 'unsubscribe', ['title' => t('unsubscribe.title'), 'token' => $token, 'kind' => $parsed[0], 'email' => $parsed[1],
+            'done' => true, 'seo' => ['noindex' => true]]);
     }
 
     /** GET /og-image.png: the default link preview picture */
@@ -376,9 +413,10 @@ final class SiteController
             'post' => $post,
             'body' => $this->uploads->responsive($html), // uploaded images with their resized copies (srcset)
             'comments' => $this->comments->forPost($post->id),
-            'old' => $old + ['author' => '', 'email' => '', 'body' => ''],
+            'old' => $old + ['author' => '', 'email' => '', 'body' => '', 'notify' => ''],
             'errors' => $errors,
             'held' => !$errors && ($c->request->query['comment'] ?? '') === 'held',
+            'mail' => $c->config->mail,
             'preview' => $preview,
         ], $status);
     }

@@ -17,7 +17,8 @@
 # seconds ahead with a cover image (multipart), hidden until then but shown in the admin preview, live by itself
 # afterwards with its cover; a reader's view counted on the statistics page with its SVG chart. A gallery upload
 # (several files, the SVG refused) with the lightbox, the author's feed, an export imported back, and a bulk unpublish
-# with its confirmation step (419 without the CSRF token).
+# with its confirmation step (419 without the CSRF token). ETag / 304 on the sitemap, `blog mail:test` with the log
+# driver writing an .eml file to /data/mail, and `blog queue:work --once`.
 #
 # Options: --build, --image NAME (default phpn-blog:test), --port N (default 18080; N+1 is used too), --keep
 # (leave the containers and volumes for inspection). BLOG_DOCKER_BUILD_ARGS adds `docker build` arguments, e.g.
@@ -163,6 +164,23 @@ grep -qF "/posts/$slug</loc><lastmod>" "$tmp/body" || fail "the sitemap has no /
 grep -qF "/authors/admin</loc>" "$tmp/body" || fail "the sitemap has no /authors/admin"
 http "$base/robots.txt"
 expect 200 "Sitemap: $base/sitemap.xml" "GET /robots.txt names the sitemap"
+# HTTP caching: ETag + Last-Modified, 304 for If-None-Match
+etag=$(curl -sS -D - -o /dev/null "$base/sitemap.xml" | tr -d '\r' | sed -n 's/^[Ee][Tt]ag: //p')
+[ -n "$etag" ] || fail "GET /sitemap.xml: no ETag"
+rm -f "$tmp/body" # curl writes no file for an empty body
+http "$base/sitemap.xml" -H "If-None-Match: $etag"
+[ "$code" = 304 ] && [ ! -s "$tmp/body" ] || fail "GET /sitemap.xml with If-None-Match: HTTP $code"
+ok "GET /sitemap.xml: ETag $etag, 304 for If-None-Match"
+# mail: the log driver writes .eml files to MAIL_DIR (/data/mail in the image), the database queue is worked
+docker exec -e MAIL_DRIVER=log "$c" blog mail:test reader@example.com > "$tmp/mail" 2>&1 || { cat "$tmp/mail"; fail "blog mail:test"; }
+eml=$(sed -n 's/^Sent to reader@example.com: //p' "$tmp/mail")
+case "$eml" in /data/mail/*.eml) ;; *) cat "$tmp/mail"; fail "blog mail:test: not written to /data/mail" ;; esac
+docker cp "$c:$eml" "$tmp/test.eml" > /dev/null
+grep -q '^Subject: ' "$tmp/test.eml" && grep -q 'reader@example.com' "$tmp/test.eml" || fail "the .eml file has no Subject / recipient"
+ok "blog mail:test with MAIL_DRIVER=log: $eml on the volume"
+docker exec -e MAIL_DRIVER=log -e MAIL_QUEUE=database "$c" blog queue:work --once > "$tmp/queue" 2>&1 || { cat "$tmp/queue"; fail "blog queue:work --once"; }
+grep -q '^Sent 0, failed 0' "$tmp/queue" || { cat "$tmp/queue"; fail "blog queue:work --once: unexpected output"; }
+ok "blog queue:work --once: $(head -1 "$tmp/queue")"
 http "$base/authors/admin"
 expect 200 '"@type": "Person"' "GET /authors/admin (author page with JSON-LD)"
 type=$(curl -sS -o "$tmp/og.png" -w '%{content_type}' "$base/og-image.png")

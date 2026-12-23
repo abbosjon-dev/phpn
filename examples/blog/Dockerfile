@@ -58,6 +58,7 @@ ENV HOST=0.0.0.0 \
     APP_ENV=production \
     DATABASE_URL=sqlite:/data/blog.db \
     UPLOAD_DIR=/data/uploads \
+    MAIL_DIR=/data/mail \
     HOME=/data
 EXPOSE 8080
 VOLUME ["/data"]

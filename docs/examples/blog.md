@@ -9,14 +9,15 @@ an admin area and a JSON API, on SQLite or PostgreSQL, ready to deploy with Dock
 | | |
 |---|---|
 | Posts | Markdown rendered on the server (raw HTML escaped, safe links only), slugs, tags, reading time, cover images; draft / scheduled / published with a preview link |
-| Comments | plain text with linked URLs, validation, CSRF token, honeypot, rate limit (`COMMENT_LIMIT=3/60`), moderation queue (approve / spam / delete), e-mail to the author |
+| Comments | plain text with linked URLs, validation, CSRF token, honeypot, rate limit (`COMMENT_LIMIT=3/60`), moderation (hold all / first-time commenters / more than N links / off, a word blocklist), a queue with bulk approve / reject / spam |
+| Mail | `log` (`.eml` files in `storage/mail`) or `smtp` (STARTTLS, AUTH) drivers, an optional database queue (`./blog queue:work`); e-mails to the author, the commenter on approval and the admins about held comments; per-user settings, signed unsubscribe links |
 | Admin | login with `password_hash()`, server-side sessions, CSRF tokens on every form, editor with live preview, statistics (`/admin/stats`) |
 | Editor | image uploads (type checked by the bytes, random names), autosaved drafts with a restore prompt |
 | 2FA | TOTP (RFC 6238) with a QR code drawn in PHP, recovery codes, rate-limited code step |
 | Browsing | pagination, a tag index (`/tags`) and tag pages with their own RSS feed, full-text search with marked snippets (SQLite FTS5, otherwise `LIKE` / `ILIKE`) |
 | Authors | a public page per author (`/authors/{slug}`): name, bio in Markdown, links, avatar (square 64 / 256 px copies), their posts; edited at `/admin/profile` |
-| SEO | `/sitemap.xml` (an index of parts above 5000 addresses), `/robots.txt`, canonical links, descriptions, Open Graph and Twitter cards, JSON-LD (`BlogPosting`, `Person`), `noindex` where it belongs, 301 from old post slugs |
-| Feeds | RSS 2.0 (`/feed.xml`) and Atom (`/atom.xml`): the 20 newest posts, absolute links, `Last-Modified` |
+| SEO | `/sitemap.xml` (an index of parts above 50,000 addresses), `/robots.txt`, canonical links, descriptions, Open Graph and Twitter cards, JSON-LD (`BlogPosting`, `Person`), `noindex` where it belongs, 301 from old post slugs |
+| Feeds | RSS 2.0 (`/feed.xml`) and Atom (`/atom.xml`): the 20 newest posts, absolute links; feeds and sitemap cached with `ETag` + `Last-Modified` and `304` |
 | API | `GET /api/posts`, `GET /api/posts/{slug}`, `POST/PUT/PATCH/DELETE` with a Bearer token, `/api/health` |
 | Database | SQLite by default, PostgreSQL via `DATABASE_URL`; `./blog migrate`, `./blog seed` |
 | Languages | English, Uzbek (`lang/*.json`, `?lang=uz`) |
@@ -37,12 +38,15 @@ JavaScript and the translations are compiled in.
 
 ```
 blog.php                  exit(Blog\Cli::main($argv));
-src/Cli.php               serve | migrate | seed | user:create | user:2fa-off | 2fa:code | health
+src/Cli.php               serve | migrate | seed | user:create | user:2fa-off | 2fa:code | queue:work | mail:test | health
 src/Http/App.php          routes + what applies to every request: language, session, admin guard, CSRF, errors
 src/Http/*Controller.php  Site, Auth, Admin, Security, Api
 src/Uploads.php           image checks (magic bytes, dimensions), random names, UPLOAD_DIR; Multipart.php parses bodies
 src/Totp.php, TwoFactor.php, QrCode.php   RFC 6238 codes, recovery codes, a QR encoder that draws SVG
 src/Authors.php, Sitemap.php, OgImage.php   author profiles, /sitemap.xml, the default link preview picture
+src/Moderation.php, Settings.php            moderation modes and blocklist, settings stored in the database
+src/Mailer.php, Notifier.php                log / smtp drivers and the mail queue; who gets which e-mail, unsubscribe tokens
+src/HttpCache.php         ETag / Last-Modified / 304 for the feeds and the sitemap
 src/Posts.php ...         queries and validation on PDO (Database: SQLite / PostgreSQL)
 templates/*.php           plain PHP templates
 ```
@@ -232,21 +236,52 @@ Markdown and HTML stay text, and `javascript:` is never a link. Spam has four hu
 hidden `website` field that only bots fill in (their comment is dropped quietly), the rate limit per client
 (`COMMENT_LIMIT`, counted only for valid comments, not for signed-in admins) and moderation.
 
-With `COMMENT_MODERATION=1` (the default) new comments are stored as `pending` (migration
-`011_comment_moderation` adds the `status` column; comments from before it stay `approved`) and the reader sees
-*Your comment will appear here once it has been approved*. *Admin*, *Comments* (`/admin/comments`) lists them in
-three tabs — waiting, approved, spam — with the e-mail address, the client address and the post; each can be
-approved, marked as spam (or back: *Not spam*) or deleted, every button a CSRF-protected form. Post lists, the post
-page and the API count and show approved comments only; the admin's post table shows the waiting ones as a badge.
-`COMMENT_MODERATION=0` publishes comments at once; an admin's own comments never wait.
+New comments go through `Moderation::decide()`. *Admin*, *Comments*, *Settings* (`/admin/comments/settings`)
+chooses the mode — stored in the `settings` table (migration `018_moderation_and_notifications`), the first default
+from `COMMENT_MODERATION` (`1`: hold all, `0`: off):
 
-When `MAIL_DRIVER` is set, the post's author gets an e-mail about every new comment through
-[`Phpn\Mail`](../server/mail.md) (`log` writes it to `storage/logs/mail.log`, `smtp` sends it with `MAIL_HOST`,
-`MAIL_FROM` ...): the text quoted, the commenter as `Reply-To`, and the link to approve it. A mail error is logged
-and never loses the comment. The message is sent during the request (an SMTP server answers in well under a
-second); a busy blog would move it to a [queue](../server/queue-jobs.md).
+| Mode | A visitor's comment waits when |
+|---|---|
+| Hold all | always |
+| Hold first-time commenters | the e-mail address (any letter case) has no approved comment yet, or there is none |
+| Hold if links > N | it has more than N `http(s)://` or `www.` addresses (N from 0 to 50) |
+| Off | never |
 
-![The moderation queue](../screenshots/blog-moderation.png)
+The same page holds a word blocklist (one word or phrase per line, up to 500; repeats are dropped, any letter case).
+A comment whose text, name or e-mail contains one as a whole word goes straight to spam, whatever the mode, and
+nobody is e-mailed; the visitor sees the same *will appear once approved* answer as for a held comment. An admin's
+own comments never wait. The queue (`/admin/comments`) has three tabs — waiting, approved, spam — and shows why a
+comment waits (*held: first comment from this address*, *held: too many links*, *spam: a blocked word*). Each
+comment can be approved, rejected (deleted), marked as spam or back; tick several and choose *Approve*, *Reject*
+or *Mark as spam* from the bulk bar: like the posts' bulk actions (the same template, script and CSRF check), it
+lists them and asks again first. The admin header shows *Comments* with the number waiting as a badge.
+
+![The moderation queue](../screenshots/blog-moderation-queue.png)
+
+![Moderation settings](../screenshots/blog-moderation-settings.png)
+
+### E-mail
+
+![A notification e-mail](../screenshots/blog-notification-email.png)
+
+`Mailer` sends through `MAIL_DRIVER`: `log` writes each message as an `.eml` file to `MAIL_DIR` (default
+`storage/mail`; open it in any mail program), `smtp` sends it with [`Phpn\Mail`](../server/mail.md)'s SMTP client
+(`MAIL_HOST`, `MAIL_PORT`, `MAIL_ENCRYPTION=tls` for STARTTLS or `ssl`, `MAIL_USERNAME`, `MAIL_PASSWORD`,
+`MAIL_FROM`; the certificate is verified, `PHPN_CA_FILE` names another CA file). `./blog mail:test you@example.com`
+sends a test message. With `MAIL_QUEUE=database` a request only stores the message in `mail_queue` and
+`./blog queue:work` (a second process; `--once` for cron) delivers it, retrying a failure up to five times with a
+growing pause; without it the message goes out during the request. A mail error is logged and never loses the
+comment.
+
+`Notifier` decides who is told: the post's author about every new comment (with the moderation link when it waits),
+every other admin about held comments, and a commenter who ticked *E-mail me when my comment is approved* once it
+is approved (in the language they wrote in). Every message has a text and an HTML part. Admins switch each kind off
+at `/admin/notifications`. Every e-mail carries an unsubscribe link — `/unsubscribe?token=` with the kind and the
+address signed by `APP_KEY` (`Encrypter::sign()`), so it cannot be forged or turned into another kind — and the
+`List-Unsubscribe` / `List-Unsubscribe-Post` headers for the mail program's one-click button (RFC 8058, a POST
+without a CSRF token). The page asks before it records the address in `mail_unsubscribes`.
+
+![Notification settings](../screenshots/blog-notification-preferences.png)
 
 ### Feeds
 
@@ -259,7 +294,15 @@ Links are absolute — `APP_URL`, otherwise the request's host — including the
 XML 1.0 forbids (control characters) removed, so a post title such as `<b>"&"</b> ]]>` cannot break the feed.
 Atom entries have a `tag:` URI as their id, which stays the same when a post's URL name changes, and `updated`
 from the post's last edit; the feed's `updated`, RSS `lastBuildDate` and the `Last-Modified` header are the newest
-edit, and a reader that sends `If-Modified-Since` gets `304`.
+edit.
+
+The feeds (also each tag's and author's) and the sitemap are cached per worker process (`HttpCache`) with an
+`ETag` (a hash of the document) and `Last-Modified`, and `Cache-Control: public, no-cache`: a reader that sends
+`If-None-Match` (which wins) or `If-Modified-Since` gets `304` without a body. Every change to a post, a tag, a
+cover or an author profile writes a new content version to `settings`, so the next request makes the documents
+again; after a deletion `Last-Modified` is the time of the deletion, so it never goes back.
+
+![sitemap.xml in the browser](../screenshots/blog-sitemap.png)
 
 ### Authors and tags
 
@@ -289,7 +332,7 @@ are one tag) and gets its slug once, when it is created: names that make the sam
 
 - **`/sitemap.xml`** (sitemaps.org 0.9): the home page, `/tags`, every tag page, every author with published posts
   and every published post, each with `<lastmod>` (a post's last edit; a tag's or author's newest post; the home
-  page's newest post), `Last-Modified` and `304`. Above `Sitemap::MAX_URLS` (5000) addresses it becomes a
+  page's newest post), `ETag`, `Last-Modified` and `304`. Above `Sitemap::MAX_URLS` (50,000, the protocol's limit) addresses it becomes a
   `<sitemapindex>` of `/sitemap-1.xml`, `/sitemap-2.xml`, ... in a stable order (new posts only change the last part).
 - **`/robots.txt`**: `Disallow: /admin` and `/login`, and `Sitemap:` with the absolute URL.
 - **In every page's head** (`templates/layout.php`, from the `seo` data a page passes to `View::page()`): the
@@ -334,10 +377,13 @@ php tests/blog.php --pgsql postgres://phpn:phpn@127.0.0.1:5432/phpn_test
 ```
 
 The script builds the binary, migrates and seeds a temporary database, starts the server (two workers) on a free
-port and checks about 380 things over HTTP: pages, pagination, search (marked snippets, the index following every
-change, the `LIKE` fallback), comments (CSRF, validation, rate limits, moderation, the e-mail to the author), both
+port and checks about 420 things over HTTP: pages, pagination, search (marked snippets, the index following every
+change, the `LIKE` fallback), comments (CSRF, validation, rate limits, every moderation mode, the blocklist, bulk approve / reject / spam),
+e-mail (the `.eml` files, approval and held-comment messages, preferences, signed unsubscribe links, SMTP with STARTTLS
+and AUTH against a fake server in `tests/blog-fake-smtp.php`, the queue and its retries), HTTP caching (ETag, 304,
+new documents after a change), both
 feeds (well-formed XML checked with `DOMDocument`, escaping, the 20-post limit, updated dates), the sitemap
-(validated with `DOMDocument::schemaValidateSource()`, the index above 5000 addresses), meta tags and JSON-LD of
+(validated with `DOMDocument::schemaValidateSource()`, the index above 50,000 addresses), meta tags and JSON-LD of
 hostile titles (parsed back with `DOMDocument` and `json_decode()`), slug redirects, tags, author pages, avatars,
 login and CSRF rejection, creating/editing/deleting posts, image uploads (malicious files included), autosave,
 the tag and author feeds (drafts, scheduled and unpublished posts left out), the gallery (several files, refused

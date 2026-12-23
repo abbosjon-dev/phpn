@@ -370,6 +370,26 @@ foreach (['/feed.xml' => ['application/rss+xml', 'item', 'description'], '/atom.
         && $first->getElementsByTagName($field)->item(0)?->textContent === "<p>Line one.</p>\n<p>Line &lt;two&gt;.</p>\n"
         && str_contains($links, "http://127.0.0.1:$port/posts/second-post"), substr($r['body'], 0, 800));
 }
+// HTTP caching of the feeds and the sitemap: ETag (a hash of the document) + Last-Modified, 304 (for visitors: a
+// signed-in admin's responses are private, no-store)
+$cache = $okCache = $cacheInfo = [];
+$savedJar = $jar;
+$jar = [];
+foreach (['/feed.xml', '/atom.xml', '/sitemap.xml'] as $url) {
+    $r = http('GET', $url);
+    $etag = $r['headers']['etag'][0] ?? '';
+    $lm = $r['headers']['last-modified'][0] ?? '';
+    $cache[$url] = [$etag, $lm];
+    $nm = http('GET', $url, null, ['If-None-Match' => $etag]);
+    $cacheInfo[$url] = [$r['status'], $etag, $lm, $r['headers']['cache-control'][0] ?? '', $nm['status'], http('GET', $url, null, ['If-None-Match' => "W/$etag"])['status'],
+        http('GET', $url, null, ['If-Modified-Since' => $lm])['status'], http('GET', $url, null, ['If-None-Match' => '"x"', 'If-Modified-Since' => $lm])['status']];
+    $okCache[$url] = preg_match('~^"[0-9a-f]{32}"$~', $etag) === 1 && $lm !== '' && ($r['headers']['cache-control'][0] ?? '') === 'public, no-cache'
+        && $nm['status'] === 304 && $nm['body'] === '' && http('GET', $url, null, ['If-None-Match' => "W/$etag"])['status'] === 304
+        && http('GET', $url, null, ['If-Modified-Since' => $lm])['status'] === 304 && http('GET', $url, null, ['If-None-Match' => '"x"', 'If-Modified-Since' => $lm])['status'] === 200;
+}
+$jar = $savedJar;
+check('feeds and sitemap: ETag + Last-Modified; If-None-Match / If-Modified-Since -> 304 without a body', !in_array(false, $okCache, true), json_encode($cacheInfo));
+check('feeds for a signed-in admin: private, no-store', ($r = http('GET', '/feed.xml'))['status'] === 200 && ($r['headers']['cache-control'][0] ?? '') === 'private, no-store');
 $r = http('GET', "/admin/posts/$id/edit");
 check('edit form with the values', $r['status'] === 200 && has($r['body'], 'value="Second post"', 'Line one.', 'checked'));
 $r = http('POST', "/admin/posts/$id", ['_token' => $token, 'title' => 'Second post, edited', 'body' => 'Now a draft.']);
@@ -408,12 +428,12 @@ $r = http('POST', "/admin/posts/$id/delete", ['_token' => $token]);
 check('delete', $r['status'] === 303 && has(http('GET', '/admin')['body'], '“Second post, edited” deleted.'));
 // bulk actions: select posts in the list, confirm on a second page, then publish / unpublish / delete
 // a reader's request: without the session cookie (a signed-in admin also sees drafts)
-$anon = function (string $path): array {
+$anon = function (string $path, array $headers = []): array {
     global $jar;
     $saved = $jar;
     $jar = [];
     try {
-        return http('GET', $path);
+        return http('GET', $path, null, $headers);
     } finally {
         $jar = $saved;
     }
@@ -436,18 +456,44 @@ check('bulk publish confirmed: both public', $r['status'] === 303 && has(http('G
     && $anon('/posts/bulk-one')['status'] === 200 && $anon('/posts/bulk-two')['status'] === 200);
 http('POST', '/admin/posts/bulk', ['_token' => $token, 'action' => 'unpublish', 'confirm' => '1', 'ids' => [$ids[0]]]);
 check('bulk unpublish: a draft again, not in the feed', $anon('/posts/bulk-one')['status'] === 404 && !str_contains($anon('/feed.xml')['body'], 'bulk-one'));
+$changed = [];
+foreach ($cache as $url => [$etag]) {
+    $r = $anon($url, ['If-None-Match' => $etag]);
+    $changed[$url] = $r['status'] === 200 && ($r['headers']['etag'][0] ?? '') !== $etag;
+}
+check('posts changed: the old ETags of the feeds and the sitemap get 200 and a new ETag', !in_array(false, $changed, true), json_encode($changed));
 check('bulk: unknown action 422, nothing selected a message', http('POST', '/admin/posts/bulk', ['_token' => $token, 'action' => 'drop', 'ids' => $ids])['status'] === 422
     && http('POST', '/admin/posts/bulk', ['_token' => $token, 'action' => 'delete', 'confirm' => '1'])['status'] === 303 && has(http('GET', '/admin')['body'], 'Select one or more posts first.'));
 $r = http('POST', '/admin/posts/bulk', ['_token' => $token, 'action' => 'delete', 'confirm' => '1', 'ids' => $ids]);
 check('bulk delete confirmed', $r['status'] === 303 && has(http('GET', '/admin')['body'], '2 posts deleted.') && !str_contains(http('GET', '/admin')['body'], 'Bulk two'));
 $r = http('GET', '/admin/posts/999/edit');
 check('unknown post in the editor: 404', $r['status'] === 404);
+// more than 50,000 published posts: /sitemap.xml becomes an index of /sitemap-1.xml, /sitemap-2.xml
+$bulkDb = new PDO("sqlite:$dir/blog.db");
+$bulkDb->beginTransaction();
+$ins = $bulkDb->prepare("INSERT INTO posts (title, slug, body, published, created_at, updated_at, status) VALUES (?, ?, 'x', 1, ?, ?, 'published')");
+for ($i = 1; $i <= 50005; $i++) {
+    $at = gmdate('Y-m-d H:i:s', 1700000000 + $i);
+    $ins->execute(["Many $i", "many-$i", $at, $at]);
+}
+$bulkDb->commit();
+$published = (int)$bulkDb->query('SELECT COUNT(*) FROM posts WHERE published = 1')->fetchColumn();
+$r = http('GET', '/sitemap.xml');
+$p1 = http('GET', '/sitemap-1.xml');
+$p2 = http('GET', '/sitemap-2.xml');
+check('more than 50,000 posts: a <sitemapindex> of two parts (50,000 addresses + the rest), part 3 -> 404', $r['status'] === 200
+    && str_contains($r['body'], '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">')
+    && substr_count($r['body'], '<sitemap><loc>') === 2 && str_contains($r['body'], "<loc>http://127.0.0.1:$port/sitemap-2.xml</loc>")
+    && substr_count($p1['body'], '<url><loc>') === 50001 && substr_count($p2['body'], '<url><loc>') === $published - 50000
+    && str_contains($p1['body'], "<loc>http://127.0.0.1:$port/</loc>") && http('GET', '/sitemap-3.xml')['status'] === 404, substr($r['body'], 0, 600));
+$bulkDb->exec("DELETE FROM posts WHERE slug LIKE 'many-%'");
+check('back under 50,000: one <urlset>, no parts', str_contains(http('GET', '/sitemap.xml')['body'], '<urlset') && http('GET', '/sitemap-1.xml')['status'] === 404);
 $r = http('POST', '/logout', ['_token' => $token]);
 check('logout', $r['status'] === 303 && !isset($jar['session']) && http('GET', '/admin')['status'] === 303);
 stopServer();
 
 [$code, $out] = phpn($dir, 'test');
-check('phpn test (tests/BlogTest.php)', $code === 0 && has($out, '7 passed, 0 failed'), $out);
+check('phpn test (tests/BlogTest.php)', $code === 0 && has($out, '8 passed, 0 failed'), $out);
 
 // ---- the tutorial: add tags
 $problems = applyEdits($dir, TUTORIAL_TAGS, $doc);
@@ -485,7 +531,7 @@ $r = http('GET', '/about?lang=uz');
 check('/about?lang=uz', has($r['body'], '<h1>Blog haqida</h1>'));
 stopServer();
 [$code, $out] = phpn($dir, 'test');
-check('phpn test after the tutorial', $code === 0 && has($out, '7 passed'), $out);
+check('phpn test after the tutorial', $code === 0 && has($out, '8 passed'), $out);
 
 // ---- docker (optional)
 if (in_array('--docker', $args, true)) {

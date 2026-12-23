@@ -406,6 +406,27 @@ button.primary.danger { background: var(--danger); border-color: var(--danger); 
 .transfer-grid .alert { margin-bottom: 14px; }
 .feed-link a { font-weight: 500; }
 
+/* comment moderation: the queue's checkboxes and bulk bar, settings, notification preferences, unsubscribe */
+nav .nav-comments .badge { padding: 3px 7px; margin-left: 2px; }
+.moderation > li { position: relative; padding-left: 50px; }
+.moderation > li .pick { position: absolute; left: 18px; top: 20px; width: 18px; height: 18px; accent-color: var(--accent); }
+.moderation > li.selected { border-color: var(--accent); background: var(--accent-soft); }
+.moderation .reason { font-size: 13px; font-style: italic; }
+.mode-note { margin: -6px 0 14px; font-size: 14px; }
+.bulk-bar .select-all { display: flex; gap: 8px; align-items: center; align-self: center; font-size: 14px; }
+.settings-form { max-width: 720px; }
+.settings-form fieldset { border: 0; margin: 0 0 18px; padding: 0; display: grid; gap: 10px; }
+.settings-form legend { font: 700 18px/1.3 var(--serif); margin-bottom: 10px; padding: 0; }
+.settings-form .option { display: flex; gap: 12px; align-items: flex-start; margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; font-weight: 400; cursor: pointer; }
+.settings-form .option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.settings-form .option > input { margin-top: 4px; accent-color: var(--accent); }
+.settings-form .option strong { display: block; }
+.settings-form .option small { display: block; color: var(--muted); font-size: 14px; }
+.settings-form .links-field { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 14px; }
+.settings-form .links-field input { width: 6em; margin: 0; }
+.settings-form textarea { width: 100%; font: 15px/1.5 var(--mono, monospace); }
+.unsubscribe form { margin: 16px 0; }
+
 @media (max-width: 860px) {
   .admin-grid, .split, .editor .fields, .row, .security-forms, .setup-grid, .profile-form, .editor-extras, .stats-grid, .transfer-grid { grid-template-columns: 1fr; }
   .gallery-list li { grid-template-columns: 72px minmax(0, 1fr); }

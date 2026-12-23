@@ -44,6 +44,7 @@ final class App
         $r->get('/feed.xml', $site->feed(...));
         $r->get('/atom.xml', $site->atom(...));
         $r->get('/sitemap.xml', $site->sitemap(...));
+        $r->get('/sitemap-{n}.xml', $site->sitemapPart(...));
         $r->get('/robots.txt', $site->robots(...));
         $r->get('/assets/{file}', $site->asset(...));
         $r->get('/health', $site->health(...));

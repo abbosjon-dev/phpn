@@ -7,7 +7,8 @@
     "login": "Kirish",
     "logout": "Chiqish",
     "language": "Til",
-    "tags": "Teglar"
+    "tags": "Teglar",
+    "comments": "Izohlar"
   },
   "home": {
     "tagline": "Dasturlar yaratish va ishga tushirish haqida yozuvlar — bitta native dastur orqali.",
@@ -55,7 +56,8 @@
     "submit": "Izohni yuborish",
     "too_fast": "Juda tez izoh yozyapsiz. {n} soniyadan keyin qayta urinib ko‘ring.",
     "errors": "Quyida belgilangan maydonlarni to‘g‘rilang.",
-    "held": "Rahmat! Izohingiz tasdiqlangandan keyin shu yerda ko‘rinadi."
+    "held": "Rahmat! Izohingiz tasdiqlangandan keyin shu yerda ko‘rinadi.",
+    "notify": "Izohim tasdiqlanganda menga e-pochta yuborilsin"
   },
   "login": {
     "title": "Kirish",
@@ -105,7 +107,8 @@
     "deleted": "“{title}” o‘chirildi.",
     "comment_deleted": "Izoh o‘chirildi.",
     "col_views": "Ko‘rishlar",
-    "scheduled": "“{title}” {time} da e’lon qilinadi."
+    "scheduled": "“{title}” {time} da e’lon qilinadi.",
+    "back": "Orqaga"
   },
   "moderation": {
     "title": "Izohlar",
@@ -125,7 +128,18 @@
     "not_spam": "Spam emas: tasdiqlash",
     "spam_button": "Spam",
     "done_approved": "Izoh tasdiqlandi: u post ostida ko‘rinadi.",
-    "done_spam": "Izoh spam deb belgilandi."
+    "done_spam": "Izoh spam deb belgilandi.",
+    "reject": "Rad etish",
+    "done_rejected": "Izoh rad etildi va o‘chirildi.",
+    "change": "O‘zgartirish",
+    "mode_all": "Har bir yangi izoh tasdiqlashni kutadi.",
+    "mode_first": "Birinchi marta yozayotganlarning izohlari tasdiqlashni kutadi.",
+    "mode_links": "Havolalari ko‘p izohlar tasdiqlashni kutadi.",
+    "mode_off": "Moderatsiya o‘chiq: yangi izohlar darhol ko‘rsatiladi (taqiqlangan so‘zlar baribir spamga tushadi).",
+    "reason_all": "kutmoqda: har bir izoh kutadi",
+    "reason_first": "kutmoqda: bu manzildan birinchi izoh",
+    "reason_links": "kutmoqda: havolalar juda ko‘p",
+    "reason_blocklist": "spam: taqiqlangan so‘z"
   },
   "field": {
     "title": "Sarlavha",
@@ -167,7 +181,23 @@
     "comment_intro": "{author} “{title}” postiga izoh yozdi:",
     "comment_held": "Izoh tasdiqlashingizni kutmoqda.",
     "comment_moderate": "Tasdiqlang yoki o‘chiring: {url}",
-    "comment_live": "U post ostida ko‘rinadi: {url}"
+    "comment_live": "U post ostida ko‘rinadi: {url}",
+    "button_moderate": "Moderatsiya navbatini ochish",
+    "button_read": "Izohni o‘qish",
+    "held_subject": "“{title}” postida moderatsiyani kutayotgan izoh ({site})",
+    "held_intro": "{author} “{title}” postiga izoh qoldirdi.",
+    "held_reason_all": "Har bir yangi izoh tasdiqlashni kutadi.",
+    "held_reason_first": "Bu manzildan birinchi izoh.",
+    "held_reason_links": "Unda ruxsat etilganidan ko‘p havola bor.",
+    "approved_subject": "“{title}” postidagi izohingiz e’lon qilindi ({site})",
+    "approved_intro": "Salom, {name}! “{title}” postidagi izohingiz tasdiqlandi:",
+    "why_comments": "Bu xat sizga {site} saytida post yozganingiz uchun keldi.",
+    "why_moderation": "Bu xat sizga {site} saytida izohlarni moderatsiya qilganingiz uchun keldi.",
+    "why_approved": "Bu xat sizga {site} saytidagi izohingiz tasdiqlanganda xabar berishni so‘raganingiz uchun keldi.",
+    "unsubscribe": "Obunani bekor qilish: {url}",
+    "preferences": "Bildirishnoma sozlamalari: {url}",
+    "unsubscribe_link": "Obunani bekor qilish",
+    "preferences_link": "Bildirishnoma sozlamalari"
   },
   "footer": {
     "built": "phpn yordamida bitta native dasturga kompilyatsiya qilingan PHP."
@@ -372,7 +402,23 @@
     "done_publish": "{n} ta maqola e’lon qilindi.",
     "done_unpublish": "{n} ta maqola yana qoralama.",
     "done_delete": "{n} ta maqola o‘chirildi.",
-    "done_tag": "{n} ta maqolaga “{tag}” tegi qo‘shildi."
+    "done_tag": "{n} ta maqolaga “{tag}” tegi qo‘shildi.",
+    "action_comments": "Tanlangan izohlar bilan",
+    "comments_approve": "Tasdiqlash",
+    "comments_reject": "Rad etish (o‘chirish)",
+    "comments_spam": "Spam deb belgilash",
+    "select_comment": "{name} izohini tanlash",
+    "too_many_comments": "Bir vaqtda ko‘pi bilan {n} ta izoh.",
+    "none_comments": "Avval bir yoki bir nechta izohni tanlang.",
+    "confirm_comments_approve": "{n} ta izoh tasdiqlansinmi? Ular postlari ostida ko‘rsatiladi.",
+    "confirm_comments_reject": "{n} ta izoh rad etilib, o‘chirilsinmi?",
+    "confirm_comments_spam": "{n} ta izoh spam deb belgilansinmi?",
+    "do_comments_approve": "{n} ta izohni tasdiqlash",
+    "do_comments_reject": "{n} ta izohni o‘chirish",
+    "do_comments_spam": "{n} ta izohni spam deb belgilash",
+    "done_comments_approve": "{n} ta izoh tasdiqlandi.",
+    "done_comments_reject": "{n} ta izoh rad etildi.",
+    "done_comments_spam": "{n} ta izoh spam deb belgilandi."
   },
   "transfer": {
     "title": "Eksport / import"
@@ -426,5 +472,51 @@
     "zip_method": "{name} stored yoki deflate’dan boshqa siqish usulidan foydalanadi.",
     "zip_crc": "{name} shikastlangan (nazorat yig‘indisi noto‘g‘ri).",
     "zip_bomb": "Fayl ochilganda aytilganidan kattaroq (ZIP bomba?)."
+  },
+  "moderation_settings": {
+    "title": "Moderatsiya sozlamalari",
+    "mode": "Qaysi yangi izohlar tasdiqlashni kutsin?",
+    "mode_all": "Barcha izohlarni ushlab turish",
+    "mode_all_hint": "Administrator tasdiqlamaguncha hech narsa ko‘rsatilmaydi.",
+    "mode_first": "Birinchi marta yozayotganlarni ushlab turish",
+    "mode_first_hint": "Izoh kutadi, agar uning e-pochta manzilida hali tasdiqlangan izoh bo‘lmasa. Manzilsiz izohlar doim kutadi.",
+    "mode_links": "Havolalari ko‘p izohlarni ushlab turish",
+    "mode_links_hint": "Quyidagi sondan ko‘p veb-manzilli izohlar kutadi; qolganlari darhol ko‘rsatiladi.",
+    "links": "Ko‘pi bilan",
+    "mode_off": "O‘chiq",
+    "mode_off_hint": "Har bir izoh darhol ko‘rsatiladi.",
+    "blocklist": "Taqiqlangan so‘zlar",
+    "blocklist_placeholder": "kazino\narzon dorilar",
+    "blocklist_hint": "Har qatorda bitta so‘z yoki ibora (ko‘pi bilan {n} ta). Ismida, e-pochta manzilida yoki matnida shulardan biri bor izoh to‘g‘ridan-to‘g‘ri spamga tushadi. Harf katta-kichikligi ahamiyatsiz; faqat butun so‘zlar mos keladi.",
+    "admins_hint": "Tizimga kirgan administratorlarning izohlari doim darhol ko‘rsatiladi.",
+    "saved": "Moderatsiya sozlamalari saqlandi.",
+    "bad_mode": "Variantlardan birini tanlang.",
+    "bad_links": "0 dan {n} gacha son kiriting.",
+    "too_many_words": "Ko‘pi bilan {n} ta taqiqlangan so‘z.",
+    "word_too_long": "Taqiqlangan so‘z yoki ibora ko‘pi bilan {n} belgidan iborat bo‘lishi mumkin."
+  },
+  "notifications": {
+    "title": "Bildirishnomalar",
+    "mail_off": "Bu serverda e-pochta o‘chiq (MAIL_DRIVER berilmagan): sozlamalar u yoqilganda ishlaydi.",
+    "mail_on": "Xatlar {email} manziliga boradi ({driver}).",
+    "queue": " Navbat: {waiting} ta kutmoqda, {failed} ta xato, {sent} ta yuborildi.",
+    "legend": "Menga e-pochta yuborilsin",
+    "comments": "Postlarimga yangi izohlar",
+    "comments_hint": "Har bir izoh matni bilan, ko‘rsatilgan yoki tasdiqlashni kutayotganidan qat’i nazar.",
+    "moderation": "Moderatsiyani kutayotgan izohlar",
+    "moderation_hint": "Istalgan postda ushlab turilgan izohlar (o‘z postlaringiz haqida yuqoridagi xat allaqachon aytadi).",
+    "unsubscribe_hint": "Har bir bildirishnoma oxirida obunani bekor qilish havolasi ham bor.",
+    "saved": "Bildirishnoma sozlamalari saqlandi."
+  },
+  "unsubscribe": {
+    "title": "Obunani bekor qilish",
+    "invalid": "Bu havola yaroqsiz. Xatdagi havolani to‘liq nusxalang.",
+    "ask": "{email} manziliga {what} to‘xtatilsinmi?",
+    "done": "Tayyor: {email} manziliga endi {what} yuborilmaydi.",
+    "again": "Fikringiz o‘zgardimi? Tizimga kiring va qayta yoqing:",
+    "button": "Obunani bekor qilish",
+    "kind_comments": "yangi izohlar haqidagi xatlar",
+    "kind_moderation": "moderatsiyani kutayotgan izohlar haqidagi xatlar",
+    "kind_approved": "tasdiqlangan izohlaringiz haqidagi xatlar"
   }
 }

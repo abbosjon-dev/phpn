@@ -7,7 +7,8 @@
     "login": "Log in",
     "logout": "Log out",
     "language": "Language",
-    "tags": "Tags"
+    "tags": "Tags",
+    "comments": "Comments"
   },
   "home": {
     "tagline": "Notes on building and shipping software — served by one native binary.",
@@ -55,7 +56,8 @@
     "submit": "Post comment",
     "too_fast": "You are commenting too fast. Try again in {n} seconds.",
     "errors": "Please fix the fields marked below.",
-    "held": "Thank you! Your comment will appear here once it has been approved."
+    "held": "Thank you! Your comment will appear here once it has been approved.",
+    "notify": "E-mail me when my comment is approved"
   },
   "login": {
     "title": "Log in",
@@ -105,7 +107,8 @@
     "deleted": "Deleted “{title}”.",
     "comment_deleted": "Comment deleted.",
     "col_views": "Views",
-    "scheduled": "“{title}” is scheduled for {time}."
+    "scheduled": "“{title}” is scheduled for {time}.",
+    "back": "Back"
   },
   "moderation": {
     "title": "Comments",
@@ -125,7 +128,18 @@
     "not_spam": "Not spam: approve",
     "spam_button": "Spam",
     "done_approved": "Comment approved: it is shown under the post.",
-    "done_spam": "Comment marked as spam."
+    "done_spam": "Comment marked as spam.",
+    "reject": "Reject",
+    "done_rejected": "Comment rejected and deleted.",
+    "change": "Change",
+    "mode_all": "Every new comment waits for approval.",
+    "mode_first": "Comments of first-time commenters wait for approval.",
+    "mode_links": "Comments with many links wait for approval.",
+    "mode_off": "Moderation is off: new comments are shown at once (blocked words still go to spam).",
+    "reason_all": "held: every comment waits",
+    "reason_first": "held: first comment from this address",
+    "reason_links": "held: too many links",
+    "reason_blocklist": "spam: a blocked word"
   },
   "field": {
     "title": "Title",
@@ -167,7 +181,23 @@
     "comment_intro": "{author} commented on “{title}”:",
     "comment_held": "The comment waits for your approval.",
     "comment_moderate": "Approve or delete it: {url}",
-    "comment_live": "It is shown under the post: {url}"
+    "comment_live": "It is shown under the post: {url}",
+    "button_moderate": "Open the moderation queue",
+    "button_read": "Read the comment",
+    "held_subject": "Comment waiting for moderation on “{title}” ({site})",
+    "held_intro": "{author} commented on “{title}”.",
+    "held_reason_all": "Every new comment waits for approval.",
+    "held_reason_first": "It is the first comment from this address.",
+    "held_reason_links": "It has more links than allowed.",
+    "approved_subject": "Your comment on “{title}” is published ({site})",
+    "approved_intro": "Hello {name}, your comment on “{title}” was approved:",
+    "why_comments": "You get this e-mail because you write posts on {site}.",
+    "why_moderation": "You get this e-mail because you moderate comments on {site}.",
+    "why_approved": "You get this e-mail because you asked to be told when your comment on {site} is approved.",
+    "unsubscribe": "Unsubscribe: {url}",
+    "preferences": "Notification settings: {url}",
+    "unsubscribe_link": "Unsubscribe",
+    "preferences_link": "Notification settings"
   },
   "footer": {
     "built": "PHP compiled to one native binary with phpn."
@@ -372,7 +402,23 @@
     "done_publish": "{n} post published.|{n} posts published.",
     "done_unpublish": "{n} post is a draft again.|{n} posts are drafts again.",
     "done_delete": "{n} post deleted.|{n} posts deleted.",
-    "done_tag": "Tag “{tag}” added to {n} post.|Tag “{tag}” added to {n} posts."
+    "done_tag": "Tag “{tag}” added to {n} post.|Tag “{tag}” added to {n} posts.",
+    "action_comments": "With the selected comments",
+    "comments_approve": "Approve",
+    "comments_reject": "Reject (delete)",
+    "comments_spam": "Mark as spam",
+    "select_comment": "Select the comment of {name}",
+    "too_many_comments": "At most {n} comments at once.",
+    "none_comments": "Select one or more comments first.",
+    "confirm_comments_approve": "Approve {n} comment? It is shown under its post.|Approve {n} comments? They are shown under their posts.",
+    "confirm_comments_reject": "Reject and delete {n} comment?|Reject and delete {n} comments?",
+    "confirm_comments_spam": "Mark {n} comment as spam?|Mark {n} comments as spam?",
+    "do_comments_approve": "Approve {n} comment|Approve {n} comments",
+    "do_comments_reject": "Delete {n} comment|Delete {n} comments",
+    "do_comments_spam": "Mark {n} comment as spam|Mark {n} comments as spam",
+    "done_comments_approve": "{n} comment approved.|{n} comments approved.",
+    "done_comments_reject": "{n} comment rejected.|{n} comments rejected.",
+    "done_comments_spam": "{n} comment marked as spam.|{n} comments marked as spam."
   },
   "transfer": {
     "title": "Export / import"
@@ -426,5 +472,51 @@
     "zip_method": "{name} uses a compression method other than stored or deflate.",
     "zip_crc": "{name} is damaged (wrong checksum).",
     "zip_bomb": "A file unpacks to more than it says (a ZIP bomb?)."
+  },
+  "moderation_settings": {
+    "title": "Moderation settings",
+    "mode": "Which new comments wait for approval?",
+    "mode_all": "Hold all comments",
+    "mode_all_hint": "Nothing is shown before an admin approves it.",
+    "mode_first": "Hold first-time commenters",
+    "mode_first_hint": "A comment waits unless its e-mail address already has an approved comment. Comments without an address always wait.",
+    "mode_links": "Hold comments with many links",
+    "mode_links_hint": "Comments with more web addresses than the number below wait; the others are shown at once.",
+    "links": "More than",
+    "mode_off": "Off",
+    "mode_off_hint": "Every comment is shown at once.",
+    "blocklist": "Blocked words",
+    "blocklist_placeholder": "casino\ncheap pills",
+    "blocklist_hint": "One word or phrase a line (at most {n}). A comment with one of them in its name, e-mail address or text goes straight to spam. Letter case does not matter; only whole words match.",
+    "admins_hint": "Comments of signed-in admins are always shown at once.",
+    "saved": "Moderation settings saved.",
+    "bad_mode": "Choose one of the options.",
+    "bad_links": "Enter a number from 0 to {n}.",
+    "too_many_words": "At most {n} blocked words.",
+    "word_too_long": "A blocked word or phrase can have at most {n} characters."
+  },
+  "notifications": {
+    "title": "Notifications",
+    "mail_off": "E-mail is off on this server (MAIL_DRIVER is not set): these settings apply once it is turned on.",
+    "mail_on": "E-mails go to {email} ({driver}).",
+    "queue": " Queue: {waiting} waiting, {failed} failed, {sent} sent.",
+    "legend": "E-mail me",
+    "comments": "New comments on my posts",
+    "comments_hint": "Each comment with its text, whether it is shown or waits for approval.",
+    "moderation": "Comments waiting for moderation",
+    "moderation_hint": "Comments held on any post (on your own posts the mail above tells you already).",
+    "unsubscribe_hint": "Every notification also has an unsubscribe link at the bottom.",
+    "saved": "Notification settings saved."
+  },
+  "unsubscribe": {
+    "title": "Unsubscribe",
+    "invalid": "This unsubscribe link is not valid. Copy the whole link from the e-mail.",
+    "ask": "Stop {what} to {email}?",
+    "done": "Done: no more {what} to {email}.",
+    "again": "Changed your mind? Sign in and turn it on again:",
+    "button": "Unsubscribe",
+    "kind_comments": "e-mails about new comments",
+    "kind_moderation": "e-mails about comments waiting for moderation",
+    "kind_approved": "e-mails about your approved comments"
   }
 }

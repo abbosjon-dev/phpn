@@ -52,6 +52,7 @@ final class Comments
             'email' => $r['email'] !== null ? (string)$r['email'] : null,
             'ip' => $r['ip'] !== null ? (string)$r['ip'] : null,
             'status' => (string)$r['status'],
+            'reason' => isset($r['reason']) ? (string)$r['reason'] : null,
             'post_title' => (string)$r['title'],
             'post_slug' => (string)$r['slug'],
         ], $rows);
@@ -93,7 +94,7 @@ final class Comments
      * @param array{author?: mixed, email?: mixed, body?: mixed} $input
      * @throws HttpError 422 with a message per field
      */
-    public function add(Post $post, array $input, string $ip, string $status = self::APPROVED): int
+    public function add(Post $post, array $input, string $ip, string $status = self::APPROVED, ?string $reason = null, bool $notify = false): int
     {
         $data = $this->validate($input);
         return $this->db->insert('comments', [
@@ -103,8 +104,28 @@ final class Comments
             'body' => $data['body'],
             'ip' => $ip,
             'status' => in_array($status, self::STATUSES, true) ? $status : self::PENDING,
+            'reason' => $reason,
+            // an e-mail when it is approved: only asked for when it waits, and only with an address
+            'notify' => $notify && $data['email'] !== '' && $status === self::PENDING ? 1 : 0,
+            'locale' => locale(),
             'created_at' => Database::now(),
         ]);
+    }
+
+    /**
+     * The comments with these ids (unknown ids are left out), newest first, with their post (bulk actions).
+     * @param list<int> $ids
+     * @return list<array{id: int, author: string, body: string, created_at: string, status: string, post_title: string}>
+     */
+    public function findMany(array $ids): array
+    {
+        $ids = array_values(array_unique(array_filter($ids, static fn (int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return [];
+        }
+        return array_map(static fn (array $r): array => self::shape($r) + ['status' => (string)$r['status'], 'post_title' => (string)$r['title']],
+            $this->db->all('SELECT c.id, c.author, c.body, c.created_at, c.status, p.title FROM comments c JOIN posts p ON p.id = c.post_id
+                WHERE c.id IN (' . implode(', ', array_fill(0, count($ids), '?')) . ') ORDER BY c.created_at DESC, c.id DESC', $ids));
     }
 
     /** @return array{id: int, post_id: int, author: string, email: ?string, body: string, status: string, created_at: string}|null */

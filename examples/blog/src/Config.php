@@ -13,9 +13,14 @@ namespace Blog;
  *   API_TOKEN        Bearer token for API writes (POST/PUT/PATCH/DELETE /api/posts); unset = writes disabled
  *   POSTS_PER_PAGE   posts per page (default 5)
  *   COMMENT_LIMIT    comments per client and window, e.g. "3/60" = 3 per 60 seconds (default)
- *   COMMENT_MODERATION  1 (default): new comments wait for an admin's approval (/admin/comments); 0: shown at once
- *   MAIL_DRIVER      set (log, smtp; see docs/server/mail.md for MAIL_HOST, MAIL_FROM, ...): the author of a post
- *                    gets an e-mail about each new comment. Unset: no e-mail
+ *   COMMENT_MODERATION  1 (default): new comments wait for an admin's approval (/admin/comments); 0: shown at once.
+ *                    Only the starting value: Admin, Comments, Settings changes it (hold all, first-time commenters,
+ *                    comments with many links, or none) and keeps it in the database
+ *   MAIL_DRIVER      log (.eml files in MAIL_DIR) or smtp (MAIL_HOST, MAIL_PORT, MAIL_ENCRYPTION, MAIL_USERNAME,
+ *                    MAIL_PASSWORD, MAIL_FROM; docs/server/mail.md): comment notifications by e-mail. Unset: no e-mail
+ *   MAIL_DIR         where the log driver writes its .eml files (default storage/mail)
+ *   MAIL_QUEUE       database: messages wait in the mail_queue table and `blog queue:work` sends them; unset: sent
+ *                    while the request waits
  *   TRUST_PROXY      1 behind a reverse proxy (Fly.io): the client address comes from Fly-Client-IP / X-Forwarded-For
  *   SECURE_COOKIES   1 to mark cookies Secure (default: on when APP_URL starts with https://)
  *   UPLOAD_DIR       where uploaded images are stored (default: uploads, next to the working directory; /data/uploads
@@ -43,6 +48,11 @@ final class Config
         public readonly bool $commentModeration = true,
         /** whether MAIL_DRIVER is set: comment notifications are e-mailed */
         public readonly bool $mail = false,
+        /** '' (no mail), log or smtp */
+        public readonly string $mailDriver = '',
+        public readonly string $mailDir = 'storage/mail',
+        /** MAIL_QUEUE=database: mail goes through the mail_queue table and `blog queue:work` */
+        public readonly bool $mailQueue = false,
         public readonly bool $trustProxy = false,
         public readonly bool $secureCookies = false,
         public readonly string $uploadDir = 'uploads',
@@ -72,6 +82,9 @@ final class Config
             commentWindow: max(1, $window),
             commentModeration: $env('COMMENT_MODERATION', '1') !== '0',
             mail: $env('MAIL_DRIVER') !== '',
+            mailDriver: strtolower($env('MAIL_DRIVER')),
+            mailDir: rtrim($env('MAIL_DIR', 'storage/mail'), '/') ?: '/',
+            mailQueue: strtolower($env('MAIL_QUEUE')) === 'database',
             trustProxy: $env('TRUST_PROXY') === '1',
             secureCookies: $env('SECURE_COOKIES') !== '' ? $env('SECURE_COOKIES') === '1' : str_starts_with($appUrl, 'https://'),
             uploadDir: rtrim($env('UPLOAD_DIR', 'uploads'), '/') ?: '/',

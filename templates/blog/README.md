@@ -29,8 +29,13 @@ In the post list (`/admin`) tick several posts and choose *Publish*, *Unpublish*
 posts and asks again before it does anything (both steps are forms with the CSRF token).
 
 For search engines the blog serves `/sitemap.xml` (the home page and every published post, with the date of its
-last change) and `/robots.txt` (which keeps crawlers out of `/admin`); every page has a description, a canonical
-link and Open Graph tags for link previews, and the admin, the login and drafts are marked `noindex`.
+last change; above 50,000 posts an index of `/sitemap-1.xml`, `/sitemap-2.xml`, ...) and `/robots.txt` (which keeps
+crawlers out of `/admin` and names the sitemap); every page has a description, a canonical link and Open Graph tags
+for link previews, and the admin, the login and drafts are marked `noindex`.
+
+The feeds and the sitemap answer with an `ETag` (a hash of the document) and `Last-Modified`; a reader or crawler
+that sends `If-None-Match` (or `If-Modified-Since`) gets `304 Not Modified` without a body. As soon as a post changes
+the document, and so its ETag, changes too, and `Cache-Control: no-cache` makes clients ask again every time.
 
 | Command | |
 |---|---|
