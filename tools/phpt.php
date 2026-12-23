@@ -39,14 +39,15 @@ const RUN_TESTS_INI = [
 ];
 
 /** ini settings a test may set: those phpn honours (set with ini_set() before the test's code) */
-const INI_HONOURED = ['precision', 'serialize_precision', 'error_reporting', 'display_errors', 'date.timezone'];
+const INI_HONOURED = ['precision', 'serialize_precision', 'error_reporting', 'display_errors', 'date.timezone', 'memory_limit',
+    'internal_encoding', 'mbstring.language', 'mbstring.substitute_character', 'mbstring.detect_order', 'mbstring.strict_detection'];
 /** ini settings the build takes (phpn build -d name=value, Driver::$ini) */
 const INI_BUILD = ['zend.assertions', 'zend.exception_ignore_args', 'zend.exception_string_param_max_len'];
 /** ini settings that make no difference to a phpn binary (or are already phpn's behaviour) */
 const INI_IGNORED = [
     'html_errors', 'log_errors', 'output_handler', 'open_basedir', 'docref_root', 'docref_ext', 'report_memleaks',
     'display_startup_errors', 'track_errors', 'zend.enable_gc', 'opcache.*',
-    'error_log', 'max_execution_time', 'memory_limit', 'report_zend_debug',
+    'error_log', 'max_execution_time', 'report_zend_debug',
     'fatal_error_backtraces', 'error_include_args', 'xdebug.*', 'pcre.jit', 'session.*', 'zend.signal_check',
     'allow_url_fopen', 'default_charset', 'user_agent', 'auto_detect_line_endings', 'zend.max_allowed_stack_size',
     'zend.reserved_stack_size',

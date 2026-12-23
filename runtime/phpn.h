@@ -727,6 +727,10 @@ void phpn_gc_shutdown(void);
 void phpn_gc_register_finalizer(PObj *o);
 void phpn_run_dtors(void);
 size_t phpn_gc_live(void);
+extern size_t phpn_mem_limit;
+bool phpn_gc_set_limit(size_t lim);
+void phpn_mem_check(size_t extra);
+#define PHPN_MEM_CHECK(n) do { if (__builtin_expect(phpn_mem_limit != SIZE_MAX, 0)) phpn_mem_check(n); } while (0)
 size_t phpn_gc_peak(void);
 void phpn_gc_reset_peak(void);
 void phpn_gc_enable(bool on);
@@ -1504,6 +1508,8 @@ void phpn_ob_write(const char *s, size_t n);
 void phpn_ob_end_all(void);
 int phpn_error_dispatch(int level, const char *msg, size_t len, int loc); /* 2 handled, 1 hidden, 0 print */
 void phpn_error(int level, const char *msg);
+const char *phpn_ini_str(const char *name);
+bool phpn_mb_ini_set(const char *name, const char *v, size_t len);
 bool phpn_uncaught_handler(Value ex);
 void phpn_run_shutdown(void);
 __attribute__((noreturn)) void phpn_fatal(const char *fmt, ...);

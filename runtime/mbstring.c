@@ -109,6 +109,7 @@ static void mb_init(void) {
 /* ---------------------------------------------------------------- state */
 
 static int mb_internal = -1;           /* index in mb_names; -1: UTF-8 */
+static bool mb_internal_set;           /* by mb_internal_encoding() or mbstring.internal_encoding: internal_encoding no longer counts */
 static int mb_subst_mode = 1;          /* 0 none, 1 char, 2 long, 3 entity */
 static uint32_t mb_subst_char = '?';
 static int mb_detect_list[MB_N_NAMES], mb_detect_n = -1;
@@ -135,6 +136,41 @@ static int mb_find(const char *s, size_t n) {
 static int utf8_index(void) { if (mb_utf8_idx < 0) mb_utf8_idx = mb_find("UTF-8", 5); return mb_utf8_idx; }
 static int ascii_index(void) { if (mb_ascii_idx < 0) mb_ascii_idx = mb_find("ASCII", 5); return mb_ascii_idx; }
 static int internal_enc(void) { return mb_internal >= 0 ? mb_internal : utf8_index(); }
+
+/* mbstring.language: the languages of libmbfl (name, short name, alias) and the detect order each starts with */
+static const struct { const char *name, *code, *alias, *detect; } MB_LANGS[] = {
+    {"uni", "uni", "universal", NULL}, {"neutral", "neutral", NULL, NULL},
+    {"Japanese", "ja", NULL, "ASCII,JIS,UTF-8,EUC-JP,SJIS"}, {"Korean", "ko", NULL, "ASCII,UTF-8,EUC-KR,UHC"},
+    {"Simplified Chinese", "zh-cn", NULL, "ASCII,UTF-8,EUC-CN,CP936,GB18030-2022"},
+    {"Traditional Chinese", "zh-tw", NULL, "ASCII,UTF-8,EUC-TW,BIG-5"},
+    {"Russian", "ru", NULL, "ASCII,UTF-8,KOI8-R,CP1251,CP866"}, {"Armenian", "hy", NULL, "ASCII,UTF-8,ArmSCII-8"},
+    {"Turkish", "tr", NULL, "ASCII,UTF-8,CP1254,ISO-8859-9"}, {"Ukrainian", "ua", NULL, "ASCII,UTF-8,KOI8-U"},
+    {"English", "en", NULL, NULL}, {"German", "de", "Deutsch", NULL},
+};
+static int mb_lang = 1; /* neutral */
+
+/* the default detect order of the language (also what "auto" stands for) */
+static int default_detect(int *out, int max) {
+    const char *d = MB_LANGS[mb_lang].detect;
+    if (!d) d = "ASCII,UTF-8";
+    int n = 0;
+    while (*d && n < max) {
+        const char *c = strchr(d, ',');
+        size_t l = c ? (size_t)(c - d) : strlen(d);
+        int x = mb_find(d, l);
+        if (x >= 0) out[n++] = x;
+        d += l + (c ? 1 : 0);
+    }
+    return n;
+}
+/* mbstring.strict_detection */
+static bool ini_strict(void) {
+    const char *v = phpn_ini_str("mbstring.strict_detection");
+    return v && (!strcasecmp(v, "1") || !strcasecmp(v, "on") || !strcasecmp(v, "yes") || !strcasecmp(v, "true") || atoi(v) != 0);
+}
+static void detect_populate(void) {
+    if (mb_detect_n < 0) mb_detect_n = default_detect(mb_detect_list, MB_N_NAMES);
+}
 
 static void enc_deprecation(int e, const char *fn) {
     (void)fn;
@@ -163,7 +199,7 @@ static int enc_arg(Value v, const char *fn, int argn, const char *pname) {
     mb_init();
     if (v.t == T_NULL || v.t == T_UNDEF) return internal_enc();
     v = S(v);
-    int e = mb_find(v.s->data, v.len);
+    int e = mb_find(v.s->data, strlen(v.s->data));
     if (e < 0) phpn_throwf(&cls_ValueError, "%s(): Argument #%d ($%s) must be a valid encoding, \"%s\" given", fn, argn, pname, v.s->data);
     enc_deprecation_named(e, fn, v);
     return e;
@@ -175,11 +211,11 @@ typedef struct { uint32_t *a; size_t n, cap; } Cps;
 typedef struct { char *d; size_t n, cap; } Buf;
 
 static void cps_push(Cps *c, uint32_t v) {
-    if (c->n == c->cap) { c->cap = c->cap ? c->cap * 2 : 64; c->a = realloc(c->a, c->cap * sizeof(uint32_t)); }
+    if (c->n == c->cap) { c->cap = c->cap ? c->cap * 2 : 64; PHPN_MEM_CHECK(c->cap * sizeof(uint32_t)); c->a = realloc(c->a, c->cap * sizeof(uint32_t)); }
     c->a[c->n++] = v;
 }
 static void buf_put(Buf *b, const void *s, size_t n) {
-    if (b->n + n > b->cap) { b->cap = (b->n + n) * 2 + 32; b->d = realloc(b->d, b->cap); }
+    if (b->n + n > b->cap) { b->cap = (b->n + n) * 2 + 32; PHPN_MEM_CHECK(b->cap); b->d = realloc(b->d, b->cap); }
     memcpy(b->d + b->n, s, n);
     b->n += n;
 }
@@ -1721,8 +1757,8 @@ static int parse_list(Value v, int *out, int max, const char *fn, int argn, cons
     FOREACH(names.a, e) {
         Value s = S(e->val);
         if (s.len == 4 && !strncasecmp(s.s->data, "auto", 4)) {
-            if (mb_detect_n < 0) { mb_detect_list[0] = ascii_index(); mb_detect_list[1] = utf8_index(); mb_detect_n = 2; }
-            for (int k = 0; k < mb_detect_n && n < max; k++) out[n++] = mb_detect_list[k];
+            int d[16], nd = default_detect(d, 16);
+            for (int k = 0; k < nd && n < max; k++) out[n++] = d[k];
             continue;
         }
         int x = mb_find(s.s->data, s.len);
@@ -1804,10 +1840,11 @@ PHPN_BUILTIN(mb_internal_encoding) {
     mb_init();
     if (!HAS(0)) return phpn_str_cstr(mb_names[internal_enc()].name);
     Value v = S(ARG(0));
-    int e = mb_find(v.s->data, v.len);
+    int e = mb_find(v.s->data, strlen(v.s->data));
     if (e < 0)
         phpn_throwf(&cls_ValueError, "mb_internal_encoding(): Argument #1 ($encoding) must be a valid encoding, \"%s\" given", v.s->data);
     mb_internal = e;
+    mb_internal_set = true;
     return phpn_bool(true);
 }
 
@@ -1862,7 +1899,7 @@ PHPN_BUILTIN(mb_encoding_aliases) {
 PHPN_BUILTIN(mb_preferred_mime_name) {
     (void)self_; (void)argc;
     Value v = S(ARG(0));
-    int e = mb_find(v.s->data, v.len);
+    int e = mb_find(v.s->data, strlen(v.s->data));
     if (e < 0) phpn_throwf(&cls_ValueError, "mb_preferred_mime_name(): Argument #1 ($encoding) must be a valid encoding, \"%s\" given", v.s->data);
     enc_deprecation_named(e, "mb_preferred_mime_name", v);
     if (!mb_names[e].mime) {
@@ -1877,7 +1914,7 @@ PHPN_BUILTIN(mb_preferred_mime_name) {
 PHPN_BUILTIN(mb_detect_order) {
     (void)self_;
     mb_init();
-    if (mb_detect_n < 0) { mb_detect_list[0] = ascii_index(); mb_detect_list[1] = utf8_index(); mb_detect_n = 2; }
+    detect_populate();
     if (!HAS(0)) {
         Value r = phpn_arr((uint32_t)mb_detect_n);
         for (int i = 0; i < mb_detect_n; i++) phpn_arr_push(r.a, phpn_str_cstr(mb_names[mb_detect_list[i]].name));
@@ -1895,7 +1932,7 @@ PHPN_BUILTIN(mb_convert_encoding) {
     (void)self_;
     mb_init();
     Value tov = S(ARG(0).t == T_ARRAY ? ARG(1) : ARG(1));
-    int to = mb_find(tov.s->data, tov.len);
+    int to = mb_find(tov.s->data, strlen(tov.s->data)); /* as PHP: the name ends at a NUL byte */
     if (to < 0) phpn_throwf(&cls_ValueError, "mb_convert_encoding(): Argument #2 ($to_encoding) must be a valid encoding, \"%s\" given", tov.s->data);
     enc_deprecation_named(to, "mb_convert_encoding", tov);
     int from[MB_N_NAMES * 2], nf;
@@ -1905,9 +1942,18 @@ PHPN_BUILTIN(mb_convert_encoding) {
         Value r = phpn_arr(ARG(0).a->count);
         FOREACH(ARG(0).a, e) {
             Value key = e->key, val = phpn_deref(e->val);
-            if (key.t == T_STRING) { Value a[3] = {key, ARG(1), HAS(2) ? ARG(2) : PHPN_NULL}; key = phpn_b_mb_convert_encoding(NULL, HAS(2) ? 3 : 2, a); }
+            if (key.t == T_STRING) {
+                Value a[3] = {key, ARG(1), HAS(2) ? ARG(2) : PHPN_NULL};
+                key = phpn_b_mb_convert_encoding(NULL, HAS(2) ? 3 : 2, a);
+                if (key.t != T_STRING) continue; /* detection failed (warned): the entry goes */
+            }
             if (val.t == T_OBJECT) { phpn_error(2, "mb_convert_encoding(): Object is not supported"); continue; }
-            if (val.t == T_STRING || val.t == T_ARRAY) { Value a[3] = {val, ARG(1), HAS(2) ? ARG(2) : PHPN_NULL}; val = phpn_b_mb_convert_encoding(NULL, HAS(2) ? 3 : 2, a); }
+            if (val.t == T_STRING || val.t == T_ARRAY) {
+                bool str = val.t == T_STRING;
+                Value a[3] = {val, ARG(1), HAS(2) ? ARG(2) : PHPN_NULL};
+                val = phpn_b_mb_convert_encoding(NULL, HAS(2) ? 3 : 2, a);
+                if (str && val.t != T_STRING) continue;
+            }
             else val = phpn_copy(val);
             phpn_arr_set(r.a, key, val);
         }
@@ -1916,7 +1962,7 @@ PHPN_BUILTIN(mb_convert_encoding) {
     Value s = S(ARG(0));
     int f = from[0];
     if (nf > 1) {
-        f = detect(s, from, nf, false, true);
+        f = detect(s, from, nf, ini_strict(), true);
         if (f < 0) { phpn_error(2, "mb_convert_encoding(): Unable to detect character encoding"); return FALSE_V; }
     }
     return convert_str(s, to, f);
@@ -1979,12 +2025,12 @@ PHPN_BUILTIN(mb_detect_encoding) {
     int l[MB_N_NAMES * 2], n;
     if (HAS(1)) n = parse_list(ARG(1), l, MB_N_NAMES * 2, "mb_detect_encoding", 2, "encodings", false);
     else {
-        if (mb_detect_n < 0) { mb_detect_list[0] = ascii_index(); mb_detect_list[1] = utf8_index(); mb_detect_n = 2; }
+        detect_populate();
         n = mb_detect_n;
         memcpy(l, mb_detect_list, sizeof(int) * (size_t)n);
     }
     if (n == 0) phpn_throwf(&cls_ValueError, "mb_detect_encoding(): Argument #2 ($encodings) must specify at least one encoding");
-    bool strict = argc > 2 && phpn_truthy(ARG(2));
+    bool strict = argc > 2 ? phpn_truthy(ARG(2)) : ini_strict();
     /* the order counts, unless the list is mb_list_encodings()'s */
     bool order = !(HAS(1) && ARG(1).t == T_ARRAY && n == MB_N_NAMES);
     int r = n == 1 && mb_kinds[l[0]].kind == K_UTF8 && l[0] == utf8_index() && check_str(s, l[0]) ? l[0] : detect(s, l, n, strict, order);
@@ -2775,9 +2821,111 @@ PHPN_BUILTIN(__mb_detect) {
     int l[MB_N_NAMES * 2];
     int n = parse_list(ARG(1), l, MB_N_NAMES * 2, "mb_convert_variables", 2, "from_encoding", false);
     int r = detect(S(ARG(0)), l, n, phpn_truthy(ARG(2)), true);
-    if (r < 0) r = detect(S(ARG(0)), l, n, false, true);
+    if (r < 0 && !ini_strict()) r = detect(S(ARG(0)), l, n, false, true);
     return r < 0 ? FALSE_V : phpn_str_cstr(mb_names[r].name);
 }
+/* ---------------------------------------------------------------- ini settings */
+
+/* __mb_lang(): mb_language() — the language of mbstring.language (lib/mbstring.php) */
+PHPN_BUILTIN(__mb_lang) { (void)self_; (void)argc; (void)argv; return phpn_str_cstr(MB_LANGS[mb_lang].name); }
+
+static void ini_internal_set(const char *v) {
+    int e = v[0] ? mb_find(v, strlen(v)) : -1;
+    if (e < 0) {
+        char m[300];
+        snprintf(m, sizeof m, "ini_set(): Unknown encoding \"%s\" in ini setting", v);
+        phpn_error(2, m);
+        e = utf8_index();
+    }
+    mb_internal = e;
+}
+/* PHP's php_get_internal_encoding(): internal_encoding, else default_charset, else UTF-8 */
+static const char *ini_internal_encoding(void) {
+    const char *v = phpn_ini_str("internal_encoding");
+    if (!v || !v[0]) v = phpn_ini_str("default_charset");
+    return v && v[0] ? v : "UTF-8";
+}
+
+/* ini_set() of an mbstring setting or of one mbstring follows (runtime/ob.c), the new value already stored: false
+ * if it is refused (ini_set() then puts the old value back) */
+bool phpn_mb_ini_set(const char *name, const char *v, size_t len) {
+    mb_init();
+    char m[400];
+    if (!strcmp(name, "internal_encoding") || !strcmp(name, "default_charset") || !strcmp(name, "input_encoding")
+        || !strcmp(name, "output_encoding")) {
+        if (!mb_internal_set) ini_internal_set(ini_internal_encoding());
+        return true;
+    }
+    if (!strcmp(name, "mbstring.internal_encoding")) {
+        phpn_error(8192, "ini_set(): Use of mbstring.internal_encoding is deprecated");
+        mb_internal_set = len > 0;
+        ini_internal_set(len ? v : ini_internal_encoding());
+        return true;
+    }
+    if (!strcmp(name, "mbstring.http_input") || !strcmp(name, "mbstring.http_output")) {
+        snprintf(m, sizeof m, "ini_set(): Use of %s is deprecated", name);
+        phpn_error(8192, m);
+        if (!len || (len == 4 && !memcmp(v, "pass", 4))) return true;
+        if (!strcmp(name, "mbstring.http_output")) return mb_find(v, len) >= 0;
+        /* http_input: an encoding list, as detect_order */
+    } else if (!strcmp(name, "mbstring.language")) {
+        for (size_t i = 0; i < sizeof MB_LANGS / sizeof *MB_LANGS; i++)
+            if (!strcasecmp(v, MB_LANGS[i].name) || !strcasecmp(v, MB_LANGS[i].code) || (MB_LANGS[i].alias && !strcasecmp(v, MB_LANGS[i].alias))) {
+                mb_lang = (int)i;
+                return true;
+            }
+        mb_lang = 1;
+        return false;
+    } else if (!strcmp(name, "mbstring.substitute_character")) {
+        if (!strcasecmp(v, "none")) mb_subst_mode = 0;
+        else if (!strcasecmp(v, "long")) mb_subst_mode = 2;
+        else if (!strcasecmp(v, "entity")) mb_subst_mode = 3;
+        else {
+            mb_subst_mode = 1;
+            if (len) {
+                char *end;
+                long c = strtol(v, &end, 0);
+                if (!*end) mb_subst_char = (uint32_t)(int)c;
+            }
+        }
+        return true;
+    } else if (strcmp(name, "mbstring.detect_order") != 0) {
+        return true;
+    }
+    /* mbstring.detect_order (and mbstring.http_input): a list of encodings, "auto" the language's */
+    const char *p = v, *end = v + len;
+    if (len > 2 && v[0] == '"' && v[len - 1] == '"') { p++; end--; }
+    if (p == end) return false;
+    int l[MB_N_NAMES * 2], n = 0;
+    while (1) {
+        const char *c = memchr(p, ',', (size_t)(end - p)), *q = c ? c : end;
+        while (p < q && (*p == ' ' || *p == '\t')) p++;
+        const char *r = q;
+        while (r > p && (r[-1] == ' ' || r[-1] == '\t')) r--;
+        size_t nl = (size_t)(r - p);
+        if (nl == 4 && !strncasecmp(p, "auto", 4)) {
+            n += default_detect(l + n, MB_N_NAMES * 2 - n);
+        } else {
+            int x = mb_find(p, nl);
+            if (x < 0) {
+                snprintf(m, sizeof m, "ini_set(): INI setting contains invalid encoding \"%.*s\"", (int)strnlen(p, nl), p);
+                phpn_error(2, m);
+                return false;
+            }
+            if (n < MB_N_NAMES * 2) l[n++] = x;
+        }
+        if (!c) break;
+        p = c + 1;
+    }
+    if (n == 0) return false;
+    if (!strcmp(name, "mbstring.detect_order")) {
+        if (n > MB_N_NAMES) n = MB_N_NAMES;
+        memcpy(mb_detect_list, l, sizeof(int) * (size_t)n);
+        mb_detect_n = n;
+    }
+    return true;
+}
+
 /* __mb_illegal(): mb_get_info('illegal_chars') */
 PHPN_BUILTIN(__mb_illegal) { (void)self_; (void)argc; (void)argv; return phpn_int(mb_illegal_chars); }
 /* __mb_width(cp) */

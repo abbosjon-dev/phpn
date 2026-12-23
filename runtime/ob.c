@@ -390,7 +390,8 @@ PHPN_BUILTIN(error_reporting) {
 
 /* ===================== ini_get / ini_set (a few settings) ===================== */
 
-static struct { const char *name; char value[256]; char def[24]; } INI[] = {
+/* def: the starting value; value: what ini_set() put there (malloc'd), NULL while it is the starting value */
+static struct { const char *name; const char *def; char *value; } INI[] = {
     {"display_errors", "1"}, {"error_reporting", "30719"}, {"date.timezone", "UTC"}, {"precision", "14"},
     {"serialize_precision", "-1"}, {"memory_limit", "-1"}, {"max_execution_time", "0"}, {"default_charset", "UTF-8"},
     {"output_buffering", "0"}, {"implicit_flush", "1"}, {"zend.assertions", "-1"}, {"log_errors", "0"},
@@ -401,6 +402,11 @@ static struct { const char *name; char value[256]; char def[24]; } INI[] = {
     {"zend.exception_ignore_args", "1"}, {"zend.exception_string_param_max_len", "0"}, {"assert.exception", "1"},
     {"assert.warning", "1"}, {"assert.bail", "0"}, {"assert.callback", ""}, {"fiber.stack_size", ""},
     {"include_path", ".:/usr/share/php"},
+    {"internal_encoding", ""}, {"input_encoding", ""}, {"output_encoding", ""}, {"mbstring.internal_encoding", ""},
+    {"mbstring.substitute_character", ""}, {"mbstring.detect_order", ""}, {"mbstring.http_input", ""},
+    {"mbstring.http_output", ""}, {"mbstring.strict_detection", "0"}, {"mbstring.encoding_translation", "0"},
+    {"mbstring.http_output_conv_mimetypes", "^(text/|application/xhtml\\+xml)"}, {"mbstring.regex_stack_limit", "100000"},
+    {"mbstring.regex_retry_limit", "1000000"},
 };
 
 /* "8M", "512K", "1G" or bytes, as PHP reads a size setting */
@@ -416,9 +422,18 @@ static size_t ini_bytes(const char *v) {
     return n > 0 ? (size_t)n : 0;
 }
 
+static const char *ini_val(size_t i) { return INI[i].value ? INI[i].value : INI[i].def; }
+static void ini_store(size_t i, const char *s, size_t n) {
+    char *p = realloc(INI[i].value, n + 1);
+    if (!p) return;
+    memcpy(p, s, n);
+    p[n] = 0;
+    INI[i].value = p;
+}
+
 /* the settings phpn's runtime reads: the C variables behind them */
 static void ini_apply(int i) {
-    const char *name = INI[i].name, *val = INI[i].value;
+    const char *name = INI[i].name, *val = ini_val((size_t)i);
     bool on = !(val[0] == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0 || strcasecmp(val, "false") == 0
                 || strcasecmp(val, "no") == 0 || strcasecmp(val, "none") == 0);
     if (strcmp(name, "display_errors") == 0) display_errors = on;
@@ -435,13 +450,22 @@ static void ini_init(void) {
     if (done) return;
     done = true;
     for (size_t i = 0; i < sizeof INI / sizeof *INI; i++) {
-        if (strcmp(INI[i].name, "zend.exception_ignore_args") == 0) strcpy(INI[i].value, phpn_exception_ignore_args ? "1" : "0");
-        else if (strcmp(INI[i].name, "zend.exception_string_param_max_len") == 0) snprintf(INI[i].value, sizeof INI[i].value, "%d", phpn_exception_string_param_max_len);
-        else if (strcmp(INI[i].name, "zend.assertions") == 0) snprintf(INI[i].value, sizeof INI[i].value, "%d", phpn_assertions);
-        else if (strcmp(INI[i].name, "fiber.stack_size") == 0 && phpn_fiber_stack_size)
-            snprintf(INI[i].value, sizeof INI[i].value, "%zu", phpn_fiber_stack_size);
-        snprintf(INI[i].def, sizeof INI[i].def, "%s", INI[i].value);
+        char b[32];
+        b[0] = 0;
+        if (strcmp(INI[i].name, "zend.exception_ignore_args") == 0) strcpy(b, phpn_exception_ignore_args ? "1" : "0");
+        else if (strcmp(INI[i].name, "zend.exception_string_param_max_len") == 0) snprintf(b, sizeof b, "%d", phpn_exception_string_param_max_len);
+        else if (strcmp(INI[i].name, "zend.assertions") == 0) snprintf(b, sizeof b, "%d", phpn_assertions);
+        else if (strcmp(INI[i].name, "fiber.stack_size") == 0 && phpn_fiber_stack_size) snprintf(b, sizeof b, "%zu", phpn_fiber_stack_size);
+        if (b[0]) { char *d = strdup(b); if (d) INI[i].def = d; }
     }
+}
+
+/* the current value of a setting of the table (NULL if it has none) */
+const char *phpn_ini_str(const char *name) {
+    ini_init();
+    for (size_t i = 0; i < sizeof INI / sizeof *INI; i++)
+        if (strcmp(INI[i].name, name) == 0) return ini_val(i);
+    return NULL;
 }
 
 static int ini_find(Value n) {
@@ -463,7 +487,7 @@ PHPN_BUILTIN(ini_get) {
         snprintf(b, sizeof b, "%lld", (long long)phpn_error_level);
         return phpn_str_cstr(b);
     }
-    return phpn_str_cstr(INI[i].value);
+    return phpn_str_cstr(ini_val((size_t)i));
 }
 PHPN_BUILTIN(ini_set) {
     (void)self_; (void)argc;
@@ -482,7 +506,28 @@ PHPN_BUILTIN(ini_set) {
             return FALSE_V;
         }
     }
-    snprintf(INI[i].value, sizeof INI[i].value, "%.*s", (int)v.len, v.s->data);
+    if (strcmp(name, "memory_limit") == 0) {
+        char nb[64];
+        snprintf(nb, sizeof nb, "%.*s", (int)(v.len < 63 ? v.len : 63), v.s->data);
+        double d = strtod(nb, NULL);
+        size_t lim = d < 0 ? SIZE_MAX : ini_bytes(nb);
+        if (!phpn_gc_set_limit(lim)) {
+            phpn_warn("Failed to set memory limit to %zu bytes (Current memory usage is %zu bytes)", lim, phpn_gc_live());
+            return FALSE_V;
+        }
+    }
+    if (strcmp(name, "mbstring.encoding_translation") == 0) return FALSE_V; /* PHP_INI_SYSTEM | PHP_INI_PERDIR */
+    char *prev = INI[i].value;
+    INI[i].value = NULL;
+    ini_store((size_t)i, v.s->data, v.len);
+    if ((strncmp(name, "mbstring.", 9) == 0 || strcmp(name, "internal_encoding") == 0 || strcmp(name, "input_encoding") == 0
+         || strcmp(name, "output_encoding") == 0 || strcmp(name, "default_charset") == 0)
+        && !phpn_mb_ini_set(name, v.s->data, v.len)) {
+        free(INI[i].value);
+        INI[i].value = prev; /* refused: the old value stays */
+        return FALSE_V;
+    }
+    free(prev);
     ini_apply(i);
     if (strcmp(name, "error_reporting") == 0) {
         phpn_error_level = phpn_to_int(v);
@@ -495,7 +540,7 @@ PHPN_BUILTIN(ini_set) {
 static bool ini_on(const char *name) {
     for (size_t i = 0; i < sizeof INI / sizeof *INI; i++)
         if (strcmp(INI[i].name, name) == 0) {
-            const char *v = INI[i].value;
+            const char *v = ini_val(i);
             return !(v[0] == 0 || strcmp(v, "0") == 0 || strcasecmp(v, "off") == 0 || strcasecmp(v, "false") == 0);
         }
     return false;
@@ -527,7 +572,8 @@ PHPN_BUILTIN(ini_restore) {
     (void)self_; (void)argc;
     int i = ini_find(S(ARG(0)));
     if (i >= 0 && strcmp(INI[i].name, "error_reporting") != 0 && strcmp(INI[i].name, "date.timezone") != 0) {
-        snprintf(INI[i].value, sizeof INI[i].value, "%s", INI[i].def);
+        free(INI[i].value);
+        INI[i].value = NULL;
         ini_apply(i);
     }
     return PHPN_NULL;
