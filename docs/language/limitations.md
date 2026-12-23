@@ -75,7 +75,7 @@ Found by sweeping the repository and a list of about 500 common functions; every
 | `nl_langinfo`, `money_format`, `setlocale`-dependent formatting | use `date()` / `number_format()`; `strftime`/`gmstrftime` always use the C locale |
 | `proc_open`, `proc_close`, `proc_get_status`, `proc_terminate` | use `exec`, `shell_exec`, `popen` or `pcntl_fork` |
 | `metaphone` | not implemented |
-| `opcache_*` | no php.ini; `ini_get`/`ini_set` know a small table (`display_errors`, `error_reporting`, `date.timezone`, `precision`, `memory_limit`, ...) and return `false` for other names |
+| `opcache_*` | no php.ini; `ini_get`/`ini_set` know a small table (`display_errors`, `error_reporting`, `date.timezone`, `precision`, `memory_limit`, the mbstring settings, ...) and return `false` for other names; `memory_limit` is checked against the heap after a collection: garbage does not count, but a block a stale pointer on the stack keeps alive does |
 | `each` | not implemented |
 | `spl_autoload_register` | classes the program declares are resolved at compile time, so loaders run only for names that are unknown at run time (`new $name`, `class_exists()`, `spl_autoload_call()`, eval'd code, or a static reference to a class the program does not declare, which the loader must `eval()` or `class_alias()`); `spl_autoload()` itself loads no files |
 | `class_alias` | constant arguments are resolved at compile time; the warning for a name that is already declared does not include the previous declaration's file and line |

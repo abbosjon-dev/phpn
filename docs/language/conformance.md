@@ -174,13 +174,29 @@ Program size: hello world is unchanged (350,344 bytes); a program that calls `mb
 1,071,272 to 1,058,984 bytes (EUC-TW's table left the core tables; the rare code point table, about 5 KB, joined
 them). Naming an encoding adds about 16 KB for GB18030, 49 KB for EUC-TW and 25 KB for the JIS X 0213 family.
 
+A fourth mbstring round added `memory_limit` and the mbstring ini settings. `ini_set('memory_limit', ...)` sets a
+limit the collector checks where the heap takes new memory (the allocation slow path, a large block that grows, and
+mbstring's scratch buffers); past it a full collection runs first, and what is still over the limit ends the
+program with PHP's "Allowed memory size of N bytes exhausted (tried to allocate M bytes)". A program without a limit
+pays one comparison on the slow path. `internal_encoding`, `input_encoding`, `output_encoding`,
+`mbstring.internal_encoding`, `mbstring.language` (with its default detect order), `mbstring.substitute_character`,
+`mbstring.detect_order` and `mbstring.strict_detection` follow PHP's handlers (warnings, deprecations, refusals), and
+`tools/phpt.php` now applies them and `memory_limit` from a test's `--INI--`. `mb_ereg_replace` / `mb_split` match in
+one pass when no match is empty (the subject's UTF-8 was checked again for every match). The whole directory went
+from 88.5% (285 pass, 37 fail, 131 skipped) to 96.1% (369 pass, 15 fail, 69 skipped). Outside mbstring, of the 177
+tests in `Zend/tests`, `ext/standard`, `ext/json`, `ext/pcre`, `ext/spl`, `ext/date` and `tests` that set
+`memory_limit`, 85 went from fail to pass (the `oom_*` tests, `wordwrap_memory_limit_*`, fibers out of memory) and
+one passing test now fails (`ext/standard/tests/streams/bug78902.phpt`: a read filter takes the rest of the stream in
+one piece, which is over its 2 MB limit). Hello world got 9 KB smaller: the ini table keeps its values on the heap.
+
 The remaining mbstring failures are mostly:
 
-- the `oom_*` tests (phpn has no `memory_limit`; 19 tests) and the Oniguruma stack and retry limits (3 tests);
 - references: `mb_convert_variables` / `mb_convert_encoding` on arrays that hold references or contain themselves
   (`bug26639`, `bug81011`, `gh16261`, `mb_check_encoding_array`, `mb_convert_encoding_array2`, `gh20836`);
-- ini handling (`mbstring.internal_encoding` deprecation, invalid encodings in `ini_set`), named arguments to
-  `mb_trim`, Oniguruma error messages and patterns PCRE rejects (`bug72710`, `bug78559`);
+- Oniguruma: the stack and retry limits (`mbregex_stack_limit*`, `retry_limit`), error messages and patterns PCRE
+  rejects (`bug72710`, `bug78559`);
+- `oom_buf_growth` (it sizes its padding from `memory_get_usage()`, which counts garbage phpn has not collected yet),
+  `bug54494` (`header()`);
 - `mb_strcut` on invalid input in a stateful encoding where PHP keeps a stray escape or NUL.
 
 `iso8859_encodings.phpt` ran past the 10 s timeout on the loaded machine of the full run; it passes when run alone.
