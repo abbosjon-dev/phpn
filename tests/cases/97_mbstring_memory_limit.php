@@ -29,12 +29,12 @@ function big(): int
 }
 echo big(), "\n";
 
-var_dump(ini_set('memory_limit', '32M'));
+var_dump(ini_set('memory_limit', '256M'));
 register_shutdown_function(function () {
     echo "shutdown\n";
 });
 $a = [];
-for ($i = 0; $i < 100; $i++) {
+for ($i = 0; $i < 400; $i++) {
     $a[] = str_repeat('a', 1 << 20);
 }
 echo "not reached\n";
