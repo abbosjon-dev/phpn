@@ -393,6 +393,7 @@ Value *phpn_static_prop_w(PClass *cls, const char *name, PClass *scope, bool dir
 void phpn_user_deprecated(const char *msg);
 const char *phpn_attr_message(const char *what, const char *attr, Value msg, Value since, bool strict);
 void phpn_user_nodiscard(const char *msg);
+void phpn_user_nodiscard_v(const char *base, Value msg, bool strict);
 Value phpn_obj_to_str(Value v);
 Value phpn_class_name(PClass *c);
 

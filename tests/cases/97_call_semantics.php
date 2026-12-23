@@ -110,3 +110,13 @@ class ThrowsOnString { public function __toString(): string { throw new Exceptio
 $keepInt = 42;
 try { $keepInt .= new ThrowsOnString; } catch (Exception $e) { echo $e->getMessage(), "\n"; }
 var_dump($keepInt);
+
+// #[\NoDiscard] with a message that is not a literal string
+const DISCARD_HINT = 'check it';
+#[\NoDiscard(DISCARD_HINT)]
+function mustUse(): int { return 1; }
+#[\NoDiscard(1234)]
+function mustUseInt(): int { return 2; }
+mustUse();
+mustUseInt();
+(void)mustUse();

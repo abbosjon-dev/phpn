@@ -1768,6 +1768,14 @@ const char *phpn_attr_message(const char *what, const char *attr, Value msg, Val
     return buf;
 }
 void phpn_user_nodiscard(const char *msg) { phpn_error(512, msg); }
+/* the #[\NoDiscard($message)] warning when $message is not a literal string: checked as the constructor checks it */
+void phpn_user_nodiscard_v(const char *base, Value msg, bool strict) {
+    static char buf[2048];
+    msg = attr_str_arg(msg, "NoDiscard", 1, "message", strict);
+    if (msg.t == T_STRING && msg.len) snprintf(buf, sizeof buf, "%s, %.*s", base, (int)msg.len, msg.s->data);
+    else snprintf(buf, sizeof buf, "%s", base);
+    phpn_error(512, buf);
+}
 
 Value phpn_class_const(PClass *cls, const char *name) {
     for (int i = 0; i < cls->n_consts; i++)

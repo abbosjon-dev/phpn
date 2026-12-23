@@ -1032,8 +1032,8 @@ final class CodeGen
             . ($msg !== null && $msg !== '' ? ", $msg" : '');
     }
 
-    /** the #[\NoDiscard] warning for a call whose result a statement throws away (null: none) */
-    private function noDiscardMsg(A\Expr $e): ?string
+    /** the #[\NoDiscard] warning for a call whose result a statement throws away (null: none; [C statement]: built at run time) */
+    private function noDiscardMsg(A\Expr $e): string|array|null
     {
         $attrs = null;
         if ($e instanceof A\Call && is_string($e->name)) {
@@ -1059,9 +1059,16 @@ final class CodeGen
         if (!isset($attrs['nodiscard'])) {
             return null;
         }
+        $base = "The return value of $what should either be used or intentionally ignored by casting it as (void)";
+        foreach ($attrs['nodiscard'] as $i => $a) {
+            if (($a->name === 'message' || ($a->name === null && $i === 0)) && !$a->value instanceof A\StrLit && !$a->value instanceof A\NullLit) {
+                // not a literal string: checked and converted when the warning is raised
+                $strict = isset($this->strictFiles[$a->fileIdx]) ? 'true' : 'false';
+                return ['phpn_user_nodiscard_v(' . $this->cStr($base) . ', ' . $this->expr($a->value) . ", $strict);"];
+            }
+        }
         $msg = self::attrArg($attrs['nodiscard'], 'message', 0);
-        return "The return value of $what should either be used or intentionally ignored by casting it as (void)"
-            . ($msg !== null && $msg !== '' ? ", $msg" : '');
+        return $base . ($msg !== null && $msg !== '' ? ", $msg" : '');
     }
 
     /** @var array<string, string> "<node id>:<name>" of a const statement that declares a constant again => user|builtin */
@@ -2341,7 +2348,7 @@ final class CodeGen
                 return;
             case $s instanceof A\ExprStmt:
                 if (!$s->voidCast && ($w = $this->noDiscardMsg($s->expr)) !== null) {
-                    $this->emit('phpn_user_nodiscard(' . $this->cStr($w) . ');');
+                    $this->emit(is_array($w) ? $w[0] : 'phpn_user_nodiscard(' . $this->cStr($w) . ');');
                 }
                 $this->emit($this->exprStmt($s->expr) . ';');
                 return;
