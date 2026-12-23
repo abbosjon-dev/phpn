@@ -120,3 +120,16 @@ function mustUseInt(): int { return 2; }
 mustUse();
 mustUseInt();
 (void)mustUse();
+
+// a static property read or written as an instance one: a notice, unless __get / __set answer
+class StaticWithMagic {
+    public static $bar = [];
+    public function __set($n, $v) { self::$bar[] = $v; }
+    public function __get($n) { return self::$bar[count(self::$bar) - 1]; }
+}
+class StaticPlain { public static $bar = 1; }
+$swm = new StaticWithMagic;
+$swm->bar = 5;
+var_dump($swm->bar, count(StaticWithMagic::$bar));
+$sp = new StaticPlain;
+var_dump($sp->bar ?? 'none');

@@ -786,7 +786,7 @@ static Value prop_get(Value obj, const char *name, uint32_t len, PPropCache *cac
         }
         return phpn_pval(v);
     }
-    if (!quiet && o->cls->n_statics) static_as_instance(o->cls, name, len);
+    if (!quiet && o->cls->n_statics && !phpn_find_method(o->cls, "__get", 5)) static_as_instance(o->cls, name, len); /* (silent with __get, as in PHP) */
     if (o->dyn) {
         Value *v = phpn_arr_lookup_cstr(o->dyn, name, len);
         if (v) return *v;
@@ -1034,7 +1034,7 @@ Value phpn_prop_assign_slow(Value obj, const char *name, uint32_t len, PPropCach
         } else if (!cached) {
             /* not declared (or not accessible): __set, unless it is a dynamic property that exists */
             PObj *o = obj.o;
-            if (o->cls->n_statics) static_as_instance(o->cls, name, len);
+            if (o->cls->n_statics && !phpn_find_method(o->cls, "__set", 5)) static_as_instance(o->cls, name, len);
             bool dyn_exists = slot == -1 && o->dyn && phpn_arr_lookup_cstr(o->dyn, name, len);
             if (!dyn_exists && call_magic(o, "__set", 1, name, len, 2, &v, NULL)) return v;
         }
