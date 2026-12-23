@@ -71,7 +71,7 @@ static const uint32_t size_classes[] = {16,  32,  48,  64,  80,  96,  112, 128, 
 typedef struct Page {
     char *base;
     uint32_t size, nblocks, nfree;
-    uint8_t kind;      /* K_SCAN, K_ATOMIC or K_ENTRIES */
+    uint8_t kind;      /* K_SCAN, K_ATOMIC, K_ENTRIES or K_SARR */
     uint32_t inv;      /* ceil(2^32 / size): offset / size as a multiply (exact for offsets < 64 KB) */
     uint32_t cursor;   /* word (64 bits) where the free-block search starts */
     uint32_t nwords;
@@ -130,7 +130,10 @@ static Page **page_l1[L1_SIZE];
 #endif
 static Page **all_pages; /* every page, for sweep */
 static size_t n_pages, cap_pages;
-enum { K_SCAN, K_ATOMIC, K_ENTRIES, N_KINDS }; /* block contents: scanned word by word / no pointers / PEntry[] */
+/* block contents: scanned word by word / no pointers / PEntry[] / a small array (phpn_arr_new(): the header, scanned
+ * word by word, then PHPN_ARR_SMALL entries, scanned as such, then the index, not scanned). The marking is the only
+ * place where K_SARR differs from K_SCAN: elsewhere scanning the block word by word is merely conservative. */
+enum { K_SCAN, K_ATOMIC, K_ENTRIES, K_SARR, N_KINDS };
 static Page *avail[N_CLASSES][N_KINDS];
 /* generational mode: the pages that blocks were allocated from since the last collection (only they can hold young
  * blocks, so a minor collection sweeps only them) */
@@ -216,7 +219,10 @@ static inline Page *page_find(uintptr_t a) {
 #define CHUNK_PAGES 32
 static char *chunk_next[2], *chunk_end[2];
 static bool chunk_huge;      /* PHPN_GC_HUGE is not 0 (and the OS has them): atomic chunks are huge pages */
-static bool chunk_huge_scan; /* ... and the scanned ones too: nothing write-protects them */
+/* ... and the scanned ones too, except in the incremental modes. The generational ones write-protect them as well,
+ * which splits a huge page into small ones (the kernel keeps them mapped), but the program first touches each 2 MB
+ * in one page fault instead of 512 (json.php: 3700 page faults instead of 11000) */
+static bool chunk_huge_scan;
 
 static char *page_memory(int atomic) {
     if (chunk_next[atomic] == chunk_end[atomic]) {
@@ -301,6 +307,8 @@ static GC_UNUSED bool gen_adapt = true; /* PHPN_GC_ADAPT=0: minor collections ev
 /* the default mode ("auto"): stop-the-world, generational while minor collections pay off (see gen_auto_enter()) */
 static GC_UNUSED bool gen_auto;
 static GC_UNUSED bool auto_blocked; /* the minor collections did not pay off: see gen_auto_enter() */
+static GC_UNUSED unsigned auto_wait, auto_strikes, auto_majors; /* see gen_auto_leave() */
+static GC_UNUSED size_t n_auto_promo;
 static GC_UNUSED size_t n_auto_on, n_auto_off, auto_fulls;
 /* see promote_young(): the nurseries promoted whole before the next minor collection, how many to promote after the
  * next one that keeps most of its nursery, and how many were */
@@ -498,6 +506,7 @@ void *phpn_alloc(size_t n) { return gc_alloc(n, K_SCAN); }
 void *phpn_alloc_atomic(size_t n) { return gc_alloc(n, K_ATOMIC); }
 /* PEntry tables: the GC reads only the key/value payloads whose type can hold a pointer */
 void *phpn_alloc_entries(size_t n) { return gc_alloc(n, K_ENTRIES); }
+void *phpn_alloc_small_arr(size_t n) { return gc_alloc(n, K_SARR); }
 /* strings end with a NUL byte that is not part of the data, so a pointer just past the data is still inside the
  * block: no SLACK needed */
 void *phpn_alloc_string(size_t n) { return gc_alloc_x(n, K_ATOMIC); }
@@ -651,6 +660,18 @@ static inline void push_range(MStack *ms, char *p, size_t n) {
     ms->s[ms->n++] = (Range){p, n};
 }
 
+/* a small block of a page of this kind, to be scanned. A small array's entries are scanned as entries (only typed
+ * payloads: the type words, hashes and integers in them are no pointers to look up; json.php spent 3% of its time
+ * in large_find() on such words), its index not at all; its header word by word (e and idx point to blocks of their own once it outgrew its block) */
+static inline void push_block(MStack *ms, char *p, size_t size, int kind) {
+    if (kind == K_SARR) {
+        push_range(ms, p, sizeof(PArr));
+        push_range(ms, p + sizeof(PArr), (PHPN_ARR_SMALL * sizeof(PEntry)) | ENTRIES_FLAG);
+        return;
+    }
+    push_range(ms, p, kind == K_ENTRIES ? size | ENTRIES_FLAG : size);
+}
+
 /* w — a possible pointer: mark it if it is one of our blocks. par: other threads mark at the same time, so the
  * mark bit is set with an atomic read-modify-write and only the thread that set it scans the block */
 NO_ASAN static inline __attribute__((always_inline)) void mark_word_x(MStack *ms, uintptr_t w, bool par) {
@@ -669,7 +690,7 @@ NO_ASAN static inline __attribute__((always_inline)) void mark_word_x(MStack *ms
             if (*mw & bit) return;
             *mw |= bit;
         }
-        if (pg->kind != K_ATOMIC) push_range(ms, pg->base + idx * pg->size, pg->kind == K_ENTRIES ? pg->size | ENTRIES_FLAG : pg->size);
+        if (pg->kind != K_ATOMIC) push_block(ms, pg->base + idx * pg->size, pg->size, pg->kind);
         return;
     }
     Large *l = large_find(w);
@@ -1560,7 +1581,7 @@ static bool known_class(PClass *c) {
 }
 /* what PHP's cycle collector counts: objects and arrays (not an object's table of dynamic properties) */
 NO_ASAN static int gc_node_type(char *p, size_t n, int kind) {
-    if (kind != K_SCAN || n < sizeof(PObj)) return 0;
+    if ((kind != K_SCAN && kind != K_SARR) || n < sizeof(PObj)) return 0;
     if (known_class(*(PClass **)p)) return 1;
     if (n >= sizeof(PArr)) {
         PArr *a = (PArr *)p;
@@ -1810,14 +1831,33 @@ static void protect_pass(bool reset);
 static void gen_switch(bool on);
 static bool ensure_handler(void);
 static bool gen_auto_enter(size_t window) {
-    if (stress_every) return ++auto_fulls % 2 == 0; /* PHPN_GC_STRESS: every other full collection, to test both ways */
+    /* PHPN_GC_STRESS: every other full collection, to test both ways (the fault handler is needed all the same) */
+    if (stress_every) return ++auto_fulls % 2 == 0 && ensure_handler() && inc_ok;
     if (live_bytes < auto_min_live) return false;
     if (auto_blocked) {
         double survived = live_bytes > last_live && window ? (double)(live_bytes - last_live) / (double)window : 0;
         if (survived > AUTO_RETRY_SURVIVAL) return false;
         auto_blocked = false;
     }
+    if (auto_wait) { auto_wait--; return false; }
     return ensure_handler() && inc_ok;
+}
+/* at a major collection in the default mode: most of what the old generation grew by since the last major one died
+ * (the program's data lives longer than a nursery but not for good: the minor collections promote it, and only the
+ * major ones free it). The minor collections and the write protection then cost without paying off: back to
+ * stop-the-world, and generational again only after 4, 16, then 64 full collections (each try costs about as much as
+ * the full collections it replaces). json_decode() of a big document in a loop: each decoded tree outlives the
+ * nursery and dies at the next round */
+#define AUTO_WAIT_MAX 3
+static bool gen_auto_leave(size_t heap_before) {
+    if (stress_every) return ++auto_majors % 3 == 0; /* PHPN_GC_STRESS: this way back too */
+    if (heap_before <= major_base) return false;
+    size_t grown = heap_before - major_base, freed = heap_before > live_bytes ? heap_before - live_bytes : 0;
+    if (freed * 2 <= grown) return false;
+    auto_strikes = auto_strikes < AUTO_WAIT_MAX ? auto_strikes + 1 : AUTO_WAIT_MAX;
+    auto_wait = 1u << (2 * auto_strikes);
+    n_auto_promo++;
+    return true;
 }
 #endif
 
@@ -1840,6 +1880,8 @@ static void finish_collection(double t0, int kind) {
     size_t window = since_gc; /* allocated since the last collection */
     /* the default mode keeps the marks in case the old generation starts here */
     bool may_enter = gen_auto && !gen_mode && inc_ok;
+    GC_UNUSED bool auto_major = gen_auto && gen_on() && kind == P_FULL;
+    GC_UNUSED size_t heap_before = live_bytes;
     phpn_gc_freed_last = sweep(gen_on() || may_enter);
     if (n_zombie) zombie_prune();
     inc_active = false;
@@ -1852,6 +1894,8 @@ static void finish_collection(double t0, int kind) {
     if (may_enter) {
         if (gen_auto_enter(window)) gen_switch(true);
         else clear_marks();
+    } else if (auto_major && gen_auto_leave(heap_before)) {
+        gen_switch(false);
     }
     /* an incremental collection starts earlier, so that with what is allocated while it runs the heap peaks about
      * where a stop-the-world collection would have been */
@@ -2062,7 +2106,7 @@ NO_ASAN static size_t push_marked(Page *pg, unsigned mask) {
             if (i1 < wend) bits &= ~(~0ULL << (i1 & 63));
             for (; bits; bits &= bits - 1) {
                 size_t k = (w << 6) + (size_t)__builtin_ctzll(bits);
-                push_range(&main_ms, pg->base + k * pg->size, pg->kind == K_ENTRIES ? pg->size | ENTRIES_FLAG : pg->size);
+                push_block(&main_ms, pg->base + k * pg->size, pg->size, pg->kind);
                 bytes += pg->size;
             }
             i = wend;
@@ -2350,7 +2394,6 @@ static void gen_switch(bool on) {
     gen_mode = on;
     sparse_first = on && !(e && *e == '0');
     large_align = on;
-    chunk_huge_scan = chunk_huge && !on;
     minors_off = false;
     slow_minors = 0;
     bulk_left = bulk_k = 0;
@@ -2558,7 +2601,7 @@ static void gc_config(void) {
 #if defined(MAP_LARGE) && defined(MADV_HUGEPAGE)
     e = getenv("PHPN_GC_HUGE"); /* 0: no huge pages for the heap chunks */
     chunk_huge = !(e && *e == '0');
-    chunk_huge_scan = chunk_huge && !inc_mode && !gen_mode;
+    chunk_huge_scan = chunk_huge && !inc_mode;
 #endif
 #endif
 }
@@ -4161,8 +4204,9 @@ __attribute__((noinline)) void phpn_gc_shutdown(void) {
             fprintf(stderr, "[gc] generational: minor=%zu major=%zu max_minor=%.2fms promoted=%zuKB traps=%zu\n", n_minor,
                     n_major, gc_max_minor * 1e3, promoted_bytes >> 10, n_faults);
         if (n_auto_on)
-            fprintf(stderr, "[gc] auto: generational from %zu full collection(s), back to stop-the-world %zu time(s), "
-                    "%zu nurseries promoted whole\n", n_auto_on, n_auto_off, n_bulk);
+            fprintf(stderr, "[gc] auto: generational from %zu full collection(s), back to stop-the-world %zu time(s) "
+                    "(%zu at a major collection that freed what was promoted), %zu nurseries promoted whole\n", n_auto_on,
+                    n_auto_off, n_auto_promo, n_bulk);
 #endif
     }
     phpn_run_dtors();
