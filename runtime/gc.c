@@ -441,8 +441,38 @@ static inline void *hand_out(void *p, size_t size, size_t need, int kind) {
     return p;
 }
 
+/* memory_limit (ini_set('memory_limit', ...)): SIZE_MAX when there is none. Checked only where the heap takes new
+ * memory (the slow path below and the growth of a large block), so a program without a limit pays one compare
+ * there. Past the limit a full collection runs first: what is left over the limit is PHP's fatal error. */
+size_t phpn_mem_limit = SIZE_MAX;
+
+static __attribute__((noinline, cold)) void mem_limit_hit(size_t need) {
+    if (gc_running) return;
+    if (need > phpn_mem_limit) goto fatal; /* no collection makes room for it */
+    phpn_gc_collect();
+    if (live_bytes + need <= phpn_mem_limit) return;
+fatal:;
+    size_t lim = phpn_mem_limit;
+    phpn_mem_limit = SIZE_MAX; /* as PHP's heap overflow state: the shutdown code may allocate */
+    phpn_fatal("Allowed memory size of %zu bytes exhausted (tried to allocate %zu bytes)", lim, need);
+}
+
+/* memory the runtime takes outside the GC heap (malloc'd scratch buffers): counted against memory_limit as well */
+void phpn_mem_check(size_t extra) {
+    if (live_bytes + extra > phpn_mem_limit) mem_limit_hit(extra);
+}
+
+/* ini_set('memory_limit'): false (the limit stays) if the program uses more already */
+bool phpn_gc_set_limit(size_t lim) {
+    if (lim < live_bytes) phpn_gc_collect();
+    if (lim < live_bytes) return false;
+    phpn_mem_limit = lim;
+    return true;
+}
+
 static __attribute__((noinline)) void *gc_alloc_slow(size_t need, int kind, int cls) {
     void *p;
+    if (__builtin_expect(live_bytes + need > phpn_mem_limit, 0)) mem_limit_hit(need);
     if (cls < 0) {
         p = large_alloc(need, kind);
         live_bytes += large_find((uintptr_t)p)->size;
@@ -558,6 +588,7 @@ void *phpn_realloc(void *p, size_t n) {
     if (l && (uintptr_t)l->start == (uintptr_t)p && class_of(n + SLACK) < 0 && (!l->aligned || l->mapped) &&
         !(inc_active && l->kind != K_ATOMIC)) {
         size_t need = n + SLACK;
+        if (__builtin_expect(need > l->size && live_bytes + (need - l->size) > phpn_mem_limit, 0)) mem_limit_hit(need - l->size);
         maybe_collect(need > l->size ? need - l->size : 0);
         l = large_find((uintptr_t)p); /* the GC may have changed the table */
         if (inc_active && l->kind != K_ATOMIC) goto copy; /* an incremental collection has just started */

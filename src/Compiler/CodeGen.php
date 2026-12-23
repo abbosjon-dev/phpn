@@ -4618,6 +4618,9 @@ final class CodeGen
         return match ($name) {
             'clamp' => static fn (mixed $value, mixed $min, mixed $max) => null,
             'array_first', 'array_last' => static fn (array $array) => null,
+            'mb_trim', 'mb_ltrim', 'mb_rtrim' => static fn (string $string, ?string $characters = null, ?string $encoding = null) => null,
+            'mb_ucfirst', 'mb_lcfirst' => static fn (string $string, ?string $encoding = null) => null,
+            'array_find', 'array_find_key', 'array_any', 'array_all' => static fn (array $array, callable $callback) => null,
             default => null,
         };
     }

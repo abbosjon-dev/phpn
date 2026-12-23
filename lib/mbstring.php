@@ -19,7 +19,8 @@ final class __PhpnMbRe
         'EUCKR' => 'EUC-KR', 'EUC_KR' => 'EUC-KR', 'KOI8R' => 'KOI8R', 'KOI8-R' => 'KOI8R', 'KOI-8R' => 'KOI8R',
         'ASCII' => 'ASCII', 'US-ASCII' => 'ASCII', 'US_ASCII' => 'ASCII', 'ISO646' => 'ASCII',
     ];
-    public static string $enc = 'UTF-8';
+    /** the regex encoding; '' until first needed: then that of the ini settings (internal_encoding), as at startup */
+    public static string $enc = '';
     /** Oniguruma options: i x m(ultiline: dot matches newline) s(ingleline: ^ $ anchor the string) l n */
     public static string $opts = 'ms';
     public static string $syntax = 'r';
@@ -43,14 +44,25 @@ final class __PhpnMbRe
         return false;
     }
 
+    public static function enc(): string
+    {
+        if (self::$enc === '') {
+            $e = ini_get('mbstring.internal_encoding') ?: (ini_get('internal_encoding') ?: (ini_get('default_charset') ?: 'UTF-8'));
+            if (!self::setEncoding($e)) {
+                self::$enc = 'UTF-8';
+            }
+        }
+        return self::$enc;
+    }
+
     private static function pcreEnc(): string
     {
-        return self::$enc === 'UCS-4' ? 'UTF-32BE' : (self::$enc === 'UCS-4LE' ? 'UTF-32LE' : (self::$enc === 'UTF-16' ? 'UTF-16BE' : (self::$enc === 'KOI8R' ? 'KOI8-R' : self::$enc)));
+        return self::enc() === 'UCS-4' ? 'UTF-32BE' : (self::enc() === 'UCS-4LE' ? 'UTF-32LE' : (self::enc() === 'UTF-16' ? 'UTF-16BE' : (self::enc() === 'KOI8R' ? 'KOI8-R' : self::enc())));
     }
 
     public static function utf8(): bool
     {
-        return self::$enc === 'UTF-8' || self::$enc === 'ASCII';
+        return self::enc() === 'UTF-8' || self::enc() === 'ASCII';
     }
 
     public static function valid(string $s): bool
@@ -119,12 +131,12 @@ final class __PhpnMbRe
     public static function compile(string $fn, string $pattern, string $opt, string $syn): ?string
     {
         if (!self::valid($pattern)) {
-            __warn_caller($fn . '(): Pattern is not valid under ' . self::$enc . ' encoding');
+            __warn_caller($fn . '(): Pattern is not valid under ' . self::enc() . ' encoding');
             return null;
         }
         // PHP caches one compiled regex per pattern string: compiling it again with other options replaces it,
         // and if it was the mb_ereg_search_*() regex, that one is gone (bug #72399)
-        $key = $opt . '/' . $syn . '/' . self::$enc;
+        $key = $opt . '/' . $syn . '/' . self::enc();
         $old = self::$cacheKeys[$pattern] ?? null;
         if ($old !== $key) {
             if ($old !== null && self::$searchRe !== null && self::$searchRe[1] === $pattern) {
@@ -286,6 +298,24 @@ final class __PhpnMbRe
         return $r ? $m : null;
     }
 
+    /**
+     * every match from the start, in one preg_match_all() (the subject's UTF-8 is checked once, not per match), or
+     * null when one of them is empty: after an empty match Oniguruma moves on by a character where PCRE first looks
+     * for a non-empty match at the same place, so such subjects take the match-by-match loop
+     */
+    public static function execAll(string $re, string $s): ?array
+    {
+        if (!@preg_match_all($re, $s, $all, PREG_SET_ORDER | PREG_OFFSET_CAPTURE | PREG_UNMATCHED_AS_NULL)) {
+            return @preg_last_error() === PREG_NO_ERROR ? [] : null;
+        }
+        foreach ($all as $m) {
+            if ($m[0][0] === '') {
+                return null;
+            }
+        }
+        return $all;
+    }
+
     /** the result array of mb_ereg() / mb_ereg_search_regs(): numbered groups, then the named ones */
     public static function groups(array $m, bool $emptyIsFalse): array
     {
@@ -390,8 +420,10 @@ final class __PhpnMbRe
         $out = '';
         $pos = 0;
         $len = strlen($s);
+        $all = self::execAll($re, $s);
+        $ai = 0;
         while (true) {
-            $m = self::exec($re, $s, $pos);
+            $m = $all === null ? self::exec($re, $s, $pos) : ($all[$ai++] ?? null);
             if ($m === null) {
                 $out .= substr($s, $pos);
                 break;
@@ -498,7 +530,7 @@ final class __PhpnMbRe
 function mb_regex_encoding(?string $encoding = null): string|bool
 {
     if ($encoding === null) {
-        return __PhpnMbRe::$enc;
+        return __PhpnMbRe::enc();
     }
     if (!__PhpnMbRe::setEncoding($encoding)) {
         throw new ValueError('mb_regex_encoding(): Argument #1 ($encoding) must be a valid encoding, "' . $encoding . '" given');
@@ -578,8 +610,10 @@ function mb_split(string $pattern, string $string, int $limit = -1): array|false
     $len = strlen($s);
     $r = [];
     $pos = $chunk = 0;
+    $all = __PhpnMbRe::execAll($re, $s);
+    $ai = 0;
     while ($count !== 0 && $pos < $len) {
-        $m = __PhpnMbRe::exec($re, $s, $pos);
+        $m = $all === null ? __PhpnMbRe::exec($re, $s, $pos) : ($all[$ai++] ?? null);
         if ($m === null) {
             break;
         }
@@ -672,25 +706,11 @@ function mb_ereg_search_setpos(int $offset): bool
 
 final class __PhpnMb
 {
-    public static string $language = 'neutral';
     public static string $httpOutput = 'UTF-8';
-    private const LANG = [
-        'UNI' => 'uni', 'UNIVERSAL' => 'uni', 'NEUTRAL' => 'neutral', 'JA' => 'Japanese', 'JAPANESE' => 'Japanese',
-        'EN' => 'English', 'ENGLISH' => 'English', 'KO' => 'Korean', 'KOREAN' => 'Korean', 'ZH-CN' => 'Simplified Chinese',
-        'SIMPLIFIED CHINESE' => 'Simplified Chinese', 'ZH-TW' => 'Traditional Chinese', 'TRADITIONAL CHINESE' => 'Traditional Chinese',
-        'RU' => 'Russian', 'RUSSIAN' => 'Russian', 'UA' => 'Ukrainian', 'UKRAINIAN' => 'Ukrainian', 'HY' => 'Armenian',
-        'ARMENIAN' => 'Armenian', 'TR' => 'Turkish', 'TURKISH' => 'Turkish', 'DE' => 'German', 'GERMAN' => 'German',
-    ];
-
-    public static function language(string $l): ?string
-    {
-        return self::LANG[strtoupper($l)] ?? null;
-    }
-
     /** the MIME charset and transfer encoding for the current language */
     public static function mailEncoding(): array
     {
-        return match (self::$language) {
+        return match (__mb_lang()) {
             'Japanese' => ['ISO-2022-JP', 'B', '7bit'],
             'Korean' => ['ISO-2022-KR', 'B', '7bit'],
             'Simplified Chinese' => ['HZ', 'B', '7bit'],
@@ -705,8 +725,11 @@ final class __PhpnMb
         };
     }
 
-    public static function convertVar(mixed &$v, string $to, string $from, array &$seen): bool
+    public static function convertVar(mixed &$v, string $to, string $from, array &$seen, int $arg): bool
     {
+        if (is_object($v)) { // as PHP: for every object met, at any depth
+            __deprecated_caller('mb_convert_variables(): Passing an object for argument #' . $arg . ' $vars to mb_convert_variables() is deprecated, call get_object_vars() first instead');
+        }
         if (is_string($v)) {
             $v = mb_convert_encoding($v, $to, $from);
             return true;
@@ -716,7 +739,7 @@ final class __PhpnMb
                 if (is_array($x) && in_array($k, $seen, true)) {
                     return false;
                 }
-                if (!self::convertVar($x, $to, $from, $seen)) {
+                if (!self::convertVar($x, $to, $from, $seen, $arg)) {
                     return false;
                 }
             }
@@ -729,7 +752,7 @@ final class __PhpnMb
             }
             $seen['o' . $id] = true;
             foreach (get_object_vars($v) as $k => $x) {
-                if (!self::convertVar($x, $to, $from, $seen)) {
+                if (!self::convertVar($x, $to, $from, $seen, $arg)) {
                     return false;
                 }
                 $v->$k = $x;
@@ -771,7 +794,7 @@ final class __PhpnMb
 
 function mb_convert_variables(string $to_encoding, array|string $from_encoding, mixed &$var, mixed &...$vars): string|false
 {
-    if (__mb_enc($to_encoding) === false) {
+    if (__mb_enc(explode("\0", $to_encoding, 2)[0]) === false) { // as PHP: the name ends at a NUL byte
         throw new ValueError('mb_convert_variables(): Argument #1 ($to_encoding) must be a valid encoding, "' . $to_encoding . '" given');
     }
     $list = is_array($from_encoding) ? $from_encoding : explode(',', $from_encoding);
@@ -794,9 +817,7 @@ function mb_convert_variables(string $to_encoding, array|string $from_encoding, 
         return null;
     };
     foreach ([$var, ...$vars] as $i => $v) {
-        if (is_object($v)) {
-            __deprecated_caller('mb_convert_variables(): Passing an object for argument #' . ($i + 3) . ' $vars to mb_convert_variables() is deprecated, call get_object_vars() first instead');
-        } elseif (($t = $badType($v)) !== null) {
+        if (!is_object($v) && ($t = $badType($v)) !== null) {
             __warn_caller('mb_convert_variables(): Argument #' . ($i + 3) . ' must be of type string|array|object or only contain entries of type string|array|object, ' . $t . ' given');
         }
     }
@@ -808,18 +829,19 @@ function mb_convert_variables(string $to_encoding, array|string $from_encoding, 
             return false;
         }
     }
-    $from = count($list) === 1 ? __mb_enc(trim((string)$list[0])) : __mb_detect($buf, $from_encoding, true);
-    if ($from === false && count($list) === 1) {
-        throw new ValueError('mb_convert_variables(): Argument #2 ($from_encoding) contains invalid encoding "' . trim((string)$list[0]) . '"');
+    $one = count($list) === 1 && strcasecmp(trim((string)$list[0]), 'auto') !== 0;
+    $from = $one ? __mb_enc(trim((string)$list[0])) : __mb_detect($buf, $from_encoding, true);
+    if ($from === false && $one) {
+        throw new ValueError('mb_convert_variables(): Argument #2 ($from_encoding) contains invalid encoding "' . explode("\0", trim((string)$list[0]), 2)[0] . '"');
     }
     if ($from === false) {
         __warn_caller('mb_convert_variables(): Unable to detect encoding');
         return false;
     }
     $seen = [];
-    __PhpnMb::convertVar($var, $to_encoding, $from, $seen);
+    __PhpnMb::convertVar($var, $to_encoding, $from, $seen, 3);
     foreach ($vars as $i => $_) {
-        __PhpnMb::convertVar($vars[$i], $to_encoding, $from, $seen);
+        __PhpnMb::convertVar($vars[$i], $to_encoding, $from, $seen, $i + 4);
     }
     return $from;
 }
@@ -827,13 +849,12 @@ function mb_convert_variables(string $to_encoding, array|string $from_encoding, 
 function mb_language(?string $language = null): string|bool
 {
     if ($language === null) {
-        return __PhpnMb::$language;
+        return __mb_lang();
     }
-    $l = __PhpnMb::language($language);
-    if ($l === null) {
+    // as PHP: through the ini setting (the runtime checks the name)
+    if (@ini_set('mbstring.language', $language) === false) {
         throw new ValueError('mb_language(): Argument #1 ($language) must be a valid language, "' . $language . '" given');
     }
-    __PhpnMb::$language = $l;
     return true;
 }
 
@@ -867,6 +888,15 @@ function mb_http_output(?string $encoding = null): string|bool
 function mb_parse_str(string $string, &$result): bool
 {
     parse_str($string, $result);
+    // the names and values are converted to the internal encoding: what is invalid in it becomes the substitute
+    $scrub = static function (array $a) use (&$scrub): array {
+        $out = [];
+        foreach ($a as $k => $v) {
+            $out[is_string($k) ? mb_scrub($k) : $k] = is_array($v) ? $scrub($v) : mb_scrub($v);
+        }
+        return $out;
+    };
+    $result = $scrub($result);
     return true;
 }
 
@@ -886,7 +916,7 @@ function mb_get_info(string $type = 'all'): array|string|int|false|null
         'mail_body_encoding' => __PhpnMb::mailEncoding()[2] === 'base64' ? 'BASE64' : __PhpnMb::mailEncoding()[2],
         'illegal_chars' => __mb_illegal(),
         'encoding_translation' => 'Off',
-        'language' => __PhpnMb::$language,
+        'language' => __mb_lang(),
         'detect_order' => mb_detect_order(),
         'substitute_character' => mb_substitute_character(),
         'strict_detection' => 'Off',
@@ -909,7 +939,7 @@ function mb_encode_mimeheader(string $string, ?string $charset = null, ?string $
 {
     if ($charset === null) {
         $charset = __PhpnMb::mailEncoding()[0];
-        if ($charset === 'UTF-8' && __PhpnMb::$language === 'neutral') {
+        if ($charset === 'UTF-8' && __mb_lang() === 'neutral') {
             $charset = 'UTF-8';
         }
     }
