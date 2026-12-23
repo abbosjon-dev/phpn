@@ -3167,6 +3167,9 @@ final class CodeGen
     /** compile errors that PHP raises only when the code runs (lateErrors: thrown at that point) => exception class */
     private const LATE_ERRORS = [
         '/^Undefined constant /' => 'Error',
+        '/^Unknown named parameter /' => 'Error',
+        '/^Named parameter \\$\\w+ overwrites previous argument$/' => 'Error',
+        '/^Internal function \\w+\\(\\) does not accept named variadic arguments$/' => 'ArgumentCountError',
         '/^(Class|Interface|Trait|Enum) ".*" not found$/' => 'Error',
         '/^Call to undefined (function|method) /' => 'Error',
         '/^Too few arguments to function /' => 'ArgumentCountError',
@@ -4539,6 +4542,21 @@ final class CodeGen
             return $this->userCall($this->functions[$lc], $e);
         }
         $bn = Builtins::resolve($lc);
+        if ($bn === 'call_user_func' && $e->args
+            && $e->args[0]->name === null && !$e->args[0]->unpack && array_filter($e->args, fn ($a) => $a->name !== null)) {
+            // named arguments for the callable: call_user_func_array($f, [positional..., 'name' => value])
+            $items = [];
+            foreach (array_slice($e->args, 1) as $a) {
+                $items[] = new A\ArrayItem($a->name === null ? null : new A\StrLit($a->name), $a->value, $a->unpack);
+            }
+            $arr = new A\ArrayLit($items);
+            $arr->line = $e->line;
+            $arr->fileIdx = $e->fileIdx;
+            $call = new A\Call($lc === 'forward_static_call' ? 'forward_static_call_array' : 'call_user_func_array', [$e->args[0], new A\Arg($arr)]);
+            $call->line = $e->line;
+            $call->fileIdx = $e->fileIdx;
+            return $this->expr($call);
+        }
         if (isset(Builtins::REF_FUNCS[$bn])) {
             return $this->refBuiltinCall($bn, $e);
         }
@@ -4619,7 +4637,10 @@ final class CodeGen
                 continue;
             }
             $seenNamed = true;
-            if (!isset($byName[$a->name]) || $params[$byName[$a->name]]->isVariadic()) {
+            if (isset($byName[$a->name]) && $params[$byName[$a->name]]->isVariadic() || !isset($byName[$a->name]) && $params && end($params)->isVariadic()) {
+                $this->error("Internal function $name() does not accept named variadic arguments", $a);
+            }
+            if (!isset($byName[$a->name])) {
                 $this->error("Unknown named parameter \${$a->name}", $a);
             }
             $i = $byName[$a->name];

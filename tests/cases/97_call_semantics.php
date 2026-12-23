@@ -91,3 +91,12 @@ $old = error_reporting();
 @error_reporting(E_ALL & ~E_NOTICE);
 var_dump(error_reporting() === (E_ALL & ~E_NOTICE));
 error_reporting($old);
+
+// named arguments through call_user_func(), string keys of a Traversable, unknown and duplicate names at run time
+$named3 = function ($a = 'a', $b = 'b', $c = 'c') { echo "a=$a b=$b c=$c\n"; };
+call_user_func($named3, 'A', c: 'C');
+call_user_func($named3, c: 'C', a: 'A');
+$named3(...new ArrayIterator(['x', 'c' => 'Z']));
+function namedOne($a) { return $a; }
+$fnName = 'namedOne';
+try { $fnName(...new ArrayIterator(['nope' => 1])); } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }

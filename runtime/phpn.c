@@ -762,7 +762,7 @@ Value phpn_arr_shape(PShape *sh, const Value *K, const uint64_t *KH, Value *vals
 }
 
 /* [...$traversable] and f(...$traversable): the elements of an Iterator / IteratorAggregate */
-static void spread_traversable(Value *arr, Value src, bool args) {
+static void spread_traversable(Value *arr, Value src, bool args, Value *bag) {
     PClass *tr = phpn_class_find("Traversable", 11);
     if (src.t == T_OBJECT && tr && !phpn_instanceof_cls(src.o->cls, tr))
         phpn_throwf(&cls_TypeError, "Only arrays and Traversables can be unpacked, %s given", src.o->cls->name);
@@ -776,6 +776,7 @@ static void spread_traversable(Value *arr, Value src, bool args) {
         if (args && k.t == T_INT && named)
             phpn_throwf(&cls_Error, "Cannot use positional argument after named argument during unpacking");
         if (k.t == T_STRING) {
+            if (args && bag) { if (!named) *bag = phpn_arr(4); named = true; phpn_arr_set(bag->a, k, phpn_copy(v)); continue; }
             if (args) { named = true; continue; }
             phpn_arr_set(arr->a, k, phpn_copy(v));
         } else if (k.t == T_INT || args) {
@@ -785,11 +786,11 @@ static void spread_traversable(Value *arr, Value src, bool args) {
         }
     }
     phpn_iter_end(&pi);
-    if (named) phpn_throwf(&cls_Error, "Named arguments are not supported yet");
+    if (named && !bag) phpn_throwf(&cls_Error, "Named arguments are not supported yet");
 }
 
 void phpn_lit_spread(Value *arr, Value src) {
-    if (src.t == T_OBJECT) { spread_traversable(arr, src, false); return; }
+    if (src.t == T_OBJECT) { spread_traversable(arr, src, false, NULL); return; }
     if (src.t != T_ARRAY) phpn_throwf(&cls_Error, "Only arrays and Traversables can be unpacked, %s given", phpn_value_name(src));
     PArr *s = src.a;
     for (uint32_t i = 0; i < s->used; i++) {
@@ -1147,7 +1148,7 @@ Value phpn_closure_from_callable(Value callable) {
 
 /* ...$args: spread arguments from an array */
 void phpn_args_spread(Value *arr, Value src) {
-    if (src.t == T_OBJECT) { spread_traversable(arr, src, true); return; }
+    if (src.t == T_OBJECT) { spread_traversable(arr, src, true, NULL); return; }
     if (src.t != T_ARRAY) phpn_throwf(&cls_TypeError, "Only arrays and Traversables can be unpacked, %s given", phpn_value_name(src));
     PArr *s = src.a;
     for (uint32_t i = 0; i < s->used; i++) {
@@ -1163,6 +1164,13 @@ void phpn_args_spread(Value *arr, Value src) {
 }
 
 void phpn_args_spread_named(Value *arr, Value src) {
+    if (src.t == T_OBJECT) {
+        /* string keys of a Traversable: named arguments, after its positional ones */
+        Value bag = phpn_null();
+        spread_traversable(arr, src, true, &bag);
+        if (bag.t == T_ARRAY) phpn_args_spread_named(arr, bag);
+        return;
+    }
     if (src.t != T_ARRAY) { phpn_args_spread(arr, src); return; }
     PArr *s = src.a;
     for (uint32_t i = 0; i < s->used; i++) {
