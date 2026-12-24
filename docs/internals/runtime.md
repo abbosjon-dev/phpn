@@ -88,8 +88,11 @@ Custom allocator + conservative **mark & sweep GC**:
   except one that points to a candidate, one of the latest 256 dropped blocks (kept across checks, so a garbage
   cycle's object without a destructor stays ignored until `gc_collect_cycles()`) or a held one (fuzzy). Regions: at
   the top level (`sp == phpn_main_sp`, `phpn_main` is `noinline`) exact up to `phpn_main_top`; in a function on
-  Windows x64 exact from `RtlVirtualUnwind` to the caller's frame, minus the slots where the frame saved the caller's callee-saved
-  registers (`KNONVOLATILE_CONTEXT_POINTERS`: they hold the caller's values, scanned normally); in a function on
+  Windows x64 exact from the function's unwind codes (`win_unwind()`, after `RtlLookupFunctionEntry`) to the caller's
+  frame, minus the slots where the frame saved the caller's callee-saved registers (they hold the caller's values,
+  scanned normally). Not `RtlVirtualUnwind`: GCC sets rbp early in some prologues (a function that calls `setjmp`)
+  while the save offsets are from the final rsp, and the unwinder then reads past the frame (beyond a fiber stack's
+  top: a crash); `win_unwind()` replays the prologue from the entry instead; in a function on
   System V x86-64 and AArch64 ELF (Linux, Android) the same from the DWARF call frame information (`cfi_frame()`):
   the check's entry point (`noinline`) takes the return address into the function, its stack pointer
   (`__builtin_dwarf_cfa()`) and its frame pointer (from its own frame record); `_Unwind_Find_FDE()` (libgcc, LLVM
@@ -309,4 +312,18 @@ switches to the plain generational mode by itself when it pays off.
 - Generators: each runs on its own stack, with assembly context switching (x86_64 SysV, Win64, ARM64). An
   interpreted generator with no `yield` inside a `try` and no `yield from` is stackless instead (`PGen.step`): its
   frame is a heap block the GC scans, and it runs on its consumer's stack.
+- Dropped suspended generators and fibers (gen.c `phpn_gen_finalize`): a generator whose body has a `yield` inside a
+  `try` with `finally` (the compiler's `scanFinally()`: `phpn_gen_fin()` around its `phpn_gen_new()`), and every
+  started fiber of a program with a `finally` (`phpn_fiber_fin`), is registered as finalizable, as an object with a
+  `__destruct` (such a program counts as one with destructors: nothing changes for the others). When the
+  `__destruct` machinery finds it garbage while it is suspended (unset, overwrite, end of scope, or shutdown: the
+  globals last to first, then creation order), it is resumed with a throw of an internal non-`Throwable` object: no
+  `catch` matches it, so only the `finally` blocks run. A `yield`, `yield from` or `Fiber::suspend()` there throws
+  PHP's "force-closed" Error; an exception from a `finally` block comes out where the generator was dropped (at
+  shutdown they are chained, the last reported as uncaught). The Kahn peel does not count the `PGen`'s back
+  reference to its object nor the object's copies on its own stack (a dropped generator does not keep itself
+  alive). A generator resumed from another call depth rebases its `try` chain, and a fiber saves the frames of its
+  shadow call stack while suspended and puts them back on top of the resumer's, so stack traces stay right. Web
+  ASYNCIFY builds of programs that suspend scan every wasm local, dead ones included, so there a dropped generator's
+  `finally` blocks may run later (at shutdown at the latest); JSPI builds are exact.
 - Call stack: the `PHPN_FRAME` shadow stack → stack traces.

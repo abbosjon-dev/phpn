@@ -793,8 +793,8 @@ trait ClassGen
             $gb = 'gb_' . self::mangle($d = $c->name()) . '_' . self::mangle(strtolower($m->name));
             // a by-reference parameter: the generator keeps a reference to the caller's storage (phpn_gen_refarg)
             $vals = array_map(fn ($p) => $p->byRef ? 'phpn_gen_refarg(' . $this->var($p->name, 'ptr') . ')' : $this->var($p->name), $m->params);
-            $new = "phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', '
-                . ($m->static ? 'PHPN_NULL' : 'this_') . ', called_, NULL)';
+            $new = $this->genFin("phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', '
+                . ($m->static ? 'PHPN_NULL' : 'this_') . ', called_, NULL)', $m->body);
             $this->emit('return ' . ($m->byRefReturn ? "phpn_gen_by_ref($new)" : $new) . ';');
             $sig = "static Value $fn(Value this_, PClass *called_, int argc, Value *argv)";
             $this->protos[] = "$sig;";

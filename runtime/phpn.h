@@ -479,6 +479,12 @@ typedef struct PGen {
     char *mark;        /* phpn_stack_mark while it runs: lowered towards floor as its calls go deeper */
     size_t stack_size; /* the size of its stack */
     bool own_stack;    /* a Fiber's: mapped (or malloc'd) by runtime/gen.c, released by phpn_gen_release() */
+    /* fin: its object (the Generator, or the Fiber) is finalizable (runtime/gc.c): dropped while suspended, it is
+     * resumed with the unwind exit so that its pending finally blocks run (phpn_gen_finalize()); forced: that
+     * happens now (a yield or Fiber::suspend() then throws) */
+    bool fin, forced;
+    int base_depth;    /* phpn_depth its body ran at when it last ran (its try blocks recorded depths from it) */
+    struct PFrameRec *frames; int cap_frames; /* a suspended Fiber: its frames (phpn_frames), put back on resume */
 #ifdef __EMSCRIPTEN__
     /* ASYNCIFY: the two sides of the switch (runtime/gen.c PCtx: an emscripten_fiber_t and the buffer that keeps
      * the wasm locals of that side while it is stopped); WebAssembly has no stack switching in assembly */
@@ -507,6 +513,22 @@ Value phpn_gen_new_step(bool (*step)(PGen *), int argc, Value *argv, Value this_
 Value phpn_gen_yield(PGen *g, Value key, Value val);
 Value phpn_gen_yield_auto(PGen *g, Value val);
 Value phpn_gen_yield_from(PGen *g, Value src);
+/* a generator that can stop inside a try with finally (CodeGen::genFin()): its pending finally blocks run when it
+ * is dropped while suspended, or at the end of the program */
+Value phpn_gen_fin(Value gen);
+/* runtime/gc.c's destructor of a finalizable Generator or Fiber object (PGen.fin) */
+void phpn_gen_finalize(PObj *o);
+/* the Fiber class (lib/fiber.php), once a fiber was made */
+extern PClass *phpn_cls_fiber;
+/* the program uses Fiber and has finally blocks: a started fiber is finalizable (runtime/gen.c) */
+extern bool phpn_fiber_fin;
+/* the unwind exit a dropped generator or fiber is resumed with: no catch block matches it, finally blocks run */
+extern Value phpn_unwind_exit;
+static inline bool phpn_is_unwind_exit(Value v) { return v.t == T_OBJECT && phpn_unwind_exit.t == T_OBJECT && v.o == phpn_unwind_exit.o; }
+/* a finalizable object that needs no finalization any more (a generator or fiber that finished) */
+void phpn_gc_forget_finalizer(PObj *o);
+/* ex gets prev at the end of its chain of previous exceptions (unless prev is in it already) */
+void phpn_exception_chain(Value ex, Value prev);
 /* function &gen(): marks the new generator as one that yields by reference */
 Value phpn_gen_by_ref(Value gen);
 /* the storage the generator object's current yield refers to (a by-reference generator), or NULL */
@@ -587,7 +609,7 @@ bool phpn_rec_active(const void *p);
 typedef struct PFnInfo_ { const char *fn, *cls, *type; int internal; unsigned long long sensitive; } PFnInfo;
 /* argv/argc: the arguments, for the "args" of a stack trace (recorded when the program may show them, see
  * CodeGen::$traceArgs; argc 0 otherwise) */
-typedef struct { const PFnInfo *fi; int line; PObj *obj; /* $this of a method (debug_backtrace()) */
+typedef struct PFrameRec { const PFnInfo *fi; int line; PObj *obj; /* $this of a method (debug_backtrace()) */
                  const Value *argv; int argc;
                  char *sp; /* WebAssembly: the stack pointer of the function at its entry (its frame's lowest address;
                             * __destruct checks: where the frame of the function it calls ends, see frame_top_above()) */

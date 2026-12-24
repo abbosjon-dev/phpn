@@ -59,7 +59,8 @@ Value phpn_build_trace(void) {
         PFrame *f = &phpn_frames[i];
         PArr *e = phpn_arr_new(6);
         unsigned loc = (unsigned)f->line;
-        if (!(i > 0 && phpn_frames[i - 1].fi->internal)) { /* called by a builtin: "[internal function]" */
+        /* called by a builtin: "[internal function]" (line 0: a fiber's function, called by the Fiber) */
+        if (!(i > 0 && phpn_frames[i - 1].fi->internal) && loc != 0) {
             phpn_arr_set(e, phpn_str_cstr("file"), phpn_str_cstr(phpn_files[PHPN_LOC_FILE(loc)]));
             phpn_arr_set(e, phpn_str_cstr("line"), phpn_int(PHPN_LOC_LINE(loc)));
         }
@@ -81,7 +82,7 @@ Value phpn_debug_backtrace(int options, int limit) {
         PFrame *f = &phpn_frames[i];
         PArr *e = phpn_arr_new(8);
         unsigned loc = (unsigned)f->line;
-        if (!(i > 0 && phpn_frames[i - 1].fi->internal)) {
+        if (!(i > 0 && phpn_frames[i - 1].fi->internal) && loc != 0) {
             phpn_arr_set(e, phpn_str_cstr("file"), phpn_str_cstr(phpn_files[PHPN_LOC_FILE(loc)]));
             phpn_arr_set(e, phpn_str_cstr("line"), phpn_int(PHPN_LOC_LINE(loc)));
         }
@@ -1921,7 +1922,7 @@ static void print_uncaught(Value ex) {
 }
 
 void phpn_throw(Value ex) {
-    if (!phpn_instanceof(ex, &cls_Throwable))
+    if (!phpn_instanceof(ex, &cls_Throwable) && !phpn_is_unwind_exit(ex))
         phpn_throwf(&cls_Error, ex.t == T_OBJECT ? "Cannot throw objects that do not implement Throwable" : "Can only throw objects");
     if (!phpn_try_top) {
         if (phpn_uncaught_handler(ex)) { phpn_run_shutdown(); phpn_gc_shutdown(); phpn_terminate(0); } /* set_exception_handler(): PHP exits with 0 after it */

@@ -36,6 +36,8 @@ declare(strict_types=1);
  * "phpn-test: compile-error": PHP rejects the file with a compile-time fatal error; the test passes when phpn's build
  * fails with the same message and line ("Fatal error: msg in file on line N", as PHP's display_errors=1 shows it).
  * "phpn-test: web-asyncify": the ASYNCIFY build whatever --web-async says; "phpn-test: web-only": web target only.
+ * "phpn-test: web-jspi-only": on the web, only with --web-async jspi (an ASYNCIFY build of a program that suspends
+ * scans every wasm local, dead ones included, so a dropped object can be destructed later than in PHP).
  * Servers: "phpn-test: server X" starts X (in the test's folder) with real PHP — php -S for *router.php, else php X <port>;
  * "phpn-test: phpn-server X" builds X with phpn for the same target and runs it (PORT=<port>). The test gets
  * PHPN_TEST_SERVER (its URL), PHPN_TEST_PORT and PHPN_TEST_CONTROL (tests/serve.php).
@@ -488,6 +490,11 @@ foreach ($files as $file) {
     }
     if ($target === 'web' && str_contains(file_get_contents($file, false, null, 0, 200), 'phpn-test: no-web')) {
         echo "skip $name (not in WebAssembly)\n";
+        $skip++;
+        continue;
+    }
+    if ($target === 'web' && $webAsync !== 'jspi' && str_contains(file_get_contents($file, false, null, 0, 300), 'phpn-test: web-jspi-only')) {
+        echo "skip $name (web: JSPI builds only)\n";
         $skip++;
         continue;
     }
