@@ -1,0 +1,4262 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A compiler that turns PHP code into native programs">
+      
+      
+      
+      
+        <link rel="prev" href="../limitations/">
+      
+      
+        <link rel="next" href="../../ui/templates/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/logo.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Conformance (php-src tests) - phpn</title>
+      
+    
+    
+  
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+  
+  <style>
+    .md-header__topic:first-child .md-ellipsis::after {
+      content: "v0.1";
+      margin-left: .5rem; padding: .1rem .4rem; border-radius: .3rem; vertical-align: .1rem;
+      font-size: .6rem; font-weight: 600; letter-spacing: .02em;
+      background: var(--md-primary-bg-color--light); color: var(--md-primary-fg-color);
+      background: color-mix(in srgb, var(--md-primary-bg-color) 85%, transparent);
+    }
+  </style>
+  
+
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/extra.css">
+    
+      <link rel="stylesheet" href="../../assets/playground/playground.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="deep-purple" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#conformance-with-phps-own-tests" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="phpn" class="md-header__button md-logo" aria-label="phpn" data-md-component="logo">
+      
+  <img src="../../assets/logo.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            phpn
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Conformance (php-src tests)
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="deep-purple" data-md-color-accent="indigo"  aria-label="Dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="deep-purple" data-md-color-accent="indigo"  aria-label="Light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+          <a href="javascript:void(0)" class="md-search__icon md-icon" title="Share" aria-label="Share" data-clipboard data-clipboard-text="" data-md-component="search-share" tabindex="-1">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9a3 3 0 0 0-3 3 3 3 0 0 0 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.15c-.05.21-.08.43-.08.66 0 1.61 1.31 2.91 2.92 2.91s2.92-1.3 2.92-2.91A2.92 2.92 0 0 0 18 16.08"/></svg>
+          </a>
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/abbosjon-dev/phpn" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    abbosjon-dev/phpn
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="phpn" class="md-nav__button md-logo" aria-label="phpn" data-md-component="logo">
+      
+  <img src="../../assets/logo.svg" alt="logo">
+
+    </a>
+    phpn
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/abbosjon-dev/phpn" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    abbosjon-dev/phpn
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Try it
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Try it
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../playground/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Playground
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../gallery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Examples gallery
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/blog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Example app: blog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation and first program
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install from a release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Commands (CLI)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../project/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project structure
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorials
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Tutorials
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/first-blog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Your first blog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/blog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Blog with a reader app
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/chat/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Chat
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/crud/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Admin panel (make:crud)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Language
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Language
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../php/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    PHP support
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../stdlib/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standard library
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Images (GD subset)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../intl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    intl (without ICU)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eval-include/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    eval() and dynamic include
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../limitations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Conformance (php-src tests)
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Conformance (php-src tests)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#running-the-tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running the tests
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#results" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Results
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Results">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#third-round-a-sample-over-more-extensions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Third round: a sample over more extensions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fourth-round-processes-streams-mbstring-csv" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fourth round: processes, streams, mbstring, CSV
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fifth-round-compile-time-checks-of-the-zend-engine" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fifth round: compile-time checks of the Zend engine
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sixth-round-syntax-constant-expressions-and-runtime-errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sixth round: syntax, constant expressions and runtime errors
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-was-fixed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What was fixed
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#known-gaps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Known gaps
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UI
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    UI
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Templates (.tpl)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/widgets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Widgets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/styles/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Styles
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/state/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State and stores
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/forms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/navigation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Navigation and animation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/gestures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Gestures
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/i18n/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Internationalization (i18n)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/notifications/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Notifications
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/platform-views/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platform views (web view, video, map)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/text-input/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Text input and IME
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/accessibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Accessibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/rtl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Right to left
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/phpn-ui/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Low level (Phpn\Ui)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Network
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Network
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/http/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTTP client
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/queue/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Offline queue
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/sync/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Offline-first sync
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/websocket/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    WebSocket
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/tls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTTPS (TLS)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Server
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    server.php
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/routing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Routing and middleware
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/config/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration (config, .env)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/http-server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTTP server (PHP API)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/database/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Database
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/relations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Relations and eager loading
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/model-features/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Scopes, soft deletes and serialization
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/collections/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Collections
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/pagination/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pagination
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API resources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/query-builder/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Query builder
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/auth/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Authentication and security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Encryption and the application key
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/queue-jobs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Background jobs (queue)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/scheduler/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task scheduler
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/broadcasting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Broadcasting (real-time events)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/push/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Push notifications
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/mail/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mail
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Platforms
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/linux/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Linux
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/android/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Android
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/windows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Windows
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/macos/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    macOS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/ios/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    iOS (experimental)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/web/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Web (WebAssembly)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platform-screenshots/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Screenshots (every platform)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deploy
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Deploy
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Servers (Docker, systemd, SSH)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/playground/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The playground service
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/stores/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    App stores and desktop packages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/updates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Automatic updates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tools
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Tools
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/hot-reload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Hot reload
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/testing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/errors/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Errors and stack traces
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/packages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Packages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/editor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Editor and CI
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/lsp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Language server
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/debugging/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Debugging
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/profiling/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Profiling and doctor
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/playground/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Playground service
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_12" >
+        
+          
+          <label class="md-nav__link" for="__nav_12" id="__nav_12_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Internals
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Internals
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../internals/architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../internals/runtime/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Runtime
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../internals/modules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Modules
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../internals/performance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#running-the-tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running the tests
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#results" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Results
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Results">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#third-round-a-sample-over-more-extensions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Third round: a sample over more extensions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fourth-round-processes-streams-mbstring-csv" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fourth round: processes, streams, mbstring, CSV
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fifth-round-compile-time-checks-of-the-zend-engine" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fifth round: compile-time checks of the Zend engine
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sixth-round-syntax-constant-expressions-and-runtime-errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sixth round: syntax, constant expressions and runtime errors
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-was-fixed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What was fixed
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#known-gaps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Known gaps
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="conformance-with-phps-own-tests">Conformance with PHP's own tests<a class="headerlink" href="#conformance-with-phps-own-tests" title="Permanent link">&para;</a></h1>
+<p>PHP's source tree ships thousands of <code>.phpt</code> tests: a PHP script and the output PHP must produce. <code>tools/phpt.php</code>
+compiles each of them with phpn, runs the binary and compares its output the way PHP's <code>run-tests.php</code> does. The
+pass rate per directory shows how close phpn is to PHP 8.6 on the language and the standard library, and the list of
+failures is where conformance work starts.</p>
+<h2 id="running-the-tests">Running the tests<a class="headerlink" href="#running-the-tests" title="Permanent link">&para;</a></h2>
+<p>The runner needs a php-src checkout (any directory with PHP 8.6's test files) and the reference PHP that
+<code>tests/run.php</code> uses:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>php<span class="w"> </span>tools/phpt.php<span class="w"> </span>--src<span class="w"> </span>~/php-src<span class="w"> </span>Zend/tests<span class="w"> </span>tests/lang<span class="w"> </span>ext/standard/tests/array
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>php<span class="w"> </span>tools/phpt.php<span class="w"> </span>--src<span class="w"> </span>~/php-src<span class="w"> </span>-j<span class="w"> </span><span class="m">8</span><span class="w"> </span>--json<span class="w"> </span>out.json<span class="w"> </span>Zend/tests<span class="w">      </span><span class="c1"># 8 tests at a time, results as JSON</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>php<span class="w"> </span>tools/phpt.php<span class="w"> </span>--src<span class="w"> </span>~/php-src<span class="w"> </span>--filter<span class="w"> </span><span class="s1">'^Zend/tests/closures/'</span><span class="w"> </span>Zend/tests
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>php<span class="w"> </span>tools/phpt.php<span class="w"> </span>--src<span class="w"> </span>~/php-src<span class="w"> </span>-v<span class="w"> </span>Zend/tests/foo.phpt<span class="w">               </span><span class="c1"># the diff of each failure</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>php<span class="w"> </span>tools/phpt.php<span class="w"> </span>--report<span class="w"> </span>out.json<span class="w"> </span>--group<span class="w">                            </span><span class="c1"># a saved run again, failures grouped</span>
+</code></pre></div>
+<p>Paths are relative to <code>--src</code> (or <code>$PHPN_PHP_SRC</code>); a directory includes its subdirectories. The output is a table
+with one row per directory (pass, fail, skip, the pass rate, and the same rate counted only over the tests the
+reference PHP passes itself), followed by the failures with the first line that differs.</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>The test files are PHP code that both phpn's binaries and the reference PHP execute. Only run the tests of a
+php-src checkout you trust, and never run its build scripts for this.</p>
+</div>
+<p>How a test is run:</p>
+<ul>
+<li><code>--SKIPIF--</code> runs with the reference PHP; a <code>skip</code> result skips the test. Tests that need something phpn has no
+  counterpart for are skipped too: a SAPI section (<code>--GET--</code>, <code>--POST--</code>, <code>--CGI--</code>, ...), an extension phpn does not
+  have, or an ini setting phpn cannot honour.</li>
+<li><code>--FILE--</code> is written next to the <code>.phpt</code> (as <code>run-tests.php</code> does, so relative includes work), compiled with
+  <code>-O1</code> and run with a 10 second timeout.</li>
+<li>The output is compared with <code>--EXPECT--</code>, <code>--EXPECTF--</code> or <code>--EXPECTREGEX--</code> with <code>run-tests.php</code>'s rules.</li>
+</ul>
+<p>Two environment variables make a phpn binary report errors the way the tests expect:</p>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>PHPN_DISPLAY_ERRORS=1</code></td>
+<td>warnings, notices, deprecations and fatal errors are printed on stdout as PHP's <code>display_errors=1</code> prints them (<code>\nWarning: msg in file on line N\n</code>)</td>
+</tr>
+<tr>
+<td><code>PHPN_LATE_ERRORS=1</code></td>
+<td>errors PHP raises only when the code runs (an undefined function, class or constant, a wrong argument count, ...) are thrown at that point instead of failing the build</td>
+</tr>
+</tbody>
+</table>
+<p>A compile error of phpn is shown the way PHP shows a compile-time fatal error (<code>Fatal error: msg in file on line N</code>).</p>
+<h2 id="results">Results<a class="headerlink" href="#results" title="Permanent link">&para;</a></h2>
+<p>php-src 8.6 test files; <em>before</em> is the state when the runner was added, <em>first fixes</em> and <em>now</em> the states after the
+first two rounds of fixes listed below (whole directories; the third round's sampled run follows). Each rate is pass / (pass + fail); skipped tests are not counted. The tests run
+counts are those of the last run.</p>
+<table>
+<thead>
+<tr>
+<th>Directory</th>
+<th>Tests run</th>
+<th>Before</th>
+<th>First fixes</th>
+<th>Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Zend/tests</code> (with subdirectories)</td>
+<td>5479</td>
+<td>32.6%</td>
+<td>41.6%</td>
+<td>43.5%</td>
+</tr>
+<tr>
+<td><code>tests/lang</code></td>
+<td>274</td>
+<td>61.7%</td>
+<td>75.2%</td>
+<td>77.7%</td>
+</tr>
+<tr>
+<td><code>ext/standard/tests/array</code></td>
+<td>816</td>
+<td>66.3%</td>
+<td>81.9%</td>
+<td>83.1%</td>
+</tr>
+<tr>
+<td><code>ext/standard/tests/strings</code></td>
+<td>681</td>
+<td>55.8%</td>
+<td>61.2%</td>
+<td>61.7%</td>
+</tr>
+<tr>
+<td><code>ext/standard/tests/math</code></td>
+<td>160</td>
+<td>49.7%</td>
+<td>65.4%</td>
+<td>76.9%</td>
+</tr>
+<tr>
+<td>total</td>
+<td>7410</td>
+<td>39.9%</td>
+<td>49.6%</td>
+<td>51.5%</td>
+</tr>
+</tbody>
+</table>
+<p>In the first round two subdirectories of <code>Zend/tests</code> moved the most: <code>Zend/tests/fibers</code> from 0.8% to 37.2% and
+<code>Zend/tests/attributes</code> from 25.5% to 41.7%. 366 tests are skipped now (SAPI sections, extensions phpn does not have,
+ini settings it cannot honour); the tests that set <code>zend.assertions</code>, <code>zend.exception_ignore_args</code> or
+<code>zend.exception_string_param_max_len</code> run since the second round, as the build takes these settings.</p>
+<h3 id="third-round-a-sample-over-more-extensions">Third round: a sample over more extensions<a class="headerlink" href="#third-round-a-sample-over-more-extensions" title="Permanent link">&para;</a></h3>
+<p>The third round measured a wider set of directories: every test of <code>tests/lang</code>, <code>ext/standard/tests/math</code>,
+<code>ext/json</code>, <code>ext/pcre</code> and <code>ext/ctype</code>, and every fifth test (in sorted path order) of <code>Zend/tests</code>,
+<code>ext/standard/tests</code> (the rest of it, <code>array</code> and <code>strings</code> included), <code>ext/spl</code>, <code>ext/date</code> and <code>ext/mbstring</code>
+(3131 tests). <em>Before</em> is the state before the round, <em>after</em> the state with its fixes; both runs used the same
+sample, <code>-O1</code>, and php-src 8.6.0. Rate = pass / (pass + fail).</p>
+<table>
+<thead>
+<tr>
+<th>Directory</th>
+<th>Tests</th>
+<th>Skipped</th>
+<th>Before</th>
+<th>After</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Zend/tests</code> (1 in 5)</td>
+<td>1145</td>
+<td>60</td>
+<td>47.5% (515)</td>
+<td>48.7% (528)</td>
+</tr>
+<tr>
+<td><code>tests/lang</code></td>
+<td>294</td>
+<td>20</td>
+<td>78.1% (214)</td>
+<td>78.8% (216)</td>
+</tr>
+<tr>
+<td><code>ext/standard/tests</code> (1 in 5, <code>math</code> all)</td>
+<td>950</td>
+<td>154</td>
+<td>54.4% (433)</td>
+<td>59.4% (473)</td>
+</tr>
+<tr>
+<td><code>ext/spl/tests</code> (1 in 5)</td>
+<td>165</td>
+<td>6</td>
+<td>33.3% (53)</td>
+<td>45.9% (73)</td>
+</tr>
+<tr>
+<td><code>ext/json/tests</code></td>
+<td>111</td>
+<td>3</td>
+<td>82.4% (89)</td>
+<td>82.4% (89)</td>
+</tr>
+<tr>
+<td><code>ext/date/tests</code> (1 in 5)</td>
+<td>149</td>
+<td>2</td>
+<td>48.3% (71)</td>
+<td>48.3% (71)</td>
+</tr>
+<tr>
+<td><code>ext/pcre/tests</code></td>
+<td>177</td>
+<td>12</td>
+<td>62.4% (103)</td>
+<td>64.2% (106)</td>
+</tr>
+<tr>
+<td><code>ext/mbstring/tests</code> (1 in 5)</td>
+<td>91</td>
+<td>28</td>
+<td>6.3% (4)</td>
+<td>7.9% (5)</td>
+</tr>
+<tr>
+<td><code>ext/ctype/tests</code></td>
+<td>49</td>
+<td>1</td>
+<td>0.0% (0)</td>
+<td>100.0% (48)</td>
+</tr>
+<tr>
+<td>total</td>
+<td>3131</td>
+<td>286</td>
+<td>52.1% (1482)</td>
+<td>56.6% (1609)</td>
+</tr>
+</tbody>
+</table>
+<p>Within <code>ext/standard/tests</code>: <code>strings</code> 59.0% to 67.9%, <code>file</code> 25.9% to 37.5%, <code>general_functions</code> 41.9% to
+55.8%; <code>array</code> (86.7%) and <code>math</code> (76.2%) did not move. <code>ext/spl/tests/ArrayObject</code> (in the sample) went from 14.3%
+to 76.2%. 128 tests went from fail to pass and none from pass to fail (<code>ext/pcre/tests/cache_limit.phpt</code> ran past
+the 10 s timeout on a loaded machine; it passes with <code>--timeout 30</code>).</p>
+<p>The failures by kind (the same 3131 tests):</p>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Before</th>
+<th>After</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>output: different values</td>
+<td>458</td>
+<td>428</td>
+</tr>
+<tr>
+<td>missing diagnostic (a warning, deprecation or exception PHP raises)</td>
+<td>262</td>
+<td>250</td>
+</tr>
+<tr>
+<td>undefined function or method at run time</td>
+<td>216</td>
+<td>141</td>
+</tr>
+<tr>
+<td>different diagnostic or exception message</td>
+<td>129</td>
+<td>126</td>
+</tr>
+<tr>
+<td>unexpected diagnostic or exception</td>
+<td>120</td>
+<td>124</td>
+</tr>
+<tr>
+<td>compile error: a declaration or signature check</td>
+<td>89</td>
+<td>88</td>
+</tr>
+<tr>
+<td>class not found at run time</td>
+<td>25</td>
+<td>19</td>
+</tr>
+<tr>
+<td>compile error: syntax</td>
+<td>18</td>
+<td>18</td>
+</tr>
+<tr>
+<td>compile error: class or interface not found</td>
+<td>12</td>
+<td>11</td>
+</tr>
+<tr>
+<td>timeout / output limit / crash</td>
+<td>28</td>
+<td>24</td>
+</tr>
+<tr>
+<td>output: object ids only</td>
+<td>6</td>
+<td>7</td>
+</tr>
+</tbody>
+</table>
+<h3 id="fourth-round-processes-streams-mbstring-csv">Fourth round: processes, streams, mbstring, CSV<a class="headerlink" href="#fourth-round-processes-streams-mbstring-csv" title="Permanent link">&para;</a></h3>
+<p>The fourth round worked on four groups: processes and streams (<code>proc_open</code> with pipes, <code>cwd</code>, <code>env</code> and the array
+command form, <code>proc_get_status</code>, <code>proc_close</code>, <code>proc_terminate</code>, <code>stream_socket_pair</code>, user stream wrappers through
+<code>stream_wrapper_register</code>, <code>stream_get_wrappers</code>, <code>php://memory</code> and <code>php://temp</code>); mbstring; <code>fgetcsv</code>, <code>fputcsv</code>,
+<code>str_getcsv</code> and the CSV methods of <code>SplFileObject</code> / <code>SplTempFileObject</code> with the PHP 8.6 <code>$escape</code> deprecation; and
+<code>ArrayObject</code> over an object with private or protected properties. On Windows <code>proc_open</code> uses <code>CreateProcess</code>
+(through <code>cmd.exe</code> unless <code>bypass_shell</code> or the array form is used) with anonymous pipes, and <code>stream_socket_pair</code>
+is a loopback TCP connection; on the web target <code>proc_open</code> and <code>stream_socket_pair</code> warn that processes or sockets
+are not supported on the web target and return false.</p>
+<p>The mbstring engine was rebuilt: its conversion tables are generated from the reference PHP by
+<code>tools/gen-mbstring.php</code> into <code>runtime/mbdata.h</code> (libmbfl is not vendored), and the search functions (<code>mb_strpos</code>
+and its family, <code>mb_strstr</code>, <code>mb_substr_count</code>), <code>mb_strcut</code>, <code>mb_str_split</code>, case mapping (final sigma) and
+<code>mb_detect_encoding</code> follow libmbfl's byte-level rules. The <code>mb_ereg*</code> family, <code>mb_split</code>, the MIME header
+functions, <code>mb_convert_kana</code>, <code>mb_convert_variables</code>, <code>mb_parse_str</code>, <code>mb_get_info</code> and <code>mb_language</code> live in a new
+<code>mbstring</code> module (<code>lib/mbstring.php</code>); <code>mb_ereg*</code> maps Oniguruma's Ruby syntax onto PCRE. <code>array_pop</code> now removes
+the last element in place in O(1), which several encoding tests needed to finish within the timeout.</p>
+<p>The same sample as the third round (3130 tests; <em>before</em> is the state at the start of this round, which already had
+other work merged after the third round):</p>
+<table>
+<thead>
+<tr>
+<th>Directory</th>
+<th>Tests</th>
+<th>Skipped</th>
+<th>Before</th>
+<th>After</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Zend/tests</code> (1 in 5)</td>
+<td>1145</td>
+<td>60</td>
+<td>50.8% (551)</td>
+<td>50.8% (551)</td>
+</tr>
+<tr>
+<td><code>tests/lang</code></td>
+<td>294</td>
+<td>20</td>
+<td>78.8% (216)</td>
+<td>78.8% (216)</td>
+</tr>
+<tr>
+<td><code>ext/standard/tests</code> (1 in 5, <code>math</code> all)</td>
+<td>949</td>
+<td>151</td>
+<td>60.4% (482)</td>
+<td>61.9% (494)</td>
+</tr>
+<tr>
+<td><code>ext/spl/tests</code> (1 in 5)</td>
+<td>165</td>
+<td>6</td>
+<td>45.9% (73)</td>
+<td>47.8% (76)</td>
+</tr>
+<tr>
+<td><code>ext/json/tests</code></td>
+<td>111</td>
+<td>3</td>
+<td>82.4% (89)</td>
+<td>82.4% (89)</td>
+</tr>
+<tr>
+<td><code>ext/date/tests</code> (1 in 5)</td>
+<td>149</td>
+<td>2</td>
+<td>48.3% (71)</td>
+<td>48.3% (71)</td>
+</tr>
+<tr>
+<td><code>ext/pcre/tests</code></td>
+<td>177</td>
+<td>12</td>
+<td>65.5% (108)</td>
+<td>64.2% (106)</td>
+</tr>
+<tr>
+<td><code>ext/mbstring/tests</code> (1 in 5)</td>
+<td>91</td>
+<td>28</td>
+<td>7.9% (5)</td>
+<td>71.4% (45)</td>
+</tr>
+<tr>
+<td><code>ext/ctype/tests</code></td>
+<td>49</td>
+<td>1</td>
+<td>100.0% (48)</td>
+<td>100.0% (48)</td>
+</tr>
+<tr>
+<td>total</td>
+<td>3130</td>
+<td>283</td>
+<td>57.7% (1643)</td>
+<td>59.5% (1695)</td>
+</tr>
+</tbody>
+</table>
+<p>55 tests went from fail to pass (40 in mbstring, 5 in <code>ext/standard/tests/file</code>, 5 in <code>streams</code>, 3 in
+<code>SplFileObject</code>, 2 in <code>general_functions</code>). The two <code>ext/pcre</code> tests that read as pass to fail are load effects:
+<code>cache_limit.phpt</code> ran past the 10 s timeout and <code>bug72685.phpt</code> passes when run alone. (<code>tests/lang/foreachLoop.009.phpt</code>
+also failed in the sample run; the in-place <code>array_pop</code> cleared the slot a by-reference <code>foreach</code> still read, which
+is fixed, so the table counts it as passing.)</p>
+<p>The whole <code>ext/mbstring/tests</code> directory (453 tests, 131 skipped): 10.6% (34 pass, 288 fail) before, 69.6% (224
+pass, 98 fail) after.</p>
+<p>A follow-up on mbstring made the stateful encodings (the ISO-2022-JP family with CP50220/1/2 and ISO-2022-JP-KDDI,
+ISO-2022-KR, HZ, UTF-7, UTF7-IMAP), the mobile emoji encodings and SJIS-mac's multi-code-point characters decode,
+encode and check as PHP does; <code>mb_strcut</code> on a stateful encoding re-encodes the cut as PHP does;
+<code>mb_encode_mimeheader</code> folds lines as PHP does; <code>mb_detect_encoding</code> weighs code points as PHP does (with an
+approximation of PHP's table of rare code points); and <code>mb_convert_encoding</code> / <code>mb_convert_variables</code> warn about
+objects and other types. The whole directory went from 69.6% (224 pass, 98 fail) to 77.6% (250 pass, 72 fail).</p>
+<p>A third mbstring round added the last encodings: GB18030 (four-byte codes, the 2022 mapping of GB18030-2022),
+EUC-TW (CNS 11643 planes 1, 2 and 14) and JIS X 0213 (EUC-JP-2004, SJIS-2004, ISO-2022-JP-2004, with the code
+points that combine into one character). Their tables are generated from php-src's libmbfl headers
+(<code>tools/gen-mbstring.php --cjk</code>) into <code>runtime/mbdata_gb18030.h</code>, <code>mbdata_cns.h</code> and <code>mbdata_jis2004.h</code>; each is a
+module of its own, linked only when the program names the encoding (or lists the encodings), and the encoders invert
+the decode tables at run time instead of storing a second table. An exhaustive comparison with PHP 8.6 (every code
+point up to U+2FFFF, every two-byte input, the four-byte GB18030 ranges and the ISO-2022-JP-2004 escapes) gives
+identical output. The same round ported <code>mb_convert_kana</code>, <code>mb_decode_mimeheader</code> and the numeric entity functions
+from PHP, used PHP's exact table of rare code points in <code>mb_detect_encoding</code>, let UCS-4 and UCS-2 pass any value as
+PHP does, and fixed SJIS-win, UUENCODE, Turkish case mapping, the ArmSCII-8 encoder, <code>mb_ereg</code> duplicate group names
+and POSIX basic syntax, and the messages of type errors in <code>mb_*</code> functions (now reported as from a built-in
+function). The whole directory went from 77.6% (250 pass, 72 fail) to 88.8% (286 pass, 36 fail).</p>
+<p>Program size: hello world is unchanged (350,344 bytes); a program that calls <code>mb_convert_encoding</code> shrank from
+1,071,272 to 1,058,984 bytes (EUC-TW's table left the core tables; the rare code point table, about 5 KB, joined
+them). Naming an encoding adds about 16 KB for GB18030, 49 KB for EUC-TW and 25 KB for the JIS X 0213 family.</p>
+<p>A fourth mbstring round added <code>memory_limit</code> and the mbstring ini settings. <code>ini_set('memory_limit', ...)</code> sets a
+limit the collector checks where the heap takes new memory (the allocation slow path, a large block that grows, and
+mbstring's scratch buffers); past it a full collection runs first, and what is still over the limit ends the
+program with PHP's "Allowed memory size of N bytes exhausted (tried to allocate M bytes)". A program without a limit
+pays one comparison on the slow path. <code>internal_encoding</code>, <code>input_encoding</code>, <code>output_encoding</code>,
+<code>mbstring.internal_encoding</code>, <code>mbstring.language</code> (with its default detect order), <code>mbstring.substitute_character</code>,
+<code>mbstring.detect_order</code> and <code>mbstring.strict_detection</code> follow PHP's handlers (warnings, deprecations, refusals), and
+<code>tools/phpt.php</code> now applies them and <code>memory_limit</code> from a test's <code>--INI--</code>. <code>mb_ereg_replace</code> / <code>mb_split</code> match in
+one pass when no match is empty (the subject's UTF-8 was checked again for every match). The whole directory went
+from 88.5% (285 pass, 37 fail, 131 skipped) to 96.1% (369 pass, 15 fail, 69 skipped). Outside mbstring, of the 177
+tests in <code>Zend/tests</code>, <code>ext/standard</code>, <code>ext/json</code>, <code>ext/pcre</code>, <code>ext/spl</code>, <code>ext/date</code> and <code>tests</code> that set
+<code>memory_limit</code>, 85 went from fail to pass (the <code>oom_*</code> tests, <code>wordwrap_memory_limit_*</code>, fibers out of memory) and
+one passing test now fails (<code>ext/standard/tests/streams/bug78902.phpt</code>: a read filter takes the rest of the stream in
+one piece, which is over its 2 MB limit). Hello world got 9 KB smaller: the ini table keeps its values on the heap.</p>
+<p>The remaining mbstring failures are mostly:</p>
+<ul>
+<li>references: <code>mb_convert_variables</code> / <code>mb_convert_encoding</code> on arrays that hold references or contain themselves
+  (<code>bug26639</code>, <code>bug81011</code>, <code>gh16261</code>, <code>mb_check_encoding_array</code>, <code>mb_convert_encoding_array2</code>, <code>gh20836</code>);</li>
+<li>Oniguruma: the stack and retry limits (<code>mbregex_stack_limit*</code>, <code>retry_limit</code>), error messages and patterns PCRE
+  rejects (<code>bug72710</code>, <code>bug78559</code>);</li>
+<li><code>oom_buf_growth</code> (it sizes its padding from <code>memory_get_usage()</code>, which counts garbage phpn has not collected yet),
+  <code>bug54494</code> (<code>header()</code>);</li>
+<li><code>mb_strcut</code> on invalid input in a stateful encoding where PHP keeps a stray escape or NUL.</li>
+</ul>
+<p><code>iso8859_encodings.phpt</code> ran past the 10 s timeout on the loaded machine of the full run; it passes when run alone.</p>
+<h3 id="fifth-round-compile-time-checks-of-the-zend-engine">Fifth round: compile-time checks of the Zend engine<a class="headerlink" href="#fifth-round-compile-time-checks-of-the-zend-engine" title="Permanent link">&para;</a></h3>
+<p>The fifth round ran the whole of <code>Zend/tests</code> (5723 tests, 244 skipped) and grouped the failures by cause. The
+largest groups at the start of the round:</p>
+<table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Tests</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>output differs for another reason (each cause small)</td>
+<td>719</td>
+</tr>
+<tr>
+<td>a compile-time <code>Fatal error</code> PHP raises and phpn does not</td>
+<td>621</td>
+</tr>
+<tr>
+<td>the text of an uncaught exception differs</td>
+<td>260</td>
+</tr>
+<tr>
+<td>a different or unexpected exception</td>
+<td>103</td>
+</tr>
+<tr>
+<td>a missing <code>Warning</code></td>
+<td>72</td>
+</tr>
+<tr>
+<td>a diagnostic with different text</td>
+<td>71</td>
+</tr>
+<tr>
+<td><code>var_dump()</code> / <code>print_r()</code> of a closure</td>
+<td>67</td>
+</tr>
+<tr>
+<td>a missing <code>Deprecated</code></td>
+<td>64</td>
+</tr>
+</tbody>
+</table>
+<p>The round worked on the compile-time checks: the signatures of magic methods (argument counts, by-reference
+arguments, <code>static</code>, visibility, parameter and return types, <code>#[\NoDiscard]</code> on <code>void</code>), the magic methods and
+properties an enum may not have, <code>Throwable</code> / <code>UnitEnum</code> / <code>BackedEnum</code> implemented by the wrong kind of class, an
+interface implemented twice, final class constants and constants inherited ambiguously or with a weaker visibility,
+the PHP 8.4 and 8.6 deprecations of <code>_</code>, <code>let</code>, <code>is</code> and <code>readonly</code> as names, keywords as labels, constant and function
+names, and <code>$this</code> as a <code>foreach</code> variable. It also added PHP's dump of closures and compound assignments to magic
+properties (<code>$o-&gt;p .= 'x'</code> and <code>$o-&gt;p++</code> through <code>__get</code> and <code>__set</code>).</p>
+<p>Whole <code>Zend/tests</code>: 53.6% (2935 pass, 2544 fail) before, 57.1% (3128 pass, 2351 fail) after; 193 tests went from
+fail to pass and none from pass to fail. By directory: <code>magic_methods</code> 68 to 110 of 161, <code>enum</code> 85 to 115 of 149,
+<code>deprecated_identifiers</code> 2 to 26 of 26, <code>return_types</code> 39 to 55 of 86, <code>first_class_callable</code> 22 to 37 of 71, <code>exit</code>
+5 to 17 of 24, <code>closures</code> 55 to 71 of 138, <code>errmsg</code> 28 to 36 of 52, <code>constants</code> 52 to 59 of 93. The missing
+compile-time errors went from 621 to 518 and the closure dumps from 67 to 29.</p>
+<p>The <code>Zend/tests</code> part of the sample of the third round (the other directories were not run again):</p>
+<table>
+<thead>
+<tr>
+<th>Directory</th>
+<th>Tests</th>
+<th>Skipped</th>
+<th>Before</th>
+<th>After</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Zend/tests</code> (1 in 5)</td>
+<td>1145</td>
+<td>60</td>
+<td>50.8% (551)</td>
+<td>54.4% (590)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="sixth-round-syntax-constant-expressions-and-runtime-errors">Sixth round: syntax, constant expressions and runtime errors<a class="headerlink" href="#sixth-round-syntax-constant-expressions-and-runtime-errors" title="Permanent link">&para;</a></h3>
+<p>The sixth round started from the fifth round's 57.1% of <code>Zend/tests</code> and grouped the remaining failures again. It
+worked on these groups:</p>
+<ul>
+<li><strong>Syntax</strong>: dynamic class constant fetch <code>Foo::{expr}</code>; heredoc and nowdoc with <code>\r</code> / <code>\r\n</code> line ends and PHP's
+  errors for an unterminated heredoc, mixed tabs and spaces and a body indented less than its closing marker;
+  <code>declare</code> blocks in both forms; <code>__halt_compiler()</code> with <code>__COMPILER_HALT_OFFSET__</code>; PHP's parse errors for
+  group <code>use</code> with a stray comma and for <code>"$a['x']"</code>.</li>
+<li><strong>Compile-time checks</strong>: constant expressions that may not hold <code>new</code> (class constants, property defaults), a
+  dynamic class name, <code>static</code>, an <code>(object)</code> cast, an empty array element or a dynamic first-class callable;
+  writing to a function or method return value; <code>case</code> outside an enum; enum backing union types; <code>catch (self)</code>;
+  reserved class names; <code>final abstract</code>; <code>Iterator</code> with <code>IteratorAggregate</code>; closures that <code>use</code> an auto-global or
+  one variable twice.</li>
+<li><strong>Run-time errors</strong>: string offsets used as arrays, objects or references; <code>new Closure</code>, <code>new Generator</code> and
+  other internal-only classes; throwing a non-<code>Throwable</code>; <code>Generator::getReturn()</code> before the generator ran; a
+  by-reference parameter given a value by <code>call_user_func_array()</code> or <code>array_reduce()</code>; TypeErrors of calls an
+  internal function makes (without "called in"); <code>[internal function]</code> frames of fibers in stack traces.</li>
+<li><strong>Library</strong>: <code>highlight_string()</code>, <code>highlight_file()</code>, <code>php_strip_whitespace()</code>, <code>get_declared_classes()</code> /
+  <code>_interfaces()</code> / <code>_traits()</code>, the <code>$offset</code> and <code>$length</code> of <code>file_get_contents()</code>, <code>getAttributes()</code> on every
+  reflection target, and the error classes of <code>eval()</code> of a literal string.</li>
+<li><strong>ext/standard</strong>: <code>feof()</code> before the first read and after a seek, <code>copy()</code> of a file onto itself, the PHP 8.3
+  warnings of <code>unserialize()</code> (bad data, extra data), the deprecation of <code>Serializable</code> without <code>__serialize()</code>, and
+  dynamic includes through a variable assigned once (<code>$file_path = __DIR__; require $file_path . "/file.inc";</code>, the
+  form most <code>ext/standard</code> tests use).</li>
+</ul>
+<p>The runner had a bug: when it applied a test's INI settings it put them on the first line of the test and removed
+the line break after <code>&lt;?php</code>, which moved every later line up by one, so each diagnostic of such a test named the
+wrong line. It now keeps the line break; some of the round's gain comes from that fix.</p>
+<p>Whole <code>Zend/tests</code> (5723 tests, 244 skipped): 57.1% (3128 pass, 2351 fail) before, 62.3% (3413 pass, 2066 fail)
+after, 285 more passing tests; of the 2806 tests also run at the start of the round, none went from pass to fail.
+The machine was too loaded for one run of the whole directory, so it was run in parts: every test on the tree as it
+stood before the last <code>ext/standard</code> fixes, then again the 529 tests those fixes can touch (includes, streams,
+<code>unserialize()</code>, <code>Serializable</code>, <code>array_walk()</code>). By directory (the files directly in it), after the round:
+<code>heredoc_nowdoc</code> 55 of 61 (42 before), <code>constants</code> 51 of 67, <code>constexpr</code> 24 of 39, <code>fibers</code> 70 of 121,
+<code>generators</code> 123 of 166, <code>closures</code> 70 of 119, <code>attributes</code> 25 of 38.</p>
+<p>Whole <code>ext/standard/tests</code> (4055 tests, 678 skipped), measured the same way before and after the round: 58.3%
+(1969 pass, 1408 fail) before, 61.1% (2064 pass, 1313 fail) after. Most of the gain is in <code>file</code> (dynamic includes
+of <code>file.inc</code> through <code>$file_path</code>, <code>feof()</code>), <code>math</code> (<code>allowed_rounding_error.inc</code>), <code>serialize</code> and <code>strings</code>.</p>
+<h2 id="what-was-fixed">What was fixed<a class="headerlink" href="#what-was-fixed" title="Permanent link">&para;</a></h2>
+<p>The most common causes of failure, fixed together with the runner (each has a differential test in
+<code>tests/cases/82_*.php</code>):</p>
+<ul>
+<li><strong>Diagnostics PHP raises at run time</strong>: undefined variables, array keys and properties in compound assignments
+  (<code>$a['k'] .= 'x'</code>, <code>$o-&gt;p++</code>), <code>null</code> as an array offset (8.5 deprecation), constant redefinition, "next element is
+  already occupied", objects compared with numbers, implicit float to int conversions that lose precision (<code>%</code>, <code>|</code>,
+  <code>&lt;&lt;</code>, <code>~</code>), resources as array keys, <code>"${var}"</code> interpolation, implicitly nullable parameters, <code>return</code> in
+  <code>finally</code>, duplicate static variables, invalid default values for typed parameters.</li>
+<li><strong>Builtin argument checks</strong>: the arguments of builtin functions are checked against their declared types, as PHP's
+  parameter parsing does (<code>TypeError</code> "must be of type int, string given", the "Passing null to parameter" deprecation
+  and weak-mode coercion); callable parameters reject what cannot be called ("must be a valid callback, function "x"
+  not found or invalid function name"); a function result passed to a by-reference parameter gives PHP's notice, a
+  literal PHP's <code>Error</code>.</li>
+<li><strong>Callbacks</strong>: the deprecated <code>"self::m"</code>, <code>["parent", "m"]</code> and <code>[$obj, "Parent::m"]</code> forms resolve as in PHP;
+  a user callback called by a builtin with too few arguments names no call site ("1 passed and exactly 2 expected").</li>
+<li><strong>Fibers</strong>: <code>Fiber</code> runs on its own stack (start, suspend, resume, throw, getReturn, <code>Fiber::getCurrent()</code>), on every
+  target: the web target switches fibers as it switches generators (emscripten fibers with ASYNCIFY, or JSPI).
+  <code>tests/cases/83_fiber_web.php</code> covers nested fibers, exceptions across a suspend, fibers inside generators and
+  generators inside fibers, and collections while fibers are suspended (also under <code>PHPN_GC_STRESS=5</code>).</li>
+<li><strong>Attributes</strong>: <code>#[\Override]</code> on properties, on methods that implement an abstract trait method, and <code>#[\Deprecated]</code>
+  on traits.</li>
+<li><strong>Array functions</strong>: <code>array_diff_uassoc</code>, <code>array_intersect_uassoc</code>, <code>array_udiff_assoc</code>, <code>array_uintersect_assoc</code>,
+  <code>array_udiff_uassoc</code>, <code>array_uintersect_uassoc</code>; one-array calls of the callback forms; <code>array_sum</code> /
+  <code>array_product</code> skip what cannot be added with PHP's warning; <code>range()</code> follows PHP 8.3's rules (single-byte strings,
+  numeric strings, float steps and their errors); <code>array_column</code> reads object rows; <code>array_multisort</code> flag errors;
+  <code>array_fill</code> size limit; <code>array_combine</code> key conversion; <code>strnatcmp</code> / <code>natsort</code> use PHP's algorithm (leading zeros,
+  whitespace).</li>
+<li><strong>Syntax</strong>: the <code>b"..."</code> binary string prefix; heredoc bodies that end in blank lines.</li>
+</ul>
+<p>The second round (each has a differential test in <code>tests/cases/83_*.php</code>):</p>
+<ul>
+<li><strong>Return by reference</strong>: <code>function &amp;f()</code>, methods and closures that return by reference, <code>$x = &amp;f()</code>, <code>return f()</code>
+  passing a reference on, <code>&amp;__get</code> (<code>$obj-&gt;magic[] = 1</code> and <code>$x = &amp;$obj-&gt;magic</code> reach the storage <code>__get</code> returns;
+  a <code>__get</code> that returns by value gives PHP's "Indirect modification" notice) and <code>foreach (f() as &amp;$v)</code>, with PHP's
+  notices for values assigned or returned by reference.</li>
+<li><strong>Stack traces</strong>: the <code>args</code> of each frame and their rendering in <code>getTraceAsString()</code> (<code>zend.exception_ignore_args</code>,
+  <code>zend.exception_string_param_max_len</code>), <code>[internal function]</code> frames for callbacks that builtins call, the builtin's
+  own frame (<code>#0 [internal function]: {closure}(1)</code>, <code>#1 file(3): array_map(Object(Closure), Array)</code>).</li>
+<li><strong>assert()</strong>: <code>zend.assertions</code> (taken at build time, <code>-1</code> compiles assertions out, <code>0</code>/<code>1</code> switch at run time with
+  PHP's <code>ini_set()</code> rules), <code>AssertionError</code> with the description or the expression's text, custom exception objects,
+  <code>assert.exception</code>/<code>assert.warning</code>, assert in <code>eval()</code>.</li>
+<li><strong>precision / serialize_precision</strong>: <code>ini_set()</code> / <code>ini_get()</code> / <code>ini_restore()</code> of both change <code>echo</code>, string
+  conversion, <code>var_dump</code>, <code>var_export</code>, <code>json_encode</code> and <code>serialize</code> as in PHP.</li>
+<li><strong>Recursion</strong>: <code>var_dump</code>, <code>print_r</code>, <code>var_export</code>, <code>json_encode</code> and <code>count(..., COUNT_RECURSIVE)</code> of recursive
+  arrays and objects print <code>*RECURSION*</code> or give PHP's warning or error.</li>
+<li><strong>Arrays that contain themselves</strong> (<code>$a[] = &amp;$a</code>): the sort functions keep the reference, <code>serialize()</code> writes
+  <code>R:</code> back-references (and <code>unserialize()</code> rebuilds references from <code>R:</code>), <code>array_walk_recursive()</code> throws "Recursion
+  detected", comparisons (<code>==</code>, <code>===</code>, <code>&lt;=&gt;</code>) throw "Nesting level too deep - recursive dependency?".</li>
+<li><strong>By-reference functions called by name</strong>: <code>$f = 'sort'; $f($a)</code> and <code>$g($x)</code> for a user function <code>g(&amp;$x)</code> pass the
+  variable by reference.</li>
+<li><strong>Typed properties</strong>: <code>++</code>/<code>--</code> and compound assignments (<code>+=</code>, <code>*=</code>, ...) check the property's type (<code>TypeError</code>
+  "Cannot increment property A::$i of type int past its maximal value", "Cannot assign float to property ..."), also
+  on static properties; an int default of a <code>float</code> property is a float; a typed static property without a default is
+  uninitialized until assigned ("Typed static property A::$s must not be accessed before initialization", <code>isset()</code> /
+  <code>??</code> see it as unset, <code>$r = &amp;A::$s</code> gives "Cannot access uninitialized non-nullable property ... by reference").</li>
+<li><strong>Property reads with magic methods</strong>: operands such as <code>$a-&gt;x + $b-&gt;y</code> and <code>[$a-&gt;k =&gt; $b-&gt;v]</code> are read left to
+  right (their <code>__get</code> calls run in that order); <code>isset()</code>, <code>empty()</code> and <code>??</code> on a missing property call <code>__isset</code>
+  first and <code>__get</code> only when it returns true; the <code>__get</code> / <code>__set</code> recursion guards of a lazy proxy and its real
+  instance are shared, and a proxy whose real instance has no such property runs its own magic method.</li>
+<li><strong>Static variables with any initializer</strong> (PHP 8.3): <code>static $x = f();</code> runs the initializer when the statement is
+  first reached.</li>
+<li><strong>Generators with by-reference parameters</strong>: <code>function g(&amp;$x) { ... yield ... }</code> changes the caller's variable,
+  array element or property as it runs, also after the function that called it returned.</li>
+<li><strong><code>ReflectionProperty::__toString()</code></strong>, <code>array_walk()</code> over an object (PHP's deprecation, by reference),
+  <code>array_splice()</code> with an object as the replacement, <code>foreach</code> by reference over a lazy object.</li>
+<li><strong><code>__destruct</code> timing</strong>: destructors run when the last reference goes away (unset, reassignment, return, array
+  element or property removal, temporaries), in PHP's order; <code>gc_collect_cycles()</code> destructs garbage cycles and
+  returns PHP's count; at the end globals are released last to first, then the rest in creation order.</li>
+<li><strong>Builtins called by name</strong>: a builtin called through a string, <code>call_user_func()</code> or as a callback with too few
+  arguments throws <code>ArgumentCountError</code> ("strlen() expects exactly 1 argument, 0 given").</li>
+<li><strong>Yield by reference</strong>: <code>function &amp;gen()</code> (functions, methods, closures, <code>getIterator()</code>) yields references to
+  variables, array elements, properties, static properties and what a function returning by reference returned;
+  <code>foreach (gen() as &amp;$v)</code> writes through them, with PHP's notice for values and its exception for a generator that
+  yields by value; by-reference parameters of generator methods and closures, and <code>static</code> variables passed to them,
+  stay shared with the caller (<code>Zend/tests/generators</code>: 101 to 110 of 187).</li>
+<li><strong>Property declarations</strong>: PHP's compile-time fatal errors for a default value that does not match the type, a
+  <code>void</code> / <code>never</code> / <code>callable</code> property, an incompatible redeclaration in a subclass (static, readonly, type) and
+  incompatible properties of traits (<code>typed_properties_*</code>: 72 to 89 of 119).</li>
+<li><strong>Reflection of properties</strong>: <code>getProperties()</code> in declaration order (static and instance mixed),
+  <code>getStaticProperties()</code>, <code>get/setStaticPropertyValue()</code>, <code>getDefaultProperties()</code>, <code>ReflectionProperty::isInitialized()</code>,
+  <code>getType()</code>, <code>hasDefaultValue()</code>, <code>getDefaultValue()</code>, <code>isReadOnly()</code>, <code>isDefault()</code>, dynamic properties of
+  <code>ReflectionObject</code> (the 52 tests of <code>ext/reflection/tests</code> that use these: 2 to 24).</li>
+</ul>
+<p>The third round (each has a differential test in <code>tests/cases/92_*.php</code>):</p>
+<ul>
+<li><strong>ctype</strong>: <code>ctype_*()</code> take integers as PHP does (-128..255 as a character, other integers as their digits, with
+  PHP 8.1's deprecation) under the C locale; <code>setlocale()</code> / <code>localeconv()</code>.</li>
+<li><strong>Files and streams</strong>: stream contexts are resources with PHP's ids and options/params functions;
+  <code>error_get_last()</code> / <code>error_clear_last()</code>; <code>include_path</code>; <code>fscanf()</code>; <code>dir()</code> and <code>Directory</code>; <code>chmod()</code>
+  warnings; <code>ini_parse_quantity()</code>; <code>memory_reset_peak_usage()</code>.</li>
+<li><strong>parse_ini_string() / parse_ini_file()</strong>: a port of the Zend INI scanner and parser (sections, <code>a[] =</code> and
+  <code>a[k] =</code> entries, <code>${VAR}</code> and <code>${VAR:-fallback}</code>, constants, <code>| &amp; ^ ~ !</code> expressions, the three scanner modes,
+  PHP's syntax error messages).</li>
+<li><strong>Strings</strong>: <code>strip_tags()</code> ported from PHP's state machine (comments, quotes in tags, <code>&lt;?php</code> blocks, allowed tags
+  as a string or an array), <code>similar_text()</code>, <code>strrchr()</code>, <code>substr_count()</code> offset and length, <code>count_chars()</code>,
+  <code>str_shuffle()</code>, <code>convert_uuencode()</code> / <code>convert_uudecode()</code>, <code>get_html_translation_table()</code>, <code>parse_str()</code> key
+  mangling, <code>preg_filter()</code>.</li>
+<li><strong>Deprecations of functions and constants</strong> PHP 8.6 raises (<code>E_STRICT</code>, <code>DATE_RFC7231</code>, <code>SUNFUNCS_*</code>,
+  <code>assert_options()</code> and its constants, the <code>mb_ereg*</code> family, ...).</li>
+<li><strong>Names</strong>: a library class or function spelled in another case (<code>new Datetime</code>) loads its module; <code>Foo::class</code>
+  keeps the spelling as written; <code>namespace\Foo</code> resolves against the current namespace.</li>
+<li><strong>Traces</strong>: <code>debug_print_backtrace()</code>; <code>#[\SensitiveParameter]</code> (the argument is a <code>SensitiveParameterValue</code> in
+  <code>getTrace()</code>); generator frames carry their arguments and the line the generator is suspended on, also through
+  <code>yield from</code>; the attribute classes (<code>Attribute</code> with its flags, <code>AllowDynamicProperties</code>, <code>Deprecated</code>,
+  <code>NoDiscard</code>, ...) exist at run time.</li>
+<li><strong>ArrayObject / ArrayIterator</strong>: PHP's deprecation for an object as backing storage, offset type errors and
+  conversions, "Modification of ArrayObject during sorting is prohibited", iterator class checks, sort callback and
+  argument count errors, <code>ARRAY_AS_PROPS</code>, both serialization formats, and the <code>storage</code> member in <code>var_dump()</code>,
+  <code>print_r()</code>, <code>var_export()</code>, <code>(array)</code> and <code>json_encode()</code>.</li>
+<li><strong>Unset properties</strong>: reading a declared, untyped property after <code>unset()</code> calls <code>__get</code> / <code>__isset</code> or warns
+  "Undefined property" (it threw the typed-property "must not be accessed before initialization" error).</li>
+</ul>
+<p>The fifth round (each has a differential test in <code>tests/cases/95_zend_*.php</code>):</p>
+<ul>
+<li><strong>Magic methods</strong>: PHP's compile-time checks of their signatures ("cannot take arguments", "must take exactly 1
+  argument", "cannot take arguments by reference", static and non-static, the visibility warning, "Parameter #1 ($name)
+  must be of type string when declared", "Return type must be bool when declared", no return type on <code>__construct</code> /
+  <code>__destruct</code>, <code>#[\NoDiscard]</code> on a <code>void</code> magic method, the nullable <code>__debugInfo</code> deprecation). <code>$o-&gt;p .= 'x'</code>,
+  <code>$o-&gt;p++</code> and the other compound assignments on a magic property call <code>__get</code> then <code>__set</code>.</li>
+<li><strong>Enums and interfaces</strong>: "Enum X cannot include magic method", properties from a trait, <code>cases</code> / <code>from</code> /
+  <code>tryFrom</code> declared by the enum, <code>Throwable</code> implemented by a class that does not extend <code>Exception</code> or <code>Error</code>,
+  <code>UnitEnum</code> / <code>BackedEnum</code> implemented by the wrong kind of class, an interface implemented twice.</li>
+<li><strong>Class constants</strong>: <code>final</code> constants (override, private final), constants inherited from two interfaces,
+  the visibility a redeclared constant must keep.</li>
+<li><strong>Names</strong>: the deprecations of <code>_</code>, <code>let</code>, <code>is</code> and <code>readonly</code> as class, class alias, function and constant names
+  (PHP 8.4 and 8.6), at compile time and in <code>define()</code> / <code>class_alias()</code>; keywords as labels, <code>goto</code> targets, constant
+  and function names give PHP's parse errors; <code>$this</code> as a <code>foreach</code> key or value.</li>
+<li><strong>Closures</strong>: <code>var_dump()</code> and <code>print_r()</code> of a closure show its name, file, line, static variables, bound <code>$this</code>
+  and parameters, and closures take object ids as other objects do; reading a property of a closure warns and
+  writing one throws.</li>
+</ul>
+<h2 id="known-gaps">Known gaps<a class="headerlink" href="#known-gaps" title="Permanent link">&para;</a></h2>
+<p>The largest groups of the remaining failures:</p>
+<ul>
+<li>lazy objects (<code>ReflectionClass::newLazyGhost()</code> / <code>newLazyProxy()</code>: 195 of 228 tests pass; the rest test
+  <code>debug_zval_dump()</code> or destructor details), <code>spl_autoload_register()</code>, <code>class_alias()</code> and <code>debug_print_backtrace()</code>;</li>
+<li>references inside arrays returned by array functions; references to properties in property hooks;</li>
+<li>errors PHP raises when a class is linked at run time (a class that uses traits with incompatible properties is
+  rejected at compile time, so output before the class declaration is not printed); the type checks of property
+  defaults that only constants defined at run time give;</li>
+<li>object ids that differ from PHP's numbering (PHP reuses the id of a freed object);</li>
+<li>the stack frame of a builtin whose own argument check fails before it calls a callback;</li>
+<li>tests that inspect the engine itself (opcache, GC counts, memory limits, stack limits);</li>
+<li>the file name of code run by <code>eval()</code> (<code>file(N) : eval()'d code</code>), <code>global ${expr}</code>, <code>declare(ticks)</code> with
+  <code>register_tick_function()</code>, <code>ReflectionEnum</code>, and the checks of attribute arguments as constant expressions.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../limitations/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Limitations">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                Limitations
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../../ui/templates/" class="md-footer__link md-footer__link--next" aria-label="Next: Templates (.tpl)">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Templates (.tpl)
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+        
+<div class="md-social">
+  
+    
+    
+    
+    
+      
+      
+    
+    <a href="https://github.com/abbosjon-dev/phpn" target="_blank" rel="noopener" title="github.com" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "navigation.tracking", "toc.follow", "content.code.copy", "content.code.annotate", "content.tabs.link", "search.highlight", "search.suggest", "search.share"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="../../assets/playground/phpn-run.js"></script>
+      
+        <script src="../../assets/playground/playground.js"></script>
+      
+    
+  </body>
+</html>

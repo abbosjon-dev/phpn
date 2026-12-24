@@ -1,0 +1,4344 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A compiler that turns PHP code into native programs">
+      
+      
+      
+      
+        <link rel="prev" href="../../gallery/">
+      
+      
+        <link rel="next" href="../../getting-started/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/logo.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Example app: blog - phpn</title>
+      
+    
+    
+  
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+  
+  <style>
+    .md-header__topic:first-child .md-ellipsis::after {
+      content: "v0.1";
+      margin-left: .5rem; padding: .1rem .4rem; border-radius: .3rem; vertical-align: .1rem;
+      font-size: .6rem; font-weight: 600; letter-spacing: .02em;
+      background: var(--md-primary-bg-color--light); color: var(--md-primary-fg-color);
+      background: color-mix(in srgb, var(--md-primary-bg-color) 85%, transparent);
+    }
+  </style>
+  
+
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/extra.css">
+    
+      <link rel="stylesheet" href="../../assets/playground/playground.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="deep-purple" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#example-app-a-blog" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="phpn" class="md-header__button md-logo" aria-label="phpn" data-md-component="logo">
+      
+  <img src="../../assets/logo.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            phpn
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Example app: blog
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="deep-purple" data-md-color-accent="indigo"  aria-label="Dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="deep-purple" data-md-color-accent="indigo"  aria-label="Light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+          <a href="javascript:void(0)" class="md-search__icon md-icon" title="Share" aria-label="Share" data-clipboard data-clipboard-text="" data-md-component="search-share" tabindex="-1">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9a3 3 0 0 0-3 3 3 3 0 0 0 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.15c-.05.21-.08.43-.08.66 0 1.61 1.31 2.91 2.92 2.91s2.92-1.3 2.92-2.91A2.92 2.92 0 0 0 18 16.08"/></svg>
+          </a>
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/abbosjon-dev/phpn" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    abbosjon-dev/phpn
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="phpn" class="md-nav__button md-logo" aria-label="phpn" data-md-component="logo">
+      
+  <img src="../../assets/logo.svg" alt="logo">
+
+    </a>
+    phpn
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/abbosjon-dev/phpn" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    abbosjon-dev/phpn
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Try it
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Try it
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../playground/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Playground
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../gallery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Examples gallery
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Example app: blog
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Example app: blog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#build-and-run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Build and run
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-it-is-put-together" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How it is put together
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="How it is put together">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#templates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Templates
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#security" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Security
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#cover-images-drafts-and-scheduled-posts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Cover images, drafts and scheduled posts
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#translations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Translations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#publishing-calendar-and-time-zone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Publishing calendar and time zone
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#activity-log-and-roles" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Activity log and roles
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gallery" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Gallery
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#bulk-actions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bulk actions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#export-and-import" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Export and import
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#statistics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Statistics
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#comments-and-moderation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Comments and moderation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#e-mail" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        E-mail
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#feeds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Feeds
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#authors-and-tags" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Authors and tags
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#search-engines-and-link-previews" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Search engines and link previews
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#search" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Search
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tests
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#deploy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deploy
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Deploy">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#container-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Container image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#flyio" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fly.io
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation and first program
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install from a release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Commands (CLI)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../project/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project structure
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorials
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Tutorials
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/first-blog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Your first blog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/blog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Blog with a reader app
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/chat/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Chat
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/crud/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Admin panel (make:crud)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Language
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Language
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/php/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    PHP support
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/stdlib/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standard library
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Images (GD subset)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/intl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    intl (without ICU)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/eval-include/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    eval() and dynamic include
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/limitations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../language/conformance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Conformance (php-src tests)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UI
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    UI
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Templates (.tpl)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/widgets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Widgets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/styles/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Styles
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/state/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State and stores
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/forms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/navigation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Navigation and animation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/gestures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Gestures
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/i18n/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Internationalization (i18n)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/notifications/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Notifications
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/platform-views/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platform views (web view, video, map)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/text-input/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Text input and IME
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/accessibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Accessibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/rtl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Right to left
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/phpn-ui/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Low level (Phpn\Ui)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Network
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Network
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/http/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTTP client
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/queue/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Offline queue
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/sync/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Offline-first sync
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/websocket/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    WebSocket
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../network/tls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTTPS (TLS)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Server
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    server.php
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/routing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Routing and middleware
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/config/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration (config, .env)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/http-server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTTP server (PHP API)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/database/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Database
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/relations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Relations and eager loading
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/model-features/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Scopes, soft deletes and serialization
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/collections/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Collections
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/pagination/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pagination
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API resources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/query-builder/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Query builder
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/auth/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Authentication and security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Encryption and the application key
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/queue-jobs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Background jobs (queue)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/scheduler/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task scheduler
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/broadcasting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Broadcasting (real-time events)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/push/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Push notifications
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../server/mail/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mail
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Platforms
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/linux/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Linux
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/android/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Android
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/windows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Windows
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/macos/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    macOS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/ios/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    iOS (experimental)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platforms/web/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Web (WebAssembly)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../platform-screenshots/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Screenshots (every platform)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deploy
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Deploy
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Servers (Docker, systemd, SSH)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/playground/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The playground service
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/stores/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    App stores and desktop packages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deploy/updates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Automatic updates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tools
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Tools
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/hot-reload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Hot reload
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/testing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/errors/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Errors and stack traces
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/packages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Packages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/editor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Editor and CI
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/lsp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Language server
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/debugging/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Debugging
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/profiling/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Profiling and doctor
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tools/playground/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Playground service
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_12" >
+        
+          
+          <label class="md-nav__link" for="__nav_12" id="__nav_12_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Internals
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Internals
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../internals/architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../internals/runtime/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Runtime
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../internals/modules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Modules
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../internals/performance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#build-and-run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Build and run
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-it-is-put-together" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How it is put together
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="How it is put together">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#templates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Templates
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#security" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Security
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#cover-images-drafts-and-scheduled-posts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Cover images, drafts and scheduled posts
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#translations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Translations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#publishing-calendar-and-time-zone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Publishing calendar and time zone
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#activity-log-and-roles" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Activity log and roles
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gallery" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Gallery
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#bulk-actions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bulk actions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#export-and-import" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Export and import
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#statistics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Statistics
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#comments-and-moderation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Comments and moderation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#e-mail" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        E-mail
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#feeds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Feeds
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#authors-and-tags" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Authors and tags
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#search-engines-and-link-previews" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Search engines and link previews
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#search" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Search
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tests
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#deploy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deploy
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Deploy">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#container-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Container image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#flyio" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fly.io
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="example-app-a-blog">Example app: a blog<a class="headerlink" href="#example-app-a-blog" title="Permanent link">&para;</a></h1>
+<p><a href="https://github.com/abbosjon-dev/phpn/tree/main/examples/blog"><code>examples/blog</code></a> is a realistic web application in
+plain PHP — no framework, no phpn project conventions — compiled into <strong>one native binary</strong>: a server-rendered site,
+an admin area and a JSON API, on SQLite or PostgreSQL, ready to deploy with Docker or Fly.io.</p>
+<p><img alt="The home page" src="../../screenshots/blog-home.png" /></p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Posts</td>
+<td>Markdown rendered on the server (raw HTML escaped, safe links only), slugs, tags, reading time, cover images; draft / scheduled / published with a preview link</td>
+</tr>
+<tr>
+<td>Comments</td>
+<td>plain text with linked URLs, validation, CSRF token, honeypot, rate limit (<code>COMMENT_LIMIT=3/60</code>), moderation (hold all / first-time commenters / more than N links / off, a word blocklist), a queue with bulk approve / reject / spam</td>
+</tr>
+<tr>
+<td>Mail</td>
+<td><code>log</code> (<code>.eml</code> files in <code>storage/mail</code>) or <code>smtp</code> (STARTTLS, AUTH) drivers, an optional database queue (<code>./blog queue:work</code>); e-mails to the author, the commenter on approval and the admins about held comments; per-user settings, signed unsubscribe links</td>
+</tr>
+<tr>
+<td>Admin</td>
+<td>login with <code>password_hash()</code>, server-side sessions, CSRF tokens on every form, editor with live preview, statistics (<code>/admin/stats</code>)</td>
+</tr>
+<tr>
+<td>Editor</td>
+<td>image uploads (type checked by the bytes, random names), autosaved drafts with a restore prompt</td>
+</tr>
+<tr>
+<td>2FA</td>
+<td>TOTP (RFC 6238) with a QR code drawn in PHP, recovery codes, rate-limited code step</td>
+</tr>
+<tr>
+<td>Browsing</td>
+<td>pagination, a tag index (<code>/tags</code>) and tag pages with their own RSS feed, full-text search with marked snippets (SQLite FTS5, otherwise <code>LIKE</code> / <code>ILIKE</code>)</td>
+</tr>
+<tr>
+<td>Authors</td>
+<td>a public page per author (<code>/authors/{slug}</code>): name, bio in Markdown, links, avatar (square 64 / 256 px copies), their posts; edited at <code>/admin/profile</code></td>
+</tr>
+<tr>
+<td>SEO</td>
+<td><code>/sitemap.xml</code> (an index of parts above 50,000 addresses), <code>/robots.txt</code>, canonical links, descriptions, Open Graph and Twitter cards, JSON-LD (<code>BlogPosting</code>, <code>Person</code>), <code>noindex</code> where it belongs, 301 from old post slugs</td>
+</tr>
+<tr>
+<td>Feeds</td>
+<td>RSS 2.0 (<code>/feed.xml</code>) and Atom (<code>/atom.xml</code>): the 20 newest posts, absolute links; feeds and sitemap cached with <code>ETag</code> + <code>Last-Modified</code> and <code>304</code></td>
+</tr>
+<tr>
+<td>API</td>
+<td><code>GET /api/posts</code>, <code>GET /api/posts/{slug}</code>, <code>POST/PUT/PATCH/DELETE</code> with a Bearer token, <code>/api/health</code></td>
+</tr>
+<tr>
+<td>Database</td>
+<td>SQLite by default, PostgreSQL via <code>DATABASE_URL</code>; <code>./blog migrate</code>, <code>./blog seed</code></td>
+</tr>
+<tr>
+<td>Languages</td>
+<td>English, Uzbek (<code>lang/*.json</code>, <code>?lang=uz</code>)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="build-and-run">Build and run<a class="headerlink" href="#build-and-run" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nb">cd</span><span class="w"> </span>examples/blog
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>phpn<span class="w"> </span>build<span class="w"> </span>blog.php<span class="w"> </span>-o<span class="w"> </span>blog
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>./blog<span class="w"> </span>migrate<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>./blog<span class="w"> </span>seed<span class="w">       </span><span class="c1"># prints the admin password it generated</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>./blog<span class="w"> </span>serve<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span><span class="w"> </span>--workers<span class="w"> </span><span class="m">2</span>
+</code></pre></div>
+<p>The binary is about 4 MB and needs nothing next to it but its database: the templates, the stylesheet, the
+JavaScript and the translations are compiled in.</p>
+<h2 id="how-it-is-put-together">How it is put together<a class="headerlink" href="#how-it-is-put-together" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>blog.php                  exit(Blog\Cli::main($argv));
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>src/Cli.php               serve | migrate | seed | user:create | user:2fa-off | 2fa:code | queue:work | mail:test | health
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>src/Http/App.php          routes + what applies to every request: language, session, admin guard, CSRF, errors
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>src/Http/*Controller.php  Site, Auth, Admin, Security, Api
+<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>src/Uploads.php           image checks (magic bytes, dimensions), random names, UPLOAD_DIR; Multipart.php parses bodies
+<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>src/Totp.php, TwoFactor.php, QrCode.php   RFC 6238 codes, recovery codes, a QR encoder that draws SVG
+<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>src/Authors.php, Sitemap.php, OgImage.php   author profiles, /sitemap.xml, the default link preview picture
+<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>src/Moderation.php, Settings.php            moderation modes and blocklist, settings stored in the database
+<a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a>src/Mailer.php, Notifier.php                log / smtp drivers and the mail queue; who gets which e-mail, unsubscribe tokens
+<a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a>src/HttpCache.php         ETag / Last-Modified / 304 for the feeds and the sitemap
+<a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a>src/Posts.php ...         queries and validation on PDO (Database: SQLite / PostgreSQL)
+<a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a>templates/*.php           plain PHP templates
+</code></pre></div>
+<p><code>phpn.json</code> maps the <code>Blog\</code> namespace to <code>src/</code>, so classes need no <code>require</code>. The server is phpn's
+<a href="../../server/http-server/">HTTP server</a> with a single middleware that hands every request to the application:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="x">$server = new Server();</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="x">$server-&gt;use(static function (Request $r) use (&amp;$app, $config) {</span>
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="x">    $app ??= new App($config, new Database($config-&gt;databaseUrl));   // per worker process, after the fork</span>
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="x">    return $app-&gt;handle($r);</span>
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="x">});</span>
+<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="x">$server-&gt;listen($host, $port, workers: $workers);</span>
+</code></pre></div>
+<h3 id="templates">Templates<a class="headerlink" href="#templates" title="Permanent link">&para;</a></h3>
+<p>Templates are ordinary PHP files rendered with <code>extract()</code> + <code>include</code>. The path is computed at run time, so phpn
+compiles in every file under <code>templates/</code> (<a href="../../language/eval-include/">dynamic include</a>) and the variables
+<code>extract()</code> makes are visible to the included file:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="x">private function render(string $__template, array $__data): string</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="x">{</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="x">    extract($__data, EXTR_SKIP);</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="x">    ob_start();</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="x">    include __DIR__ . '/../templates/' . $__template . '.php';</span>
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="x">    return (string)ob_get_clean();</span>
+<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="x">}</span>
+</code></pre></div>
+<p>Static files are embedded the same way: <code>include __DIR__ . '/../public/style.css'</code> inside <code>ob_start()</code> gives the
+file's contents, compiled into the binary.</p>
+<p><img alt="A post with comments" src="../../screenshots/blog-post.png" /></p>
+<h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Sessions</strong>: a random token in an <code>HttpOnly</code>, <code>SameSite=Lax</code> cookie (<code>Secure</code> behind HTTPS), signed with the
+  application key; the database keeps its SHA-256, the user and a CSRF token. Logging in issues a new token (no
+  session fixation).</li>
+<li><strong>Application key</strong> (<code>APP_KEY</code>, <code>./blog key:generate</code>): encrypts the 2FA secrets and signs the session cookie
+  with <code>Phpn\Encrypter</code> (<a href="../../server/security/">Security</a>). The container image (<code>APP_ENV=production</code>) refuses to
+  start without it; in development a missing key is generated into <code>.env</code>. <code>APP_PREVIOUS_KEYS</code> and <code>./blog
+  secrets:reencrypt</code> rotate it (examples/blog/README.md, <em>Key rotation</em>).</li>
+<li><strong>CSRF</strong>: every <code>POST</code> outside the API needs the session's token (<code>_token</code> field or <code>X-CSRF-Token</code> header) —
+  otherwise <code>419</code>. The comment form, open to visitors without a session, carries the token of a signed
+  <code>HttpOnly</code>, <code>SameSite=Lax</code> visitor cookie instead (<code>Context::formToken()</code>): no session row per reader, and a
+  forged or unsigned cookie is refused.</li>
+<li><strong>Rate limits</strong> in the database, shared by all worker processes: comments (<code>COMMENT_LIMIT</code>) and failed logins.</li>
+<li><strong>Headers</strong>: <code>Content-Security-Policy</code> (<code>'self'</code> only), <code>X-Frame-Options</code>, <code>nosniff</code>, <code>Referrer-Policy</code>.</li>
+<li><strong>Markdown</strong> escapes raw HTML and allows only <code>http(s)</code>, <code>mailto</code> and relative link targets.</li>
+<li><strong>Uploads</strong>: only JPEG, PNG, WebP and GIF, recognised by their first bytes (SVG, HTML and polyglots are refused);
+  stored under random names in <code>UPLOAD_DIR</code>, served only by name from the <code>uploads</code> table with the stored type,
+  <code>nosniff</code> and a sandboxing CSP. JPEG and PNG images also get 400 and 1200 pixel wide copies
+  (phpn's <a href="../../language/image/">GD functions</a>): upright from the EXIF orientation, without metadata, shown through
+  <code>srcset</code> with their <code>width</code> and <code>height</code>.</li>
+<li><strong>Two-factor authentication</strong>: the secret is stored encrypted (XChaCha20-Poly1305, bound to the user), TOTP codes cannot be replayed (the used time step is stored), recovery codes are
+  SHA-256 hashes used once, the code step allows 5 tries per 5 minutes, and the password step rotates the session
+  token. Turning 2FA off needs the password.</li>
+</ul>
+<p><img alt="The post editor with live preview" src="../../screenshots/blog-admin.png" /></p>
+<h3 id="cover-images-drafts-and-scheduled-posts">Cover images, drafts and scheduled posts<a class="headerlink" href="#cover-images-drafts-and-scheduled-posts" title="Permanent link">&para;</a></h3>
+<p><img alt="The editor: cover image and publishing status" src="../../screenshots/blog-editor-schedule.png" /></p>
+<ul>
+<li><strong>Cover image</strong>: the editor form is <code>multipart/form-data</code> with a <em>Cover image</em> field, checked, named and resized
+  like the other images (migration <code>015_post_cover_image</code> adds <code>posts.cover</code>). Post pages show it in a <code>&lt;figure&gt;</code>
+  with <code>srcset</code>, cards show the 400-pixel copy and <code>og:image</code> uses it. A replaced or removed cover is deleted unless
+  the text still uses it; deleting a post deletes its cover.</li>
+<li><strong>Status</strong>: <em>draft</em>, <em>scheduled</em> or <em>published</em> (<code>014_post_status_and_schedule</code> adds <code>status</code> and <code>publish_at</code>).
+  A scheduled post needs a time in the future (UTC; the editor shows it in local time). There is no cron job: before
+  each request one indexed query finds the posts that are due and publishes them, with <code>published_at</code> set to the
+  scheduled time. Every public listing — home, the post's address, feeds, sitemap, search, tags, authors, the API,
+  comments — keeps reading <code>published = 1</code>, so nothing unpublished leaks.</li>
+<li><strong>Preview</strong>: authors and admins open an unpublished post at <code>/admin/posts/{id}/preview</code> — the real post page with
+  a banner, <code>noindex</code> and no comments.</li>
+</ul>
+<p><img alt="A post with its cover image" src="../../screenshots/blog-cover.png" /></p>
+<p><img alt="A draft opened through its preview link" src="../../screenshots/blog-draft-preview.png" /></p>
+<h3 id="translations">Translations<a class="headerlink" href="#translations" title="Permanent link">&para;</a></h3>
+<p><img alt="An Uzbek post with the language switcher" src="../../screenshots/blog-uz-post.png" /></p>
+<ul>
+<li><strong>Per-language posts</strong>: <code>post_translations</code> (migration <code>019_translations_roles_activity_log</code>) holds a title,
+  slug, text, excerpt and SEO fields per post and language. English has no prefix; the Uzbek pages are under <code>/uz</code>
+  (home, posts, tags, search, <code>/uz/feed.xml</code>, <code>/uz/atom.xml</code>). An English slug under <code>/uz/posts/</code> redirects to the
+  translation.</li>
+<li><strong>Search engines</strong>: canonical links, <code>hreflang</code> alternates with <code>x-default</code>, <code>og:locale</code>, JSON-LD <code>inLanguage</code>
+  and <code>translationOfWork</code>; sitemap entries per version with <code>xhtml:link</code> alternates; Atom entries link to the other
+  versions.</li>
+<li><strong>Editor</strong>: a tab per language (WAI-ARIA tabs) with a preview; a translation is <em>missing</em>, <em>outdated</em> (the SHA-256
+  of the original's title and text changed since it was saved) or <em>translated</em>, also in the post list.</li>
+</ul>
+<p><img alt="The editor's language tabs: an outdated translation" src="../../screenshots/blog-translation-tabs.png" /></p>
+<h3 id="publishing-calendar-and-time-zone">Publishing calendar and time zone<a class="headerlink" href="#publishing-calendar-and-time-zone" title="Permanent link">&para;</a></h3>
+<p><img alt="The publishing calendar" src="../../screenshots/blog-calendar.png" /></p>
+<p><code>/admin/calendar</code> (month or week) shows scheduled and published posts in the site's time zone (<code>/admin/settings</code>).
+Scheduled posts move by drag and drop or Alt + arrow keys (a <code>fetch()</code> with the CSRF token in <code>X-CSRF-Token</code>, JSON
+back, an <code>aria-live</code> message) or with their <em>Reschedule</em> form without JavaScript. <code>blog schedule:run</code> publishes due
+posts from cron, each once, and the feeds and sitemap follow.</p>
+<h3 id="activity-log-and-roles">Activity log and roles<a class="headerlink" href="#activity-log-and-roles" title="Permanent link">&para;</a></h3>
+<p><img alt="The activity log" src="../../screenshots/blog-activity-log.png" /></p>
+<p>Every change in the admin, every login (failed ones too), the scheduler and the command line write to
+<code>activity_log</code> with the user, IP address and browser. <code>/admin/activity</code> filters and pages it and exports CSV;
+a retention setting and <code>blog activity:prune</code> keep it small. <em>Editors</em> (<code>user:create --role editor</code>) write and
+schedule; settings, users and the activity log are for <em>admins</em>.</p>
+<h3 id="gallery">Gallery<a class="headerlink" href="#gallery" title="Permanent link">&para;</a></h3>
+<p><img alt="A post with its gallery" src="../../screenshots/blog-gallery.png" /></p>
+<p>Under the editor of a saved post, <em>Gallery</em> takes several pictures at once (<code>&lt;input type="file" multiple
+name="images[]"&gt;</code>, at most 10 a request and 60 a post). Each goes through the same code as the cover image and the
+images of the text — <code>Uploads::store()</code>: the type from the bytes, 32 random hex digits as the name, 400 and 1200
+pixel copies made upright and without metadata — so one bad file (an SVG, one over <code>UPLOAD_MAX_MB</code>) is refused with
+its own message while the others are stored. Migration <code>017_post_gallery</code> adds <code>uploads.gallery_position</code> and
+<code>uploads.alt</code>: gallery pictures are uploads of the post with a position, so deleting the post deletes them with
+its other images. The editor lists them with an alt text field (the file name to start with), a position, arrows
+and drag and drop to reorder (<code>admin.js</code> renumbers the positions; without JavaScript the numbers are typed) and
+<em>Remove</em>; <em>Save the gallery</em> posts it all in one CSRF-protected form.</p>
+<p>The post page shows a grid of the 400-pixel copies (<code>srcset</code>, <code>sizes</code>, <code>width</code>, <code>height</code>, <code>loading="lazy"</code>) whose
+links point at the large copy, so without JavaScript a click opens the picture itself. <code>public/gallery.js</code> (about
+100 lines, no library; loaded only by posts that have a gallery, from <code>'self'</code> as the CSP wants) turns the links
+into a lightbox: a <code>&lt;dialog&gt;</code> opened with <code>showModal()</code> (focus stays inside, Escape closes it), the picture with its
+alt text and <em>2 / 5</em>, previous / next buttons, the arrow keys and swipes, a click beside the picture to close, the
+neighbours loaded ahead, and the focus back on the thumbnail when it closes.</p>
+<p><img alt="The lightbox" src="../../screenshots/blog-lightbox.png" /></p>
+<h3 id="bulk-actions">Bulk actions<a class="headerlink" href="#bulk-actions" title="Permanent link">&para;</a></h3>
+<p><img alt="Several posts selected in the admin" src="../../screenshots/blog-bulk.png" /></p>
+<p>Each row of the admin's post table has a checkbox that belongs to the bulk-action form above the table
+(<code>form="bulk"</code>, so the per-row delete forms stay where they are). The form posts <code>ids[]</code>, the action — <em>Publish</em>,
+<em>Unpublish</em> (back to draft, the first publication date kept), <em>Delete</em> (comments, images and gallery included) or
+<em>Add a tag</em> — and the tag, to <code>POST /admin/posts/bulk</code>. That answer is a confirmation page listing the selected posts
+with the same fields, <code>confirm=1</code> and the CSRF token; only the second post changes anything. Both steps are ordinary
+forms checked against the session's CSRF token, so the feature works without JavaScript; with it, the bar counts the
+selection, <em>select all</em> ticks the page and the tag field shows only for <em>Add a tag</em>. At most 200 posts at a time.</p>
+<h3 id="export-and-import">Export and import<a class="headerlink" href="#export-and-import" title="Permanent link">&para;</a></h3>
+<p><img alt="The export / import page" src="../../screenshots/blog-transfer.png" /></p>
+<p><em>Admin</em>, <em>Export / import</em> (<code>/admin/transfer</code>). <em>Export</em> (a CSRF-protected <code>POST /admin/export</code>) downloads every
+post as a ZIP archive:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>manifest.json            {"format": "phpn-blog", "version": 1, "posts": [...], "images": [{"file", "bytes", "sha256"}]}
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>posts/&lt;slug&gt;.md          front matter, then the Markdown
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>images/&lt;name&gt;            the uploaded files (covers, gallery pictures, images of the text) under their stored names
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>---
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>title: "Shipping a gallery"
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>slug: "shipping-a-gallery"
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>status: "scheduled"
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>published_at: null
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>publish_at: "2027-01-10 09:00:00"
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>tags: ["release", "php"]
+<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>cover: "images/3f0c….jpg"
+<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="gu">gallery: [{"file": "images/91aa….png", "alt": "The lightbox"}]</span>
+<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="gu">---</span>
+<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a>
+<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a>The text…
+</code></pre></div>
+<p>Every front matter value is JSON, which is also YAML, so other tools read it; a hand-written <code>title: Hello</code> works
+too. The blog's binary has no zlib, so <code>src/Zip.php</code> writes the archive with stored entries (images are compressed
+already) and reads stored and deflated ones with a small inflater in plain PHP (after zlib's <code>puff.c</code>).</p>
+<p><em>Import</em> takes such an archive (<code>IMPORT_MAX_MB</code>, default 50) and is idempotent by slug: a post whose slug exists is
+updated, any other one created; an image already stored for that post with the same bytes is used again, and one
+whose name is taken by something else gets a new random name, with the text, the cover and the gallery following
+it. Importing the same archive twice changes nothing. Everything is checked before anything is written, and any
+problem refuses the whole archive with a list of messages:</p>
+<ul>
+<li>the archive: its size (413 above the limit), entries read from the central directory, every name a plain relative
+  path — <code>../</code>, absolute paths, backslashes, drive letters, NUL and other control characters are refused (no zip
+  slip; and names are only ever compared with the expected <code>manifest.json</code>, <code>posts/&lt;slug&gt;.md</code> and
+  <code>images/&lt;32 hex&gt;.&lt;ext&gt;</code>, never used as paths), no other files, no duplicates, no encryption or ZIP64, at most
+  10000 entries, each entry within its limit (manifest 4 MB, a post 1 MB, an image <code>UPLOAD_MAX_MB</code>) before it is
+  read, a deflated entry never inflated past its declared size (a zip bomb stops there) and every CRC-32 checked;</li>
+<li>the manifest's format and version, each post's title, slug (the file name), status, times, tags, text, and its
+  images: present in the archive and a real JPEG, PNG, WebP or GIF of their extension (<code>Uploads::inspect()</code>).</li>
+</ul>
+<h3 id="statistics">Statistics<a class="headerlink" href="#statistics" title="Permanent link">&para;</a></h3>
+<p><code>/admin/stats</code> shows posts per status, comments waiting for approval and approved, the comments of the last 30 days
+as a bar chart, the most-read posts and the scheduled posts. The chart is an SVG drawn on the server
+(<code>src/Stats.php</code>: one <code>&lt;rect&gt;</code> per day with a <code>&lt;title&gt;</code>, colours from <code>style.css</code> since the CSP allows no inline
+styles) followed by a table of the same numbers; the page loads no chart library.</p>
+<p>Views (<code>016_post_views</code>, <code>posts.views</code>) count plain <code>GET</code>s of published posts by visitors who are not signed in,
+not prefetching and not bots or command-line clients, once per reader per post per 30 minutes. They are summed in
+memory and written every <code>VIEW_FLUSH_SECONDS</code> (default 10), one <code>UPDATE</code> per post.</p>
+<p><img alt="The statistics page" src="../../screenshots/blog-stats.png" /></p>
+<h3 id="comments-and-moderation">Comments and moderation<a class="headerlink" href="#comments-and-moderation" title="Permanent link">&para;</a></h3>
+<p><img alt="A post with comments" src="../../screenshots/blog-comments.png" /></p>
+<p>A comment has a name, an optional e-mail address (never shown) and plain text. <code>Comments::render()</code> escapes all of
+it, keeps paragraphs and line breaks and turns <code>http(s)://</code> addresses into links with <code>rel="nofollow ugc noopener"</code>;
+Markdown and HTML stay text, and <code>javascript:</code> is never a link. Spam has four hurdles: the CSRF token above, a
+hidden <code>website</code> field that only bots fill in (their comment is dropped quietly), the rate limit per client
+(<code>COMMENT_LIMIT</code>, counted only for valid comments, not for signed-in admins) and moderation.</p>
+<p>New comments go through <code>Moderation::decide()</code>. <em>Admin</em>, <em>Comments</em>, <em>Settings</em> (<code>/admin/comments/settings</code>)
+chooses the mode — stored in the <code>settings</code> table (migration <code>018_moderation_and_notifications</code>), the first default
+from <code>COMMENT_MODERATION</code> (<code>1</code>: hold all, <code>0</code>: off):</p>
+<table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>A visitor's comment waits when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hold all</td>
+<td>always</td>
+</tr>
+<tr>
+<td>Hold first-time commenters</td>
+<td>the e-mail address (any letter case) has no approved comment yet, or there is none</td>
+</tr>
+<tr>
+<td>Hold if links &gt; N</td>
+<td>it has more than N <code>http(s)://</code> or <code>www.</code> addresses (N from 0 to 50)</td>
+</tr>
+<tr>
+<td>Off</td>
+<td>never</td>
+</tr>
+</tbody>
+</table>
+<p>The same page holds a word blocklist (one word or phrase per line, up to 500; repeats are dropped, any letter case).
+A comment whose text, name or e-mail contains one as a whole word goes straight to spam, whatever the mode, and
+nobody is e-mailed; the visitor sees the same <em>will appear once approved</em> answer as for a held comment. An admin's
+own comments never wait. The queue (<code>/admin/comments</code>) has three tabs — waiting, approved, spam — and shows why a
+comment waits (<em>held: first comment from this address</em>, <em>held: too many links</em>, <em>spam: a blocked word</em>). Each
+comment can be approved, rejected (deleted), marked as spam or back; tick several and choose <em>Approve</em>, <em>Reject</em>
+or <em>Mark as spam</em> from the bulk bar: like the posts' bulk actions (the same template, script and CSRF check), it
+lists them and asks again first. The admin header shows <em>Comments</em> with the number waiting as a badge.</p>
+<p><img alt="The moderation queue" src="../../screenshots/blog-moderation-queue.png" /></p>
+<p><img alt="Moderation settings" src="../../screenshots/blog-moderation-settings.png" /></p>
+<h3 id="e-mail">E-mail<a class="headerlink" href="#e-mail" title="Permanent link">&para;</a></h3>
+<p><img alt="A notification e-mail" src="../../screenshots/blog-notification-email.png" /></p>
+<p><code>Mailer</code> sends through <code>MAIL_DRIVER</code>: <code>log</code> writes each message as an <code>.eml</code> file to <code>MAIL_DIR</code> (default
+<code>storage/mail</code>; open it in any mail program), <code>smtp</code> sends it with <a href="../../server/mail/"><code>Phpn\Mail</code></a>'s SMTP client
+(<code>MAIL_HOST</code>, <code>MAIL_PORT</code>, <code>MAIL_ENCRYPTION=tls</code> for STARTTLS or <code>ssl</code>, <code>MAIL_USERNAME</code>, <code>MAIL_PASSWORD</code>,
+<code>MAIL_FROM</code>; the certificate is verified, <code>PHPN_CA_FILE</code> names another CA file). <code>./blog mail:test you@example.com</code>
+sends a test message. With <code>MAIL_QUEUE=database</code> a request only stores the message in <code>mail_queue</code> and
+<code>./blog queue:work</code> (a second process; <code>--once</code> for cron) delivers it, retrying a failure up to five times with a
+growing pause; without it the message goes out during the request. A mail error is logged and never loses the
+comment.</p>
+<p><code>Notifier</code> decides who is told: the post's author about every new comment (with the moderation link when it waits),
+every other admin about held comments, and a commenter who ticked <em>E-mail me when my comment is approved</em> once it
+is approved (in the language they wrote in). Every message has a text and an HTML part. Admins switch each kind off
+at <code>/admin/notifications</code>. Every e-mail carries an unsubscribe link — <code>/unsubscribe?token=</code> with the kind and the
+address signed by <code>APP_KEY</code> (<code>Encrypter::sign()</code>), so it cannot be forged or turned into another kind — and the
+<code>List-Unsubscribe</code> / <code>List-Unsubscribe-Post</code> headers for the mail program's one-click button (RFC 8058, a POST
+without a CSRF token). The page asks before it records the address in <code>mail_unsubscribes</code>.</p>
+<p><img alt="Notification settings" src="../../screenshots/blog-notification-preferences.png" /></p>
+<h3 id="feeds">Feeds<a class="headerlink" href="#feeds" title="Permanent link">&para;</a></h3>
+<p><img alt="A tag's feed in the browser" src="../../screenshots/blog-tag-feed.png" /></p>
+<p><code>/feed.xml</code> (RSS 2.0) and <code>/atom.xml</code> (Atom 1.0) carry the 20 newest published posts with their full HTML,
+excerpt (Atom <code>summary</code>), author, tags and dates, and the layout announces both with <code>&lt;link rel="alternate"&gt;</code>.
+Links are absolute — <code>APP_URL</code>, otherwise the request's host — including the <code>/uploads/...</code> images and
+<code>/posts/...</code> links inside the post HTML. Every text goes through <code>Feed::escape()</code>: XML-escaped, and characters
+XML 1.0 forbids (control characters) removed, so a post title such as <code>&lt;b&gt;"&amp;"&lt;/b&gt; ]]&gt;</code> cannot break the feed.
+Atom entries have a <code>tag:</code> URI as their id, which stays the same when a post's URL name changes, and <code>updated</code>
+from the post's last edit; the feed's <code>updated</code>, RSS <code>lastBuildDate</code> and the <code>Last-Modified</code> header are the newest
+edit.</p>
+<p>The feeds (also each tag's and author's) and the sitemap are cached per worker process (<code>HttpCache</code>) with an
+<code>ETag</code> (a hash of the document) and <code>Last-Modified</code>, and <code>Cache-Control: public, no-cache</code>: a reader that sends
+<code>If-None-Match</code> (which wins) or <code>If-Modified-Since</code> gets <code>304</code> without a body. Every change to a post, a tag, a
+cover or an author profile writes a new content version to <code>settings</code>, so the next request makes the documents
+again; after a deletion <code>Last-Modified</code> is the time of the deletion, so it never goes back.</p>
+<p><img alt="sitemap.xml in the browser" src="../../screenshots/blog-sitemap.png" /></p>
+<h3 id="authors-and-tags">Authors and tags<a class="headerlink" href="#authors-and-tags" title="Permanent link">&para;</a></h3>
+<p>Every user has a public page, <code>/authors/{slug}</code> (migration <code>012_author_profiles</code> adds <code>slug</code>, <code>bio</code>, <code>links</code>,
+<code>avatar</code> to <code>users</code> and gives existing users a unique slug from their name): the display name, the bio rendered by
+the same Markdown renderer as posts (raw HTML stays text, only <code>http(s)</code>, <code>mailto</code> and relative links), up to five
+links (<code>rel="me nofollow noopener"</code>), the avatar and the author's published posts, five a page. <em>Admin</em>, <em>Profile</em>
+(<code>/admin/profile</code>, a multipart form) edits the signed-in user's own profile. An avatar goes through the same byte
+checks as post images; <code>Uploads::storeAvatar()</code> then cuts a square from the middle with <code>imagecopyresampled()</code>,
+turns it upright from the EXIF orientation and writes 64 and 256 pixel copies without metadata (PNG keeps its
+transparency, everything else becomes JPEG). The uploaded file itself is not kept; a new avatar or <em>Remove the
+avatar</em> deletes the old copies. Post pages and post cards link the author's name.</p>
+<p><img alt="An author page" src="../../screenshots/blog-author.png" /></p>
+<p><code>/tags</code> lists every tag that has published posts, by name, with the number of posts (the most used set larger);
+<code>/tags/{slug}</code> is paginated and has its own RSS feed, <code>/tag/{slug}/feed.xml</code> (<code>/tags/{slug}/feed.xml</code> answers too),
+announced in the page's head; it has the tag's published posts only, and a tag of drafts has no feed (404). Each
+author has one as well, <code>/authors/{slug}/feed.xml</code>, announced on the author page. Tags are
+edited as a comma-separated list in the post editor. A tag is found by its name in any letter case (<code>PHP</code> and <code>php</code>
+are one tag) and gets its slug once, when it is created: names that make the same slug get <code>-2</code>, <code>-3</code>... (<code>C</code> is
+<code>/tags/c</code>, <code>C++</code> is <code>/tags/c-2</code>), and a slug never changes while the tag exists.</p>
+<p><img alt="The tag index" src="../../screenshots/blog-tags.png" /></p>
+<h3 id="search-engines-and-link-previews">Search engines and link previews<a class="headerlink" href="#search-engines-and-link-previews" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong><code>/sitemap.xml</code></strong> (sitemaps.org 0.9): the home page, <code>/tags</code>, every tag page, every author with published posts
+  and every published post, each with <code>&lt;lastmod&gt;</code> (a post's last edit; a tag's or author's newest post; the home
+  page's newest post), <code>ETag</code>, <code>Last-Modified</code> and <code>304</code>. Above <code>Sitemap::MAX_URLS</code> (50,000, the protocol's limit) addresses it becomes a
+  <code>&lt;sitemapindex&gt;</code> of <code>/sitemap-1.xml</code>, <code>/sitemap-2.xml</code>, ... in a stable order (new posts only change the last part).</li>
+<li><strong><code>/robots.txt</code></strong>: <code>Disallow: /admin</code> and <code>/login</code>, and <code>Sitemap:</code> with the absolute URL.</li>
+<li><strong>In every page's head</strong> (<code>templates/layout.php</code>, from the <code>seo</code> data a page passes to <code>View::page()</code>): the
+  description (a post's excerpt, an author's bio), <code>&lt;link rel="canonical"&gt;</code> (without <code>?lang=</code>, with <code>?page=</code> after
+  page 1), Open Graph (<code>og:type</code> article / profile / website, <code>og:image</code> with its size, <code>article:published_time</code>,
+  <code>article:author</code>, <code>article:tag</code>) and a Twitter card. A post's picture is the largest copy of its first uploaded
+  image, an author's their avatar; otherwise <code>/og-image.png</code>, a 1200 x 630 PNG the binary draws with the image
+  functions. Everything is escaped with <code>htmlspecialchars()</code>.</li>
+<li><strong>JSON-LD</strong>: <code>BlogPosting</code> on posts (headline, description, dates, author with URL, image, keywords, publisher),
+  <code>Person</code> on author pages (name, URL, description, image, <code>sameAs</code> links), <code>Blog</code> on the home page. <code>View::jsonLd()</code>
+  encodes with <code>JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT</code>, so a title such as <code>&lt;/script&gt;</code> cannot
+  end the script element.</li>
+<li><strong><code>noindex</code></strong> (<code>&lt;meta name="robots" content="noindex, nofollow"&gt;</code>) on the admin, the login, search results, error
+  pages and drafts.</li>
+<li><strong>Slug changes</strong>: when a post's URL name changes (editor or API), the old one is kept in <code>post_slugs</code> (migration
+  <code>013_post_slug_history</code>) and <code>/posts/&lt;old&gt;</code> answers <code>301</code> with the current address, the query string kept — no
+  chains, since every old slug points at the post. A new post may take an old address; it then wins.</li>
+</ul>
+<p><img alt="The head of a post page" src="../../screenshots/blog-seo-head.png" /></p>
+<h3 id="search">Search<a class="headerlink" href="#search" title="Permanent link">&para;</a></h3>
+<p>Migration <code>005_posts_full_text_search</code> creates an FTS5 index (<code>posts_fts</code>, external content, kept in sync with
+every insert, update and delete by triggers) when the SQLite library has FTS5 — the SQLite phpn links has it;
+<code>./blog migrate</code> says which one it uses and <code>/api/health</code> reports <code>"search": "fts5"</code> or <code>"like"</code>. Queries are split
+into words, each quoted (no FTS syntax from visitors) and prefix-matched (<code>"compil"*</code>), and ranked with <code>bm25()</code>
+weighting the title five times the body. Without FTS5, or on PostgreSQL, every word must appear in the title or body
+(<code>LIKE</code> / <code>ILIKE</code>).</p>
+<p><code>Search::highlight()</code> and <code>Search::snippet()</code> mark the result, the same way for every backend: the text is escaped
+first, then each word that starts with a searched word is wrapped in <code>&lt;mark&gt;</code> (<em>compil</em> marks <em>compiler</em>), in the
+title, the tags and a ~240-character snippet of the post's text around the first match. Results are paginated, the
+pager keeps <code>?q=</code>, and the header of every page has a search box.</p>
+<p><img alt="Search results with the words marked" src="../../screenshots/blog-search.png" /></p>
+<h2 id="tests">Tests<a class="headerlink" href="#tests" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>php<span class="w"> </span>tests/blog.php<span class="w">                                    </span><span class="c1"># SQLite</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>php<span class="w"> </span>tests/blog.php<span class="w"> </span>--pgsql<span class="w"> </span>postgres://phpn:phpn@127.0.0.1:5432/phpn_test
+</code></pre></div>
+<p>The script builds the binary, migrates and seeds a temporary database, starts the server (two workers) on a free
+port and checks about 540 things over HTTP: pages, pagination, search (marked snippets, the index following every
+change, the <code>LIKE</code> fallback), comments (CSRF, validation, rate limits, every moderation mode, the blocklist, bulk approve / reject / spam),
+e-mail (the <code>.eml</code> files, approval and held-comment messages, preferences, signed unsubscribe links, SMTP with STARTTLS
+and AUTH against a fake server in <code>tests/blog-fake-smtp.php</code>, the queue and its retries), HTTP caching (ETag, 304,
+new documents after a change), both
+feeds (well-formed XML checked with <code>DOMDocument</code>, escaping, the 20-post limit, updated dates), the sitemap
+(validated with <code>DOMDocument::schemaValidateSource()</code>, the index above 50,000 addresses), meta tags and JSON-LD of
+hostile titles (parsed back with <code>DOMDocument</code> and <code>json_decode()</code>), slug redirects, tags, author pages, avatars,
+login and CSRF rejection, creating/editing/deleting posts, image uploads (malicious files included), autosave,
+the tag and author feeds (drafts, scheduled and unpublished posts left out), the gallery (several files, refused
+ones, order, alt texts escaped, deletion with the post, the lightbox script), export and import (round trip,
+idempotence, renamed images, deflated archives from libzip, zip-slip names, oversized archives and entries, zip
+bombs, damaged entries, bad front matter, CSRF), bulk actions (the confirmation step, CSRF, each action),
+translations (the <code>/uz</code> pages, hreflang, feeds, sitemap alternates, search per language, the editor's states), the
+calendar (drag and drop with CSRF, the form, the time zone), <code>schedule:run</code>, the activity log (filters, CSV, pruning)
+and roles,
+two-factor authentication (RFC 6238 test vectors, recovery codes, replay, rate limits), the API with and without a
+token and the health check. CI runs it on every push.</p>
+<h2 id="deploy">Deploy<a class="headerlink" href="#deploy" title="Permanent link">&para;</a></h2>
+<h3 id="container-image">Container image<a class="headerlink" href="#container-image" title="Permanent link">&para;</a></h3>
+<p><code>examples/blog/Dockerfile</code> builds the binary in a <code>debian:bookworm-slim</code> stage and runs it on
+<code>gcr.io/distroless/base-debian12</code> (glibc, OpenSSL, CA certificates; no shell) with only the shared libraries <code>ldd</code>
+lists for it: about 55 MB on disk, 15 MB compressed. The blog runs as uid 65532; the container starts as root only
+so that its <code>blog</code> command (<code>examples/blog/docker/entrypoint.c</code>) can hand a root-owned volume to that user before it
+drops root. The SQLite database lives on the <code>/data</code> volume and <code>blog serve --migrate</code> migrates it on start.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="c1"># from a phpn checkout (phpn from the checkout; `docker build -t phpn-blog .` in examples/blog fetches it from GitHub)</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>docker<span class="w"> </span>build<span class="w"> </span>--build-context<span class="w"> </span><span class="nv">phpn</span><span class="o">=</span>.<span class="w"> </span>-t<span class="w"> </span>phpn-blog<span class="w"> </span>examples/blog
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>docker<span class="w"> </span>volume<span class="w"> </span>create<span class="w"> </span>blog-data
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="nv">key</span><span class="o">=</span><span class="k">$(</span>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>phpn-blog<span class="w"> </span>key:generate<span class="w"> </span>--show<span class="k">)</span><span class="w">   </span><span class="c1"># APP_KEY: keep it with your secrets</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span>blog-data:/data<span class="w"> </span>phpn-blog<span class="w"> </span>migrate
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span>blog-data:/data<span class="w"> </span>-e<span class="w"> </span><span class="nv">ADMIN_PASSWORD</span><span class="o">=</span>choose-a-long-one<span class="w"> </span>phpn-blog<span class="w"> </span>seed
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a>docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--name<span class="w"> </span>blog<span class="w"> </span>-p<span class="w"> </span><span class="m">8080</span>:8080<span class="w"> </span>-v<span class="w"> </span>blog-data:/data<span class="w"> </span>-e<span class="w"> </span><span class="nv">APP_KEY</span><span class="o">=</span><span class="s2">"</span><span class="nv">$key</span><span class="s2">"</span><span class="w"> </span>-e<span class="w"> </span><span class="nv">API_TOKEN</span><span class="o">=</span><span class="k">$(</span>openssl<span class="w"> </span>rand<span class="w"> </span>-hex<span class="w"> </span><span class="m">32</span><span class="k">)</span><span class="w"> </span>phpn-blog
+<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a>curl<span class="w"> </span>localhost:8080/api/health
+</code></pre></div>
+<p><code>tests/blog-docker.sh --build</code> builds the image and checks it against a real Docker engine: <code>migrate</code> and <code>seed</code> on
+a volume, <code>/</code>, a post page, <code>/api/health</code>, <code>/feed.xml</code>, <code>/atom.xml</code>, <code>/sitemap.xml</code>, <code>/robots.txt</code>, an author page,
+<code>/og-image.png</code> and an API write from the host, non-root processes, the
+Docker health check, <code>docker exec</code>, data surviving <code>docker restart</code> and a new container, a clean exit on SIGTERM and a
+fresh root-owned volume, and that the server refuses to start without <code>APP_KEY</code>. CI runs it on every push (the <code>blog-docker</code> job of <code>.github/workflows/ci.yml</code>).</p>
+<h3 id="flyio">Fly.io<a class="headerlink" href="#flyio" title="Permanent link">&para;</a></h3>
+<p><code>examples/blog/fly.toml</code> configures Fly.io (region <code>fra</code>, the <code>blog_data</code> volume for SQLite, health check on
+<code>/api/health</code>). Two ways to deploy:</p>
+<ul>
+<li><strong>GitHub Actions</strong>: <code>.github/workflows/blog-deploy.yml</code> (run it from the Actions tab, or push a <code>blog-v*</code> tag)
+  builds the image from the same commit and runs <code>tests/blog-docker.sh</code> on it. When the repository has a
+  <code>FLY_API_TOKEN</code> secret it then creates the app and the volume if needed, pushes that image to <code>registry.fly.io</code>
+  and runs <code>flyctl deploy --image ... --ha=false</code>; without the secret it only builds and checks. Optional:
+  the <code>BLOG_API_TOKEN</code> and <code>BLOG_APP_KEY</code> secrets (the app's <code>API_TOKEN</code> and <code>APP_KEY</code>; an app without <code>APP_KEY</code>
+  gets a generated one) and the <code>BLOG_FLY_APP</code>, <code>BLOG_FLY_ORG</code>, <code>BLOG_APP_URL</code>
+  variables.</li>
+<li><strong>By hand</strong>: <code>fly launch --no-deploy --copy-config</code>, <code>fly volumes create blog_data</code>, <code>fly secrets set
+  APP_KEY=base64:$(openssl rand -base64 32) API_TOKEN=...</code>, <code>fly deploy --ha=false</code>, then <code>fly ssh console -C "blog seed"</code>.</li>
+</ul>
+<p>The exact commands are in the
+<a href="https://github.com/abbosjon-dev/phpn/tree/main/examples/blog#deploy-to-flyio">README</a>. See also
+<a href="../../deploy/server/">Server deploy</a>.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../../gallery/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Examples gallery">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                Examples gallery
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../../getting-started/" class="md-footer__link md-footer__link--next" aria-label="Next: Installation and first program">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Installation and first program
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+        
+<div class="md-social">
+  
+    
+    
+    
+    
+      
+      
+    
+    <a href="https://github.com/abbosjon-dev/phpn" target="_blank" rel="noopener" title="github.com" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "navigation.tracking", "toc.follow", "content.code.copy", "content.code.annotate", "content.tabs.link", "search.highlight", "search.suggest", "search.share"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="../../assets/playground/phpn-run.js"></script>
+      
+        <script src="../../assets/playground/playground.js"></script>
+      
+    
+  </body>
+</html>
