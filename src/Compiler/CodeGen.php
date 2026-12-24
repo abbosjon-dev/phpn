@@ -282,7 +282,7 @@ final class CodeGen
             $this->stmts($program);
             if ($this->programHasDestructor()) {
                 // what the script's last statements dropped is destructed before it ends (before the shutdown functions)
-                $this->emit($this->dtorPoint());
+                $this->emit('phpn_dtor_end_of_script(); ' . $this->dtorPoint());
             }
             return $this->out;
         });

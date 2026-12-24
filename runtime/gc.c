@@ -2894,6 +2894,29 @@ static void request_check(bool strong) {
     phpn_dtor_pending = 1;
 }
 
+/* a fatal error: the objects that exist are marked destructed (no destructor, finally block of a dropped generator
+ * or fiber runs for them; PHP's zend_objects_store_mark_destructed()) */
+void phpn_gc_mark_destructed(void) {
+    n_final = 0;
+    fin_set_rebuild();
+    n_pending = 0;
+    n_cand = 0;
+    cand_overflow = false;
+    check_req = cascade_req = false;
+    phpn_eager_live = 0;
+    phpn_dtor_pending = 0;
+    phpn_dtor_watch = 0;
+}
+
+/* the script's last statement ran (before the shutdown functions): a full check finds what it dropped that no
+ * candidate named (a temporary passed to a native function, ...), destructed while the script still runs, as PHP
+ * destructed it right away */
+void phpn_dtor_end_of_script(void) {
+    if (!phpn_eager_live || gc_running) return;
+    cand_overflow = true;
+    request_check(true);
+}
+
 /* phpn_new_own(): the object goes to an owning variable (its constructor keeps no $this): the return of the
  * constructor cannot drop it */
 static bool new_owned;

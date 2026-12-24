@@ -1007,7 +1007,8 @@ void phpn_gen_finalize(PObj *o) {
     PGen *g = (PGen *)(intptr_t)o->props[0].i; /* (Generator: its PGen; Fiber: its handle $h) */
     if (!g || !g->fin) return;
     g->fin = false;
-    if (g->state != GEN_SUSPENDED || g->step) return;
+    /* (in_deleg: it runs its delegate, which a fiber suspended inside: part of that fiber's stack) */
+    if (g->state != GEN_SUSPENDED || g->step || g->in_deleg) return;
     g->forced = true;
     g->deleg = NULL; /* it leaves its yield from */
     g->throw_in = true;
@@ -1241,7 +1242,9 @@ PHPN_BUILTIN(__phpn_fiber) {
          * they are put back (resume_in() moved the depths of its try blocks) */
         int base = f->base_depth, nfr = depth - base;
         bool rebase = !f->susp_gen && nfr >= 0;
-        if (rebase) {
+        PFrame kept[8], *saved = kept; /* (on its own stack while it is suspended: no allocation, scanned with it) */
+        if (rebase && nfr > 8) {
+            saved = f->frames;
             if (nfr > f->cap_frames) {
                 free(f->frames);
                 f->cap_frames = nfr + 8;
@@ -1250,9 +1253,10 @@ PHPN_BUILTIN(__phpn_fiber) {
                     fputs("phpn: out of memory for the frames of a fiber\n", stderr);
                     abort();
                 }
+                saved = f->frames;
             }
-            memcpy(f->frames, &phpn_frames[base], sizeof(PFrame) * (size_t)nfr);
         }
+        if (rebase) memcpy(saved, &phpn_frames[base], sizeof(PFrame) * (size_t)nfr);
         char *mark = phpn_stack_mark;
 #if defined(__EMSCRIPTEN__)
         int js_win[4];
@@ -1268,7 +1272,7 @@ PHPN_BUILTIN(__phpn_fiber) {
             if (f->base_depth + nfr >= PHPN_MAX_DEPTH) phpn_depth_overflow();
             depth = f->base_depth + nfr;
         }
-        if (rebase) memcpy(&phpn_frames[f->base_depth], f->frames, sizeof(PFrame) * (size_t)nfr);
+        if (rebase) memcpy(&phpn_frames[f->base_depth], saved, sizeof(PFrame) * (size_t)nfr);
         phpn_depth = depth;
 #if defined(__EMSCRIPTEN__)
         js_load(js_win, depth);

@@ -325,5 +325,9 @@ switches to the plain generational mode by itself when it pays off.
   alive). A generator resumed from another call depth rebases its `try` chain, and a fiber saves the frames of its
   shadow call stack while suspended and puts them back on top of the resumer's, so stack traces stay right. Web
   ASYNCIFY builds of programs that suspend scan every wasm local, dead ones included, so there a dropped generator's
-  `finally` blocks may run later (at shutdown at the latest); JSPI builds are exact.
+  `finally` blocks may run later (at shutdown at the latest); JSPI builds are exact. A generator that is running
+  its delegate when the fiber inside it is suspended is left to that fiber. After a fatal error (`E_USER_ERROR`)
+  nothing is finalized (`phpn_gc_mark_destructed()`, as PHP marks every object destructed). In a program with
+  destructors, the end of the script runs one full check (`phpn_dtor_end_of_script()`), so what its last statements
+  dropped without a candidate (a temporary passed to a native function) is destructed before the shutdown functions.
 - Call stack: the `PHPN_FRAME` shadow stack → stack traces.

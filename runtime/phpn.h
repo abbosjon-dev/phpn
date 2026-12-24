@@ -824,6 +824,8 @@ size_t phpn_gc_collect_cycles_live(char *sp, const uintptr_t *live, size_t n);
 #else
 #define PHPN_SP_NOW() PHPN_SP()
 #endif
+void phpn_dtor_end_of_script(void);
+void phpn_gc_mark_destructed(void);
 #define PHPN_LIVE_CHECK(...) do { if (__builtin_expect(phpn_dtor_pending, 0)) { PHPN_CLOBBER_SAVED(); \
     const uintptr_t phpn_lv_[] = {0, __VA_ARGS__}; phpn_run_dtors_live(PHPN_SP_NOW(), phpn_lv_, sizeof phpn_lv_ / sizeof phpn_lv_[0]); } } while (0)
 #define PHPN_STMT_L(l, ...) do { phpn_line = (l); PHPN_LIVE_CHECK(__VA_ARGS__); } while (0)
