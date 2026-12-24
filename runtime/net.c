@@ -631,9 +631,12 @@ static void report(int level, Value msg, int loc) {
     int r = phpn_error_dispatch(level, msg.s->data, msg.len, loc); /* set_error_handler(), @, error_reporting() */
     if (r == 2) return;
     if (r == 1) { if (level == 256) phpn_exit(phpn_int(255)); return; }
-    const char *kind = level == 256 ? "Fatal error" : (level == 1024 || level == 8) ? "Notice" : (level == 16384 || level == 8192) ? "Deprecated" : "Warning";
+    if (level == 256) { /* E_USER_ERROR: with the stack trace (fatal_error_backtraces) */
+        phpn_print_fatal(level, msg.s->data, msg.len, loc);
+        phpn_exit(phpn_int(255));
+    }
+    const char *kind = (level == 1024 || level == 8) ? "Notice" : (level == 16384 || level == 8192) ? "Deprecated" : "Warning";
     phpn_print_error_loc(kind, msg.s->data, msg.len, loc);
-    if (level == 256) phpn_exit(phpn_int(255));
 }
 
 PHPN_BUILTIN(trigger_error) {

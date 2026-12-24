@@ -4822,7 +4822,7 @@ final class CodeGen
                 [$ac, $av] = [$this->tmp(), $this->tmp()];
                 return "({ {$a['pre']}int $ac = {$a['argc']}; Value *$av = {$a['argv']}; PHPN_BUILTIN_FRAME(&$fi, $ac, $av); phpn_b_$name(NULL, $ac, $av); })";
             }
-            return self::wrap($a['pre'], "phpn_b_$name(NULL, {$a['argc']}, {$a['argv']})");
+            return $this->trackedBuiltin($name, "phpn_b_$name", 'NULL', $a['pre'], $a['argc'], $a['argv'], $e->fileIdx);
         }
         [$min, $max] = $this->builtinMeta($name);
         $t = $this->tmp();
@@ -4831,7 +4831,24 @@ final class CodeGen
             return "({ {$a['pre']}int $t = {$a['argc']}; Value *$av = {$a['argv']}; phpn_bargc_check(\"$name\", $t, $min, $max); "
                 . "PHPN_BUILTIN_FRAME(&$fi, $t, $av); phpn_b_$name(NULL, $t, $av); })";
         }
-        return "({ {$a['pre']}int $t = {$a['argc']}; phpn_bargc_check(\"$name\", $t, $min, $max); phpn_b_$name(NULL, $t, {$a['argv']}); })";
+        return $this->trackedBuiltin($name, "phpn_b_$name", 'NULL', "{$a['pre']}int $t = {$a['argc']}; phpn_bargc_check(\"$name\", $t, $min, $max); ",
+            $t, $a['argv'], $e->fileIdx);
+    }
+
+    /**
+     * The call of a builtin from the program's code, with the builtin recorded while it runs (phpn_cur_builtin): a
+     * fatal error inside it (the memory limit, ...) shows it as the innermost frame of the stack trace, as PHP does.
+     * The arguments are evaluated first (a builtin called in them records itself and clears the record).
+     */
+    private function trackedBuiltin(string $name, string $fn, string $first, string $pre, string $argc, string $argv, int $fileIdx): string
+    {
+        if ($this->isLibFile($fileIdx)) {
+            return self::wrap($pre, "$fn($first, $argc, $argv)");
+        }
+        [$ac, $av, $r] = [$this->tmp(), $this->tmp(), $this->tmp()];
+        $args = $this->traceArgs ? " phpn_cur_builtin_argv = $av; phpn_cur_builtin_argc = $ac;" : '';
+        return "({ {$pre}int $ac = $argc; Value *$av = $argv; phpn_cur_builtin = \"$name\"; phpn_cur_builtin_depth = phpn_depth;$args "
+            . "Value $r = $fn($first, $ac, $av); phpn_cur_builtin = NULL; $r; })";
     }
 
     private function refBuiltinCall(string $name, A\Call $e): string
@@ -4860,7 +4877,7 @@ final class CodeGen
                 [$ac, $av] = [$this->tmp(), $this->tmp()];
                 return "({ {$a['pre']}int $ac = {$a['argc']}; Value *$av = {$a['argv']}; PHPN_BUILTIN_FRAME(&$fi, $ac, $av); phpn_br_$name(NULL, $ac, $av); })";
             }
-            return self::wrap($a['pre'], "phpn_br_$name(NULL, {$a['argc']}, {$a['argv']})");
+            return $this->trackedBuiltin($name, "phpn_br_$name", 'NULL', $a['pre'], $a['argc'], $a['argv'], $e->fileIdx);
         }
         $p = $this->tmp();
         // when the by-reference argument is omitted (e.g. preg_match($p, $s)); preg_match*() take NULL and then
@@ -4900,7 +4917,7 @@ final class CodeGen
             return "({ {$a['pre']}Value *$p = $ptr; int $ac = {$a['argc']}; Value *$av = {$a['argv']}; "
                 . "PHPN_BUILTIN_FRAME(&$fi, $ac + " . ($this->traceArgs ? 1 : 0) . ", $targs); phpn_br_$name($p, $ac, $av); })";
         }
-        return "({ {$a['pre']}Value *$p = $ptr; phpn_br_$name($p, {$a['argc']}, {$a['argv']}); })";
+        return $this->trackedBuiltin($name, "phpn_br_$name", $p, "{$a['pre']}Value *$p = $ptr; ", $a['argc'], $a['argv'], $e->fileIdx);
     }
 
     private function userCall(A\FunctionDecl $fn, A\Call $e): string
@@ -5458,6 +5475,9 @@ final class CodeGen
         }
         if (isset($this->ini['fiber.stack_size'])) {
             $out[] = 'phpn_fiber_stack_size = ' . self::iniBytes($this->ini['fiber.stack_size']) . ';';
+        }
+        if (isset($this->ini['fatal_error_backtraces'])) {
+            $out[] = 'phpn_fatal_backtraces = ' . (self::iniOn($this->ini['fatal_error_backtraces']) ? 'true' : 'false') . ';';
         }
         return $out;
     }

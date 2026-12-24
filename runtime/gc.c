@@ -462,6 +462,7 @@ static __attribute__((noinline, cold)) void mem_limit_hit(size_t need) {
 fatal:;
     size_t lim = phpn_mem_limit;
     phpn_mem_limit = SIZE_MAX; /* as PHP's heap overflow state: the shutdown code may allocate */
+    phpn_fatal_oom = true;
     phpn_fatal("Allowed memory size of %zu bytes exhausted (tried to allocate %zu bytes)", lim, need);
 }
 

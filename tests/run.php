@@ -42,6 +42,8 @@ declare(strict_types=1);
  * With --db, every test marked "phpn-test: db" runs with PHPN_TEST_DB set to the DSN on an emptied database and is
  * compared against <name>.<driver>.expected when that file exists, otherwise against <name>.expected
  * (on a macOS host, native target: <name>.macos.expected first when it exists).
+ * "phpn-test: stderr" in a test's first lines: stderr is compared too (merged into stdout), with the reference PHP
+ * logging its errors there as phpn does ("PHP Fatal error:  ...", display_errors=0, log_errors=1, error_reporting=E_ALL).
  * "phpn-test: ini name=value ..." in a test's first lines: ini settings, given to the reference PHP and to the build as
  * -d name=value (e.g. zend.assertions=1, which only php.ini or the build can set).
  * The reference PHP: $PHPN_PHP, else the newest /opt/php*\/bin/php, else php from PATH (tests/refphp.php).
@@ -511,9 +513,11 @@ foreach ($files as $file) {
         // "phpn-test: compile-error": PHP stops with a compile-time fatal error (shown on stdout here), phpn's build
         // must fail with the same message and line (compared as PHP shows it, exit code 255)
         $compileErr = str_contains(file_get_contents($file, false, null, 0, 300), 'phpn-test: compile-error');
+        $withStderr = str_contains(file_get_contents($file, false, null, 0, 300), 'phpn-test: stderr');
         [$expected, $expCode, $refLimit] = runCapped('exec ' . escapeshellarg(phpnRefPhp()) . ' -d xdebug.mode=off -d display_errors='
-            . ($compileErr ? '1 -d log_errors=0 -d fatal_error_backtraces=0 ' : 'stderr ')
-            . testIni($file) . escapeshellarg($file), $maxOutput, $runTimeout);
+            . ($compileErr ? '1 -d log_errors=0 -d fatal_error_backtraces=0 '
+                : ($withStderr ? '0 -d log_errors=1 -d error_log= -d error_reporting=E_ALL ' : 'stderr '))
+            . testIni($file) . escapeshellarg($file) . ($withStderr ? ' 2>&1' : ''), $maxOutput, $runTimeout);
         if ($refLimit !== null) {
             echo "FAIL $name (reference PHP: $refLimit; it was stopped)\n";
             $fail++;
@@ -619,7 +623,8 @@ foreach ($files as $file) {
                 $testRunner = "$k=" . escapeshellarg($v) . ' ' . $testRunner;
             }
         }
-        [$actual, $actCode, $limit] = runCapped($cd . 'exec env ' . $env . $testRunner . escapeshellarg($bin), $maxOutput, $runTimeout);
+        $stderrRedir = str_contains(file_get_contents($file, false, null, 0, 300), 'phpn-test: stderr') ? ' 2>&1' : '';
+        [$actual, $actCode, $limit] = runCapped($cd . 'exec env ' . $env . $testRunner . escapeshellarg($bin) . $stderrRedir, $maxOutput, $runTimeout);
         if ($server !== null) {
             stopServer($server);
         }

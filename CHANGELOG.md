@@ -273,6 +273,16 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Changed
 
+- Fatal errors are printed as PHP 8.5+ prints them, on stderr and with `PHPN_DISPLAY_ERRORS=1` alike: `in <file> on
+  line <n>` and, while `fatal_error_backtraces` is on (the default; `ini_set()` / `ini_get()`, `phpn build -d
+  fatal_error_backtraces=0`), the stack trace (`Stack trace:`, `#0 app.php(3): str_repeat()`, ..., `#N {main}`).
+  This covers the memory limit, `trigger_error(..., E_USER_ERROR)` and every runtime fatal error; the builtin that
+  raised the error is the trace's first frame (the generated code records the builtin it calls), arguments are shown
+  when `zend.exception_ignore_args` is off. The trace is written from the call stack without allocating, so the
+  memory limit error can print it from inside the allocator; as in PHP 8.6 that error shows only the innermost frame
+  and discards the output buffers. `error_get_last()` in a shutdown function now returns the fatal error (with its
+  `trace`, except for the memory limit). `tests/run.php`: "phpn-test: stderr" compares stderr too. php-src
+  `Zend/tests`: 3540 to 3542 tests pass, `ext/standard/tests`: 2224 to 2225 (with the stream filter fix below).
 - `json` gets most of its speed from before the `auto` collector mode back
   ([details](docs/internals/performance.md#json-and-the-default-collector-december-2026)), and `service` and `orm`
   keep their gains: the default mode goes back to stop-the-world at a major collection that frees more than half of
@@ -346,6 +356,9 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Fixed
 
+- Stream read filters go through the stream in 8 KB pieces (PHP's buckets) instead of loading the rest of it at
+  once, so memory stays bounded (php-src `bug78902.phpt` failed with the 2 MB `memory_limit` it sets); a user filter
+  sees 8192-byte pieces, then the closing call, as in PHP.
 - `__destruct` inside functions on Linux and Android (x86-64 and AArch64): a stale copy of an object pointer that the C
   compiler left in a function's frame (a spill slot, an argument copy) could delay its destructor to a later
   statement, to the function's return or to the end (`gc_collect_cycles()` inside the function that made a cycle

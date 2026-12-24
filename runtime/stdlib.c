@@ -563,13 +563,22 @@ PHPN_BUILTIN(__stream_filters) { /* (stream, write filter callable|null, read fi
     ARG(0).r->rfilter = ARG(2);
     return PHPN_NULL;
 }
-PHPN_BUILTIN(__stream_replace) { /* the unread rest of the stream becomes $data (read filters) */
+/* the unread rest of the stream becomes $data (read filters); $data may be a php://temp stream the filtered data
+ * was written to piece by piece: the stream takes its file over (and that resource is closed) */
+PHPN_BUILTIN(__stream_replace) {
     (void)self_; (void)argc;
     FILE *fp = stream_arg(ARG(0), "stream_filter_append");
-    Value d = S(ARG(1));
-    FILE *t = phpn_tmpfp();
-    if (!t) return FALSE_V;
-    fwrite(d.s->data, 1, d.len, t);
+    FILE *t;
+    if (ARG(1).t == T_RESOURCE) {
+        t = stream_arg(ARG(1), "stream_filter_append");
+        ARG(1).r->fp = NULL;
+        ARG(1).r->closed = true;
+    } else {
+        Value d = S(ARG(1));
+        t = phpn_tmpfp();
+        if (!t) return FALSE_V;
+        fwrite(d.s->data, 1, d.len, t);
+    }
     rewind(t);
     if (!ARG(0).r->is_std) fclose(fp);
     ARG(0).r->fp = t;
