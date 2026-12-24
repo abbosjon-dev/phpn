@@ -633,7 +633,10 @@ static void report(int level, Value msg, int loc) {
     if (r == 1) { if (level == 256) phpn_exit(phpn_int(255)); return; }
     const char *kind = level == 256 ? "Fatal error" : (level == 1024 || level == 8) ? "Notice" : (level == 16384 || level == 8192) ? "Deprecated" : "Warning";
     phpn_print_error_loc(kind, msg.s->data, msg.len, loc);
-    if (level == 256) phpn_exit(phpn_int(255));
+    if (level == 256) {
+        phpn_gc_mark_destructed(); /* a fatal error: no destructor runs after it (PHP's php_error_cb()) */
+        phpn_exit(phpn_int(255));
+    }
 }
 
 PHPN_BUILTIN(trigger_error) {

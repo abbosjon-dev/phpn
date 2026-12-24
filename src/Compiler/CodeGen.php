@@ -233,6 +233,7 @@ final class CodeGen
         self::$argvAll = $this->traceArgs;
         $this->lazyObjects = self::mentionsLazyObjects($program);
         $diags = $this->compileDiagnostics($program); // before buildAllClasses() copies trait methods into classes
+        $this->scanFinally(array_merge($program, $this->units));
         $this->buildAllClasses();
 
         $this->prepassRefs($program);
@@ -281,6 +282,10 @@ final class CodeGen
             $this->inferMain($program);
             $this->ownBegin([], $program, true);
             $this->stmts($program);
+            if ($this->programHasDestructor()) {
+                // what the script's last statements dropped is destructed before it ends (before the shutdown functions)
+                $this->emit('phpn_dtor_end_of_script(); ' . $this->dtorPoint());
+            }
             return $this->out;
         });
 
@@ -1651,7 +1656,7 @@ final class CodeGen
             // a by-reference parameter: the generator gets a reference to the caller's storage (phpn_gen_refarg)
             $vals = array_map(fn ($p) => $p->byRef ? 'phpn_gen_refarg(v_' . self::mangle($p->name) . ')' : $this->var($p->name), $fn->params);
             $this->out = array_values(array_filter($this->out, fn ($l) => !preg_match('/^\s*Value v_\w+ = PHPN_NULL;$/', $l)));
-            $new = "phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', PHPN_NULL, NULL, NULL)';
+            $new = $this->genFin("phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', PHPN_NULL, NULL, NULL)', $fn->body);
             $this->emit('return ' . ($fn->byRefReturn ? "phpn_gen_by_ref($new)" : $new) . ';');
             $this->defs[] = "$sig {\n" . implode("\n", $this->out) . "\n}\n";
             $this->genGeneratorBody($gb, $fn->params, $fn->body, null, false, false, [], $fn->name, $fn->name . '()', null, $fn->byRefReturn);
@@ -2208,12 +2213,100 @@ final class CodeGen
     /** a class of the program declares __destruct (CLS_EAGER_DTOR) */
     private ?bool $hasDtor = null;
 
+    /**
+     * The program (not lib/) has a generator that can stop at a yield inside a try with finally, or uses Fiber and has
+     * a finally block: a generator or fiber dropped while it is suspended there runs its pending finally blocks (as
+     * PHP's destructor of a Generator or Fiber does), which the __destruct machinery decides (runtime/gc.c).
+     */
+    private bool $finGen = false;
+    private bool $anyFinally = false;
+
+    private function scanFinally(array $program): void
+    {
+        $lib = dirname(__DIR__, 2) . '/lib/';
+        $walk = function (mixed $node) use (&$walk, $lib): void {
+            if (is_array($node)) {
+                foreach ($node as $n) {
+                    $walk($n);
+                }
+                return;
+            }
+            if (!$node instanceof A\Node) {
+                return;
+            }
+            if ($node instanceof A\Try_ && $node->finally !== null
+                && !str_starts_with((string)($this->files[$node->fileIdx] ?? ''), $lib)) {
+                $this->anyFinally = true;
+                if (self::yieldInFinallyTry($node)) {
+                    $this->finGen = true;
+                }
+            }
+            foreach (get_object_vars($node) as $k => $v) {
+                if ($k !== 'line' && (is_array($v) || $v instanceof A\Node)) {
+                    $walk($v);
+                }
+            }
+        };
+        $walk($program);
+    }
+
+    /** a try with finally whose try block or catch blocks (of the same function) yield */
+    private static function yieldInFinallyTry(A\Try_ $t): bool
+    {
+        if ($t->finally === null) {
+            return false;
+        }
+        if (self::containsYield($t->body)) {
+            return true;
+        }
+        foreach ($t->catches as $c) {
+            if (self::containsYield($c->body)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** the function body has a try with finally that yields (its generator registers for finalization) */
+    private static function bodyYieldsInFinally(mixed $node): bool
+    {
+        if (is_array($node)) {
+            foreach ($node as $n) {
+                if (self::bodyYieldsInFinally($n)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (!$node instanceof A\Node || $node instanceof A\Closure || $node instanceof A\FunctionDecl || $node instanceof A\ClassDecl) {
+            return false;
+        }
+        if ($node instanceof A\Try_ && self::yieldInFinallyTry($node)) {
+            return true;
+        }
+        foreach (get_object_vars($node) as $k => $v) {
+            if ((is_array($v) || $v instanceof A\Node) && self::bodyYieldsInFinally($v)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** phpn_gen_new(...) of a generator function with a finally block it can stop in: registered for finalization */
+    private function genFin(string $new, array $body): string
+    {
+        return $this->programHasDestructor() && self::bodyYieldsInFinally($body) ? "phpn_gen_fin($new)" : $new;
+    }
+
     private function programHasDestructor(): bool
     {
         if ($this->hasDtor !== null) {
             return $this->hasDtor;
         }
         $this->hasDtor = false;
+        if ($this->finGen || ($this->anyFinally && in_array('fiber', $this->modules, true))) {
+            return $this->hasDtor = true;
+        }
         foreach ($this->classes as $c) {
             $d = $c->methods['__destruct'] ?? null;
             if ($d && !$d['abstract'] && !str_starts_with((string)($this->files[$d['node']->fileIdx] ?? ''), dirname(__DIR__, 2) . '/lib/')) {
@@ -2730,10 +2823,14 @@ final class CodeGen
         $this->emit("    {$l['cont']}:;");
         $this->emit('}');
         array_pop($this->loops);
+        $this->emit("{$l['brk']}:;");
         $this->emit("phpn_iter_end(&$it);");
+        if ($this->programHasDestructor() && !$s->subject instanceof A\Variable) {
+            // the generator or Iterator the loop made (`foreach (gen() as ...)`) is dropped when it ends
+            $this->emit("if ($it.kind >= 2) phpn_dtor_drop($it.obj, true);");
+        }
         $this->indent--;
         $this->emit('}');
-        $this->emit("{$l['brk']}:;");
     }
 
     /** foreach ($arr as $k => &$v): by reference to the elements */
@@ -5222,7 +5319,7 @@ final class CodeGen
             $gb = "gbc_$id";
             // a by-reference parameter: the generator keeps a reference to the caller's storage (phpn_gen_refarg)
             $vals = array_map(fn ($p) => $p->byRef ? 'phpn_gen_refarg(' . $this->var($p->name, 'ptr') . ')' : $this->var($p->name), $c->params);
-            $new = "phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', self_->this_, self_->called, self_)';
+            $new = $this->genFin("phpn_gen_new($gb, " . count($vals) . ', ' . $this->valueArray($vals) . ', self_->this_, self_->called, self_)', $closureBody);
             $this->emit('return ' . ($c->byRefReturn ? "phpn_gen_by_ref($new)" : $new) . ';');
             $sig = "static Value $cname(PClosure *self_, int argc, Value *argv)";
             $this->protos[] = "$sig;";
@@ -5788,6 +5885,9 @@ final class CodeGen
         }
         if ($this->programHasDestructor()) {
             $src[] = '    phpn_main_top = PHPN_SP_NOW(); /* (__destruct checks: where the frame of phpn_main() ends) */';
+        }
+        if ($this->programHasDestructor() && $this->anyFinally && in_array('fiber', $this->modules, true)) {
+            $src[] = '    phpn_fiber_fin = true; /* (a fiber dropped while suspended runs its pending finally blocks) */';
         }
         $src[] = '    phpn_main();';
         if ($this->programHasDestructor()) {

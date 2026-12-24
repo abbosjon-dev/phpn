@@ -746,6 +746,13 @@ static void resume_in(PGen *g) {
     phpn_try_top = g->try_top;
     phpn_cur_gen = g;
     if (g->fi) gen_frame_push(g, phpn_line);
+    /* resumed from another depth than before: the depths its try blocks recorded move with it (a fiber suspended
+     * inside a generator that runs in it keeps its depths) */
+    if (!g->susp_gen) {
+        if (phpn_depth != g->base_depth)
+            for (PTry *t = g->try_top; t; t = t->prev) t->depth += phpn_depth - g->base_depth;
+        g->base_depth = phpn_depth;
+    }
     char *caller_mark = phpn_stack_mark;
     phpn_stack_mark = g->mark;
 #if defined(__EMSCRIPTEN__)
@@ -780,6 +787,10 @@ static void resume_in(PGen *g) {
         if (!g->own_stack) stack_put(g);
 #endif
         phpn_gen_release(g);
+        if (g->fin) {
+            g->fin = false;
+            if (g->obj.t == T_OBJECT) phpn_gc_forget_finalizer(g->obj.o); /* nothing left to finalize */
+        }
     }
 }
 
@@ -792,6 +803,7 @@ static void resume(PGen *g) {
 }
 
 static Value do_yield(PGen *g) {
+    if (__builtin_expect(g->forced, 0)) phpn_throwf(&cls_Error, "Cannot yield from finally in a force-closed generator");
     g->state = GEN_SUSPENDED;
     g->sent = PHPN_NULL;
 #if defined(__EMSCRIPTEN__)
@@ -846,6 +858,7 @@ Value phpn_gen_yield_from(PGen *g, Value src) {
         a->rc--;
         return PHPN_NULL;
     }
+    if (__builtin_expect(g->forced, 0)) phpn_throwf(&cls_Error, "Cannot use \"yield from\" in a force-closed generator");
     if (src.t == T_OBJECT && src.o->cls == &cls_Generator) {
         PGen *in = gen_of(src);
         ensure_started(in);
@@ -963,6 +976,73 @@ Value *phpn_gen_cur_ref(Value gen) {
     return g->state != GEN_DONE && g->cur_val.t == T_REF ? g->cur_val.p : NULL;
 }
 
+/* ---------- finalization: a generator or fiber dropped while suspended ----------
+ * PHP's destructor of a Generator runs the finally blocks it is suspended in (not its catch blocks), and a yield
+ * there throws; a Fiber's destructor resumes it with a GracefulExit that no catch block catches, so its finally
+ * blocks run, and Fiber::suspend() there throws. Both are done here by resuming it with the unwind exit thrown at
+ * its yield (or suspend): the generated catch blocks test the classes they name, which it is not an instance of,
+ * and finally blocks run on every exception. An exception a finally block throws propagates from where the object
+ * was destroyed. runtime/gc.c decides when (the __destruct machinery: the object is finalizable while PGen.fin). */
+static PClass cls_unwind_exit = {.name = "UnwindExit"};
+Value phpn_unwind_exit;
+PClass *phpn_cls_fiber;
+bool phpn_fiber_fin; /* set by a program that uses Fiber and has finally blocks (CodeGen::assemble()) */
+
+static Value unwind_exit(void) {
+    if (phpn_unwind_exit.t != T_OBJECT) {
+        PObj *o = phpn_alloc(sizeof(PObj));
+        o->cls = &cls_unwind_exit;
+        phpn_unwind_exit = phpn_obj_value(o);
+        phpn_gc_add_root(&phpn_unwind_exit, sizeof(Value));
+    }
+    return phpn_unwind_exit;
+}
+
+static void fin_register(PGen *g, PObj *o) {
+    g->fin = true;
+    o->cls->flags |= CLS_EAGER_DTOR; /* (only programs that have such generators or fibers come here) */
+    phpn_gc_register_finalizer(o);
+}
+
+Value phpn_gen_fin(Value gen) {
+    fin_register(gen_of(gen), gen.o);
+    return gen;
+}
+
+static Value fiber_run(PGen *f);
+
+void phpn_gen_finalize(PObj *o) {
+    PGen *g = (PGen *)(intptr_t)o->props[0].i; /* (Generator: its PGen; Fiber: its handle $h) */
+    if (!g || !g->fin) return;
+    g->fin = false;
+    /* (in_deleg: it runs its delegate, which a fiber suspended inside: part of that fiber's stack) */
+    if (g->state != GEN_SUSPENDED || g->step || g->in_deleg) return;
+    g->forced = true;
+    g->deleg = NULL; /* it leaves its yield from */
+    g->throw_in = true;
+    g->pending_throw = unwind_exit();
+    if (o->cls == &cls_Generator) {
+        resume_in(g);
+        if (g->has_exc) {
+            g->has_exc = false;
+            Value e = g->exception;
+            if (!phpn_is_unwind_exit(e)) phpn_throw(e);
+            g->exception = PHPN_NULL;
+        }
+        return;
+    }
+    PTry tr;
+    PHPN_TRY(tr);
+    if (PHPN_SETJMP(tr.jb) == 0) {
+        fiber_run(g);
+        phpn_try_top = tr.prev;
+    } else {
+        phpn_try_top = tr.prev;
+        if (!phpn_is_unwind_exit(phpn_exception)) phpn_throw(phpn_exception);
+        g->threw = false;
+    }
+}
+
 /* ---------- Fiber (lib/fiber.php) ----------
  * A fiber is a PGen whose body calls the fiber's callable: it runs on its own stack like a generator, and
  * Fiber::suspend() switches back to whoever started or resumed it from any depth (also from inside a generator
@@ -1058,6 +1138,9 @@ static char *fiber_stack_get(size_t size) {
 
 void phpn_gen_release(PGen *g) {
     if (phpn_ht_iters_used) phpn_ht_iters_drop_owner(g); /* a by-reference foreach it was suspended in */
+    free(g->frames);
+    g->frames = NULL;
+    g->cap_frames = 0;
     /* The part of the stack that was used is cleared before the memory is used again (malloc() does not clear it,
      * and a pooled stack is not mapped afresh), or the GC's scan of the next stack made there could find this one's
      * stale pointers in the slots its frames leave unset and keep its garbage alive (a dropped suspended fiber its
@@ -1086,6 +1169,7 @@ void phpn_gen_release(PGen *g) {
 }
 
 static Value fiber_body(PGen *g) {
+    phpn_line = 0; /* its frame's line: called by the Fiber, "[internal function]" in a stack trace */
     return phpn_call_value(g->this_, g->argc, g->argv);
 }
 
@@ -1115,6 +1199,7 @@ PHPN_BUILTIN(__phpn_fiber) {
     Value a1 = argc > 1 ? argv[1] : PHPN_NULL, a2 = argc > 2 ? argv[2] : PHPN_NULL;
     switch (op) {
     case 0: { /* new: (fiber object, callable) -> handle; its stack is made by start() */
+        if (a1.t == T_OBJECT) phpn_cls_fiber = a1.o->cls;
         PGen *g = phpn_alloc(sizeof(PGen));
         g->body = fiber_body;
         g->this_ = a2;
@@ -1143,6 +1228,7 @@ PHPN_BUILTIN(__phpn_fiber) {
         if (!f->stack) fiber_error("Fiber stack allocate failed: out of memory");
         f->own_stack = true;
         stack_init(f, size);
+        if (phpn_fiber_fin && f->obj.t == T_OBJECT) fin_register(f, f->obj.o);
         return fiber_run(f);
     }
     case 2: case 3: { /* resume(h, value), throw(h, exception) */
@@ -1169,6 +1255,7 @@ PHPN_BUILTIN(__phpn_fiber) {
     case 6: { /* suspend(value) */
         PGen *f = cur_fiber;
         if (!f) fiber_error("Cannot suspend outside of a fiber");
+        if (f->forced) fiber_error("Cannot suspend in a force-closed fiber");
         f->cur_val = a1;
         f->sent = PHPN_NULL;
         f->state = GEN_SUSPENDED;
@@ -1176,6 +1263,25 @@ PHPN_BUILTIN(__phpn_fiber) {
         PTry *try_top = phpn_try_top;
         int depth = phpn_depth;
         f->susp_gen = in != f ? in : NULL;
+        /* its frames (from where its function was called) are kept: it may be resumed from another depth, where
+         * they are put back (resume_in() moved the depths of its try blocks) */
+        int base = f->base_depth, nfr = depth - base;
+        bool rebase = !f->susp_gen && nfr >= 0;
+        PFrame kept[8], *saved = kept; /* (on its own stack while it is suspended: no allocation, scanned with it) */
+        if (rebase && nfr > 8) {
+            saved = f->frames;
+            if (nfr > f->cap_frames) {
+                free(f->frames);
+                f->cap_frames = nfr + 8;
+                f->frames = malloc(sizeof(PFrame) * (size_t)f->cap_frames);
+                if (!f->frames) {
+                    fputs("phpn: out of memory for the frames of a fiber\n", stderr);
+                    abort();
+                }
+                saved = f->frames;
+            }
+        }
+        if (rebase) memcpy(saved, &phpn_frames[base], sizeof(PFrame) * (size_t)nfr);
         char *mark = phpn_stack_mark;
 #if defined(__EMSCRIPTEN__)
         int js_win[4];
@@ -1187,6 +1293,11 @@ PHPN_BUILTIN(__phpn_fiber) {
         f->susp_gen = NULL;
         phpn_cur_gen = in;
         phpn_try_top = try_top;
+        if (rebase && f->base_depth != base) {
+            if (f->base_depth + nfr >= PHPN_MAX_DEPTH) phpn_depth_overflow();
+            depth = f->base_depth + nfr;
+        }
+        if (rebase) memcpy(&phpn_frames[f->base_depth], saved, sizeof(PFrame) * (size_t)nfr);
         phpn_depth = depth;
 #if defined(__EMSCRIPTEN__)
         js_load(js_win, depth);

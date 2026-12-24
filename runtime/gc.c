@@ -1174,9 +1174,29 @@ static void scan_saved_locals(void *ctx) {
 }
 #endif
 
-/* scan the stacks of live suspended generators (sitting at a yield) — until a fixed point */
-static void scan_suspended_gens(void) {
-    for (size_t i = 0; i < phpn_n_gens; i++) phpn_gens[i]->scanned = false;
+/* the memory a suspended generator or fiber keeps its frames in: f(lo, hi) for each region */
+static void gen_regions(PGen *g, void (*f)(char *lo, char *hi)) {
+    if (g->susp_gen) {
+        /* a Fiber suspended inside a generator that runs in it: from that generator's stack down the chain of the
+           generators that resumed each other, to the fiber's own stack */
+        PGen *x = g->susp_gen;
+        f((char *)g->sp, x->stack_top);
+        for (; x && x != g; x = x->caller_gen)
+            f((char *)x->caller_sp, x->caller_gen ? x->caller_gen->stack_top : g->stack_top);
+    } else
+        f((char *)g->sp, g->stack_top);
+#if defined(__EMSCRIPTEN__) && !defined(PHPN_WEB_JSPI)
+    /* its wasm locals (ASYNCIFY), as its stack: only while it is reachable */
+    extern const int phpn_web_spilled __attribute__((weak));
+    char *lo, *hi;
+    if (!&phpn_web_spilled && phpn_web_ctx_saved(g->fiber, &lo, &hi)) f(lo, hi);
+#endif
+}
+
+static void scan_region(char *lo, char *hi) { scan_between(lo, hi); }
+
+/* the stacks of live suspended generators that are marked and not scanned yet — until a fixed point */
+static void scan_marked_gens(void) {
     bool changed = true;
     while (changed) {
         changed = false;
@@ -1186,22 +1206,23 @@ static void scan_suspended_gens(void) {
             bool live = g->state == 1 /* SUSPENDED */ || (g->state == 2 /* RUNNING */ && g->step);
             if (g->scanned || !live || !is_marked(g)) continue;
             g->scanned = true;
-            if (g->susp_gen) {
-                /* a Fiber suspended inside a generator that runs in it: from that generator's stack down the chain
-                   of the generators that resumed each other, to the fiber's own stack */
-                PGen *x = g->susp_gen;
-                scan_between((char *)g->sp, x->stack_top);
-                for (; x && x != g; x = x->caller_gen)
-                    scan_between((char *)x->caller_sp, x->caller_gen ? x->caller_gen->stack_top : g->stack_top);
-            } else
-                scan_between((char *)g->sp, g->stack_top);
-#if defined(__EMSCRIPTEN__) && !defined(PHPN_WEB_JSPI)
-            scan_saved_locals(g->fiber); /* its wasm locals (ASYNCIFY), as its stack: only while it is reachable */
-#endif
+            gen_regions(g, scan_region);
             drain();
             changed = true;
         }
     }
+}
+
+/* scan the stacks of live suspended generators (sitting at a yield) */
+static void scan_suspended_gens(void) {
+    for (size_t i = 0; i < phpn_n_gens; i++) phpn_gens[i]->scanned = false;
+    scan_marked_gens();
+}
+
+/* after queue_finalizers(): the stacks of the finalizable generators and fibers it kept (they run their finally
+ * blocks now) are scanned as well, then the garbage generators leave the list */
+static void prune_gens(void) {
+    scan_marked_gens();
     /* drop garbage generators from the list (they are freed in sweep) */
     size_t j = 0;
     for (size_t i = 0; i < phpn_n_gens; i++) {
@@ -1650,6 +1671,17 @@ static int cmp_finord(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 
+/* the words of a region as edges into the garbage (queue_finalizers()) */
+static uint32_t *fin_indeg;
+static int64_t fin_self; /* the generator's own object: its frames' copies of it do not keep it */
+NO_ASAN static void fin_edges(char *lo, char *hi) {
+    const uintptr_t al = sizeof(uintptr_t) - 1;
+    for (uintptr_t a = ((uintptr_t)lo + al) & ~al; a + sizeof(uintptr_t) <= (uintptr_t)hi; a += sizeof(uintptr_t)) {
+        int64_t c = gnode(*(uintptr_t *)a);
+        if (c >= 0 && c != fin_self) fin_indeg[c]++;
+    }
+}
+
 /* queue the garbage objects that have __destruct (see above); they and what they reference survive this collection */
 static void queue_finalizers(void) {
     fin_compact();
@@ -1695,6 +1727,23 @@ static void queue_finalizers(void) {
         if (is_marked(o)) continue;
         int64_t g = gnode((uintptr_t)o);
         if (g >= 0) st[g] |= 1;
+        /* a generator or fiber suspended in a finally block it is to run: what its frames hold is released only after
+         * that (an edge the peel never takes away: they are kept as held, and its frames are scanned after this) */
+        if (g >= 0 && (o->cls == &cls_Generator || (o->cls == phpn_cls_fiber && phpn_cls_fiber))) {
+            PGen *x = (PGen *)(intptr_t)o->props[0].i;
+            if (x && x->fin && gnode((uintptr_t)x) >= 0) {
+                /* (its PGen points back to it: not a reference of the program's) */
+                int kind;
+                size_t n = block_size(x, &kind);
+                FOR_CHILDREN(x, n, kind, { if (c == g) indeg[g]--; });
+                if (x->state == 1 /* SUSPENDED */ && !x->step) {
+                    fin_indeg = indeg;
+                    fin_self = g;
+                    gen_regions(x, fin_edges);
+                    fin_indeg = NULL;
+                }
+            }
+        }
     }
     uint32_t *indeg2 = fin_mode == FIN_CYCLES ? xmalloc((gtotal + 1) * sizeof(uint32_t)) : NULL;
     if (indeg2) memcpy(indeg2, indeg, gtotal * sizeof(uint32_t));
@@ -1903,6 +1952,7 @@ static void finish_collection(double t0, int kind) {
     scan_suspended_gens();
     lazy_mark();
     queue_finalizers();
+    prune_gens();
     mark_deferred_entries();
     lazy_mark();
     phpn_lazy_gc_sweep(lazy_marked);
@@ -2524,6 +2574,7 @@ static void collect_minor(void) {
     scan_suspended_gens();
     lazy_mark();
     queue_finalizers();
+    prune_gens();
     mark_deferred_entries();
     lazy_mark();
     phpn_lazy_gc_sweep(lazy_marked);
@@ -2843,6 +2894,29 @@ static void request_check(bool strong) {
     phpn_dtor_pending = 1;
 }
 
+/* a fatal error: the objects that exist are marked destructed (no destructor, finally block of a dropped generator
+ * or fiber runs for them; PHP's zend_objects_store_mark_destructed()) */
+void phpn_gc_mark_destructed(void) {
+    n_final = 0;
+    fin_set_rebuild();
+    n_pending = 0;
+    n_cand = 0;
+    cand_overflow = false;
+    check_req = cascade_req = false;
+    phpn_eager_live = 0;
+    phpn_dtor_pending = 0;
+    phpn_dtor_watch = 0;
+}
+
+/* the script's last statement ran (before the shutdown functions): a full check finds what it dropped that no
+ * candidate named (a temporary passed to a native function, ...), destructed while the script still runs, as PHP
+ * destructed it right away */
+void phpn_dtor_end_of_script(void) {
+    if (!phpn_eager_live || gc_running) return;
+    cand_overflow = true;
+    request_check(true);
+}
+
 /* phpn_new_own(): the object goes to an owning variable (its constructor keeps no $this): the return of the
  * constructor cannot drop it */
 static bool new_owned;
@@ -3016,6 +3090,9 @@ static bool vis_has(uintptr_t p) {
 }
 
 static bool srch_amb; /* srch_range(): the words are in [amb_lo, amb_hi) */
+/* the object of the suspended generator or fiber whose own stack is searched: a copy of it there does not count (its
+ * stack keeps it as the PGen keeps it: a dropped generator would stay alive by itself) */
+static char *srch_self;
 NO_ASAN static void srch_word(uintptr_t w) {
     if (w < heap_lo || w >= heap_hi) return;
     if (srch_skip_entries && stale_word(w, srch_amb)) return; /* (see defer_entries) */
@@ -3036,7 +3113,7 @@ NO_ASAN static void srch_word(uintptr_t w) {
         size = l->size;
         kind = l->kind;
     }
-    if (kind == K_ATOMIC) return;
+    if (kind == K_ATOMIC || start == srch_self) return;
     size_t k = ptr_hash((uintptr_t)start) % CTAB_SIZE;
     for (; cand_tab[2 * k]; k = (k + 1) % CTAB_SIZE)
         if (cand_tab[2 * k] == (uintptr_t)start) {
@@ -3166,7 +3243,9 @@ NO_ASAN static __attribute__((noinline)) bool quick_search(void) {
                 bool live = x->state == 1 || (x->state == 2 && x->step);
                 if (done[i] || !live || x->susp_gen || !vis_has((uintptr_t)x)) continue;
                 done[i] = true;
+                srch_self = x->fin && x->obj.t == T_OBJECT ? (char *)x->obj.o : NULL;
                 srch_range((char *)x->sp, x->stack_top);
+                srch_self = NULL;
                 srch_drain();
                 changed = true;
             }
@@ -3314,6 +3393,7 @@ void phpn_discard_slow(Value v) {
 }
 
 static void call_dtor(PObj *o) {
+    if (o->cls == &cls_Generator || (o->cls == phpn_cls_fiber && phpn_cls_fiber)) { phpn_gen_finalize(o); return; }
     if (o->lazy) return; /* an uninitialized lazy object, or a proxy (the real instance has its own destructor) */
     const PMethodInfo *m = phpn_find_method(o->cls, "__destruct", 10);
     if (m && m->fn) m->fn(phpn_obj_value(o), o->cls, 0, NULL);
@@ -3360,6 +3440,12 @@ static void own_forget(PObj *o) {
             n_cand--;
             break;
         }
+}
+
+void phpn_gc_forget_finalizer(PObj *o) {
+    if (gc_running || !fin_set_del(o)) return;
+    own_forget(o);
+    if (o->cls->flags & CLS_EAGER_DTOR) phpn_eager_live--;
 }
 
 void phpn_own_release(Value v) {
@@ -3975,6 +4061,79 @@ typedef struct { char dummy; } CallSite;
  *   was called from.
  * - Other native code (32-bit, code without unwind tables, a frame cfi_frame() cannot place): none, the frame is
  *   scanned as it is. */
+#if defined(_WIN32) && defined(__x86_64__)
+/* One frame up from ctx (at a call in the body of the function fe describes), from its unwind codes: the caller's
+ * rip and rsp, the callee-saved registers restored and where the prologue saved them (cp). Not RtlVirtualUnwind():
+ * GCC may set the frame pointer early in a prologue (push rbp; mov rsp, rbp; then the pushes and the allocation, as
+ * in a function that calls setjmp) with the offsets of the saved registers from the final stack pointer, while the
+ * unwinder takes them from the frame pointer (a frame offset of 0): it reads past the frame (beyond the top of a
+ * fiber's stack: a crash) and places the caller's frame wrong. Here the prologue is replayed in order from the
+ * function's entry, which places every operation whatever the order. False: not sure (chained unwind information,
+ * a machine frame, inside the prologue, a slot outside [ctx->Rsp, top)). */
+static bool win_unwind(DWORD64 base, PRUNTIME_FUNCTION fe, CONTEXT *ctx, KNONVOLATILE_CONTEXT_POINTERS *cp, char *top) {
+    const uint8_t *ui = (const uint8_t *)(uintptr_t)(base + fe->UnwindData);
+    unsigned flags = ui[0] >> 3, prolog = ui[1], ncodes = ui[2], freg = ui[3] & 15, foff = ui[3] >> 4;
+    if (flags & 4 /* UNW_FLAG_CHAININFO */ || ctx->Rip - (base + fe->BeginAddress) < prolog) return false;
+    const uint16_t *codes = (const uint16_t *)(ui + 4);
+    /* the operations, latest first; then replayed from the entry (offsets from the stack pointer at entry, where
+     * the return address is) */
+    struct { unsigned op, info; uint32_t arg; } ops[64];
+    int n = 0;
+    for (unsigned i = 0; i < ncodes && n < 64;) {
+        unsigned op = (codes[i] >> 8) & 15, info = codes[i] >> 12;
+        uint32_t arg = 0;
+        switch (op) {
+        case 0: case 2: case 3: i += 1; break;                              /* PUSH_NONVOL, ALLOC_SMALL, SET_FPREG */
+        case 1: if (info) { arg = codes[i + 1] | (uint32_t)codes[i + 2] << 16; i += 3; } /* ALLOC_LARGE */
+                else { arg = (uint32_t)codes[i + 1] * 8; i += 2; } break;
+        case 4: arg = (uint32_t)codes[i + 1] * 8; i += 2; break;            /* SAVE_NONVOL */
+        case 5: arg = codes[i + 1] | (uint32_t)codes[i + 2] << 16; i += 3; break; /* SAVE_NONVOL_FAR */
+        case 8: arg = (uint32_t)codes[i + 1] * 16; i += 2; break;           /* SAVE_XMM128 */
+        case 9: arg = codes[i + 1] | (uint32_t)codes[i + 2] << 16; i += 3; break; /* SAVE_XMM128_FAR */
+        default: return false;                                              /* PUSH_MACHFRAME, ... */
+        }
+        ops[n].op = op;
+        ops[n].info = info;
+        ops[n++].arg = arg;
+    }
+    long long rsp = 0, fp = 0, reg[16], xmm[16];
+    bool has_fp = false;
+    for (int r = 0; r < 16; r++) reg[r] = xmm[r] = 1; /* (1: not saved) */
+    for (int k = n - 1; k >= 0; k--) {
+        switch (ops[k].op) {
+        case 0: rsp -= 8; reg[ops[k].info] = rsp; break;
+        case 1: rsp -= ops[k].arg; break;
+        case 2: rsp -= ops[k].info * 8 + 8; break;
+        case 3: fp = rsp + foff * 16; has_fp = true; break;
+        case 4: case 5: reg[ops[k].info] = rsp + ops[k].arg; break;
+        case 8: case 9: xmm[ops[k].info] = rsp + ops[k].arg; break;
+        }
+    }
+    DWORD64 *gpr = &ctx->Rax; /* Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8 ... R15: the unwind codes' numbering */
+    if (has_fp != (freg != 0)) return false;
+    DWORD64 entry = has_fp ? gpr[freg] - (DWORD64)fp : ctx->Rsp - (DWORD64)rsp;
+    if (entry < ctx->Rsp || entry + 8 > (DWORD64)(uintptr_t)top) return false;
+    for (int r = 0; r < 16; r++) {
+        if (reg[r] != 1 && (entry + reg[r] < ctx->Rsp || entry + reg[r] + 8 > entry)) return false;
+        if (xmm[r] != 1 && (entry + xmm[r] < ctx->Rsp || entry + xmm[r] + 16 > entry)) return false;
+    }
+    memset(cp, 0, sizeof *cp);
+    for (int r = 0; r < 16; r++) {
+        if (reg[r] != 1 && r != 4) {
+            cp->IntegerContext[r] = (PDWORD64)(uintptr_t)(entry + reg[r]);
+            gpr[r] = *cp->IntegerContext[r];
+        }
+        if (xmm[r] != 1) {
+            cp->FloatingContext[r] = (PM128A)(uintptr_t)(entry + xmm[r]);
+            memcpy(&(&ctx->Xmm0)[r], cp->FloatingContext[r], 16);
+        }
+    }
+    ctx->Rip = *(DWORD64 *)(uintptr_t)entry;
+    ctx->Rsp = entry + 8;
+    return true;
+}
+#endif
+
 static char *frame_top_above(char *sp, bool *exact, const CallSite *cs) {
     (void)cs;
     n_keep_new = 0;
@@ -3996,9 +4155,8 @@ static char *frame_top_above(char *sp, bool *exact, const CallSite *cs) {
         if (!fe) return NULL;
         bool here = (char *)ctx.Rsp == sp;
         KNONVOLATILE_CONTEXT_POINTERS cp;
-        memset(&cp, 0, sizeof cp);
-        void *hd = NULL;
-        RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, ctx.Rip, fe, &ctx, &hd, &est, &cp);
+        (void)est;
+        if (!win_unwind(base, fe, &ctx, &cp, top)) return NULL;
         if (!here) continue;
         char *hi = (char *)ctx.Rsp; /* the caller's stack pointer (the return address is below it) */
         if (hi <= sp || hi > top) return NULL;
@@ -4198,6 +4356,29 @@ static int cmp_obj_id_desc(const void *a, const void *b) {
     return x > y ? -1 : x < y;
 }
 
+static void shutdown_dtors(char *top);
+
+/* ex gets prev as the end of its chain of previous exceptions (unless prev is in it already) */
+void phpn_exception_chain(Value ex, Value prev) {
+    if (ex.t != T_OBJECT || prev.t != T_OBJECT || ex.o == prev.o || phpn_is_unwind_exit(ex) || phpn_is_unwind_exit(prev)) return;
+    for (Value a = prev; a.t == T_OBJECT;) { /* ex is in prev's chain already: nothing to add */
+        if (a.o == ex.o) return;
+        PClass *b = phpn_instanceof_cls(a.o->cls, &cls_Exception) ? &cls_Exception : &cls_Error;
+        a = phpn_prop_get_quiet(a, "previous", 8, NULL, b);
+    }
+    Value e = ex;
+    for (int n = 0; n < 10000; n++) {
+        PClass *b = phpn_instanceof_cls(e.o->cls, &cls_Exception) ? &cls_Exception : &cls_Error;
+        Value p = phpn_prop_get_quiet(e, "previous", 8, NULL, b);
+        if (p.t != T_OBJECT) {
+            *phpn_prop_w(e, "previous", 8, NULL, b) = prev;
+            return;
+        }
+        if (p.o == prev.o) return;
+        e = p;
+    }
+}
+
 __attribute__((noinline)) void phpn_gc_shutdown(void) {
     static bool done;
     if (done) return;
@@ -4241,6 +4422,32 @@ __attribute__((noinline)) void phpn_gc_shutdown(void) {
 #endif
     }
     phpn_run_dtors();
+    /* the script is over: what runs from here is called by the engine ("[internal function]" in a stack trace) */
+    phpn_line = 0;
+    /* an exception out of a destructor does not stop the others (PHP's zend_objects_destroy_object()): a later one
+     * gets it as its previous exception, and the last is reported as uncaught when they are done */
+    static Value pending_ex; /* (a root: the collections of the destructors that follow must keep it) */
+    phpn_gc_add_root(&pending_ex, sizeof pending_ex);
+    for (;;) {
+        PTry tr;
+        PHPN_TRY(tr);
+        if (PHPN_SETJMP(tr.jb) == 0) {
+            shutdown_dtors(top);
+            phpn_try_top = tr.prev;
+            break;
+        }
+        phpn_try_top = tr.prev;
+        Value e = phpn_exception;
+        if (pending_ex.t == T_OBJECT) phpn_exception_chain(e, pending_ex);
+        pending_ex = e;
+    }
+    if (pending_ex.t == T_OBJECT) { /* uncaught: reported, the program ends */
+        phpn_try_top = NULL;
+        phpn_throw(pending_ex);
+    }
+}
+
+static __attribute__((noinline)) void shutdown_dtors(char *top) {
     /* the global variables, last to first, while a pass releases something */
     if (phpn_eager_live && stack_bottom && !gc_running) {
         bool again = true;
