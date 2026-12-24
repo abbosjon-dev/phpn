@@ -1920,6 +1920,26 @@ static void print_uncaught(Value ex) {
     free(fname);
 }
 
+/* The frames an exception unwinds are left as they were: the stale copies of the objects their destructors just
+ * released (and of any other block) would be found again by the conservative stack scan in the uninitialized slots
+ * of the frames that the next calls make there, which a __destruct check does not see as stale (only the checking
+ * function's own frame is exact) and which would delay a destructor. A return does not leave them: the check after
+ * it clears the dead stack below its frame (gc.c clear_dead_stack()). So the unwound frames, from the try's function
+ * down to phpn_throw()'s caller, are cleared before the jump, when they are on the same stack. */
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define PHPN_ASAN_BUILD 1
+#endif
+#endif
+#if !defined(__EMSCRIPTEN__) && (defined(__x86_64__) || defined(__aarch64__)) && !defined(__SANITIZE_ADDRESS__) \
+    && !defined(PHPN_ASAN_BUILD) /* (AddressSanitizer: the frames' red zones are poisoned) */
+#define PHPN_CLEAR_UNWOUND 1
+static __attribute__((noinline)) void clear_unwound(char *lo, const PTry *t) {
+    char *hi = t->sp;
+    if (t->gen == phpn_cur_gen && hi > lo && (size_t)(hi - lo) <= ((size_t)64 << 20)) memset(lo, 0, (size_t)(hi - lo));
+}
+#endif
+
 void phpn_throw(Value ex) {
     if (!phpn_instanceof(ex, &cls_Throwable))
         phpn_throwf(&cls_Error, ex.t == T_OBJECT ? "Cannot throw objects that do not implement Throwable" : "Can only throw objects");
@@ -1933,7 +1953,12 @@ void phpn_throw(Value ex) {
     phpn_exception = ex;
     phpn_depth = phpn_try_top->depth;
     phpn_dtor_unwind();
-    if (phpn_depth < phpn_dtor_watch) phpn_dtor_unwind_exit(phpn_depth); /* the frames it unwinds drop their locals */
+    if (phpn_depth < phpn_dtor_watch) { /* the frames it unwinds drop their locals */
+        phpn_dtor_unwind_exit(phpn_depth);
+#if defined(PHPN_CLEAR_UNWOUND)
+        clear_unwound((char *)__builtin_dwarf_cfa(), phpn_try_top);
+#endif
+    }
     phpn_silence = phpn_try_top->silence;
     n_magic_guards = phpn_try_top->guards; /* an exception out of __get/__set ends its guard */
     PHPN_LONGJMP(phpn_try_top->jb, 1);

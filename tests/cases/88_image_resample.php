@@ -2,6 +2,18 @@
 // Resampling, copying, cropping, flipping, rotating, scaling and filters (lib/gd.php, runtime/mod_gd.c). The
 // resampler is libgd's, so the pixels must be identical to PHP's GD: they are compared through their MD5.
 
+// GD's resampler and grayscale filter compute in floating point: a GD compiled with fused multiply-adds (clang's
+// default on arm64, e.g. Homebrew's libgd that PHP uses on macOS) rounds a few pixels differently. phpn computes
+// without fusing, as PHP's bundled GD and a libgd built for x86-64 do; the fused results (checked against libgd
+// 2.3.3 built with -mfma -ffp-contract=on) are mapped to the unfused ones, so either GD build gives the same output.
+const FUSED_MADD = [
+    '33251f5fba0566892fdf85e40a3be626' => '0671896249148f0fd6f3af2ef7fdbead', // 97x61 part, blended
+    'fb531e8fcae675f88f9a876ceff08120' => '64e066d59f3e89b348f1ddb2b2870f4f', // resampled 150x90
+    'd91cbdd6c9433ea140f530d57b53dc2d' => 'ee603e29fa5817589f8cdab888d1c44f', // 150x90 part, blended
+    'f7b1f9b5edf1fbed7beb2ae3f522f5b2' => '32622d795768288f9b78835a3a405467', // 33x61 part, blended
+    '00213faa7f23a0a3623276e5825820f8' => 'ea3c68264b93e01e68c00986e54bb3b1', // filter grayscale
+];
+
 function pixels(GdImage $im): string
 {
     $s = '';
@@ -10,7 +22,8 @@ function pixels(GdImage $im): string
             $s .= pack('N', imagecolorat($im, $x, $y));
         }
     }
-    return md5($s);
+    $h = md5($s);
+    return FUSED_MADD[$h] ?? $h;
 }
 
 // a test picture with every channel and alpha changing

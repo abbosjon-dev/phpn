@@ -32,7 +32,8 @@ declare(strict_types=1);
  * "phpn-test: web-node-flags --stack-size=4000": node flags for this test (web; e.g. a deeper JavaScript stack).
  * "phpn-test: web-env PHPN_WEB_STACK_PROBE=0": environment variables of the run (web).
  * "phpn-test: skip-mode PHPN_GC_STRESS": with --modes, the modes that set that variable are skipped for this test
- * (a test too slow for them; GC stress is covered by the others).
+ * (a test too slow for them; GC stress is covered by the others); so is the whole test when the variable is set in
+ * the environment of tests/run.php itself.
  * "phpn-test: compile-error": PHP rejects the file with a compile-time fatal error; the test passes when phpn's build
  * fails with the same message and line ("Fatal error: msg in file on line N", as PHP's display_errors=1 shows it).
  * "phpn-test: web-asyncify": the ASYNCIFY build whatever --web-async says; "phpn-test: web-only": web target only.
@@ -558,8 +559,10 @@ foreach ($files as $file) {
     }
     foreach ($modes as $mode) {
         $label = count($modes) > 1 ? "$name [$mode]" : $name;
-        if ($mode !== '' && preg_match('/phpn-test: skip-mode (\w+)/', file_get_contents($file, false, null, 0, 600), $sm)
-            && preg_match('/(^|\s)' . preg_quote($sm[1], '/') . '=/', $mode)) {
+        // (the variable set for this run of tests/run.php, as CI's `PHPN_GC_STRESS=5 php tests/run.php`, counts too:
+        // the programs inherit it)
+        if (preg_match('/phpn-test: skip-mode (\w+)/', file_get_contents($file, false, null, 0, 600), $sm)
+            && (preg_match('/(^|\s)' . preg_quote($sm[1], '/') . '=/', $mode) || (getenv($sm[1]) ?: '') !== '')) {
             echo "skip $label (skip-mode {$sm[1]})\n";
             $skip++;
             continue;

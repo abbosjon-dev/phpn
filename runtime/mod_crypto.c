@@ -344,6 +344,7 @@ static void aes_dec_soft(const Aes *a, const uint8_t in[16], uint8_t out[16]) {
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__)) && !defined(__EMSCRIPTEN__)
 #define PHPN_AESNI 1
 #include <cpuid.h>
+#include <emmintrin.h> /* (__m128i: clang modules, as Xcode builds, do not make it visible through wmmintrin.h) */
 #include <wmmintrin.h>
 
 static int has_aesni(void) {
