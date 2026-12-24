@@ -8,6 +8,13 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Added
 
+- Blog example: bilingual posts (migration `019_translations_roles_activity_log`: per-language title, slug, text,
+  excerpt and SEO fields; Uzbek pages under `/uz/...` with a language switcher, `hreflang` alternates and
+  `x-default`, per-language RSS / Atom feeds and search, sitemap entries with `xhtml:link` alternates, editor tabs per
+  language with missing / outdated indicators); a publishing calendar (`/admin/calendar`, month and week, drag and
+  drop or Alt + arrows with CSRF, a no-JavaScript form) in the site's time zone (`/admin/settings`) and
+  `blog schedule:run`; an activity log (`/admin/activity`: IP and browser, filters, pages, CSV export, retention,
+  `blog activity:prune`) with admin and editor roles. The `phpn new blog` starter gets `schedule:run`.
 - Blog example: per-tag RSS feeds at `/tag/{slug}/feed.xml` (linked from the tag page's head; `/tags/{slug}/feed.xml`
   still answers) and per-author feeds at `/authors/{slug}/feed.xml`, published posts only; a post gallery (several
   images per upload through the cover-image code: byte checks, random names, resized copies with `srcset`, deleted

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Blog\Http;
 
+use Blog\ActivityLog;
 use Blog\RateLimiter;
 use Blog\TwoFactor;
 use Blog\Users;
@@ -20,7 +21,7 @@ final class AuthController
     private const PENDING = 'login_2fa';
     private const PENDING_SECONDS = 300;
 
-    public function __construct(private Users $users, private TwoFactor $twoFactor, private RateLimiter $limiter, private View $view)
+    public function __construct(private Users $users, private TwoFactor $twoFactor, private RateLimiter $limiter, private View $view, private ActivityLog $activity)
     {
     }
 
@@ -38,11 +39,13 @@ final class AuthController
         $email = trim((string)$c->input('email', ''));
         $bucket = 'login:' . $c->ip();
         if (!$this->limiter->hit($bucket, 5, 300)) {
+            $this->failed($c, $email, 'rate_limited');
             return $this->view->page($c, 'login', ['title' => t('login.title'), 'email' => $email,
                 'error' => t('login.too_many', n: max(1, (int)ceil($this->limiter->retryAfter($bucket) / 60)))], 429);
         }
         $user = $this->users->attempt($email, (string)$c->input('password', ''));
         if ($user === null) {
+            $this->failed($c, $email, 'password');
             return $this->view->page($c, 'login', ['title' => t('login.title'), 'email' => $email, 'error' => t('login.failed')], 422);
         }
         $this->limiter->clear($bucket);
@@ -80,6 +83,8 @@ final class AuthController
                 'error' => t('login.too_many', n: max(1, (int)ceil($wait / 60)))], 429)->header('Retry-After', (string)$wait);
         }
         if (!$this->twoFactor->verify($pending['user'], (string)$c->input('code', ''), time())) {
+            $known = $this->users->find($pending['user']);
+            $this->failed($c, (string)($known['email'] ?? ''), 'two_factor');
             return $this->view->page($c, 'login-2fa', ['title' => t('login.2fa_title'), 'error' => t('login.2fa_failed')], 422);
         }
         $this->limiter->clear($bucket);
@@ -97,6 +102,7 @@ final class AuthController
         $session = $c->startSession();
         $session->forget(self::PENDING);
         $session->login($user['id']);
+        $this->activity->record($c, 'login.succeeded', 'user', $user['id'], $user['email'], ['two_factor' => $this->twoFactor->enabled($user['id'])], $user);
         $session->flash(t('login.welcome', name: $user['name']));
         return Response::redirect($next, 303);
     }
@@ -120,8 +126,24 @@ final class AuthController
         return str_starts_with($next, '/') && !str_starts_with($next, '//') && !str_contains($next, '\\') ? $next : '/admin';
     }
 
+    /**
+     * A failed login in the activity log: the address that was tried (the account as its subject when it exists) and why —
+     * a wrong password (or an unknown address: the same answer), a wrong code, too many attempts.
+     */
+    private function failed(Context $c, string $email, string $reason): void
+    {
+        $email = mb_substr(mb_strtolower(trim($email)), 0, 190);
+        $known = $email !== '' ? $this->users->findByEmail($email) : null;
+        // nobody is signed in: the entry has no user (the account tried is its subject), the address tried as the actor
+        $this->activity->record($c, 'login.failed', 'user', $known['id'] ?? null, $email !== '' ? $email : '—', ['reason' => $reason],
+            ['id' => null, 'email' => $email !== '' ? $email : 'anonymous']);
+    }
+
     public function logout(Context $c): Response
     {
+        if ($c->user() !== null) {
+            $this->activity->record($c, 'logout', 'user', $c->user()['id'], $c->user()['email']);
+        }
         $c->session()?->destroy();
         return Response::redirect('/', 303);
     }

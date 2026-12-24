@@ -4,20 +4,24 @@ declare(strict_types=1);
 
 namespace Blog\Http;
 
+use Blog\ActivityLog;
 use Blog\Authors;
 use Blog\Comments;
 use Blog\Config;
 use Blog\Database;
 use Blog\Drafts;
 use Blog\HttpCache;
+use Blog\Locales;
 use Blog\Mailer;
 use Blog\Moderation;
 use Blog\Notifier;
+use Blog\Post;
 use Blog\Posts;
 use Blog\RateLimiter;
 use Blog\Settings;
 use Blog\Stats;
 use Blog\Transfer;
+use Blog\Translations;
 use Blog\TwoFactor;
 use Blog\Uploads;
 use Blog\Users;
@@ -34,7 +38,7 @@ use Phpn\Http\Response;
  */
 final class App
 {
-    public const LOCALES = ['en', 'uz'];
+    public const LOCALES = Locales::ALL;
     /** the largest request body outside of uploads */
     private const MAX_BODY = 2 * 1048576;
 
@@ -43,6 +47,7 @@ final class App
     private Posts $posts;
     private View $view;
     private Settings $settings;
+    private ActivityLog $activity;
 
     /** @param Encrypter $encrypter the application key (APP_KEY): 2FA secrets, the session cookie */
     public function __construct(public readonly Config $config, public readonly Database $db, private Encrypter $encrypter)
@@ -61,15 +66,19 @@ final class App
         $moderation = new Moderation($settings, $db, $config->commentModeration);
         $mailer = new Mailer($db, $config);
         $notifier = new Notifier($db, $mailer, $encrypter, $config->title);
+        $activity = $this->activity = new ActivityLog($db);
+        $translations = new Translations($db);
         // the admin's header shows how many comments wait
         $this->view->pending = static fn (): int => $comments->counts()[Comments::PENDING];
 
         $site = new SiteController($posts, $comments, $limiter, $uploads, $this->view, $notifier, $authors, $views, $moderation, new HttpCache($db));
-        $auth = new AuthController($this->users, $twoFactor, $limiter, $this->view);
+        $auth = new AuthController($this->users, $twoFactor, $limiter, $this->view, $activity);
         $admin = new AdminController($posts, $comments, $uploads, new Drafts($db), $this->view, $authors, new Stats($db), $views,
-            new Transfer($posts, $uploads, $config->importMaxBytes), $moderation, $notifier, $mailer, $config->title);
-        $security = new SecurityController($this->users, $twoFactor, $limiter, $this->view);
-        $api = new ApiController($db, $posts, $comments, $uploads);
+            new Transfer($posts, $uploads, $config->importMaxBytes), $moderation, $notifier, $mailer, $config->title, $activity, $translations, $settings);
+        $security = new SecurityController($this->users, $twoFactor, $limiter, $this->view, $activity);
+        $api = new ApiController($db, $posts, $comments, $uploads, $activity);
+        $calendar = new CalendarController($posts, $this->view, $settings, $activity);
+        $manage = new ManageController($this->users, $settings, $this->view, $activity);
 
         $r = $this->router = new Router();
         $r->get('/', $site->home(...));
@@ -129,6 +138,16 @@ final class App
         $r->post('/admin/drafts/discard', $admin->discardDraft(...));
         $r->get('/admin/profile', $admin->profile(...));
         $r->post('/admin/profile', $admin->saveProfile(...));
+        $r->post('/admin/posts/{id}/translations/{locale}/confirm', $admin->confirmTranslation(...));
+        $r->get('/admin/calendar', $calendar->show(...));
+        $r->post('/admin/calendar/reschedule', $calendar->reschedule(...));
+        $r->get('/admin/activity', $manage->activity(...));
+        $r->get('/admin/activity.csv', $manage->activityCsv(...));
+        $r->get('/admin/settings', $manage->settings(...));
+        $r->post('/admin/settings', $manage->saveSettings(...));
+        $r->post('/admin/settings/prune', $manage->prune(...));
+        $r->get('/admin/users', $manage->users(...));
+        $r->post('/admin/users/{id}/role', $manage->saveRole(...));
         $r->get('/admin/security', $security->show(...));
         $r->post('/admin/security/2fa/setup', $security->setup(...));
         $r->post('/admin/security/2fa/cancel', $security->cancel(...));
@@ -163,6 +182,21 @@ final class App
     private function dispatch(Context $c): Response
     {
         $req = $c->request;
+        // /uz/...: the Uzbek version of a public page; the prefix is taken off the path before routing
+        $c->path = $req->path;
+        [$prefixed, $rest] = Locales::split($req->path);
+        if ($prefixed !== null && $c->path === Locales::prefix($prefixed) . '/' && in_array($req->method, ['GET', 'HEAD'], true)) {
+            return Response::redirect(Locales::prefix($prefixed) . ($req->query ? '?' . http_build_query($req->query) : ''), 301); // /uz/ -> /uz
+        }
+        if ($prefixed !== null) {
+            $c->contentLocale = $prefixed;
+            $c->prefix = Locales::prefix($prefixed);
+            $req->path = $rest;
+            locale($prefixed);
+            if (!Locales::localizable($rest)) {
+                throw new HttpError(t('error.not_found'), 404);
+            }
+        }
         $this->chooseLocale($c);
         if ($c->isApi() && $req->method === 'OPTIONS') {
             return new Response('', 204, ['Access-Control-Allow-Methods' => 'GET, POST, PUT, PATCH, DELETE',
@@ -174,7 +208,7 @@ final class App
                 return $this->error($c, 405, t('error.method'))->header('Allow', implode(', ', $allowed));
             }
             if ($req->path !== '/' && str_ends_with($req->path, '/')) {
-                return Response::redirect(rtrim($req->path, '/'), 301);
+                return Response::redirect($c->prefix . rtrim($req->path, '/'), 301);
             }
             throw new HttpError(t('error.not_found'), 404);
         }
@@ -210,6 +244,10 @@ final class App
             }
             throw new HttpError(t('error.login_required'), 401);
         }
+        // the site's settings, the users and the activity log are for admins; editors write posts and moderate
+        if ($admin && preg_match('#^/admin/(settings|users|activity)(/|\.csv$|$)#', $req->path) === 1 && !$c->isAdmin()) {
+            throw new HttpError(t('error.forbidden'), 403);
+        }
         // forms that change something carry the session's CSRF token; the comment form, open to visitors without a
         // session, carries the token of a signed visitor cookie instead (Context::formToken()); the API authenticates
         // with a Bearer token instead of cookies
@@ -223,19 +261,30 @@ final class App
         return $handler($c);
     }
 
-    /** scheduled posts whose time has come go live before the request is answered (no cron job needed) */
+    /**
+     * Scheduled posts whose time has come go live before the request is answered (no cron job needed; `blog
+     * schedule:run` does the same from cron), each with an entry in the activity log.
+     */
     private function publishDue(): void
     {
         try {
-            $this->posts->publishDue();
+            foreach ($this->posts->publishDue() as $p) {
+                $this->activity->system('scheduler', 'post.published', 'post', $p['id'], $p['title'], ['scheduled_for' => Post::iso($p['publish_at'])]);
+            }
         } catch (\Throwable $e) {
             fwrite(STDERR, 'scheduled posts: ' . $e->getMessage() . "\n"); // e.g. not migrated yet: answer the request anyway
         }
     }
 
-    /** ?lang=uz switches the language (remembered in a cookie), then the cookie, then Accept-Language */
+    /**
+     * The language of the interface: an address's prefix (/uz/...) decides it; otherwise ?lang=uz switches it
+     * (remembered in a cookie), then the cookie, then Accept-Language.
+     */
     private function chooseLocale(Context $c): void
     {
+        if ($c->prefix !== '') {
+            return; // set from the prefix
+        }
         $asked = $c->request->query['lang'] ?? null;
         if (is_string($asked) && in_array($asked, self::LOCALES, true)) {
             locale($asked);

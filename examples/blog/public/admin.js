@@ -1,5 +1,5 @@
-// Admin pages: confirm deletions, live Markdown preview, image uploads and autosave in the editor, the gallery's
-// order, the bulk-action bar of the post list.
+// Admin pages: confirm deletions, live Markdown preview, the editor's language tabs, image uploads and autosave in
+// the editor, the gallery's order, the bulk-action bar of the post list, the publishing calendar.
 'use strict';
 
 document.querySelectorAll('form[data-confirm]').forEach((form) => {
@@ -10,19 +10,20 @@ document.querySelectorAll('form[data-confirm]').forEach((form) => {
   });
 });
 
+// the default language's text (images are inserted there); every text with a preview gets it live
 const body = document.querySelector('textarea[data-preview]');
-if (body) {
-  const target = document.querySelector(body.dataset.preview);
+document.querySelectorAll('textarea[data-preview]').forEach((area) => {
+  const target = document.querySelector(area.dataset.preview);
   let timer = 0;
   let sent = 0;
-  body.addEventListener('input', () => {
+  area.addEventListener('input', () => {
     clearTimeout(timer);
     timer = setTimeout(async () => {
       const id = ++sent;
       const response = await fetch('/admin/preview', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-CSRF-Token': body.dataset.csrf },
-        body: new URLSearchParams({ body: body.value }),
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-CSRF-Token': area.dataset.csrf },
+        body: new URLSearchParams({ body: area.value }),
         credentials: 'same-origin',
       });
       if (response.ok && id === sent) {
@@ -30,6 +31,40 @@ if (body) {
       }
     }, 250);
   });
+});
+
+// Language tabs of the editor (WAI-ARIA tabs: arrow keys, Home, End). Without JavaScript every language's fields
+// are shown one after the other. A field the browser finds invalid opens its tab.
+const tabList = document.querySelector('[data-tabs]');
+if (tabList) {
+  const tabs = [...tabList.querySelectorAll('[role=tab]')];
+  const panels = tabs.map((tab) => document.getElementById(tab.getAttribute('aria-controls')));
+  const select = (index, focus) => {
+    tabs.forEach((tab, i) => {
+      const on = i === index;
+      tab.setAttribute('aria-selected', on ? 'true' : 'false');
+      tab.tabIndex = on ? 0 : -1;
+      panels[i].hidden = !on;
+    });
+    if (focus) {
+      tabs[index].focus();
+    }
+  };
+  tabList.hidden = false;
+  panels.forEach((panel) => panel.querySelector('.panel-heading')?.classList.add('js-hidden'));
+  const fromHash = tabs.findIndex((tab) => `#${tab.getAttribute('aria-controls')}` === window.location.hash);
+  select(fromHash >= 0 ? fromHash : Math.max(0, tabs.findIndex((tab) => tab.getAttribute('aria-selected') === 'true')), false);
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => select(i, false));
+    tab.addEventListener('keydown', (event) => {
+      const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[event.key];
+      if (next !== undefined) {
+        event.preventDefault();
+        select((next + tabs.length) % tabs.length, true);
+      }
+    });
+  });
+  panels.forEach((panel, i) => panel.addEventListener('invalid', () => { if (panel.hidden) { select(i, false); } }, true));
 }
 
 // Inserts text into the editor at the cursor (or replaces the selection) and refreshes the preview.
@@ -124,7 +159,7 @@ if (uploadForm) {
 }
 
 // Status and schedule: the time field matters only for "Scheduled"; under it, the time in the reader's own zone
-// (the server stores and shows UTC).
+// (the field is in the site's time zone, Admin, Settings).
 const publishAt = document.querySelector('input[name=publish_at]');
 if (publishAt) {
   const hint = document.getElementById('publish-at-local');
@@ -134,7 +169,8 @@ if (publishAt) {
     publishAt.closest('label').classList.toggle('muted', !scheduled);
     publishAt.required = scheduled;
     if (publishAt.value) {
-      const local = new Date(publishAt.value + ':00Z');
+      // the field is in the site's time zone (its offset now: data-offset)
+      const local = new Date(publishAt.value + ':00' + (publishAt.dataset.offset || 'Z'));
       if (!Number.isNaN(local.getTime())) {
         hint.textContent = publishAt.dataset.local.replace('{time}', local.toLocaleString(document.documentElement.lang,
           { dateStyle: 'medium', timeStyle: 'short' }));
@@ -283,6 +319,106 @@ if (galleryList) {
       if (after ? li.nextElementSibling !== dragged : li.previousElementSibling !== dragged) {
         (after ? li.after(dragged) : li.before(dragged));
         renumber();
+      }
+    });
+  });
+}
+
+// Publishing calendar: a scheduled post is dragged to another day, or moved with Alt + arrow keys (a day; up and
+// down: a week) while it has the focus; either way the move is posted to /admin/calendar/reschedule with the
+// session's CSRF token in X-CSRF-Token and the post keeps its time of day. Without JavaScript (or for another time)
+// the "Reschedule" form of each post does the same.
+const calendar = document.getElementById('calendar');
+if (calendar) {
+  const status = document.getElementById('calendar-status');
+  const cellOf = (date) => calendar.querySelector(`td[data-date="${date}"]`);
+  const announce = (text, error) => {
+    status.textContent = text;
+    status.classList.toggle('error', Boolean(error));
+  };
+  const shift = (date, days) => {
+    const d = new Date(`${date}T12:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+  };
+  const move = async (item, date) => {
+    const from = item.closest('td').dataset.date;
+    if (date === from) {
+      return;
+    }
+    if (date < calendar.dataset.today) {
+      announce(calendar.dataset.past, true);
+      return;
+    }
+    item.classList.add('saving');
+    try {
+      const response = await fetch('/admin/calendar/reschedule', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', 'X-CSRF-Token': calendar.dataset.csrf },
+        body: new URLSearchParams({ post: item.dataset.post, date, time: item.dataset.time }),
+      });
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(json.error || calendar.dataset.failed);
+      }
+      const cell = cellOf(json.date);
+      if (cell) {
+        cell.querySelector('.day-posts').append(item);
+      } else {
+        item.remove(); // moved out of the days shown
+      }
+      item.dataset.time = json.time;
+      item.querySelector('.cal-time').textContent = json.time;
+      const form = item.querySelector('form');
+      if (form) {
+        form.elements.date.value = json.date;
+        form.elements.time.value = json.time;
+      }
+      announce(json.message || '');
+      if (cell) {
+        item.focus();
+      }
+    } catch (error) {
+      announce(error.message, true);
+    } finally {
+      item.classList.remove('saving');
+    }
+  };
+  let dragged = null;
+  calendar.querySelectorAll('li[data-post]').forEach((item) => {
+    item.addEventListener('dragstart', (event) => {
+      dragged = item;
+      item.classList.add('dragging');
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', item.dataset.post);
+    });
+    item.addEventListener('dragend', () => {
+      item.classList.remove('dragging');
+      calendar.querySelectorAll('td.drop').forEach((td) => td.classList.remove('drop'));
+      dragged = null;
+    });
+    item.addEventListener('keydown', (event) => {
+      const days = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];
+      if (event.altKey && days !== undefined && event.target === item) {
+        event.preventDefault();
+        move(item, shift(item.closest('td').dataset.date, days));
+      }
+    });
+  });
+  calendar.querySelectorAll('td[data-date]').forEach((td) => {
+    td.addEventListener('dragover', (event) => {
+      if (dragged && td.dataset.date >= calendar.dataset.today) {
+        event.preventDefault();
+        td.classList.add('drop');
+      }
+    });
+    td.addEventListener('dragleave', () => td.classList.remove('drop'));
+    td.addEventListener('drop', (event) => {
+      event.preventDefault();
+      td.classList.remove('drop');
+      if (dragged) {
+        move(dragged, td.dataset.date);
       }
     });
   });

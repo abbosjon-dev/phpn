@@ -43,6 +43,7 @@ the document, and so its ETag, changes too, and `Cache-Control: no-cache` makes 
 | `./__APP_NAME__ migrate` | run the pending migrations only |
 | `ADMIN_PASSWORD=... ./__APP_NAME__ user:create you@example.com "Your name"` | add an admin, or set a new password |
 | `./__APP_NAME__ key:generate [--show]` | write an application key to `.env` (`--show`: only print a new one) |
+| `./__APP_NAME__ schedule:run` | publish the scheduled posts that are due (the server does it before each request too; for a cron job) |
 | `./__APP_NAME__ health` | exit 0 when the local server answers `/health` |
 
 Settings come from the environment or a `.env` file (see `.env.example`): `BLOG_TITLE`, `DATABASE_PATH`, `HOST`,
@@ -58,7 +59,7 @@ sessions it signed should stay valid.
 ```
 main.php                  the entry point: App\Cli::main($argv)
 phpn.json                 the project: namespace App => src/, templates compiled into the binary
-src/Cli.php               the commands (serve, migrate, user:create, key:generate, health)
+src/Cli.php               the commands (serve, migrate, user:create, key:generate, schedule:run, health)
 src/Config.php            settings from the environment / .env
 src/Database.php          SQLite through PDO
 src/Feed.php              the RSS 2.0 (/feed.xml) and Atom (/atom.xml) feeds of the 20 newest posts, /sitemap.xml

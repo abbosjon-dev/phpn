@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Blog\Http;
 
+use Blog\ActivityLog;
 use Blog\Comments;
 use Blog\Database;
 use Blog\Post;
@@ -27,7 +28,7 @@ final class ApiController
 {
     public const VERSION = '1.0.0';
 
-    public function __construct(private Database $db, private Posts $posts, private Comments $comments, private Uploads $uploads)
+    public function __construct(private Database $db, private Posts $posts, private Comments $comments, private Uploads $uploads, private ActivityLog $activity)
     {
     }
 
@@ -67,6 +68,10 @@ final class ApiController
     {
         $this->requireToken($c);
         $post = $this->posts->create($this->body($c), null);
+        $this->log($c, 'post.created', $post);
+        if ($post->status !== Posts::DRAFT) {
+            $this->log($c, $post->published ? 'post.published' : 'post.scheduled', $post);
+        }
         return Response::json(['data' => $post->toArray($c->baseUrl(), true)], 201)->header('Location', "/api/posts/{$post->slug}");
     }
 
@@ -74,7 +79,14 @@ final class ApiController
     {
         $this->requireToken($c);
         $post = $this->posts->findBySlug($c->param('slug'), true) ?? throw new HttpError('Post not found', 404);
+        $old = $post;
         $post = $this->posts->update($post, $this->body($c));
+        $this->log($c, match (true) {
+            $post->published && !$old->published => 'post.published',
+            !$post->published && $old->published => 'post.unpublished',
+            $post->scheduled() && $old->publishAt !== $post->publishAt => $old->scheduled() ? 'post.rescheduled' : 'post.scheduled',
+            default => 'post.updated',
+        }, $post);
         return Response::json(['data' => $post->toArray($c->baseUrl(), true)]);
     }
 
@@ -84,7 +96,14 @@ final class ApiController
         $post = $this->posts->findBySlug($c->param('slug'), true) ?? throw new HttpError('Post not found', 404);
         $this->uploads->deleteForPost($post->id); // its images (and cover) too
         $this->posts->delete($post);
+        $this->log($c, 'post.deleted', $post);
         return new Response('', 204, []);
+    }
+
+    /** API writes in the activity log: the actor is the API token (no user), with the client's address */
+    private function log(Context $c, string $action, Post $post): void
+    {
+        $this->activity->record($c, $action, 'post', $post->id, $post->title, ['status' => $post->status, 'api' => true], ['id' => null, 'email' => 'api']);
     }
 
     private function authorized(Context $c): bool

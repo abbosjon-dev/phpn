@@ -8,7 +8,8 @@
     "logout": "Log out",
     "language": "Language",
     "tags": "Tags",
-    "comments": "Comments"
+    "comments": "Comments",
+    "calendar": "Calendar"
   },
   "home": {
     "tagline": "Notes on building and shipping software — served by one native binary.",
@@ -23,7 +24,9 @@
     "draft": "Draft",
     "updated": "Updated {date}",
     "back": "All posts",
-    "by_html": "by {name}"
+    "by_html": "by {name}",
+    "languages": "Languages of this post",
+    "read_in": "Read in:"
   },
   "pager": {
     "newer": "← Newer",
@@ -43,7 +46,8 @@
     "button": "Search",
     "results": "{n} result for “{q}”|{n} results for “{q}”",
     "none": "Nothing found for “{q}”.",
-    "hint": "Type a word or two. Every word must appear; “compil” also finds “compiler”."
+    "hint": "Type a word or two. Every word must appear; “compil” also finds “compiler”.",
+    "language": "Searching posts in {language}."
   },
   "comment": {
     "heading": "Comments",
@@ -147,7 +151,10 @@
     "body": "Text",
     "tags": "Tags",
     "author": "Name",
-    "email": "E-mail"
+    "email": "E-mail",
+    "excerpt": "Excerpt",
+    "seo_title": "SEO title",
+    "seo_description": "SEO description"
   },
   "validation": {
     "required": "{field} is required.",
@@ -170,7 +177,8 @@
     "login_required": "Please log in.",
     "server": "Something went wrong on our side.",
     "home": "Go to the home page",
-    "too_large": "The request is too large."
+    "too_large": "The request is too large.",
+    "forbidden": "Only admins can open this page."
   },
   "feed": {
     "description": "The newest posts of {title}"
@@ -314,9 +322,10 @@
     "draft_hint": "Only signed-in editors see it (preview link).",
     "published_hint": "Visible to everyone, in the feeds and the sitemap.",
     "scheduled_hint": "Goes live by itself at the time below.",
-    "publish_at": "Publish at (UTC)",
+    "publish_at": "Publish at ({zone})",
     "local_time": "Your time: {time}",
-    "utc_now": "Now: {time} UTC"
+    "utc_now": "Now: {time} UTC",
+    "zone_now": "Now: {time} · {zone}"
   },
   "preview": {
     "link": "Preview",
@@ -518,5 +527,179 @@
     "kind_comments": "e-mails about new comments",
     "kind_moderation": "e-mails about comments waiting for moderation",
     "kind_approved": "e-mails about your approved comments"
+  },
+  "language": {
+    "en": "English",
+    "uz": "Uzbek"
+  },
+  "month_long": {
+    "1": "January", "2": "February", "3": "March", "4": "April", "5": "May", "6": "June",
+    "7": "July", "8": "August", "9": "September", "10": "October", "11": "November", "12": "December"
+  },
+  "weekday": {
+    "1": "Mon", "2": "Tue", "3": "Wed", "4": "Thu", "5": "Fri", "6": "Sat",
+    "7": "Sun"
+  },
+  "seo": {
+    "heading": "Excerpt and search engines",
+    "excerpt_hint": "Shown on the post cards and in the feeds. Empty: the beginning of the text.",
+    "hint": "Empty fields use the title and the excerpt."
+  },
+  "translations": {
+    "tabs": "Languages",
+    "original": "original",
+    "column": "Translations",
+    "missing": "Translation missing",
+    "outdated": "Translation outdated",
+    "current": "Translated",
+    "missing_hint": "This post has no {language} version yet: it is not on the {language} pages, feeds and sitemap.",
+    "outdated_hint": "The original changed after this {language} translation was saved. Update the text and save, or mark it as still correct.",
+    "current_hint": "The {language} translation matches the current original.",
+    "confirm": "Mark as up to date",
+    "confirmed": "The {language} translation is marked as up to date.",
+    "show_original": "The original text ({language})",
+    "empty_hint": "Leave every field of a language empty to have no translation (a saved one is removed)."
+  },
+  "calendar": {
+    "title": "Calendar",
+    "navigation": "Months and weeks",
+    "prev_month": "Previous month",
+    "next_month": "Next month",
+    "prev_week": "Previous week",
+    "next_week": "Next week",
+    "today": "Today",
+    "view_month": "Month",
+    "view_week": "Week",
+    "week_of": "{from} – {to}",
+    "zone": "Times in {zone}",
+    "upcoming": "{n} post scheduled|{n} posts scheduled",
+    "help": "Drag a scheduled post to another day, or give it the focus and press Alt + an arrow key (a day; up and down: a week). “Reschedule” sets a date and a time.",
+    "reschedule": "Reschedule",
+    "new_date": "Date",
+    "new_time": "Time",
+    "move": "Move",
+    "moved": "“{title}” now goes live on {time}.",
+    "not_scheduled": "Only scheduled posts can be moved.",
+    "bad_date": "Choose a valid date and time.",
+    "failed": "The post could not be moved. Reload the page and try again."
+  },
+  "settings": {
+    "title": "Settings",
+    "timezone": "Time zone of the site",
+    "timezone_hint": "The editor, the calendar and the activity log show and take times in it. Now: {time}, {zone}.",
+    "retention": "Keep the activity log for (days)",
+    "retention_hint": "Older entries are removed by “blog schedule:run” or “blog activity:prune”. 0 keeps every entry.",
+    "save": "Save the settings",
+    "saved": "Settings saved.",
+    "bad_timezone": "Choose a time zone of the list.",
+    "bad_retention": "Enter a number of days from 0 to {max}.",
+    "prune_heading": "Prune the activity log",
+    "prune_hint": "Removes the entries older than the retention now.",
+    "prune": "Prune now",
+    "prune_confirm": "Remove the activity log entries older than the retention?",
+    "pruned": "{n} old entry removed.|{n} old entries removed.",
+    "prune_off": "The retention is 0: every entry is kept."
+  },
+  "users": {
+    "title": "Users",
+    "hint": "Admins manage everything; editors write posts, use the calendar and moderate comments, but cannot open the settings, the users or the activity log.",
+    "col_name": "User",
+    "col_role": "Role",
+    "col_2fa": "Two-factor",
+    "col_since": "Since",
+    "you": "you",
+    "role_admin": "Admin",
+    "role_editor": "Editor",
+    "role_of": "Role of {name}",
+    "save_role": "Save",
+    "role_saved": "{name} is now: {role}.",
+    "last_admin": "The last admin cannot become an editor.",
+    "bad_role": "Choose admin or editor.",
+    "2fa_on": "On",
+    "2fa_off": "Off",
+    "cli_hint": "New accounts are made on the server: blog user:create <e-mail> [name] [--role editor]."
+  },
+  "activity": {
+    "title": "Activity log",
+    "csv": "Download CSV",
+    "filters": "Filter the activity log",
+    "filter_action": "Action",
+    "filter_user": "User",
+    "filter_from": "From",
+    "filter_to": "To",
+    "filter_q": "Text",
+    "filter_q_hint": "Title, e-mail address, IP or browser",
+    "filter": "Filter",
+    "reset": "Show all",
+    "all_actions": "All actions",
+    "all_of": "All: {group}",
+    "all_users": "All users",
+    "system": "System (scheduler, command line, API)",
+    "zone": "Times in {zone}",
+    "retention": "Entries are kept for {n} day.|Entries are kept for {n} days.",
+    "retention_off": "Entries are kept for ever.",
+    "none": "Nothing has been logged yet.",
+    "none_filtered": "No entries match these filters.",
+    "col_time": "Time",
+    "col_user": "Who",
+    "col_action": "Action",
+    "col_subject": "What",
+    "col_ip": "IP address",
+    "col_agent": "Browser",
+    "pruned_summary": "{n} entries older than {days} days",
+    "group": {
+      "post": "Posts",
+      "comment": "Comments",
+      "settings": "Settings",
+      "user": "Users and roles",
+      "auth": "Logins",
+      "transfer": "Export and import"
+    },
+    "action": {
+      "post": {
+        "created": "Post created",
+        "updated": "Post edited",
+        "published": "Post published",
+        "unpublished": "Post taken offline",
+        "scheduled": "Post scheduled",
+        "rescheduled": "Post rescheduled",
+        "deleted": "Post deleted",
+        "translation_saved": "Translation saved",
+        "translation_deleted": "Translation removed",
+        "tagged": "Tag added"
+      },
+      "comment": {
+        "approved": "Comment approved",
+        "rejected": "Comment rejected",
+        "spam": "Comment marked as spam",
+        "deleted": "Comment deleted"
+      },
+      "settings": {
+        "updated": "Settings changed"
+      },
+      "moderation": {
+        "updated": "Moderation settings changed"
+      },
+      "user": {
+        "created": "User created",
+        "updated": "User changed",
+        "role_changed": "Role changed",
+        "2fa_enabled": "Two-factor turned on",
+        "2fa_disabled": "Two-factor turned off"
+      },
+      "login": {
+        "succeeded": "Logged in",
+        "failed": "Login failed"
+      },
+      "logout": "Logged out",
+      "posts": {
+        "exported": "Posts exported",
+        "imported": "Posts imported"
+      },
+      "activity": {
+        "exported": "Activity log exported",
+        "pruned": "Activity log pruned"
+      }
+    }
   }
 }

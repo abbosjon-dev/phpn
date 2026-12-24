@@ -35,6 +35,15 @@ final class Post
         /** @var list<int> */
         public array $coverVariants = [],
         public int $views = 0,
+        /** the language of title, slug, body, excerpt and the SEO fields (a translation's, or the default language) */
+        public string $locale = Locales::DEFAULT,
+        /** a written excerpt ('' : made from the text) */
+        public string $excerptText = '',
+        /** the title and description for search engines and link previews ('' : the title, the excerpt) */
+        public string $seoTitle = '',
+        public string $seoDescription = '',
+        /** @var array<string, string> language => slug of every version of the post (the default language first) */
+        public array $alternates = [],
     ) {
     }
 
@@ -62,7 +71,59 @@ final class Post
             coverHeight: (int)($row['cover_height'] ?? 0),
             coverVariants: array_map('intval', array_values(array_filter(explode(',', (string)($row['cover_variants'] ?? ''))))),
             views: (int)($row['views'] ?? 0),
+            excerptText: (string)($row['excerpt'] ?? ''),
+            seoTitle: (string)($row['seo_title'] ?? ''),
+            seoDescription: (string)($row['seo_description'] ?? ''),
         );
+    }
+
+    /**
+     * The post in another language: the translation's title, slug, body, excerpt and SEO fields (the rest — dates,
+     * tags, author, cover — is shared by every language).
+     * @param array{locale: string, title: string, slug: string, body: string, excerpt: string, seo_title: string, seo_description: string} $tr
+     */
+    public function translated(array $tr): self
+    {
+        $p = clone $this;
+        $p->locale = (string)$tr['locale'];
+        $p->title = (string)$tr['title'];
+        $p->slug = (string)$tr['slug'];
+        $p->body = (string)$tr['body'];
+        $p->excerptText = (string)$tr['excerpt'];
+        $p->seoTitle = (string)$tr['seo_title'];
+        $p->seoDescription = (string)$tr['seo_description'];
+        return $p;
+    }
+
+    /** the post's address in its language: /posts/hello, /uz/posts/salom */
+    public function path(): string
+    {
+        return Locales::prefix($this->locale) . '/posts/' . rawurlencode($this->slug);
+    }
+
+    /**
+     * The addresses of every version of the post, for hreflang links and the language switcher.
+     * @return array<string, string> language => path
+     */
+    public function alternatePaths(): array
+    {
+        $out = [];
+        foreach ($this->alternates as $locale => $slug) {
+            $out[$locale] = Locales::prefix($locale) . '/posts/' . rawurlencode($slug);
+        }
+        return $out;
+    }
+
+    /** the title for search engines and link previews */
+    public function metaTitle(): string
+    {
+        return $this->seoTitle !== '' ? $this->seoTitle : $this->title;
+    }
+
+    /** the description for search engines and link previews */
+    public function metaDescription(): string
+    {
+        return $this->seoDescription !== '' ? $this->seoDescription : $this->excerpt(160);
     }
 
     public function html(): string
@@ -72,6 +133,9 @@ final class Post
 
     public function excerpt(int $length = 180): string
     {
+        if ($this->excerptText !== '') {
+            return mb_strlen($this->excerptText) > $length ? rtrim(mb_substr($this->excerptText, 0, $length - 1)) . '…' : $this->excerptText;
+        }
         return Markdown::excerpt($this->body, $length);
     }
 
@@ -156,7 +220,7 @@ final class Post
             'tags' => array_column($this->tags, 'name'),
             'comment_count' => $this->commentCount,
             'reading_minutes' => $this->minutes(),
-            'url' => "$baseUrl/posts/{$this->slug}",
+            'url' => $baseUrl . $this->path(),
         ];
         if ($full) {
             $data['author'] = $this->author;

@@ -159,7 +159,8 @@ http "$base/atom.xml"
 expect 200 '<feed xmlns="http://www.w3.org/2005/Atom"' "GET /atom.xml"
 grep -qF "/posts/$slug" "$tmp/body" || fail "the feed has no /posts/$slug"
 http "$base/sitemap.xml"
-expect 200 '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' "GET /sitemap.xml"
+expect 200 '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">' "GET /sitemap.xml"
+grep -qF '<xhtml:link rel="alternate" hreflang="uz" href="' "$tmp/body" || fail "the sitemap has no hreflang alternates of the translated posts"
 grep -qF "/posts/$slug</loc><lastmod>" "$tmp/body" || fail "the sitemap has no /posts/$slug with <lastmod>"
 grep -qF "/authors/admin</loc>" "$tmp/body" || fail "the sitemap has no /authors/admin"
 http "$base/robots.txt"
@@ -208,6 +209,19 @@ ok "every process runs as uid 65532"
 # `docker exec` starts as root; /usr/local/bin/blog drops to 65532 before it touches the database
 docker exec "$c" blog migrate:status > "$tmp/status" 2>&1 || { cat "$tmp/status"; fail "docker exec blog migrate:status"; }
 ok "docker exec $c blog migrate:status"
+
+# ---- translations, the scheduler command and the activity log
+http "$base/uz"
+expect 200 '<html lang="uz">' "GET /uz (the Uzbek home page: the seeded translations)"
+grep -qF 'hreflang="x-default"' "$tmp/body" || fail "GET /uz: no hreflang x-default"
+http "$base/uz/feed.xml"
+expect 200 '<language>uz</language>' "GET /uz/feed.xml"
+docker exec "$c" blog schedule:run > "$tmp/sched" 2>&1 || { cat "$tmp/sched"; fail "docker exec blog schedule:run"; }
+grep -q '^Scheduled posts published: 0;' "$tmp/sched" || { cat "$tmp/sched"; fail "blog schedule:run: unexpected output"; }
+ok "docker exec $c blog schedule:run: $(cat "$tmp/sched")"
+docker exec "$c" blog activity:prune --days 30 > "$tmp/prune" 2>&1 || { cat "$tmp/prune"; fail "docker exec blog activity:prune"; }
+grep -q '^Pruned 0 activity log entries older than 30 days.' "$tmp/prune" || { cat "$tmp/prune"; fail "blog activity:prune: unexpected output"; }
+ok "docker exec $c blog activity:prune --days 30"
 
 # ---- an image uploaded through the admin, stored in UPLOAD_DIR (/data/uploads) on the volume
 # a 1x1 PNG

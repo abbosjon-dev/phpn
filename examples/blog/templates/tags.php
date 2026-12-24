@@ -14,7 +14,7 @@ $max = $tags ? max(array_column($tags, 'count')) : 1;
   <ul class="tag-index">
     <?php foreach ($tags as $tag): ?>
       <li>
-        <a class="w<?= 1 + (int)floor(4 * ($tag['count'] - 1) / max(1, $max - 1)) ?>" href="/tags/<?= $this->e($tag['slug']) ?>">#<?= $this->e($tag['name']) ?></a>
+        <a class="w<?= 1 + (int)floor(4 * ($tag['count'] - 1) / max(1, $max - 1)) ?>" href="<?= $this->e($c->url('/tags/' . rawurlencode($tag['slug']))) ?>">#<?= $this->e($tag['name']) ?></a>
         <span class="count"><?= t('tags.posts', n: $tag['count']) ?></span>
       </li>
     <?php endforeach ?>

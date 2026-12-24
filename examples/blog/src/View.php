@@ -70,6 +70,27 @@ final class View
         return (string)ob_get_clean();
     }
 
+    /**
+     * The language switcher's link to $locale: the page's version in that language when it has one (alternates), the
+     * language's home page for a page of posts without one, otherwise this page with ?lang= (the interface only).
+     * @param array<string, string> $alternates language => path
+     */
+    public function languageLink(Context $c, string $locale, array $alternates): string
+    {
+        $localizable = Locales::localizable($c->request->path);
+        if (isset($alternates[$locale])) {
+            $path = $alternates[$locale];
+        } elseif ($localizable && $locale !== Locales::DEFAULT) {
+            $path = Locales::path($locale, '/');
+        } elseif ($localizable) {
+            $path = $c->request->path;
+        } else {
+            return $this->query($c, ['lang' => $locale]);
+        }
+        // an address without a prefix shows the interface in the remembered language: ?lang= sets it too
+        return $locale === Locales::DEFAULT ? $path . '?lang=' . $locale : $path;
+    }
+
     public function e(mixed $value): string
     {
         return htmlspecialchars((string)$value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
@@ -110,6 +131,6 @@ final class View
     public function query(Context $c, array $changes): string
     {
         $q = array_filter(array_merge($c->request->query, $changes), static fn ($v): bool => $v !== null && $v !== '' && $v !== 1);
-        return $c->request->path . ($q ? '?' . http_build_query($q) : '');
+        return $c->url($c->request->path) . ($q ? '?' . http_build_query($q) : '');
     }
 }

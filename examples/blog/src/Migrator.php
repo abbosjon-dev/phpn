@@ -39,6 +39,7 @@ final class Migrator
             '016_post_views' => $this->addPostViews(...),
             '017_post_gallery' => $this->addPostGallery(...),
             '018_moderation_and_notifications' => $this->addModerationAndNotifications(...),
+            '019_translations_roles_activity_log' => $this->addTranslationsRolesActivity(...),
         ];
     }
 
@@ -347,5 +348,68 @@ final class Migrator
             error TEXT
         )");
         $db->pdo->exec('CREATE INDEX mail_queue_due ON mail_queue (sent_at, available_at)');
+    }
+
+    /**
+     * Post translations: per language a title, slug, body, excerpt and SEO title / description (the default language
+     * keeps its own in posts; excerpt and seo_*: empty means "made from the text"); source_hash is the hash of the
+     * default text the translation was made from (Translations::sourceHash()): when the original changes the editor
+     * marks the translation outdated. SQLite with FTS5 indexes them like the posts (search in a language).
+     * users.role: admin (everything) or editor (posts and comments; not the settings, users or the activity log).
+     * activity_log: who did what, from which address and browser (ActivityLog), pruned after the retention setting.
+     */
+    private function addTranslationsRolesActivity(Database $db): void
+    {
+        $db->pdo->exec("ALTER TABLE posts ADD COLUMN excerpt TEXT NOT NULL DEFAULT ''");
+        $db->pdo->exec("ALTER TABLE posts ADD COLUMN seo_title VARCHAR(200) NOT NULL DEFAULT ''");
+        $db->pdo->exec("ALTER TABLE posts ADD COLUMN seo_description VARCHAR(300) NOT NULL DEFAULT ''");
+        $db->pdo->exec("CREATE TABLE post_translations (
+            id {$this->id()},
+            post_id BIGINT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+            locale VARCHAR(5) NOT NULL,
+            title VARCHAR(200) NOT NULL,
+            slug VARCHAR(220) NOT NULL,
+            body TEXT NOT NULL,
+            excerpt TEXT NOT NULL DEFAULT '',
+            seo_title VARCHAR(200) NOT NULL DEFAULT '',
+            seo_description VARCHAR(300) NOT NULL DEFAULT '',
+            source_hash CHAR(64) NOT NULL,
+            created_at VARCHAR(19) NOT NULL,
+            updated_at VARCHAR(19) NOT NULL,
+            UNIQUE (post_id, locale),
+            UNIQUE (locale, slug)
+        )");
+        if ($db->supportsFts5()) {
+            $db->pdo->exec("CREATE VIRTUAL TABLE post_translations_fts USING fts5(title, body, content='post_translations', content_rowid='id', tokenize='unicode61 remove_diacritics 2')");
+            $db->pdo->exec("CREATE TRIGGER post_translations_ai AFTER INSERT ON post_translations BEGIN
+                INSERT INTO post_translations_fts (rowid, title, body) VALUES (new.id, new.title, new.body);
+            END");
+            $db->pdo->exec("CREATE TRIGGER post_translations_ad AFTER DELETE ON post_translations BEGIN
+                INSERT INTO post_translations_fts (post_translations_fts, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
+            END");
+            $db->pdo->exec("CREATE TRIGGER post_translations_au AFTER UPDATE ON post_translations BEGIN
+                INSERT INTO post_translations_fts (post_translations_fts, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
+                INSERT INTO post_translations_fts (rowid, title, body) VALUES (new.id, new.title, new.body);
+            END");
+        }
+        $db->pdo->exec("ALTER TABLE users ADD COLUMN role VARCHAR(10) NOT NULL DEFAULT 'admin'");
+        // user_id: NULL for the system (the scheduler, the command line, the API token) and for failed logins of
+        // unknown addresses; actor: the name shown (the user's e-mail address then, or "scheduler", "api", ...)
+        $db->pdo->exec("CREATE TABLE activity_log (
+            id {$this->id()},
+            user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+            actor VARCHAR(190) NOT NULL,
+            action VARCHAR(40) NOT NULL,
+            subject_type VARCHAR(20),
+            subject_id BIGINT,
+            summary VARCHAR(300) NOT NULL DEFAULT '',
+            details TEXT NOT NULL DEFAULT '',
+            ip VARCHAR(64) NOT NULL DEFAULT '',
+            user_agent VARCHAR(300) NOT NULL DEFAULT '',
+            created_at VARCHAR(19) NOT NULL
+        )");
+        $db->pdo->exec('CREATE INDEX activity_log_created ON activity_log (created_at)');
+        $db->pdo->exec('CREATE INDEX activity_log_action ON activity_log (action, created_at)');
+        $db->pdo->exec('CREATE INDEX activity_log_user ON activity_log (user_id, created_at)');
     }
 }

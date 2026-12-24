@@ -11,6 +11,7 @@ use Blog\Sitemap;
 use Blog\Comments;
 use Blog\Feed;
 use Blog\HttpCache;
+use Blog\Locales;
 use Blog\Markdown;
 use Blog\Moderation;
 use Blog\Notifier;
@@ -45,27 +46,38 @@ final class SiteController
     ) {
     }
 
+    /** GET / (and /uz): the newest posts of the page's language */
     public function home(Context $c): Response
     {
-        $page = $this->posts->paginate($c->page(), $c->config->perPage);
+        $page = $this->posts->paginate($c->page(), $c->config->perPage, locale: $c->contentLocale);
         return $this->view->page($c, 'home', [
             'page' => $page,
-            'tags' => $this->posts->tagCloud(),
+            'tags' => $this->posts->tagCloud(20, $c->contentLocale),
             'heading' => null,
-            'seo' => ['canonical' => self::paged('/', $page->page), 'jsonLd' => [
-                '@context' => 'https://schema.org', '@type' => 'Blog', 'name' => $c->config->title, 'url' => $c->baseUrl() . '/',
-                'description' => t('home.tagline'), 'inLanguage' => locale()]],
+            'seo' => ['canonical' => self::paged($c->url('/'), $page->page), 'alternates' => self::everyLanguage('/'), 'jsonLd' => [
+                '@context' => 'https://schema.org', '@type' => 'Blog', 'name' => $c->config->title, 'url' => $c->baseUrl() . $c->url('/'),
+                'description' => t('home.tagline'), 'inLanguage' => $c->contentLocale]],
         ]);
     }
 
-    /** GET /tags: every tag with published posts, by name, with the number of posts */
+    /** a page that exists in every language: language => path (hreflang links, the language switcher) */
+    private static function everyLanguage(string $path): array
+    {
+        $out = [];
+        foreach (Locales::ALL as $l) {
+            $out[$l] = Locales::path($l, $path);
+        }
+        return $out;
+    }
+
+    /** GET /tags (and /uz/tags): every tag with published posts (in the page's language), by name, with the number of posts */
     public function tags(Context $c): Response
     {
         return $this->view->page($c, 'tags', [
             'title' => t('tags.title'),
             'description' => t('tags.description', title: $c->config->title),
-            'tags' => $this->posts->tagIndex(),
-            'seo' => ['canonical' => '/tags'],
+            'tags' => $this->posts->tagIndex($c->contentLocale),
+            'seo' => ['canonical' => $c->url('/tags'), 'alternates' => self::everyLanguage('/tags')],
         ]);
     }
 
@@ -73,21 +85,22 @@ final class SiteController
     {
         $slug = $c->param('tag');
         $name = $this->posts->tagName($slug) ?? throw new HttpError(t('error.not_found'), 404);
-        $page = $this->posts->paginate($c->page(), $c->config->perPage, $slug);
+        $page = $this->posts->paginate($c->page(), $c->config->perPage, $slug, locale: $c->contentLocale);
         if ($page->total === 0) {
-            throw new HttpError(t('error.not_found'), 404); // a tag of drafts only
+            throw new HttpError(t('error.not_found'), 404); // a tag of drafts only (or of posts not in this language)
         }
-        $path = '/tags/' . rawurlencode($slug);
-        $feed = self::tagFeedPath($slug);
+        $path = $c->url('/tags/' . rawurlencode($slug));
+        // the tag feeds are in the default language
+        $feed = $c->contentLocale === Locales::DEFAULT ? self::tagFeedPath($slug) : null;
         return $this->view->page($c, 'home', [
             'title' => t('tag.title', tag: $name),
             'description' => t('tag.description', tag: $name, n: $page->total, title: $c->config->title),
             'page' => $page,
-            'tags' => $this->posts->tagCloud(),
+            'tags' => $this->posts->tagCloud(20, $c->contentLocale),
             'heading' => t('tag.title', tag: $name),
             'feed' => $feed,
             'seo' => ['canonical' => self::paged($path, $page->page),
-                'feeds' => [['title' => t('tag.feed_title', title: $c->config->title, tag: $name), 'href' => $feed]]],
+                'feeds' => $feed !== null ? [['title' => t('tag.feed_title', title: $c->config->title, tag: $name), 'href' => $feed]] : []],
         ]);
     }
 
@@ -159,7 +172,7 @@ final class SiteController
     public function search(Context $c): Response
     {
         $q = trim(mb_substr((string)$c->input('q', ''), 0, 200));
-        $page = $this->posts->search($q, $c->page(), $c->config->perPage);
+        $page = $this->posts->search($q, $c->page(), $c->config->perPage, $c->contentLocale); // the page's language only
         $words = Search::words($q);
         return $this->view->page($c, 'search', [
             'title' => $q !== '' ? t('search.title', q: $q) : t('search.heading'),
@@ -173,12 +186,14 @@ final class SiteController
     public function show(Context $c): Response
     {
         // signed-in admins also see drafts (the editor's "view" link)
-        $post = $this->posts->findBySlug($c->param('slug'), $c->user() !== null);
+        $post = $this->posts->findBySlug($c->param('slug'), $c->user() !== null, $c->contentLocale);
         if ($post === null) {
-            // an address the post had before its slug changed: moved permanently
-            $new = $this->posts->renamedTo($c->param('slug'), $c->user() !== null) ?? throw new HttpError(t('error.not_found'), 404);
+            // an address the post had before its slug changed (or, under /uz/, its English address): moved permanently
+            $new = ($c->contentLocale === Locales::DEFAULT
+                ? $this->posts->renamedTo($c->param('slug'), $c->user() !== null)
+                : $this->posts->translatedSlug($c->param('slug'), $c->contentLocale, $c->user() !== null)) ?? throw new HttpError(t('error.not_found'), 404);
             $query = $c->request->query ? '?' . http_build_query($c->request->query) : '';
-            return Response::redirect('/posts/' . rawurlencode($new) . $query, 301);
+            return Response::redirect($c->prefix . '/posts/' . rawurlencode($new) . $query, 301);
         }
         // a read by a person: not a bot, a prefetch or a signed-in editor (the author reading the post)
         if ($post->published && $c->request->method === 'GET' && $c->user() === null
@@ -205,11 +220,11 @@ final class SiteController
      */
     public function comment(Context $c): Response
     {
-        $post = $this->posts->findBySlug($c->param('slug')) ?? throw new HttpError(t('error.not_found'), 404);
+        $post = $this->posts->findBySlug($c->param('slug'), false, $c->contentLocale) ?? throw new HttpError(t('error.not_found'), 404);
         $input = ['author' => (string)$c->input('author', ''), 'email' => (string)$c->input('email', ''), 'body' => (string)$c->input('body', ''),
             'notify' => $c->input('notify') === '1' ? '1' : ''];
         if ((string)$c->input('website', '') !== '') {
-            return Response::redirect("/posts/{$post->slug}#comments", 303); // the hidden honeypot field: a bot
+            return Response::redirect($post->path() . '#comments', 303); // the hidden honeypot field: a bot
         }
         try {
             $data = $this->comments->validate($input);
@@ -229,21 +244,23 @@ final class SiteController
         $this->notifier->commentPosted($post, $id, $data, $status, $reason, $c->baseUrl(), $user['id'] ?? null);
         if ($status !== Comments::APPROVED) {
             // spam gets the same answer as a held comment: nothing tells a spammer which word was caught
-            return Response::redirect("/posts/{$post->slug}?comment=held#comment-form", 303);
+            return Response::redirect($post->path() . '?comment=held#comment-form', 303);
         }
-        return Response::redirect("/posts/{$post->slug}#comment-$id", 303);
+        return Response::redirect($post->path() . "#comment-$id", 303);
     }
 
-    /** GET /feed.xml: RSS 2.0 of the 20 newest posts */
+    /** GET /feed.xml (and /uz/feed.xml: the posts translated into Uzbek, in Uzbek): RSS 2.0 of the 20 newest posts */
     public function feed(Context $c): Response
     {
-        return $this->feedResponse($c, 'rss', 'application/rss+xml', fn (): array => $this->posts->latest(Feed::SIZE));
+        return $this->feedResponse($c, 'rss', 'application/rss+xml', fn (): array => $this->posts->latest(Feed::SIZE, $c->contentLocale),
+            null, $c->url('/feed.xml'), $c->url('/'));
     }
 
-    /** GET /atom.xml: the same posts as an Atom 1.0 feed */
+    /** GET /atom.xml (and /uz/atom.xml): the same posts as an Atom 1.0 feed */
     public function atom(Context $c): Response
     {
-        return $this->feedResponse($c, 'atom', 'application/atom+xml', fn (): array => $this->posts->latest(Feed::SIZE));
+        return $this->feedResponse($c, 'atom', 'application/atom+xml', fn (): array => $this->posts->latest(Feed::SIZE, $c->contentLocale),
+            null, $c->url('/atom.xml'), $c->url('/'));
     }
 
     /**
@@ -256,7 +273,8 @@ final class SiteController
         $title ??= $c->config->title;
         return $this->cached($c, "$type; charset=utf-8", static function () use ($format, $posts, $title, $c, $self, $home): array {
             $list = $posts();
-            return [$format === 'atom' ? Feed::atom($title, $c->baseUrl(), $list) : Feed::rss($title, $c->baseUrl(), $list, $self, $home), Feed::updated($list)];
+            return [$format === 'atom' ? Feed::atom($title, $c->baseUrl(), $list, $self, $home, $c->contentLocale)
+                : Feed::rss($title, $c->baseUrl(), $list, $self, $home, $c->contentLocale), Feed::updated($list)];
         });
     }
 
@@ -295,7 +313,8 @@ final class SiteController
      */
     private function cached(Context $c, string $type, \Closure $make): Response
     {
-        return $this->cache->respond($c->request, locale() . '|' . $c->baseUrl() . '|' . $c->request->path, $type, $make);
+        // the interface language changes the texts of a feed, the address's prefix its posts
+        return $this->cache->respond($c->request, locale() . '|' . $c->baseUrl() . '|' . $c->path, $type, $make);
     }
 
     /**
@@ -379,14 +398,14 @@ final class SiteController
     {
         $html = $post->html();
         $base = $c->baseUrl();
-        $url = $base . '/posts/' . rawurlencode($post->slug);
+        $url = $base . $post->path();
         // the link preview picture: the cover image, or the first image of the text
         $image = $post->coverImage(1200) ?? $this->uploads->firstImage($html);
-        $description = $post->excerpt(160);
+        $description = $post->metaDescription();
         $ld = ['@context' => 'https://schema.org', '@type' => 'BlogPosting', 'headline' => mb_substr($post->title, 0, 110),
             'description' => $description, 'url' => $url, 'mainEntityOfPage' => ['@type' => 'WebPage', '@id' => $url],
             'datePublished' => Post::iso($post->date()), 'dateModified' => Post::iso($post->modified()),
-            'image' => $base . ($image['url'] ?? '/og-image.png'), 'inLanguage' => locale(),
+            'image' => $base . ($image['url'] ?? '/og-image.png'), 'inLanguage' => $post->locale,
             'wordCount' => str_word_count(Markdown::plain($post->body)),
             'publisher' => ['@type' => 'Organization', 'name' => $c->config->title, 'url' => "$base/", 'logo' => ['@type' => 'ImageObject', 'url' => "$base/og-image.png"]]];
         if ($post->author !== null) {
@@ -395,14 +414,26 @@ final class SiteController
         if ($post->tags) {
             $ld['keywords'] = array_column($post->tags, 'name');
         }
+        // the versions of the post in other languages (hreflang, the language switcher); a draft has only its own
+        $alternates = $post->published && !$preview ? $post->alternatePaths() : [];
+        if (count($alternates) > 1) {
+            if ($post->locale !== Locales::DEFAULT) {
+                $ld['translationOfWork'] = ['@id' => $base . $alternates[Locales::DEFAULT]];
+            } else {
+                $ld['workTranslation'] = array_values(array_map(static fn (string $p): array => ['@id' => $base . $p],
+                    array_diff_key($alternates, [Locales::DEFAULT => true])));
+            }
+        }
         $gallery = $this->uploads->gallery($post->id);
         return $this->view->page($c, 'post', [
-            'title' => $post->title,
+            'title' => $post->metaTitle(),
+            'alternates' => $alternates,
             'gallery' => $gallery,
             'scripts' => $gallery !== [] ? ['gallery.js'] : [], // the lightbox
             'description' => $description,
             'seo' => [
-                'canonical' => '/posts/' . rawurlencode($post->slug),
+                'canonical' => $preview ? '/posts/' . rawurlencode($post->slug) : $post->path(),
+                'alternates' => count($alternates) > 1 ? $alternates : [],
                 'type' => 'article',
                 'noindex' => !$post->published || $preview,
                 'image' => $image !== null ? $image + ['alt' => $post->title] : null,

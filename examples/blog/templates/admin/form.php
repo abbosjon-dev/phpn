@@ -11,6 +11,8 @@
  * @var array{title: string, slug: string, tags: string, body: string, status: string, publish_at: string, saved_at: string}|null $draft
  * @var bool $restored
  * @var list<array{id: int, name: string, alt: string, width: int, height: int, thumb: string}> $gallery
+ * @var array<string, string> $states language => missing, outdated or current (the translations)
+ * @var Blog\SiteTime $time the site's time zone: publish_at is in it
  */
 $error = function (string $field) use ($errors): string {
     return isset($errors[$field]) ? '<span class="error" id="err-' . $field . '">' . $this->e($errors[$field]) . '</span>' : '';
@@ -21,6 +23,14 @@ $editUrl = $post !== null ? "/admin/posts/{$post->id}/edit" : '/admin/posts/new'
 $savedAt = $draft !== null ? $this->date($draft['saved_at']) . ', ' . substr($draft['saved_at'], 11, 5) . ' UTC' : '';
 $status = in_array($values['status'] ?? '', Blog\Posts::STATUSES, true) ? $values['status'] : Blog\Posts::DRAFT;
 $cover = $post?->coverImage(400);
+$default = Blog\Locales::DEFAULT;
+// a tab with an error opens first; otherwise the default language
+$open = $default;
+foreach (Blog\Locales::others() as $l) {
+    if ($open === $default && preg_grep("/^tr_{$l}_/", array_keys($errors)) && !array_intersect(['title', 'slug', 'body', 'tags', 'excerpt', 'seo_title', 'seo_description'], array_keys($errors))) {
+        $open = $l;
+    }
+}
 ?>
 <div class="admin-head">
   <h1><?= $this->e($post !== null ? $post->title : t('admin.new_post')) ?>
@@ -49,30 +59,86 @@ $cover = $post?->coverImage(400);
   data-failed="<?= $this->e(t('autosave.failed')) ?>">
   <?= $this->csrfField($c) ?>
   <input type="hidden" name="post" value="<?= $this->e($key) ?>">
-  <div class="fields">
-    <label class="grow"><?= t('admin.title_field') ?>
-      <input name="title" value="<?= $this->e($values['title']) ?>" maxlength="200" required<?= $invalid('title') ?>>
-      <?= $error('title') ?>
-    </label>
-    <label><?= t('admin.slug') ?>
-      <input name="slug" value="<?= $this->e($values['slug']) ?>" maxlength="220" placeholder="<?= $this->e(t('admin.slug_hint')) ?>"<?= $invalid('slug') ?>>
-      <?= $error('slug') ?>
-    </label>
-    <label><?= t('admin.tags') ?>
-      <input name="tags" value="<?= $this->e($values['tags']) ?>" placeholder="<?= $this->e(t('admin.tags_hint')) ?>"<?= $invalid('tags') ?>>
-      <?= $error('tags') ?>
-    </label>
+  <div class="locale-tabs" role="tablist" aria-label="<?= $this->e(t('translations.tabs')) ?>" data-tabs hidden>
+    <?php foreach (Blog\Locales::ALL as $l): $state = $l === $default ? null : $states[$l]; ?>
+      <button type="button" role="tab" id="tab-<?= $l ?>-label" aria-controls="tab-<?= $l ?>" aria-selected="<?= $l === $open ? 'true' : 'false' ?>"<?= $l === $open ? '' : ' tabindex="-1"' ?>>
+        <span lang="<?= $l ?>"><?= $this->e(t("language.$l")) ?></span>
+        <?php if ($state === null): ?><small class="muted"><?= t('translations.original') ?></small>
+        <?php else: ?><span class="badge tr-<?= $state ?>"><?= t("translations.$state") ?></span><?php endif ?>
+      </button>
+    <?php endforeach ?>
   </div>
-  <div class="split">
-    <label><?= t('admin.body') ?>
-      <textarea name="body" rows="22" data-preview="#preview" data-csrf="<?= $this->e($c->csrf()) ?>"<?= $invalid('body') ?>><?= $this->e($values['body']) ?></textarea>
-      <?= $error('body') ?>
-    </label>
-    <div>
-      <span class="label"><?= t('admin.preview') ?></span>
-      <div class="prose preview" id="preview"><?= $preview ?></div>
+
+  <section class="locale-panel" id="tab-<?= $default ?>" role="tabpanel" aria-labelledby="tab-<?= $default ?>-label" data-locale="<?= $default ?>">
+    <h2 class="panel-heading"><?= $this->e(t("language.$default")) ?> <small class="muted"><?= t('translations.original') ?></small></h2>
+    <div class="fields">
+      <label class="grow"><?= t('admin.title_field') ?>
+        <input name="title" value="<?= $this->e($values['title']) ?>" maxlength="200" required<?= $invalid('title') ?>>
+        <?= $error('title') ?>
+      </label>
+      <label><?= t('admin.slug') ?>
+        <input name="slug" value="<?= $this->e($values['slug']) ?>" maxlength="220" placeholder="<?= $this->e(t('admin.slug_hint')) ?>"<?= $invalid('slug') ?>>
+        <?= $error('slug') ?>
+      </label>
+      <label><?= t('admin.tags') ?>
+        <input name="tags" value="<?= $this->e($values['tags']) ?>" placeholder="<?= $this->e(t('admin.tags_hint')) ?>"<?= $invalid('tags') ?>>
+        <?= $error('tags') ?>
+      </label>
     </div>
-  </div>
+    <div class="split">
+      <label><?= t('admin.body') ?>
+        <textarea name="body" rows="22" data-preview="#preview" data-csrf="<?= $this->e($c->csrf()) ?>"<?= $invalid('body') ?>><?= $this->e($values['body']) ?></textarea>
+        <?= $error('body') ?>
+      </label>
+      <div>
+        <span class="label"><?= t('admin.preview') ?></span>
+        <div class="prose preview" id="preview"><?= $preview ?></div>
+      </div>
+    </div>
+    <?= $this->partial('admin/seo-fields', ['prefix' => '', 'values' => $values, 'errors' => $errors, 'open' => $values['excerpt'] !== '' || $values['seo_title'] !== '' || $values['seo_description'] !== '']) ?>
+  </section>
+
+  <?php foreach (Blog\Locales::others() as $l): $tr = $values['tr'][$l]; $p = "tr_{$l}_"; $state = $states[$l]; ?>
+    <section class="locale-panel" id="tab-<?= $l ?>" role="tabpanel" aria-labelledby="tab-<?= $l ?>-label" data-locale="<?= $l ?>" lang="<?= $l ?>">
+      <h2 class="panel-heading"><span><?= $this->e(t("language.$l")) ?></span> <span class="badge tr-<?= $state ?>" lang="<?= locale() ?>"><?= t("translations.$state") ?></span></h2>
+      <div class="translation-state <?= $state ?>" lang="<?= locale() ?>">
+        <p><?= $this->e(t("translations.{$state}_hint", language: t("language.$l"))) ?></p>
+        <?php if ($state === Blog\Translations::OUTDATED && $post !== null): ?>
+          <button class="confirm-translation" formaction="/admin/posts/<?= $post->id ?>/translations/<?= $l ?>/confirm" formmethod="post" formnovalidate><?= t('translations.confirm') ?></button>
+        <?php endif ?>
+        <?php if ($post !== null && $post->published && isset($post->alternates[$l])): ?>
+          <a href="<?= $this->e(Blog\Locales::prefix($l) . '/posts/' . rawurlencode($post->alternates[$l])) ?>"><?= t('admin.view') ?> ↗</a>
+        <?php endif ?>
+      </div>
+      <div class="fields">
+        <label class="grow"><span lang="<?= locale() ?>"><?= t('admin.title_field') ?></span>
+          <input name="<?= $p ?>title" value="<?= $this->e($tr['title']) ?>" maxlength="200" placeholder="<?= $this->e($values['title']) ?>"<?= $invalid($p . 'title') ?>>
+          <?= $error($p . 'title') ?>
+        </label>
+        <label><span lang="<?= locale() ?>"><?= t('admin.slug') ?></span>
+          <input name="<?= $p ?>slug" value="<?= $this->e($tr['slug']) ?>" maxlength="220" placeholder="<?= $this->e(t('admin.slug_hint')) ?>"<?= $invalid($p . 'slug') ?>>
+          <?= $error($p . 'slug') ?>
+        </label>
+      </div>
+      <div class="split">
+        <label><span lang="<?= locale() ?>"><?= t('admin.body') ?></span>
+          <textarea name="<?= $p ?>body" rows="22" data-preview="#preview-<?= $l ?>" data-csrf="<?= $this->e($c->csrf()) ?>"<?= $invalid($p . 'body') ?>><?= $this->e($tr['body']) ?></textarea>
+          <?= $error($p . 'body') ?>
+        </label>
+        <div>
+          <span class="label" lang="<?= locale() ?>"><?= t('admin.preview') ?></span>
+          <div class="prose preview" id="preview-<?= $l ?>"><?= Blog\Markdown::toHtml($tr['body']) ?></div>
+        </div>
+      </div>
+      <details class="original" lang="<?= $default ?>">
+        <summary lang="<?= locale() ?>"><?= t('translations.show_original', language: t("language.$default")) ?></summary>
+        <div class="prose small"><?= Blog\Markdown::toHtml((string)$values['body']) ?></div>
+      </details>
+      <?= $this->partial('admin/seo-fields', ['prefix' => $p, 'values' => $tr, 'errors' => $errors, 'open' => $tr['excerpt'] !== '' || $tr['seo_title'] !== '' || $tr['seo_description'] !== '']) ?>
+      <p class="hint" lang="<?= locale() ?>"><?= t('translations.empty_hint') ?></p>
+    </section>
+  <?php endforeach ?>
+
   <div class="editor-extras">
     <fieldset class="cover-field" id="cover">
       <legend><?= t('cover.heading') ?></legend>
@@ -92,11 +158,11 @@ $cover = $post?->coverImage(400);
         <label class="check"><input type="radio" name="status" value="<?= $s ?>"<?= $status === $s ? ' checked' : '' ?>> <?= t("status.$s") ?>
           <small class="muted"><?= t("status.{$s}_hint") ?></small></label>
       <?php endforeach ?>
-      <label class="publish-at"><?= t('status.publish_at') ?>
+      <label class="publish-at"><?= t('status.publish_at', zone: $time->abbreviation()) ?>
         <input type="datetime-local" name="publish_at" step="60" value="<?= $this->e($values['publish_at']) ?>"<?= $invalid('publish_at') ?>
-          data-local="<?= $this->e(t('status.local_time')) ?>">
+          data-local="<?= $this->e(t('status.local_time')) ?>" data-offset="<?= $this->e((new DateTimeImmutable('now', new DateTimeZone($time->name)))->format('P')) ?>">
         <?= $error('publish_at') ?>
-        <small class="muted" id="publish-at-local"><?= $this->e(t('status.utc_now', time: gmdate('Y-m-d H:i'))) ?></small>
+        <small class="muted" id="publish-at-local"><?= $this->e(t('status.zone_now', time: substr($time->now(), 0, 16), zone: $time->offsetLabel())) ?></small>
       </label>
       <?= $error('status') ?>
     </fieldset>

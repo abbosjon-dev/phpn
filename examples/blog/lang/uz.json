@@ -8,7 +8,8 @@
     "logout": "Chiqish",
     "language": "Til",
     "tags": "Teglar",
-    "comments": "Izohlar"
+    "comments": "Izohlar",
+    "calendar": "Taqvim"
   },
   "home": {
     "tagline": "Dasturlar yaratish va ishga tushirish haqida yozuvlar — bitta native dastur orqali.",
@@ -23,7 +24,9 @@
     "draft": "Qoralama",
     "updated": "Yangilangan: {date}",
     "back": "Barcha maqolalar",
-    "by_html": "muallif: {name}"
+    "by_html": "muallif: {name}",
+    "languages": "Maqolaning tillari",
+    "read_in": "Shu tilda o‘qing:"
   },
   "pager": {
     "newer": "← Yangiroq",
@@ -43,7 +46,8 @@
     "button": "Qidirish",
     "results": "“{q}” bo‘yicha {n} ta natija",
     "none": "“{q}” bo‘yicha hech narsa topilmadi.",
-    "hint": "Bir-ikki so‘z yozing. Har bir so‘z bo‘lishi kerak; “compil” “compiler”ni ham topadi."
+    "hint": "Bir-ikki so‘z yozing. Har bir so‘z bo‘lishi kerak; “compil” “compiler”ni ham topadi.",
+    "language": "{language} tilidagi maqolalar orasidan qidirilmoqda."
   },
   "comment": {
     "heading": "Izohlar",
@@ -147,7 +151,10 @@
     "body": "Matn",
     "tags": "Teglar",
     "author": "Ism",
-    "email": "E-pochta"
+    "email": "E-pochta",
+    "excerpt": "Qisqacha mazmun",
+    "seo_title": "SEO sarlavhasi",
+    "seo_description": "SEO tavsifi"
   },
   "validation": {
     "required": "{field} to‘ldirilishi shart.",
@@ -170,7 +177,8 @@
     "login_required": "Iltimos, tizimga kiring.",
     "server": "Bizning tomonda nimadir buzildi.",
     "home": "Bosh sahifaga o‘tish",
-    "too_large": "So‘rov juda katta."
+    "too_large": "So‘rov juda katta.",
+    "forbidden": "Bu sahifani faqat administratorlar ocha oladi."
   },
   "feed": {
     "description": "{title}ning eng yangi maqolalari"
@@ -314,9 +322,10 @@
     "draft_hint": "Faqat tizimga kirgan muharrirlar ko‘radi (oldindan ko‘rish havolasi).",
     "published_hint": "Hammaga, lentalarda va sayt xaritasida ko‘rinadi.",
     "scheduled_hint": "Quyidagi vaqtda o‘zi e’lon qilinadi.",
-    "publish_at": "E’lon vaqti (UTC)",
+    "publish_at": "E’lon vaqti ({zone})",
     "local_time": "Sizning vaqtingiz: {time}",
-    "utc_now": "Hozir: {time} UTC"
+    "utc_now": "Hozir: {time} UTC",
+    "zone_now": "Hozir: {time} · {zone}"
   },
   "preview": {
     "link": "Oldindan ko‘rish",
@@ -518,5 +527,199 @@
     "kind_comments": "yangi izohlar haqidagi xatlar",
     "kind_moderation": "moderatsiyani kutayotgan izohlar haqidagi xatlar",
     "kind_approved": "tasdiqlangan izohlaringiz haqidagi xatlar"
+  },
+  "language": {
+    "en": "Inglizcha",
+    "uz": "O‘zbekcha"
+  },
+  "month_long": {
+    "1": "Yanvar", "2": "Fevral", "3": "Mart", "4": "Aprel", "5": "May", "6": "Iyun",
+    "7": "Iyul", "8": "Avgust", "9": "Sentabr", "10": "Oktabr", "11": "Noyabr", "12": "Dekabr"
+  },
+  "weekday": {
+    "1": "Du", "2": "Se", "3": "Chor", "4": "Pay", "5": "Ju", "6": "Shan",
+    "7": "Yak"
+  },
+  "seo": {
+    "heading": "Qisqacha mazmun va qidiruv tizimlari",
+    "excerpt_hint": "Maqola kartochkalarida va lentalarda ko‘rinadi. Bo‘sh bo‘lsa — matnning boshi.",
+    "hint": "Bo‘sh maydonlar o‘rniga sarlavha va qisqacha mazmun ishlatiladi."
+  },
+  "translations": {
+    "tabs": "Tillar",
+    "original": "asl nusxa",
+    "column": "Tarjimalar",
+    "missing": "Tarjima yo‘q",
+    "outdated": "Tarjima eskirgan",
+    "current": "Tarjima qilingan",
+    "missing_hint": "Bu maqolaning {language} varianti hali yo‘q: u {language} sahifalarida, lentalarida va sayt xaritasida ko‘rinmaydi.",
+    "outdated_hint": "{language} tarjimasi saqlangandan keyin asl matn o‘zgardi. Matnni yangilab saqlang yoki uni hali ham to‘g‘ri deb belgilang.",
+    "current_hint": "{language} tarjimasi asl matnning joriy holatiga mos.",
+    "confirm": "Dolzarb deb belgilash",
+    "confirmed": "{language} tarjimasi dolzarb deb belgilandi.",
+    "show_original": "Asl matn ({language})",
+    "empty_hint": "Tarjima kerak bo‘lmasa, shu tilning barcha maydonlarini bo‘sh qoldiring (saqlangan tarjima o‘chiriladi)."
+  },
+  "calendar": {
+    "title": "Taqvim",
+    "navigation": "Oylar va haftalar",
+    "prev_month": "Oldingi oy",
+    "next_month": "Keyingi oy",
+    "prev_week": "Oldingi hafta",
+    "next_week": "Keyingi hafta",
+    "today": "Bugun",
+    "view_month": "Oy",
+    "view_week": "Hafta",
+    "week_of": "{from} – {to}",
+    "zone": "Vaqtlar: {zone}",
+    "upcoming": "{n} ta maqola rejalashtirilgan",
+    "help": "Rejalashtirilgan maqolani boshqa kunga sudrab o‘tkazing yoki uni tanlab, Alt + strelka tugmasini bosing (bir kun; yuqori va pastga — bir hafta). “Vaqtini o‘zgartirish” sana va vaqtni belgilaydi.",
+    "reschedule": "Vaqtini o‘zgartirish",
+    "new_date": "Sana",
+    "new_time": "Vaqt",
+    "move": "Ko‘chirish",
+    "moved": "“{title}” endi {time} da e’lon qilinadi.",
+    "not_scheduled": "Faqat rejalashtirilgan maqolalarni ko‘chirish mumkin.",
+    "bad_date": "To‘g‘ri sana va vaqtni tanlang.",
+    "failed": "Maqolani ko‘chirib bo‘lmadi. Sahifani yangilab, qayta urinib ko‘ring."
+  },
+  "settings": {
+    "title": "Sozlamalar",
+    "timezone": "Saytning vaqt mintaqasi",
+    "timezone_hint": "Muharrir, taqvim va faoliyat jurnali vaqtlarni shu mintaqada ko‘rsatadi va qabul qiladi. Hozir: {time}, {zone}.",
+    "retention": "Faoliyat jurnali saqlanadigan muddat (kun)",
+    "retention_hint": "Eskiroq yozuvlarni “blog schedule:run” yoki “blog activity:prune” o‘chiradi. 0 — hamma yozuv saqlanadi.",
+    "save": "Sozlamalarni saqlash",
+    "saved": "Sozlamalar saqlandi.",
+    "bad_timezone": "Ro‘yxatdagi vaqt mintaqalaridan birini tanlang.",
+    "bad_retention": "0 dan {max} gacha bo‘lgan kunlar sonini kiriting.",
+    "prune_heading": "Faoliyat jurnalini tozalash",
+    "prune_hint": "Saqlash muddatidan eskiroq yozuvlarni hozir o‘chiradi.",
+    "prune": "Hozir tozalash",
+    "prune_confirm": "Saqlash muddatidan eskiroq jurnal yozuvlari o‘chirilsinmi?",
+    "pruned": "{n} ta eski yozuv o‘chirildi.",
+    "prune_off": "Saqlash muddati 0: hamma yozuv saqlanadi."
+  },
+  "users": {
+    "title": "Foydalanuvchilar",
+    "hint": "Administratorlar hamma narsani boshqaradi; muharrirlar maqola yozadi, taqvimdan foydalanadi va izohlarni moderatsiya qiladi, lekin sozlamalar, foydalanuvchilar va faoliyat jurnalini ocha olmaydi.",
+    "col_name": "Foydalanuvchi",
+    "col_role": "Rol",
+    "col_2fa": "Ikki bosqichli",
+    "col_since": "Qachondan",
+    "you": "siz",
+    "role_admin": "Administrator",
+    "role_editor": "Muharrir",
+    "role_of": "{name} roli",
+    "save_role": "Saqlash",
+    "role_saved": "{name} endi: {role}.",
+    "last_admin": "Oxirgi administratorni muharrirga aylantirib bo‘lmaydi.",
+    "bad_role": "Administrator yoki muharrirni tanlang.",
+    "2fa_on": "Yoqilgan",
+    "2fa_off": "O‘chiq",
+    "cli_hint": "Yangi hisoblar serverda yaratiladi: blog user:create <e-pochta> [ism] [--role editor]."
+  },
+  "activity": {
+    "title": "Faoliyat jurnali",
+    "csv": "CSV yuklab olish",
+    "filters": "Faoliyat jurnalini saralash",
+    "filter_action": "Amal",
+    "filter_user": "Foydalanuvchi",
+    "filter_from": "Dan",
+    "filter_to": "Gacha",
+    "filter_q": "Matn",
+    "filter_q_hint": "Sarlavha, e-pochta, IP yoki brauzer",
+    "filter": "Saralash",
+    "reset": "Hammasini ko‘rsatish",
+    "all_actions": "Barcha amallar",
+    "all_of": "Hammasi: {group}",
+    "all_users": "Barcha foydalanuvchilar",
+    "system": "Tizim (rejalashtiruvchi, buyruq qatori, API)",
+    "zone": "Vaqtlar: {zone}",
+    "retention": "Yozuvlar {n} kun saqlanadi.",
+    "retention_off": "Yozuvlar muddatsiz saqlanadi.",
+    "none": "Hali hech narsa yozilmagan.",
+    "none_filtered": "Bu shartlarga mos yozuv yo‘q.",
+    "col_time": "Vaqt",
+    "col_user": "Kim",
+    "col_action": "Amal",
+    "col_subject": "Nima",
+    "col_ip": "IP manzil",
+    "col_agent": "Brauzer",
+    "pruned_summary": "{days} kundan eski {n} ta yozuv",
+    "group": {
+      "post": "Maqolalar",
+      "comment": "Izohlar",
+      "settings": "Sozlamalar",
+      "user": "Foydalanuvchilar va rollar",
+      "auth": "Kirishlar",
+      "transfer": "Eksport va import"
+    },
+    "action": {
+      "post": {
+        "created": "Maqola yaratildi",
+        "updated": "Maqola tahrirlandi",
+        "published": "Maqola e’lon qilindi",
+        "unpublished": "Maqola e’londan olindi",
+        "scheduled": "Maqola rejalashtirildi",
+        "rescheduled": "E’lon vaqti o‘zgartirildi",
+        "deleted": "Maqola o‘chirildi",
+        "translation_saved": "Tarjima saqlandi",
+        "translation_deleted": "Tarjima o‘chirildi",
+        "tagged": "Teg qo‘shildi"
+      },
+      "comment": {
+        "approved": "Izoh tasdiqlandi",
+        "rejected": "Izoh rad etildi",
+        "spam": "Izoh spam deb belgilandi",
+        "deleted": "Izoh o‘chirildi"
+      },
+      "settings": {
+        "updated": "Sozlamalar o‘zgartirildi"
+      },
+      "moderation": {
+        "updated": "Moderatsiya sozlamalari o‘zgartirildi"
+      },
+      "user": {
+        "created": "Foydalanuvchi yaratildi",
+        "updated": "Foydalanuvchi o‘zgartirildi",
+        "role_changed": "Rol o‘zgartirildi",
+        "2fa_enabled": "Ikki bosqichli himoya yoqildi",
+        "2fa_disabled": "Ikki bosqichli himoya o‘chirildi"
+      },
+      "login": {
+        "succeeded": "Tizimga kirdi",
+        "failed": "Kirish muvaffaqiyatsiz"
+      },
+      "logout": "Tizimdan chiqdi",
+      "posts": {
+        "exported": "Maqolalar eksport qilindi",
+        "imported": "Maqolalar import qilindi"
+      },
+      "activity": {
+        "exported": "Faoliyat jurnali eksport qilindi",
+        "pruned": "Faoliyat jurnali tozalandi"
+      }
+    }
+  },
+  "seed": {
+    "0": {
+      "title": "Bitta binar fayl, nol bog‘liqlik",
+      "slug": "bitta-binar-fayl",
+      "excerpt": "Bu blog PHP dasturi va ayni paytda bitta mahalliy binar fayl: shablonlar, uslublar va tarjimalar ichida.",
+      "body": "Bu blog — PHP dasturi. U ayni paytda **bitta mahalliy binar fayl** hamdir: PHP manba kodi C tiliga, keyin esa mashina kodiga kompilyatsiya qilingan — shablonlar, uslublar jadvali va tarjimalar bilan birga.\n\n## Ichida nima bor\n\n- keep-alive va bir nechta ishchi jarayonli HTTP server\n- SQLite (yoki `DATABASE_URL` ko‘rsatsa, PostgreSQL)\n- sessiyalar, CSRF tokenlari, parol xeshlash va so‘rovlar chegarasi\n- HTML sahifalar yonida JSON API\n\nUni serverga nusxalang, `./blog migrate` va `./blog serve` ni ishga tushiring — butun joylashtirish shu.\n\n> Eng yaxshi bog‘liqlik — o‘rnatish shart bo‘lmagani."
+    },
+    "1": {
+      "title": "Maqolalarni Markdown’da yozish",
+      "slug": "markdownda-yozish",
+      "excerpt": "Maqolalar Markdown’da yoziladi va serverda HTML’ga aylantiriladi — kutubxonasiz, kengaytmasiz.",
+      "body": "Maqolalar Markdown’da yoziladi va serverda HTML’ga aylantiriladi. Renderer — oddiy PHP’da yozilgan ikki yuz qatorcha kod: kutubxona ham, kengaytma ham yo‘q.\n\n### Qo‘llab-quvvatlanadigan sintaksis\n\n1. Sarlavhalar, xatboshilar va *kursiv*\n2. **Qalin**, ~~o‘chirilgan~~ va `qator ichidagi kod`\n3. [phpn hujjatlari](https://github.com/abbosjon-dev/phpn) kabi havolalar va rasmlar\n\nXom HTML ekranlanadi, shuning uchun maqola matni sahifaga skript qo‘sha olmaydi."
+    },
+    "10": {
+      "title": "Tarjimalar",
+      "slug": "tarjimalar",
+      "excerpt": "Interfeys ingliz va o‘zbek tillarida; endi maqolalarning o‘zi ham tarjima qilinishi mumkin.",
+      "body": "Interfeys ingliz va o‘zbek tillarida. Matnlar `lang/en.json` va `lang/uz.json` fayllarida turadi va binar faylga kompilyatsiya qilinadi.\n\nEndi maqolalarning o‘zi ham tarjima qilinadi: har bir tarjimaning o‘z sarlavhasi, URL nomi, matni va SEO maydonlari bor, manzili esa `/uz/` bilan boshlanadi. Asl matn o‘zgarsa, muharrir tarjimani **eskirgan** deb belgilaydi."
+    }
   }
 }

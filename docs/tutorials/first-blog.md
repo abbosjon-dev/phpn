@@ -120,7 +120,7 @@ What is where:
 |---|---|
 | `main.php` | the entry point: `exit(App\Cli::main($argv));` |
 | `phpn.json` | the project: classes `App\...` in `src/`, and the templates to compile in |
-| `src/Cli.php` | the commands of the binary: `serve` (the default), `migrate`, `user:create`, `key:generate`, `health` |
+| `src/Cli.php` | the commands of the binary: `serve` (the default), `migrate`, `user:create`, `key:generate`, `schedule:run`, `health` |
 | `src/Keys.php` | the application key (`APP_KEY` in `.env`) that signs the session cookie |
 | `src/Migrator.php` | the database schema, one migration per change |
 | `src/Post.php`, `src/Posts.php` | a post; loading, validating and saving posts |
@@ -169,6 +169,8 @@ Usage: myblog [command]
                create an admin, or set a new password (read from ADMIN_PASSWORD or the terminal)
   key:generate [--show]
                write a new application key (APP_KEY) to .env when it has none; --show only prints one
+  schedule:run
+               publish the scheduled posts that are due (the server also does it before each request; for cron)
   health [--port 8080]
                exit 0 when the server on this machine answers /health (container health checks)
 

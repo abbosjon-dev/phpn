@@ -5,6 +5,8 @@
  * @var Blog\Page $page
  * @var list<array{id: int, author: string, body: string, created_at: string, status: string, post_title: string, post_slug: string}> $comments
  * @var int $pending comments waiting for moderation
+ * @var array<int, array<string, string>> $translations post id => language => missing, outdated or current
+ * @var Blog\SiteTime $time
  */
 ?>
 <div class="admin-head">
@@ -12,10 +14,16 @@
   <span class="head-actions">
     <a class="button" href="/admin/comments"><?= t('moderation.title') ?><?php if ($pending > 0): ?> <span class="badge pending"><?= $pending ?></span><?php endif ?></a>
     <a class="button" href="/admin/notifications"><?= t('notifications.title') ?></a>
+    <a class="button" href="/admin/calendar"><?= t('calendar.title') ?></a>
     <a class="button" href="/admin/stats"><?= t('stats.title') ?></a>
     <a class="button" href="/admin/transfer"><?= t('transfer.title') ?></a>
     <a class="button" href="/admin/profile"><?= t('profile.title') ?></a>
     <a class="button" href="/admin/security"><?= t('security.title') ?></a>
+    <?php if ($c->isAdmin()): ?>
+      <a class="button" href="/admin/users"><?= t('users.title') ?></a>
+      <a class="button" href="/admin/settings"><?= t('settings.title') ?></a>
+      <a class="button" href="/admin/activity"><?= t('activity.title') ?></a>
+    <?php endif ?>
     <a class="button primary" href="/admin/posts/new">+ <?= t('admin.new_post') ?></a>
   </span>
 </div>
@@ -39,7 +47,7 @@
 <div class="admin-grid">
   <table class="posts-table">
     <thead>
-      <tr><th class="select"><input type="checkbox" id="bulk-all" aria-label="<?= $this->e(t('bulk.select_all')) ?>" hidden></th><th><?= t('admin.col_title') ?></th><th><?= t('admin.col_status') ?></th><th><?= t('admin.col_date') ?></th><th class="num"><?= t('admin.col_comments') ?></th><th class="num"><?= t('admin.col_views') ?></th><th></th></tr>
+      <tr><th class="select"><input type="checkbox" id="bulk-all" aria-label="<?= $this->e(t('bulk.select_all')) ?>" hidden></th><th><?= t('admin.col_title') ?></th><th><?= t('admin.col_status') ?></th><th><?= t('translations.column') ?></th><th><?= t('admin.col_date') ?></th><th class="num"><?= t('admin.col_comments') ?></th><th class="num"><?= t('admin.col_views') ?></th><th></th></tr>
     </thead>
     <tbody>
     <?php foreach ($page->items as $post): ?>
@@ -47,7 +55,13 @@
         <td class="select"><input type="checkbox" name="ids[]" value="<?= $post->id ?>" form="bulk" aria-label="<?= $this->e(t('bulk.select', title: $post->title)) ?>"></td>
         <td><a href="/admin/posts/<?= $post->id ?>/edit"><?= $this->e($post->title) ?></a><br><small class="muted">/posts/<?= $this->e($post->slug) ?></small></td>
         <td><?= $this->partial('admin/status', ['post' => $post]) ?></td>
-        <td><?= $this->date($post->date()) ?><?php if ($post->scheduled()): ?><br><small class="muted"><?= $this->e(substr((string)$post->publishAt, 11, 5)) ?> UTC</small><?php endif ?></td>
+        <td class="tr-states">
+          <?php foreach ($translations[$post->id] ?? [] as $l => $state): ?>
+            <a class="badge tr-<?= $state ?>" href="/admin/posts/<?= $post->id ?>/edit#tab-<?= $l ?>" title="<?= $this->e(t("language.$l") . ': ' . t("translations.$state")) ?>"><?= strtoupper($l) ?><span class="sr-only"> <?= $this->e(t("translations.$state")) ?></span></a>
+          <?php endforeach ?>
+        </td>
+        <?php $shown = $post->scheduled() ? $time->toLocal((string)$post->publishAt) : $post->date(); ?>
+        <td><?= $this->date($shown) ?><?php if ($post->scheduled()): ?><br><small class="muted"><?= $this->e(substr($shown, 11, 5) . ' ' . $time->abbreviation((string)$post->publishAt)) ?></small><?php endif ?></td>
         <td class="num"><?= $post->commentCount ?><?php if ($post->pendingCount > 0): ?><br><a class="badge pending" href="/admin/comments" title="<?= $this->e(t('moderation.pending')) ?>">+<?= $post->pendingCount ?></a><?php endif ?></td>
         <td class="num"><?= $post->views ?></td>
         <td class="actions">

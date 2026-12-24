@@ -9,7 +9,8 @@ use Phpn\Http\HttpError;
 /** Posts and their tags: queries, pagination, search and changes. */
 final class Posts
 {
-    public const RULES = ['title' => 'required|max:200', 'slug' => 'max:220|slug', 'body' => 'required|max:100000', 'tags' => 'max:300'];
+    public const RULES = ['title' => 'required|max:200', 'slug' => 'max:220|slug', 'body' => 'required|max:100000', 'tags' => 'max:300',
+        'excerpt' => 'max:500', 'seo_title' => 'max:200', 'seo_description' => 'max:300'];
 
     public const DRAFT = 'draft';
     public const SCHEDULED = 'scheduled';
@@ -30,10 +31,43 @@ final class Posts
     }
 
     /**
-     * One page of posts, newest first.
+     * The columns of a post in a language: in another language than the default the translation's text comes along
+     * (tr_*; hydrate() puts it in place), and posts without a translation are left out (an inner join).
+     */
+    private static function columns(string $locale): string
+    {
+        return self::COLUMNS . ($locale === Locales::DEFAULT ? '' : ', tr.locale AS tr_locale, tr.title AS tr_title, tr.slug AS tr_slug, tr.body AS tr_body,
+            tr.excerpt AS tr_excerpt, tr.seo_title AS tr_seo_title, tr.seo_description AS tr_seo_description');
+    }
+
+    /** the joins of a post in a language (the translation's) */
+    private static function joins(string $locale): string
+    {
+        return self::JOINS . self::translationJoin($locale);
+    }
+
+    /** "" for the default language, otherwise the join to the translation (the locale is one of Locales::ALL) */
+    private static function translationJoin(string $locale, string $alias = 'tr'): string
+    {
+        if ($locale === Locales::DEFAULT) {
+            return '';
+        }
+        if (!Locales::valid($locale)) {
+            throw new \InvalidArgumentException("unknown language: $locale");
+        }
+        return " JOIN post_translations $alias ON $alias.post_id = p.id AND $alias.locale = '$locale'";
+    }
+
+    private static function select(string $locale): string
+    {
+        return self::columns($locale) . ' FROM posts p' . self::joins($locale);
+    }
+
+    /**
+     * One page of posts, newest first; in another language only the posts translated into it.
      * @return Page<Post>
      */
-    public function paginate(int $page, int $perPage, ?string $tag = null, bool $drafts = false, ?int $author = null): Page
+    public function paginate(int $page, int $perPage, ?string $tag = null, bool $drafts = false, ?int $author = null, string $locale = Locales::DEFAULT): Page
     {
         $where = $drafts ? [] : ['p.published = 1'];
         $params = [];
@@ -46,23 +80,27 @@ final class Posts
             $params[] = $tag;
         }
         $cond = $where ? ' WHERE ' . implode(' AND ', $where) : '';
-        $total = (int)$this->db->value("SELECT COUNT(*) FROM posts p$cond", $params);
+        $total = (int)$this->db->value('SELECT COUNT(*) FROM posts p' . self::translationJoin($locale) . $cond, $params);
         $page = Page::clamp($page, $total, $perPage);
-        $rows = $this->db->all(self::SELECT . "$cond ORDER BY COALESCE(p.published_at, p.created_at) DESC, p.id DESC LIMIT ? OFFSET ?",
+        $rows = $this->db->all(self::select($locale) . "$cond ORDER BY COALESCE(p.published_at, p.created_at) DESC, p.id DESC LIMIT ? OFFSET ?",
             [...$params, $perPage, ($page - 1) * $perPage]);
         return new Page($this->hydrate($rows), $page, $perPage, $total);
     }
 
     /**
      * Published posts matching a query: SQLite FTS5 (ranked, prefix match on every word) when the index exists,
-     * otherwise LIKE (ILIKE on PostgreSQL) on title and body.
+     * otherwise LIKE (ILIKE on PostgreSQL) on title and body. In another language than the default only the
+     * translations into it are searched.
      * @return Page<Post>
      */
-    public function search(string $query, int $page, int $perPage): Page
+    public function search(string $query, int $page, int $perPage, string $locale = Locales::DEFAULT): Page
     {
         $words = Search::words($query);
         if (!$words) {
             return new Page([], 1, $perPage, 0);
+        }
+        if ($locale !== Locales::DEFAULT) {
+            return $this->searchTranslations($words, $page, $perPage, $locale);
         }
         if ($this->db->fullText()) {
             // each word quoted (no FTS syntax from the visitor) and prefix-matched: "nativ"* finds "native"
@@ -90,16 +128,65 @@ final class Posts
         return new Page($this->hydrate($rows), $page, $perPage, $total);
     }
 
-    /** @return list<Post> the newest published posts (RSS) */
-    public function latest(int $limit): array
+    /**
+     * search() in a translation language: the translations' FTS5 index (post_translations_fts) when it exists,
+     * otherwise LIKE / ILIKE on their title and body.
+     * @param list<string> $words
+     * @return Page<Post>
+     */
+    private function searchTranslations(array $words, int $page, int $perPage, string $locale): Page
     {
-        return $this->hydrate($this->db->all(self::SELECT . ' WHERE p.published = 1 ORDER BY p.published_at DESC, p.id DESC LIMIT ?', [$limit]));
+        $join = self::translationJoin($locale); // also checks $locale
+        if ($this->db->driver === 'sqlite' && $this->db->hasTable('post_translations_fts')) {
+            $match = implode(' ', array_map(static fn (string $w): string => '"' . str_replace('"', '""', $w) . '"*', $words));
+            $from = " FROM post_translations_fts f JOIN post_translations tr ON tr.id = f.rowid AND tr.locale = '$locale' JOIN posts p ON p.id = tr.post_id";
+            $where = ' WHERE post_translations_fts MATCH ? AND p.published = 1';
+            $total = (int)$this->db->value("SELECT COUNT(*)$from$where", [$match]);
+            $page = Page::clamp($page, $total, $perPage);
+            $rows = $this->db->all(self::columns($locale) . $from . self::JOINS . $where . ' ORDER BY bm25(post_translations_fts, 5.0, 1.0) LIMIT ? OFFSET ?',
+                [$match, $perPage, ($page - 1) * $perPage]);
+            return new Page($this->hydrate($rows), $page, $perPage, $total);
+        }
+        $like = $this->db->driver === 'pgsql' ? 'ILIKE' : 'LIKE';
+        $cond = [];
+        $params = [];
+        foreach ($words as $w) {
+            $cond[] = "(tr.title $like ? ESCAPE '!' OR tr.body $like ? ESCAPE '!')";
+            $pattern = '%' . strtr($w, ['!' => '!!', '%' => '!%', '_' => '!_']) . '%';
+            array_push($params, $pattern, $pattern);
+        }
+        $where = ' WHERE p.published = 1 AND ' . implode(' AND ', $cond);
+        $total = (int)$this->db->value("SELECT COUNT(*) FROM posts p$join$where", $params);
+        $page = Page::clamp($page, $total, $perPage);
+        $rows = $this->db->all(self::select($locale) . "$where ORDER BY p.published_at DESC LIMIT ? OFFSET ?", [...$params, $perPage, ($page - 1) * $perPage]);
+        return new Page($this->hydrate($rows), $page, $perPage, $total);
     }
 
-    public function findBySlug(string $slug, bool $drafts = false): ?Post
+    /** @return list<Post> the newest published posts (RSS) in a language */
+    public function latest(int $limit, string $locale = Locales::DEFAULT): array
     {
-        $row = $this->db->one(self::SELECT . ' WHERE p.slug = ?' . ($drafts ? '' : ' AND p.published = 1'), [$slug]);
+        return $this->hydrate($this->db->all(self::select($locale) . ' WHERE p.published = 1 ORDER BY p.published_at DESC, p.id DESC LIMIT ?', [$limit]));
+    }
+
+    /** the post with this slug in a language (a translation's slug in the others) */
+    public function findBySlug(string $slug, bool $drafts = false, string $locale = Locales::DEFAULT): ?Post
+    {
+        $column = $locale === Locales::DEFAULT ? 'p.slug' : 'tr.slug';
+        $row = $this->db->one(self::select($locale) . " WHERE $column = ?" . ($drafts ? '' : ' AND p.published = 1'), [$slug]);
         return $row === null ? null : $this->hydrate([$row])[0];
+    }
+
+    /**
+     * The translation's slug of the post whose default-language slug (current or old) is $slug, or null: /uz/posts/<the
+     * English slug> answers 301 to the Uzbek address.
+     */
+    public function translatedSlug(string $slug, string $locale, bool $drafts = false): ?string
+    {
+        $published = $drafts ? '' : ' AND p.published = 1';
+        $join = self::translationJoin($locale);
+        $new = $this->db->value("SELECT tr.slug FROM posts p$join WHERE p.slug = ?$published", [$slug])
+            ?? $this->db->value("SELECT tr.slug FROM post_slugs s JOIN posts p ON p.id = s.post_id$join WHERE s.slug = ?$published", [$slug]);
+        return $new === null ? null : (string)$new;
     }
 
     /**
@@ -120,13 +207,25 @@ final class Posts
     }
 
     /**
-     * Every published post for the sitemap: slug and last change, oldest first.
-     * @return list<array{slug: string, lastmod: string}>
+     * Every published post for the sitemap: slug, last change and the translations (language => slug, last change),
+     * oldest first.
+     * @return list<array{slug: string, lastmod: string, translations: array<string, array{slug: string, lastmod: string}>}>
      */
     public function sitemapEntries(): array
     {
-        return array_map(static fn (array $r): array => ['slug' => (string)$r['slug'], 'lastmod' => max((string)$r['updated_at'], (string)$r['published_at'])],
-            $this->db->all('SELECT slug, updated_at, published_at FROM posts WHERE published = 1 ORDER BY published_at, id'));
+        $out = [];
+        foreach ($this->db->all('SELECT id, slug, updated_at, published_at FROM posts WHERE published = 1 ORDER BY published_at, id') as $r) {
+            $out[(int)$r['id']] = ['slug' => (string)$r['slug'], 'lastmod' => max((string)$r['updated_at'], (string)$r['published_at']), 'translations' => []];
+        }
+        foreach ($this->db->all('SELECT t.post_id, t.locale, t.slug, t.updated_at FROM post_translations t JOIN posts p ON p.id = t.post_id
+            WHERE p.published = 1 ORDER BY t.locale') as $t) {
+            if (isset($out[(int)$t['post_id']]) && Locales::valid($t['locale'])) {
+                $e = &$out[(int)$t['post_id']];
+                $e['translations'][(string)$t['locale']] = ['slug' => (string)$t['slug'], 'lastmod' => max($e['lastmod'], (string)$t['updated_at'])];
+                unset($e);
+            }
+        }
+        return array_values($out);
     }
 
     public function find(int $id): ?Post
@@ -135,11 +234,11 @@ final class Posts
         return $row === null ? null : $this->hydrate([$row])[0];
     }
 
-    /** @return list<array{name: string, slug: string, count: int}> tags of published posts, most used first */
-    public function tagCloud(int $limit = 20): array
+    /** @return list<array{name: string, slug: string, count: int}> tags of published posts (in a language), most used first */
+    public function tagCloud(int $limit = 20, string $locale = Locales::DEFAULT): array
     {
         $rows = $this->db->all('SELECT t.name, t.slug, COUNT(*) AS n FROM tags t JOIN post_tag pt ON pt.tag_id = t.id
-            JOIN posts p ON p.id = pt.post_id AND p.published = 1 GROUP BY t.id, t.name, t.slug ORDER BY n DESC, t.name LIMIT ?', [$limit]);
+            JOIN posts p ON p.id = pt.post_id AND p.published = 1' . self::translationJoin($locale) . ' GROUP BY t.id, t.name, t.slug ORDER BY n DESC, t.name LIMIT ?', [$limit]);
         return array_map(static fn (array $r): array => ['name' => (string)$r['name'], 'slug' => (string)$r['slug'], 'count' => (int)$r['n']], $rows);
     }
 
@@ -148,10 +247,10 @@ final class Posts
      * (the tag index, the sitemap).
      * @return list<array{name: string, slug: string, count: int, lastmod: string}>
      */
-    public function tagIndex(): array
+    public function tagIndex(string $locale = Locales::DEFAULT): array
     {
         $rows = $this->db->all('SELECT t.name, t.slug, COUNT(*) AS n, MAX(CASE WHEN p.updated_at > p.published_at THEN p.updated_at ELSE p.published_at END) AS newest
-            FROM tags t JOIN post_tag pt ON pt.tag_id = t.id JOIN posts p ON p.id = pt.post_id AND p.published = 1
+            FROM tags t JOIN post_tag pt ON pt.tag_id = t.id JOIN posts p ON p.id = pt.post_id AND p.published = 1' . self::translationJoin($locale) . '
             GROUP BY t.id, t.name, t.slug');
         $tags = array_map(static fn (array $r): array => ['name' => (string)$r['name'], 'slug' => (string)$r['slug'], 'count' => (int)$r['n'],
             'lastmod' => (string)$r['newest']], $rows);
@@ -180,6 +279,9 @@ final class Posts
                 'title' => $data['title'],
                 'slug' => $data['slug'],
                 'body' => $data['body'],
+                'excerpt' => $data['excerpt'],
+                'seo_title' => $data['seo_title'],
+                'seo_description' => $data['seo_description'],
                 'status' => $data['status'],
                 'published' => $data['status'] === self::PUBLISHED ? 1 : 0,
                 'published_at' => $data['status'] === self::PUBLISHED ? $now : null,
@@ -202,7 +304,8 @@ final class Posts
             // neither given: the post keeps its status (and its time when scheduled)
             $input += ['status' => $post->status, 'publish_at' => $post->publishAt];
         }
-        $input += ['title' => $post->title, 'slug' => $post->slug, 'body' => $post->body, 'tags' => $post->tagNames()];
+        $input += ['title' => $post->title, 'slug' => $post->slug, 'body' => $post->body, 'tags' => $post->tagNames(),
+            'excerpt' => $post->excerptText, 'seo_title' => $post->seoTitle, 'seo_description' => $post->seoDescription];
         $data = $this->validated($input, $post->id, $post->scheduled() ? $post->publishAt : null);
         $this->db->transaction(function (Database $db) use ($post, $data): void {
             $published = $data['status'] === self::PUBLISHED;
@@ -210,6 +313,9 @@ final class Posts
                 'title' => $data['title'],
                 'slug' => $data['slug'],
                 'body' => $data['body'],
+                'excerpt' => $data['excerpt'],
+                'seo_title' => $data['seo_title'],
+                'seo_description' => $data['seo_description'],
                 'status' => $data['status'],
                 'published' => $published ? 1 : 0,
                 // first publication sets the date; unpublishing keeps it for when the post comes back
@@ -235,6 +341,7 @@ final class Posts
             $db->run('DELETE FROM comments WHERE post_id = ?', [$post->id]);
             $db->run('DELETE FROM post_tag WHERE post_id = ?', [$post->id]);
             $db->run('DELETE FROM post_slugs WHERE post_id = ?', [$post->id]);
+            $db->run('DELETE FROM post_translations WHERE post_id = ?', [$post->id]);
             $db->run('DELETE FROM posts WHERE id = ?', [$post->id]);
             $db->run('DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM post_tag)');
             Settings::touchContent($db, $post->published);
@@ -260,7 +367,7 @@ final class Posts
      * otherwise draft); `publish_at` is needed for scheduled and must lie in the future, unless it is $keep (the time
      * the post is scheduled for already). Times: "2026-12-24T09:30" (the editor), "2026-12-24 09:30:00",
      * "2026-12-24T09:30:00Z", all UTC.
-     * @return array{title: string, slug: string, body: string, tags: list<string>, status: string, publish_at: ?string}
+     * @return array{title: string, slug: string, body: string, tags: list<string>, status: string, publish_at: ?string, excerpt: string, seo_title: string, seo_description: string}
      */
     private function validated(array $input, ?int $id, ?string $keep = null): array
     {
@@ -271,6 +378,9 @@ final class Posts
             'slug' => trim((string)($input['slug'] ?? '')),
             'body' => trim(str_replace("\r\n", "\n", (string)($input['body'] ?? ''))),
             'tags' => $tagText,
+            'excerpt' => trim(str_replace("\r\n", "\n", (string)($input['excerpt'] ?? ''))),
+            'seo_title' => trim((string)($input['seo_title'] ?? '')),
+            'seo_description' => trim(str_replace(["\r\n", "\n"], ' ', (string)($input['seo_description'] ?? ''))),
         ];
         $errors = Validator::check($fields, self::RULES);
         if ($fields['slug'] === '' && !isset($errors['title'])) {
@@ -317,6 +427,9 @@ final class Posts
             'tags' => array_values($names),
             'status' => $status,
             'publish_at' => $publishAt,
+            'excerpt' => $fields['excerpt'],
+            'seo_title' => $fields['seo_title'],
+            'seo_description' => $fields['seo_description'],
         ];
     }
 
@@ -335,22 +448,43 @@ final class Posts
 
     /**
      * Publishes the scheduled posts whose time has come: they become published with publish_at as their
-     * publication date. Called before requests are handled (App), so no cron job or worker is needed; when nothing
-     * is due it costs one indexed MIN() query. Returns how many were published.
+     * publication date, and the feeds and the sitemap are made again (Settings::touchContent(), HttpCache). Called
+     * before requests are handled (App), so no cron job or worker is needed, and by `blog schedule:run`; when nothing
+     * is due it costs one indexed MIN() query. Each post is published by one conditional UPDATE, so two runs at the
+     * same time (several workers, a cron job) publish it once: only the run whose UPDATE changed the row lists it.
+     * @return list<array{id: int, title: string, publish_at: string}> the posts this call published
      */
-    public function publishDue(): int
+    public function publishDue(?string $now = null): array
     {
-        $now = Database::now();
+        $now ??= Database::now();
         $next = $this->db->value('SELECT MIN(publish_at) FROM posts WHERE status = ?', [self::SCHEDULED]);
         if ($next === null || (string)$next > $now) {
-            return 0;
+            return [];
         }
-        $n = $this->db->run("UPDATE posts SET status = 'published', published = 1, published_at = publish_at, publish_at = NULL
-            WHERE status = 'scheduled' AND publish_at <= ?", [$now])->rowCount();
-        if ($n > 0) {
+        $done = [];
+        foreach ($this->db->all("SELECT id, title, publish_at FROM posts WHERE status = 'scheduled' AND publish_at <= ? ORDER BY publish_at, id", [$now]) as $r) {
+            $n = $this->db->run("UPDATE posts SET status = 'published', published = 1, published_at = publish_at, publish_at = NULL
+                WHERE id = ? AND status = 'scheduled' AND publish_at <= ?", [(int)$r['id'], $now])->rowCount();
+            if ($n > 0) {
+                $done[] = ['id' => (int)$r['id'], 'title' => (string)$r['title'], 'publish_at' => (string)$r['publish_at']];
+            }
+        }
+        if ($done) {
             Settings::touchContent($this->db);
         }
-        return $n;
+        return $done;
+    }
+
+    /**
+     * The posts of a calendar: scheduled ones by publish_at and published ones by published_at between $from and $to
+     * (UTC, "Y-m-d H:i:s", $to excluded), in time order.
+     * @return list<Post>
+     */
+    public function calendar(string $from, string $to): array
+    {
+        return $this->hydrate($this->db->all(self::SELECT . " WHERE (p.status = 'scheduled' AND p.publish_at >= ? AND p.publish_at < ?)
+            OR (p.status = 'published' AND p.published_at >= ? AND p.published_at < ?)
+            ORDER BY CASE WHEN p.status = 'scheduled' THEN p.publish_at ELSE p.published_at END, p.id", [$from, $to, $from, $to]));
     }
 
     /** @return array{draft: int, scheduled: int, published: int} */
@@ -567,13 +701,32 @@ final class Posts
      */
     private function hydrate(array $rows): array
     {
-        $posts = array_map(Post::fromRow(...), $rows);
+        $posts = [];
+        foreach ($rows as $row) {
+            $post = Post::fromRow($row);
+            $post->alternates = [Locales::DEFAULT => $post->slug];
+            if (isset($row['tr_title'])) {
+                $post = $post->translated(['locale' => $row['tr_locale'], 'title' => $row['tr_title'], 'slug' => $row['tr_slug'], 'body' => $row['tr_body'],
+                    'excerpt' => $row['tr_excerpt'], 'seo_title' => $row['tr_seo_title'], 'seo_description' => $row['tr_seo_description']]);
+            }
+            $posts[] = $post;
+        }
         if (!$posts) {
             return [];
         }
         $byId = [];
         foreach ($posts as $p) {
             $byId[$p->id] = $p;
+        }
+        try {
+            $marks = implode(', ', array_fill(0, count($byId), '?'));
+            foreach ($this->db->all("SELECT post_id, locale, slug FROM post_translations WHERE post_id IN ($marks) ORDER BY locale", array_keys($byId)) as $r) {
+                if (Locales::valid($r['locale'])) {
+                    $byId[(int)$r['post_id']]->alternates[(string)$r['locale']] = (string)$r['slug'];
+                }
+            }
+        } catch (\PDOException) {
+            // before migration 019: no translations
         }
         $marks = implode(', ', array_fill(0, count($byId), '?'));
         foreach ($this->db->all("SELECT pt.post_id, t.name, t.slug FROM post_tag pt JOIN tags t ON t.id = pt.tag_id

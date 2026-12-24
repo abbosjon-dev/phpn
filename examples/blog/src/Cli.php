@@ -9,7 +9,7 @@ use Phpn\AppKey;
 use Phpn\Http\Request;
 use Phpn\Http\Server;
 
-/** The command line: ./blog serve | migrate | seed | user:create | key:generate | health */
+/** The command line: ./blog serve | migrate | seed | user:create | key:generate | schedule:run | activity:prune | health */
 final class Cli
 {
     private const USAGE = <<<'TXT'
@@ -21,8 +21,13 @@ final class Cli
           migrate:status         list the migrations and when they ran
           seed                   demo content and an admin account (ADMIN_EMAIL, ADMIN_PASSWORD; a password is
                                  generated and printed when ADMIN_PASSWORD is not set)
-          user:create <email> [name]
-                                 create an admin, or set a new password (read from BLOG_PASSWORD or stdin)
+          user:create <email> [name] [--role admin|editor]
+                                 create a user (an admin unless --role editor), or set a new password (read
+                                 from BLOG_PASSWORD or stdin) and, with --role, the role
+          schedule:run           publish the scheduled posts that are due (the feeds and the sitemap follow) and
+                                 prune the activity log; safe to run every minute from cron, and twice at once
+          activity:prune [--days N]
+                                 remove activity log entries older than the retention setting (or N days)
           user:2fa-off <email>   turn off two-factor authentication of an account (lost authenticator and codes)
           2fa:code <secret> [--time T] [--digits N]
                                  the TOTP code of a Base32 secret now (or at Unix time T), to check an authenticator
@@ -54,6 +59,8 @@ final class Cli
                 'migrate:status' => self::status(),
                 'seed' => self::seed(),
                 'user:create' => self::createUser($args),
+                'schedule:run' => self::scheduleRun(),
+                'activity:prune' => self::activityPrune($args),
                 'user:2fa-off' => self::twoFactorOff($args),
                 '2fa:code' => self::totpCode($args),
                 'key:generate' => self::keyGenerate($args),
@@ -155,24 +162,102 @@ final class Cli
             return 0;
         }
         echo "Seeded {$result['posts']} posts and {$result['comments']} comments.\n";
+        if ($result['translations'] > 0) {
+            echo "Translations: {$result['translations']} (" . implode(', ', Locales::others()) . ").\n";
+        }
         echo "Admin: {$result['email']}" . ($result['generated'] ? " / password: {$result['password']} (generated: write it down)" : '') . "\n";
         return 0;
     }
 
+    /** the arguments that are not options (--name value, --name=value, --flag) */
+    private static function positional(array $args, array $withValue): array
+    {
+        $out = [];
+        for ($i = 0; $i < count($args); $i++) {
+            if (str_starts_with($args[$i], '--')) {
+                if (in_array(substr($args[$i], 2), $withValue, true)) {
+                    $i++; // its value
+                }
+                continue;
+            }
+            $out[] = $args[$i];
+        }
+        return $out;
+    }
+
     private static function createUser(array $args): int
     {
+        $role = self::option($args, 'role');
+        $args = self::positional($args, ['role']);
         $email = $args[0] ?? '';
         if ($email === '' || str_starts_with($email, '-')) {
             return self::help(1, "user:create needs an e-mail address\n\n");
+        }
+        if ($role !== null && !in_array($role, Users::ROLES, true)) {
+            return self::help(1, "user:create: --role is admin or editor\n\n");
         }
         $password = getenv('BLOG_PASSWORD');
         if ($password === false || $password === '') {
             fwrite(STDERR, 'Password: ');
             $password = trim((string)fgets(STDIN));
         }
-        $users = new Users(new Database(Config::fromEnv()->databaseUrl));
-        $id = $users->save($email, $args[1] ?? 'Admin', $password);
-        echo "User #$id ($email) saved.\n";
+        $db = new Database(Config::fromEnv()->databaseUrl);
+        $users = new Users($db);
+        $existing = $users->findByEmail($email);
+        $id = $users->save($email, $args[1] ?? 'Admin', $password, $role);
+        $user = $users->find($id);
+        $log = new ActivityLog($db);
+        if ($existing === null) {
+            $log->system('cli', 'user.created', 'user', $id, (string)$user['email'], ['role' => $user['role']]);
+        } else {
+            $log->system('cli', 'user.updated', 'user', $id, (string)$user['email'], ['password' => true]);
+            if ($existing['role'] !== $user['role']) {
+                $log->system('cli', 'user.role_changed', 'user', $id, (string)$user['email'], ['from' => $existing['role'], 'to' => $user['role']]);
+            }
+        }
+        echo "User #$id ($email, {$user['role']}) saved.\n";
+        return 0;
+    }
+
+    /**
+     * Publishes the scheduled posts that are due (each logged, the feed and sitemap caches dropped) and prunes the
+     * activity log. Running it twice, or at the same time as a server that does the same before requests, publishes
+     * each post once.
+     */
+    private static function scheduleRun(): int
+    {
+        $db = new Database(Config::fromEnv()->databaseUrl);
+        $log = new ActivityLog($db);
+        $published = (new Posts($db))->publishDue();
+        foreach ($published as $p) {
+            $log->system('scheduler', 'post.published', 'post', $p['id'], $p['title'], ['scheduled_for' => Post::iso($p['publish_at'])]);
+            echo "Published #{$p['id']}: {$p['title']} (scheduled for " . Post::iso($p['publish_at']) . ")\n";
+        }
+        $days = ActivityLog::retention(new Settings($db));
+        $pruned = $log->prune($days);
+        if ($pruned > 0) {
+            $log->system('scheduler', 'activity.pruned', null, null, "$pruned entries older than $days days", ['removed' => $pruned, 'days' => $days]);
+        }
+        echo 'Scheduled posts published: ' . count($published) . "; activity log entries pruned: $pruned.\n";
+        return 0;
+    }
+
+    private static function activityPrune(array $args): int
+    {
+        $db = new Database(Config::fromEnv()->databaseUrl);
+        $given = self::option($args, 'days');
+        if ($given !== null && !ctype_digit($given)) {
+            return self::help(1, "activity:prune: --days takes a number of days\n\n");
+        }
+        $days = $given !== null ? (int)$given : ActivityLog::retention(new Settings($db));
+        if ($days === 0) {
+            echo "Retention is 0 (keep everything): nothing pruned.\n";
+            return 0;
+        }
+        $log = new ActivityLog($db);
+        $n = $log->prune($days);
+        $log->system('cli', 'activity.pruned', null, null, "$n entries older than $days days", ['removed' => $n, 'days' => $days]);
+        echo "Pruned $n activity log entries older than $days days.\n";
         return 0;
     }
 

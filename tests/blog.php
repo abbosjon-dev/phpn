@@ -111,15 +111,16 @@ check('blog help', $code === 0 && has($out, 'serve', 'migrate', 'seed', 'user:cr
 check('unknown command: exit 1', $code === 1 && has($out, 'Unknown command'));
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate', $code === 0 && has($out, '001_create_users', '005_posts_full_text_search', '006_create_uploads', '007_create_drafts', '008_two_factor_auth',
-    '009_encrypt_totp_secrets', '010_upload_variants', '011_comment_moderation', '012_author_profiles', '013_post_slug_history', '014_post_status_and_schedule', '015_post_cover_image', '016_post_views', '017_post_gallery', '018_moderation_and_notifications')
+    '009_encrypt_totp_secrets', '010_upload_variants', '011_comment_moderation', '012_author_profiles', '013_post_slug_history', '014_post_status_and_schedule', '015_post_cover_image', '016_post_views', '017_post_gallery', '018_moderation_and_notifications',
+    '019_translations_roles_activity_log')
     && !str_contains($out, 'warning'), $out);
 $fts = str_contains($out, 'FTS5');
 [$code, $out] = blog($bin, $env, 'migrate');
 check('migrate again: nothing to do', $code === 0 && has($out, 'Nothing to migrate'), $out);
 [$code, $out] = blog($bin, $env, 'migrate:status');
-check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 18, $out);
+check('migrate:status', $code === 0 && !str_contains($out, 'pending') && substr_count($out, "\n") === 19, $out);
 [$code, $out] = blog($bin, $env, 'seed');
-check('seed', $code === 0 && has($out, 'Seeded 13 posts', $adminEmail) && !str_contains($out, $adminPassword), $out);
+check('seed (with the Uzbek translations of three posts)', $code === 0 && has($out, 'Seeded 13 posts', 'Translations: 3 (uz).', $adminEmail) && !str_contains($out, $adminPassword), $out);
 [$code, $out] = blog($bin, $env, 'seed');
 check('seed again: nothing seeded', $code === 0 && has($out, 'already has posts'), $out);
 [$code, $out] = blog($bin, $env + ['BLOG_PASSWORD' => 'short'], 'user:create', 'x@example.com');
@@ -1413,6 +1414,7 @@ const SITEMAP_XSD = <<<'XSD'
   <xsd:element name="urlset"><xsd:complexType><xsd:sequence>
     <xsd:element name="url" minOccurs="0" maxOccurs="50000"><xsd:complexType><xsd:sequence>
       <xsd:element name="loc" type="loc"/><xsd:element name="lastmod" type="lastmod" minOccurs="0"/>
+      <xsd:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
     </xsd:sequence></xsd:complexType></xsd:element>
   </xsd:sequence></xsd:complexType></xsd:element>
   <xsd:element name="sitemapindex"><xsd:complexType><xsd:sequence>
@@ -1454,16 +1456,17 @@ check('robots.txt: disallows /admin, names the sitemap (absolute URL)', $r['stat
 
 $published = (int)$pdoT->query('SELECT COUNT(*) FROM posts WHERE published = 1')->fetchColumn();
 $tagCount = (int)$pdoT->query('SELECT COUNT(DISTINCT pt.tag_id) FROM post_tag pt JOIN posts p ON p.id = pt.post_id AND p.published = 1')->fetchColumn();
+$translatedCount = (int)$pdoT->query('SELECT COUNT(*) FROM post_translations tr JOIN posts p ON p.id = tr.post_id AND p.published = 1')->fetchColumn();
 $r = http('GET', '/sitemap.xml', null, [], false);
 [$sdoc, $locs] = sitemap_doc($r['body']);
 $lastmods = array_filter($locs, static fn (string $l): bool => preg_match($w3c, $l) === 1);
-check('sitemap.xml: valid sitemaps.org 0.9 XML (DOMDocument + schema): home, /tags, every tag, the author, every published post, each with <lastmod>',
+check('sitemap.xml: valid sitemaps.org 0.9 XML (DOMDocument + schema): home and /tags in both languages, every tag, the author, every published post and translation, each with <lastmod>',
     $r['status'] === 200 && str_starts_with(header_of($r, 'content-type'), 'application/xml') && $sdoc instanceof DOMDocument
-    && $sdoc->documentElement->localName === 'urlset' && count($locs) === 2 + $tagCount + 1 + $published && count($lastmods) === count($locs)
+    && $sdoc->documentElement->localName === 'urlset' && count($locs) === 4 + $tagCount + 1 + $published + $translatedCount && $translatedCount === 3 && count($lastmods) === count($locs)
     && isset($locs["$base/"], $locs["$base/tags"], $locs["$base/tags/security"], $locs["$base/authors/admin"], $locs["$base/posts/writing-posts-in-markdown"])
     && !isset($locs["$base/posts/ideas-for-the-next-posts"]) && !preg_grep('~^http://[^/]+/(admin|search|login)~', array_keys($locs)),
-    is_string($sdoc) ? $sdoc : json_encode([count($locs), $tagCount, $published]));
-$postMods = array_filter($locs, static fn (string $l): bool => str_contains($l, '/posts/'), ARRAY_FILTER_USE_KEY);
+    is_string($sdoc) ? $sdoc : json_encode([count($locs), $tagCount, $published, $translatedCount]));
+$postMods = array_filter($locs, static fn (string $l): bool => str_starts_with($l, "$base/posts/"), ARRAY_FILTER_USE_KEY); // the default language's
 check('sitemap.xml: <lastmod> is the post\'s last change; the home page\'s the newest post\'s; the author\'s the profile\'s when newer', ($locs["$base/posts/hello-world"] ?? '') === '2020-01-01T00:00:00Z'
     && ($locs["$base/"] ?? '') === max($postMods) && ($locs["$base/authors/admin"] ?? '') > max($postMods), json_encode(array_slice($locs, 0, 5)));
 $lm = header_of($r, 'last-modified');
@@ -1710,7 +1713,7 @@ foreach (array_keys($parts) as $n => $loc) {
     $partsOk[] = $pd instanceof DOMDocument && $pd->documentElement->localName === 'urlset' && count($pl) === ($n === 0 ? 50000 : count($pl)) && max($pl) === $parts[$loc];
     $total += count($pl);
 }
-$expected = 2 + (int)$pdoT->query('SELECT COUNT(DISTINCT pt.tag_id) FROM post_tag pt JOIN posts p ON p.id = pt.post_id AND p.published = 1')->fetchColumn()
+$expected = 4 + $translatedCount + (int)$pdoT->query('SELECT COUNT(DISTINCT pt.tag_id) FROM post_tag pt JOIN posts p ON p.id = pt.post_id AND p.published = 1')->fetchColumn()
     + (int)$pdoT->query('SELECT COUNT(DISTINCT user_id) FROM posts WHERE published = 1 AND user_id IS NOT NULL')->fetchColumn()
     + (int)$pdoT->query('SELECT COUNT(*) FROM posts WHERE published = 1')->fetchColumn();
 check('more than 50,000 addresses: /sitemap.xml is a valid <sitemapindex> of /sitemap-1.xml and -2.xml (valid, 50,000 + the rest, <lastmod> the newest of each)',
@@ -2272,6 +2275,293 @@ check('bulk actions in Uzbek', has(http('GET', '/admin?lang=uz')['body'], 'Tanla
 $logout();
 $jar = [];
 
+// ---- translations: /uz/... pages, hreflang, the language switcher, per-language feeds, sitemap and search; the editor's tabs
+$jar = [];
+$trRows = $pdoT->query("SELECT p.id, p.slug AS en, tr.slug AS uz, tr.title FROM post_translations tr JOIN posts p ON p.id = tr.post_id WHERE tr.locale = 'uz' AND p.published = 1 ORDER BY p.id")->fetchAll(PDO::FETCH_ASSOC);
+$tr0 = $trRows[0] ?? ['id' => 0, 'en' => '-', 'uz' => '-', 'title' => '-'];
+check('seeded translations: three published posts have an Uzbek version', count($trRows) === 3, json_encode($trRows));
+$r = http('GET', '/uz', null, [], false);
+preg_match_all('~<article class="card[^"]*"[^>]*>~', $r['body'], $cards);
+check('/uz: the Uzbek home page (html lang, Uzbek UI), only the translated posts, linked under /uz/posts/', $r['status'] === 200
+    && has($r['body'], '<html lang="uz">', 'href="/uz/posts/' . $tr0['uz'] . '"', htmlspecialchars($tr0['title'], ENT_QUOTES))
+    && count($cards[0]) === 3 && !str_contains($r['body'], 'href="/posts/' . $tr0['en'] . '"'), substr($r['body'], 0, 400));
+check('/uz: hreflang alternates of the home page (en, uz, x-default) and og:locale uz_UZ', has($r['body'], "<link rel=\"alternate\" hreflang=\"en\" href=\"$base/\">",
+    "<link rel=\"alternate\" hreflang=\"uz\" href=\"$base/uz\">", "<link rel=\"alternate\" hreflang=\"x-default\" href=\"$base/\">", '<meta property="og:locale" content="uz_UZ">'));
+$r = http('GET', '/uz/?page=1', null, [], false);
+check('/uz/ -> 301 /uz (one address per page)', $r['status'] === 301 && header_of($r, 'location') === '/uz?page=1', json_encode($r['headers']));
+$r = http('GET', '/uz/posts/' . $tr0['uz'], null, [], false);
+$ldUz = preg_match('~<script type="application/ld\+json">(.*?)</script>~s', $r['body'], $m) ? json_decode($m[1], true) : [];
+check('Uzbek post page: lang="uz", the translated title, canonical /uz/..., hreflang en + uz + x-default, the switcher to English',
+    $r['status'] === 200 && has($r['body'], '<html lang="uz">', '<article class="post" lang="uz">', "<link rel=\"canonical\" href=\"$base/uz/posts/{$tr0['uz']}\">",
+        "<link rel=\"alternate\" hreflang=\"en\" href=\"$base/posts/{$tr0['en']}\">", "<link rel=\"alternate\" hreflang=\"uz\" href=\"$base/uz/posts/{$tr0['uz']}\">",
+        "<link rel=\"alternate\" hreflang=\"x-default\" href=\"$base/posts/{$tr0['en']}\">", '<nav class="post-languages" aria-label="Maqolaning tillari">',
+        "<a href=\"/posts/{$tr0['en']}\" hreflang=\"en\" lang=\"en\" rel=\"alternate\">Inglizcha</a>", '<span class="current" aria-current="true" lang="uz">O‘zbekcha</span>')
+    && ($ldUz['inLanguage'] ?? '') === 'uz' && ($ldUz['translationOfWork']['@id'] ?? '') === "$base/posts/{$tr0['en']}", substr($r['body'], 0, 600));
+$r = http('GET', '/posts/' . $tr0['en'], null, [], false);
+$ldEn = preg_match('~<script type="application/ld\+json">(.*?)</script>~s', $r['body'], $m) ? json_decode($m[1], true) : [];
+check('English post page: hreflang to the Uzbek version, the switcher, workTranslation in JSON-LD', has($r['body'], "<link rel=\"alternate\" hreflang=\"uz\" href=\"$base/uz/posts/{$tr0['uz']}\">",
+    "<a href=\"/uz/posts/{$tr0['uz']}\" hreflang=\"uz\" lang=\"uz\" rel=\"alternate\">Uzbek</a>") && ($ldEn['inLanguage'] ?? '') === 'en'
+    && ($ldEn['workTranslation'][0]['@id'] ?? '') === "$base/uz/posts/{$tr0['uz']}", json_encode($ldEn));
+$untranslated = (string)$pdoT->query("SELECT slug FROM posts p WHERE published = 1 AND NOT EXISTS (SELECT 1 FROM post_translations tr WHERE tr.post_id = p.id) ORDER BY id LIMIT 1")->fetchColumn();
+$r = http('GET', "/posts/$untranslated", null, [], false);
+check('a post without a translation: no hreflang alternates, no switcher', $r['status'] === 200 && !str_contains($r['body'], '<link rel="alternate" hreflang=') && !str_contains($r['body'], 'post-languages'));
+$r = http('GET', '/uz/posts/' . $tr0['en'], null, [], false);
+check('/uz/posts/<English slug> -> 301 to the Uzbek slug', $r['status'] === 301 && header_of($r, 'location') === '/uz/posts/' . $tr0['uz']);
+check('/uz/posts/<untranslated> -> 404; /uz/admin, /uz/login, /uz/api/health -> 404', http('GET', "/uz/posts/$untranslated", null, [], false)['status'] === 404
+    && http('GET', '/uz/admin', null, [], false)['status'] === 404 && http('GET', '/uz/login', null, [], false)['status'] === 404
+    && http('GET', '/uz/api/health', null, [], false)['status'] === 404);
+$r = http('GET', '/uz/feed.xml', null, [], false);
+$rss = xml_doc($r['body']);
+$items = $rss instanceof DOMDocument ? $rss->getElementsByTagName('item') : null;
+check('/uz/feed.xml: RSS in Uzbek (language uz), only the translations, links under /uz/posts/, self link', $r['status'] === 200 && $items !== null && $items->length === 3
+    && $rss->getElementsByTagName('language')->item(0)?->textContent === 'uz' && has($r['body'], "<link>$base/uz/posts/{$tr0['uz']}</link>", "href=\"$base/uz/feed.xml\"")
+    && !str_contains($r['body'], "/posts/{$tr0['en']}<"), substr($r['body'], 0, 500));
+$r = http('GET', '/uz/atom.xml', null, [], false);
+$atom = xml_doc($r['body']);
+check('/uz/atom.xml: Atom (xml:lang uz), 3 entries, each linking to the English version (hreflang="en")', $r['status'] === 200 && $atom instanceof DOMDocument
+    && $atom->documentElement->getAttribute('xml:lang') === 'uz' && $atom->getElementsByTagName('entry')->length === 3
+    && has($r['body'], "href=\"$base/uz/posts/{$tr0['uz']}\"", "hreflang=\"en\" href=\"$base/posts/{$tr0['en']}\""), substr($r['body'], 0, 500));
+check('/atom.xml: translated entries link to their Uzbek version', has(http('GET', '/atom.xml', null, [], false)['body'], "hreflang=\"uz\" href=\"$base/uz/posts/{$tr0['uz']}\""));
+[$sdoc] = sitemap_doc(http('GET', '/sitemap.xml', null, [], false)['body']);
+$alts = [];
+if ($sdoc instanceof DOMDocument) {
+    foreach ($sdoc->getElementsByTagNameNS('http://www.sitemaps.org/schemas/sitemap/0.9', 'url') as $u) {
+        $loc = $u->getElementsByTagName('loc')->item(0)->textContent;
+        foreach ($u->getElementsByTagNameNS('http://www.w3.org/1999/xhtml', 'link') as $l) {
+            $alts[$loc][$l->getAttribute('hreflang')] = $l->getAttribute('href');
+        }
+    }
+}
+$want = ['en' => "$base/posts/{$tr0['en']}", 'uz' => "$base/uz/posts/{$tr0['uz']}", 'x-default' => "$base/posts/{$tr0['en']}"];
+check('sitemap.xml: both versions of a translated post, each with xhtml:link alternates (en, uz, x-default); untranslated posts without',
+    $sdoc instanceof DOMDocument && ($alts["$base/posts/{$tr0['en']}"] ?? []) === $want && ($alts["$base/uz/posts/{$tr0['uz']}"] ?? []) === $want
+    && !isset($alts["$base/posts/$untranslated"]) && ($alts["$base/uz"]['x-default'] ?? '') === "$base/", is_string($sdoc) ? $sdoc : json_encode(array_slice($alts, 0, 3)));
+$r = http('GET', '/uz/search?q=fayl', null, [], false);
+check('/uz/search: searches the Uzbek texts (marked), says which language', $r['status'] === 200 && has($r['body'], 'action="/uz/search"', 'O‘zbekcha tilidagi maqolalar orasidan qidirilmoqda.',
+    '<mark>fayl</mark>', 'href="/uz/posts/' . $tr0['uz'] . '"'));
+check('... and only them: /search finds no Uzbek word, /uz/search no English one', str_contains(http('GET', '/search?q=fayl', null, [], false)['body'], 'Nothing found for “fayl”.')
+    && !str_contains(http('GET', '/uz/search?q=dependencies', null, [], false)['body'], '<article class="card result">'));
+$r = http('GET', '/uz/tags', null, [], false);
+check('/uz/tags: tags of the translated posts, linking to /uz/tags/...', $r['status'] === 200 && has($r['body'], 'href="/uz/tags/phpn"') && !str_contains($r['body'], 'href="/uz/tags/api"'));
+$r = http('GET', '/uz/tags/phpn', null, [], false);
+check('/uz/tags/phpn: the Uzbek posts of the tag', $r['status'] === 200 && has($r['body'], 'href="/uz/posts/' . $tr0['uz'] . '"'));
+$r = http('GET', '/', null, [], false);
+check('header language switcher on an English page: UZ links to /uz', has($r['body'], 'href="/uz" hreflang="uz"'));
+
+// the editor: a tab per language, validation, states (missing / current / outdated), confirming, removing
+$login();
+$token = csrf(http('GET', '/admin')['body']);
+$r = http('POST', '/admin/posts', ['_token' => $token, 'title' => 'Bilingual test post', 'slug' => 'bilingual-test-post', 'tags' => 'bilingualxyz',
+    'body' => 'The English text about wombats.', 'status' => 'published', 'excerpt' => 'A short English summary.', 'seo_title' => 'Bilingual SEO title']);
+$biId = (int)$pdoT->query("SELECT id FROM posts WHERE slug = 'bilingual-test-post'")->fetchColumn();
+$edit = "/admin/posts/$biId/edit";
+$r = http('GET', $edit);
+check('editor: language tabs (WAI-ARIA tablist, hidden until JS), the Uzbek panel "Translation missing", its fields', $r['status'] === 200 && has($r['body'],
+    'role="tablist" aria-label="Languages" data-tabs hidden', 'role="tab" id="tab-uz-label" aria-controls="tab-uz"', 'id="tab-uz" role="tabpanel"',
+    '<span class="badge tr-missing">Translation missing</span>', 'name="tr_uz_title"', 'name="tr_uz_slug"', 'name="tr_uz_body"', 'name="excerpt"', 'name="seo_title"', 'name="tr_uz_seo_description"'));
+check('admin list: the translations column (UZ missing)', has(http('GET', '/admin')['body'], "<a class=\"badge tr-missing\" href=\"/admin/posts/$biId/edit#tab-uz\""));
+$base2 = ['_token' => $token, 'title' => 'Bilingual test post', 'slug' => 'bilingual-test-post', 'tags' => 'bilingualxyz', 'body' => 'The English text about wombats.',
+    'status' => 'published', 'excerpt' => 'A short English summary.', 'seo_title' => 'Bilingual SEO title'];
+$r = http('POST', "/admin/posts/$biId", $base2 + ['tr_uz_title' => 'Ikki tilli maqola', 'tr_uz_body' => '']);
+check('a translation with a title but no text -> 422, the Uzbek tab open with the error', $r['status'] === 422
+    && has($r['body'], 'aria-describedby="err-tr_uz_body"', 'aria-selected="true"') && (int)$pdoT->query("SELECT COUNT(*) FROM post_translations WHERE post_id = $biId")->fetchColumn() === 0);
+$r = http('POST', "/admin/posts/$biId", $base2 + ['tr_uz_title' => 'Ikki tilli maqola', 'tr_uz_slug' => $tr0['uz'], 'tr_uz_body' => 'Vombatlar haqida o‘zbekcha matn.']);
+check('a translation slug taken by another Uzbek post -> 422', $r['status'] === 422 && has($r['body'], 'err-tr_uz_slug'));
+$r = http('POST', "/admin/posts/$biId", $base2 + ['tr_uz_title' => 'Ikki tilli maqola', 'tr_uz_slug' => '', 'tr_uz_body' => 'Vombatlar haqida o‘zbekcha matn.',
+    'tr_uz_excerpt' => 'O‘zbekcha qisqacha mazmun.', 'tr_uz_seo_title' => 'Ikki tilli SEO']);
+$trRow = $pdoT->query("SELECT * FROM post_translations WHERE post_id = $biId AND locale = 'uz'")->fetch(PDO::FETCH_ASSOC) ?: [];
+check('saving the translation: a slug from the title, the source hash of the original', $r['status'] === 303 && ($trRow['slug'] ?? '') === 'ikki-tilli-maqola'
+    && strlen($trRow['source_hash'] ?? '') === 64 && ($trRow['excerpt'] ?? '') === 'O‘zbekcha qisqacha mazmun.', json_encode($trRow));
+$r = http('GET', '/uz/posts/ikki-tilli-maqola', null, [], false);
+check('the new translation is online: SEO title and excerpt as the description, hreflang both ways', $r['status'] === 200
+    && has($r['body'], '<title>Ikki tilli SEO · Test blog</title>', '<meta name="description" content="O‘zbekcha qisqacha mazmun.">', 'Vombatlar haqida o‘zbekcha matn.')
+    && has(http('GET', '/posts/bilingual-test-post', null, [], false)['body'], "hreflang=\"uz\" href=\"$base/uz/posts/ikki-tilli-maqola\"", '<title>Bilingual SEO title · Test blog</title>'));
+$r = http('GET', $edit);
+check('editor: "Translated" once saved; admin list: UZ current', has($r['body'], '<span class="badge tr-current">Translated</span>', 'value="Ikki tilli maqola"')
+    && has(http('GET', '/admin')['body'], "<a class=\"badge tr-current\" href=\"/admin/posts/$biId/edit#tab-uz\""));
+$r = http('POST', "/admin/posts/$biId", ['body' => 'The English text about wombats, now longer.'] + $base2
+    + ['tr_uz_title' => 'Ikki tilli maqola', 'tr_uz_slug' => 'ikki-tilli-maqola', 'tr_uz_body' => 'Vombatlar haqida o‘zbekcha matn.', 'tr_uz_excerpt' => 'O‘zbekcha qisqacha mazmun.', 'tr_uz_seo_title' => 'Ikki tilli SEO']);
+$r = http('GET', $edit);
+check('changing the original makes the translation "outdated" (editor and list), with a button to confirm it', has($r['body'], '<span class="badge tr-outdated">Translation outdated</span>',
+    "formaction=\"/admin/posts/$biId/translations/uz/confirm\"") && has(http('GET', '/admin')['body'], "<a class=\"badge tr-outdated\" href=\"/admin/posts/$biId/edit#tab-uz\""));
+check('confirming without the CSRF token -> 419', http('POST', "/admin/posts/$biId/translations/uz/confirm", [])['status'] === 419);
+$r = http('POST', "/admin/posts/$biId/translations/uz/confirm", ['_token' => $token]);
+check('"Mark as up to date": current again', $r['status'] === 303 && header_of($r, 'location') === "/admin/posts/$biId/edit#tab-uz"
+    && has(http('GET', $edit)['body'], '<span class="badge tr-current">Translated</span>', 'The Uzbek translation is marked as up to date.'));
+check('confirming an unknown language or a missing translation -> 404', http('POST', "/admin/posts/$biId/translations/fr/confirm", ['_token' => $token])['status'] === 404
+    && http('POST', "/admin/posts/$tr0[id]/translations/uz/confirm", ['_token' => $token])['status'] === 303
+    && http('POST', "/admin/posts/$biId/translations/en/confirm", ['_token' => $token])['status'] === 404);
+$r = http('POST', "/admin/posts/$biId", ['body' => 'The English text about wombats, now longer.'] + $base2 + ['tr_uz_title' => '', 'tr_uz_slug' => '', 'tr_uz_body' => '']);
+check('emptying every field of a language removes the translation', $r['status'] === 303 && (int)$pdoT->query("SELECT COUNT(*) FROM post_translations WHERE post_id = $biId")->fetchColumn() === 0
+    && http('GET', '/uz/posts/ikki-tilli-maqola', null, [], false)['status'] === 404);
+$acts = $pdoT->query("SELECT action FROM activity_log WHERE subject_type = 'post' AND subject_id = $biId ORDER BY id")->fetchAll(PDO::FETCH_COLUMN);
+check('activity log of the post: created, published, translation saved, edited, translation confirmed, translation removed',
+    $acts === ['post.created', 'post.published', 'post.translation_saved', 'post.updated', 'post.translation_saved', 'post.translation_deleted'], json_encode($acts));
+check('editor in Uzbek: the tab strings come from lang/uz.json', has(http('GET', "$edit?lang=uz")['body'], 'aria-label="Tillar"', 'Tarjima yo‘q') && http('GET', '/?lang=en')['status'] === 200);
+http('POST', "/admin/posts/$biId/delete", ['_token' => $token]);
+
+// ---- the publishing calendar: month and week views, drag and drop (JSON + CSRF), the keyboard-free form, the site time zone
+$future = gmdate('Y-m-d', time() + 3 * 86400);
+$r = http('POST', '/admin/posts', ['_token' => $token, 'title' => 'Calendar test post', 'slug' => 'calendar-test-post', 'tags' => '', 'body' => 'Scheduled.',
+    'status' => 'scheduled', 'publish_at' => "{$future}T10:30"]);
+$calId = (int)$pdoT->query("SELECT id FROM posts WHERE slug = 'calendar-test-post'")->fetchColumn();
+$pubAt = static fn (): string => (string)$pdoT->query("SELECT publish_at FROM posts WHERE id = $calId")->fetchColumn();
+check('a scheduled post for the calendar', $calId > 0 && $pubAt() === "$future 10:30:00", $pubAt());
+$r = http('GET', "/admin/calendar?date=$future");
+check('calendar (month): the grid with weekdays, the scheduled post draggable on its day, its reschedule form, the zone', $r['status'] === 200
+    && has($r['body'], '<table class="calendar month" id="calendar"', 'data-csrf="' . $token . '"', '<th scope="col">Mon</th>', "<td class=\"day",
+        "data-date=\"$future\"", "draggable=\"true\" data-post=\"$calId\" data-time=\"10:30\" tabindex=\"0\"", 'action="/admin/calendar/reschedule"',
+        "name=\"date\" value=\"$future\"", 'Times in UTC', 'role="status" aria-live="polite"')
+    && preg_match('~data-date="' . $future . '">.*?Calendar test post~s', $r['body']) === 1, substr($r['body'], 0, 300));
+$r = http('GET', "/admin/calendar?view=week&date=$future");
+preg_match_all('~<td class="day[^"]*" data-date="~', $r['body'], $tds);
+check('calendar (week): seven days with the post; published posts are not draggable', $r['status'] === 200 && count($tds[0]) === 7 && has($r['body'], '<table class="calendar week"', "data-post=\"$calId\""));
+check('calendar: a bad view or date falls back; the admin links to it', http('GET', '/admin/calendar?view=year&date=x')['status'] === 200
+    && has(http('GET', '/admin')['body'], 'href="/admin/calendar"'));
+$moveTo = gmdate('Y-m-d', time() + 5 * 86400);
+$json = ['Accept' => 'application/json'];
+$r = http('POST', '/admin/calendar/reschedule', ['post' => (string)$calId, 'date' => $moveTo], $json);
+check('drag and drop without the CSRF token -> 419, nothing moved', $r['status'] === 419 && $pubAt() === "$future 10:30:00");
+$r = http('POST', '/admin/calendar/reschedule', ['post' => (string)$calId, 'date' => $moveTo], $json + ['X-CSRF-Token' => $token]);
+$j = json_decode($r['body'], true);
+check('drag and drop (X-CSRF-Token, JSON): moved to the new day, the time of day kept', $r['status'] === 200 && ($j['date'] ?? '') === $moveTo && ($j['time'] ?? '') === '10:30'
+    && ($j['publish_at'] ?? '') === "{$moveTo}T10:30:00Z" && str_contains($j['message'] ?? '', 'now goes live on') && $pubAt() === "$moveTo 10:30:00", $r['body']);
+$r = http('POST', '/admin/calendar/reschedule', ['post' => (string)$calId, 'date' => gmdate('Y-m-d', time() - 86400)], $json + ['X-CSRF-Token' => $token]);
+check('to a past day -> 422 JSON error', $r['status'] === 422 && (json_decode($r['body'], true)['error'] ?? '') === 'The publication time must be in the future.' && $pubAt() === "$moveTo 10:30:00", $r['body']);
+$r = http('POST', '/admin/calendar/reschedule', ['post' => (string)$calId, 'date' => '2031-02-30'], $json + ['X-CSRF-Token' => $token]);
+check('an impossible date -> 422', $r['status'] === 422);
+$r = http('POST', '/admin/calendar/reschedule', ['post' => (string)$tr0['id'], 'date' => $moveTo], $json + ['X-CSRF-Token' => $token]);
+check('a published post cannot be moved -> 422', $r['status'] === 422 && str_contains($r['body'], 'Only scheduled posts can be moved.'));
+check('an unknown post -> 404', http('POST', '/admin/calendar/reschedule', ['post' => '999999', 'date' => $moveTo], $json + ['X-CSRF-Token' => $token])['status'] === 404);
+$r = http('POST', '/admin/calendar/reschedule', ['_token' => $token, 'post' => (string)$calId, 'date' => $future, 'time' => '08:15', 'view' => 'week', 'back' => $moveTo]);
+check('without JavaScript: the reschedule form (date and time) -> 303 back to the view, flash', $r['status'] === 303 && header_of($r, 'location') === "/admin/calendar?view=week&date=$moveTo"
+    && $pubAt() === "$future 08:15:00" && str_contains(http('GET', header_of($r, 'location'))['body'], '“Calendar test post” now goes live on'));
+$moves = (int)$pdoT->query("SELECT COUNT(*) FROM activity_log WHERE action = 'post.rescheduled' AND subject_id = $calId")->fetchColumn();
+check('activity log: each move is post.rescheduled (from / to)', $moves === 2);
+// the site's time zone: the editor, the calendar and the activity log use it
+$r = http('POST', '/admin/settings', ['_token' => $token, 'timezone' => 'Mars/Olympus', 'retention' => '30']);
+check('settings: an unknown time zone -> 422', $r['status'] === 422 && has($r['body'], 'Choose a time zone of the list.'));
+$r = http('POST', '/admin/settings', ['_token' => $token, 'timezone' => 'Asia/Tashkent', 'retention' => 'x']);
+check('settings: a bad retention -> 422', $r['status'] === 422 && has($r['body'], 'Enter a number of days from 0 to 3650.'));
+$etagBefore = header_of(http('GET', '/feed.xml', null, [], false), 'etag');
+$r = http('POST', '/admin/settings', ['_token' => $token, 'timezone' => 'Asia/Tashkent', 'retention' => '30']);
+check('settings: Asia/Tashkent and 30 days saved, logged with the changes', $r['status'] === 303 && has(http('GET', '/admin/settings')['body'], '<option selected>Asia/Tashkent</option>', 'value="30"', 'Settings saved.')
+    && str_contains((string)$pdoT->query("SELECT details FROM activity_log WHERE action = 'settings.updated' ORDER BY id DESC LIMIT 1")->fetchColumn(), '"to":"Asia/Tashkent"'));
+$r = http('GET', "/admin/calendar?date=$future");
+check('calendar in Asia/Tashkent: the post at 13:15 local (08:15 UTC)', has($r['body'], 'Times in Asia/Tashkent (UTC+05:00)', "data-post=\"$calId\" data-time=\"13:15\""));
+$r = http('GET', "/admin/posts/$calId/edit");
+check('editor in Asia/Tashkent: publish time shown in local time with the zone', has($r['body'], "value=\"{$future}T13:15\"", 'Publish at (+05)'));
+$r = http('POST', '/admin/calendar/reschedule', ['_token' => $token, 'post' => (string)$calId, 'date' => $moveTo, 'time' => '09:00']);
+check('rescheduling in local time: 09:00 Tashkent is 04:00 UTC', $pubAt() === "$moveTo 04:00:00", $pubAt());
+$r = http('POST', "/admin/posts/$calId", ['_token' => $token, 'title' => 'Calendar test post', 'slug' => 'calendar-test-post', 'tags' => '', 'body' => 'Scheduled.',
+    'status' => 'scheduled', 'publish_at' => "{$future}T20:00"]);
+check('the editor takes local time too: 20:00 Tashkent is 15:00 UTC', $r['status'] === 303 && $pubAt() === "$future 15:00:00", $pubAt());
+
+// ---- blog schedule:run: publishes the due posts once, the feeds and the sitemap follow
+$pdoT->exec("UPDATE posts SET publish_at = '" . gmdate('Y-m-d H:i:s', time() - 60) . "' WHERE id = $calId");
+[$code, $out] = blog($bin, $env, 'schedule:run');
+check('schedule:run publishes the due post', $code === 0 && has($out, "Published #$calId: Calendar test post", 'Scheduled posts published: 1;')
+    && (int)$pdoT->query("SELECT published FROM posts WHERE id = $calId")->fetchColumn() === 1, $out);
+[$code, $out] = blog($bin, $env, 'schedule:run');
+check('schedule:run again: nothing to do (idempotent)', $code === 0 && has($out, 'Scheduled posts published: 0;'), $out);
+$r = http('GET', '/feed.xml', null, [], false);
+check('the feed was made again (new ETag) and has the post; so has the sitemap', header_of($r, 'etag') !== $etagBefore && str_contains($r['body'], '/posts/calendar-test-post<')
+    && str_contains(http('GET', '/sitemap.xml', null, [], false)['body'], '/posts/calendar-test-post<'));
+check('activity log: published by the scheduler, once', (int)$pdoT->query("SELECT COUNT(*) FROM activity_log WHERE action = 'post.published' AND actor = 'scheduler' AND subject_id = $calId")->fetchColumn() === 1);
+check('calendar: the published post on its day, not draggable', preg_match('~<li class="cal-post published">\s*<span class="cal-time">[^<]*</span>\s*<a href="/admin/posts/' . $calId . '/edit"~',
+    http('GET', '/admin/calendar?date=' . gmdate('Y-m-d'))['body']) === 1);
+http('POST', "/admin/posts/$calId/delete", ['_token' => $token]);
+
+// ---- the activity log: entries with IP and browser, filters, pages, CSV, retention and pruning; roles
+$jar2 = $jar;
+$jar = [];
+$r = http('GET', '/login');
+http('POST', '/login', ['_token' => csrf($r['body']), 'email' => '=1+1@example.com', 'password' => 'wrong password'], ['User-Agent' => 'TestAgent/1.0 (activity)']);
+$jar = $jar2;
+$r = http('GET', '/admin/activity');
+check('activity page: who, what, when, IP and browser; the failed login highlighted', $r['status'] === 200 && has($r['body'], '<table class="activity-table">',
+    'Login failed', '=1+1@example.com', 'TestAgent/1.0 (activity)', '<code>127.0.0.1</code>', 'Logged in', 'Post rescheduled', 'Settings changed', 'Times in Asia/Tashkent (UTC+05:00)'));
+foreach (['post.created', 'post.deleted', 'comment.approved', 'moderation.updated', 'login.succeeded', 'login.failed', 'logout', 'user.2fa_enabled', 'user.2fa_disabled', 'posts.exported', 'posts.imported'] as $a) {
+    $n = (int)$pdoT->query("SELECT COUNT(*) FROM activity_log WHERE action = '$a'")->fetchColumn();
+    check("activity log: earlier steps were logged ($a: $n)", $n > 0);
+}
+$r = http('GET', '/admin/activity?action=login.failed');
+preg_match_all('~<tr class="act-~', $r['body'], $rows);
+$failed = (int)$pdoT->query("SELECT COUNT(*) FROM activity_log WHERE action = 'login.failed'")->fetchColumn();
+check('filter by action: only failed logins', count($rows[0]) === min(50, $failed) && !str_contains($r['body'], 'act login-succeeded'), count($rows[0]) . " of $failed");
+$r = http('GET', '/admin/activity?action=post');
+check('filter by group (posts)', has($r['body'], 'act post-created', '<option value="post" selected>') && !str_contains($r['body'], 'act login-failed'));
+$r = http('GET', '/admin/activity?user=system');
+check('filter: system entries (scheduler, command line, API)', has($r['body'], 'scheduler') && !str_contains($r['body'], '<strong>Admin</strong>'));
+$r = http('GET', '/admin/activity?q=TestAgent');
+preg_match_all('~<tr class="act-~', $r['body'], $rows);
+check('text filter (browser, address, title)', count($rows[0]) === 1 && has($r['body'], 'TestAgent/1.0'));
+$today = gmdate('Y-m-d');
+check('date filter: nothing before 2001, entries today', str_contains(http('GET', '/admin/activity?to=2000-12-31')['body'], 'No entries match these filters.')
+    && str_contains(http('GET', "/admin/activity?from=$today")['body'], '<table class="activity-table">'));
+$pdoT->beginTransaction();
+$insA = $pdoT->prepare("INSERT INTO activity_log (user_id, actor, action, summary, details, ip, user_agent, created_at) VALUES (NULL, 'cli', 'post.updated', ?, '', '', '', ?)");
+for ($i = 1; $i <= 60; $i++) {
+    $insA->execute(["Bulk entry $i", gmdate('Y-m-d H:i:s', time() - 3600 + $i)]);
+}
+$insA->execute(['Ancient entry', '2020-01-01 00:00:00']);
+$pdoT->commit();
+$r = http('GET', '/admin/activity?page=2');
+check('pages of 50', $r['status'] === 200 && has($r['body'], 'Page 2 of', 'rel="prev"'));
+$r = http('GET', '/admin/activity.csv?action=login.failed');
+$lines = array_values(array_filter(explode("\n", $r['body'])));
+check('CSV export of the filtered entries: a download with a header row, formulas neutralised', $r['status'] === 200 && str_starts_with(header_of($r, 'content-type'), 'text/csv')
+    && str_contains(header_of($r, 'content-disposition'), 'attachment; filename="activity-') && str_starts_with($lines[0] ?? '', "\u{FEFF}id,time,time_utc,user_id,actor,action")
+    && count($lines) === 1 + $failed && str_contains($r['body'], "'=1+1@example.com") && !preg_match('~,=1\+1~', $r['body']), $r['body']);
+check('the export itself is logged', (int)$pdoT->query("SELECT COUNT(*) FROM activity_log WHERE action = 'activity.exported'")->fetchColumn() === 1);
+$r = http('POST', '/admin/settings/prune', ['_token' => $token]);
+check('prune now (30 days): the old entry is gone, the prune logged', $r['status'] === 303 && str_contains(http('GET', '/admin/settings')['body'], '1 old entry removed.')
+    && (int)$pdoT->query("SELECT COUNT(*) FROM activity_log WHERE summary = 'Ancient entry'")->fetchColumn() === 0
+    && (int)$pdoT->query("SELECT COUNT(*) FROM activity_log WHERE action = 'activity.pruned'")->fetchColumn() === 1);
+$pdoT->exec("UPDATE activity_log SET created_at = '2020-01-01 00:00:00' WHERE summary LIKE 'Bulk entry %'");
+[$code, $out] = blog($bin, $env, 'activity:prune', '--days', '365');
+check('blog activity:prune --days 365', $code === 0 && has($out, 'Pruned 60 activity log entries older than 365 days.'), $out);
+[$code, $out] = blog($bin, $env, 'activity:prune', '--days', 'x');
+check('blog activity:prune --days x -> exit 1', $code === 1);
+// roles: editors write and schedule, but the settings, users and activity log are for admins
+[$code, $out] = blog($bin, $env + ['BLOG_PASSWORD' => 'editor password'], 'user:create', 'writer@example.com', 'Writer', '--role', 'editor');
+check('user:create --role editor', $code === 0 && has($out, 'writer@example.com, editor') && (string)$pdoT->query("SELECT role FROM users WHERE email = 'writer@example.com'")->fetchColumn() === 'editor', $out);
+[$code, $out] = blog($bin, $env + ['BLOG_PASSWORD' => 'editor password'], 'user:create', 'x2@example.com', '--role', 'owner');
+check('user:create --role owner -> exit 1', $code === 1 && has($out, '--role is admin or editor'), $out);
+$writerId = (int)$pdoT->query("SELECT id FROM users WHERE email = 'writer@example.com'")->fetchColumn();
+$r = http('GET', '/admin/users');
+check('users page: every account, its role, a form to change it', $r['status'] === 200 && has($r['body'], 'writer@example.com', "action=\"/admin/users/$writerId/role\"", '<option value="editor" selected>Editor</option>'));
+$jar2 = $jar;
+$jar = [];
+$t = csrf(http('GET', '/login')['body']);
+http('POST', '/login', ['_token' => $t, 'email' => 'writer@example.com', 'password' => 'editor password']);
+$r = http('GET', '/admin');
+check('an editor: the posts and the calendar, no links to settings, users or activity', $r['status'] === 200 && http('GET', '/admin/calendar')['status'] === 200
+    && !str_contains($r['body'], 'href="/admin/activity"') && !str_contains($r['body'], 'href="/admin/settings"'));
+check('an editor: /admin/settings, /admin/users, /admin/activity(.csv) -> 403', http('GET', '/admin/settings')['status'] === 403 && http('GET', '/admin/users')['status'] === 403
+    && http('GET', '/admin/activity')['status'] === 403 && http('GET', '/admin/activity.csv')['status'] === 403
+    && http('POST', "/admin/users/$writerId/role", ['_token' => csrf(http('GET', '/admin')['body']), 'role' => 'admin'])['status'] === 403
+    && str_contains(http('GET', '/admin/settings')['body'], 'Only admins can open this page.'));
+$jar = $jar2;
+$r = http('POST', "/admin/users/$writerId/role", ['_token' => $token, 'role' => 'admin']);
+check('an admin makes the editor an admin: saved and logged', $r['status'] === 303 && (string)$pdoT->query("SELECT role FROM users WHERE id = $writerId")->fetchColumn() === 'admin'
+    && str_contains(http('GET', '/admin/users')['body'], 'Writer is now: Admin.')
+    && str_contains((string)$pdoT->query("SELECT details FROM activity_log WHERE action = 'user.role_changed' ORDER BY id DESC LIMIT 1")->fetchColumn(), '"to":"admin"'));
+check('an unknown role -> 422', http('POST', "/admin/users/$writerId/role", ['_token' => $token, 'role' => 'owner'])['status'] === 422);
+$me = (int)$pdoT->query("SELECT id FROM users WHERE email = '$adminEmail'")->fetchColumn();
+$admins = $pdoT->query("SELECT id FROM users WHERE role = 'admin' AND id <> $me")->fetchAll(PDO::FETCH_COLUMN);
+$pdoT->exec("UPDATE users SET role = 'editor' WHERE id <> $me");
+$r = http('POST', "/admin/users/$me/role", ['_token' => $token, 'role' => 'editor']);
+check('the last admin cannot become an editor', $r['status'] === 303 && str_contains(http('GET', '/admin/users')['body'], 'The last admin cannot become an editor.')
+    && (string)$pdoT->query("SELECT role FROM users WHERE id = $me")->fetchColumn() === 'admin');
+$pdoT->exec('UPDATE users SET role = \'admin\' WHERE id IN (' . implode(',', array_map('intval', [...$admins, 0])) . ')');
+check('the admin pages in Uzbek (lang/uz.json)', has(http('GET', '/admin/activity?lang=uz')['body'], 'Faoliyat jurnali', 'Kirish muvaffaqiyatsiz')
+    && has(http('GET', '/admin/calendar?lang=uz')['body'], 'Taqvim', '<th scope="col">Du</th>') && has(http('GET', '/admin/settings?lang=uz')['body'], 'Saytning vaqt mintaqasi')
+    && http('GET', '/?lang=en')['status'] === 200);
+$r = http('POST', '/admin/settings', ['_token' => $token, 'timezone' => 'UTC', 'retention' => '90']);
+$logout();
+$jar = [];
+
 // ---- health, assets
 $r = http('GET', '/api/health');
 $j = json_decode($r['body'], true);
@@ -2367,12 +2657,12 @@ $server = null;
 if (($pg = $opt('pgsql')) !== null) {
     $u = parse_url($pg);
     $pdo = new PDO(sprintf('pgsql:host=%s;port=%d;dbname=%s', $u['host'], $u['port'] ?? 5432, ltrim($u['path'], '/')), $u['user'] ?? null, $u['pass'] ?? null);
-    $pdo->exec('DROP TABLE IF EXISTS mail_queue, mail_unsubscribes, settings, post_slugs, uploads, drafts, recovery_codes, post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
+    $pdo->exec('DROP TABLE IF EXISTS activity_log, post_translations, mail_queue, mail_unsubscribes, settings, post_slugs, uploads, drafts, recovery_codes, post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
     $pgEnv = ['DATABASE_URL' => $pg, 'COMMENT_MODERATION' => '0'] + $env;
     [$code, $out] = blog($bin, $pgEnv, 'migrate');
     check('PostgreSQL: migrate', $code === 0 && has($out, '005_posts_full_text_search', 'LIKE'), $out);
     [$code, $out] = blog($bin, $pgEnv, 'seed');
-    check('PostgreSQL: seed', $code === 0 && has($out, 'Seeded 13 posts'), $out);
+    check('PostgreSQL: seed (with the translations)', $code === 0 && has($out, 'Seeded 13 posts', 'Translations: 3 (uz).'), $out);
     $probe = stream_socket_server('tcp://127.0.0.1:0');
     $port = (int)substr((string)stream_socket_get_name($probe, false), strrpos((string)stream_socket_get_name($probe, false), ':') + 1);
     fclose($probe);
@@ -2521,11 +2811,49 @@ if (($pg = $opt('pgsql')) !== null) {
     $sm = http('GET', '/sitemap.xml', null, [], false);
     check('PostgreSQL: feed and sitemap ETags, 304, a new document after a post changes', $f['status'] === 200 && $f304 === 304 && $f2['status'] === 200
         && str_contains($f2['body'], 'Postgres post, edited') && http('GET', '/sitemap.xml', null, ['If-None-Match' => header_of($sm, 'etag')], false)['status'] === 304);
+    // translations, the calendar, schedule:run and the activity log on PostgreSQL
+    $pgTr = $pdo->query("SELECT p.slug AS en, tr.slug AS uz FROM post_translations tr JOIN posts p ON p.id = tr.post_id WHERE tr.locale = 'uz' ORDER BY p.id LIMIT 1")->fetch(PDO::FETCH_ASSOC) ?: ['en' => '-', 'uz' => '-'];
+    $r = http('GET', "/uz/posts/{$pgTr['uz']}", null, [], false);
+    check('PostgreSQL: the seeded Uzbek translation online, hreflang, /uz/feed.xml, sitemap alternates', $r['status'] === 200
+        && has($r['body'], '<html lang="uz">', "hreflang=\"en\" href=\"http://127.0.0.1:$port/posts/{$pgTr['en']}\"")
+        && http('GET', "/uz/posts/{$pgTr['en']}", null, [], false)['status'] === 301
+        && str_contains(http('GET', '/uz/feed.xml', null, [], false)['body'], "/uz/posts/{$pgTr['uz']}</link>")
+        && str_contains(http('GET', '/sitemap.xml', null, [], false)['body'], "<xhtml:link rel=\"alternate\" hreflang=\"uz\" href=\"http://127.0.0.1:$port/uz/posts/{$pgTr['uz']}\"/>"));
+    check('PostgreSQL: search in the current language (ILIKE on the translations)', str_contains(http('GET', '/uz/search?q=FAYL', null, [], false)['body'], '<mark>fayl</mark>')
+        && str_contains(http('GET', '/search?q=fayl', null, [], false)['body'], 'Nothing found'));
+    $r = http('POST', "/admin/posts/$pgId", ['_token' => $token, 'title' => 'Postgres post, edited', 'slug' => 'pg-post', 'body' => 'Hi', 'tags' => 'pg, PG, Pg+', 'status' => 'published',
+        'tr_uz_title' => 'Postgres maqolasi', 'tr_uz_body' => 'Salom PostgreSQL’dan.']);
+    $r2 = http('GET', '/uz/posts/postgres-maqolasi', null, [], false);
+    http('POST', "/admin/posts/$pgId", ['_token' => $token, 'title' => 'Postgres post, edited', 'slug' => 'pg-post', 'body' => 'Hi again', 'tags' => 'pg, PG, Pg+', 'status' => 'published',
+        'tr_uz_title' => 'Postgres maqolasi', 'tr_uz_slug' => 'postgres-maqolasi', 'tr_uz_body' => 'Salom PostgreSQL’dan.']);
+    check('PostgreSQL: a translation from the editor, outdated after the original changes', $r['status'] === 303 && $r2['status'] === 200
+        && str_contains(http('GET', "/admin/posts/$pgId/edit")['body'], '<span class="badge tr-outdated">Translation outdated</span>'));
+    $day = gmdate('Y-m-d', time() + 2 * 86400);
+    $r = http('POST', '/admin/posts', ['_token' => $token, 'title' => 'PG calendar', 'body' => 'Later.', 'status' => 'scheduled', 'publish_at' => "{$day}T09:45"]);
+    $pgCal = (int)$pdo->query("SELECT id FROM posts WHERE slug = 'pg-calendar'")->fetchColumn();
+    $moveTo = gmdate('Y-m-d', time() + 4 * 86400);
+    $r = http('POST', '/admin/calendar/reschedule', ['post' => (string)$pgCal, 'date' => $moveTo], ['Accept' => 'application/json', 'X-CSRF-Token' => $token]);
+    check('PostgreSQL: the calendar shows the post, drag and drop reschedules it', str_contains(http('GET', "/admin/calendar?date=$day")['body'], "data-post=\"$pgCal\"")
+        && $r['status'] === 200 && (string)$pdo->query("SELECT publish_at FROM posts WHERE id = $pgCal")->fetchColumn() === "$moveTo 09:45:00", $r['body']);
+    $pdo->exec("UPDATE posts SET publish_at = '" . gmdate('Y-m-d H:i:s', time() - 30) . "' WHERE id = $pgCal");
+    [$code, $out] = blog($bin, $pgEnv, 'schedule:run');
+    [$code2, $out2] = blog($bin, $pgEnv, 'schedule:run');
+    check('PostgreSQL: schedule:run publishes the due post once', $code === 0 && str_contains($out, 'Scheduled posts published: 1;') && $code2 === 0 && str_contains($out2, 'Scheduled posts published: 0;')
+        && http('GET', '/posts/pg-calendar', null, [], false)['status'] === 200, $out . $out2);
+    http('POST', '/admin/settings', ['_token' => $token, 'timezone' => 'America/New_York', 'retention' => '7']);
+    $pdo->exec("INSERT INTO activity_log (actor, action, summary, created_at) VALUES ('cli', 'post.updated', 'PG ancient', '2020-01-01 00:00:00')");
+    $r = http('GET', '/admin/activity?action=post');
+    $csv = http('GET', '/admin/activity.csv?q=postgres');
+    [$code, $out] = blog($bin, $pgEnv, 'activity:prune');
+    check('PostgreSQL: activity log page (filters), CSV, settings (time zone, retention), prune', $r['status'] === 200 && has($r['body'], 'act post-rescheduled', 'act post-published', 'America/New_York')
+        && $csv['status'] === 200 && str_contains($csv['body'], 'post.translation_saved') && $code === 0 && str_contains($out, 'Pruned 1 activity log entries older than 7 days.')
+        && (int)$pdo->query("SELECT COUNT(*) FROM activity_log WHERE action = 'settings.updated'")->fetchColumn() === 1
+        && (int)$pdo->query("SELECT COUNT(*) FROM activity_log WHERE action = 'login.succeeded'")->fetchColumn() >= 1, $out . substr($csv['body'], 0, 300));
     check('PostgreSQL: server log clean', !preg_match('/Warning|Fatal|Error:/', (string)file_get_contents("$tmp/pg.log")), (string)file_get_contents("$tmp/pg.log"));
     proc_terminate($server);
     proc_close($server);
     $server = null;
-    $pdo->exec('DROP TABLE IF EXISTS mail_queue, mail_unsubscribes, settings, post_slugs, uploads, drafts, recovery_codes, post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
+    $pdo->exec('DROP TABLE IF EXISTS activity_log, post_translations, mail_queue, mail_unsubscribes, settings, post_slugs, uploads, drafts, recovery_codes, post_tag, tags, comments, sessions, rate_limits, posts, users, migrations CASCADE');
 }
 
 echo "\n$pass passed, $fail failed\n";

@@ -24,8 +24,9 @@ final class Feed
     /**
      * @param list<Post> $posts
      * @param string $self the feed's own path; $home the page it belongs to (a tag's feed: /tags/{slug}/feed.xml, /tags/{slug})
+     * @param ?string $language the language of the posts (/uz/feed.xml: uz); null: the interface's
      */
-    public static function rss(string $title, string $baseUrl, array $posts, string $self = '/feed.xml', string $home = '/'): string
+    public static function rss(string $title, string $baseUrl, array $posts, string $self = '/feed.xml', string $home = '/', ?string $language = null): string
     {
         $x = self::escape(...);
         $updated = gmdate(DATE_RSS, self::updated($posts) ?: time());
@@ -34,12 +35,12 @@ final class Feed
             . "  <title>{$x($title)}</title>\n"
             . "  <link>{$x($baseUrl . $home)}</link>\n"
             . "  <description>{$x(t('feed.description', title: $title))}</description>\n"
-            . "  <language>" . locale() . "</language>\n"
+            . "  <language>" . ($language ?? locale()) . "</language>\n"
             . "  <lastBuildDate>$updated</lastBuildDate>\n"
             . "  <generator>phpn blog</generator>\n"
             . "  <atom:link href=\"{$x($baseUrl . $self)}\" rel=\"self\" type=\"application/rss+xml\"/>\n";
         foreach ($posts as $post) {
-            $url = "$baseUrl/posts/" . rawurlencode($post->slug);
+            $url = $baseUrl . $post->path();
             $out .= "  <item>\n"
                 . "    <title>{$x($post->title)}</title>\n"
                 . "    <link>{$x($url)}</link>\n"
@@ -55,28 +56,29 @@ final class Feed
     }
 
     /** @param list<Post> $posts */
-    public static function atom(string $title, string $baseUrl, array $posts): string
+    public static function atom(string $title, string $baseUrl, array $posts, string $self = '/atom.xml', string $home = '/', ?string $language = null): string
     {
         $x = self::escape(...);
         $date = static fn (int $t): string => gmdate('Y-m-d\TH:i:s\Z', $t);
         $host = (string)(parse_url($baseUrl, PHP_URL_HOST) ?: 'localhost');
         $out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-            . "<feed xmlns=\"http://www.w3.org/2005/Atom\" xml:lang=\"" . locale() . "\">\n"
+            . "<feed xmlns=\"http://www.w3.org/2005/Atom\" xml:lang=\"" . ($language ?? locale()) . "\">\n"
             . "  <title type=\"text\">{$x($title)}</title>\n"
             . "  <subtitle type=\"text\">{$x(t('feed.description', title: $title))}</subtitle>\n"
-            . "  <link rel=\"alternate\" type=\"text/html\" href=\"{$x($baseUrl)}/\"/>\n"
-            . "  <link rel=\"self\" type=\"application/atom+xml\" href=\"{$x($baseUrl)}/atom.xml\"/>\n"
-            . "  <id>{$x($baseUrl)}/</id>\n"
+            . "  <link rel=\"alternate\" type=\"text/html\" href=\"{$x($baseUrl . $home)}\"/>\n"
+            . "  <link rel=\"self\" type=\"application/atom+xml\" href=\"{$x($baseUrl . $self)}\"/>\n"
+            . "  <id>{$x($baseUrl . ($home === '/' ? '/' : $home . '/'))}</id>\n"
             . "  <updated>{$date(self::updated($posts) ?: time())}</updated>\n"
             . "  <author><name>{$x($title)}</name></author>\n"
             . "  <generator>phpn blog</generator>\n";
         foreach ($posts as $post) {
-            $url = "$baseUrl/posts/" . rawurlencode($post->slug);
-            // the id stays the same when the post's URL name changes (RFC 4151 tag URI)
-            $id = "tag:$host," . substr($post->createdAt, 0, 10) . ":post-{$post->id}";
+            $url = $baseUrl . $post->path();
+            // the id stays the same when the post's URL name changes (RFC 4151 tag URI); a translation has its own
+            $id = "tag:$host," . substr($post->createdAt, 0, 10) . ":post-{$post->id}" . ($post->locale !== Locales::DEFAULT ? "-{$post->locale}" : '');
             $out .= "  <entry>\n"
                 . "    <title type=\"text\">{$x($post->title)}</title>\n"
                 . "    <link rel=\"alternate\" type=\"text/html\" href=\"{$x($url)}\"/>\n"
+                . self::translationLinks($post, $baseUrl)
                 . "    <id>{$x($id)}</id>\n"
                 . "    <published>{$date(self::time($post->date()))}</published>\n"
                 . "    <updated>{$date(self::time(max($post->updatedAt, $post->date())))}</updated>\n"
@@ -88,6 +90,18 @@ final class Feed
                 . "    <content type=\"html\">{$x(self::absolute($post->html(), $baseUrl))}</content>\n  </entry>\n";
         }
         return $out . "</feed>\n";
+    }
+
+    /** Atom links to the post's versions in the other languages (RFC 4287 4.2.7.4: hreflang) */
+    private static function translationLinks(Post $post, string $baseUrl): string
+    {
+        $out = '';
+        foreach ($post->alternatePaths() as $locale => $path) {
+            if ($locale !== $post->locale) {
+                $out .= "    <link rel=\"alternate\" type=\"text/html\" hreflang=\"$locale\" href=\"" . self::escape($baseUrl . $path) . "\"/>\n";
+            }
+        }
+        return $out;
     }
 
     /** XML text: escaped, without the characters XML 1.0 does not allow (control characters, lone surrogates) */

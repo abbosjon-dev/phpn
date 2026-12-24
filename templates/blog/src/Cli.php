@@ -9,7 +9,7 @@ use Phpn\AppKey;
 use Phpn\Http\Request;
 use Phpn\Http\Server;
 
-/** The command line: ./__APP_NAME__ [serve] | migrate | user:create | key:generate | health */
+/** The command line: ./__APP_NAME__ [serve] | migrate | user:create | key:generate | schedule:run | health */
 final class Cli
 {
     private const USAGE = <<<'TXT'
@@ -22,6 +22,8 @@ final class Cli
                        create an admin, or set a new password (read from ADMIN_PASSWORD or the terminal)
           key:generate [--show]
                        write a new application key (APP_KEY) to .env when it has none; --show only prints one
+          schedule:run
+                       publish the scheduled posts that are due (the server also does it before each request; for cron)
           health [--port 8080]
                        exit 0 when the server on this machine answers /health (container health checks)
 
@@ -44,6 +46,7 @@ final class Cli
                 'migrate' => self::migrate(),
                 'user:create' => self::createUser($args),
                 'key:generate' => self::keyGenerate($args),
+                'schedule:run' => self::scheduleRun(),
                 'health' => self::health($args),
                 'help', '-h' => self::help(0),
                 default => self::help(1, "Unknown command: $command\n\n"),
@@ -103,6 +106,14 @@ final class Cli
     private static function migrate(): int
     {
         self::runMigrations(new Database(Config::fromEnv()->databasePath));
+        return 0;
+    }
+
+    /** publishes the scheduled posts that are due; running it twice (or next to the server) publishes each once */
+    private static function scheduleRun(): int
+    {
+        $n = (new Posts(new Database(Config::fromEnv()->databasePath)))->publishDue();
+        echo "Scheduled posts published: $n\n";
         return 0;
     }
 

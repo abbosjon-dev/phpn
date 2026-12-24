@@ -33,6 +33,13 @@ A small but complete blog written in plain PHP 8.6 (no framework) and compiled b
 - JSON API: `/api/posts`, `/api/posts/{slug}`, Bearer-token writes, `/api/health`
 - SQLite by default, PostgreSQL through `DATABASE_URL`; migrations and a seed command
 - English UI with an Uzbek translation (`lang/en.json`, `lang/uz.json`; `?lang=uz`)
+- bilingual posts: per-language title, slug, text, excerpt and SEO fields; Uzbek pages under `/uz/...` with a
+  language switcher, `hreflang` alternates (and `x-default`), per-language RSS / Atom feeds and search, sitemap
+  entries with `xhtml:link` alternates; editor tabs per language that show a missing or outdated translation
+- a publishing calendar (`/admin/calendar`, month and week): drag and drop or Alt + arrow keys to reschedule, a
+  form without JavaScript; times in the site's time zone (`/admin/settings`); `blog schedule:run` for cron
+- an activity log (`/admin/activity`): who did what, with IP address and browser; filters, pages, CSV export, a
+  retention setting and `blog activity:prune`; admin and editor roles (`/admin/users`)
 
 Screenshots and a walk through the code: [docs/examples/blog.md](../../docs/examples/blog.md).
 
@@ -40,14 +47,16 @@ Screenshots and a walk through the code: [docs/examples/blog.md](../../docs/exam
 
 ```
 blog/
-├── blog.php            entry point: the command line (serve, migrate, seed, user:create, queue:work, mail:test, health)
+├── blog.php            entry point: the command line (serve, migrate, seed, user:create, schedule:run, activity:prune,
+│                       queue:work, mail:test, health)
 ├── phpn.json           name, PSR-4 autoload (Blog\ -> src/), templates compiled in
 ├── src/                Config, Database, Migrator, Seeder, Posts, Comments, Moderation, Mailer, Notifier, Search, Users, Markdown, Feed, View,
 │                       Uploads, Multipart, Drafts, Totp, TwoFactor, QrCode, Authors, Sitemap, HttpCache, Settings,
-│                       OgImage, Transfer, Zip ...
+│                       OgImage, Transfer, Zip, Locales, Translations, SiteTime, ActivityLog ...
 │   └── Http/           App (routes, sessions, CSRF, errors), Router, Context, controllers
 ├── templates/          plain PHP templates (layout, home, post, tags, author, search, login, admin/: posts, form,
-│                       comments, moderation, notifications, security, profile, stats, bulk, transfer), unsubscribe
+│                       comments, moderation, notifications, security, profile, stats, bulk, transfer, calendar,
+│                       activity, settings, users, seo-fields), unsubscribe
 ├── public/             style.css, admin.js, gallery.js, favicon.svg (embedded in the binary)
 ├── lang/               en.json, uz.json (embedded in the binary)
 ├── Dockerfile          the container image (tests/blog-docker.sh checks it)
@@ -211,6 +220,48 @@ posts with their times. The chart is an SVG drawn on the server by `src/Stats.ph
 `<title>` tooltip, styled from `style.css` because the CSP allows no inline styles) with a table of the same
 numbers under it; the page has no chart script.
 
+## Translations, the publishing calendar, the activity log
+
+**Bilingual posts.** Migration `019_translations_roles_activity_log` adds `posts.excerpt`, `seo_title` and
+`seo_description`, a `post_translations` table (per post and language: title, slug unique per language, text,
+excerpt, SEO title and description, and the SHA-256 of the original's title and text when the translation was
+saved), `users.role` and `activity_log`. English is the default language and has no prefix; the Uzbek version of a
+page is under `/uz` (`/uz`, `/uz/posts/{slug}`, `/uz/tags`, `/uz/tags/{slug}`, `/uz/search`, `/uz/feed.xml`,
+`/uz/atom.xml`); the prefix also sets the interface language. `/uz` lists only the translated posts, `/uz/posts/<the
+English slug>` redirects to the translation, a post without one is a 404 there. Each version has its canonical
+address, `<link rel="alternate" hreflang="en|uz|x-default">`, a *Read in* switcher, `og:locale` and JSON-LD
+`inLanguage` with `translationOfWork` / `workTranslation`. The sitemap lists each version with `xhtml:link`
+alternates; Atom entries link to the other versions with `hreflang`. Search looks only at the texts of the current
+language (FTS5 over the translations, or `LIKE` / `ILIKE`). In the editor every language is a tab (WAI-ARIA tabs,
+arrow keys; without JavaScript the panels are shown one under the other) with its own preview; a tab and the post
+list say *Translation missing*, *outdated* (the original changed since the translation was saved) or *Translated*,
+and *Mark as up to date* confirms a translation without editing it. Leaving every field of a language empty
+removes its translation. The seed adds Uzbek versions of three posts (their texts are in `lang/uz.json`, `seed.*`).
+
+**Calendar and time zone.** `/admin/calendar` shows a month (or `?view=week`) of scheduled and published posts in
+the site's time zone, set at `/admin/settings` (any IANA zone; the editor shows and takes times in it too). A
+scheduled post is dragged to another day, or moved with Alt + arrow keys while it has the focus; the page posts to
+`/admin/calendar/reschedule` with the CSRF token in `X-CSRF-Token` and gets JSON back (the time of day is kept;
+past days and published posts are refused). Each post also has a *Reschedule* form (date and time) that works
+without JavaScript. Due posts are still published before requests; `blog schedule:run` does the same from cron
+(each post once, also when it runs twice at the same time) and the feeds and the sitemap are made again.
+
+**Activity log and roles.** `activity_log` records post changes (created, edited, published, taken offline,
+scheduled, rescheduled, deleted, translations, bulk tags), comment moderation, settings and moderation settings,
+users and roles, two-factor changes, logins (also failed ones, with the address tried), logouts, export and import
+and the log's own export and pruning, each with the user (or `scheduler`, `cli`, `api`), IP address and browser.
+`/admin/activity` filters by action or group, user, days and text, 50 entries a page; *Download CSV* exports the same
+entries (cells that start with `=`, `+`, `-` or `@` are prefixed with `'`). Entries older than the retention
+(default 90 days, 0 keeps everything) are removed by `blog schedule:run`, `blog activity:prune [--days N]` or
+*Prune now*. Users are *admins* or *editors* (`blog user:create <email> [name] --role editor`, or `/admin/users`;
+the last admin cannot be demoted); editors write, schedule and moderate but get a 403 on the settings, the users
+and the activity log.
+
+```bash
+# cron: publish due posts and prune the activity log every minute
+* * * * * DATABASE_URL=sqlite:/data/blog.db /usr/local/bin/blog schedule:run
+```
+
 ## Admin: gallery, bulk actions, export and import
 
 **Gallery.** A saved post's editor has a *Gallery* panel: choose several pictures at once (`images[]`, at most 10 a
@@ -357,7 +408,12 @@ sitemap index above 50,000 addresses, meta tags and JSON-LD of a hostile title p
 profile editing (escaped Markdown bio, link validation, square avatar copies), and two-factor authentication: the RFC 6238 test vectors, enrolment, login with a code and with
 recovery codes, replay, rate limiting and turning it off. The application key: the secret stored encrypted, signed
 session cookies (a wrong signature or a bare token is no session), no start in production without `APP_KEY`, a key
-generated in development, migration 009 encrypting plain secrets, and a key rotation with `secrets:reencrypt`. `--pgsql postgres://user:pass@host/db` repeats the database checks on PostgreSQL. CI runs
+generated in development, migration 009 encrypting plain secrets, and a key rotation with `secrets:reencrypt`.
+Translations (the `/uz` pages, hreflang, the switcher, the Uzbek feeds, sitemap alternates, search per language, the
+editor's tabs, validation, outdated and confirmed states), the calendar (month and week, drag and drop with and
+without the CSRF token, the form, past days, the site time zone), `schedule:run` (once, then nothing; the feed made
+again), the activity log (what earlier steps logged, filters, pages, CSV with neutralised formulas, pruning) and
+roles (editors get 403, the last admin stays). `--pgsql postgres://user:pass@host/db` repeats the database checks on PostgreSQL. CI runs
 both.
 
 ## Docker

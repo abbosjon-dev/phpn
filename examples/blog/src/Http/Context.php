@@ -6,6 +6,7 @@ namespace Blog\Http;
 
 use Blog\Config;
 use Blog\Database;
+use Blog\Locales;
 use Blog\Multipart;
 use Blog\Users;
 use Phpn\Encrypter;
@@ -22,9 +23,16 @@ final class Context
     public array $params = [];
     /** @var list<string> Set-Cookie values added by handlers */
     public array $cookies = [];
+    /**
+     * The language of the content: the address's prefix (/uz/...; App removes it from request->path) or the default
+     * language. $prefix is that prefix ("" or "/uz"), $path the address as requested (with the prefix).
+     */
+    public string $contentLocale = Locales::DEFAULT;
+    public string $prefix = '';
+    public string $path = '/';
     private ?Session $session = null;
     private bool $sessionLoaded = false;
-    /** @var array{id: int, email: string, name: string}|null */
+    /** @var array{id: int, email: string, name: string, role: string}|null */
     private ?array $user = null;
     private bool $userLoaded = false;
     /** @var array<string, string>|null */
@@ -114,7 +122,7 @@ final class Context
         return $this->session() ?? ($this->session = Session::start($this->db, $this->encrypter));
     }
 
-    /** @return array{id: int, email: string, name: string}|null */
+    /** @return array{id: int, email: string, name: string, role: string}|null */
     public function user(): ?array
     {
         if (!$this->userLoaded) {
@@ -123,6 +131,18 @@ final class Context
             $this->user = $id !== null ? $this->users->find($id) : null;
         }
         return $this->user;
+    }
+
+    /** whether the signed-in user is an admin (not an editor) */
+    public function isAdmin(): bool
+    {
+        return ($this->user()['role'] ?? null) === Users::ADMIN;
+    }
+
+    /** a site path in the language of the content: url('/tags') is "/uz/tags" on an Uzbek page */
+    public function url(string $path): string
+    {
+        return Locales::path($this->contentLocale, $path);
     }
 
     /** the CSRF token of the session (starting one) */

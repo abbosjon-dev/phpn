@@ -268,7 +268,7 @@ if (!is_file("$dir/myblog")) {
     exit(1);
 }
 [$code, $out] = run(["$dir/myblog", 'help'], $dir);
-check('./myblog help', $code === 0 && has($out, 'serve', 'migrate', 'user:create', 'health'), $out);
+check('./myblog help', $code === 0 && has($out, 'serve', 'migrate', 'user:create', 'schedule:run', 'health'), $out);
 
 // a directory whose .env has no key (proc_open drops empty variables, and without a .env here the binary would read
 // the project's): production refuses to start, before it touches the database
@@ -418,6 +418,8 @@ while (time() <= $goLive) {
 check('its time has come: public without a cron job (page, home, feed, sitemap)', http('GET', '/posts/second-post', null, ['User-Agent' => 'Mozilla/5.0 (reader)'])['status'] === 200
     && str_contains(http('GET', '/')['body'], 'href="/posts/second-post"') && str_contains(http('GET', '/feed.xml')['body'], '/posts/second-post')
     && str_contains(http('GET', '/sitemap.xml')['body'], '/posts/second-post'));
+[$code, $out] = run(["$dir/myblog", 'schedule:run'], $dir);
+check('./myblog schedule:run (for cron): nothing left to publish, the server already did', $code === 0 && has($out, 'Scheduled posts published: 0'), $out);
 http('GET', '/posts/second-post', null, ['User-Agent' => 'Mozilla/5.0 (compatible; Googlebot/2.1)']);
 $jar = $saved;
 http('GET', '/posts/second-post', null, ['User-Agent' => 'Mozilla/5.0 (the author)']);

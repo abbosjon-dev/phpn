@@ -131,6 +131,40 @@ file's contents, compiled into the binary.
 
 ![A draft opened through its preview link](../screenshots/blog-draft-preview.png)
 
+### Translations
+
+![An Uzbek post with the language switcher](../screenshots/blog-uz-post.png)
+
+- **Per-language posts**: `post_translations` (migration `019_translations_roles_activity_log`) holds a title,
+  slug, text, excerpt and SEO fields per post and language. English has no prefix; the Uzbek pages are under `/uz`
+  (home, posts, tags, search, `/uz/feed.xml`, `/uz/atom.xml`). An English slug under `/uz/posts/` redirects to the
+  translation.
+- **Search engines**: canonical links, `hreflang` alternates with `x-default`, `og:locale`, JSON-LD `inLanguage`
+  and `translationOfWork`; sitemap entries per version with `xhtml:link` alternates; Atom entries link to the other
+  versions.
+- **Editor**: a tab per language (WAI-ARIA tabs) with a preview; a translation is *missing*, *outdated* (the SHA-256
+  of the original's title and text changed since it was saved) or *translated*, also in the post list.
+
+![The editor's language tabs: an outdated translation](../screenshots/blog-translation-tabs.png)
+
+### Publishing calendar and time zone
+
+![The publishing calendar](../screenshots/blog-calendar.png)
+
+`/admin/calendar` (month or week) shows scheduled and published posts in the site's time zone (`/admin/settings`).
+Scheduled posts move by drag and drop or Alt + arrow keys (a `fetch()` with the CSRF token in `X-CSRF-Token`, JSON
+back, an `aria-live` message) or with their *Reschedule* form without JavaScript. `blog schedule:run` publishes due
+posts from cron, each once, and the feeds and sitemap follow.
+
+### Activity log and roles
+
+![The activity log](../screenshots/blog-activity-log.png)
+
+Every change in the admin, every login (failed ones too), the scheduler and the command line write to
+`activity_log` with the user, IP address and browser. `/admin/activity` filters and pages it and exports CSV;
+a retention setting and `blog activity:prune` keep it small. *Editors* (`user:create --role editor`) write and
+schedule; settings, users and the activity log are for *admins*.
+
 ### Gallery
 
 ![A post with its gallery](../screenshots/blog-gallery.png)
@@ -377,7 +411,7 @@ php tests/blog.php --pgsql postgres://phpn:phpn@127.0.0.1:5432/phpn_test
 ```
 
 The script builds the binary, migrates and seeds a temporary database, starts the server (two workers) on a free
-port and checks about 420 things over HTTP: pages, pagination, search (marked snippets, the index following every
+port and checks about 540 things over HTTP: pages, pagination, search (marked snippets, the index following every
 change, the `LIKE` fallback), comments (CSRF, validation, rate limits, every moderation mode, the blocklist, bulk approve / reject / spam),
 e-mail (the `.eml` files, approval and held-comment messages, preferences, signed unsubscribe links, SMTP with STARTTLS
 and AUTH against a fake server in `tests/blog-fake-smtp.php`, the queue and its retries), HTTP caching (ETag, 304,
@@ -390,6 +424,9 @@ the tag and author feeds (drafts, scheduled and unpublished posts left out), the
 ones, order, alt texts escaped, deletion with the post, the lightbox script), export and import (round trip,
 idempotence, renamed images, deflated archives from libzip, zip-slip names, oversized archives and entries, zip
 bombs, damaged entries, bad front matter, CSRF), bulk actions (the confirmation step, CSRF, each action),
+translations (the `/uz` pages, hreflang, feeds, sitemap alternates, search per language, the editor's states), the
+calendar (drag and drop with CSRF, the form, the time zone), `schedule:run`, the activity log (filters, CSV, pruning)
+and roles,
 two-factor authentication (RFC 6238 test vectors, recovery codes, replay, rate limits), the API with and without a
 token and the health check. CI runs it on every push.
 

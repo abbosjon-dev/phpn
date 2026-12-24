@@ -11,6 +11,7 @@
  * @var bool $mail e-mail is on (MAIL_DRIVER): commenters may ask to be told when their comment is approved
  * @var bool $preview shown at /admin/posts/{id}/preview
  * @var list<array{id: int, name: string, alt: string, width: int, height: int, src: string, srcset: string, full: string}> $gallery
+ * @var array<string, string> $alternates language => path of the post's versions (published posts with translations)
  */
 $cover = $post->coverImage(1200);
 $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid="true" aria-describedby="err-' . $field . '"' : '';
@@ -22,9 +23,21 @@ $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid
     <a href="/admin/posts/<?= $post->id ?>/edit"><?= t('preview.edit') ?></a>
   </div>
 <?php endif ?>
-<article class="post">
+<article class="post" lang="<?= $post->locale ?>">
   <header>
-    <p class="back"><a href="/">← <?= t('post.back') ?></a></p>
+    <p class="back"><a href="<?= $this->e($c->url('/')) ?>">← <?= t('post.back') ?></a></p>
+    <?php if (count($alternates) > 1): ?>
+      <nav class="post-languages" aria-label="<?= $this->e(t('post.languages')) ?>">
+        <span class="label"><?= t('post.read_in') ?></span>
+        <?php foreach ($alternates as $l => $href): ?>
+          <?php if ($l === $post->locale): ?>
+            <span class="current" aria-current="true" lang="<?= $l ?>"><?= $this->e(t("language.$l")) ?></span>
+          <?php else: ?>
+            <a href="<?= $this->e($href) ?>" hreflang="<?= $l ?>" lang="<?= $l ?>" rel="alternate"><?= $this->e(t("language.$l")) ?></a>
+          <?php endif ?>
+        <?php endforeach ?>
+      </nav>
+    <?php endif ?>
     <h1><?= $this->e($post->title) ?><?php if ($post->scheduled()): ?> <span class="badge scheduled"><?= t('status.scheduled') ?></span><?php elseif (!$post->published): ?> <span class="badge draft"><?= t('post.draft') ?></span><?php endif ?></h1>
     <p class="meta">
       <time datetime="<?= Blog\Post::iso($post->date()) ?>"><?= $this->date($post->date()) ?></time>
@@ -61,7 +74,7 @@ $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid
   <?php endif ?>
   <p class="tags">
     <?php foreach ($post->tags as $tag): ?>
-      <a class="tag" href="/tags/<?= $this->e($tag['slug']) ?>">#<?= $this->e($tag['name']) ?></a>
+      <a class="tag" href="<?= $this->e($c->url('/tags/' . rawurlencode($tag['slug']))) ?>">#<?= $this->e($tag['name']) ?></a>
     <?php endforeach ?>
   </p>
 </article>
@@ -79,7 +92,7 @@ $invalid = fn (string $field): string => isset($errors[$field]) ? ' aria-invalid
     <p class="empty"><?= t('comment.none') ?></p>
   <?php endif ?>
 
-  <form class="comment-form" method="post" action="/posts/<?= $this->e($post->slug) ?>/comments#comment-form" id="comment-form" novalidate>
+  <form class="comment-form" method="post" action="<?= $this->e($post->path()) ?>/comments#comment-form" id="comment-form" novalidate>
     <h3><?= t('comment.add') ?></h3>
     <?php if ($held): ?>
       <p class="flash" role="status"><?= t('comment.held') ?></p>

@@ -23,7 +23,7 @@ final class SecurityController
     /** session keys */
     private const SETUP = 'totp_setup';
 
-    public function __construct(private Users $users, private TwoFactor $twoFactor, private RateLimiter $limiter, private View $view)
+    public function __construct(private Users $users, private TwoFactor $twoFactor, private RateLimiter $limiter, private View $view, private \Blog\ActivityLog $activity)
     {
     }
 
@@ -79,6 +79,7 @@ final class SecurityController
         $this->limiter->clear('totp-setup:' . $user['id']);
         $codes = $this->twoFactor->enable($user['id'], $secret, $step);
         $c->startSession()->forget(self::SETUP);
+        $this->activity->record($c, 'user.2fa_enabled', 'user', $user['id'], $user['email']);
         $c->session()?->flash(t('security.enabled_now'));
         return $this->show($c, [], 200, $codes);
     }
@@ -91,6 +92,7 @@ final class SecurityController
             return $error;
         }
         $this->twoFactor->disable($user['id']);
+        $this->activity->record($c, 'user.2fa_disabled', 'user', $user['id'], $user['email']);
         $c->session()?->flash(t('security.disabled_now'));
         return Response::redirect('/admin/security', 303);
     }

@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Blog;
 
-/** Demo content: an admin account, a dozen posts with tags (one of them a draft) and a few comments. */
+/**
+ * Demo content: an admin account, a dozen posts with tags (one of them a draft), a few comments and Uzbek
+ * translations of three posts (their texts are in lang/uz.json, "seed.*").
+ */
 final class Seeder
 {
     public function __construct(private Database $db)
@@ -12,7 +15,7 @@ final class Seeder
     }
 
     /**
-     * @return array{email: string, password: string, generated: bool, posts: int, comments: int}|null null when the
+     * @return array{email: string, password: string, generated: bool, posts: int, comments: int, translations: int}|null null when the
      *   database already has posts
      */
     public function run(string $email, ?string $password): ?array
@@ -22,7 +25,8 @@ final class Seeder
         }
         $generated = $password === null || $password === '';
         $password = $generated ? rtrim(strtr(base64_encode(random_bytes(12)), '+/', '-_'), '=') : $password;
-        $userId = (new Users($this->db))->save($email, 'Admin', $password);
+        $userId = (new Users($this->db))->save($email, 'Admin', $password, Users::ADMIN);
+        (new ActivityLog($this->db))->system('seed', 'user.created', 'user', $userId, mb_strtolower($email), ['role' => Users::ADMIN]);
         // the author page (/authors/admin): a bio in Markdown and a link
         $this->db->run('UPDATE users SET bio = ?, links = ?, updated_at = ? WHERE id = ?', [self::BIO, 'https://github.com/abbosjon-dev/phpn', Database::now(), $userId]);
 
@@ -30,6 +34,7 @@ final class Seeder
         $comments = new Comments($this->db);
         $now = time();
         $count = $commentCount = 0;
+        $translated = [];
         foreach (self::POSTS as $i => [$title, $tags, $body, $published]) {
             $post = $posts->create(['title' => $title, 'body' => $body, 'tags' => $tags, 'published' => $published], $userId);
             // spread the dates over the last weeks, newest first
@@ -42,8 +47,48 @@ final class Seeder
                 $this->db->run('UPDATE comments SET created_at = ? WHERE id = ?', [gmdate('Y-m-d H:i:s', strtotime("$at UTC") + 3600 * (++$commentCount % 7 + 1)), $id]);
             }
             $count++;
+            if (in_array($i, self::TRANSLATED, true)) {
+                $translated[$post->id] = $at;
+            }
         }
-        return ['email' => $email, 'password' => $password, 'generated' => $generated, 'posts' => $count, 'comments' => $commentCount];
+        return ['email' => $email, 'password' => $password, 'generated' => $generated, 'posts' => $count, 'comments' => $commentCount,
+            'translations' => $this->translate($posts, $translated)];
+    }
+
+    /** the posts (by their index in POSTS) that get a translation into every other language */
+    private const TRANSLATED = [0, 1, 10];
+
+    /**
+     * The translations of the seeded posts: "seed.<index>.title" (body, excerpt, slug) of each language's lang file,
+     * dated like the post (a fresh database's sitemap stays as old as its posts).
+     * @param array<int, string> $translated post id => its date
+     */
+    private function translate(Posts $posts, array $translated): int
+    {
+        $translations = new Translations($this->db);
+        $before = locale();
+        $n = 0;
+        try {
+            foreach ($translated as $id => $at) {
+                $post = $posts->find($id);
+                $index = array_search($id, array_keys($translated), true);
+                $input = [];
+                foreach (Locales::others() as $l) {
+                    locale($l);
+                    $key = 'seed.' . self::TRANSLATED[$index];
+                    if (!\Phpn\I18n::has("$key.title") || t("$key.title") === "$key.title") {
+                        continue;
+                    }
+                    $input[$l] = ['title' => t("$key.title"), 'slug' => t("$key.slug"), 'body' => t("$key.body"), 'excerpt' => t("$key.excerpt"),
+                        'seo_title' => '', 'seo_description' => ''];
+                }
+                $n += count($translations->save($post, $input));
+                $this->db->run('UPDATE post_translations SET created_at = ?, updated_at = ? WHERE post_id = ?', [$at, $at, $id]);
+            }
+        } finally {
+            locale($before);
+        }
+        return $n;
     }
 
     private const BIO = <<<'MD'

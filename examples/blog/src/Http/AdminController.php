@@ -4,18 +4,23 @@ declare(strict_types=1);
 
 namespace Blog\Http;
 
+use Blog\ActivityLog;
 use Blog\Author;
 use Blog\Authors;
 use Blog\Comments;
 use Blog\Drafts;
+use Blog\Locales;
 use Blog\Mailer;
 use Blog\Markdown;
 use Blog\Moderation;
 use Blog\Notifier;
 use Blog\Post;
 use Blog\Posts;
+use Blog\Settings;
+use Blog\SiteTime;
 use Blog\Stats;
 use Blog\Transfer;
+use Blog\Translations;
 use Blog\Uploads;
 use Blog\View;
 use Blog\Views;
@@ -41,23 +46,36 @@ final class AdminController
         private Moderation $moderation,
         private Notifier $notifier,
         private Mailer $mailer,
-        private string $siteTitle = '',
+        private string $siteTitle,
+        private ActivityLog $activity,
+        private Translations $translations,
+        private Settings $settings,
     ) {
+    }
+
+    /** the site's time zone (Admin, Settings): the editor's publication time is in it */
+    private function time(): SiteTime
+    {
+        return SiteTime::fromSettings($this->settings);
     }
 
     public function index(Context $c): Response
     {
+        $page = $this->posts->paginate($c->page(), 20, null, drafts: true);
         return $this->view->page($c, 'admin/posts', [
             'title' => t('admin.title'),
-            'page' => $this->posts->paginate($c->page(), 20, null, drafts: true),
+            'page' => $page,
             'comments' => $this->comments->recent(8),
             'pending' => $this->comments->counts()[Comments::PENDING],
+            'translations' => $this->translations->statesMany($page->items),
+            'time' => $this->time(),
         ]);
     }
 
     public function create(Context $c): Response
     {
-        return $this->editor($c, null, ['title' => '', 'slug' => '', 'tags' => '', 'body' => '', 'status' => Posts::DRAFT, 'publish_at' => '']);
+        return $this->editor($c, null, ['title' => '', 'slug' => '', 'tags' => '', 'body' => '', 'status' => Posts::DRAFT, 'publish_at' => '',
+            'excerpt' => '', 'seo_title' => '', 'seo_description' => '', 'tr' => Translations::input(static fn (): string => '')]);
     }
 
     /**
@@ -73,14 +91,20 @@ final class AdminController
         } catch (HttpError $e) {
             return $this->form($c, null, $input, ['cover' => $e->getMessage()], $e->getCode());
         }
+        $trErrors = $this->translations->validate($input['tr'], null);
         try {
-            $post = $this->posts->create($input, $userId);
+            if ($trErrors) {
+                throw HttpError::validation([]);
+            }
+            $post = $this->posts->create($this->forPosts($input), $userId);
         } catch (HttpError $e) {
             if ($cover !== null) {
                 $this->uploads->delete($cover); // nothing saved: not the picture either
             }
-            return $this->form($c, null, $input, $e->errors() + ($cover !== null ? ['cover' => t('cover.again')] : []), 422);
+            return $this->form($c, null, $input, $e->errors() + $trErrors + ($cover !== null ? ['cover' => t('cover.again')] : []), 422);
         }
+        $this->logPostChange($c, null, $post);
+        $this->saveTranslations($c, $post, $input['tr']);
         $this->uploads->attach($post->id, $post->body, $userId);
         if ($cover !== null) {
             $this->uploads->assign($cover, $post->id);
@@ -94,7 +118,7 @@ final class AdminController
     public function edit(Context $c): Response
     {
         $post = $this->post($c);
-        return $this->editor($c, $post, self::values($post));
+        return $this->editor($c, $post, $this->values($post));
     }
 
     public function update(Context $c): Response
@@ -106,14 +130,21 @@ final class AdminController
         } catch (HttpError $e) {
             return $this->form($c, $post, $input, ['cover' => $e->getMessage()], $e->getCode());
         }
+        $trErrors = $this->translations->validate($input['tr'], $post->id);
+        $old = $post;
         try {
-            $post = $this->posts->update($post, $input);
+            if ($trErrors) {
+                throw HttpError::validation([]);
+            }
+            $post = $this->posts->update($post, $this->forPosts($input));
         } catch (HttpError $e) {
             if ($cover !== null) {
                 $this->uploads->delete($cover);
             }
-            return $this->form($c, $post, $input, $e->errors() + ($cover !== null ? ['cover' => t('cover.again')] : []), 422);
+            return $this->form($c, $post, $input, $e->errors() + $trErrors + ($cover !== null ? ['cover' => t('cover.again')] : []), 422);
         }
+        $this->logPostChange($c, $old, $post);
+        $this->saveTranslations($c, $post, $input['tr']);
         $this->uploads->attach($post->id, $post->body, $this->userId($c));
         if ($cover !== null || $c->input('remove_cover') !== null) {
             $old = $this->posts->setCover($post, $cover);
@@ -155,18 +186,97 @@ final class AdminController
 
     private function savedMessage(Post $post): string
     {
+        $time = $this->time();
         return match ($post->status) {
             Posts::PUBLISHED => t('admin.published', title: $post->title),
-            Posts::SCHEDULED => t('admin.scheduled', title: $post->title, time: substr((string)$post->publishAt, 0, 16) . ' UTC'),
+            Posts::SCHEDULED => t('admin.scheduled', title: $post->title, time: substr($time->toLocal((string)$post->publishAt), 0, 16) . ' ' . $time->abbreviation((string)$post->publishAt)),
             default => t('admin.saved', title: $post->title),
         };
     }
 
-    /** the editor's values of a saved post */
-    private static function values(Post $post): array
+    /** the editor's values of a saved post (the publication time in the site's zone) and of its translations */
+    private function values(Post $post): array
     {
+        $tr = $this->translations->forPost($post->id);
         return ['title' => $post->title, 'slug' => $post->slug, 'tags' => $post->tagNames(), 'body' => $post->body,
-            'status' => $post->status, 'publish_at' => $post->publishAt !== null ? str_replace(' ', 'T', substr($post->publishAt, 0, 16)) : ''];
+            'status' => $post->status, 'publish_at' => $post->publishAt !== null ? str_replace(' ', 'T', substr($this->time()->toLocal($post->publishAt), 0, 16)) : '',
+            'excerpt' => $post->excerptText, 'seo_title' => $post->seoTitle, 'seo_description' => $post->seoDescription,
+            'tr' => Translations::input(static function (string $field) use ($tr): string {
+                [, $l, $f] = explode('_', $field, 3);
+                return $tr[$l][$f] ?? '';
+            })];
+    }
+
+    /** the editor's input as Posts takes it: the publication time from the site's zone to UTC */
+    private function forPosts(array $input): array
+    {
+        $out = $input;
+        unset($out['tr']);
+        if ($out['publish_at'] !== '') {
+            $out['publish_at'] = $this->time()->toUtc($out['publish_at']) ?? $out['publish_at']; // not a time: Posts says so
+        }
+        return $out;
+    }
+
+    /** saves the editor's translations (checked before the post was saved) and logs each change */
+    private function saveTranslations(Context $c, Post $post, array $input): void
+    {
+        foreach ($this->translations->save($post, $input) as $locale => $change) {
+            $this->activity->record($c, $change === 'deleted' ? 'post.translation_deleted' : 'post.translation_saved', 'post', $post->id,
+                $post->title, ['locale' => $locale, 'change' => $change]);
+        }
+    }
+
+    /**
+     * The activity log entries of a saved post: created, or what changed — published, taken offline, scheduled,
+     * rescheduled, or edited (with the changed fields).
+     */
+    private function logPostChange(Context $c, ?Post $old, Post $new): void
+    {
+        $details = ['status' => $new->status] + ($new->publishAt !== null ? ['publish_at' => Post::iso($new->publishAt)] : []);
+        if ($old === null) {
+            $this->activity->record($c, 'post.created', 'post', $new->id, $new->title, $details);
+            if ($new->status !== Posts::DRAFT) {
+                $this->activity->record($c, $new->status === Posts::PUBLISHED ? 'post.published' : 'post.scheduled', 'post', $new->id, $new->title, $details);
+            }
+            return;
+        }
+        $changed = [];
+        foreach (['title', 'slug', 'body', 'excerptText' => 'excerpt', 'seoTitle' => 'seo_title', 'seoDescription' => 'seo_description'] as $prop => $name) {
+            $prop = is_int($prop) ? $name : $prop;
+            if ($old->$prop !== $new->$prop) {
+                $changed[] = $name;
+            }
+        }
+        if ($old->tagNames() !== $new->tagNames()) {
+            $changed[] = 'tags';
+        }
+        if ($changed) {
+            $this->activity->record($c, 'post.updated', 'post', $new->id, $new->title, ['fields' => $changed] + $details);
+        }
+        $action = match (true) {
+            $new->status === Posts::PUBLISHED && $old->status !== Posts::PUBLISHED => 'post.published',
+            $new->status !== Posts::PUBLISHED && $old->status === Posts::PUBLISHED => 'post.unpublished',
+            $new->status === Posts::SCHEDULED && $old->status !== Posts::SCHEDULED => 'post.scheduled',
+            $new->status === Posts::SCHEDULED && $old->publishAt !== $new->publishAt => 'post.rescheduled',
+            default => null,
+        };
+        if ($action !== null) {
+            $this->activity->record($c, $action, 'post', $new->id, $new->title, $details + ($old->publishAt !== null ? ['was' => Post::iso($old->publishAt)] : []));
+        }
+    }
+
+    /** POST /admin/posts/{id}/translations/{locale}/confirm: an outdated translation is still right (its text stays) */
+    public function confirmTranslation(Context $c): Response
+    {
+        $post = $this->post($c);
+        $locale = $c->param('locale');
+        if (!Locales::valid($locale) || $locale === Locales::DEFAULT || !$this->translations->confirm($post, $locale)) {
+            throw new HttpError(t('error.not_found'), 404);
+        }
+        $this->activity->record($c, 'post.translation_saved', 'post', $post->id, $post->title, ['locale' => $locale, 'change' => 'confirmed']);
+        $c->session()?->flash(t('translations.confirmed', language: t("language.$locale")));
+        return Response::redirect("/admin/posts/{$post->id}/edit#tab-$locale", 303);
     }
 
     public function destroy(Context $c): Response
@@ -174,6 +284,7 @@ final class AdminController
         $post = $this->post($c);
         $this->uploads->deleteForPost($post->id); // the image files too
         $this->posts->delete($post);
+        $this->activity->record($c, 'post.deleted', 'post', $post->id, $post->title, ['slug' => $post->slug]);
         $this->drafts->delete($this->userId($c), Drafts::key($post->id));
         $c->session()?->flash(t('admin.deleted', title: $post->title));
         return Response::redirect('/admin', 303);
@@ -195,20 +306,33 @@ final class AdminController
     public function approveComment(Context $c): Response
     {
         $response = $this->moderate($c, Comments::APPROVED, 'moderation.done_approved');
+        $this->logComment($c, 'comment.approved', (int)$c->param('id'));
         $this->notifier->commentApproved((int)$c->param('id'), $c->baseUrl()); // the writer, when they asked
         return $response;
     }
 
     public function spamComment(Context $c): Response
     {
-        return $this->moderate($c, Comments::SPAM, 'moderation.done_spam');
+        $response = $this->moderate($c, Comments::SPAM, 'moderation.done_spam');
+        $this->logComment($c, 'comment.spam', (int)$c->param('id'));
+        return $response;
+    }
+
+    /** a moderation entry of the activity log: the comment's writer and post as the summary */
+    private function logComment(Context $c, string $action, int $id, ?array $comment = null): void
+    {
+        $comment ??= $this->comments->findMany([$id])[0] ?? null;
+        $this->activity->record($c, $action, 'comment', $id, $comment !== null ? $comment['author'] . ' · ' . $comment['post_title'] : "#$id");
     }
 
     public function deleteComment(Context $c): Response
     {
-        if (!$this->comments->delete((int)$c->param('id'))) {
+        $id = (int)$c->param('id');
+        $comment = $this->comments->findMany([$id])[0] ?? null;
+        if (!$this->comments->delete($id)) {
             throw new HttpError(t('error.not_found'), 404);
         }
+        $this->logComment($c, str_ends_with($c->request->path, '/reject') ? 'comment.rejected' : 'comment.deleted', $id, $comment);
         $c->session()?->flash(t(str_ends_with($c->request->path, '/reject') ? 'moderation.done_rejected' : 'admin.comment_deleted'));
         return Response::redirect($this->back($c), 303);
     }
@@ -252,6 +376,7 @@ final class AdminController
             ]);
         }
         foreach ($comments as $cm) {
+            $this->logComment($c, match ($action) { 'approve' => 'comment.approved', 'reject' => 'comment.rejected', default => 'comment.spam' }, $cm['id'], $cm);
             if ($action === 'reject') {
                 $this->comments->delete($cm['id']);
                 continue;
@@ -280,9 +405,20 @@ final class AdminController
     public function saveModerationSettings(Context $c): Response
     {
         $input = ['mode' => (string)$c->input('mode', ''), 'links' => (string)$c->input('links', ''), 'blocklist' => (string)$c->input('blocklist', '')];
+        $before = $this->moderation->settings();
         $errors = $this->moderation->save($input);
         if ($errors) {
             return $this->moderationSettings($c, $input, $errors, 422);
+        }
+        $after = $this->moderation->settings();
+        $diff = [];
+        foreach ($after as $k => $v) {
+            if (($before[$k] ?? null) !== $v) {
+                $diff[$k] = ['from' => $before[$k] ?? null, 'to' => $v];
+            }
+        }
+        if ($diff) {
+            $this->activity->record($c, 'moderation.updated', 'settings', null, implode(', ', array_keys($diff)), $diff);
         }
         $c->session()?->flash(t('moderation_settings.saved'));
         return Response::redirect('/admin/comments/settings', 303);
@@ -384,6 +520,7 @@ final class AdminController
                 $this->uploads->deleteAvatar($old);
             }
         }
+        $this->activity->record($c, 'user.updated', 'user', $author->id, $updated->name, ['profile' => true]);
         $c->session()?->flash(t('profile.saved'));
         return Response::redirect('/admin/profile', 303);
     }
@@ -487,8 +624,9 @@ final class AdminController
         }
         $restored = false;
         if ($draft !== null && ($c->request->query['draft'] ?? '') === 'restore') {
+            // the autosave keeps the main fields; the translations and the SEO fields stay as saved
             $values = ['title' => $draft['title'], 'slug' => $draft['slug'], 'tags' => $draft['tags'], 'body' => $draft['body'],
-                'status' => $draft['status'], 'publish_at' => $draft['publish_at']];
+                'status' => $draft['status'], 'publish_at' => $draft['publish_at']] + $values;
             $restored = true;
         }
         return $this->form($c, $post, $values, [], 200, $draft, $restored);
@@ -512,12 +650,19 @@ final class AdminController
             'body' => (string)$c->input('body', ''),
             'status' => is_string($status) && $status !== '' ? $status : ($published ? Posts::PUBLISHED : Posts::DRAFT),
             'publish_at' => (string)$c->input('publish_at', ''),
+            'excerpt' => (string)$c->input('excerpt', ''),
+            'seo_title' => (string)$c->input('seo_title', ''),
+            'seo_description' => (string)$c->input('seo_description', ''),
+            'tr' => Translations::input(static fn (string $field): mixed => $c->input($field)),
         ];
     }
 
     private function form(Context $c, ?Post $post, array $values, array $errors = [], int $status = 200, ?array $draft = null, bool $restored = false): Response
     {
+        $values += ['excerpt' => '', 'seo_title' => '', 'seo_description' => '', 'tr' => Translations::input(static fn (): string => '')];
         return $this->view->page($c, 'admin/form', [
+            'states' => $post !== null ? $this->translations->states($post) : array_fill_keys(Locales::others(), Translations::MISSING),
+            'time' => $this->time(),
             'title' => $post !== null ? t('admin.edit_title', title: $post->title) : t('admin.new_post'),
             'post' => $post,
             'values' => $values,
@@ -627,6 +772,17 @@ final class AdminController
         }
         $ids = array_map(static fn (Post $p): int => $p->id, $posts);
         $n = count($posts);
+        foreach ($posts as $p) {
+            $logged = match ($action) {
+                'publish' => $p->status !== Posts::PUBLISHED ? 'post.published' : null,
+                'unpublish' => $p->status !== Posts::DRAFT ? 'post.unpublished' : null,
+                'delete' => 'post.deleted',
+                default => 'post.tagged',
+            };
+            if ($logged !== null) {
+                $this->activity->record($c, $logged, 'post', $p->id, $p->title, ['bulk' => true] + ($action === 'tag' ? ['tag' => $tag] : []));
+            }
+        }
         switch ($action) {
             case 'publish':
                 $this->posts->publishMany($ids);
@@ -672,6 +828,7 @@ final class AdminController
     {
         $zip = $this->transfer->export($this->siteTitle);
         $name = 'blog-export-' . gmdate('Ymd-His') . '.zip';
+        $this->activity->record($c, 'posts.exported', null, null, $name, ['bytes' => strlen($zip)] + $this->posts->statusCounts());
         return new Response($zip, 200, ['Content-Type' => 'application/zip', 'Content-Disposition' => "attachment; filename=\"$name\"",
             'Cache-Control' => 'private, no-store']);
     }
@@ -694,6 +851,7 @@ final class AdminController
             }
             return $this->transfer($c, $e->data['errors'] ?? [$e->getMessage()], null, $e->getCode() ?: 422);
         }
+        $this->activity->record($c, 'posts.imported', null, null, (string)$file['name'], array_filter($result, static fn (mixed $v): bool => is_int($v)));
         return $this->transfer($c, [], $result);
     }
 }

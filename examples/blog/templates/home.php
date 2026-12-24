@@ -15,12 +15,12 @@
 <?php else: ?>
   <h1 class="page-title"><?= $this->e($heading) ?></h1>
   <?php if (!empty($feed)): ?>
-    <p class="meta feed-link"><a href="<?= $this->e($feed) ?>"><?= t('tag.feed') ?></a> · <a href="/tags"><?= t('tags.all') ?></a></p>
+    <p class="meta feed-link"><a href="<?= $this->e($feed) ?>"><?= t('tag.feed') ?></a> · <a href="<?= $this->e($c->url('/tags')) ?>"><?= t('tags.all') ?></a></p>
   <?php endif ?>
 <?php endif ?>
 
 <?php foreach ($page->items as $post): ?>
-  <?= $this->partial('post-card', ['post' => $post]) ?>
+  <?= $this->partial('post-card', ['post' => $post, 'c' => $c]) ?>
 <?php endforeach ?>
 <?php if (!$page->items): ?>
   <p class="empty"><?= t('home.empty') ?></p>
@@ -33,7 +33,7 @@
     <h2><?= t('home.tags') ?></h2>
     <p>
       <?php foreach ($tags as $tag): ?>
-        <a class="tag" href="/tags/<?= $this->e($tag['slug']) ?>"><?= $this->e($tag['name']) ?> <small><?= $tag['count'] ?></small></a>
+        <a class="tag" href="<?= $this->e($c->url('/tags/' . rawurlencode($tag['slug']))) ?>"><?= $this->e($tag['name']) ?> <small><?= $tag['count'] ?></small></a>
       <?php endforeach ?>
     </p>
   </section>
