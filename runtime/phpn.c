@@ -197,20 +197,233 @@ int phpn_vfmt(char *buf, size_t cap, const char *fmt, va_list ap) {
     return (int)(o < cap ? o : cap - 1);
 }
 
-void phpn_fatal(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    if (display_stdout()) {
-        char msg[2048];
-        int n = phpn_vfmt(msg, sizeof msg, fmt, ap);
-        phpn_print_error_loc("Fatal error", msg, (size_t)n, phpn_line);
+/* ---- fatal errors: "in <file> on line <n>" and, with fatal_error_backtraces (PHP 8.5+, on by default), the stack
+ * trace as PHP prints it ("Stack trace:\n#0 file(line): fn()\n...\n#N {main}"). The trace is written straight from
+ * the call stack through a small fixed buffer: no allocation (a fatal error can come from the allocator itself) */
+
+bool phpn_fatal_backtraces = true;
+const char *phpn_cur_builtin;
+int phpn_cur_builtin_depth;
+const Value *phpn_cur_builtin_argv;
+int phpn_cur_builtin_argc;
+bool phpn_fatal_oom;
+
+typedef struct { bool out; size_t n; char b[1024]; } FatalSink;
+
+static void fs_flush(FatalSink *s) {
+    if (!s->n) return;
+    if (s->out) phpn_write(s->b, s->n);
+    else fwrite(s->b, 1, s->n, stderr);
+    s->n = 0;
+}
+static void fs_put(FatalSink *s, const char *p, size_t n) {
+    while (n) {
+        if (s->n == sizeof s->b) fs_flush(s);
+        size_t k = sizeof s->b - s->n < n ? sizeof s->b - s->n : n;
+        memcpy(s->b + s->n, p, k);
+        s->n += k;
+        p += k;
+        n -= k;
+    }
+}
+static void fs_puts(FatalSink *s, const char *p) { fs_put(s, p, strlen(p)); }
+static void fs_int(FatalSink *s, long long v) {
+    char b[32];
+    fs_put(s, b, (size_t)snprintf(b, sizeof b, "%lld", v));
+}
+
+/* an argument of a frame as zend_trace_to_string() shows it */
+static void fs_arg(FatalSink *s, Value v) {
+    v = phpn_deref(v);
+    switch (v.t) {
+    case T_NULL: fs_puts(s, "NULL"); break;
+    case T_BOOL: fs_puts(s, v.i ? "true" : "false"); break;
+    case T_INT: fs_int(s, (long long)v.i); break;
+    case T_FLOAT: {
+        char b[64];
+        size_t n = phpn_fmt_double(b, v.f, phpn_precision);
+        fs_put(s, b, n);
+        if (isfinite(v.f) && !memchr(b, '.', n) && !memchr(b, 'E', n) && !memchr(b, 'e', n)) fs_puts(s, ".0");
+        break;
+    }
+    case T_STRING: {
+        size_t max = phpn_exception_string_param_max_len > 0 ? (size_t)phpn_exception_string_param_max_len : 0;
+        size_t n = v.len > max ? max : v.len;
+        fs_put(s, "'", 1);
+        for (size_t j = 0; j < n; j++) {
+            unsigned char c = (unsigned char)v.s->data[j];
+            if (c >= 32 && c != 92 && c <= 126) { fs_put(s, (const char *)&c, 1); continue; }
+            char e[8];
+            switch (c) {
+            case 10: strcpy(e, "\\n"); break;
+            case 13: strcpy(e, "\\r"); break;
+            case 9: strcpy(e, "\\t"); break;
+            case 12: strcpy(e, "\\f"); break;
+            case 11: strcpy(e, "\\v"); break;
+            case 92: strcpy(e, "\\\\"); break;
+            case 27: strcpy(e, "\\e"); break;
+            default: snprintf(e, sizeof e, "\\x%02X", c); break;
+            }
+            fs_puts(s, e);
+        }
+        fs_puts(s, v.len > max ? "...'" : "'");
+        break;
+    }
+    case T_ARRAY: fs_puts(s, "Array"); break;
+    case T_CLOSURE: fs_puts(s, "Object(Closure)"); break;
+    case T_OBJECT:
+        if (v.o->cls->flags & CLS_ENUM) {
+            Value nm = phpn_prop_get_quiet(v, "name", 4, NULL, NULL);
+            fs_puts(s, v.o->cls->name);
+            fs_puts(s, "::");
+            if (nm.t == T_STRING) fs_put(s, nm.s->data, nm.len);
+        } else {
+            fs_puts(s, "Object(");
+            fs_puts(s, v.o->cls->name);
+            fs_puts(s, ")");
+        }
+        break;
+    case T_RESOURCE: fs_puts(s, "Resource id #"); fs_int(s, (long long)v.r->id); break;
+    default: break;
+    }
+}
+
+static void fs_args(FatalSink *s, const Value *argv, int argc) {
+    if (phpn_exception_ignore_args) return;
+    for (int i = 0, k = 0; i < argc; i++) {
+        if (phpn_deref(argv[i]).t == T_UNDEF) continue;
+        if (k++) fs_puts(s, ", ");
+        fs_arg(s, argv[i]);
+    }
+}
+
+/* the builtin running when the error came (its call was compiled from the program's code): PHP shows it as the
+ * innermost frame of the trace */
+static bool fatal_in_builtin(void) {
+    return phpn_cur_builtin && phpn_cur_builtin_depth == phpn_depth;
+}
+
+/* "Stack trace:\n#0 ...\n#N {main}"; max_frames: the frames before {main} (0: all) */
+static void fs_trace(FatalSink *s, int max_frames) {
+    fs_puts(s, "\nStack trace:\n");
+    int num = 0;
+    if (fatal_in_builtin()) {
+        unsigned loc = (unsigned)phpn_line;
+        fs_put(s, "#0 ", 3);
+        fs_puts(s, phpn_files[PHPN_LOC_FILE(loc)]);
+        fs_put(s, "(", 1);
+        fs_int(s, PHPN_LOC_LINE(loc));
+        fs_puts(s, "): ");
+        fs_puts(s, phpn_cur_builtin);
+        fs_put(s, "(", 1);
+        if (phpn_cur_builtin_argv) fs_args(s, phpn_cur_builtin_argv, phpn_cur_builtin_argc);
+        fs_puts(s, ")\n");
+        num++;
+    }
+    for (int i = phpn_depth - 1; i >= 0 && (max_frames <= 0 || num < max_frames); i--, num++) {
+        const PFrame *f = &phpn_frames[i];
+        unsigned loc = (unsigned)f->line;
+        fs_put(s, "#", 1);
+        fs_int(s, num);
+        fs_put(s, " ", 1);
+        if (i > 0 && phpn_frames[i - 1].fi->internal) {
+            fs_puts(s, "[internal function]: ");
+        } else {
+            fs_puts(s, phpn_files[PHPN_LOC_FILE(loc)]);
+            fs_put(s, "(", 1);
+            fs_int(s, PHPN_LOC_LINE(loc));
+            fs_puts(s, "): ");
+        }
+        if (f->fi->cls) {
+            fs_puts(s, f->fi->cls);
+            fs_puts(s, f->fi->type);
+        }
+        fs_puts(s, f->fi->fn);
+        fs_put(s, "(", 1);
+        if (f->argc > 0 && f->argv) fs_args(s, f->argv, f->argc);
+        fs_puts(s, ")\n");
+    }
+    fs_put(s, "#", 1);
+    fs_int(s, num);
+    fs_puts(s, " {main}");
+}
+
+/* the trace of a fatal error as an array (error_get_last()["trace"]), in getTrace() format */
+static Value fatal_trace_array(void) {
+    PArr *r = phpn_arr_new(8);
+    if (fatal_in_builtin()) {
+        PArr *e = phpn_arr_new(4);
+        unsigned loc = (unsigned)phpn_line;
+        phpn_arr_set(e, phpn_str_cstr("file"), phpn_str_cstr(phpn_files[PHPN_LOC_FILE(loc)]));
+        phpn_arr_set(e, phpn_str_cstr("line"), phpn_int(PHPN_LOC_LINE(loc)));
+        phpn_arr_set(e, phpn_str_cstr("function"), phpn_str_cstr(phpn_cur_builtin));
+        if (!phpn_exception_ignore_args && phpn_cur_builtin_argv) {
+            PArr *args = phpn_arr_new((uint32_t)(phpn_cur_builtin_argc > 0 ? phpn_cur_builtin_argc : 1));
+            for (int i = 0; i < phpn_cur_builtin_argc; i++) {
+                Value v = phpn_deref(phpn_cur_builtin_argv[i]);
+                if (v.t != T_UNDEF) phpn_arr_push(args, phpn_copy(v));
+            }
+            phpn_arr_set(e, phpn_str_cstr("args"), phpn_arr_value(args));
+        }
+        phpn_arr_push(r, phpn_arr_value(e));
+    }
+    PArr *t = phpn_build_trace().a;
+    for (uint32_t j = 0; j < t->used; j++)
+        if (t->packed || t->e[j].key.t != T_UNDEF) phpn_arr_push(r, t->e[j].val);
+    return phpn_arr_value(r);
+}
+
+/* prints a fatal error (level: E_ERROR, E_USER_ERROR, ...) with its location and, if
+ * fatal_error_backtraces is on, the stack trace; records it for error_get_last() */
+void phpn_print_fatal(int level, const char *msg, size_t len, int loc) {
+    const char *kind = "Fatal error";
+    static bool busy;
+    if (busy) { /* a fatal error while one is being reported (allocation failure): only the message */
+        fflush(stdout);
+        fprintf(stderr, "PHP %s:  %.*s\n", kind, (int)len, msg);
+        return;
+    }
+    busy = true;
+    /* the memory limit (as PHP 8.6 reports it): the output buffers are discarded, the trace stops after the
+     * innermost frame and error_get_last() has none */
+    bool oom = phpn_fatal_oom;
+    phpn_fatal_oom = false;
+    int max_frames = oom ? 1 : 0;
+    if (oom) phpn_ob_discard_all();
+    FatalSink s;
+    s.out = display_stdout();
+    s.n = 0;
+    if (s.out) {
+        fs_put(&s, "\n", 1);
+        fs_puts(&s, kind);
+        fs_put(&s, ": ", 2);
     } else {
         fflush(stdout);
-        fputs("PHP Fatal error:  ", stderr);
-        vfprintf(stderr, fmt, ap);
-        fputc('\n', stderr);
+        fs_puts(&s, "PHP ");
+        fs_puts(&s, kind);
+        fs_put(&s, ":  ", 3);
     }
+    fs_put(&s, msg, len);
+    fs_puts(&s, " in ");
+    fs_puts(&s, phpn_files[PHPN_LOC_FILE((unsigned)loc)]);
+    fs_puts(&s, " on line ");
+    fs_int(&s, PHPN_LOC_LINE((unsigned)loc));
+    if (phpn_fatal_backtraces) fs_trace(&s, max_frames);
+    fs_put(&s, "\n", 1);
+    fs_flush(&s);
+    if (!s.out) fflush(stderr);
+    phpn_error_last_set(level, msg, len, loc,
+                        phpn_fatal_backtraces && !oom ? fatal_trace_array() : PHPN_NULL);
+    busy = false;
+}
+
+void phpn_fatal(const char *fmt, ...) {
+    char msg[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = phpn_vfmt(msg, sizeof msg, fmt, ap);
     va_end(ap);
+    phpn_print_fatal(1, msg, (size_t)n, phpn_line);
     phpn_terminate(255);
 }
 

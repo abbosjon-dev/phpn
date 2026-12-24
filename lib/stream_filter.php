@@ -4,7 +4,8 @@
 // 'stream_filter' in src/Driver.php) when its source — or a package it uses — mentions them.
 //
 // Write filters run on every fwrite() (and when the stream is closed: $closing = true); read filters run once, on the
-// unread rest of the stream, before the first read after they are added (runtime/stdlib.c: stream_rarg()).
+// unread rest of the stream in 8 KB pieces, before the first read after they are added (runtime/stdlib.c:
+// stream_rarg()).
 
 class php_user_filter
 {
@@ -158,9 +159,15 @@ final class __PhpnStreamFilters
             return $out;
         } : null;
         $r = $c['r'] ? function ($s) use ($id): void {
-            $rest = stream_get_contents($s);
-            __stream_replace($s, self::runChain(self::$chains[$id]['r'] ?? [], (string)$rest, true));
+            // the unread rest goes through the chain in 8 KB pieces (PHP's buckets), so the memory used stays bounded
+            $chain = self::$chains[$id]['r'] ?? [];
             self::$chains[$id]['r'] = []; // applied
+            $tmp = fopen('php://temp', 'w+b');
+            while (($piece = fread($s, 8192)) !== false && $piece !== '') {
+                fwrite($tmp, self::runChain($chain, $piece, false));
+            }
+            fwrite($tmp, self::runChain($chain, '', true));
+            __stream_replace($s, $tmp);
         } : null;
         __stream_filters($stream, $w, $r);
     }

@@ -1952,6 +1952,7 @@ void phpn_throw(Value ex) {
         phpn_terminate(255);
     }
     phpn_exception = ex;
+    phpn_cur_builtin = NULL; /* the builtin (if any) is left: a later fatal error is not inside it */
     phpn_depth = phpn_try_top->depth;
     phpn_dtor_unwind();
     if (phpn_depth < phpn_dtor_watch) { /* the frames it unwinds drop their locals */

@@ -1636,6 +1636,7 @@ void phpn_write(const char *s, size_t n);
 extern int phpn_ob_level;
 void phpn_ob_write(const char *s, size_t n);
 void phpn_ob_end_all(void);
+void phpn_ob_discard_all(void); /* every buffer dropped (handlers told), unless a handler is running */
 int phpn_error_dispatch(int level, const char *msg, size_t len, int loc); /* 2 handled, 1 hidden, 0 print */
 void phpn_error(int level, const char *msg);
 const char *phpn_ini_str(const char *name);
@@ -1643,6 +1644,22 @@ bool phpn_mb_ini_set(const char *name, const char *v, size_t len);
 bool phpn_uncaught_handler(Value ex);
 void phpn_run_shutdown(void);
 __attribute__((noreturn)) void phpn_fatal(const char *fmt, ...);
+/* a fatal error (level E_ERROR, E_USER_ERROR, ...): printed with its location and, while fatal_error_backtraces is on
+ * (phpn_fatal_backtraces), the stack trace as PHP 8.5+ prints it; recorded for error_get_last(). Allocates nothing
+ * while printing (it can be called from the allocator at the memory limit). phpn_fatal_oom: the next one is the
+ * memory limit error, reported as PHP 8.6 does (output buffers discarded, only the innermost frame in the trace) */
+void phpn_print_fatal(int level, const char *msg, size_t len, int loc);
+extern bool phpn_fatal_backtraces;
+extern bool phpn_fatal_oom;
+/* the builtin the program's code is calling (set around the call by the generated code, NULL after it), at call
+ * depth phpn_cur_builtin_depth: a fatal error inside it shows it as the innermost frame, as PHP does; its
+ * arguments when the trace may show them (zend.exception_ignore_args off at build time) */
+extern const char *phpn_cur_builtin;
+extern int phpn_cur_builtin_depth;
+extern const Value *phpn_cur_builtin_argv;
+extern int phpn_cur_builtin_argc;
+/* error_get_last() after a fatal error: its level, message, location and (if not null) trace */
+void phpn_error_last_set(int level, const char *msg, size_t len, int loc, Value trace);
 __attribute__((noreturn)) void phpn_exit(Value v);
 /* terminate the process; in library mode (Android) returns to the caller via longjmp */
 __attribute__((noreturn)) void phpn_terminate(int code);

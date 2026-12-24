@@ -91,6 +91,10 @@ static Value ob_end(bool flush) {
 void phpn_ob_end_all(void) {
     while (phpn_ob_level > 0) ob_end(true);
 }
+void phpn_ob_discard_all(void) {
+    if (ob_in_handler) return;
+    while (phpn_ob_level > 0) ob_end(false);
+}
 
 PHPN_BUILTIN(ob_start) {
     (void)self_;
@@ -225,7 +229,7 @@ static Value sd_args[256];
 static int sd_n = 0;
 static bool eh_roots;
 static int last_err_type, last_err_loc;
-static Value last_err_msg;
+static Value last_err_msg, last_err_trace;
 static bool last_err_rooted;
 int64_t phpn_error_level = 30719; /* E_ALL: PHP 8.4 dropped E_STRICT from it */
 static int display_errors = 1;
@@ -246,6 +250,18 @@ static const char *level_name(int level) {
     case 8192: case 16384: return "Deprecated";
     default: return "Warning";
     }
+}
+
+void phpn_error_last_set(int level, const char *msg, size_t len, int loc, Value trace) {
+    if (!last_err_rooted) {
+        last_err_rooted = true;
+        phpn_gc_add_root(&last_err_msg, sizeof(Value));
+        phpn_gc_add_root(&last_err_trace, sizeof(Value));
+    }
+    last_err_type = level;
+    last_err_msg = phpn_str(msg, len);
+    last_err_loc = loc;
+    last_err_trace = trace;
 }
 
 /* An error/warning/notice: the user's handler (set_error_handler) gets it first.
@@ -271,10 +287,7 @@ int phpn_error_dispatch(int level, const char *msg, size_t len, int loc) {
         }
     }
     /* error_get_last(): an error no handler took, shown or not */
-    if (!last_err_rooted) { last_err_rooted = true; phpn_gc_add_root(&last_err_msg, sizeof(Value)); }
-    last_err_type = level;
-    last_err_msg = phpn_str(msg, len);
-    last_err_loc = loc;
+    phpn_error_last_set(level, msg, len, loc, PHPN_NULL);
     if (phpn_silence && level != 256) return 1;
     if (!(phpn_error_level & level) || !display_errors) return 1;
     return 0;
@@ -288,17 +301,19 @@ PHPN_BUILTIN(error_get_last) {
     phpn_arr_set(r.a, phpn_str_cstr("message"), last_err_msg);
     phpn_arr_set(r.a, phpn_str_cstr("file"), phpn_str_cstr(phpn_files[PHPN_LOC_FILE(last_err_loc)]));
     phpn_arr_set(r.a, phpn_str_cstr("line"), phpn_int(PHPN_LOC_LINE(last_err_loc)));
+    if (last_err_trace.t == T_ARRAY) phpn_arr_set(r.a, phpn_str_cstr("trace"), last_err_trace); /* fatal_error_backtraces */
     return r;
 }
 PHPN_BUILTIN(error_clear_last) {
     (void)self_; (void)argc; (void)argv;
     last_err_type = 0;
-    last_err_msg = PHPN_NULL;
+    last_err_msg = last_err_trace = PHPN_NULL;
     return PHPN_NULL;
 }
 
 void phpn_error(int level, const char *msg) {
     if (phpn_error_dispatch(level, msg, strlen(msg), phpn_line)) return;
+    if (level & 4433) { phpn_print_fatal(level, msg, strlen(msg), phpn_line); return; } /* E_ERROR, E_USER_ERROR, ... */
     phpn_print_error_loc(level_name(level), msg, strlen(msg), phpn_line);
 }
 
@@ -409,7 +424,7 @@ static struct { const char *name; const char *def; char *value; } INI[] = {
     {"mbstring.substitute_character", ""}, {"mbstring.detect_order", ""}, {"mbstring.http_input", ""},
     {"mbstring.http_output", ""}, {"mbstring.strict_detection", "0"}, {"mbstring.encoding_translation", "0"},
     {"mbstring.http_output_conv_mimetypes", "^(text/|application/xhtml\\+xml)"}, {"mbstring.regex_stack_limit", "100000"},
-    {"mbstring.regex_retry_limit", "1000000"},
+    {"mbstring.regex_retry_limit", "1000000"}, {"fatal_error_backtraces", "1"},
 };
 
 /* "8M", "512K", "1G" or bytes, as PHP reads a size setting */
@@ -446,6 +461,7 @@ static void ini_apply(int i) {
     else if (strcmp(name, "zend.exception_string_param_max_len") == 0) phpn_exception_string_param_max_len = atoi(val);
     else if (strcmp(name, "zend.assertions") == 0) phpn_assertions = atoi(val);
     else if (strcmp(name, "fiber.stack_size") == 0) phpn_fiber_stack_size = ini_bytes(val);
+    else if (strcmp(name, "fatal_error_backtraces") == 0) phpn_fatal_backtraces = on;
 }
 /* the starting values of the settings the build decides (zend.assertions, see CodeGen) */
 static void ini_init(void) {
@@ -459,6 +475,7 @@ static void ini_init(void) {
         else if (strcmp(INI[i].name, "zend.exception_string_param_max_len") == 0) snprintf(b, sizeof b, "%d", phpn_exception_string_param_max_len);
         else if (strcmp(INI[i].name, "zend.assertions") == 0) snprintf(b, sizeof b, "%d", phpn_assertions);
         else if (strcmp(INI[i].name, "fiber.stack_size") == 0 && phpn_fiber_stack_size) snprintf(b, sizeof b, "%zu", phpn_fiber_stack_size);
+        else if (strcmp(INI[i].name, "fatal_error_backtraces") == 0) strcpy(b, phpn_fatal_backtraces ? "1" : "0");
         if (b[0]) { char *d = strdup(b); if (d) INI[i].def = d; }
     }
 }
