@@ -55,6 +55,8 @@ final class Scope
     public array $undef = [];
     /** goto: label => try depth; label => forward gotos waiting for it ([out index, tryStack, node]) */
     public array $labels = [];
+    /** label => the number of loops around it */
+    public array $labelLoops = [];
     public array $pendingGotos = [];
 
     /** what a closure created here is named after (PHP 8.4: {closure:<where>:<line>}): "f()", "C::m()"; null: the file */
@@ -2506,11 +2508,27 @@ final class CodeGen
     {
         $lc = strtolower($s->label);
         if (isset($this->scope->labels[$lc])) {
-            $this->emit($this->gotoCode($lc, $this->scope->labels[$lc], $s));
+            $this->emit(self::dropItersCode($this->loops, $this->scope->labelLoops[$lc]) . $this->gotoCode($lc, $this->scope->labels[$lc], $s));
             return;
         }
-        $this->scope->pendingGotos[$lc][] = [count($this->out), $this->tryStack, $s];
+        $this->scope->pendingGotos[$lc][] = [count($this->out), $this->tryStack, $s, $this->loops];
         $this->emit('/* goto */');
+    }
+
+    /**
+     * the iterators of the foreach-by-reference loops a goto leaves: those of $loops from index $from (PHP does not
+     * allow a goto into a loop, so the loops around the label are the first ones of the loops around the goto)
+     */
+    private static function dropItersCode(array $loops, int $from): string
+    {
+        $code = '';
+        for ($i = count($loops) - 1; $i >= $from; $i--) {
+            if (isset($loops[$i]['feit'])) {
+                $t = $loops[$i]['feit'];
+                $code .= "if ($t.slot != UINT32_MAX) phpn_ht_iter_del(&$t); ";
+            }
+        }
+        return $code;
     }
 
     private function genLabel(A\Label $s): void
@@ -2521,10 +2539,11 @@ final class CodeGen
         }
         $depth = count($this->tryStack);
         $this->scope->labels[$lc] = $depth;
-        foreach ($this->scope->pendingGotos[$lc] ?? [] as [$idx, $stack, $g]) {
+        $this->scope->labelLoops[$lc] = count($this->loops);
+        foreach ($this->scope->pendingGotos[$lc] ?? [] as [$idx, $stack, $g, $loops]) {
             $saved = $this->tryStack;
             $this->tryStack = $stack;
-            $this->out[$idx] = str_replace('/* goto */', $this->gotoCode($lc, $depth, $g), $this->out[$idx]);
+            $this->out[$idx] = str_replace('/* goto */', self::dropItersCode($loops, count($this->loops)) . $this->gotoCode($lc, $depth, $g), $this->out[$idx]);
             $this->tryStack = $saved;
         }
         unset($this->scope->pendingGotos[$lc]);
@@ -2617,11 +2636,8 @@ final class CodeGen
     /** the iterators of the foreach loops by reference from loop $from in (a jump out of them: break, return) */
     private function dropForeachIters(int $from): void
     {
-        for ($i = count($this->loops) - 1; $i >= $from; $i--) {
-            if (isset($this->loops[$i]['feit'])) {
-                $t = $this->loops[$i]['feit'];
-                $this->emit("if ($t.slot != UINT32_MAX) phpn_ht_iter_del(&$t);");
-            }
+        if (($code = self::dropItersCode($this->loops, $from)) !== '') {
+            $this->emit(rtrim($code));
         }
     }
 
@@ -5125,7 +5141,7 @@ final class CodeGen
         $this->fnUses[$cname] = array_map(fn ($n) => (isset($byRefUses[$n]) ? '&' : '') . $n, $captures);
         // use (&$x): pointer to the outer box (as an int; the conservative GC sees it)
         $capC = array_map(fn ($n) => isset($byRefUses[$n])
-            ? 'phpn_int((int64_t)(intptr_t)' . $this->var($n, 'ptr') . ')'
+            ? 'phpn_int((int64_t)(intptr_t)phpn_ref_src(' . $this->var($n, 'ptr') . '))'
             : 'phpn_copy(' . $this->var($n) . ')', $captures);
         $outer = $this->scope;
         $bindThis = $outer->thisC !== null && !$c->isStatic;

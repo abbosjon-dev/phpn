@@ -129,3 +129,32 @@ foreach ($tree as $k => &$n) {
 unset($n);
 $tree['y']['c'][] = 'leaf';
 echo json_encode($tree), "\n";
+
+// goto out of by-reference loops
+function goto_out(array $a) {
+    $n = 0;
+    again:
+    foreach ($a as $k => &$v) {
+        foreach ($a as &$w) {
+            if ($n++ < 3) goto again;
+            if ($n > 6) goto out;
+        }
+    }
+    out:
+    $a[] = 'x';
+    unset($v, $w);
+    return [$n, $a];
+}
+for ($i = 0; $i < 3; $i++) { echo json_encode(goto_out([1, 2, 3])), "\n"; }
+
+// a closure that uses the bound variable by reference
+function closure_capture() {
+    $a = [1, 2];
+    foreach ($a as &$v) { $f = function () use (&$v) { return $v; }; $g = fn() => $v; }
+    for ($i = 0; $i < 20; $i++) $a[] = $i;
+    $v = 'changed';
+    var_dump($f(), $g(), $a[1]);
+    $a[1] = 'again';
+    var_dump($f());
+}
+closure_capture();
