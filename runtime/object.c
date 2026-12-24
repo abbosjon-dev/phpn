@@ -1936,6 +1936,7 @@ void phpn_throw(Value ex) {
     if (phpn_depth < phpn_dtor_watch) phpn_dtor_unwind_exit(phpn_depth); /* the frames it unwinds drop their locals */
     phpn_silence = phpn_try_top->silence;
     n_magic_guards = phpn_try_top->guards; /* an exception out of __get/__set ends its guard */
+    if (phpn_ht_iters_used) phpn_ht_iters_unwind(phpn_try_top->iters); /* the by-reference foreach loops it leaves */
     PHPN_LONGJMP(phpn_try_top->jb, 1);
 }
 

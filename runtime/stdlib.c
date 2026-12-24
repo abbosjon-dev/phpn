@@ -2213,6 +2213,49 @@ PHPN_BUILTIN(array_rand) {
     return r;
 }
 
+/* array_splice() with a foreach by reference over the array: its iterators move as PHP's php_splice() moves them
+ * (an iterator at a kept element goes with it; at a removed one of a packed array, past the replacement), then to r */
+static void splice_iters(PArr *a, PArr *r, int64_t offset, int64_t length, bool has_repl) {
+    uint32_t used = a->used, idx = 0, ip = phpn_ht_iters_lower_pos(a, 0);
+    int64_t pos = 0;
+    bool packed = phpn_arr_php_packed(a);
+    uint32_t nu = used; /* PHP's nNumUsed: a deletion of the last slot brings it back */
+    bool *dead = phpn_alloc_atomic(used + 1);
+    for (; pos < offset && idx < nu; idx++) {
+        if (a->e[idx].key.t == T_UNDEF) continue;
+        if (idx == ip) {
+            if ((int64_t)idx != pos) phpn_ht_iters_update(a, idx, (uint32_t)pos);
+            ip = phpn_ht_iters_lower_pos(a, ip + 1);
+        }
+        pos++;
+    }
+    int64_t pos2 = pos;
+    for (; pos2 - offset < length && idx < nu; idx++) {
+        if (a->e[idx].key.t == T_UNDEF) continue;
+        pos2++;
+        dead[idx] = true;
+        if (idx == nu - 1) { /* the last slot: PHP's nNumUsed comes back */
+            while (nu && (dead[nu - 1] || a->e[nu - 1].key.t == T_UNDEF)) nu--;
+            phpn_ht_iters_clamp(a, nu);
+        }
+        if (packed && idx == ip) {
+            phpn_ht_iters_update(a, idx, (uint32_t)(offset + length));
+            ip = phpn_ht_iters_lower_pos(a, ip + 1);
+        }
+    }
+    if (!packed) ip = phpn_ht_iters_lower_pos(a, ip);
+    if (has_repl) pos += (int64_t)r->count - ((int64_t)a->count - (pos2 - pos)); /* the replacement's elements */
+    for (; idx < nu; idx++) {
+        if (a->e[idx].key.t == T_UNDEF) continue;
+        if (idx == ip) {
+            if ((int64_t)idx != pos) phpn_ht_iters_update(a, idx, (uint32_t)pos);
+            ip = phpn_ht_iters_lower_pos(a, ip + 1);
+        }
+        pos++;
+    }
+    phpn_ht_iters_move(a, r);
+}
+
 PHPN_BUILTIN_REF(array_splice) {
     if (ref->t != T_ARRAY) phpn_throwf(&cls_TypeError, "array_splice(): Argument #1 ($array) must be of type array");
     phpn_sep(ref);
@@ -2224,6 +2267,7 @@ PHPN_BUILTIN_REF(array_splice) {
     if (len < 0) { len = n - off + len; if (len < 0) len = 0; }
     if (off + len > n) len = n - off;
     Value removed = phpn_arr((uint32_t)(len > 0 ? len : 1));
+    if (a->iters) phpn_ht_iters_box_bound(a);
     PArr *r = phpn_arr_new(a->count);
     int64_t i = 0;
     FOREACH_RAW(a, e) {
@@ -2243,6 +2287,7 @@ PHPN_BUILTIN_REF(array_splice) {
         else phpn_arr_push(r, phpn_copy(rep));
     }
     phpn_arr_took_refs(r, a);
+    if (a->iters) splice_iters(a, r, off, len, argc > 2);
     *ref = phpn_arr_value(r);
     return removed;
 }
@@ -3608,6 +3653,7 @@ static Value natsort_impl(Value *ref, bool ci, const char *fn) {
     if (ref->t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($array) must be of type array, %s given", fn, phpn_value_name(*ref));
     PArr *a = ref->a;
     uint32_t n = a->count, k = 0;
+    if (a->iters) phpn_ht_iters_box_bound(a);
     PEntry *v = phpn_alloc(sizeof(PEntry) * (n ? n : 1));
     FOREACH_RAW(a, e) { v[k] = *e; v[k].h = k; k++; } /* as stored: a reference stays one */
     int saved = nat_ci;
@@ -3619,6 +3665,7 @@ static Value natsort_impl(Value *ref, bool ci, const char *fn) {
     phpn_free(v);
     phpn_arr_took_refs(r, a);
     if (a->rc > 1) a->rc--;
+    if (a->iters) phpn_ht_iters_move(a, r); /* (sorted in place in PHP) */
     *ref = phpn_arr_value(r);
     return phpn_bool(true);
 }

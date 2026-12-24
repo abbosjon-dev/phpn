@@ -1268,11 +1268,18 @@ PHPN_BUILTIN(array_keys) {
     return r;
 }
 
+/* an element copied into r as PHP's zval_add_ref() copies it: a reference something else holds too stays one, shared */
+static Value add_ref_val(PArr *r, Value v) {
+    PBox *bx = v.t == T_REF ? phpn_box_of(v.p) : NULL;
+    if (bx && bx->rc > 1) { bx->rc++; r->refs = true; return v; }
+    return phpn_copy(phpn_deref(v));
+}
+
 PHPN_BUILTIN(array_values) {
     (void)self_; (void)argc;
-    PArr *a = ARR(0, "array_values");
+    PArr *a = require_array(argv[0], "array_values", 1).a;
     Value r = phpn_arr(a->count);
-    FOREACH(a, e) phpn_arr_push(r.a, phpn_copy(phpn_deref(e->val)));
+    FOREACH_RAW(a, e) phpn_arr_push(r.a, add_ref_val(r.a, e->val));
     return r;
 }
 
@@ -1349,14 +1356,15 @@ PHPN_BUILTIN(array_product) { (void)self_; (void)argc; return binop_entries(ARR(
 
 PHPN_BUILTIN(array_reverse) {
     (void)self_;
-    PArr *a = ARR(0, "array_reverse");
+    PArr *a = require_array(argv[0], "array_reverse", 1).a;
     bool pk = HAS(1) && phpn_truthy(ARG(1));
     Value r = phpn_arr(a->count);
     for (int64_t i = (int64_t)a->used - 1; i >= 0; i--) {
         PEntry *e = &a->e[i];
         if ((e->key.t == T_UNDEF)) continue;
-        if (e->key.t == T_INT && !pk) phpn_arr_push(r.a, phpn_copy(phpn_deref(e->val)));
-        else phpn_arr_set(r.a, e->key, phpn_copy(phpn_deref(e->val)));
+        Value v = add_ref_val(r.a, e->val);
+        if (e->key.t == T_INT && !pk) phpn_arr_push(r.a, v);
+        else phpn_arr_set(r.a, e->key, v);
     }
     return r;
 }
@@ -1814,6 +1822,7 @@ static void do_sort(Value *ref, const char *fn, SortCtx c, bool keep_keys) {
     if (ref->t != T_ARRAY) phpn_throwf(&cls_TypeError, "%s(): Argument #1 ($array) must be of type array, %s given", fn, phpn_value_name(*ref));
     PArr *a = ref->a;
     uint32_t n = a->count;
+    if (a->iters) phpn_ht_iters_box_bound(a); /* (a foreach by reference over it: see phpn_ht_iters_move() below) */
     PEntry *v = phpn_alloc(sizeof(PEntry) * (n ? n : 1));
     PEntry *tmp = phpn_alloc(sizeof(PEntry) * (n ? n : 1));
     uint32_t k = 0;
@@ -1832,6 +1841,8 @@ static void do_sort(Value *ref, const char *fn, SortCtx c, bool keep_keys) {
     phpn_free(v); phpn_free(tmp);
     phpn_arr_took_refs(r, a);
     if (a->rc > 1) a->rc--;
+    /* PHP sorts in place: a foreach by reference goes on at the same position of the sorted array */
+    if (a->iters) phpn_ht_iters_move(a, r);
     *ref = phpn_arr_value(r);
 }
 
@@ -1864,6 +1875,7 @@ PHPN_BUILTIN_REF(shuffle) {
     if (ref->t != T_ARRAY) phpn_throwf(&cls_TypeError, "shuffle(): Argument #1 ($array) must be of type array");
     PArr *a = ref->a;
     uint32_t n = a->count, k = 0;
+    if (a->iters) phpn_ht_iters_box_bound(a);
     Value *v = phpn_alloc(sizeof(Value) * (n ? n : 1));
     FOREACH_RAW(a, e) v[k++] = e->val;
     for (int64_t i = (int64_t)n - 1; i > 0; i--) { int64_t j = rand_range(0, i); Value t = v[i]; v[i] = v[j]; v[j] = t; }
@@ -1872,6 +1884,11 @@ PHPN_BUILTIN_REF(shuffle) {
     phpn_free(v);
     phpn_arr_took_refs(r, a);
     if (a->rc > 1) a->rc--;
+    if (a->iters) {
+        bool *live = phpn_alloc_atomic(a->used + 1);
+        for (uint32_t i = 0; i < a->used; i++) live[i] = a->e[i].key.t != T_UNDEF;
+        phpn_ht_iters_remap(a, live, a->used, r);
+    }
     *ref = phpn_arr_value(r);
     return phpn_bool(true);
 }
@@ -1913,6 +1930,7 @@ PHPN_BUILTIN_REF(array_pop) {
     int64_t i = (int64_t)a->used - 1;
     while (i >= 0 && a->e[i].key.t == T_UNDEF) i--;
     if (i < 0) return PHPN_NULL;
+    if (a->iters) phpn_ht_iters_box_bound(a); /* $v of a foreach by reference bound to it keeps it */
     PEntry *e = &a->e[i];
     Value v;
     if (e->val.t == T_REF) {
@@ -1926,7 +1944,38 @@ PHPN_BUILTIN_REF(array_pop) {
     a->count--;
     a->used = (uint32_t)i;
     a->pos = 0;
+    if (a->iters) phpn_ht_iters_clamp(a, a->used); /* as PHP's nNumUsed */
     return v;
+}
+
+/* array_shift() with a foreach by reference over the array: its iterators move as PHP moves them (a packed array is
+ * compacted in place, an iterator at an element that moves goes with it; a hash is rehashed when an integer key is
+ * renumbered), then to r */
+static void shift_iters(PArr *a, PArr *r) {
+    uint32_t used = a->used, f = 0;
+    while (a->e[f].key.t == T_UNDEF) f++;
+    uint32_t nu = used;
+    if (f == used - 1) { /* the last slot goes: PHP's nNumUsed comes back past the deleted ones before it */
+        nu = f;
+        while (nu && a->e[nu - 1].key.t == T_UNDEF) nu--;
+        phpn_ht_iters_clamp(a, nu);
+    }
+    if (phpn_arr_php_packed(a)) {
+        uint32_t k = 0, ip = phpn_ht_iters_lower_pos(a, 0);
+        for (uint32_t idx = 0; idx < nu; idx++) {
+            if (idx == f || a->e[idx].key.t == T_UNDEF) continue;
+            if (idx != k && idx == ip) {
+                phpn_ht_iters_update(a, idx, k);
+                ip = phpn_ht_iters_lower_pos(a, ip + 1);
+            }
+            k++;
+        }
+        phpn_ht_iters_move(a, r);
+        return;
+    }
+    bool *live = phpn_alloc_atomic(used + 1);
+    for (uint32_t i = 0; i < used; i++) live[i] = i != f && a->e[i].key.t != T_UNDEF;
+    phpn_ht_iters_remap(a, live, nu, r);
 }
 
 PHPN_BUILTIN_REF(array_shift) {
@@ -1935,12 +1984,14 @@ PHPN_BUILTIN_REF(array_shift) {
     PArr *a = ref->a;
     Value first = PHPN_NULL;
     bool got = false;
+    if (a->iters) phpn_ht_iters_box_bound(a);
     PArr *r = phpn_arr_new(a->count);
     FOREACH_RAW(a, e) {
         if (!got) { first = phpn_copy(phpn_deref(e->val)); got = true; continue; }
         if (e->key.t == T_INT) phpn_arr_push(r, e->val); else phpn_arr_set(r, e->key, e->val);
     }
     phpn_arr_took_refs(r, a);
+    if (got && a->iters) shift_iters(a, r);
     *ref = phpn_arr_value(r);
     return first;
 }
@@ -1948,10 +1999,12 @@ PHPN_BUILTIN_REF(array_shift) {
 PHPN_BUILTIN_REF(array_unshift) {
     ref_array(ref, "array_unshift");
     PArr *a = ref->a;
+    if (a->iters) phpn_ht_iters_box_bound(a);
     PArr *r = phpn_arr_new(a->count + (uint32_t)argc);
     for (int i = 0; i < argc; i++) phpn_arr_push(r, phpn_copy(argv[i]));
     FOREACH_RAW(a, e) { if (e->key.t == T_INT) phpn_arr_push(r, e->val); else phpn_arr_set(r, e->key, e->val); }
     phpn_arr_took_refs(r, a);
+    if (a->iters) { phpn_ht_iters_advance(a, (uint32_t)argc); phpn_ht_iters_move(a, r); } /* as PHP */
     *ref = phpn_arr_value(r);
     return phpn_int(r->count);
 }
