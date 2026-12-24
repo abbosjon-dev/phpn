@@ -1091,7 +1091,8 @@ function __phpn_mime_q(string $s): string
     $n = strlen($s);
     for ($i = 0; $i < $n; $i++) {
         $o = ord($s[$i]);
-        $r .= (ctype_alpha($s[$i]) || strpos('!*+-/', $s[$i]) !== false) ? $s[$i] : sprintf('=%02X', $o);
+        // ASCII letters only, whatever the locale (as PHP's mime header encoder)
+        $r .= (($o | 0x20) >= 0x61 && ($o | 0x20) <= 0x7A) || strpos('!*+-/', $s[$i]) !== false ? $s[$i] : sprintf('=%02X', $o);
     }
     return $r;
 }

@@ -700,15 +700,17 @@ static Value ctype_fallback(const char *fn, Value v, int (*test)(int), bool allo
     if (v.i >= -128 && v.i < 0) return phpn_bool(test((int)v.i + 256) != 0);
     return phpn_bool(v.i >= 0 ? allow_digits : allow_minus);
 }
+/* in a multibyte locale a byte >= 0x80 is no character on its own (glibc answers so; macOS would test it
+ * as the Latin-1 code point) */
 #define CTYPE_FN(name, test, dig, minus)                                                  \
-    static int name##_t(int c) { return test(c); }                                        \
+    static int name##_t(int c) { return (c >= 0x80 && MB_CUR_MAX > 1) ? 0 : test(c); }    \
     PHPN_BUILTIN(name) {                                                                  \
         (void)self_; (void)argc;                                                          \
         Value v = phpn_deref(argv[0]);                                                    \
         if (v.t != T_STRING) return ctype_fallback(#name, v, name##_t, dig, minus);       \
         if (v.len == 0) return phpn_bool(false);                                          \
         for (size_t i = 0; i < v.len; i++)                                                \
-            if (!test((unsigned char)v.s->data[i])) return phpn_bool(false);              \
+            if (!name##_t((unsigned char)v.s->data[i])) return phpn_bool(false);          \
         return phpn_bool(true);                                                           \
     }
 CTYPE_FN(ctype_digit, isdigit, 1, 0)

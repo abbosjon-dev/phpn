@@ -2472,9 +2472,11 @@ PHPN_BUILTIN(localeconv) {
     return r;
 }
 
-/* called at runtime startup */
+/* called at runtime startup: as PHP's zend_reset_lc_ctype_locale, C.UTF-8 where it exists, else "C".
+ * Not a full UTF-8 locale such as en_US.UTF-8: macOS classifies the bytes 0x80..0xFF there as the Latin-1
+ * code points (isalpha(0xE6) is true), which leaks into ctype_*() and every byte test in the runtime. */
 void phpn_stdlib_init(void) {
-    if (!setlocale(LC_CTYPE, "C.UTF-8")) setlocale(LC_CTYPE, "en_US.UTF-8");
+    if (!setlocale(LC_CTYPE, "C.UTF-8")) setlocale(LC_CTYPE, "C");
 }
 
 /* ===================== HTML entities (flags as in PHP) =====================

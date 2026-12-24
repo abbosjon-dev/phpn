@@ -573,7 +573,9 @@ extern int phpn_silence_epoch;
 #define PHPN_SETJMP(b) _setjmp(b)
 #define PHPN_LONGJMP(b, v) _longjmp((b), (v))
 #endif
-typedef struct PTry { jmp_buf jb; struct PTry *prev; int depth; int silence; int guards; } PTry;
+/* sp, gen: the stack pointer of the function of the try and the generator or fiber whose stack it is on (native
+ * targets: phpn_throw() clears the frames it unwinds, see there) */
+typedef struct PTry { jmp_buf jb; struct PTry *prev; int depth; int silence; int guards; char *sp; struct PGen *gen; } PTry;
 /* active __get/__set recursion guards (object.c); a throw drops the ones pushed after the try */
 extern int phpn_magic_guards_n;
 /* recursion protection of var_dump() & co. (object.c): false when p is being shown already; leave() after a true */
@@ -665,7 +667,13 @@ PHPN_INLINE void phpn_frame_pop(int *d) {
 /* a builtin that takes a callback, around its call: its frame (with its arguments) */
 #define PHPN_BUILTIN_FRAME(fi, c, v) int phpn_bfr_ __attribute__((cleanup(phpn_frame_pop))) = phpn_frame_push(fi, phpn_line); \
     phpn_frames[phpn_bfr_].argv = (v); phpn_frames[phpn_bfr_].argc = (c)
-#define PHPN_TRY(tr) do { (tr).prev = phpn_try_top; (tr).depth = phpn_depth; (tr).silence = phpn_silence; (tr).guards = phpn_magic_guards_n; phpn_try_top = &(tr); } while (0)
+#if defined(__EMSCRIPTEN__) || !(defined(__x86_64__) || defined(__aarch64__))
+#define PHPN_TRY_SP(tr) ((tr).sp = NULL, (tr).gen = NULL)
+#else
+#define PHPN_TRY_SP(tr) ((tr).sp = PHPN_SP(), (tr).gen = phpn_cur_gen)
+#endif
+#define PHPN_TRY(tr) do { (tr).prev = phpn_try_top; (tr).depth = phpn_depth; (tr).silence = phpn_silence; (tr).guards = phpn_magic_guards_n; \
+    PHPN_TRY_SP(tr); phpn_try_top = &(tr); } while (0)
 Value phpn_build_trace(void);
 /* assert() compiled in (zend.assertions >= 0 at build time): desc is the description or the assertion's text */
 Value phpn_assert(Value cond, Value desc);

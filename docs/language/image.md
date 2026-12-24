@@ -46,7 +46,10 @@ and flip modes, warnings for data that is not an image ("Data is not in a recogn
 - `imagecopyresampled()` is libgd's area-averaging resampler with its single-precision arithmetic. Results are
   identical to PHP's GD, pixel for pixel, on every target (the tests compare MD5 sums of the pixels).
   `imagecopyresized()`, `imagecopy()`, `imagecrop()`, `imageflip()`, `imagerotate()` by multiples of 90 degrees,
-  the four filters, alpha blending (`gdAlphaBlend`) and PNG round trips are also identical.
+  the four filters, alpha blending (`gdAlphaBlend`) and PNG round trips are also identical. phpn computes without
+  fused multiply-adds, as PHP's bundled GD and an x86-64 libgd do; a libgd compiled with them (clang's default on
+  arm64, e.g. Homebrew's on macOS, which PHP there links against) rounds a few pixels of upscaling and of
+  `IMG_FILTER_GRAYSCALE` differently.
 - `imagerotate()` by other angles gives an image of the same size as PHP's bundled GD (its bounding box,
   `ceil(max - floor(min))`) with the background color outside. A PHP linked against a system libgd 2.3 sizes the
   box as `ceil(max - min)`, which can be one pixel smaller. The pixels are sampled bilinearly, so they can differ slightly from GD's.

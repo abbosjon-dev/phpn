@@ -521,6 +521,7 @@ static void gen_entry(void) {
     tr.depth = phpn_depth;
     tr.silence = phpn_silence;
     tr.guards = phpn_magic_guards_n;
+    PHPN_TRY_SP(tr);
     phpn_try_top = &tr;
     if (PHPN_SETJMP(tr.jb) == 0) {
         g->retval = g->body(g);
@@ -614,11 +615,15 @@ static Value gen_object(PGen *g) {
     return obj;
 }
 
-/* g->stack (size bytes) set up to start gen_entry() on the first switch to it */
+static size_t stack_guard_size(void);
+
+/* g->stack (size bytes) set up to start gen_entry() on the first switch to it. The floor is above the guard page of
+ * a fiber's own stack (stack_map()): a page is 16 KB on macOS and iOS on arm64, as large as the reserve of a small
+ * stack, which would leave no room for making the Error */
 static void stack_init(PGen *g, size_t size) {
     g->stack_size = size;
     g->stack_top = (char *)(((uintptr_t)(g->stack + size)) & ~(uintptr_t)15);
-    g->floor = g->stack + stack_reserve(size);
+    g->floor = g->stack + (g->own_stack ? stack_guard_size() : 0) + stack_reserve(size);
     g->mark = g->stack_top - MARK_STEP;
 #if defined(__EMSCRIPTEN__) && defined(PHPN_WEB_JSPI)
     g->sp = g->stack_top; /* its body starts in its own JSPI-suspendable call */
@@ -676,6 +681,7 @@ static void resume_step(PGen *g) {
     tr.depth = phpn_depth;
     tr.silence = phpn_silence;
     tr.guards = phpn_magic_guards_n;
+    PHPN_TRY_SP(tr);
     phpn_try_top = &tr;
     if (PHPN_SETJMP(tr.jb) == 0) {
         if (g->step(g)) {
@@ -980,6 +986,22 @@ static PGen *cur_fiber;
 #include <windows.h>
 #endif
 
+/* the guard page at the bottom of a fiber's stack (none on WebAssembly) */
+static size_t stack_guard_size(void) {
+#if defined(__EMSCRIPTEN__)
+    return 0;
+#elif defined(_WIN32)
+    return 4096;
+#else
+    static size_t page;
+    if (!page) {
+        long ps = sysconf(_SC_PAGESIZE);
+        page = ps > 0 ? (size_t)ps : 4096;
+    }
+    return page;
+#endif
+}
+
 /* a fiber's stack, outside the GC heap (its used part is scanned from sp, as a generator's); the lowest page is a
  * guard page on native targets */
 static char *stack_map(size_t size) {
@@ -988,7 +1010,7 @@ static char *stack_map(size_t size) {
 #elif defined(_WIN32)
     char *p = VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     DWORD old;
-    if (p) VirtualProtect(p, 4096, PAGE_NOACCESS, &old);
+    if (p) VirtualProtect(p, stack_guard_size(), PAGE_NOACCESS, &old);
     return p;
 #else
 #ifndef MAP_NORESERVE
@@ -996,7 +1018,7 @@ static char *stack_map(size_t size) {
 #endif
     void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) return NULL;
-    mprotect(p, (size_t)sysconf(_SC_PAGESIZE), PROT_NONE);
+    mprotect(p, stack_guard_size(), PROT_NONE);
     return p;
 #endif
 }

@@ -346,6 +346,19 @@ All notable changes to phpn are documented in this file. The format is based on
 
 ### Fixed
 
+- macOS and iOS (arm64): a fiber with a small `fiber.stack_size` (256 KB) crashed instead of throwing "Maximum
+  call stack size ... reached": its overflow reserve lay inside the guard page, which is 16 KB there; the reserve now
+  starts above the guard page on every target.
+- macOS: `ctype_alpha()` and the other `ctype_*()` functions answered true for bytes 0x80-0xFF (the runtime fell back
+  to the `en_US.UTF-8` locale, where macOS classifies them as Latin-1 letters), which also broke
+  `mb_encode_mimeheader()`'s Q encoding. The runtime now falls back to `C` as PHP does, a byte >= 0x80 is no character
+  in a multibyte locale, and the Q encoder tests ASCII letters itself.
+- `__destruct` after a caught exception: the frames the exception unwound are cleared (native x86-64 and AArch64),
+  so the stale copies of the objects their destructors released no longer delay a later destructor when new frames
+  are made there.
+- iOS simulator builds (x86_64 slice): `mod_crypto.c` includes `<emmintrin.h>` itself, which clang modules require.
+- Tests: `PHPN_GC_STRESS=5 php tests/run.php` (as CI runs it) honours `phpn-test: skip-mode`; `88_image_resample`
+  accepts the pixels of a GD built with fused multiply-adds (Homebrew's libgd on arm64 macOS).
 - `__destruct` inside functions on Linux and Android (x86-64 and AArch64): a stale copy of an object pointer that the C
   compiler left in a function's frame (a spill slot, an argument copy) could delay its destructor to a later
   statement, to the function's return or to the end (`gc_collect_cycles()` inside the function that made a cycle
