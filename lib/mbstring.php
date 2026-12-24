@@ -725,69 +725,68 @@ final class __PhpnMb
         };
     }
 
-    public static function convertVar(mixed &$v, string $to, string $from, array &$seen, int $arg): bool
+    /**
+     * mb_recursive_convert_variable() of PHP: false for a recursive reference. The strings of an array or object are
+     * replaced, a reference to a string is not written through (bug #26639); arrays and objects are walked through
+     * their references.
+     */
+    public static function convertVar(mixed &$v, string $to, string $from, int $arg): bool
     {
-        if (is_object($v)) { // as PHP: for every object met, at any depth
-            __deprecated_caller('mb_convert_variables(): Passing an object for argument #' . $arg . ' $vars to mb_convert_variables() is deprecated, call get_object_vars() first instead');
-        }
         if (is_string($v)) {
             $v = mb_convert_encoding($v, $to, $from);
             return true;
         }
         if (is_array($v)) {
-            foreach ($v as $k => &$x) {
-                if (is_array($x) && in_array($k, $seen, true)) {
-                    return false;
-                }
-                if (!self::convertVar($x, $to, $from, $seen, $arg)) {
+            if (($d = __mb_protect($v)) < 0) {
+                return false;
+            }
+            $keys = __mb_unref_strs($v); // (separates the array: the copy is protected too)
+            __mb_protect($v);
+            foreach ($keys as $k) {
+                if (is_string($v[$k])) {
+                    $v[$k] = mb_convert_encoding($v[$k], $to, $from);
+                } elseif (is_array($v[$k])) {
+                    if (!self::convertVar($v[$k], $to, $from, $arg)) {
+                        __mb_unprotect_to($d);
+                        return false;
+                    }
+                } elseif (!self::convertOther($v[$k], $to, $from, $arg)) {
+                    __mb_unprotect_to($d);
                     return false;
                 }
             }
+            __mb_unprotect_to($d);
             return true;
         }
-        if (is_object($v)) {
-            $id = spl_object_id($v);
-            if (isset($seen['o' . $id])) {
-                return false;
-            }
-            $seen['o' . $id] = true;
-            foreach (get_object_vars($v) as $k => $x) {
-                if (!self::convertVar($x, $to, $from, $seen, $arg)) {
-                    return false;
-                }
-                $v->$k = $x;
-            }
-            unset($seen['o' . $id]);
-        }
-        return true;
+        return self::convertOther($v, $to, $from, $arg);
     }
 
-    public static function collect(mixed $v, string &$buf, array &$seen, int $depth): bool
+    private static function convertOther(mixed $v, string $to, string $from, int $arg): bool
     {
-        if ($depth > 64) {
+        if (!is_object($v)) {
+            __warn_caller('mb_convert_variables(): Argument #' . $arg . ' must be of type string|array|object or only contain entries of type string|array|object, ' . get_debug_type($v) . ' given');
+            return true;
+        }
+        __deprecated_caller('mb_convert_variables(): Passing an object for argument #' . $arg . ' $vars to mb_convert_variables() is deprecated, call get_object_vars() first instead');
+        if (($d = __mb_protect($v)) < 0) {
             return false;
         }
-        if (is_string($v)) {
-            $buf .= $v;
-        } elseif (is_array($v)) {
-            foreach ($v as $x) {
-                if (!self::collect($x, $buf, $seen, $depth + 1)) {
+        __mb_unref_props($v);
+        foreach (get_object_vars($v) as $k => $x) {
+            if (is_string($x)) {
+                $v->$k = mb_convert_encoding($x, $to, $from);
+            } elseif (is_array($x)) {
+                unset($x);
+                if (!self::convertVar($v->$k, $to, $from, $arg)) {
+                    __mb_unprotect_to($d);
                     return false;
                 }
-            }
-        } elseif (is_object($v)) {
-            $id = spl_object_id($v);
-            if (isset($seen[$id])) {
+            } elseif (!self::convertOther($x, $to, $from, $arg)) {
+                __mb_unprotect_to($d);
                 return false;
             }
-            $seen[$id] = true;
-            foreach (get_object_vars($v) as $x) {
-                if (!self::collect($x, $buf, $seen, $depth + 1)) {
-                    return false;
-                }
-            }
-            unset($seen[$id]);
         }
+        __mb_unprotect_to($d);
         return true;
     }
 }
@@ -801,47 +800,35 @@ function mb_convert_variables(string $to_encoding, array|string $from_encoding, 
     if (count($list) === 0 || (count($list) === 1 && trim((string)$list[0]) === '')) {
         throw new ValueError('mb_convert_variables(): Argument #2 ($from_encoding) must specify at least one encoding');
     }
-    // as PHP: a value of another type is skipped with a warning, an object is deprecated
-    $badType = static function ($v, int $depth = 0) use (&$badType): ?string {
-        if (is_string($v) || is_object($v) || $depth > 64) {
-            return null;
+    $one = count($list) === 1 && strcasecmp(trim((string)$list[0]), 'auto') !== 0;
+    if ($one) {
+        $from = __mb_enc(trim((string)$list[0]));
+        if ($from === false) {
+            throw new ValueError('mb_convert_variables(): Argument #2 ($from_encoding) contains invalid encoding "' . explode("\0", trim((string)$list[0]), 2)[0] . '"');
         }
-        if (!is_array($v)) {
-            return get_debug_type($v);
-        }
-        foreach ($v as $x) {
-            if (($t = $badType($x, $depth + 1)) !== null) {
-                return $t;
-            }
-        }
-        return null;
-    };
-    foreach ([$var, ...$vars] as $i => $v) {
-        if (!is_object($v) && ($t = $badType($v)) !== null) {
-            __warn_caller('mb_convert_variables(): Argument #' . ($i + 3) . ' must be of type string|array|object or only contain entries of type string|array|object, ' . $t . ' given');
-        }
-    }
-    $buf = '';
-    $seen = [];
-    foreach ([$var, ...$vars] as $v) {
-        if (!__PhpnMb::collect($v, $buf, $seen, 0)) {
+    } else {
+        $buf = __mb_collect([$var, ...$vars]);
+        if ($buf === false) {
             __warn_caller('mb_convert_variables(): Cannot handle recursive references');
             return false;
         }
+        $from = __mb_detect($buf, $from_encoding, true);
+        if ($from === false) {
+            __warn_caller('mb_convert_variables(): Unable to detect encoding');
+            return false;
+        }
     }
-    $one = count($list) === 1 && strcasecmp(trim((string)$list[0]), 'auto') !== 0;
-    $from = $one ? __mb_enc(trim((string)$list[0])) : __mb_detect($buf, $from_encoding, true);
-    if ($from === false && $one) {
-        throw new ValueError('mb_convert_variables(): Argument #2 ($from_encoding) contains invalid encoding "' . explode("\0", trim((string)$list[0]), 2)[0] . '"');
-    }
-    if ($from === false) {
-        __warn_caller('mb_convert_variables(): Unable to detect encoding');
-        return false;
-    }
-    $seen = [];
-    __PhpnMb::convertVar($var, $to_encoding, $from, $seen, 3);
+    __mb_unprotect_to(0);
+    $ok = __PhpnMb::convertVar($var, $to_encoding, $from, 3);
     foreach ($vars as $i => $_) {
-        __PhpnMb::convertVar($vars[$i], $to_encoding, $from, $seen, $i + 4);
+        if (!$ok) {
+            break;
+        }
+        $ok = __PhpnMb::convertVar($vars[$i], $to_encoding, $from, $i + 4);
+    }
+    if (!$ok) {
+        __warn_caller('mb_convert_variables(): Cannot handle recursive references');
+        return false;
     }
     return $from;
 }

@@ -1928,6 +1928,81 @@ PHPN_BUILTIN(mb_detect_order) {
     return phpn_bool(true);
 }
 
+/* the arrays being walked by mb_convert_encoding() / mb_check_encoding() (as PHP's GC_PROTECT_RECURSION: an array met
+ * again inside itself, through a reference, is recursive) */
+static PArr **rec_path;
+static uint32_t rec_n, rec_cap;
+static bool rec_has(PArr *a) {
+    for (uint32_t i = 0; i < rec_n; i++) if (rec_path[i] == a) return true;
+    return false;
+}
+static void rec_push(PArr *a) {
+    if (rec_n == rec_cap) { rec_cap = rec_cap ? rec_cap * 2 : 16; rec_path = realloc(rec_path, rec_cap * sizeof *rec_path); }
+    rec_path[rec_n++] = a;
+}
+static void rec_unprotect(PArr *a) {
+    for (uint32_t i = rec_n; i-- > 0;) if (rec_path[i] == a) { rec_path[i] = NULL; return; }
+}
+
+Value phpn_b_mb_convert_encoding(PClosure *self_, int argc, Value *argv);
+/* php_mb_convert_encoding_recursive(): NULL for a recursive array (warned) */
+static PArr *conv_array(PArr *in, int argc, Value *argv) {
+    if (rec_has(in)) {
+        rec_unprotect(in); /* as PHP: the array is no longer protected */
+        phpn_error(2, "mb_convert_encoding(): Cannot convert recursively referenced values");
+        return NULL;
+    }
+    rec_push(in);
+    uint32_t depth = rec_n;
+    PArr *r = phpn_arr(in->count).a;
+    for (uint32_t i = 0; i < in->used; i++) {
+        PEntry *e = &in->e[i];
+        if (e->key.t == T_UNDEF) continue;
+        Value key = e->key, val = phpn_deref(e->val);
+        if (key.t == T_STRING) {
+            Value a[3] = {key, ARG(1), HAS(2) ? ARG(2) : PHPN_NULL};
+            key = phpn_b_mb_convert_encoding(NULL, HAS(2) ? 3 : 2, a);
+            if (key.t != T_STRING) continue; /* detection failed (warned): the entry goes */
+        }
+        if (val.t == T_OBJECT) { phpn_error(2, "mb_convert_encoding(): Object is not supported"); continue; }
+        if (val.t == T_STRING) {
+            Value a[3] = {val, ARG(1), HAS(2) ? ARG(2) : PHPN_NULL};
+            val = phpn_b_mb_convert_encoding(NULL, HAS(2) ? 3 : 2, a);
+            if (val.t != T_STRING) continue;
+        } else if (val.t == T_ARRAY) {
+            PArr *c = conv_array(val.a, argc, argv);
+            val = c ? phpn_arr_value(c) : phpn_arr(0);
+        } else val = phpn_copy(val);
+        phpn_arr_set(r, key, val);
+    }
+    rec_n = depth - 1;
+    return r;
+}
+
+/* php_mb_check_encoding_recursive() */
+static bool check_str(Value s, int e);
+static bool check_array(PArr *in, int e) {
+    if (rec_has(in)) {
+        phpn_error(2, "mb_check_encoding(): Cannot not handle circular references");
+        return false;
+    }
+    rec_push(in);
+    uint32_t depth = rec_n;
+    bool ok = true;
+    for (uint32_t i = 0; i < in->used; i++) {
+        PEntry *x = &in->e[i];
+        if (x->key.t == T_UNDEF) continue;
+        Value v = phpn_deref(x->val);
+        /* as PHP: an invalid key ends the walk; an invalid value does not (its "break" leaves only the switch) */
+        if (x->key.t == T_STRING && !check_str(x->key, e)) { ok = false; break; }
+        if (v.t == T_STRING) { if (!check_str(v, e)) ok = false; }
+        else if (v.t == T_ARRAY) { if (!check_array(v.a, e)) ok = false; }
+        else if (v.t != T_INT && v.t != T_FLOAT && v.t != T_BOOL && v.t != T_NULL) ok = false;
+    }
+    rec_n = depth - 1;
+    return ok;
+}
+
 PHPN_BUILTIN(mb_convert_encoding) {
     (void)self_;
     mb_init();
@@ -1939,25 +2014,9 @@ PHPN_BUILTIN(mb_convert_encoding) {
     if (HAS(2)) nf = parse_list(ARG(2), from, MB_N_NAMES * 2, "mb_convert_encoding", 3, "from_encoding", false);
     else { from[0] = internal_enc(); nf = 1; }
     if (ARG(0).t == T_ARRAY) {
-        Value r = phpn_arr(ARG(0).a->count);
-        FOREACH(ARG(0).a, e) {
-            Value key = e->key, val = phpn_deref(e->val);
-            if (key.t == T_STRING) {
-                Value a[3] = {key, ARG(1), HAS(2) ? ARG(2) : PHPN_NULL};
-                key = phpn_b_mb_convert_encoding(NULL, HAS(2) ? 3 : 2, a);
-                if (key.t != T_STRING) continue; /* detection failed (warned): the entry goes */
-            }
-            if (val.t == T_OBJECT) { phpn_error(2, "mb_convert_encoding(): Object is not supported"); continue; }
-            if (val.t == T_STRING || val.t == T_ARRAY) {
-                bool str = val.t == T_STRING;
-                Value a[3] = {val, ARG(1), HAS(2) ? ARG(2) : PHPN_NULL};
-                val = phpn_b_mb_convert_encoding(NULL, HAS(2) ? 3 : 2, a);
-                if (str && val.t != T_STRING) continue;
-            }
-            else val = phpn_copy(val);
-            phpn_arr_set(r.a, key, val);
-        }
-        return r;
+        rec_n = 0;
+        PArr *r = conv_array(ARG(0).a, argc, argv);
+        return r ? phpn_arr_value(r) : phpn_arr(0);
     }
     Value s = S(ARG(0));
     int f = from[0];
@@ -2002,12 +2061,8 @@ PHPN_BUILTIN(mb_check_encoding) {
     if (argc == 0 || ARG(0).t == T_NULL) { phpn_error(8192, "mb_check_encoding(): Calling mb_check_encoding() without argument is deprecated"); return phpn_bool(true); }
     int e = enc_arg(argc > 1 ? ARG(1) : PHPN_NULL, "mb_check_encoding", 2, "encoding");
     if (ARG(0).t == T_ARRAY) {
-        FOREACH(ARG(0).a, x) {
-            Value a[2] = {x->key, mb_names[e].name ? phpn_str_cstr(mb_names[e].name) : PHPN_NULL}, b[2] = {phpn_deref(x->val), a[1]};
-            if (x->key.t == T_STRING && !phpn_truthy(phpn_b_mb_check_encoding(NULL, 2, a))) return FALSE_V;
-            if ((b[0].t == T_STRING || b[0].t == T_ARRAY || b[0].t == T_INT || b[0].t == T_FLOAT || b[0].t == T_BOOL) && !phpn_truthy(phpn_b_mb_check_encoding(NULL, 2, b))) return FALSE_V;
-        }
-        return phpn_bool(true);
+        rec_n = 0;
+        return phpn_bool(check_array(ARG(0).a, e));
     }
     return phpn_bool(check_str(S(ARG(0)), e));
 }
@@ -2927,6 +2982,112 @@ bool phpn_mb_ini_set(const char *name, const char *v, size_t len) {
 }
 
 /* __mb_illegal(): mb_get_info('illegal_chars') */
+/* ---- mb_convert_variables(): the walk of lib/mbstring.php (as PHP's mb_recursive_convert_variable()) ----
+ * The arrays and objects on the path of the walk are protected (as PHP's GC_PROTECT_RECURSION): one met again
+ * inside itself is a recursive reference. */
+static const void **mbv_path;
+static uint32_t mbv_n, mbv_cap;
+static const void *mbv_id(Value v) {
+    v = phpn_deref(v);
+    return v.t == T_ARRAY ? (const void *)v.a : v.t == T_OBJECT ? (const void *)v.o : NULL;
+}
+static bool mbv_push(const void *p) {
+    for (uint32_t i = 0; i < mbv_n; i++) if (mbv_path[i] == p) return false;
+    if (mbv_n == mbv_cap) { mbv_cap = mbv_cap ? mbv_cap * 2 : 16; mbv_path = realloc(mbv_path, mbv_cap * sizeof *mbv_path); }
+    mbv_path[mbv_n++] = p;
+    return true;
+}
+/* __mb_protect($v): the depth of the path before $v was added to it, -1 if $v is on it already */
+PHPN_BUILTIN_REF(__mb_protect) {
+    (void)argc; (void)argv;
+    uint32_t d = mbv_n;
+    const void *p = mbv_id(*ref); /* (by reference: an array passed by value would be shared, and separated later) */
+    if (p && !mbv_push(p)) return phpn_int(-1);
+    return phpn_int(d);
+}
+/* __mb_unprotect_to($depth): the path back to that depth */
+PHPN_BUILTIN(__mb_unprotect_to) {
+    (void)self_; (void)argc;
+    int64_t d = ARG(0).t == T_INT ? ARG(0).i : 0;
+    if (d >= 0 && (uint64_t)d < mbv_n) mbv_n = (uint32_t)d;
+    return PHPN_NULL;
+}
+
+/* a slot that is a reference to a string becomes a plain string (as PHP replaces the converted entry itself, the
+ * reference is not written through: bug #26639) */
+static void mbv_unref_slot(Value *slot, const PPropInfo *p) {
+    if (slot->t != T_REF || slot->p->t != T_STRING) return;
+    PBox *b = phpn_box_of(slot->p);
+    Value v = *slot->p;
+    if (b) { phpn_box_del_ty(b, p); b->rc--; }
+    *slot = v;
+}
+/* __mb_unref_strs(&$array): separates the array, its references to strings become plain strings; gives its keys
+ * (array_keys($array) would share the array, so that the next write separates it again) */
+PHPN_BUILTIN_REF(__mb_unref_strs) {
+    (void)argc; (void)argv;
+    if (ref->t != T_ARRAY) return phpn_arr(0);
+    phpn_sep(ref);
+    PArr *a = ref->a;
+    Value keys = phpn_arr(a->count);
+    for (uint32_t i = 0; i < a->used; i++) if (a->e[i].key.t != T_UNDEF) {
+        mbv_unref_slot(&a->e[i].val, NULL);
+        phpn_arr_push(keys.a, phpn_copy(a->e[i].key));
+    }
+    return keys;
+}
+/* __mb_unref_props($object): the same for the properties of an object */
+PHPN_BUILTIN(__mb_unref_props) {
+    (void)self_; (void)argc;
+    if (ARG(0).t != T_OBJECT) return PHPN_NULL;
+    PObj *o = ARG(0).o;
+    if (o->lazy) return PHPN_NULL;
+    for (int i = 0; i < o->cls->n_props; i++) mbv_unref_slot(&o->props[i], o->cls->props[i].ty ? &o->cls->props[i] : NULL);
+    if (o->dyn) {
+        if (o->dyn->rc > 1) { o->dyn->rc--; o->dyn = phpn_arr_dup(o->dyn); }
+        for (uint32_t i = 0; i < o->dyn->used; i++) if (o->dyn->e[i].key.t != T_UNDEF) mbv_unref_slot(&o->dyn->e[i].val, NULL);
+    }
+    return PHPN_NULL;
+}
+
+/* mb_recursive_find_strings(): the strings of a value appended to b; false for a recursive reference */
+static bool mbv_collect(Value v, Buf *b) {
+    v = phpn_deref(v);
+    if (v.t == T_STRING) { buf_put(b, v.s->data, v.len); return true; }
+    if (v.t != T_ARRAY && v.t != T_OBJECT) return true;
+    const void *id = mbv_id(v);
+    if (!mbv_push(id)) return false;
+    uint32_t d = mbv_n;
+    bool ok = true;
+    if (v.t == T_ARRAY) {
+        PArr *a = v.a;
+        for (uint32_t i = 0; ok && i < a->used; i++) if (a->e[i].key.t != T_UNDEF) ok = mbv_collect(a->e[i].val, b);
+    } else {
+        PObj *o = v.o->lazy ? NULL : v.o;
+        if (o) {
+            for (int i = 0; ok && i < o->cls->n_props; i++) if (!(o->cls->props[i].pflags & PF_VIRTUAL)) ok = mbv_collect(o->props[i], b);
+            if (o->dyn) for (uint32_t i = 0; ok && i < o->dyn->used; i++) if (o->dyn->e[i].key.t != T_UNDEF) ok = mbv_collect(o->dyn->e[i].val, b);
+        }
+    }
+    mbv_n = d - 1;
+    return ok;
+}
+/* __mb_collect(array $vars): the strings of the values joined, false for a recursive reference */
+PHPN_BUILTIN(__mb_collect) {
+    (void)self_; (void)argc;
+    Buf b = {0};
+    mbv_n = 0;
+    bool ok = true;
+    if (ARG(0).t == T_ARRAY) {
+        PArr *a = ARG(0).a;
+        for (uint32_t i = 0; ok && i < a->used; i++) if (a->e[i].key.t != T_UNDEF) ok = mbv_collect(a->e[i].val, &b);
+    }
+    mbv_n = 0;
+    Value r = ok ? phpn_str(b.d ? b.d : "", b.n) : FALSE_V;
+    free(b.d);
+    return r;
+}
+
 PHPN_BUILTIN(__mb_illegal) { (void)self_; (void)argc; (void)argv; return phpn_int(mb_illegal_chars); }
 /* __mb_width(cp) */
 PHPN_BUILTIN(__mb_width) { (void)self_; (void)argc; return phpn_int(cp_width((uint32_t)phpn_to_int(ARG(0)))); }

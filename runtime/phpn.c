@@ -426,6 +426,7 @@ PArr *phpn_arr_new(uint32_t cap) {
     a->idx = NULL;
     a->mask = 0;
     a->next_index = INT64_MIN;
+    a->iters = 0;
     return a;
 }
 
@@ -488,7 +489,15 @@ static void unpack(PArr *a) {
     build_index(a, a->cap);
 }
 
+static void iters_compact(PArr *a);
+static void iters_unbind(PArr *a, PEntry *e);
+static void iters_hold_bound(PArr *a, int d);
+static void iters_dup(PArr *a, PArr *c, bool compacted);
 static void arr_grow(PArr *a, uint32_t newcap) {
+    if (__builtin_expect(a->iters != 0, 0)) {
+        phpn_ht_iters_box_bound(a); /* the entries move: $v of a foreach by reference must not point at the old ones */
+        if (!a->packed) iters_compact(a);
+    }
     if (a->packed) {
         if (a->e == phpn_arr_small_e(a)) {
             PEntry *ne = phpn_alloc_entries(sizeof(PEntry) * newcap);
@@ -528,7 +537,20 @@ static void dup_refs(PArr *b) {
     b->refs = refs;
 }
 
+static PArr *arr_dup(PArr *a);
 PArr *phpn_arr_dup(PArr *a) {
+    if (__builtin_expect(a->iters == 0, 1)) return arr_dup(a);
+    /* copied while a foreach by reference iterates it: the element $v is bound to becomes a reference both share, and
+     * the iterators get copies on the copy (the loop goes on with whichever the variable ends up holding) */
+    phpn_ht_iters_box_bound(a);
+    iters_hold_bound(a, 1); /* (while copying: $v holds it too, so the copy shares it) */
+    PArr *c = arr_dup(a);
+    iters_hold_bound(a, -1);
+    iters_dup(a, c, !a->packed && a->used != a->count);
+    return c;
+}
+
+static PArr *arr_dup(PArr *a) {
     if (!a->packed && a->used == a->count && a->idx) {
         /* no deleted entries: the entries keep their positions, so the index is copied as it is (no rehash) */
         PArr *c = phpn_arr_new(a->cap);
@@ -681,16 +703,22 @@ bool phpn_arr_del(PArr *a, Value key) {
     if (a->packed) {
         if (!(key.t == T_INT && (uint64_t)key.i < a->used)) return false;
         if ((uint64_t)key.i == a->used - 1) { /* last element: stays packed */
+            if (__builtin_expect(a->iters != 0, 0)) iters_unbind(a, &a->e[key.i]);
             slot_drop(&a->e[key.i].val);
             a->e[key.i].val = PHPN_NULL; /* no stale reference for the collector */
             a->used--;
             a->count--;
+            /* as PHP's nNumUsed: the internal pointer and the iterators past the end come back to it (an element
+             * appended next is seen by a foreach by reference) */
+            if (a->pos > a->used) a->pos = a->used;
+            if (__builtin_expect(a->iters != 0, 0)) phpn_ht_iters_clamp(a, a->used);
             return true;
         }
         unpack(a);
     }
     PEntry *e = arr_find(a, key, key_hash(key));
     if (!e) return false;
+    if (__builtin_expect(a->iters != 0, 0)) iters_unbind(a, e); /* $v bound to it keeps its value */
     slot_drop(&e->val);
     e->val = PHPN_NULL;
     e->key.t = T_UNDEF;
@@ -825,6 +853,266 @@ static Value *elem_box(Value *slot, PArr *a) {
     return &b->v;
 }
 
+/* ---------- iterators of foreach by reference (PHP's HashTableIterator, see PHtIter) ---------- */
+PHtIter **phpn_ht_iters;
+uint32_t phpn_ht_iters_used;
+uint64_t phpn_ht_iter_serial;
+uint32_t phpn_ht_iters_cap;
+
+static inline void iters_inc(PArr *a) { if (a->iters < 255) a->iters++; }
+static inline void iters_dec(PArr *a) { if (a->iters && a->iters < 255) a->iters--; }
+
+/* the registered iterators of a */
+#define FOR_ITERS(A_, T_) for (uint32_t T_##i = 0; T_##i < phpn_ht_iters_used; T_##i++) \
+    for (PHtIter *T_ = phpn_ht_iters[T_##i]; T_ && T_->a == (A_); T_ = NULL)
+
+static void iter_register(PHtIter *t, PArr *a) {
+    uint32_t i = 0;
+    while (i < phpn_ht_iters_used && phpn_ht_iters[i]) i++;
+    if (i == phpn_ht_iters_cap) {
+        uint32_t nc = phpn_ht_iters_cap ? phpn_ht_iters_cap * 2 : 16;
+        PHtIter **n = realloc(phpn_ht_iters, sizeof(PHtIter *) * nc);
+        if (!n) { fputs("out of memory\n", stderr); abort(); }
+        phpn_ht_iters = n;
+        phpn_ht_iters_cap = nc;
+    }
+    if (i == phpn_ht_iters_used) phpn_ht_iters_used++;
+    phpn_ht_iters[i] = t;
+    t->slot = i;
+    t->a = a;
+    t->pos = 0;
+    t->next_copy = t;
+    iters_inc(a);
+}
+
+void phpn_ht_iter_add_slow(PHtIter *t, PArr *a, Value **bound) {
+    iter_register(t, a);
+    t->serial = ++phpn_ht_iter_serial;
+    t->owner = phpn_cur_gen;
+    t->bound = bound;
+    t->copy = false;
+}
+
+static void iter_del(PHtIter *t);
+/* drops the copies of iterator t */
+static void iter_remove_copies(PHtIter *t) {
+    PHtIter *n = t->next_copy;
+    while (n != t) {
+        PHtIter *cur = n;
+        n = cur->next_copy;
+        cur->next_copy = cur;
+        iter_del(cur);
+    }
+    t->next_copy = t;
+}
+
+static void iter_del(PHtIter *t) {
+    if (t->slot == UINT32_MAX) return;
+    if (t->a) iters_dec(t->a);
+    phpn_ht_iters[t->slot] = NULL;
+    t->slot = UINT32_MAX;
+    if (t->next_copy != t) iter_remove_copies(t);
+    while (phpn_ht_iters_used && !phpn_ht_iters[phpn_ht_iters_used - 1]) phpn_ht_iters_used--;
+    if (t->copy) phpn_free(t);
+}
+
+/* (NULL: only drop the free slots at the top) */
+void phpn_ht_iter_del_slow(PHtIter *t) {
+    if (t) iter_del(t);
+    while (phpn_ht_iters_used && !phpn_ht_iters[phpn_ht_iters_used - 1]) phpn_ht_iters_used--;
+}
+
+/* the iterated variable holds another array than the iterator: the copy of the array made while iterating (its
+ * iterator copy has the position), or any other array: then from its internal pointer, as PHP does */
+void phpn_ht_iter_switch(PHtIter *t, Value *arr) {
+    PArr *a = arr->a;
+    if (t->slot == UINT32_MAX) { t->a = a; t->pos = UINT32_MAX; return; } /* not registered: the loop ends */
+    for (PHtIter *c = t->next_copy; c != t; c = c->next_copy) {
+        if (c->a == a) {
+            iters_dec(t->a);
+            iters_inc(a);
+            t->a = a;
+            t->pos = c->pos;
+            iter_remove_copies(t);
+            return;
+        }
+    }
+    if (t->next_copy != t) iter_remove_copies(t);
+    iters_dec(t->a);
+    phpn_sep(arr);
+    a = arr->a;
+    iters_inc(a);
+    t->a = a;
+    t->pos = a->pos;
+}
+
+void phpn_ht_iters_unwind(uint64_t serial) {
+    for (uint32_t i = phpn_ht_iters_used; i-- > 0;) {
+        PHtIter *t = i < phpn_ht_iters_used ? phpn_ht_iters[i] : NULL;
+        if (t && !t->copy && t->serial > serial && t->owner == phpn_cur_gen) iter_del(t);
+    }
+}
+
+void phpn_ht_iters_drop_owner(void *owner) {
+    for (uint32_t i = phpn_ht_iters_used; i-- > 0;) {
+        PHtIter *t = i < phpn_ht_iters_used ? phpn_ht_iters[i] : NULL;
+        if (t && !t->copy && t->owner == owner) iter_del(t);
+    }
+}
+
+/* the element v points to (a value slot of a->e), or NULL */
+static PEntry *arr_slot_entry(PArr *a, Value *v) {
+    char *p = (char *)v, *e = (char *)a->e;
+    if (p < e || p >= (char *)(a->e + a->used)) return NULL;
+    if ((size_t)(p - e) % sizeof(PEntry) != offsetof(PEntry, val)) return NULL;
+    PEntry *en = (PEntry *)(void *)(p - offsetof(PEntry, val));
+    return en->key.t == T_UNDEF ? NULL : en;
+}
+
+void phpn_ht_iters_box_bound(PArr *a) {
+    FOR_ITERS(a, t) {
+        if (!t->bound) continue;
+        PEntry *en = arr_slot_entry(a, *t->bound);
+        if (en) *t->bound = elem_box(&en->val, a);
+    }
+}
+
+/* a reference is taken to p ($x = &$v, [&$v], $o->p = &$v): when p is the element a foreach by reference has bound
+ * $v to, the element becomes a reference first (a raw pointer to the element would not follow it when the array
+ * moves its entries, nor once the element is boxed at the end of the loop) */
+Value *phpn_ht_iters_capture(Value *p) {
+    Value *r = p;
+    for (uint32_t i = 0; i < phpn_ht_iters_used; i++) {
+        PHtIter *t = phpn_ht_iters[i];
+        if (!t || !t->bound || *t->bound != p) continue;
+        if (r == p) {
+            PEntry *en = arr_slot_entry(t->a, p);
+            if (!en) continue;
+            r = elem_box(&en->val, t->a);
+        }
+        *t->bound = r;
+    }
+    return r;
+}
+
+/* the boxes of the elements a's loops have bound: rc += d */
+static void iters_hold_bound(PArr *a, int d) {
+    FOR_ITERS(a, t) {
+        if (!t->bound) continue;
+        PBox *b = phpn_box_of(*t->bound);
+        if (b) b->rc += d;
+    }
+}
+
+/* element e goes: $v bound to it keeps its value, in a box of its own */
+static void iters_unbind(PArr *a, PEntry *e) {
+    FOR_ITERS(a, t) {
+        if (t->bound && *t->bound == &e->val) {
+            Value *nb = phpn_box();
+            *nb = phpn_copy(e->val);
+            *t->bound = nb;
+        }
+    }
+}
+
+void phpn_ht_iters_clamp(PArr *a, uint32_t max) {
+    FOR_ITERS(a, t) if (t->pos > max) t->pos = max;
+}
+
+void phpn_ht_iters_update(PArr *a, uint32_t from, uint32_t to) {
+    FOR_ITERS(a, t) if (t->pos == from) t->pos = to;
+}
+
+uint32_t phpn_ht_iters_lower_pos(PArr *a, uint32_t start) {
+    uint32_t r = a->used;
+    FOR_ITERS(a, t) if (t->pos >= start && t->pos < r) r = t->pos;
+    return r;
+}
+
+void phpn_ht_iters_advance(PArr *a, uint32_t step) {
+    FOR_ITERS(a, t) t->pos += step;
+}
+
+void phpn_ht_iters_move(PArr *from, PArr *to) {
+    if (from == to) return;
+    FOR_ITERS(from, t) { t->a = to; iters_inc(to); }
+    from->iters = 0;
+}
+
+/* the live slots of a before slot p */
+static uint32_t live_before(PArr *a, uint32_t p) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < p; i++) if (a->e[i].key.t != T_UNDEF) n++;
+    return n;
+}
+
+/* the positions of a's iterators when its entries are compacted (the deleted ones dropped), as PHP's rehash moves
+ * them: one at a deleted slot goes to the next element, one at the end to the new end */
+static void iters_compact(PArr *a) {
+    uint32_t first = 0, last = 0, used = a->used;
+    while (first < used && a->e[first].key.t != T_UNDEF) first++;
+    if (first == used) return;
+    for (uint32_t i = used; i-- > 0;) if (a->e[i].key.t != T_UNDEF) { last = i; break; }
+    uint32_t live = a->count;
+    FOR_ITERS(a, t) {
+        if (t->pos == used) t->pos = live;
+        else if (t->pos >= first && t->pos <= last) t->pos = live_before(a, t->pos);
+    }
+}
+
+/* a copy c of `a` was made (dup): a's iterators get copies on c (positions as c's slots) */
+static void iters_dup(PArr *a, PArr *c, bool compacted) {
+    uint32_t end = phpn_ht_iters_used;
+    for (uint32_t k = 0; k < end; k++) {
+        PHtIter *t = phpn_ht_iters[k];
+        if (!t || t->a != a) continue;
+        uint32_t pos = t->pos;
+        if (compacted) pos = pos >= a->used ? c->used : live_before(a, pos);
+        /* (on the collected heap, linked from the loop's own iterator on its stack: while the loop runs, the copy and
+         * the array it is on stay alive) */
+        PHtIter *ct = phpn_alloc(sizeof(PHtIter));
+        iter_register(ct, c);
+        ct->pos = pos;
+        ct->bound = NULL;
+        ct->copy = true;
+        ct->serial = t->serial;
+        ct->owner = t->owner;
+        ct->next_copy = t->next_copy;
+        t->next_copy = ct;
+    }
+}
+
+bool phpn_arr_php_packed(PArr *a) {
+    if (a->packed) return true;
+    for (uint32_t i = 0; i < a->used; i++)
+        if (a->e[i].key.t != T_UNDEF && !(a->e[i].key.t == T_INT && a->e[i].key.i == (int64_t)i)) return false;
+    return true;
+}
+
+void phpn_ht_iters_remap(PArr *a, const bool *live, uint32_t php_used, PArr *r) {
+    uint32_t last = 0, n = 0;
+    bool any = false;
+    for (uint32_t i = 0; i < a->used; i++) if (live[i]) { last = i; any = true; n++; }
+    FOR_ITERS(a, t) {
+        uint32_t p = t->pos;
+        if (any && p <= last) { uint32_t c = 0; for (uint32_t i = 0; i < p; i++) if (live[i]) c++; p = c; }
+        else p = n + (p > php_used ? p - php_used : 0);
+        t->pos = p;
+    }
+    phpn_ht_iters_move(a, r);
+}
+
+Value *phpn_fe_rw_last(Value *arr, Value *vp) {
+    if (arr->t == T_ARRAY && arr->a->used) {
+        PEntry *en = arr_slot_entry(arr->a, vp);
+        if (en) return phpn_ref_hold(elem_box(&en->val, arr->a));
+    }
+    if (phpn_box_of(vp)) return phpn_ref_hold(vp);
+    Value *nb = phpn_box();
+    *nb = phpn_copy(*vp);
+    return nb;
+}
+
 static void make_writable_array(Value *base);
 
 void phpn_arr_took_refs(PArr *r, PArr *from) {
@@ -855,6 +1143,7 @@ Value *phpn_dim_append_ref(Value *base) {
 /* storage that an element may point to: a box or other heap memory (a property); a pointer to the C stack (a
  * by-reference parameter bound to a local of the caller) is not kept: the element gets a box of its own */
 static Value *ref_target(Value *src) {
+    src = phpn_ref_src(src);
     if (phpn_box_of(src) || phpn_gc_contains(src)) return src;
     Value *b = phpn_box();
     *b = phpn_copy(*src);
@@ -1511,6 +1800,15 @@ static Value *aa_get_w(Value *base, Value key) {
     Value *box = phpn_box();
     *box = inner;
     return box;
+}
+
+Value phpn_dim_assign_cv(Value *base, Value key, bool has_key, Value *src) {
+    if (base->t == T_ARRAY) {
+        Value *slot = has_key ? phpn_dim_w(base, key) : phpn_dim_append_w(base);
+        return phpn_rassign(slot, phpn_copy(*src), false); /* (no separation now: the array may hold itself) */
+    }
+    Value v = phpn_copy(*src);
+    return has_key ? phpn_dim_assign(base, key, v) : phpn_dim_append_assign(base, v);
 }
 
 Value *phpn_dim_w_slow(Value *base, Value key) {

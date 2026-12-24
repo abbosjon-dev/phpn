@@ -522,6 +522,7 @@ static void gen_entry(void) {
     tr.silence = phpn_silence;
     tr.guards = phpn_magic_guards_n;
     PHPN_TRY_SP(tr);
+    tr.iters = phpn_ht_iter_serial;
     phpn_try_top = &tr;
     if (PHPN_SETJMP(tr.jb) == 0) {
         g->retval = g->body(g);
@@ -682,6 +683,7 @@ static void resume_step(PGen *g) {
     tr.silence = phpn_silence;
     tr.guards = phpn_magic_guards_n;
     PHPN_TRY_SP(tr);
+    tr.iters = phpn_ht_iter_serial;
     phpn_try_top = &tr;
     if (PHPN_SETJMP(tr.jb) == 0) {
         if (g->step(g)) {
@@ -1055,6 +1057,7 @@ static char *fiber_stack_get(size_t size) {
 }
 
 void phpn_gen_release(PGen *g) {
+    if (phpn_ht_iters_used) phpn_ht_iters_drop_owner(g); /* a by-reference foreach it was suspended in */
     /* The part of the stack that was used is cleared before the memory is used again (malloc() does not clear it,
      * and a pooled stack is not mapped afresh), or the GC's scan of the next stack made there could find this one's
      * stale pointers in the slots its frames leave unset and keep its garbage alive (a dropped suspended fiber its

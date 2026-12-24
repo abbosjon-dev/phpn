@@ -70,6 +70,7 @@ struct PArr {
     bool refs;      /* some element may be a reference (val.t == T_REF to a PBox; in padding: size unchanged) */
     bool small;     /* the block has room after the header for PHPN_ARR_SMALL entries and an 8-slot index (in
                      * padding: size unchanged); e and idx point there until the array outgrows them */
+    uint8_t iters;  /* by-reference foreach loops iterating it (phpn_ht_iters; 255: maybe more, stays set) (in padding) */
     uint32_t pos;   /* internal pointer for current()/next()/reset()/end(): slot in e[] (in padding: size unchanged) */
     uint32_t *idx;  /* 0 = empty, otherwise entry index + 1 */
     PEntry *e;
@@ -448,6 +449,83 @@ static inline bool phpn_iter_next(PIter *it, Value *k, Value *v) {
 }
 static inline void phpn_iter_end(PIter *it) { if (it->kind == 1 && it->a->rc > 1) it->a->rc--; }
 
+/* foreach ($a as &$v) over an array: an iterator registered with the array (PHP's HashTableIterator), whose position
+ * the array's own operations move when they move, delete or compact elements, or duplicate the array. The loop keeps it
+ * on its stack (the table phpn_ht_iters points to it); slot: its index there (UINT32_MAX: not registered). pos: the slot
+ * the next fetch starts at. bound: the address of the loop's value variable ($v points into a->e while the element
+ * is no reference): before the array moves its entries, that element becomes a reference and $v is pointed at its
+ * box. next_copy: the iterators added for copies of the array (a circle; itself: none). serial / owner: a throw
+ * drops the iterators registered after its try on the same stack (owner: the generator or fiber, NULL: main). copy:
+ * an iterator of a copy (dropped with the one it copies) */
+typedef struct PHtIter { PArr *a; uint32_t pos; uint32_t slot; struct PHtIter *next_copy; uint64_t serial; void *owner;
+                         Value **bound; bool copy; } PHtIter;
+extern PHtIter **phpn_ht_iters; /* the registered iterators (NULL: a free slot) */
+extern uint32_t phpn_ht_iters_used;
+extern uint64_t phpn_ht_iter_serial;
+extern uint32_t phpn_ht_iters_cap;
+void phpn_ht_iter_add_slow(PHtIter *it, PArr *a, Value **bound);
+void phpn_ht_iter_del_slow(PHtIter *it);
+extern struct PGen *phpn_cur_gen;
+/* registers it (a loop's iterator: on top of the table, as loops nest) */
+PHPN_INLINE void phpn_ht_iter_add(PHtIter *it, PArr *a, Value **bound) {
+    uint32_t i = phpn_ht_iters_used;
+    if (__builtin_expect(i == phpn_ht_iters_cap || a->iters == 255, 0)) { phpn_ht_iter_add_slow(it, a, bound); return; }
+    phpn_ht_iters[i] = it;
+    phpn_ht_iters_used = i + 1;
+    it->slot = i;
+    it->a = a;
+    it->pos = 0;
+    it->next_copy = it;
+    it->serial = ++phpn_ht_iter_serial;
+    it->owner = phpn_cur_gen;
+    it->bound = bound;
+    it->copy = false;
+    a->iters++;
+}
+/* the loop ends */
+PHPN_INLINE void phpn_ht_iter_del(PHtIter *it) {
+    uint32_t i = it->slot;
+    if (__builtin_expect(i + 1 == phpn_ht_iters_used && it->next_copy == it && it->a->iters != 255, 1)) {
+        it->a->iters--;
+        it->slot = UINT32_MAX;
+        phpn_ht_iters_used = i;
+        if (__builtin_expect(i != 0 && !phpn_ht_iters[i - 1], 0)) phpn_ht_iter_del_slow(NULL);
+        return;
+    }
+    phpn_ht_iter_del_slow(it);
+}
+void phpn_ht_iter_switch(PHtIter *it, Value *arr);
+void phpn_ht_iters_unwind(uint64_t serial);         /* a throw: the iterators of the frames it leaves */
+void phpn_ht_iters_drop_owner(void *owner);         /* a generator / fiber stack goes */
+void phpn_ht_iters_box_bound(PArr *a);              /* before a's entries move: the bound elements become references */
+void phpn_ht_iters_clamp(PArr *a, uint32_t max);
+void phpn_ht_iters_update(PArr *a, uint32_t from, uint32_t to);
+uint32_t phpn_ht_iters_lower_pos(PArr *a, uint32_t start);
+void phpn_ht_iters_move(PArr *from, PArr *to);      /* the iterators of `from` go to `to` (it replaced `from`) */
+void phpn_ht_iters_advance(PArr *a, uint32_t step);
+Value *phpn_fe_rw_last(Value *arr, Value *vp);
+Value *phpn_ht_iters_capture(Value *p);
+/* the storage a reference is taken to (see phpn_ht_iters_capture()) */
+static inline Value *phpn_ref_src(Value *p) {
+    if (__builtin_expect(phpn_ht_iters_used != 0, 0)) return phpn_ht_iters_capture(p);
+    return p;
+}
+/* the array as PHP would keep it packed (each key is its slot): array functions move iterators as PHP does for it */
+bool phpn_arr_php_packed(PArr *a);
+/* a was replaced by r, built from the elements of a live[] marks (in order): its iterators go to r, each to the
+ * element it was at (or the next one); one past php_used (PHP's end of a) keeps its distance to the end */
+void phpn_ht_iters_remap(PArr *a, const bool *live, uint32_t php_used, PArr *r);      /* after the loop: $v stays a reference to the last element */
+/* the slot of the next element, or UINT32_MAX at the end */
+PHPN_INLINE uint32_t phpn_fe_rw_fetch(Value *arr, PHtIter *it) {
+    if (__builtin_expect(it->a != arr->a, 0)) phpn_ht_iter_switch(it, arr);
+    PArr *a = arr->a;
+    uint32_t p = it->pos;
+    while (p < a->used && a->e[p].key.t == T_UNDEF) p++;
+    if (p >= a->used) return UINT32_MAX;
+    it->pos = p + 1;
+    return p;
+}
+
 /* ---------- generators (runtime/gen.c) ---------- */
 typedef struct PGen {
     void *sp, *caller_sp;
@@ -575,7 +653,7 @@ extern int phpn_silence_epoch;
 #endif
 /* sp, gen: the stack pointer of the function of the try and the generator or fiber whose stack it is on (native
  * targets: phpn_throw() clears the frames it unwinds, see there) */
-typedef struct PTry { jmp_buf jb; struct PTry *prev; int depth; int silence; int guards; char *sp; struct PGen *gen; } PTry;
+typedef struct PTry { jmp_buf jb; struct PTry *prev; int depth; int silence; int guards; char *sp; struct PGen *gen; uint64_t iters; } PTry;
 /* active __get/__set recursion guards (object.c); a throw drops the ones pushed after the try */
 extern int phpn_magic_guards_n;
 /* recursion protection of var_dump() & co. (object.c): false when p is being shown already; leave() after a true */
@@ -673,7 +751,7 @@ PHPN_INLINE void phpn_frame_pop(int *d) {
 #define PHPN_TRY_SP(tr) ((tr).sp = PHPN_SP(), (tr).gen = phpn_cur_gen)
 #endif
 #define PHPN_TRY(tr) do { (tr).prev = phpn_try_top; (tr).depth = phpn_depth; (tr).silence = phpn_silence; (tr).guards = phpn_magic_guards_n; \
-    PHPN_TRY_SP(tr); phpn_try_top = &(tr); } while (0)
+    PHPN_TRY_SP(tr); (tr).iters = phpn_ht_iter_serial; phpn_try_top = &(tr); } while (0)
 Value phpn_build_trace(void);
 /* assert() compiled in (zend.assertions >= 0 at build time): desc is the description or the assertion's text */
 Value phpn_assert(Value cond, Value desc);
@@ -1196,6 +1274,9 @@ static inline Value phpn_dim_append_assign(Value *base, Value v) {
     return phpn_dim_assign_slow(base, PHPN_NULL, v, true);
 }
 bool phpn_isset_dim(Value base, Value key);
+/* $a[k] = $b / $a[] = $b where $b may be a reference to $a: as PHP, $a is fetched for writing (separated) before $b
+ * is read, so $a can get itself */
+Value phpn_dim_assign_cv(Value *base, Value key, bool has_key, Value *src);
 
 /* $a['name'] with a constant string key that is not an integer string ("12" would become the key 12): the compiler
  * passes the key's hash (phpn_hash_str, computed once at startup), so a hash array is probed without normalizing
@@ -1223,7 +1304,8 @@ PHPN_INLINE Value *phpn_arr_probe_k(Value base, Value k, uint64_t h) {
         uint32_t s = a->idx[p];
         if (!s) return NULL;
         PEntry *e = &a->e[s - 1];
-        if (e->key.s == k.s) return e->key.t == T_STRING && e->key.len == k.len && e->val.t != T_REF ? &e->val : NULL;
+        if (e->key.s == k.s) /* (an element that is a reference: its box's value) */
+            return e->key.t == T_STRING && e->key.len == k.len ? (__builtin_expect(e->val.t == T_REF, 0) ? e->val.p : &e->val) : NULL;
         if (e->h == h) return NULL;
     }
 }

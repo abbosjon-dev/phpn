@@ -55,6 +55,8 @@ final class Scope
     public array $undef = [];
     /** goto: label => try depth; label => forward gotos waiting for it ([out index, tryStack, node]) */
     public array $labels = [];
+    /** label => the number of loops around it */
+    public array $labelLoops = [];
     public array $pendingGotos = [];
 
     /** what a closure created here is named after (PHP 8.4: {closure:<where>:<line>}): "f()", "C::m()"; null: the file */
@@ -2409,6 +2411,7 @@ final class CodeGen
                     $this->error("Cannot '$kind' {$s->levels} level" . ($s->levels > 1 ? 's' : ''), $s);
                 }
                 $l = $this->loops[$n - $s->levels];
+                $this->dropForeachIters($n - $s->levels + 1);
                 $this->unwindTry($n - $s->levels);
                 $this->emit('goto ' . ($kind === 'break' ? $l['brk'] : $l['cont']) . ';');
                 return;
@@ -2505,11 +2508,27 @@ final class CodeGen
     {
         $lc = strtolower($s->label);
         if (isset($this->scope->labels[$lc])) {
-            $this->emit($this->gotoCode($lc, $this->scope->labels[$lc], $s));
+            $this->emit(self::dropItersCode($this->loops, $this->scope->labelLoops[$lc]) . $this->gotoCode($lc, $this->scope->labels[$lc], $s));
             return;
         }
-        $this->scope->pendingGotos[$lc][] = [count($this->out), $this->tryStack, $s];
+        $this->scope->pendingGotos[$lc][] = [count($this->out), $this->tryStack, $s, $this->loops];
         $this->emit('/* goto */');
+    }
+
+    /**
+     * the iterators of the foreach-by-reference loops a goto leaves: those of $loops from index $from (PHP does not
+     * allow a goto into a loop, so the loops around the label are the first ones of the loops around the goto)
+     */
+    private static function dropItersCode(array $loops, int $from): string
+    {
+        $code = '';
+        for ($i = count($loops) - 1; $i >= $from; $i--) {
+            if (isset($loops[$i]['feit'])) {
+                $t = $loops[$i]['feit'];
+                $code .= "if ($t.slot != UINT32_MAX) phpn_ht_iter_del(&$t); ";
+            }
+        }
+        return $code;
     }
 
     private function genLabel(A\Label $s): void
@@ -2520,10 +2539,11 @@ final class CodeGen
         }
         $depth = count($this->tryStack);
         $this->scope->labels[$lc] = $depth;
-        foreach ($this->scope->pendingGotos[$lc] ?? [] as [$idx, $stack, $g]) {
+        $this->scope->labelLoops[$lc] = count($this->loops);
+        foreach ($this->scope->pendingGotos[$lc] ?? [] as [$idx, $stack, $g, $loops]) {
             $saved = $this->tryStack;
             $this->tryStack = $stack;
-            $this->out[$idx] = str_replace('/* goto */', $this->gotoCode($lc, $depth, $g), $this->out[$idx]);
+            $this->out[$idx] = str_replace('/* goto */', self::dropItersCode($loops, count($this->loops)) . $this->gotoCode($lc, $depth, $g), $this->out[$idx]);
             $this->tryStack = $saved;
         }
         unset($this->scope->pendingGotos[$lc]);
@@ -2611,6 +2631,14 @@ final class CodeGen
             $this->body($s->else);
         }
         $this->emit('}');
+    }
+
+    /** the iterators of the foreach loops by reference from loop $from in (a jump out of them: break, return) */
+    private function dropForeachIters(int $from): void
+    {
+        if (($code = self::dropItersCode($this->loops, $from)) !== '') {
+            $this->emit(rtrim($code));
+        }
     }
 
     private function pushLoop(bool $isSwitch = false): array
@@ -2736,9 +2764,16 @@ final class CodeGen
         }
         // foreach ($obj as &$v): the properties visible here, each made a reference
         $this->emit("PObjRefIter {$i}o;");
+        // over an array: an iterator registered with it (see PHtIter): the array's own operations move its position
+        // (an empty array is not registered: the loop ends at once; an array that a loop over an object made is not
+        // either: phpn_ht_iter_switch() ends the loop)
+        $this->emit("PHtIter {$i}t; {$i}t.slot = UINT32_MAX; {$i}t.a = NULL; {$i}t.pos = 0;");
         $this->emit("if ({$fs}->t == T_ARRAY || ({$fs}->t == T_OBJECT && phpn_obj_ref_begin(*$fs, " . $this->scopeC() . ", &{$i}o))) {");
+        $this->emit("    if ({$fs}->t == T_ARRAY) { if ({$fs}->a->used) { phpn_sep($fs); phpn_ht_iter_add(&{$i}t, {$fs}->a, "
+            . ($simple ? "&$vp" : 'NULL') . "); } else {$i}t.a = {$fs}->a; }");
         $l = $this->pushLoop();
-        $this->emit("    for (uint32_t $i = 0; ; $i++) {");
+        $this->loops[count($this->loops) - 1]['feit'] = "{$i}t";
+        $this->emit("    for (;;) {");
         $this->indent += 2;
         $this->emit("if ({$fs}->t == T_OBJECT) {");
         $this->emit("    Value {$i}k; Value *{$i}r = phpn_obj_ref_next(*$fs, &{$i}o, " . $this->scopeC() . ", &{$i}k);");
@@ -2749,9 +2784,9 @@ final class CodeGen
             $this->emit('    ' . $this->assignTo($s->keyVar, "{$i}k") . ';');
         }
         $this->emit('} else {');
-        $this->emit("    if ({$fs}->t != T_ARRAY || $i >= {$fs}->a->used) break;");
-        $this->emit("    phpn_sep($fs);");
-        $this->emit("    if ({$fs}->a->e[$i].key.t == T_UNDEF) continue;");
+        $this->emit("    if ({$fs}->t != T_ARRAY) break;");
+        $this->emit("    uint32_t $i = phpn_fe_rw_fetch($fs, &{$i}t);");
+        $this->emit("    if ($i == UINT32_MAX) break;");
         // an element that is a reference: $v shares its box (an element of a temporary array: a box of its own)
         // (in a generator that yields by reference, each element becomes a reference: it may be yielded)
         $this->emit('    ' . $bindTo($simple ? ($this->scope->genByRef && $writable ? "phpn_dim_ref($fs, {$fs}->a->e[$i].key)"
@@ -2771,18 +2806,21 @@ final class CodeGen
         $this->emit("    {$l['cont']}:;");
         $this->emit('}');
         array_pop($this->loops);
+        // (break lands here: the iterator goes, $v is settled)
+        $this->emit("{$l['brk']}:;");
+        $this->emit("if ({$i}t.slot != UINT32_MAX) phpn_ht_iter_del(&{$i}t);");
         if ($simple) {
-            // after the loop $v is an independent copy (no dangling pointer if the array is reallocated); over the
-            // properties of an object, or what a generator yielded by reference, it stays a reference to the last one,
-            // as in PHP (a box does not move)
+            // after the loop $v stays a reference to the last element, as in PHP: an element it points into becomes a
+            // reference (a box does not move when the array is reallocated); over the properties of an object, or what
+            // a generator yielded by reference, it is a box already
             $this->emit("if ({$fs}->t == T_OBJECT && (!{$i}o.iter || {$i}o.it.kind == 3)) { " . ($vh !== null ? "phpn_ref_hold($vp); $vh = $vp; " : '') . '}');
+            $this->emit("else if ({$fs}->t == T_ARRAY) { $vp = phpn_fe_rw_last($fs, $vp); " . ($vh !== null ? "$vh = $vp; " : '') . '}');
             $this->emit("else { Value *nb_ = phpn_box(); *nb_ = phpn_copy(*$vp); $vp = nb_; " . ($vh !== null ? "$vh = nb_; " : '') . '}');
         }
         $this->indent--;
         $this->emit('}');
         $this->indent--;
         $this->emit('}');
-        $this->emit("{$l['brk']}:;");
     }
 
     /** $a = &$b */
@@ -2837,7 +2875,9 @@ final class CodeGen
     private function refSourcePtr(A\Expr $src, A\Node $at): string
     {
         if ($src instanceof A\Variable && $src->name !== 'this') {
-            return $this->var($src->name, 'ptr');
+            // (a variable that a foreach by reference binds: its element becomes a reference, phpn_ref_src())
+            return ($this->scope->vars[$src->name]['boxed'] ?? false) ? 'phpn_ref_src(' . $this->var($src->name, 'ptr') . ')'
+                : $this->var($src->name, 'ptr');
         }
         if ($src instanceof A\Variable) {
             return 'phpn_retref_box(' . $this->var('this') . ')'; // &$this: a reference to a copy of the handle
@@ -3076,6 +3116,7 @@ final class CodeGen
 
     private function genReturn(A\Return_ $s): void
     {
+        $this->dropForeachIters(0);
         if ($this->includeStack) {
             $inc = end($this->includeStack);
             $val = $s->expr !== null ? $this->copyExpr($s->expr) : 'PHPN_NULL';
@@ -4129,6 +4170,16 @@ final class CodeGen
                 }
                 return $this->destructure($a->target, $this->expr($a->value));
             }
+            $t = $a->target;
+            $v = $a->value;
+            if ($t instanceof A\Index && $t->base instanceof A\Variable && $v instanceof A\Variable && $v->name !== $t->base->name
+                && $v->name !== 'this' && $t->base->name !== 'this' && ($this->scope->vars[$v->name]['boxed'] ?? false)
+                && ($this->scope->vars[$t->base->name]['boxed'] ?? false) && ($t->key === null || $t->key instanceof A\StrLit || $t->key instanceof A\IntLit)) {
+                // $a[] = $b where $b may be a reference to $a: as PHP, the array is fetched for writing before $b is read
+                // (the array gets itself: a recursive array)
+                $key = $t->key === null ? 'PHPN_NULL, false' : $this->expr($t->key) . ', true';
+                return 'phpn_dim_assign_cv(' . $this->var($t->base->name, 'ptr') . ", $key, " . $this->var($v->name, 'ptr') . ')';
+            }
             return $this->assignTo($a->target, $this->copyExpr($a->value));
         }
         if ($a->op === '??') {
@@ -5090,7 +5141,7 @@ final class CodeGen
         $this->fnUses[$cname] = array_map(fn ($n) => (isset($byRefUses[$n]) ? '&' : '') . $n, $captures);
         // use (&$x): pointer to the outer box (as an int; the conservative GC sees it)
         $capC = array_map(fn ($n) => isset($byRefUses[$n])
-            ? 'phpn_int((int64_t)(intptr_t)' . $this->var($n, 'ptr') . ')'
+            ? 'phpn_int((int64_t)(intptr_t)phpn_ref_src(' . $this->var($n, 'ptr') . '))'
             : 'phpn_copy(' . $this->var($n) . ')', $captures);
         $outer = $this->scope;
         $bindThis = $outer->thisC !== null && !$c->isStatic;
